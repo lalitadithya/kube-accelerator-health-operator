@@ -5,6 +5,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ include "kube-accelerator-health-operator.router.name" . }}
+  namespace: {{ .Release.Namespace }}
   labels:
     {{- include "kube-accelerator-health-operator.router.labels" . | nindent 4 }}
 spec:

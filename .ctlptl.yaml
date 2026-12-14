@@ -1,0 +1,12 @@
+# The local development cluster: kind, with a local registry that Tilt pushes
+# the images to. Create it with "make cluster-create".
+apiVersion: ctlptl.dev/v1alpha1
+kind: Registry
+name: ctlptl-registry
+port: 5001
+---
+apiVersion: ctlptl.dev/v1alpha1
+kind: Cluster
+product: kind
+name: kind-accelerator-health
+registry: ctlptl-registry
