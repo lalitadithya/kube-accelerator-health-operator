@@ -2,6 +2,11 @@ The router serves the incident gRPC API in plaintext (development mode) at:
 
   router.{{ .Release.Namespace }}.svc:{{ .Values.router.port }}
 
-It writes every batch of incidents that it receives to its stdout:
+It writes the incidents of each node to the Incident of the node, which is
+named after the node:
+
+  kubectl get incidents
+
+Its logs:
 
   kubectl logs --namespace {{ .Release.Namespace }} deployment/router --follow

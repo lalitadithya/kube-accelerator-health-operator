@@ -33,6 +33,9 @@ const (
 	ScopeNone ScopeType = "NONE"
 )
 
+// EntityKindNode is the kind of a node in an EntitySelector.
+const EntityKindNode = "Node"
+
 // The condition types of an Incident, one for each stage of the pipeline.
 const (
 	// ConditionQuarantined reports the quarantine: a DRA device taint, or a

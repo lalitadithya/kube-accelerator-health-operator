@@ -1,0 +1,41 @@
+# The router writes the Incidents of the nodes with the token of its service
+# account. The cluster-scoped objects are prefixed with the namespace, so that
+# their names do not clash with those of other components.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: router
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.router.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-router
+  labels:
+    {{- include "kube-accelerator-health-operator.router.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - incidents
+    verbs:
+      - get
+      - create
+      - update
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-router
+  labels:
+    {{- include "kube-accelerator-health-operator.router.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-router
+subjects:
+  - kind: ServiceAccount
+    name: router
+    namespace: {{ .Release.Namespace }}

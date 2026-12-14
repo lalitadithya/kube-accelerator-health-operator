@@ -4,8 +4,14 @@ Kubernetes Operator for managing accelerator health.
 
 The router is the entry point of the accelerator health pipeline: knowledge
 plugins report incidents to it over gRPC, with the `IncidentServiceV1` API of
-[`proto/v1/incident.proto`](proto/v1/incident.proto). This prototype writes
-each batch of incidents that it receives to stdout.
+[`proto/v1/incident.proto`](proto/v1/incident.proto). It writes the incidents of
+each node to the `Incident` of the node: a cluster-scoped
+`accelerator-health.node.x-k8s.io/v1alpha1` resource, defined in
+[`apis/v1alpha1`](apis/v1alpha1), and named after the node.
+
+This prototype supports only node faults. The `impact` of an incident has the
+`componentKind` `node`, and its identifier (`name`, `id` or `label`) is the node
+name. The router rejects a batch with any other impact with `InvalidArgument`.
 
 ## Development environment
 
@@ -53,38 +59,56 @@ kubectl annotate node accelerator-health-worker --overwrite \
 
 The client reports the annotation each time its value changes. An incident
 without an `agent` is reported with the agent `health-check-client`, and an
-incident without an `impact` as an incident of the whole node.
+incident without an `impact` as a fault of its node:
+`{"scope":"NODE","componentKind":"node","name":"<node>"}`.
 
-The router writes each batch that it receives to its stdout:
+The router writes it to the `Incident` of the node:
+
+```bash
+kubectl get incident accelerator-health-worker -o yaml
+```
+
+```yaml
+spec:
+  incidents:
+  - impact:
+    - reasons:
+      - DeviceFellOffBus
+      recoveryLadder:
+      - action: REBOOT
+        scope: NODE
+      selector:
+        kind: Node
+        match: accelerator-health-worker
+    message: health-check-client reported DeviceFellOffBus
+    status: "True"
+    type: NodeFailed
+```
+
+A `CRITICAL` incident is a `NodeFailed` entry, and a `WARNING` incident a
+`NodeDegraded` entry. Each entry lists the reasons of the open faults. Resolve
+the fault with the same reason:
+
+```bash
+kubectl annotate node accelerator-health-worker --overwrite \
+  health-check-client/incident='{"reason":"DeviceFellOffBus","status":"RESOLVED"}'
+```
+
+The entry stays, with the status `False`:
+
+```yaml
+spec:
+  incidents:
+  - message: Resolved
+    status: "False"
+    type: NodeFailed
+```
+
+A `RESOLVED` incident without a reason resolves every fault of the node. The
+router does not delete Incidents yet. It logs each Incident that it writes:
 
 ```bash
 kubectl -n kube-accelerator-health-operator logs deploy/router -f
-```
-
-```json
-{
-  "version": 1,
-  "incidents": [
-    {
-      "impact": {
-        "scope": "NODE",
-        "componentKind": "",
-        "name": "accelerator-health-worker"
-      },
-      "agent": "health-check-client",
-      "reason": "DeviceFellOffBus",
-      "status": "CRITICAL",
-      "recoveryLadder": [
-        {
-          "scope": "NODE",
-          "suggestedAction": "REBOOT"
-        }
-      ],
-      "measurements": {},
-      "validationTests": []
-    }
-  ]
-}
 ```
 
 ### Tear it down

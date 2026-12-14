@@ -36,7 +36,10 @@ func NewRouterCommand() *cobra.Command {
 		Long: `The router is the entry point of the accelerator health pipeline. Knowledge
 plugins report incidents to it over gRPC, with the IncidentServiceV1 API.
 
-This prototype writes each batch of incidents that it receives to stdout.`,
+The router writes the incidents of each node to the Incident of the node, an
+accelerator-health.node.x-k8s.io/v1alpha1 resource named after the node. This
+prototype supports only node faults: the impact of an incident has the
+component kind node, and its identifier is the node name.`,
 
 		// stop printing usage when the command errors
 		SilenceUsage: true,
@@ -99,7 +102,8 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 	klog.InfoS("Golang settings", "GOGC", os.Getenv("GOGC"), "GOMAXPROCS", os.Getenv("GOMAXPROCS"),
 		"GOTRACEBACK", os.Getenv("GOTRACEBACK"))
 
-	// The certificate watcher of controller-runtime logs through this logger.
+	// The certificate watcher and the client of controller-runtime log through
+	// this logger.
 	ctrllog.SetLogger(klog.NewKlogr())
 
 	config, err := NewConfig(ctx, opts)
@@ -128,7 +132,7 @@ func CreateServer(config CompletedConfig) (*server.Server, error) {
 		return nil, err
 	}
 
-	incidentv1.RegisterIncidentServiceV1Server(s, service.NewIncidentService())
+	incidentv1.RegisterIncidentServiceV1Server(s, service.NewIncidentService(config.Client))
 
 	return s, nil
 }

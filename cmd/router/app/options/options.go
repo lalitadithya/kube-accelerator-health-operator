@@ -19,6 +19,14 @@ type ServerRunOptions struct {
 	// FeatureGate holds the feature gates of the router. Only the logging
 	// gates of component-base are registered yet.
 	FeatureGate featuregate.MutableVersionedFeatureGate
+
+	// Kubeconfig is the kubeconfig file of the cluster that the router writes
+	// the Incidents to. Empty uses the in-cluster configuration.
+	Kubeconfig string
+	// KubeAPIQPS and KubeAPIBurst limit the requests of the router to the API
+	// server.
+	KubeAPIQPS   float32
+	KubeAPIBurst int
 }
 
 // NewServerRunOptions creates a new ServerRunOptions object with default parameters
@@ -30,12 +38,21 @@ func NewServerRunOptions() *ServerRunOptions {
 		SecureServing: serveroptions.NewSecureServingOptions(),
 		Logs:          logsapi.NewLoggingConfiguration(),
 		FeatureGate:   featureGate,
+		KubeAPIQPS:    20,
+		KubeAPIBurst:  30,
 	}
 }
 
 // Flags returns flags for the router by section name
 func (s *ServerRunOptions) Flags() (fss cliflag.NamedFlagSets) {
-	s.FeatureGate.AddFlag(fss.FlagSet("generic"))
+	fs := fss.FlagSet("generic")
+	s.FeatureGate.AddFlag(fs)
+	fs.StringVar(&s.Kubeconfig, "kubeconfig", s.Kubeconfig,
+		"Path to the kubeconfig file of the cluster that the router writes the Incidents to. "+
+			"Empty uses the in-cluster configuration.")
+	fs.Float32Var(&s.KubeAPIQPS, "kube-api-qps", s.KubeAPIQPS, "QPS to use while talking with the API server.")
+	fs.IntVar(&s.KubeAPIBurst, "kube-api-burst", s.KubeAPIBurst, "Burst to use while talking with the API server.")
+
 	s.SecureServing.AddFlags(fss.FlagSet("secure serving"))
 	logsapi.AddFlags(s.Logs, fss.FlagSet("logs"))
 

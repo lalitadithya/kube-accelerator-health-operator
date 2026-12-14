@@ -10,7 +10,8 @@
 //	  health-check-client/incident='{"reason":"DeviceFellOffBus","status":"CRITICAL","recoveryLadder":[{"scope":"NODE","suggestedAction":"REBOOT"}]}'
 //
 // An incident without an agent is reported with the agent health-check-client,
-// and an incident without an impact as an incident of the whole node.
+// and an incident without an impact as a fault of the node: the impact has the
+// component kind node, and its identifier is the node name.
 package main
 
 import (
@@ -142,8 +143,9 @@ func (r *reporter) report(ctx context.Context, obj any) {
 
 	if incident.GetImpact() == nil {
 		incident.Impact = &incidentv1.Impact{
-			Scope:      incidentv1.ScopeType_NODE,
-			Identifier: &incidentv1.Impact_Name{Name: r.node},
+			Scope:         incidentv1.ScopeType_NODE,
+			ComponentKind: "node",
+			Identifier:    &incidentv1.Impact_Name{Name: r.node},
 		}
 	}
 

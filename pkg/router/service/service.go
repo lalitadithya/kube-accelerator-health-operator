@@ -1,72 +1,114 @@
 // Package service implements the gRPC services of the router. The incident
 // service is the request handler of the deployment platform connector of
-// NVSentinel. For now it writes each batch of incidents to stdout.
+// NVSentinel: it writes the incidents of a batch to the Incidents of their
+// nodes, and replies once they are written.
 package service
 
 import (
 	"context"
-	"fmt"
-	"os"
-	"sync"
+	"maps"
+	"slices"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/encoding/protojson"
-	"google.golang.org/protobuf/encoding/prototext"
 	"google.golang.org/protobuf/types/known/emptypb"
-	// The measurements of an incident are Any values. protojson writes an Any
-	// only when its type is linked into the binary, so link the well-known
-	// types that a plugin is most likely to send.
-	_ "google.golang.org/protobuf/types/known/durationpb"
-	_ "google.golang.org/protobuf/types/known/structpb"
-	_ "google.golang.org/protobuf/types/known/wrapperspb"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 	"k8s.io/klog/v2"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
-)
-
-var (
-	// EmitDefaultValues writes the fields that hold the zero value. The zero
-	// values of the enums are meaningful (CRITICAL, DEVICE), and the batch is
-	// written as the router reads it.
-	jsonOptions = protojson.MarshalOptions{Multiline: true, Indent: "  ", EmitDefaultValues: true}
-	textOptions = prototext.MarshalOptions{Multiline: true, Indent: "  "}
 )
 
 // IncidentService serves the IncidentServiceV1 gRPC API.
 type IncidentService struct {
 	incidentv1.UnimplementedIncidentServiceV1Server
 
-	// mu keeps the batches of concurrent requests whole on stdout.
-	mu sync.Mutex
+	client client.Client
 }
 
-// NewIncidentService returns an IncidentService.
-func NewIncidentService() *IncidentService {
-	return &IncidentService{}
+// NewIncidentService returns an IncidentService that writes the Incidents with
+// c.
+func NewIncidentService(c client.Client) *IncidentService {
+	return &IncidentService{client: c}
 }
 
-// Report receives one batch of incidents and writes it to stdout, one JSON
-// document for each batch.
+// Report writes the incidents of one batch to the Incidents of their nodes, and
+// replies once they are written. Only node faults are supported yet: a batch
+// with an incident that is not about a node is rejected whole. When a write
+// fails, the reply is Unavailable, and the caller sends the batch again:
+// writing an incident again does not change the Incident.
 func (s *IncidentService) Report(ctx context.Context, incidents *incidentv1.Incidents) (*emptypb.Empty, error) {
 	logger := klog.FromContext(ctx)
 	logger.V(4).Info("Incidents received", "count", len(incidents.GetIncidents()))
 
-	// A measurement whose type is not linked into the binary has no JSON form,
-	// so such a batch is written in the protobuf text format, which keeps the
-	// type URL and the bytes of the value.
-	document, err := jsonOptions.Marshal(incidents)
+	nodes, err := byNode(incidents.GetIncidents())
 	if err != nil {
-		logger.V(2).Info("Writing the batch in the protobuf text format, because it has no JSON form", "err", err)
-		document = []byte(textOptions.Format(incidents))
+		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	// Write in the order of the nodes, so that a batch sent again takes the
+	// same path.
+	for _, node := range slices.Sorted(maps.Keys(nodes)) {
+		if err := s.write(ctx, node, nodes[node]); err != nil {
+			if ctx.Err() != nil {
+				return nil, status.FromContextError(ctx.Err()).Err()
+			}
 
-	if _, err := fmt.Fprintln(os.Stdout, string(document)); err != nil {
-		return nil, status.Errorf(codes.Unavailable, "failed to write the batch: %v", err)
+			logger.Error(err, "Batch not acknowledged", "node", node)
+
+			return nil, status.Errorf(codes.Unavailable, "failed to write the Incident of node %s: %v", node, err)
+		}
 	}
 
 	return &emptypb.Empty{}, nil
+}
+
+// write applies the incidents of a node to its Incident, which is named after
+// the node: it creates the Incident, or updates its spec. A conflict with
+// another write reads the Incident again and applies the incidents again.
+// Incidents that change nothing write nothing, so recoveries create no
+// Incident.
+func (s *IncidentService) write(ctx context.Context, node string, incidents []*incidentv1.Incident) error {
+	logger := klog.FromContext(ctx)
+
+	return retry.OnError(retry.DefaultRetry, func(err error) bool {
+		return apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err)
+	}, func() error {
+		incident := &v1alpha1.Incident{}
+
+		err := s.client.Get(ctx, client.ObjectKey{Name: node}, incident)
+		if apierrors.IsNotFound(err) {
+			incident = &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node}}
+			if !apply(&incident.Spec, node, incidents) {
+				return nil
+			}
+
+			if err := s.client.Create(ctx, incident); err != nil {
+				return err
+			}
+
+			logger.V(2).Info("Created Incident", "incident", node, "entries", summary(&incident.Spec))
+
+			return nil
+		}
+
+		if err != nil {
+			return err
+		}
+
+		if !apply(&incident.Spec, node, incidents) {
+			return nil
+		}
+
+		if err := s.client.Update(ctx, incident); err != nil {
+			return err
+		}
+
+		logger.V(2).Info("Updated Incident", "incident", node, "entries", summary(&incident.Spec))
+
+		return nil
+	})
 }

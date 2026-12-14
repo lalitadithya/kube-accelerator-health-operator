@@ -40,8 +40,19 @@ k8s_yaml(helm(
     ],
 ))
 
-# The incident gRPC API of the router is forwarded to localhost:50051.
-k8s_resource('router', port_forwards='50051:50051', resource_deps=['namespace'])
+# The incident gRPC API of the router is forwarded to localhost:50051. The
+# Incident CRD and the RBAC of the router are deployed with it.
+k8s_resource(
+    'router',
+    port_forwards='50051:50051',
+    objects=[
+        'incidents.accelerator-health.node.x-k8s.io:customresourcedefinition',
+        'router:serviceaccount',
+        '%s-router:clusterrole' % namespace,
+        '%s-router:clusterrolebinding' % namespace,
+    ],
+    resource_deps=['namespace'],
+)
 
 # The health check client: a DaemonSet on the worker nodes that reports the
 # health-check-client/incident annotation of its node to the router.

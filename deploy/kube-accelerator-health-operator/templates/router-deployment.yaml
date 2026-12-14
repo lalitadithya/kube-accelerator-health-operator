@@ -18,8 +18,8 @@ spec:
       labels:
         {{- include "kube-accelerator-health-operator.router.selectorLabels" . | nindent 8 }}
     spec:
-      # The router does not call the Kubernetes API yet.
-      automountServiceAccountToken: false
+      # The router writes the Incidents with the token of this service account.
+      serviceAccountName: router
       # Shutdown waits up to 20s for the requests in flight. The grace period
       # leaves margin over that, so SIGKILL does not cut the shutdown short.
       terminationGracePeriodSeconds: 30

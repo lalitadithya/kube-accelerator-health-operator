@@ -10,8 +10,8 @@ router:
   replicas: 1
   # The port of the incident gRPC API, on the container and on the Service.
   port: 50051
-  # The log verbosity of the router (--v). At 4 it logs every batch that it
-  # receives.
+  # The log verbosity of the router (--v). At 2 it logs each Incident that it
+  # writes, and at 4 every batch that it receives.
   logLevel: 2
   # Where the router runs. The development environment pins it to the control
   # plane node (see the Tiltfile).
