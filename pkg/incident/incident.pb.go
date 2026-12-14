@@ -27,7 +27,7 @@ const (
 type IncidentStatus int32
 
 const (
-	IncidentStatus_CRTICIAL IncidentStatus = 0
+	IncidentStatus_CRITICAL IncidentStatus = 0
 	IncidentStatus_WARNING  IncidentStatus = 1
 	IncidentStatus_RESOLVED IncidentStatus = 2
 )
@@ -35,12 +35,12 @@ const (
 // Enum value maps for IncidentStatus.
 var (
 	IncidentStatus_name = map[int32]string{
-		0: "CRTICIAL",
+		0: "CRITICAL",
 		1: "WARNING",
 		2: "RESOLVED",
 	}
 	IncidentStatus_value = map[string]int32{
-		"CRTICIAL": 0,
+		"CRITICAL": 0,
 		"WARNING":  1,
 		"RESOLVED": 2,
 	}
@@ -246,7 +246,7 @@ func (x *Incident) GetStatus() IncidentStatus {
 	if x != nil {
 		return x.Status
 	}
-	return IncidentStatus_CRTICIAL
+	return IncidentStatus_CRITICAL
 }
 
 func (x *Incident) GetRecoveryLadder() []*RecoveryStep {
@@ -475,7 +475,7 @@ const file_incident_proto_rawDesc = "" +
 	"\x05scope\x18\x01 \x01(\x0e2\x13.incident.ScopeTypeR\x05scope\x12)\n" +
 	"\x10suggested_action\x18\x02 \x01(\tR\x0fsuggestedAction*9\n" +
 	"\x0eIncidentStatus\x12\f\n" +
-	"\bCRTICIAL\x10\x00\x12\v\n" +
+	"\bCRITICAL\x10\x00\x12\v\n" +
 	"\aWARNING\x10\x01\x12\f\n" +
 	"\bRESOLVED\x10\x02*;\n" +
 	"\tScopeType\x12\n" +

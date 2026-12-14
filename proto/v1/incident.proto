@@ -48,7 +48,7 @@ message RecoveryStep {
 }
 
 enum IncidentStatus {
-  CRTICIAL = 0;
+  CRITICAL = 0;
   WARNING = 1;
   RESOLVED = 2;
 }
