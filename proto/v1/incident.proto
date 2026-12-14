@@ -1,0 +1,61 @@
+syntax = "proto3";
+package incident;
+
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/any.proto";
+
+option go_package = "github.com/lalitadithya/kube-accelerator-health-operator/pkg";
+
+service IncidentServiceV1 {
+  rpc Report(Incidents) returns (google.protobuf.Empty); 
+}
+
+message Incidents {
+  uint32 version = 1;
+  repeated Incident incidents = 2;
+}
+
+message Incident {
+  Impact impact = 1;
+
+  string agent = 2;
+  string reason = 3;
+
+  IncidentStatus status = 4;
+  repeated RecoveryStep recovery_ladder = 5;
+
+  map<string, google.protobuf.Any> measurements = 6;
+  google.protobuf.Timestamp start_timestamp_utc = 7;
+
+  repeated string validation_tests = 8;
+}
+
+message Impact {
+  ScopeType scope = 1;
+  string component_kind = 2;
+
+  oneof identifier {
+    string id = 3;
+    string name = 4;
+    string label = 5;
+  }
+}
+
+message RecoveryStep {
+  ScopeType scope = 1;
+  string suggested_action = 2;
+}
+
+enum IncidentStatus {
+  CRTICIAL = 0;
+  WARNING = 1;
+  RESOLVED = 2;
+}
+
+enum ScopeType {
+  DEVICE = 0;
+  NODE = 1;
+  NODE_GROUP = 2;
+  NONE = 4;
+}
