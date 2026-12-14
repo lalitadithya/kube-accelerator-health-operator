@@ -4,7 +4,7 @@
 // 	protoc        v6.33.4
 // source: incident.proto
 
-package pkg
+package incident
 
 import (
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
@@ -486,7 +486,7 @@ const file_incident_proto_rawDesc = "" +
 	"NODE_GROUP\x10\x02\x12\b\n" +
 	"\x04NONE\x10\x042J\n" +
 	"\x11IncidentServiceV1\x125\n" +
-	"\x06Report\x12\x13.incident.Incidents\x1a\x16.google.protobuf.EmptyB>Z<github.com/lalitadithya/kube-accelerator-health-operator/pkgb\x06proto3"
+	"\x06Report\x12\x13.incident.Incidents\x1a\x16.google.protobuf.EmptyBGZEgithub.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentb\x06proto3"
 
 var (
 	file_incident_proto_rawDescOnce sync.Once

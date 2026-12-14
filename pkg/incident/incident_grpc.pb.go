@@ -4,7 +4,7 @@
 // - protoc             v6.33.4
 // source: incident.proto
 
-package pkg
+package incident
 
 import (
 	context "context"
