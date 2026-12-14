@@ -1,62 +1,52 @@
 {{/*
-Expand the name of the chart.
-*/}}
-{{- define "kube-accelerator-health-operator.name" -}}
-{{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" }}
-{{- end }}
-
-{{/*
-Create a default fully qualified app name.
-We truncate at 63 chars because some Kubernetes name fields are limited to this (by the DNS naming spec).
-If release name contains chart name it will be used as a full name.
+The release name, followed by the chart name unless the release name contains
+it. Truncated at 63 characters, the limit of a DNS label.
 */}}
 {{- define "kube-accelerator-health-operator.fullname" -}}
-{{- if .Values.fullnameOverride }}
-{{- .Values.fullnameOverride | trunc 63 | trimSuffix "-" }}
-{{- else }}
-{{- $name := default .Chart.Name .Values.nameOverride }}
-{{- if contains $name .Release.Name }}
+{{- if contains .Chart.Name .Release.Name }}
 {{- .Release.Name | trunc 63 | trimSuffix "-" }}
 {{- else }}
-{{- printf "%s-%s" .Release.Name $name | trunc 63 | trimSuffix "-" }}
-{{- end }}
+{{- printf "%s-%s" .Release.Name .Chart.Name | trunc 63 | trimSuffix "-" }}
 {{- end }}
 {{- end }}
 
 {{/*
-Create chart name and version as used by the chart label.
-*/}}
-{{- define "kube-accelerator-health-operator.chart" -}}
-{{- printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
-{{- end }}
-
-{{/*
-Common labels
+Labels of every object of the release.
 */}}
 {{- define "kube-accelerator-health-operator.labels" -}}
-helm.sh/chart: {{ include "kube-accelerator-health-operator.chart" . }}
+helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
 {{ include "kube-accelerator-health-operator.selectorLabels" . }}
-{{- if .Chart.AppVersion }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
-{{- end }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end }}
 
 {{/*
-Selector labels
+Selector labels of every object of the release.
 */}}
 {{- define "kube-accelerator-health-operator.selectorLabels" -}}
-app.kubernetes.io/name: {{ include "kube-accelerator-health-operator.name" . }}
+app.kubernetes.io/name: {{ .Chart.Name }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
 {{/*
-Create the name of the service account to use
+The name of the router objects.
 */}}
-{{- define "kube-accelerator-health-operator.serviceAccountName" -}}
-{{- if .Values.serviceAccount.create }}
-{{- default (include "kube-accelerator-health-operator.fullname" .) .Values.serviceAccount.name }}
-{{- else }}
-{{- default "default" .Values.serviceAccount.name }}
+{{- define "kube-accelerator-health-operator.router.name" -}}
+{{- include "kube-accelerator-health-operator.fullname" . | trunc 56 | trimSuffix "-" }}-router
 {{- end }}
+
+{{/*
+Labels of the router objects.
+*/}}
+{{- define "kube-accelerator-health-operator.router.labels" -}}
+{{ include "kube-accelerator-health-operator.labels" . }}
+app.kubernetes.io/component: router
+{{- end }}
+
+{{/*
+Selector labels of the router objects.
+*/}}
+{{- define "kube-accelerator-health-operator.router.selectorLabels" -}}
+{{ include "kube-accelerator-health-operator.selectorLabels" . }}
+app.kubernetes.io/component: router
 {{- end }}

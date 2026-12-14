@@ -1,0 +1,62 @@
+# The router: the entry point of the accelerator health pipeline. Knowledge
+# plugins report incidents to it over gRPC. It runs in development mode: it
+# serves the gRPC API in plaintext.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "kube-accelerator-health-operator.router.name" . }}
+  labels:
+    {{- include "kube-accelerator-health-operator.router.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.router.replicas }}
+  selector:
+    matchLabels:
+      {{- include "kube-accelerator-health-operator.router.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "kube-accelerator-health-operator.router.selectorLabels" . | nindent 8 }}
+    spec:
+      # The router does not call the Kubernetes API yet.
+      automountServiceAccountToken: false
+      # Shutdown waits up to 20s for the requests in flight. The grace period
+      # leaves margin over that, so SIGKILL does not cut the shutdown short.
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: router
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - /router
+          args:
+            - --tls-insecure-development-mode
+            - --secure-port={{ .Values.router.port }}
+            - --v={{ .Values.router.logLevel }}
+          ports:
+            - name: grpc
+              containerPort: {{ .Values.router.port }}
+              protocol: TCP
+          # The router serves no health endpoint yet, so the probes check that
+          # the gRPC port accepts connections.
+          readinessProbe:
+            tcpSocket:
+              port: grpc
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: grpc
+            periodSeconds: 20
+          securityContext:
+            runAsUser: 65532
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          {{- with .Values.router.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}

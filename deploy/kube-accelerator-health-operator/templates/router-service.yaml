@@ -1,0 +1,17 @@
+# The in-cluster address of the router: knowledge plugins report incidents to
+# <name>.<namespace>.svc:<port>.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "kube-accelerator-health-operator.router.name" . }}
+  labels:
+    {{- include "kube-accelerator-health-operator.router.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "kube-accelerator-health-operator.router.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: grpc
+      port: {{ .Values.router.port }}
+      targetPort: grpc
+      protocol: TCP
