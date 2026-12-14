@@ -107,4 +107,6 @@ other ctlptl clusters can share it.
 | `make tilt-up` | Build and deploy, then redeploy on every change |
 | `make tilt-down` | Delete what Tilt deployed |
 | `make tilt-ci` | Build and deploy once, and wait until everything is ready |
-| `make gen` | Generate the Go code of `proto/v1/incident.proto` |
+| `make gen` | Generate the Go code of `proto/v1/incident.proto`, and the deepcopy functions and the CRDs of the API types |
+| `make deepcopy` | Generate the deepcopy functions of the API types in `apis/` with controller-gen |
+| `make crds` | Generate the CRDs of the API types in `apis/` into `deploy/kube-accelerator-health-operator/crds`, which Helm installs before the chart |

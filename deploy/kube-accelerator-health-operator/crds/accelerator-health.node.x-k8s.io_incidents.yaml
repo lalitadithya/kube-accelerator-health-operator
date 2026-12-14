@@ -1,0 +1,222 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: incidents.accelerator-health.node.x-k8s.io
+spec:
+  group: accelerator-health.node.x-k8s.io
+  names:
+    kind: Incident
+    listKind: IncidentList
+    plural: incidents
+    singular: incident
+  scope: Cluster
+  versions:
+  - name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Incident is the open failures of an entity: a node or a node group. The
+          router builds it from the reports of the health checks, the analyzers and
+          the validators, and writes its spec. The stages of the pipeline report how
+          far they are in its status.
+
+          There is at most one Incident for each node or node group, and its failures
+          are aggregated at the scope of their remediation: when a node needs a
+          recovery, the device failures are dropped, and when all the nodes of a node
+          group failed, the Incident is of the node group.
+
+          An Incident is deleted when all its entities are unquarantined after it is
+          resolved, 7 days after all its entities were unquarantined by hand, or after
+          14 days with no activity. Node conditions keep the health of the nodes for
+          dashboards and alerts.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: Spec is the open failures. Only the router writes it.
+            properties:
+              incidents:
+                description: |-
+                  Incidents are the failures of the entity. Their type follows the scope
+                  of the remediation, so an Incident holds the entries of one scope:
+                  device, node or node group.
+                items:
+                  description: IncidentEntry is one failure of the entity of an Incident.
+                  properties:
+                    impact:
+                      description: |-
+                        Impact is the impacted entities. The number of entities that can fail
+                        on a node is capped.
+                      items:
+                        description: |-
+                          Impact is one impacted entity of a failure, and the recovery that the
+                          reporters suggest for it.
+                        properties:
+                          reasons:
+                            description: |-
+                              Reasons are the reasons of the failure that the reporters gave, in
+                              PascalCase, for example ThermalLimitReached.
+                            items:
+                              type: string
+                            type: array
+                          recoveryLadder:
+                            description: RecoveryLadder is the suggested recovery
+                              steps, in order of preference.
+                            items:
+                              description: RecoveryStep is one step of a recovery
+                                ladder.
+                              properties:
+                                action:
+                                  description: Action is the suggested recovery action,
+                                    for example RESET or REBOOT.
+                                  type: string
+                                scope:
+                                  description: |-
+                                    Scope is the scope of the recovery. It can differ from the scope of the
+                                    impact.
+                                  enum:
+                                  - DEVICE
+                                  - NODE
+                                  - NODE_GROUP
+                                  - NONE
+                                  type: string
+                              type: object
+                            type: array
+                          selector:
+                            description: Selector selects the impacted entity.
+                            properties:
+                              kind:
+                                description: |-
+                                  Kind is the kind of the entity: a device kind such as GPU, Node, or
+                                  NodeGroup.
+                                type: string
+                              match:
+                                description: |-
+                                  Match identifies the entity of its kind: the PCI address of a device,
+                                  the name of a node, or the label of a node group, such as rack=rack-10.
+                                type: string
+                            required:
+                            - kind
+                            type: object
+                        required:
+                        - selector
+                        type: object
+                      type: array
+                    message:
+                      description: Message is a human-readable description of the
+                        failure.
+                      type: string
+                    status:
+                      description: |-
+                        Status is True while the failure is open, False when it is resolved, and
+                        Unknown when it cannot be told.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: Type is the kind of failure.
+                      enum:
+                      - DeviceFailed
+                      - DeviceDegraded
+                      - NodeFailed
+                      - NodeDegraded
+                      - NodeGroupFailed
+                      - NodeGroupDegraded
+                      type: string
+                  required:
+                  - status
+                  - type
+                  type: object
+                type: array
+            type: object
+          status:
+            description: Status is how far the pipeline is.
+            properties:
+              conditions:
+                description: |-
+                  Conditions are the stages of the pipeline: Quarantined, Drained,
+                  Remediated and Revalidated.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

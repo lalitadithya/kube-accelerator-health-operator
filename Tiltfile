@@ -25,7 +25,7 @@ k8s_resource(new_name='namespace', objects=['%s:namespace' % namespace])
 docker_build(
     'kube-accelerator-health-operator',
     '.',
-    only=['Dockerfile', 'go.mod', 'go.sum', 'cmd', 'pkg', 'proto'],
+    only=['Dockerfile', 'go.mod', 'go.sum', 'apis', 'cmd', 'pkg', 'proto'],
 )
 
 k8s_yaml(helm(

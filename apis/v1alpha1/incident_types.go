@@ -1,0 +1,200 @@
+package v1alpha1
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// IncidentType is the kind of failure of an incident entry. It follows the
+// scope of the remediation.
+// +kubebuilder:validation:Enum=DeviceFailed;DeviceDegraded;NodeFailed;NodeDegraded;NodeGroupFailed;NodeGroupDegraded
+type IncidentType string
+
+const (
+	IncidentTypeDeviceFailed      IncidentType = "DeviceFailed"
+	IncidentTypeDeviceDegraded    IncidentType = "DeviceDegraded"
+	IncidentTypeNodeFailed        IncidentType = "NodeFailed"
+	IncidentTypeNodeDegraded      IncidentType = "NodeDegraded"
+	IncidentTypeNodeGroupFailed   IncidentType = "NodeGroupFailed"
+	IncidentTypeNodeGroupDegraded IncidentType = "NodeGroupDegraded"
+)
+
+// ScopeType is the scope of a recovery step: the entity that it acts on.
+// +kubebuilder:validation:Enum=DEVICE;NODE;NODE_GROUP;NONE
+type ScopeType string
+
+const (
+	// ScopeDevice is a single device of a node.
+	ScopeDevice ScopeType = "DEVICE"
+	// ScopeNode is a whole node.
+	ScopeNode ScopeType = "NODE"
+	// ScopeNodeGroup is a group of nodes that act together, such as a rack.
+	ScopeNodeGroup ScopeType = "NODE_GROUP"
+	// ScopeNone is no entity.
+	ScopeNone ScopeType = "NONE"
+)
+
+// The condition types of an Incident, one for each stage of the pipeline.
+const (
+	// ConditionQuarantined reports the quarantine: a DRA device taint, or a
+	// cordon or a taint of the Node.
+	ConditionQuarantined = "Quarantined"
+	// ConditionDrained reports the drain of the workloads.
+	ConditionDrained = "Drained"
+	// ConditionRemediated reports the remediation.
+	ConditionRemediated = "Remediated"
+	// ConditionRevalidated reports the validation after the remediation.
+	ConditionRevalidated = "Revalidated"
+)
+
+// The reasons of the conditions of an Incident.
+const (
+	// ReasonSucceeded is the reason of a stage that completed: the quarantine
+	// was applied, or the drain, the remediation or the validation completed.
+	ReasonSucceeded = "Succeeded"
+	// ReasonInProgress is the reason of a stage in progress: the node is being
+	// drained, the remediation is in progress, or a ValidationRequest was
+	// created and the validation started.
+	ReasonInProgress = "InProgress"
+	// ReasonCancelled is the reason of every stage after an operator removed
+	// the quarantine by hand.
+	ReasonCancelled = "Cancelled"
+	// ReasonPaused is the reason of a stage that waits: the incident is
+	// resolved, but the quarantine stays until the node completes validation
+	// (Quarantined), or the validation waits until the node meets the
+	// readiness criteria (Revalidated).
+	ReasonPaused = "Paused"
+	// ReasonUnquarantined is the reason of Quarantined after the quarantine
+	// that was applied is removed.
+	ReasonUnquarantined = "Unquarantined"
+	// ReasonReleased is the reason of Remediated after the node is released to
+	// the remediation controller.
+	ReasonReleased = "Released"
+	// ReasonFailed is the reason of a stage that failed: the remediation
+	// controller reported a failure, or the validation failed.
+	ReasonFailed = "Failed"
+)
+
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:resource:scope=Cluster
+
+// Incident is the open failures of an entity: a node or a node group. The
+// router builds it from the reports of the health checks, the analyzers and
+// the validators, and writes its spec. The stages of the pipeline report how
+// far they are in its status.
+//
+// There is at most one Incident for each node or node group, and its failures
+// are aggregated at the scope of their remediation: when a node needs a
+// recovery, the device failures are dropped, and when all the nodes of a node
+// group failed, the Incident is of the node group.
+//
+// An Incident is deleted when all its entities are unquarantined after it is
+// resolved, 7 days after all its entities were unquarantined by hand, or after
+// 14 days with no activity. Node conditions keep the health of the nodes for
+// dashboards and alerts.
+type Incident struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	// Spec is the open failures. Only the router writes it.
+	// +optional
+	Spec IncidentSpec `json:"spec,omitempty"`
+
+	// Status is how far the pipeline is.
+	// +optional
+	Status IncidentStatus `json:"status,omitempty"`
+}
+
+// IncidentSpec is the open failures of the entity of an Incident.
+type IncidentSpec struct {
+	// Incidents are the failures of the entity. Their type follows the scope
+	// of the remediation, so an Incident holds the entries of one scope:
+	// device, node or node group.
+	// +optional
+	Incidents []IncidentEntry `json:"incidents,omitempty"`
+}
+
+// IncidentEntry is one failure of the entity of an Incident.
+type IncidentEntry struct {
+	// Type is the kind of failure.
+	// +required
+	Type IncidentType `json:"type"`
+
+	// Status is True while the failure is open, False when it is resolved, and
+	// Unknown when it cannot be told.
+	// +kubebuilder:validation:Enum=True;False;Unknown
+	// +required
+	Status metav1.ConditionStatus `json:"status"`
+
+	// Message is a human-readable description of the failure.
+	// +optional
+	Message string `json:"message,omitempty"`
+
+	// Impact is the impacted entities. The number of entities that can fail
+	// on a node is capped.
+	// +optional
+	Impact []Impact `json:"impact,omitempty"`
+}
+
+// Impact is one impacted entity of a failure, and the recovery that the
+// reporters suggest for it.
+type Impact struct {
+	// Selector selects the impacted entity.
+	// +required
+	Selector EntitySelector `json:"selector"`
+
+	// RecoveryLadder is the suggested recovery steps, in order of preference.
+	// +optional
+	RecoveryLadder []RecoveryStep `json:"recoveryLadder,omitempty"`
+
+	// Reasons are the reasons of the failure that the reporters gave, in
+	// PascalCase, for example ThermalLimitReached.
+	// +optional
+	Reasons []string `json:"reasons,omitempty"`
+}
+
+// EntitySelector selects an entity: a device, a node or a node group.
+type EntitySelector struct {
+	// Kind is the kind of the entity: a device kind such as GPU, Node, or
+	// NodeGroup.
+	// +required
+	Kind string `json:"kind"`
+
+	// Match identifies the entity of its kind: the PCI address of a device,
+	// the name of a node, or the label of a node group, such as rack=rack-10.
+	// +optional
+	Match string `json:"match,omitempty"`
+}
+
+// RecoveryStep is one step of a recovery ladder.
+type RecoveryStep struct {
+	// Scope is the scope of the recovery. It can differ from the scope of the
+	// impact.
+	// +optional
+	Scope ScopeType `json:"scope,omitempty"`
+
+	// Action is the suggested recovery action, for example RESET or REBOOT.
+	// +optional
+	Action string `json:"action,omitempty"`
+}
+
+// IncidentStatus is how far the pipeline is with an Incident. Each stage of
+// the pipeline sets its own condition.
+type IncidentStatus struct {
+	// Conditions are the stages of the pipeline: Quarantined, Drained,
+	// Remediated and Revalidated.
+	// +listType=map
+	// +listMapKey=type
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+
+// IncidentList is a list of Incidents.
+type IncidentList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+
+	Items []Incident `json:"items"`
+}
