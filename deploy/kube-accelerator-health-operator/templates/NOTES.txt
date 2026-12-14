@@ -1,7 +1,7 @@
 The router serves the incident gRPC API in plaintext (development mode) at:
 
-  {{ include "kube-accelerator-health-operator.router.name" . }}.{{ .Release.Namespace }}.svc:{{ .Values.router.port }}
+  router.{{ .Release.Namespace }}.svc:{{ .Values.router.port }}
 
 It writes every batch of incidents that it receives to its stdout:
 
-  kubectl logs --namespace {{ .Release.Namespace }} deployment/{{ include "kube-accelerator-health-operator.router.name" . }} --follow
+  kubectl logs --namespace {{ .Release.Namespace }} deployment/router --follow

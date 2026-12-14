@@ -1,0 +1,87 @@
+# The health check client of the development environment: a DaemonSet on the
+# worker nodes that reports the health-check-client/incident annotation of its
+# node to the router. It reads its own Node, so it can get, list and watch
+# Nodes.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: health-check-client
+  namespace: kube-accelerator-health-operator
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: health-check-client
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: health-check-client
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: health-check-client
+subjects:
+  - kind: ServiceAccount
+    name: health-check-client
+    namespace: kube-accelerator-health-operator
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: health-check-client
+  namespace: kube-accelerator-health-operator
+  labels:
+    app.kubernetes.io/name: health-check-client
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: health-check-client
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: health-check-client
+    spec:
+      serviceAccountName: health-check-client
+      # The worker nodes only: the router runs on the control plane node.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: node-role.kubernetes.io/control-plane
+                    operator: DoesNotExist
+      containers:
+        - name: health-check-client
+          image: health-check-client
+          imagePullPolicy: IfNotPresent
+          command:
+            - /health-check-client
+          args:
+            - --router-address=router.kube-accelerator-health-operator.svc:50051
+            - --v=2
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          securityContext:
+            runAsUser: 65532
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi

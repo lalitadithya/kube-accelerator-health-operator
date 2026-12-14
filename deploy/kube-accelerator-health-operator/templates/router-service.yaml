@@ -1,9 +1,9 @@
 # The in-cluster address of the router: knowledge plugins report incidents to
-# <name>.<namespace>.svc:<port>.
+# router.<namespace>.svc:<port>.
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "kube-accelerator-health-operator.router.name" . }}
+  name: router
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "kube-accelerator-health-operator.router.labels" . | nindent 4 }}

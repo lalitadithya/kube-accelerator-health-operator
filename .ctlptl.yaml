@@ -1,5 +1,6 @@
 # The local development cluster: kind, with a local registry that Tilt pushes
-# the images to. Create it with "make cluster-create".
+# the images to. The router runs on the control plane node, and the health
+# check client on each worker node. Create it with "make cluster-create".
 apiVersion: ctlptl.dev/v1alpha1
 kind: Registry
 name: ctlptl-registry
@@ -10,3 +11,8 @@ kind: Cluster
 product: kind
 name: kind-accelerator-health
 registry: ctlptl-registry
+kindV1Alpha4Cluster:
+  nodes:
+    - role: control-plane
+    - role: worker
+    - role: worker

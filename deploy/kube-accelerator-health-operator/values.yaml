@@ -1,8 +1,5 @@
 # The image that holds the router binary, built from the Dockerfile at the root
-# of the repository. On a kind cluster, build it and load it into the cluster:
-#
-#   docker build -t kube-accelerator-health-operator:dev .
-#   kind load docker-image kube-accelerator-health-operator:dev
+# of the repository. "make dev-env" builds it and deploys the chart with Tilt.
 image:
   repository: kube-accelerator-health-operator
   # Defaults to the appVersion of the chart.
@@ -16,6 +13,10 @@ router:
   # The log verbosity of the router (--v). At 4 it logs every batch that it
   # receives.
   logLevel: 2
+  # Where the router runs. The development environment pins it to the control
+  # plane node (see the Tiltfile).
+  nodeSelector: {}
+  tolerations: []
   resources:
     requests:
       cpu: 50m
