@@ -1,6 +1,6 @@
-# The lifecycle controller: the lifecycle stage of the pipeline. It reconciles
-# the ValidationRequests, the new Nodes and the pods of the gangs, and serves the
-# preflight webhook.
+# The lifecycle controller: the lifecycle stage of the pipeline. It runs the
+# tests of the ValidationRequests in the namespace of the release, reconciles
+# the new Nodes and the pods of the gangs, and serves the preflight webhook.
 # Its replicas elect a leader, which runs the controllers; each replica serves
 # the webhook. No MutatingWebhookConfiguration sends pods to the webhook yet,
 # and without a certificate the webhook server serves a self-signed one.
@@ -45,6 +45,7 @@ spec:
             - --health-probe-bind-address=:{{ .Values.lifecycle.healthPort }}
             - --webhook-bind-address=:{{ .Values.lifecycle.webhookPort }}
             - --leader-elect-resource-namespace={{ .Release.Namespace }}
+            - --test-namespace={{ .Release.Namespace }}
             - --v={{ .Values.lifecycle.logLevel }}
           ports:
             - name: metrics

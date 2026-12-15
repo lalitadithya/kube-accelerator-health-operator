@@ -29,6 +29,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/lifecycle/app/options"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/gang"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/validation"
 )
 
 // gracefulShutdownTimeout bounds the wait for the reconciles in flight at
@@ -46,6 +47,14 @@ type Config struct {
 	// WebhookServer serves the admission webhooks. It is nil when
 	// --webhook-bind-address is 0.
 	WebhookServer webhook.Server
+
+	// Tests are the ValidationTests, which the lifecycle controller reads
+	// once, when it starts.
+	Tests *validation.Tests
+
+	// TestCache holds the resources of the validation tests, in the namespace
+	// of the tests only.
+	TestCache cache.Cache
 }
 
 type completedConfig struct {
@@ -54,6 +63,10 @@ type completedConfig struct {
 	Manager ctrl.Manager
 
 	WebhookServer webhook.Server
+
+	Tests *validation.Tests
+
+	TestCache cache.Cache
 }
 
 // CompletedConfig is a Config that Complete has filled in.
@@ -70,13 +83,19 @@ func (c *Config) Complete() (CompletedConfig, error) {
 		Manager: c.Manager,
 
 		WebhookServer: c.WebhookServer,
+
+		Tests: c.Tests,
+
+		TestCache: c.TestCache,
 	}}, nil
 }
 
 // NewConfig creates all the resources for running the lifecycle controller,
 // but runs none of them: the manager, with its client, its cache and its
-// endpoints, and the webhook server.
-func NewConfig(opts options.CompletedOptions) (*Config, error) {
+// endpoints, the webhook server, and the cache of the resources of the tests.
+// It reads the ValidationTests, once, and fails when a test is not correct,
+// so that the controller does not start with a test that it cannot read.
+func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, error) {
 	restConfig, err := restConfig(opts.Kubeconfig)
 	if err != nil {
 		return nil, err
@@ -158,10 +177,36 @@ func NewConfig(opts options.CompletedOptions) (*Config, error) {
 		}
 	}
 
+	// The validation controller creates the resources of the tests in one
+	// namespace, so their informers watch only that namespace. They are in a
+	// cache of their own because the cache of the manager watches the pods of
+	// all namespaces, with only the fields that the gang controller reads.
+	testCache, err := cache.New(restConfig, cache.Options{
+		HTTPClient:        mgr.GetHTTPClient(),
+		Scheme:            scheme,
+		Mapper:            mgr.GetRESTMapper(),
+		DefaultNamespaces: map[string]cache.Config{opts.TestNamespace: {}},
+		DefaultTransform:  cache.TransformStripManagedFields(),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create the cache of the test resources: %w", err)
+	}
+
+	if err := mgr.Add(testCache); err != nil {
+		return nil, fmt.Errorf("failed to add the cache of the test resources: %w", err)
+	}
+
+	tests, err := validation.LoadTests(ctx, mgr.GetAPIReader(), mgr.GetRESTMapper())
+	if err != nil {
+		return nil, err
+	}
+
 	return &Config{
 		Options:       opts,
 		Manager:       mgr,
 		WebhookServer: webhookServer,
+		Tests:         tests,
+		TestCache:     testCache,
 	}, nil
 }
 

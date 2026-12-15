@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/client-go/tools/leaderelection/resourcelock"
 	componentbasevalidation "k8s.io/component-base/config/validation"
@@ -22,11 +24,27 @@ func (o CompletedOptions) Validate() []error {
 		errs = append(errs, fmt.Errorf("--kube-api-burst must be positive, got %d", o.KubeAPIBurst))
 	}
 
+	errs = append(errs, o.validateTestNamespace()...)
 	errs = append(errs, validateBindAddress("--metrics-bind-address", o.MetricsBindAddress)...)
 	errs = append(errs, validateBindAddress("--health-probe-bind-address", o.HealthProbeBindAddress)...)
 	errs = append(errs, o.WebhookServing.Validate()...)
 
 	return append(errs, o.validateLeaderElection()...)
+}
+
+// validateTestNamespace checks the namespace of the resources of the tests.
+// Outside a pod, nothing sets it.
+func (o CompletedOptions) validateTestNamespace() []error {
+	if o.TestNamespace == "" {
+		return []error{errors.New("--test-namespace is required outside a pod")}
+	}
+
+	if msgs := validation.IsDNS1123Label(o.TestNamespace); len(msgs) != 0 {
+		return []error{fmt.Errorf("--test-namespace %q is not a namespace name: %s", o.TestNamespace,
+			strings.Join(msgs, ", "))}
+	}
+
+	return nil
 }
 
 // validateLeaderElection checks the leader election as the core components do.

@@ -79,11 +79,14 @@ type ValidationTestSpec struct {
 	//
 	// A batch/v1 Job, or a v1 Pod for the tests before and after a workload,
 	// the core runs: it sets the nodes of the run and the time limit of the
-	// run, and applies the patch of the plugin to the pods. A test container
-	// exits 0 when the test passes, 1 when it fails, and 2 when it cannot
-	// tell. Any other exit code fails the test. The container can write its
-	// result as JSON to its termination message: an errorCode, metrics, and a
-	// message.
+	// run, and applies the patch of the plugin to the pods. The pod runs once
+	// on its node: the core sets nodeName, restartPolicy Never, backoffLimit 0
+	// for a Job, activeDeadlineSeconds to the timeout, a toleration of every
+	// NoExecute taint, and the priorityClassName of the request. A test
+	// container exits 0 when the test passes, 1 when it fails, and 2 when it
+	// cannot tell. Any other exit code fails the test. The container can write
+	// its result as JSON to its termination message: an errorCode, metrics,
+	// and a message.
 	//
 	// Any other kind is the custom resource of a Kubernetes-native test
 	// runner, such as the Certification of NVCRE. The core writes the names

@@ -28,12 +28,17 @@ The pipeline has four components:
 The quarantine controller, the drainer, and the remediation controller record
 their progress in the status of the `Incident`.
 
-The **lifecycle controller** tests nodes outside of a failure, as the
-LifecyclePolicies tell. It will run the tests of the ValidationRequests, and
-request tests for the nodes that join the cluster. Its webhook server will add
-preflight checks to the pods of workloads before they start. It will find the
-pods of each workload that start together, with the scheduler that the
-LifecyclePolicies give. In this prototype, it only writes logs.
+The **lifecycle controller** tests nodes outside of a failure. It runs the
+tests of each ValidationRequest on the nodes of the request. Then it records
+the results in the status of the request. A ValidationTest gives the workload
+of a test. The lifecycle controller runs a Job or a Pod itself. A test runner,
+such as NVCRE, runs its own custom resource.
+
+The lifecycle controller will also request tests for the nodes that join the
+cluster, as the LifecyclePolicies tell. Its webhook server will add preflight
+checks to the pods of workloads before they start. It will find the pods of
+each workload that start together, with the scheduler that the
+LifecyclePolicies give.
 
 The router receives incidents through the `IncidentServiceV1` API in
 [`proto/v1/incident.proto`](proto/v1/incident.proto).
@@ -52,10 +57,17 @@ The router receives incidents through the `IncidentServiceV1` API in
   of a failure. It does not apply a time limit to a RemediationRequest.
 - This project has no remediation plugin, and no component tests a node after
   its repair.
-- The lifecycle controller does not read the LifecyclePolicies. It does not
-  run the tests of a ValidationRequest, and it does not request tests for new
-  nodes. Its webhook server admits all pods without changes, and no webhook
-  configuration sends pods to it.
+- The lifecycle controller does not read the LifecyclePolicies, and it does
+  not request tests for new nodes. Its webhook server admits all pods without
+  changes, and no webhook configuration sends pods to it.
+- The lifecycle controller runs each test on one node at a time. It does not
+  test node groups, and it does not call plugins. A request for a node group,
+  or for a test with a plugin, fails. The outcome of the test is `Unknown`. A
+  test that needs two or more nodes in a run follows its `batchFailurePolicy`.
+- Two ValidationRequests can run tests on the same node at the same time.
+- The lifecycle controller does not use the fields `publishIncident`,
+  `localizeFaults`, and `localizeBy` of a ValidationRequest. A failed test
+  does not cause a quarantine.
 - No component removes a quarantine. To return a node to service, uncordon the
   node manually.
 
@@ -82,8 +94,9 @@ The examples of the policies and of the tests use the default configuration of
 
 The policies hold all of the configuration of the pipeline. If a policy does
 not specify an action, the pipeline does not do it. The controllers read their
-policies only when they start. After you change a policy, restart the
-controller that uses the policy.
+policies only when they start. The lifecycle controller also reads the
+ValidationTests only when it starts. After you change a policy or a test,
+restart the controller that uses it.
 
 ## Development environment
 
@@ -458,6 +471,175 @@ kubectl delete incident accelerator-health-worker
 kubectl uncordon accelerator-health-worker
 kubectl label node accelerator-health-worker example.com/pool-
 kubectl delete namespace training-demo
+```
+
+### Test a node
+
+In this procedure, the lifecycle controller runs a test on the node
+`accelerator-health-worker2`. It runs the test as a Job on the node. Then it
+records the result in a `ValidationRequest`.
+
+#### 1. Create a test
+
+Create the ValidationTest `node-smoke-test`. Its container writes a result to
+its termination message, and the result has the metric `busbw_gbps`. The test
+passes when the container exits with code 0 and the metric is 400 or more.
+
+```bash
+kubectl apply -f - <<'EOF'
+apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+kind: ValidationTest
+metadata:
+  name: node-smoke-test
+spec:
+  template:
+    apiVersion: batch/v1
+    kind: Job
+    spec:
+      template:
+        spec:
+          containers:
+          - name: test
+            image: busybox
+            command:
+            - sh
+            - -c
+            - echo '{"metrics":{"busbw_gbps":"412.5"},"message":"The test passed"}' > /dev/termination-log
+  passIf: double(status.metrics.busbw_gbps) >= 400.0
+  timeout: 5m
+EOF
+```
+
+The lifecycle controller reads the ValidationTests only when it starts. Restart
+the lifecycle controller, and wait until the new pod is ready:
+
+```bash
+kubectl -n kube-accelerator-health-operator rollout restart deployment/lifecycle
+kubectl -n kube-accelerator-health-operator rollout status deployment/lifecycle
+```
+
+#### 2. Request the test
+
+Create a `ValidationRequest` for the test on the node:
+
+```bash
+kubectl apply -f - <<'EOF'
+apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+kind: ValidationRequest
+metadata:
+  name: worker2-smoke-test
+spec:
+  targets:
+  - name: accelerator-health-worker2
+  tests:
+  - node-smoke-test
+EOF
+```
+
+#### 3. Monitor the test
+
+Monitor the phase of the request:
+
+```bash
+kubectl get validationrequest worker2-smoke-test --watch
+```
+
+After some seconds, the phase changes from `Running` to `Succeeded`:
+
+```text
+NAME                 TRIGGER    PHASE       AGE
+worker2-smoke-test   OnDemand   Running     1s
+worker2-smoke-test   OnDemand   Succeeded   5s
+```
+
+Show the status of the request:
+
+```bash
+kubectl get validationrequest worker2-smoke-test -o yaml
+```
+
+The status shows the attempt of the test, and the result:
+
+```yaml
+status:
+  completionTime: "2026-12-15T13:24:09Z"
+  phase: Succeeded
+  results:
+  - message: The test passed
+    metrics:
+      busbw_gbps: "412.5"
+    outcome: Passed
+    target: accelerator-health-worker2
+    test: node-smoke-test
+  startTime: "2026-12-15T13:24:05Z"
+  testGroups:
+  - attempts:
+    - endTime: "2026-12-15T13:24:09Z"
+      objectName: worker2-smoke-test-node-smoke-test-group-1-1
+      phase: Succeeded
+      startTime: "2026-12-15T13:24:05Z"
+    name: node-smoke-test-group-1
+    nodes:
+    - accelerator-health-worker2
+    phase: Succeeded
+    target: accelerator-health-worker2
+    tests:
+    - node-smoke-test
+```
+
+The lifecycle controller deletes the Job of the attempt after it records the
+result.
+
+The exit code of the test container gives the outcome of the test. The code 0
+gives `Passed`, 1 gives `Failed`, and 2 gives `Unknown`. Other codes give
+`Failed`. If an attempt fails, the lifecycle controller tries again, as many
+times as the `retries` of the test. An attempt that takes longer than the
+`timeout` of the test fails with the reason `TestTimeout`.
+
+#### Use a test runner
+
+A test runner is a controller that runs tests from its own custom resource. An
+example is NVCRE. The ValidationTest `nccl-all-reduce` in
+[`validationtest.yaml`](examples/validationtest.yaml) uses NVCRE. The lifecycle
+controller creates the custom resource in its namespace, with the names of the
+nodes at `nodesPath`. Then it reads the outcome from the conditions of the
+resource.
+
+The lifecycle controller must have access to the custom resource. To give
+access, create a ClusterRole with the label
+`accelerator-health.node.x-k8s.io/aggregate-to-lifecycle: "true"`. The Helm
+chart gives the rules of this ClusterRole to the lifecycle controller, in its
+namespace only. This example gives access to the Certifications of NVCRE:
+
+```bash
+kubectl apply -f - <<'EOF'
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: nvcre-test-runner
+  labels:
+    accelerator-health.node.x-k8s.io/aggregate-to-lifecycle: "true"
+rules:
+- apiGroups:
+  - nvcre.nvidia.com
+  resources:
+  - certifications
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - delete
+EOF
+```
+
+#### Delete the test
+
+Delete the request and the test:
+
+```bash
+kubectl delete validationrequest worker2-smoke-test
+kubectl delete validationtest node-smoke-test
 ```
 
 ### Delete the environment

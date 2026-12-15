@@ -23,15 +23,22 @@ type CompletedOptions struct {
 
 // Complete sets the defaults of Options that depend on the environment. It is
 // called after the flags are parsed. In a pod, the lease of the leader
-// election is in the namespace of the pod, unless a flag sets it.
+// election and the resources of the validation tests are in the namespace of
+// the pod, unless a flag sets them.
 func (o *Options) Complete(_ context.Context) (CompletedOptions, error) {
 	if o == nil {
 		return CompletedOptions{completedOptions: &completedOptions{}}, nil
 	}
 
-	if o.LeaderElection.ResourceNamespace == "" {
-		if namespace, err := os.ReadFile(inClusterNamespaceFile); err == nil {
-			o.LeaderElection.ResourceNamespace = strings.TrimSpace(string(namespace))
+	if namespace, err := os.ReadFile(inClusterNamespaceFile); err == nil {
+		podNamespace := strings.TrimSpace(string(namespace))
+
+		if o.LeaderElection.ResourceNamespace == "" {
+			o.LeaderElection.ResourceNamespace = podNamespace
+		}
+
+		if o.TestNamespace == "" {
+			o.TestNamespace = podNamespace
 		}
 	}
 

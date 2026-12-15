@@ -41,9 +41,10 @@ validation of the nodes that join the cluster, and adds preflight checks to
 the pods of the workloads. It merges the lifecycle-manager and the preflight
 of NVSentinel.
 
-This prototype reconciles the ValidationRequests, the new Nodes and the pods of
-the gangs, and only logs them. Its webhook server serves the preflight webhook,
-which admits each pod unchanged.`,
+This prototype runs the tests of the ValidationRequests, each on one node at a
+time, and records their results. It reads the ValidationTests once, when it
+starts. It only logs the new Nodes and the pods of the gangs. Its webhook
+server serves the preflight webhook, which admits each pod unchanged.`,
 
 		// stop printing usage when the command errors
 		SilenceUsage: true,
@@ -110,7 +111,7 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 	// controller-runtime logs through this logger.
 	ctrllog.SetLogger(klog.NewKlogr())
 
-	config, err := NewConfig(opts)
+	config, err := NewConfig(ctx, opts)
 	if err != nil {
 		return err
 	}
@@ -120,7 +121,7 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 		return err
 	}
 
-	if err := CreateControllers(completed); err != nil {
+	if err := CreateControllers(ctx, completed); err != nil {
 		return err
 	}
 
@@ -128,11 +129,15 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 }
 
 // CreateControllers registers the controllers of the lifecycle stage with the
-// manager: the validation controller, which reconciles the ValidationRequests,
-// the new node controller, and the gang controller of the preflight checks. It
-// registers the preflight webhook on the webhook server, when the server runs.
-func CreateControllers(config CompletedConfig) error {
-	if err := validation.NewReconciler(config.Manager.GetClient()).SetupWithManager(config.Manager); err != nil {
+// manager: the validation controller, which runs the tests of the
+// ValidationRequests, the new node controller, and the gang controller of the
+// preflight checks. It registers the preflight webhook on the webhook server,
+// when the server runs.
+func CreateControllers(ctx context.Context, config CompletedConfig) error {
+	mgr := config.Manager
+
+	if err := validation.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), config.TestCache, mgr.GetScheme(),
+		config.Tests, config.Options.TestNamespace).SetupWithManager(ctx, mgr); err != nil {
 		return fmt.Errorf("failed to set up the %s controller: %w", validation.Name, err)
 	}
 

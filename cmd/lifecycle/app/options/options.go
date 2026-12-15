@@ -38,6 +38,10 @@ type Options struct {
 	// endpoints. 0 disables them.
 	HealthProbeBindAddress string
 
+	// TestNamespace is the namespace where the validation controller creates
+	// the resources of the tests. Empty uses the namespace of the pod.
+	TestNamespace string
+
 	// WebhookServing is the webhook server of the admission webhooks, such as
 	// the preflight webhook. It serves on every replica, not only on the
 	// leader.
@@ -81,6 +85,11 @@ func (o *Options) Flags() (fss cliflag.NamedFlagSets) {
 		"Path to the kubeconfig file of the cluster of the nodes. Empty uses the in-cluster configuration.")
 	fs.Float32Var(&o.KubeAPIQPS, "kube-api-qps", o.KubeAPIQPS, "QPS to use while talking with the API server.")
 	fs.IntVar(&o.KubeAPIBurst, "kube-api-burst", o.KubeAPIBurst, "Burst to use while talking with the API server.")
+
+	fs = fss.FlagSet("validation")
+	fs.StringVar(&o.TestNamespace, "test-namespace", o.TestNamespace,
+		"The namespace where the validation controller creates the resources of the validation tests: the Jobs, "+
+			"the Pods and the custom resources of the test runners. Empty uses the namespace of the pod.")
 
 	fs = fss.FlagSet("serving")
 	fs.StringVar(&o.MetricsBindAddress, "metrics-bind-address", o.MetricsBindAddress,

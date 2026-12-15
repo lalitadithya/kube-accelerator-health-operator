@@ -1,9 +1,11 @@
-// Package celrule evaluates the Incident and Node CEL rules of a policy.
+// Package celrule evaluates the Incident and Node CEL rules of a policy, and the
+// passIf expressions of the ValidationTests.
 //
 // An Incident rule reads "incident", which holds every field of one failure of an
 // Incident under its JSON name. A Node rule reads "node", the Node as unstructured
-// data. It is the celrule package of NVSentinel, with the failure of an Incident in
-// place of the HealthEvent, so a rule works the same in every stage that evaluates it.
+// data. A passIf expression reads "status", the result of a test. It is the celrule
+// package of NVSentinel, with the failure of an Incident in place of the
+// HealthEvent, so a rule works the same in every stage that evaluates it.
 package celrule
 
 import (
@@ -25,6 +27,9 @@ const (
 	IncidentVar = "incident"
 	// NodeVar is the CEL variable the Node rules are evaluated against.
 	NodeVar = "node"
+	// ResultVar is the CEL variable the passIf expressions of the ValidationTests are evaluated against: the
+	// result of a test, with its errorCode, its metrics and its message.
+	ResultVar = "status"
 )
 
 // EvaluationError reports that the expression itself failed for the input: the input
@@ -106,6 +111,38 @@ func (nm *NodeRule) Evaluate(node *corev1.Node) (bool, error) {
 	}
 
 	return evaluate(nm.program, nodeInfo)
+}
+
+// ResultRule is the passIf expression of a ValidationTest.
+type ResultRule struct {
+	expression string
+	program    cel.Program
+}
+
+// NewResultRule compiles the passIf expression of a ValidationTest. It fails when the expression cannot return a
+// boolean.
+func NewResultRule(expression string) (*ResultRule, error) {
+	if err := CheckBooleanExpression(ResultVar, expression); err != nil {
+		return nil, err
+	}
+
+	program, err := compile(ResultVar, expression)
+	if err != nil {
+		return nil, err
+	}
+
+	return &ResultRule{
+		expression: expression,
+		program:    program,
+	}, nil
+}
+
+// Evaluate evaluates the CEL expression against the result of a test: a map with the keys errorCode, metrics and
+// message.
+func (rr *ResultRule) Evaluate(result map[string]any) (bool, error) {
+	return evaluate(rr.program, map[string]any{
+		ResultVar: result,
+	})
 }
 
 // NodeToUnstructured converts a Node to the CEL activation of a Node rule.
