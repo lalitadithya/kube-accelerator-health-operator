@@ -5,7 +5,7 @@ import (
 )
 
 // RuleKind is the kind of object that a rule reads.
-// +kubebuilder:validation:Enum=Incident;Node
+// +kubebuilder:validation:Enum=Incident;Node;Pod
 type RuleKind string
 
 const (
@@ -18,9 +18,14 @@ const (
 	// variable node, with its metadata and spec. The status of the Node is not
 	// available, so that the core keeps a small cache of the Nodes.
 	RuleKindNode RuleKind = "Node"
+	// RuleKindPod is a rule that reads the pod of a workload as the variable
+	// pod, with its metadata and spec. Only the rules of a LifecyclePolicy
+	// that run tests before and after a workload read pods.
+	RuleKindPod RuleKind = "Pod"
 )
 
 // Rule is one condition of a policy rule, as a CEL expression.
+// +kubebuilder:validation:XValidation:rule="!has(self.__namespace__) || self.kind == 'Pod'",message="namespace applies only to Pod rules"
 type Rule struct {
 	// Kind is the kind of object that the expression reads.
 	// +required
@@ -34,6 +39,13 @@ type Rule struct {
 	// +kubebuilder:validation:MaxLength=4096
 	// +required
 	Expression string `json:"expression"`
+
+	// Namespace is a glob of the namespaces of the pods that a Pod rule
+	// reads, such as team-* or *. With no namespace, the rule reads the pods
+	// of every namespace.
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	Namespace string `json:"namespace,omitempty"`
 }
 
 // Match is the condition of a policy rule: all of its rules, or any of them.

@@ -1,0 +1,521 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: lifecyclepolicies.accelerator-health.node.x-k8s.io
+spec:
+  group: accelerator-health.node.x-k8s.io
+  names:
+    kind: LifecyclePolicy
+    listKind: LifecyclePolicyList
+    plural: lifecyclepolicies
+    singular: lifecyclepolicy
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          LifecyclePolicy decides when the core validates nodes outside of an
+          incident: periodically on idle nodes, on the nodes that join the cluster,
+          and before and after workloads. Each rule has a trigger, the nodes or the
+          pods that it selects, and the tests that it runs. The lifecycle controller
+          reads the LifecyclePolicies when it starts.
+
+          For each trigger, the rule with the highest priority that matches a node or
+          a pod decides. For equal priorities, the first rule by the name of its
+          policy and its place in the policy wins. There is no cluster-wide
+          configuration and no default: what a rule does not say does not happen.
+          When no rule matches, the trigger runs no test. A rule with no
+          gangDiscovery coordinates no gang, and a rule with no schedulingGate lifts
+          no gate.
+
+          It holds the lifecycle rules of the design document, with the new node
+          validation, the readiness criteria and the scheduling gate of the
+          lifecycle-manager of NVSentinel, and the gang discovery and the gang
+          coordination of its preflight. The cluster-wide configuration of NVSentinel
+          and its PreflightConfigs become the rules.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: Spec is the rules.
+            properties:
+              rules:
+                description: Rules decide when to run tests outside of an incident.
+                items:
+                  description: |-
+                    LifecycleRule runs tests on the nodes or the pods that it matches, at its
+                    trigger. The rules of the triggers Periodic and NewNode match nodes, with
+                    Node rules. The rules of the triggers Preflight and Postflight match the
+                    pods of workloads, with Pod rules.
+                  properties:
+                    batchPeriod:
+                      description: |-
+                        BatchPeriod is how long the core collects the new nodes into one
+                        ValidationRequest. With the trigger NewNode. With no batchPeriod, each
+                        new node gets a ValidationRequest of its own when it matches.
+                      type: string
+                      x-kubernetes-validations:
+                      - message: must be more than 0s and at most 1h
+                        rule: duration(self) > duration('0s') && duration(self) <=
+                          duration('1h')
+                    gangDiscovery:
+                      description: |-
+                        GangDiscovery is how the core finds the gang of a pod that the rule
+                        matches: the pods of the workload that start together, so that a test
+                        such as an all-reduce runs across them. It picks the scheduler of the
+                        workloads. With the triggers Preflight and Postflight. With no
+                        gangDiscovery, the pods of the rule are not coordinated as gangs.
+                      properties:
+                        annotationKeys:
+                          description: |-
+                            AnnotationKeys are the pod annotations that name the PodGroup of the
+                            pod, in the order that the core reads them.
+                          items:
+                            type: string
+                          maxItems: 8
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        labelKeys:
+                          description: |-
+                            LabelKeys are the pod labels that name the PodGroup of the pod, which
+                            the core reads after the annotations.
+                          items:
+                            type: string
+                          maxItems: 8
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        minCountExpr:
+                          description: |-
+                            MinCountExpr is a CEL expression that reads the PodGroup as the
+                            variable podGroup, and returns the smallest number of pods of the gang,
+                            such as podGroup.spec.minMember.
+                          maxLength: 1024
+                          type: string
+                        name:
+                          description: |-
+                            Name is the name of the scheduling system, such as volcano. It is the
+                            prefix of the gang IDs, and names the scheduling system in the logs.
+                          maxLength: 63
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                          type: string
+                        podGroupGVR:
+                          description: PodGroupGVR is the resource of the PodGroups
+                            of the scheduler.
+                          properties:
+                            group:
+                              description: Group is the API group of the resource,
+                                such as scheduling.volcano.sh.
+                              maxLength: 253
+                              minLength: 1
+                              type: string
+                            resource:
+                              description: Resource is the plural name of the resource,
+                                such as podgroups.
+                              maxLength: 63
+                              minLength: 1
+                              type: string
+                            version:
+                              description: Version is the API version of the resource,
+                                such as v1beta1.
+                              maxLength: 63
+                              minLength: 1
+                              type: string
+                          required:
+                          - group
+                          - resource
+                          - version
+                          type: object
+                        timeout:
+                          description: |-
+                            Timeout is how long the tests of a pod wait for the other pods of its
+                            gang to start. It is the gang coordination timeout of the preflight of
+                            NVSentinel.
+                          type: string
+                          x-kubernetes-validations:
+                          - message: must be from 1m to 1h
+                            rule: duration(self) >= duration('1m') && duration(self)
+                              <= duration('1h')
+                        type:
+                          description: |-
+                            Type is the scheduler that forms the gangs: Kubernetes, for the gangs of
+                            native Kubernetes, or PodGroup, for a scheduler that keeps its gangs in
+                            a PodGroup custom resource.
+                          enum:
+                          - Kubernetes
+                          - PodGroup
+                          type: string
+                      required:
+                      - timeout
+                      - type
+                      type: object
+                      x-kubernetes-validations:
+                      - message: a PodGroup scheduler needs name, podGroupGVR and
+                          minCountExpr, and native Kubernetes takes none of them
+                        rule: (self.type == 'PodGroup') == (has(self.name) && has(self.podGroupGVR)
+                          && has(self.minCountExpr))
+                      - message: a PodGroup scheduler needs annotationKeys or labelKeys,
+                          and native Kubernetes takes none of them
+                        rule: (self.type == 'PodGroup') == (has(self.annotationKeys)
+                          || has(self.labelKeys))
+                      - message: native Kubernetes takes no name, podGroupGVR or minCountExpr
+                        rule: self.type == 'PodGroup' || (!has(self.name) && !has(self.podGroupGVR)
+                          && !has(self.minCountExpr))
+                    groupBy:
+                      description: |-
+                        GroupBy is a node label that groups the nodes: the rule runs its tests
+                        once on each group, such as the nodes of a rack, rather than on each
+                        node. With the triggers Periodic and NewNode only.
+                      maxLength: 317
+                      type: string
+                    interval:
+                      description: |-
+                        Interval is the time between two runs of the tests on a node or a
+                        group. With the trigger Periodic, which requires it.
+                      type: string
+                      x-kubernetes-validations:
+                      - message: must be at least 1h
+                        rule: duration(self) >= duration('1h')
+                    match:
+                      description: |-
+                        Match selects the nodes or the pods of the rule: Node rules for the
+                        triggers Periodic and NewNode, and Pod rules for the triggers Preflight
+                        and Postflight.
+                      properties:
+                        all:
+                          description: All matches when every rule matches.
+                          items:
+                            description: Rule is one condition of a policy rule, as
+                              a CEL expression.
+                            properties:
+                              expression:
+                                description: |-
+                                  Expression is a CEL expression that returns a bool, for example
+                                  incident.type == 'NodeFailed'. A rule that reads a missing label or
+                                  field fails, so test for it first, for example
+                                  'example.com/pool' in node.metadata.labels.
+                                maxLength: 4096
+                                minLength: 1
+                                type: string
+                              kind:
+                                description: Kind is the kind of object that the expression
+                                  reads.
+                                enum:
+                                - Incident
+                                - Node
+                                - Pod
+                                type: string
+                              namespace:
+                                description: |-
+                                  Namespace is a glob of the namespaces of the pods that a Pod rule
+                                  reads, such as team-* or *. With no namespace, the rule reads the pods
+                                  of every namespace.
+                                maxLength: 253
+                                type: string
+                            required:
+                            - expression
+                            - kind
+                            type: object
+                            x-kubernetes-validations:
+                            - message: namespace applies only to Pod rules
+                              rule: '!has(self.__namespace__) || self.kind == ''Pod'''
+                          maxItems: 16
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        any:
+                          description: Any matches when one of the rules matches.
+                          items:
+                            description: Rule is one condition of a policy rule, as
+                              a CEL expression.
+                            properties:
+                              expression:
+                                description: |-
+                                  Expression is a CEL expression that returns a bool, for example
+                                  incident.type == 'NodeFailed'. A rule that reads a missing label or
+                                  field fails, so test for it first, for example
+                                  'example.com/pool' in node.metadata.labels.
+                                maxLength: 4096
+                                minLength: 1
+                                type: string
+                              kind:
+                                description: Kind is the kind of object that the expression
+                                  reads.
+                                enum:
+                                - Incident
+                                - Node
+                                - Pod
+                                type: string
+                              namespace:
+                                description: |-
+                                  Namespace is a glob of the namespaces of the pods that a Pod rule
+                                  reads, such as team-* or *. With no namespace, the rule reads the pods
+                                  of every namespace.
+                                maxLength: 253
+                                type: string
+                            required:
+                            - expression
+                            - kind
+                            type: object
+                            x-kubernetes-validations:
+                            - message: namespace applies only to Pod rules
+                              rule: '!has(self.__namespace__) || self.kind == ''Pod'''
+                          maxItems: 16
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: atomic
+                      type: object
+                      x-kubernetes-validations:
+                      - message: set exactly one of all and any
+                        rule: has(self.all) != has(self.any)
+                    name:
+                      description: Name identifies the rule in the events, the logs
+                        and the metrics.
+                      maxLength: 63
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    priority:
+                      description: |-
+                        Priority orders the rules of a trigger: the rule with the highest
+                        priority that matches wins.
+                      format: int32
+                      type: integer
+                    readinessCriteria:
+                      description: |-
+                        ReadinessCriteria must all be true on a node before a test starts on
+                        it. A node that stops meeting them during a test fails the test. With
+                        the triggers Periodic and NewNode only.
+                      items:
+                        description: |-
+                          ReadinessCriterion is a named CEL expression that a node must meet before a
+                          test starts on it.
+                        properties:
+                          expression:
+                            description: |-
+                              Expression is a CEL expression that returns a bool. It reads the Node,
+                              with its status, as the variable node, and the ResourceSlices of the
+                              node as the variable resourceSlices, for example
+                              resourceSlices.exists(s, s.spec.driver == 'gpu.nvidia.com').
+                            maxLength: 4096
+                            minLength: 1
+                            type: string
+                          name:
+                            description: Name identifies the criterion in the logs
+                              and in the conditions.
+                            maxLength: 63
+                            pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                            type: string
+                        required:
+                        - expression
+                        - name
+                        type: object
+                      maxItems: 16
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - name
+                      x-kubernetes-list-type: map
+                    schedulingGate:
+                      description: |-
+                        SchedulingGate is the gate that keeps workloads off the new nodes until
+                        their tests pass: the core removes it from each node whose tests pass,
+                        and the test pods tolerate it. Another process, such as the provisioning
+                        of the nodes, applies it. With the trigger NewNode. With no
+                        schedulingGate, the core lifts nothing.
+                      properties:
+                        cordon:
+                          description: |-
+                            Cordon is true when the gate cordons the nodes: the core uncordons a
+                            node when its tests pass.
+                          type: boolean
+                        taints:
+                          description: |-
+                            Taints are the taints of the gate: the core removes them from a node
+                            when its tests pass. A taint of the node that is not a gate, which a
+                            test must tolerate, belongs in the template of the test.
+                          items:
+                            description: GateTaint is a taint of a scheduling gate.
+                            properties:
+                              effect:
+                                description: |-
+                                  Effect is the effect of the taint: NoSchedule, PreferNoSchedule or
+                                  NoExecute.
+                                enum:
+                                - NoSchedule
+                                - PreferNoSchedule
+                                - NoExecute
+                                type: string
+                              key:
+                                description: Key is the key of the taint.
+                                maxLength: 317
+                                minLength: 1
+                                type: string
+                              value:
+                                description: Value is the value of the taint.
+                                maxLength: 63
+                                type: string
+                            required:
+                            - effect
+                            - key
+                            type: object
+                          maxItems: 16
+                          type: array
+                          x-kubernetes-list-type: atomic
+                      type: object
+                      x-kubernetes-validations:
+                      - message: set cordon, taints, or both
+                        rule: (has(self.cordon) && self.cordon) || has(self.taints)
+                    tests:
+                      description: Tests are the ValidationTests that the rule runs.
+                      items:
+                        description: ValidationTestReference names a ValidationTest.
+                        properties:
+                          name:
+                            description: Name is the name of the ValidationTest.
+                            maxLength: 253
+                            pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                            type: string
+                        required:
+                        - name
+                        type: object
+                      maxItems: 16
+                      minItems: 1
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - name
+                      x-kubernetes-list-type: map
+                    trigger:
+                      description: |-
+                        Trigger is when the rule runs its tests: Periodic, NewNode, Preflight or
+                        Postflight.
+                      enum:
+                      - Periodic
+                      - NewNode
+                      - Preflight
+                      - Postflight
+                      type: string
+                  required:
+                  - match
+                  - name
+                  - tests
+                  - trigger
+                  type: object
+                  x-kubernetes-validations:
+                  - message: the rules of Periodic and NewNode match nodes with Node
+                      rules, and the rules of Preflight and Postflight match pods
+                      with Pod rules
+                    rule: '(!has(self.match.all) || self.match.all.all(r, r.kind ==
+                      (self.trigger in [''Periodic'', ''NewNode''] ? ''Node'' : ''Pod'')))
+                      && (!has(self.match.any) || self.match.any.all(r, r.kind ==
+                      (self.trigger in [''Periodic'', ''NewNode''] ? ''Node'' : ''Pod'')))'
+                  - message: set interval with the trigger Periodic, and only with
+                      it
+                    rule: has(self.interval) == (self.trigger == 'Periodic')
+                  - message: batchPeriod applies only to the trigger NewNode
+                    rule: '!has(self.batchPeriod) || self.trigger == ''NewNode'''
+                  - message: readinessCriteria and groupBy apply only to the triggers
+                      Periodic and NewNode
+                    rule: (!has(self.readinessCriteria) && !has(self.groupBy)) ||
+                      self.trigger in ['Periodic', 'NewNode']
+                  - message: gangDiscovery applies only to the triggers Preflight
+                      and Postflight
+                    rule: '!has(self.gangDiscovery) || self.trigger in [''Preflight'',
+                      ''Postflight'']'
+                  - message: schedulingGate applies only to the trigger NewNode
+                    rule: '!has(self.schedulingGate) || self.trigger == ''NewNode'''
+                maxItems: 64
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+            type: object
+          status:
+            description: Status is the state of the policy.
+            properties:
+              conditions:
+                description: Conditions report the state of the policy.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

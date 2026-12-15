@@ -20,9 +20,10 @@ metadata:
 k8s_resource(new_name='namespace', objects=['%s:namespace' % namespace])
 
 # The image of a release, with the router, the quarantine controller, the
-# drainer and the remediation controller, built with the Dockerfile at the root
-# of the repository. Tilt pushes it to the registry of the cluster, and sets it
-# as the image of the chart. They run on the control plane node.
+# drainer, the remediation controller and the lifecycle controller, built with
+# the Dockerfile at the root of the repository. Tilt pushes it to the registry
+# of the cluster, and sets it as the image of the chart. They run on the
+# control plane node.
 docker_build(
     'kube-accelerator-health-operator',
     '.',
@@ -35,7 +36,7 @@ k8s_yaml(helm(
     namespace=namespace,
     set=[
         '%s.%s' % (component, value)
-        for component in ['router', 'quarantine', 'drainer', 'remediation']
+        for component in ['router', 'quarantine', 'drainer', 'remediation', 'lifecycle']
         for value in [
             'nodeSelector.node-role\\.kubernetes\\.io/control-plane=',
             'tolerations[0].key=node-role.kubernetes.io/control-plane',
@@ -47,14 +48,14 @@ k8s_yaml(helm(
 
 # The CRDs of the chart: the Incident, the policies of the quarantine, the
 # drain and the remediation stages, the DrainRequest of the drain plugins, the
-# RemediationRequest of the remediation plugins, and the ValidationTest and the
-# ValidationRequest of the validation stage.
+# RemediationRequest of the remediation plugins, the ValidationTest and the
+# ValidationRequest of the validation stage, and the LifecyclePolicy.
 k8s_resource(
     new_name='crds',
     objects=[
         '%s.accelerator-health.node.x-k8s.io:customresourcedefinition' % plural
         for plural in ['incidents', 'quarantinepolicies', 'drainpolicies', 'drainrequests', 'remediationpolicies',
-                       'remediationrequests', 'validationtests', 'validationrequests']
+                       'remediationrequests', 'validationtests', 'validationrequests', 'lifecyclepolicies']
     ],
 )
 
@@ -108,6 +109,21 @@ k8s_resource(
         '%s-remediation:clusterrolebinding' % namespace,
         'remediation:role',
         'remediation:rolebinding',
+    ],
+    resource_deps=['namespace', 'crds'],
+)
+
+# The lifecycle controller reconciles the ValidationRequests, the new Nodes and
+# the pods of the gangs, and serves the preflight webhook. Its RBAC is deployed
+# with it.
+k8s_resource(
+    'lifecycle',
+    objects=[
+        'lifecycle:serviceaccount',
+        '%s-lifecycle:clusterrole' % namespace,
+        '%s-lifecycle:clusterrolebinding' % namespace,
+        'lifecycle:role',
+        'lifecycle:rolebinding',
     ],
     resource_deps=['namespace', 'crds'],
 )

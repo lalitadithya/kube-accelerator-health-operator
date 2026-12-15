@@ -28,6 +28,13 @@ The pipeline has four components:
 The quarantine controller, the drainer, and the remediation controller record
 their progress in the status of the `Incident`.
 
+The **lifecycle controller** tests nodes outside of a failure, as the
+LifecyclePolicies tell. It will run the tests of the ValidationRequests, and
+request tests for the nodes that join the cluster. Its webhook server will add
+preflight checks to the pods of workloads before they start. It will find the
+pods of each workload that start together, with the scheduler that the
+LifecyclePolicies give. In this prototype, it only writes logs.
+
 The router receives incidents through the `IncidentServiceV1` API in
 [`proto/v1/incident.proto`](proto/v1/incident.proto).
 
@@ -45,7 +52,10 @@ The router receives incidents through the `IncidentServiceV1` API in
   of a failure. It does not apply a time limit to a RemediationRequest.
 - This project has no remediation plugin, and no component tests a node after
   its repair.
-- No component runs the tests of a ValidationRequest.
+- The lifecycle controller does not read the LifecyclePolicies. It does not
+  run the tests of a ValidationRequest, and it does not request tests for new
+  nodes. Its webhook server admits all pods without changes, and no webhook
+  configuration sends pods to it.
 - No component removes a quarantine. To return a node to service, uncordon the
   node manually.
 
@@ -65,12 +75,15 @@ version `v1alpha1`. The Go types are in [`apis/v1alpha1`](apis/v1alpha1). The
 | `RemediationRequest` | [`remediationrequest.yaml`](examples/remediationrequest.yaml) | One repair attempt on a node. A remediation plugin does the repair. |
 | `ValidationTest` | [`validationtest.yaml`](examples/validationtest.yaml) | A test that runs a workload on a node or a group of nodes to find failures. |
 | `ValidationRequest` | [`validationrequest.yaml`](examples/validationrequest.yaml) | A request to run tests on nodes and groups of nodes, and the results of the tests. |
+| `LifecyclePolicy` | [`lifecyclepolicy.yaml`](examples/lifecyclepolicy.yaml) | When to run tests outside of a failure: on idle nodes, on new nodes, and before and after workloads. It also gives the scheduler that groups the pods of a workload. |
 
 The examples of the policies and of the tests use the default configuration of
 [NVSentinel](https://github.com/NVIDIA/NVSentinel).
 
-The controllers read their policies only when they start. After you change a
-policy, restart the controller that uses the policy.
+The policies hold all of the configuration of the pipeline. If a policy does
+not specify an action, the pipeline does not do it. The controllers read their
+policies only when they start. After you change a policy, restart the
+controller that uses the policy.
 
 ## Development environment
 
@@ -78,8 +91,9 @@ The development environment is a [kind](https://kind.sigs.k8s.io/) cluster with
 one control plane node and two worker nodes. [Tilt](https://tilt.dev/) builds
 the images and deploys these components:
 
-- The router, the quarantine controller, the drainer, and the remediation
-  controller. They operate on the control plane node. The Helm chart in
+- The router, the quarantine controller, the drainer, the remediation
+  controller, and the lifecycle controller. They operate on the control plane
+  node. The Helm chart in
   [`deploy/kube-accelerator-health-operator`](deploy/kube-accelerator-health-operator)
   deploys them.
 - A health check client on each worker node, from
@@ -425,6 +439,7 @@ kubectl -n kube-accelerator-health-operator logs deploy/router
 kubectl -n kube-accelerator-health-operator logs deploy/quarantine
 kubectl -n kube-accelerator-health-operator logs deploy/drainer
 kubectl -n kube-accelerator-health-operator logs deploy/remediation
+kubectl -n kube-accelerator-health-operator logs deploy/lifecycle
 ```
 
 #### Do the procedure again

@@ -29,6 +29,7 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&DrainPolicy{}, &DrainPolicyList{},
 		&DrainRequest{}, &DrainRequestList{},
 		&RemediationPolicy{}, &RemediationPolicyList{},
+		&LifecyclePolicy{}, &LifecyclePolicyList{},
 		&RemediationRequest{}, &RemediationRequestList{},
 		&ValidationTest{}, &ValidationTestList{},
 		&ValidationRequest{}, &ValidationRequestList{},

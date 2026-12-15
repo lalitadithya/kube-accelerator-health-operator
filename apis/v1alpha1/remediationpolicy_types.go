@@ -49,6 +49,7 @@ type RemediationPolicySpec struct {
 
 // RemediationRule decides the remediation of the failures that it matches.
 // +kubebuilder:validation:XValidation:rule="self.remediate || !has(self.parameters)",message="parameters need remediate: true"
+// +kubebuilder:validation:XValidation:rule="(!has(self.match.all) || self.match.all.all(r, r.kind != 'Pod')) && (!has(self.match.any) || self.match.any.all(r, r.kind != 'Pod'))",message="match can use only Incident and Node rules"
 type RemediationRule struct {
 	// Name identifies the rule in the events, the logs and the metrics.
 	// +kubebuilder:validation:MaxLength=63

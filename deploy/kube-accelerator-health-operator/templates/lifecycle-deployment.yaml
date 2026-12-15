@@ -1,0 +1,84 @@
+# The lifecycle controller: the lifecycle stage of the pipeline. It reconciles
+# the ValidationRequests, the new Nodes and the pods of the gangs, and serves the
+# preflight webhook.
+# Its replicas elect a leader, which runs the controllers; each replica serves
+# the webhook. No MutatingWebhookConfiguration sends pods to the webhook yet,
+# and without a certificate the webhook server serves a self-signed one.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lifecycle
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.lifecycle.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.lifecycle.replicas }}
+  selector:
+    matchLabels:
+      {{- include "kube-accelerator-health-operator.lifecycle.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "kube-accelerator-health-operator.lifecycle.selectorLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: lifecycle
+      # Shutdown waits up to 20s for the reconciles in flight. The grace
+      # period leaves margin over that, so SIGKILL does not cut the shutdown
+      # short.
+      terminationGracePeriodSeconds: 30
+      {{- with .Values.lifecycle.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.lifecycle.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: lifecycle
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - /lifecycle
+          args:
+            - --metrics-bind-address=:{{ .Values.lifecycle.metricsPort }}
+            - --health-probe-bind-address=:{{ .Values.lifecycle.healthPort }}
+            - --webhook-bind-address=:{{ .Values.lifecycle.webhookPort }}
+            - --leader-elect-resource-namespace={{ .Release.Namespace }}
+            - --v={{ .Values.lifecycle.logLevel }}
+          ports:
+            - name: metrics
+              containerPort: {{ .Values.lifecycle.metricsPort }}
+              protocol: TCP
+            - name: health
+              containerPort: {{ .Values.lifecycle.healthPort }}
+              protocol: TCP
+            - name: webhook
+              containerPort: {{ .Values.lifecycle.webhookPort }}
+              protocol: TCP
+          # /readyz passes once the informers have synced and the webhook
+          # server serves.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            periodSeconds: 20
+          securityContext:
+            runAsUser: 65532
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          {{- with .Values.lifecycle.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}

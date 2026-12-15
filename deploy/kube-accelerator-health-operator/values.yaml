@@ -86,3 +86,27 @@ remediation:
       memory: 64Mi
     limits:
       memory: 256Mi
+
+lifecycle:
+  # The replicas elect a leader, which runs the controllers. Each replica
+  # serves the webhook.
+  replicas: 1
+  # The log verbosity of the lifecycle controller (--v). At 2 it logs each
+  # ValidationRequest, new Node and gang pod that it reconciles, and each pod
+  # that the preflight webhook admits.
+  logLevel: 2
+  # The ports of the metrics endpoint, of the /healthz and /readyz endpoints,
+  # and of the webhook server.
+  metricsPort: 8080
+  healthPort: 8081
+  webhookPort: 9443
+  # Where the lifecycle controller runs. The development environment pins it
+  # to the control plane node (see the Tiltfile).
+  nodeSelector: {}
+  tolerations: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi

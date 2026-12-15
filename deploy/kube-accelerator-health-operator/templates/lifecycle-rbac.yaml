@@ -1,0 +1,101 @@
+# The lifecycle controller watches the ValidationRequests, the Nodes and the
+# Pods, and its replicas elect a leader with a Lease in their namespace. The cluster-scoped objects are
+# prefixed with the namespace, so that their names do not clash with those of
+# other components.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: lifecycle
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.lifecycle.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-lifecycle
+  labels:
+    {{- include "kube-accelerator-health-operator.lifecycle.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - validationrequests
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - ""
+    resources:
+      - nodes
+    verbs:
+      - get
+      - list
+      - watch
+  # The pods of the gangs, for the gang controller.
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - get
+      - list
+      - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-lifecycle
+  labels:
+    {{- include "kube-accelerator-health-operator.lifecycle.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-lifecycle
+subjects:
+  - kind: ServiceAccount
+    name: lifecycle
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: lifecycle
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.lifecycle.labels" . | nindent 4 }}
+rules:
+  # The leader election, and its events.
+  - apiGroups:
+      - coordination.k8s.io
+    resources:
+      - leases
+    verbs:
+      - get
+      - create
+      - update
+  - apiGroups:
+      - ""
+      - events.k8s.io
+    resources:
+      - events
+    verbs:
+      - create
+      - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: lifecycle
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.lifecycle.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: lifecycle
+subjects:
+  - kind: ServiceAccount
+    name: lifecycle
+    namespace: {{ .Release.Namespace }}

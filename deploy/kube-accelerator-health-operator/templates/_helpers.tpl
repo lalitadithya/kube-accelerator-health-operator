@@ -79,3 +79,19 @@ Selector labels of the remediation objects.
 {{ include "kube-accelerator-health-operator.selectorLabels" . }}
 app.kubernetes.io/component: remediation
 {{- end }}
+
+{{/*
+Labels of the lifecycle objects.
+*/}}
+{{- define "kube-accelerator-health-operator.lifecycle.labels" -}}
+{{ include "kube-accelerator-health-operator.labels" . }}
+app.kubernetes.io/component: lifecycle
+{{- end }}
+
+{{/*
+Selector labels of the lifecycle objects.
+*/}}
+{{- define "kube-accelerator-health-operator.lifecycle.selectorLabels" -}}
+{{ include "kube-accelerator-health-operator.selectorLabels" . }}
+app.kubernetes.io/component: lifecycle
+{{- end }}

@@ -298,8 +298,8 @@ type TestGroupStatus struct {
 
 // AttemptStatus is one attempt of a test group.
 type AttemptStatus struct {
-	// ObjectName is the name of the Job or the Pod that the core created for
-	// the attempt.
+	// ObjectName is the name of the resource that the core created for the
+	// attempt: a Job, a Pod, or the custom resource of a test runner.
 	// +optional
 	ObjectName string `json:"objectName,omitempty"`
 

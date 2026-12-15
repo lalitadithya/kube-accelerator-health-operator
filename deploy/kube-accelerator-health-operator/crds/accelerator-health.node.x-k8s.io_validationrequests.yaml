@@ -339,8 +339,8 @@ spec:
                             type: string
                           objectName:
                             description: |-
-                              ObjectName is the name of the Job or the Pod that the core created for
-                              the attempt.
+                              ObjectName is the name of the resource that the core created for the
+                              attempt: a Job, a Pod, or the custom resource of a test runner.
                             type: string
                           phase:
                             description: Phase is Pending, Running, Succeeded or Failed.

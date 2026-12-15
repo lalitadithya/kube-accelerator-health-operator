@@ -90,11 +90,22 @@ spec:
                                 enum:
                                 - Incident
                                 - Node
+                                - Pod
+                                type: string
+                              namespace:
+                                description: |-
+                                  Namespace is a glob of the namespaces of the pods that a Pod rule
+                                  reads, such as team-* or *. With no namespace, the rule reads the pods
+                                  of every namespace.
+                                maxLength: 253
                                 type: string
                             required:
                             - expression
                             - kind
                             type: object
+                            x-kubernetes-validations:
+                            - message: namespace applies only to Pod rules
+                              rule: '!has(self.__namespace__) || self.kind == ''Pod'''
                           maxItems: 16
                           minItems: 1
                           type: array
@@ -120,11 +131,22 @@ spec:
                                 enum:
                                 - Incident
                                 - Node
+                                - Pod
+                                type: string
+                              namespace:
+                                description: |-
+                                  Namespace is a glob of the namespaces of the pods that a Pod rule
+                                  reads, such as team-* or *. With no namespace, the rule reads the pods
+                                  of every namespace.
+                                maxLength: 253
                                 type: string
                             required:
                             - expression
                             - kind
                             type: object
+                            x-kubernetes-validations:
+                            - message: namespace applies only to Pod rules
+                              rule: '!has(self.__namespace__) || self.kind == ''Pod'''
                           maxItems: 16
                           minItems: 1
                           type: array
@@ -189,6 +211,10 @@ spec:
                   x-kubernetes-validations:
                   - message: 'parameters need remediate: true'
                     rule: self.remediate || !has(self.parameters)
+                  - message: match can use only Incident and Node rules
+                    rule: (!has(self.match.all) || self.match.all.all(r, r.kind !=
+                      'Pod')) && (!has(self.match.any) || self.match.any.all(r, r.kind
+                      != 'Pod'))
                 maxItems: 64
                 type: array
                 x-kubernetes-list-map-keys:

@@ -1,7 +1,7 @@
-# The ValidationTests of the default configuration of the lifecycle-manager of
-# NVSentinel and of its NVCRE overrides (values-nvcre.yaml), and the
-# representative test of the design document. The comments name the NVSentinel
-# settings that each part replaces.
+# The ValidationTests of the default configuration of the lifecycle-manager and
+# of the preflight of NVSentinel, of its NVCRE overrides (values-nvcre.yaml),
+# and the representative test of the design document. The comments name the
+# NVSentinel settings that each part replaces.
 #
 # dcgm-diag-test: the test dcgm-diag-test of the provider k8s-job-provider. The
 # core runs the template, a Job, on each node. The template replaces the Go
@@ -51,16 +51,35 @@ spec:
   timeout: 30m
   retries: 5
 ---
-# nccl-all-reduce: the test nccl-all-reduce of the provider nvcre-provider. The
-# NVCRE plugin runs it with its own Certification resources, so the test has
-# no template. passIf replaces bandwidthGBps: "700", and the plugin applies it.
+# nccl-all-reduce: the test nccl-all-reduce of the provider nvcre-provider of
+# values-nvcre.yaml. NVCRE is a Kubernetes-native test runner: the core creates
+# a Certification for each run, and the controller of NVCRE runs the test. The
+# template replaces nvcre-certification-template.yaml: the core writes the
+# nodes of the run at nodesPath, in place of {{.Nodes}}, and the category of
+# the test holds its threshold, bandwidthGBps: "700". The conditions replace
+# successfulCondition and failedCondition of the provider.
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
 kind: ValidationTest
 metadata:
   name: nccl-all-reduce
 spec:
-  plugin: nvcre.nvidia.com
-  passIf: double(status.metrics.busbw_gbps) >= 700.0
+  template:
+    apiVersion: nvcre.nvidia.com/v1alpha1
+    kind: Certification
+    spec:
+      categories:
+      - domain: communication
+        variant: nccl-all-reduce
+        options:
+          thresholds:
+            busBandwidthGBps: value >= 700
+  nodesPath: spec.target.nodeNames
+  successCondition:
+    type: Succeeded
+    status: "True"
+  failureCondition:
+    type: Failed
+    status: "True"
   supportsBatchingNodes: true
   minimumNodesPerBatch: 2
   batchFailurePolicy: Ignore
@@ -92,3 +111,68 @@ spec:
   passIf: double(status.metrics.busbw_gbps) >= 400.0
   supportsBatchingNodes: true
   minimumNodesPerBatch: 2
+---
+# preflight-dcgm-diag, preflight-nccl-loopback and preflight-nccl-allreduce:
+# the init containers of the preflight of NVSentinel. The template is a Pod: the
+# preflight webhook adds its containers to the pods of a workload, before the
+# containers of the workload. The checks enforce their thresholds themselves.
+# inheritUserEnv and inheritUserVolumeMounts are not carried over yet.
+apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+kind: ValidationTest
+metadata:
+  name: preflight-dcgm-diag
+spec:
+  template:
+    apiVersion: v1
+    kind: Pod
+    spec:
+      containers:
+      - name: preflight-dcgm-diag
+        image: ghcr.io/nvidia/nvsentinel/preflight-dcgm-diag:1.0.0
+        env:
+        - name: DCGM_HOSTENGINE_ADDR
+          value: nvidia-dcgm-dra.gpu-operator.svc:5555,nvidia-dcgm.gpu-operator.svc:5555
+        - name: DCGM_DIAG_LEVEL
+          value: "2"
+---
+apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+kind: ValidationTest
+metadata:
+  name: preflight-nccl-loopback
+spec:
+  template:
+    apiVersion: v1
+    kind: Pod
+    spec:
+      containers:
+      - name: preflight-nccl-loopback
+        image: ghcr.io/nvidia/nvsentinel/preflight-nccl-loopback:1.0.0
+        env:
+        - name: BW_THRESHOLD_GBPS
+          value: "150"
+        - name: TEST_SIZE_MB
+          value: "256"
+---
+# The all-reduce runs across the pods of the gang of the workload, which the
+# gang discovery of the LifecyclePolicy finds.
+apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+kind: ValidationTest
+metadata:
+  name: preflight-nccl-allreduce
+spec:
+  template:
+    apiVersion: v1
+    kind: Pod
+    spec:
+      containers:
+      - name: preflight-nccl-allreduce
+        image: ghcr.io/nvidia/nvsentinel/preflight-nccl-allreduce:1.0.0
+        securityContext:
+          capabilities:
+            add: ["IPC_LOCK"]
+        env:
+        - name: BW_THRESHOLD_GBPS
+          value: "100"
+        - name: MESSAGE_SIZES
+          value: 4G
+  supportsBatchingNodes: true

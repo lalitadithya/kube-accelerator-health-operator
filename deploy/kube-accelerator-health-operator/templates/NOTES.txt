@@ -22,3 +22,8 @@ The drainer reconciles the Incidents. Its logs:
 The remediation controller reconciles the Incidents. Its logs:
 
   kubectl logs --namespace {{ .Release.Namespace }} deployment/remediation --follow
+
+The lifecycle controller reconciles the ValidationRequests, the new Nodes and
+the pods of the gangs, and serves the preflight webhook. Its logs:
+
+  kubectl logs --namespace {{ .Release.Namespace }} deployment/lifecycle --follow

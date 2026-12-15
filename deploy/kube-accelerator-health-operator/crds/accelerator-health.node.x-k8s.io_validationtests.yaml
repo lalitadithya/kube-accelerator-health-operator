@@ -33,23 +33,26 @@ spec:
         description: |-
           ValidationTest registers an active test: a test that runs a workload on a
           node or a node group to find out if its accelerators are healthy. A
-          ValidationRequest names the tests that it runs. A vendor plugin or a cluster
-          admin creates the ValidationTests.
+          ValidationRequest or a LifecyclePolicy names the tests that it runs. A
+          vendor or a cluster admin creates the ValidationTests.
 
           A test runs in one of three ways:
 
             - The core runs the template, a Job or a Pod, on the target.
-            - The plugin prepares the environment of the target, such as the
-              interconnect domain of a node group, and the core runs the template in
-              it. The test names the plugin and has a template.
-            - The plugin runs the test itself, for example when it needs its own
-              orchestrator, such as a JobSet, or runs outside Kubernetes. The test
-              names the plugin and has no template.
+            - A Kubernetes-native test runner runs the template: the custom resource
+              of the runner, such as the Certification of NVCRE, whose controller runs
+              the test. The core creates the resource with the nodes of the run, and
+              reads the outcome from its conditions. No plugin takes part.
+            - A plugin runs the test, when the runner is not Kubernetes native: no
+              controller acts on a resource, so the shim calls the plugin. The test
+              names the plugin and has no template. A plugin can also prepare the
+              environment of a template, such as the interconnect domain of a node
+              group.
 
           It holds a test and its test provider of the ValidationConfiguration of the
-          lifecycle-manager of NVSentinel. The template replaces the Go template of
-          the provider, and the plugin replaces the providers of other kinds, such as
-          the Certification of NVCRE.
+          lifecycle-manager of NVSentinel. The template, with nodesPath and the
+          conditions of a custom resource, replaces the Go template and the
+          conditions of the provider.
         properties:
           apiVersion:
             description: |-
@@ -81,6 +84,30 @@ spec:
                 - Fail
                 - Ignore
                 type: string
+              failureCondition:
+                description: |-
+                  FailureCondition is the condition of the custom resource of a test
+                  runner that reports that the run failed, such as Failed True. A
+                  resource that is deleted also fails the run.
+                properties:
+                  status:
+                    description: |-
+                      Status is the status that the condition must have: True, False or
+                      Unknown.
+                    enum:
+                    - "True"
+                    - "False"
+                    - Unknown
+                    type: string
+                  type:
+                    description: Type is the type of the condition, such as Succeeded.
+                    maxLength: 316
+                    minLength: 1
+                    type: string
+                required:
+                - status
+                - type
+                type: object
               minimumNodesPerBatch:
                 default: 1
                 description: |-
@@ -89,22 +116,32 @@ spec:
                 format: int32
                 minimum: 1
                 type: integer
+              nodesPath:
+                description: |-
+                  NodesPath is the field of the custom resource of a test runner where
+                  the core writes the names of the nodes of the run, as a list, such as
+                  spec.target.nodeNames. A Job or a Pod takes no nodesPath.
+                maxLength: 256
+                pattern: ^spec(\.[A-Za-z0-9_]+)+$
+                type: string
               passIf:
                 description: |-
                   PassIf is a CEL expression that the result of a run must match for the
                   test to pass, for example double(status.metrics.busbw_gbps) >= 400.0.
                   It reads the result as the variable status, with its errorCode, its
-                  metrics and its message. The component that runs the test applies it:
-                  the core for a template, the plugin otherwise. With no expression, the
-                  exit code decides.
+                  metrics and its message. The core applies it to a Job or a Pod, and a
+                  plugin to the tests that it runs. With no expression, the exit code
+                  decides. A test runner applies the thresholds of its template.
                 maxLength: 4096
                 type: string
               plugin:
                 description: |-
-                  Plugin is the name of the KnowledgePlugin object of the active test
-                  plugin. With a template, the plugin prepares the environment of each run
-                  and releases it after the run. With no template, the plugin runs the
-                  test, and writes its outcome to the ValidationRequest.
+                  Plugin is the name of the KnowledgePlugin object of a plugin that is
+                  not Kubernetes native: it has no controller, so the shim calls it. With
+                  no template, the plugin runs the test, and writes its outcome to the
+                  ValidationRequest. With a template, the plugin prepares the environment
+                  of each run and releases it after the run. A Kubernetes-native test
+                  runner, such as NVCRE, needs no plugin: its resource is the template.
                 maxLength: 253
                 type: string
               retries:
@@ -115,6 +152,29 @@ spec:
                 maximum: 10
                 minimum: 0
                 type: integer
+              successCondition:
+                description: |-
+                  SuccessCondition is the condition of the custom resource of a test
+                  runner that reports that the run passed, such as Succeeded True.
+                properties:
+                  status:
+                    description: |-
+                      Status is the status that the condition must have: True, False or
+                      Unknown.
+                    enum:
+                    - "True"
+                    - "False"
+                    - Unknown
+                    type: string
+                  type:
+                    description: Type is the type of the condition, such as Succeeded.
+                    maxLength: 316
+                    minLength: 1
+                    type: string
+                required:
+                - status
+                - type
+                type: object
               supportsBatchingNodes:
                 description: |-
                   SupportsBatchingNodes is true when one run of the test can test several
@@ -123,22 +183,28 @@ spec:
               template:
                 description: |-
                   Template is the resource that the core creates for each run of the
-                  test: a batch/v1 Job, or a v1 Pod for the tests before and after a
-                  workload. The core sets its name, its namespace, the nodes of the run,
-                  and the time limit of the run, and applies the patch of the plugin to
-                  its pods. A test container exits 0 when the test passes, 1 when it
-                  fails, and 2 when it cannot tell. Any other exit code fails the test.
-                  The container can write its result as JSON to its termination message:
-                  an errorCode, metrics, and a message.
+                  test, in its own namespace, with its own name.
+
+                  A batch/v1 Job, or a v1 Pod for the tests before and after a workload,
+                  the core runs: it sets the nodes of the run and the time limit of the
+                  run, and applies the patch of the plugin to the pods. A test container
+                  exits 0 when the test passes, 1 when it fails, and 2 when it cannot
+                  tell. Any other exit code fails the test. The container can write its
+                  result as JSON to its termination message: an errorCode, metrics, and a
+                  message.
+
+                  Any other kind is the custom resource of a Kubernetes-native test
+                  runner, such as the Certification of NVCRE. The core writes the names
+                  of the nodes of the run at nodesPath, and reads the outcome from
+                  successCondition and failureCondition. The template holds the rest of
+                  the run, such as the thresholds of the test. The core deletes a
+                  resource that runs longer than the timeout.
                 type: object
                 x-kubernetes-embedded-resource: true
                 x-kubernetes-preserve-unknown-fields: true
                 x-kubernetes-validations:
-                - message: the template must be a batch/v1 Job or a v1 Pod; a plugin
-                    runs the tests of other kinds
-                  rule: has(self.apiVersion) && has(self.kind) && ((self.apiVersion
-                    == 'batch/v1' && self.kind == 'Job') || (self.apiVersion == 'v1'
-                    && self.kind == 'Pod'))
+                - message: the template needs apiVersion and kind
+                  rule: has(self.apiVersion) && has(self.kind)
               timeout:
                 default: 30m
                 description: |-
@@ -149,6 +215,20 @@ spec:
             x-kubernetes-validations:
             - message: set template, plugin, or both
               rule: has(self.template) || has(self.plugin)
+            - message: a Job or a Pod takes no nodesPath, successCondition or failureCondition
+              rule: '!has(self.template) || !((self.template.apiVersion == ''batch/v1''
+                && self.template.kind == ''Job'') || (self.template.apiVersion ==
+                ''v1'' && self.template.kind == ''Pod'')) || !(has(self.nodesPath)
+                || has(self.successCondition) || has(self.failureCondition))'
+            - message: nodesPath, successCondition and failureCondition need a template
+              rule: has(self.template) || (!has(self.nodesPath) && !has(self.successCondition)
+                && !has(self.failureCondition))
+            - message: the template of a test runner needs nodesPath, successCondition
+                and failureCondition
+              rule: '!has(self.template) || (has(self.nodesPath) && has(self.successCondition)
+                && has(self.failureCondition)) || ((self.template.apiVersion == ''batch/v1''
+                && self.template.kind == ''Job'') || (self.template.apiVersion ==
+                ''v1'' && self.template.kind == ''Pod''))'
             - message: minimumNodesPerBatch must be 1 when supportsBatchingNodes is
                 false
               rule: (has(self.supportsBatchingNodes) && self.supportsBatchingNodes)
