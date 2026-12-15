@@ -1,6 +1,9 @@
 # The development environment: Tilt builds the images with their Dockerfiles,
-# and deploys the chart in deploy/ and the health check client in test/ to the
-# kind cluster of .ctlptl.yaml. Start it with "make dev-env".
+# and deploys the chart in deploy/, the health check client in test/, and the
+# example DRA driver of Kubernetes to the kind cluster of .ctlptl.yaml. Start it
+# with "make dev-env".
+
+load('ext://helm_resource', 'helm_resource')
 
 # Deploy only to the cluster of .ctlptl.yaml, whatever context is current.
 cluster = 'kind-accelerator-health'
@@ -19,6 +22,20 @@ metadata:
 
 k8s_resource(new_name='namespace', objects=['%s:namespace' % namespace])
 
+# The example DRA driver of Kubernetes (kubernetes-sigs/dra-example-driver). Its
+# kubelet plugin publishes simulated GPUs on each worker node, in ResourceSlices
+# of the driver gpu.example.com, and the chart creates the DeviceClass
+# gpu.example.com that the pods of the example workload request.
+helm_resource(
+    'dra-example-driver',
+    chart='oci://registry.k8s.io/dra-example-driver/charts/dra-example-driver',
+    namespace='dra-example-driver',
+    flags=[
+        '--create-namespace',
+        '--version=0.5.0',  # pin: an unpinned chart floats to new releases
+    ],
+)
+
 # The image of a release, with the router, the quarantine controller, the
 # drainer, the remediation controller and the lifecycle controller, built with
 # the Dockerfile at the root of the repository. Tilt pushes it to the registry
@@ -29,6 +46,11 @@ docker_build(
     '.',
     only=['Dockerfile', 'go.mod', 'go.sum', 'apis', 'cmd', 'pkg', 'proto'],
 )
+
+# The pod device mapper records the devices of the example DRA driver: the
+# value of the attribute uuid of each device. Helm replaces the list of devices
+# of the chart, which holds the NVIDIA GPUs, with this one.
+mapper_devices = 'podDeviceMapper.partialRemediationEntityTypes.GPU_UUID.devices[0].'
 
 k8s_yaml(helm(
     'deploy/kube-accelerator-health-operator',
@@ -43,6 +65,10 @@ k8s_yaml(helm(
             'tolerations[0].operator=Exists',
             'tolerations[0].effect=NoSchedule',
         ]
+    ] + [
+        mapper_devices + 'driver=gpu.example.com',
+        mapper_devices + 'deviceClasses[0]=gpu.example.com',
+        mapper_devices + 'entityValueAttribute=uuid',
     ],
 ))
 
@@ -129,6 +155,20 @@ k8s_resource(
         'lifecycle-test-runners:rolebinding',
     ],
     resource_deps=['namespace', 'crds'],
+)
+
+# The pod device mapper of NVSentinel: a DaemonSet on the worker nodes that
+# writes the devices of each pod to its dgxc.nvidia.com/devices annotation. Its
+# RBAC and its configuration are deployed with it.
+k8s_resource(
+    'pod-device-mapper',
+    objects=[
+        'pod-device-mapper:serviceaccount',
+        '%s-pod-device-mapper:clusterrole' % namespace,
+        '%s-pod-device-mapper:clusterrolebinding' % namespace,
+        'pod-device-mapper:configmap',
+    ],
+    resource_deps=['namespace', 'dra-example-driver'],
 )
 
 # The health check client: a DaemonSet on the worker nodes that reports the

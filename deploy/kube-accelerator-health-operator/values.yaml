@@ -110,3 +110,50 @@ lifecycle:
       memory: 64Mi
     limits:
       memory: 256Mi
+
+# The pod device mapper of NVSentinel, which the chart runs from its image, as
+# the metadata-collector chart of NVSentinel does. On each node, it writes the
+# dgxc.nvidia.com/devices annotation on each pod, with the devices that the pod
+# got from a device plugin or from a DRA driver. It needs no GPU driver.
+podDeviceMapper:
+  enabled: true
+  image:
+    repository: ghcr.io/nvidia/nvsentinel/pod-device-mapper
+    tag: v1.36.0
+    pullPolicy: IfNotPresent
+  # The log level of the mapper: debug, info, warn or error.
+  logLevel: info
+  # The port of the metrics endpoint. 0 disables it.
+  metricsPort: 2112
+  # The number of failed polls in a row, one each 30 seconds, after which the
+  # mapper exits.
+  maxConsecutiveFailures: 10
+  # The --root-dir of the kubelet. The mapper reads the PodResources socket of
+  # the kubelet in its pod-resources directory.
+  kubeletRootDir: /var/lib/kubelet
+  # The devices that the mapper records, by entity type: the
+  # partialRemediationEntityTypes of NVSentinel. A device plugin entry gives
+  # the resource names that pods request. A DRA entry gives the driver, its
+  # DeviceClasses, and the attribute of the device in the ResourceSlice whose
+  # value the mapper records. The default is the default of NVSentinel: the
+  # NVIDIA GPUs. The development environment records the devices of the
+  # example DRA driver (see the Tiltfile).
+  partialRemediationEntityTypes:
+    GPU_UUID:
+      devices:
+        - resourceNames: ["nvidia.com/gpu", "nvidia.com/pgpu", "nvidia.com/gpu.shared"]
+          replicaSeparator: "::"
+        - driver: gpu.nvidia.com
+          deviceClasses: ["gpu.nvidia.com"]
+          entityValueAttribute: uuid
+      scopedActions: ["COMPONENT_RESET"]
+  # Where the mapper runs. The mapper writes no annotation on a node with no
+  # device.
+  nodeSelector: {}
+  tolerations: []
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 128Mi

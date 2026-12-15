@@ -1,0 +1,63 @@
+# The training workload of the procedure of the README: a Deployment with one
+# pod that runs the sleep command, in the namespace training-demo. The pod
+# requests all of the GPUs of its node: the eight simulated GPUs of the example
+# DRA driver, which the development environment deploys, with the DeviceClass
+# gpu.example.com. The pod device mapper then writes the GPUs to the
+# dgxc.nvidia.com/devices annotation of the pod.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: training-demo
+---
+# The pod gets its own ResourceClaim from this template, with all of the GPUs
+# of one node. A node with a GPU in use cannot run the pod.
+apiVersion: resource.k8s.io/v1
+kind: ResourceClaimTemplate
+metadata:
+  name: all-gpus
+  namespace: training-demo
+spec:
+  spec:
+    devices:
+      requests:
+      - name: gpus
+        exactly:
+          deviceClassName: gpu.example.com
+          allocationMode: All
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: trainer
+  namespace: training-demo
+spec:
+  selector:
+    matchLabels:
+      app: trainer
+  template:
+    metadata:
+      labels:
+        app: trainer
+        # The DrainPolicy evicts the pods with this label at once.
+        example.com/drain-mode: immediate
+    spec:
+      # The pod prefers the nodes of the pool training.
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            preference:
+              matchExpressions:
+              - key: example.com/pool
+                operator: In
+                values: [training]
+      resourceClaims:
+      - name: gpus
+        resourceClaimTemplateName: all-gpus
+      containers:
+      - name: trainer
+        image: busybox
+        command: [sleep, infinity]
+        resources:
+          claims:
+          - name: gpus

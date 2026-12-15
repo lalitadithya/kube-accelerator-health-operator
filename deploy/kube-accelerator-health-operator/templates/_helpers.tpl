@@ -95,3 +95,19 @@ Selector labels of the lifecycle objects.
 {{ include "kube-accelerator-health-operator.selectorLabels" . }}
 app.kubernetes.io/component: lifecycle
 {{- end }}
+
+{{/*
+Labels of the pod device mapper objects.
+*/}}
+{{- define "kube-accelerator-health-operator.podDeviceMapper.labels" -}}
+{{ include "kube-accelerator-health-operator.labels" . }}
+app.kubernetes.io/component: pod-device-mapper
+{{- end }}
+
+{{/*
+Selector labels of the pod device mapper objects.
+*/}}
+{{- define "kube-accelerator-health-operator.podDeviceMapper.selectorLabels" -}}
+{{ include "kube-accelerator-health-operator.selectorLabels" . }}
+app.kubernetes.io/component: pod-device-mapper
+{{- end }}

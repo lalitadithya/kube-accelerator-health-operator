@@ -130,6 +130,13 @@ the images and deploys these components:
   [`test/health-check-client`](test/health-check-client). The client reads an
   annotation on its node, and sends the incident in the annotation to the
   router.
+- The [example DRA driver](https://github.com/kubernetes-sigs/dra-example-driver)
+  of Kubernetes, in the namespace `dra-example-driver`. It publishes eight
+  simulated GPUs on each worker node, with the DeviceClass `gpu.example.com`.
+- The pod device mapper of [NVSentinel](https://github.com/NVIDIA/NVSentinel)
+  on each worker node. The Helm chart deploys it from the image of NVSentinel.
+  It writes the devices of each pod to the annotation
+  `dgxc.nvidia.com/devices` of the pod. No component reads the annotation yet.
 
 ### Prerequisites
 
@@ -164,18 +171,19 @@ the components again.
 ### Simulate a node failure
 
 In this procedure, you simulate a failure of the worker node
-`accelerator-health-worker`. A workload operates on this node. These events
+`accelerator-health-worker`. A training workload operates on this node, and an
+inference workload operates on `accelerator-health-worker2`. These events
 occur:
 
 1. The router writes the failure to the `Incident` of the node.
 2. The quarantine controller cordons the node.
-3. The drainer evicts the workload. The Deployment of the workload starts a new
-   pod on `accelerator-health-worker2`.
+3. The drainer evicts the training workload. The new pod of the training
+   workload waits, because no other node has eight free GPUs.
 4. The remediation controller asks a remediation plugin to reboot the node.
 5. The remediation controller asks the lifecycle controller to test the node
    again. The node passes the test.
 6. You report the end of the failure. The quarantine controller uncordons the
-   node.
+   node, and the training workload starts on the node again.
 
 #### 1. Apply the policies
 
@@ -209,7 +217,7 @@ kubectl -n kube-accelerator-health-operator rollout status deployment/quarantine
 If a rule of a policy is not correct, the controller does not start. The log of
 the controller shows the policy and the rule.
 
-#### 2. Create a workload
+#### 2. Create the workloads
 
 The DrainPolicy has a rule for each pool of nodes. Each rule has its own pod
 policies:
@@ -219,54 +227,54 @@ policies:
 - The rule `default` applies to the other nodes. It waits until the pods stop.
   This is the default behavior of NVSentinel.
 
+The workloads use the simulated GPUs of the example DRA driver. Each worker
+node has eight GPUs:
+
+- The training workload, in
+  [`training-workload.yaml`](examples/training-workload.yaml), has one pod.
+  The pod requests all of the GPUs of its node. The Deployment of the pod has a
+  node affinity for the pool `training`.
+- The inference workload, in
+  [`inference-workload.yaml`](examples/inference-workload.yaml), has four
+  pods. Each pod requests one GPU. The pods operate only on the nodes of the
+  pool `inference`.
+
 Do these steps:
 
-1. Add the node to the pool `training`.
-2. Create a namespace, and a Deployment that starts the `sleep` command.
-3. Wait until the pod of the Deployment is ready.
+1. Add `accelerator-health-worker` to the pool `training`, and
+   `accelerator-health-worker2` to the pool `inference`.
+2. Apply the workloads.
+3. Wait until the pods of the workloads are ready.
 
 ```bash
 kubectl label node accelerator-health-worker example.com/pool=training
-kubectl apply -f - <<EOF
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: training-demo
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: sleep
-  namespace: training-demo
-spec:
-  selector:
-    matchLabels:
-      app: sleep
-  template:
-    metadata:
-      labels:
-        app: sleep
-        example.com/drain-mode: immediate
-    spec:
-      affinity:
-        nodeAffinity:
-          preferredDuringSchedulingIgnoredDuringExecution:
-          - weight: 100
-            preference:
-              matchExpressions:
-              - key: example.com/pool
-                operator: In
-                values: [training]
-      containers:
-      - name: sleep
-        image: busybox
-        command: [sleep, infinity]
-EOF
-kubectl -n training-demo rollout status deployment/sleep
+kubectl label node accelerator-health-worker2 example.com/pool=inference
+kubectl apply -f examples/training-workload.yaml -f examples/inference-workload.yaml
+kubectl -n training-demo rollout status deployment/trainer
+kubectl -n inference-demo rollout status deployment/inference-server
 ```
 
-The Deployment has a node affinity for the pool `training`. For this reason,
-its pod starts on `accelerator-health-worker`.
+The training pod uses the eight GPUs of `accelerator-health-worker`. The four
+inference pods use four GPUs of `accelerator-health-worker2`.
+
+Within 30 seconds, the pod device mapper writes the GPUs of each pod to the
+annotation `dgxc.nvidia.com/devices` of the pod. Show the annotations:
+
+```bash
+kubectl -n training-demo get pods -o jsonpath='{range .items[*]}{.metadata.name}: {.metadata.annotations.dgxc\.nvidia\.com/devices}{"\n"}{end}'
+kubectl -n inference-demo get pods -o jsonpath='{range .items[*]}{.metadata.name}: {.metadata.annotations.dgxc\.nvidia\.com/devices}{"\n"}{end}'
+```
+
+```text
+trainer-78bc4b7b-2dd4h: {"devices":{"gpu.example.com":["gpu-00def286-10c8-2ec5-79b6-08ce04fbbfc9","gpu-05bb73e4-0816-649e-2f35-1562318aa9a0","gpu-11dde291-0ae4-cf03-70eb-9370b29a5ab3","gpu-1c4a5182-9b55-9e55-e662-8b82c2e56773","gpu-4276340c-21f4-0784-354f-0b4b4015df79","gpu-8ef05147-a117-0537-41ae-cfbcef33c506","gpu-c7ced83e-1016-cb9b-2b14-3947ed2b35c7","gpu-f3726a62-c9a8-237e-d918-2e510d2a0c75"]}}
+inference-server-665569d64b-9p487: {"devices":{"gpu.example.com":["gpu-55ff64cb-4b9f-575e-cd22-29f3e9ddc8e4"]}}
+inference-server-665569d64b-fndcr: {"devices":{"gpu.example.com":["gpu-ebd5464e-f32e-b14e-192c-238f1b3bdada"]}}
+inference-server-665569d64b-ld944: {"devices":{"gpu.example.com":["gpu-4aba3ebb-ac75-751f-875c-d7035cb3826f"]}}
+inference-server-665569d64b-w4m5b: {"devices":{"gpu.example.com":["gpu-deaf25c3-bf5c-e3b2-2cae-622521b9c609"]}}
+```
+
+The values are the attribute `uuid` of each GPU, in the ResourceSlice of the
+node.
 
 #### 3. Send a fault
 
@@ -358,11 +366,15 @@ that match the node.
 
 #### 5. Monitor the eviction
 
-The drainer evicts the pod of the workload immediately. In the second terminal,
-you see these changes:
+The drainer evicts the training pod immediately. In the second terminal, you see
+these changes:
 
 - The pod on `accelerator-health-worker` changes to `Terminating`.
-- A new pod of the Deployment starts on `accelerator-health-worker2`.
+- A new training pod is `Pending`. It cannot start on
+  `accelerator-health-worker2`, because the inference pods use four of the GPUs
+  of that node.
+
+The inference pods on `accelerator-health-worker2` do not change.
 
 The `sleep` command does not stop when it gets the signal SIGTERM. For this
 reason, the pod stops at the end of its grace period, after 30 seconds.
@@ -555,6 +567,14 @@ accelerator-health-worker   Ready    <none>   31m   v1.37.0
 
 The `Incident` has no `quarantine` section after the release.
 
+The new training pod starts on `accelerator-health-worker`, with the eight GPUs
+of the node:
+
+```bash
+kubectl -n training-demo rollout status deployment/trainer
+kubectl -n training-demo get pods -o wide
+```
+
 If the failure ends before the node passes its test, the quarantine stays.
 Then the condition `Quarantined` is `False`, with the reason `Paused`. The
 quarantine controller removes the quarantine after the node passes the test.
@@ -581,15 +601,15 @@ To do the procedure again from step 2, do these steps:
 2. Delete the `Incident`. This also deletes its RemediationRequest and its
    ValidationRequest.
 3. Uncordon the node. This step is necessary only if you did not do step 8.
-4. Remove the node from the pool `training`.
-5. Delete the namespace of the workload.
+4. Remove the nodes from their pools.
+5. Delete the namespaces of the workloads.
 
 ```bash
 kubectl annotate node accelerator-health-worker health-check-client/incident-
 kubectl delete incident accelerator-health-worker
 kubectl uncordon accelerator-health-worker
-kubectl label node accelerator-health-worker example.com/pool-
-kubectl delete namespace training-demo
+kubectl label node accelerator-health-worker accelerator-health-worker2 example.com/pool-
+kubectl delete namespace training-demo inference-demo
 ```
 
 ### Test a node

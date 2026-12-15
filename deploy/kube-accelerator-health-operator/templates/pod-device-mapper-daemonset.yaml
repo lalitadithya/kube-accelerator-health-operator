@@ -1,0 +1,101 @@
+{{- if .Values.podDeviceMapper.enabled }}
+{{- $mapper := .Values.podDeviceMapper }}
+# The pod device mapper of NVSentinel. It reads the pods of its node from the
+# kubelet, and their devices from the PodResources socket of the kubelet. For a
+# DRA device, it reads the value of the device from the ResourceSlices of its
+# node. It writes the devices of each pod to the dgxc.nvidia.com/devices
+# annotation of the pod. It reads its configuration only when it starts.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pod-device-mapper
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.podDeviceMapper.labels" . | nindent 4 }}
+data:
+  config.toml: |
+    {{- dict "partialRemediationEntityTypes" $mapper.partialRemediationEntityTypes | toToml | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: pod-device-mapper
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.podDeviceMapper.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "kube-accelerator-health-operator.podDeviceMapper.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        # A change of the configuration starts the mapper again.
+        checksum/config: {{ $mapper.partialRemediationEntityTypes | toJson | sha256sum }}
+      labels:
+        {{- include "kube-accelerator-health-operator.podDeviceMapper.selectorLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: pod-device-mapper
+      {{- with $mapper.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $mapper.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: pod-device-mapper
+          image: "{{ $mapper.image.repository }}:{{ $mapper.image.tag }}"
+          imagePullPolicy: {{ $mapper.image.pullPolicy }}
+          args:
+            - --config=/etc/config/config.toml
+            - --pod-mapper-max-consecutive-failures={{ $mapper.maxConsecutiveFailures }}
+            - --metrics-port={{ $mapper.metricsPort }}
+          {{- if ne (int $mapper.metricsPort) 0 }}
+          ports:
+            - name: metrics
+              containerPort: {{ $mapper.metricsPort }}
+              protocol: TCP
+          {{- end }}
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: LOG_LEVEL
+              value: {{ $mapper.logLevel | quote }}
+            # The kubelet of the node, at the IP address of the node: the pod
+            # runs on the pod network, where localhost is the pod.
+            - name: KUBELET_HOST
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+          # Root only because the PodResources socket belongs to root, with no
+          # capability.
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            {{- toYaml $mapper.resources | nindent 12 }}
+          volumeMounts:
+            - name: pod-resources
+              mountPath: /var/lib/kubelet/pod-resources
+              readOnly: true
+            - name: config
+              mountPath: /etc/config
+              readOnly: true
+      volumes:
+        - name: pod-resources
+          hostPath:
+            path: {{ printf "%s/pod-resources" (trimSuffix "/" $mapper.kubeletRootDir) | quote }}
+            type: Directory
+        - name: config
+          configMap:
+            name: pod-device-mapper
+{{- end }}
