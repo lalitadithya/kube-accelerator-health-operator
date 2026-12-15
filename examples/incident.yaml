@@ -30,7 +30,7 @@ status:
   - type: Quarantined
     status: "True"
     reason: Succeeded
-    message: Cordoned by the rule fatal-failures of the QuarantinePolicy gpu-nodes
+    message: Cordoned by the rule failed-nodes of the QuarantinePolicy gpu-nodes
     lastTransitionTime: "2026-12-15T10:05:00Z"
   - type: Drained
     status: "False"

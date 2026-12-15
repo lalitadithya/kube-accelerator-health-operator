@@ -1,9 +1,4 @@
-# The inference workload of the procedure of the README: a Deployment with four
-# pods that run the sleep command, in the namespace inference-demo. Each pod
-# requests one simulated GPU of the example DRA driver, which the development
-# environment deploys, with the DeviceClass gpu.example.com. The pod device
-# mapper then writes the GPU of each pod to its dgxc.nvidia.com/devices
-# annotation.
+# The inference workload of the demo: four pods in the namespace inference-demo that request one simulated GPU each, from the example DRA driver (DeviceClass gpu.example.com).
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -38,8 +33,7 @@ spec:
       labels:
         app: inference-server
     spec:
-      # The pods run only on the nodes of the pool inference, so that the GPUs
-      # of the nodes of the pool training stay free for the training workload.
+      # The pods run only on the nodes of the pool inference, so that the GPUs of the nodes of the pool training stay free for the training workload.
       affinity:
         nodeAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:

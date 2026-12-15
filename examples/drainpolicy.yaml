@@ -1,86 +1,28 @@
-# The default configuration of the node-drainer of NVSentinel, and the
-# examples of its documentation, as a DrainPolicy. The comments name the
-# NVSentinel settings that each part replaces. The drainer does not support
-# customDrain (the mode External) and drainOnlyConfiguredDevicePods (podScope
-# DevicePods) yet, and does not start with them, so they are commented out.
+# The DrainPolicy of the demo. A rule reads the node, and its pod policies select the pods by namespace and labels.
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
 kind: DrainPolicy
 metadata:
   name: gpu-nodes
 spec:
   rules:
-  # ruleSets with drain.stop: the nodes of the pool quarantine-only are not
-  # drained, and not remediated.
-  - name: quarantine-only
-    priority: 200
-    match:
-      all:
-      - kind: Node
-        expression: >-
-          'example.com/pool' in node.metadata.labels &&
-          node.metadata.labels['example.com/pool'] == 'quarantine-only'
-  # customDrain with nodeSelector scheduler=slurm: the Slinky drainer drains
-  # the Slurm nodes through a DrainRequest, with the pods outside the system
-  # namespaces.
-  # - name: slurm
-  #   priority: 100
-  #   match:
-  #     all:
-  #     - kind: Node
-  #       expression: >-
-  #         'nvsentinel.example.com/scheduler' in node.metadata.labels &&
-  #         node.metadata.labels['nvsentinel.example.com/scheduler'] == 'slurm'
-  #   podPolicies:
-  #   - namespaces: [nvsentinel, kube-system, gpu-operator, gmp-system, network-operator, skyhook]
-  #     mode: Skip
-  #   - mode: External
-  # podDrainPolicies, deleteAfterTimeoutMinutes and
-  # drainOnlyConfiguredDevicePods: on the training nodes, only the pods that
-  # use a GPU leave, each in the mode of the first pod policy that selects it.
+  # On a node of the pool training, evict the training pods that have the label example.com/drain-mode=immediate.
   - name: training
-    priority: 50
     match:
       all:
       - kind: Node
-        expression: >-
-          'example.com/pool' in node.metadata.labels &&
-          node.metadata.labels['example.com/pool'] == 'training'
-    # podScope: DevicePods
+        expression: "'example.com/pool' in node.metadata.labels && node.metadata.labels['example.com/pool'] == 'training'"
     podPolicies:
     - namespaces: ["training-*"]
       podSelector:
         matchLabels:
           example.com/drain-mode: immediate
       mode: Evict
-    - ownerKinds: [StatefulSet]
-      mode: WaitForCompletion
-    - namespaces: [ml-training]
-      mode: DeleteAfterTimeout
-      timeout: 60m
-  # The inference nodes of the example workloads of the README: the pods of the
-  # namespaces inference-* leave at once. For the failure of a device, such as
-  # a GPU that needs a reset, the drain moves only the pods that use the
-  # device, as the partial drains of NVSentinel do.
+  # On a node of the pool inference, evict the inference pods. For the failure of a GPU, the drain moves only the pods that use the GPU.
   - name: inference
-    priority: 50
     match:
       all:
       - kind: Node
-        expression: >-
-          'example.com/pool' in node.metadata.labels &&
-          node.metadata.labels['example.com/pool'] == 'inference'
+        expression: "'example.com/pool' in node.metadata.labels && node.metadata.labels['example.com/pool'] == 'inference'"
     podPolicies:
     - namespaces: ["inference-*"]
       mode: Evict
-  # The defaults: the pods of systemNamespaces stay, and the drain waits for
-  # the pods of the other namespaces to exit (userNamespaces "*" with the mode
-  # AllowCompletion).
-  - name: default
-    match:
-      all:
-      - kind: Node
-        expression: "true"
-    podPolicies:
-    - namespaces: [nvsentinel, kube-system, gpu-operator, gmp-system, network-operator, skyhook]
-      mode: Skip
-    - mode: WaitForCompletion

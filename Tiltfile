@@ -96,7 +96,9 @@ k8s_resource(
     resource_deps=['namespace', 'crds'],
 )
 
-# The drainer reconciles the Incidents. Its RBAC is deployed with it.
+# The drainer reconciles the Incidents. Its RBAC is deployed with it. It
+# mounts the device kinds from the ConfigMap of the pod device mapper, so it
+# starts after the pod device mapper.
 k8s_resource(
     'drainer',
     objects=[
@@ -106,7 +108,7 @@ k8s_resource(
         'drainer:role',
         'drainer:rolebinding',
     ],
-    resource_deps=['namespace', 'crds'],
+    resource_deps=['namespace', 'crds', 'pod-device-mapper'],
 )
 
 # The remediation controller reconciles the Incidents. Its RBAC is deployed

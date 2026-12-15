@@ -1,9 +1,4 @@
-# A simulated dcgm-diag-test for the development environment, which has no
-# GPUs. The rule post-reboot-validation of remediationpolicy.yaml names
-# dcgm-diag-test: after the remediation of a node, the core runs it on the node
-# before the node returns to service. This test passes at once, so the
-# procedure of the README can complete. Apply it in place of the dcgm-diag-test
-# of validationtest.yaml, not with it: both have the same name.
+# A simulated dcgm-diag-test for the demo, which has no GPUs. The rule failed-nodes of remediationpolicy.yaml runs it on a node after its repair, and it passes at once. Apply it in place of the dcgm-diag-test of validationtest.yaml, not with it: both have the same name.
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
 kind: ValidationTest
 metadata:
@@ -12,17 +7,14 @@ spec:
   template:
     apiVersion: batch/v1
     kind: Job
-    # The core sets the name, the namespace, the node of the run, and
-    # activeDeadlineSeconds from the timeout.
+    # The core sets the name, the namespace, the node of the run, and activeDeadlineSeconds from the timeout.
     spec:
       template:
         spec:
           containers:
           - name: test
             image: busybox
-            # The container exits 0, so the test passes. Its termination
-            # message is the result that the core records in the
-            # ValidationRequest.
+            # The container exits 0, so the test passes. Its termination message is the result that the core records in the ValidationRequest.
             command:
             - sh
             - -c

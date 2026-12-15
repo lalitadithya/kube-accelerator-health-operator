@@ -1,83 +1,16 @@
-# The default configuration of the fault-quarantine of NVSentinel, as a
-# QuarantinePolicy. The comments name the NVSentinel settings that each part
-# replaces.
+# The QuarantinePolicy of the demo. A rule can read the failure (incident) and the node.
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
 kind: QuarantinePolicy
 metadata:
   name: gpu-nodes
 spec:
   rules:
-  # The fatal rule sets of the health monitors, the preflight checks, the
-  # health events analyzer and the MaintenanceRequests. The Incident does not
-  # record which monitor reported a failure, so they become one rule on the
-  # open failures. The Node rule keeps the opt-out labels of NVSentinel.
-  - name: fatal-failures
+  # Cordon a node of a pool when the node or one of its GPUs fails.
+  - name: failed-nodes
     match:
       all:
       - kind: Incident
-        expression: >-
-          incident.status == 'True' &&
-          incident.type in ['DeviceFailed', 'NodeFailed', 'NodeGroupFailed'] &&
-          incident.impact.exists(i, i.reasons.exists(r, r != 'NVCRECertFailed'))
+        expression: incident.type in ['NodeFailed', 'DeviceFailed']
       - kind: Node
-        expression: >-
-          !('k8saas.nvidia.com/ManagedByNVSentinel' in node.metadata.labels &&
-          node.metadata.labels['k8saas.nvidia.com/ManagedByNVSentinel'] == 'false') &&
-          !('nvsentinel.dgxc.nvidia.com/managed' in node.metadata.labels &&
-          node.metadata.labels['nvsentinel.dgxc.nvidia.com/managed'] == 'false')
+        expression: "'example.com/pool' in node.metadata.labels"
     cordon: true
-  # The NVCRE certification monitor rule set taints the node instead of
-  # cordoning it, so that the certification pods, which tolerate the taint, can
-  # certify the node again.
-  - name: nvcre-certification-failed
-    match:
-      all:
-      - kind: Incident
-        expression: >-
-          incident.status == 'True' &&
-          incident.impact.exists(i, 'NVCRECertFailed' in i.reasons)
-      - kind: Node
-        expression: >-
-          !('nvsentinel.dgxc.nvidia.com/managed' in node.metadata.labels &&
-          node.metadata.labels['nvsentinel.dgxc.nvidia.com/managed'] == 'false')
-    taint:
-      key: nvsentinel.dgxc.nvidia.com/nvcre-cert-failed
-      value: "true"
-      effect: NoSchedule
-  # The label of a rule set, from the example of the chart: the label stays
-  # while the node is quarantined.
-  - name: gpu-fault-label
-    priority: 10
-    match:
-      all:
-      - kind: Incident
-        expression: >-
-          incident.status == 'True' &&
-          incident.impact.exists(i, i.selector.kind == 'GPU')
-    label:
-      key: nvidia.com/gpu-fault
-      value: active
-  circuitBreakers:
-  # circuitBreaker: percentage 50 and duration 5m, over the nodes of
-  # gpuNodeLabel.
-  - name: gpu-nodes
-    match:
-      all:
-      - kind: Node
-        expression: >-
-          'nvidia.com/gpu.present' in node.metadata.labels &&
-          node.metadata.labels['nvidia.com/gpu.present'] == 'true'
-    window: 5m
-    maxQuarantinedInWindow: 50%
-  # maxNodes and maxCordonedPercentage, which are off by default: a second
-  # breaker on the same nodes, so the lower limit binds.
-  - name: gpu-nodes-caps
-    match:
-      all:
-      - kind: Node
-        expression: >-
-          'nvidia.com/gpu.present' in node.metadata.labels &&
-          node.metadata.labels['nvidia.com/gpu.present'] == 'true'
-    window: 5m
-    maxQuarantinedInWindow: 10
-    maxQuarantined: 25%

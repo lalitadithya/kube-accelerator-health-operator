@@ -193,7 +193,7 @@ Revalidated: The remediation of the device GPU gpu-04bf42ba-2fb4-6e4b-0211-29fef
 kubectl annotate node accelerator-health-worker accelerator-health-worker2 health-check-client/incident-
 kubectl delete incident accelerator-health-worker accelerator-health-worker2 --ignore-not-found
 kubectl uncordon accelerator-health-worker accelerator-health-worker2
-kubectl label node accelerator-health-worker accelerator-health-worker2 example.com/pool- nvidia.com/gpu-fault-
+kubectl label node accelerator-health-worker accelerator-health-worker2 example.com/pool-
 kubectl delete namespace training-demo inference-demo
 
 # Or delete the environment
