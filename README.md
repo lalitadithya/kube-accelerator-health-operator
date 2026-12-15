@@ -13,6 +13,23 @@ This prototype supports only node faults. The `impact` of an incident has the
 `componentKind` `node`, and its identifier (`name`, `id` or `label`) is the node
 name. The router rejects a batch with any other impact with `InvalidArgument`.
 
+## API
+
+The custom resources of the pipeline are in [`apis/v1alpha1`](apis/v1alpha1),
+in the group `accelerator-health.node.x-k8s.io`. [`examples`](examples) has an
+example of each:
+
+| Kind | Example | What it is |
+| --- | --- | --- |
+| `Incident` | [`incident.yaml`](examples/incident.yaml) | The open failures of a node, which the router writes |
+| `QuarantinePolicy` | [`quarantinepolicy.yaml`](examples/quarantinepolicy.yaml) | How a failed node is kept from new workloads, and the circuit breakers that limit the quarantines |
+| `DrainPolicy` | [`drainpolicy.yaml`](examples/drainpolicy.yaml) | How the workloads leave a quarantined node |
+| `DrainRequest` | [`drainrequest.yaml`](examples/drainrequest.yaml) | The drain of a node by a drain plugin, such as the Slinky drainer |
+| `RemediationPolicy` | [`remediationpolicy.yaml`](examples/remediationpolicy.yaml) | Which nodes are remediated, and the tests that they pass before they return to service |
+
+The policy examples are the default configuration of NVSentinel. No controller
+reads the policies yet.
+
 ## Development environment
 
 The development environment is a [kind](https://kind.sigs.k8s.io/) cluster

@@ -23,7 +23,13 @@ var (
 )
 
 func addKnownTypes(scheme *runtime.Scheme) error {
-	scheme.AddKnownTypes(GroupVersion, &Incident{}, &IncidentList{})
+	scheme.AddKnownTypes(GroupVersion,
+		&Incident{}, &IncidentList{},
+		&QuarantinePolicy{}, &QuarantinePolicyList{},
+		&DrainPolicy{}, &DrainPolicyList{},
+		&DrainRequest{}, &DrainRequestList{},
+		&RemediationPolicy{}, &RemediationPolicyList{},
+	)
 	metav1.AddToGroupVersion(scheme, GroupVersion)
 
 	return nil

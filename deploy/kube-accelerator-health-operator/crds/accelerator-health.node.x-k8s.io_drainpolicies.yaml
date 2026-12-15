@@ -1,0 +1,353 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: drainpolicies.accelerator-health.node.x-k8s.io
+spec:
+  group: accelerator-health.node.x-k8s.io
+  names:
+    kind: DrainPolicy
+    listKind: DrainPolicyList
+    plural: drainpolicies
+    singular: drainpolicy
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.conditions[?(@.type=="Accepted")].status
+      name: Accepted
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          DrainPolicy decides how the workloads leave a quarantined node before the
+          core remediates it. It holds the configuration of the node-drainer of
+          NVSentinel.
+
+          Among the rules of every DrainPolicy, the rule with the highest priority that
+          matches the node decides its drain. For equal priorities, the first rule by
+          the name of its policy and its place in the policy wins. The core decides
+          when the drain starts, and the decision holds until the drain ends. When no
+          rule matches, or the rule that matches has no pod policy, the core does not
+          drain the node and does not remediate it: the node stays quarantined.
+
+          The core never moves the pods of DaemonSets, nor mirror pods, and it does not
+          wait for a pod that has not been ready for 5 minutes. When the recovery of
+          the Incident is at the scope of a device, the drain moves only the pods that
+          use the device.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: Spec is the rules.
+            properties:
+              rules:
+                description: Rules decide the drain of a node.
+                items:
+                  description: DrainRule decides the drain of the nodes that it matches.
+                  properties:
+                    match:
+                      description: Match selects the nodes of the rule. It can read
+                        only the Node.
+                      properties:
+                        all:
+                          description: All matches when every rule matches.
+                          items:
+                            description: Rule is one condition of a policy rule, as
+                              a CEL expression.
+                            properties:
+                              expression:
+                                description: |-
+                                  Expression is a CEL expression that returns a bool, for example
+                                  incident.type == 'NodeFailed'. A rule that reads a missing label or
+                                  field fails, so test for it first, for example
+                                  'example.com/pool' in node.metadata.labels.
+                                maxLength: 4096
+                                minLength: 1
+                                type: string
+                              kind:
+                                description: Kind is the kind of object that the expression
+                                  reads.
+                                enum:
+                                - Incident
+                                - Node
+                                type: string
+                            required:
+                            - expression
+                            - kind
+                            type: object
+                          maxItems: 16
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        any:
+                          description: Any matches when one of the rules matches.
+                          items:
+                            description: Rule is one condition of a policy rule, as
+                              a CEL expression.
+                            properties:
+                              expression:
+                                description: |-
+                                  Expression is a CEL expression that returns a bool, for example
+                                  incident.type == 'NodeFailed'. A rule that reads a missing label or
+                                  field fails, so test for it first, for example
+                                  'example.com/pool' in node.metadata.labels.
+                                maxLength: 4096
+                                minLength: 1
+                                type: string
+                              kind:
+                                description: Kind is the kind of object that the expression
+                                  reads.
+                                enum:
+                                - Incident
+                                - Node
+                                type: string
+                            required:
+                            - expression
+                            - kind
+                            type: object
+                          maxItems: 16
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: atomic
+                      type: object
+                      x-kubernetes-validations:
+                      - message: set exactly one of all and any
+                        rule: has(self.all) != has(self.any)
+                    name:
+                      description: Name identifies the rule in the events, the logs
+                        and the metrics.
+                      maxLength: 63
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    podPolicies:
+                      description: |-
+                        PodPolicies decide how each pod leaves the node: the first pod policy
+                        that selects the pod decides. A pod that no pod policy selects stays on
+                        the node, and the drain does not wait for it.
+                      items:
+                        description: |-
+                          PodPolicy decides how the pods that it selects leave the node. It selects
+                          the pods that match all of its selectors. A pod policy with no selector
+                          selects every pod.
+                        properties:
+                          mode:
+                            description: Mode is how the pods leave the node.
+                            enum:
+                            - Evict
+                            - EvictionRequest
+                            - WaitForCompletion
+                            - DeleteAfterTimeout
+                            - External
+                            - Skip
+                            type: string
+                          namespaces:
+                            description: |-
+                              Namespaces are glob patterns of the namespaces of the pods, such as
+                              training-*. Empty selects every namespace.
+                            items:
+                              maxLength: 63
+                              minLength: 1
+                              type: string
+                            maxItems: 32
+                            type: array
+                            x-kubernetes-list-type: set
+                          ownerKinds:
+                            description: |-
+                              OwnerKinds are the kinds of the controller of the pod, as its owner
+                              reference names them, such as StatefulSet or Job. A pod without a
+                              controller matches none.
+                            items:
+                              maxLength: 63
+                              minLength: 1
+                              type: string
+                            maxItems: 16
+                            type: array
+                            x-kubernetes-list-type: set
+                          podSelector:
+                            description: PodSelector selects the pods by their labels.
+                            properties:
+                              matchExpressions:
+                                description: matchExpressions is a list of label selector
+                                  requirements. The requirements are ANDed.
+                                items:
+                                  description: |-
+                                    A label selector requirement is a selector that contains values, a key, and an operator that
+                                    relates the key and values.
+                                  properties:
+                                    key:
+                                      description: key is the label key that the selector
+                                        applies to.
+                                      type: string
+                                    operator:
+                                      description: |-
+                                        operator represents a key's relationship to a set of values.
+                                        Valid operators are In, NotIn, Exists and DoesNotExist.
+                                      type: string
+                                    values:
+                                      description: |-
+                                        values is an array of string values. If the operator is In or NotIn,
+                                        the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                        the values array must be empty. This array is replaced during a strategic
+                                        merge patch.
+                                      items:
+                                        type: string
+                                      type: array
+                                      x-kubernetes-list-type: atomic
+                                  required:
+                                  - key
+                                  - operator
+                                  type: object
+                                type: array
+                                x-kubernetes-list-type: atomic
+                              matchLabels:
+                                additionalProperties:
+                                  type: string
+                                description: |-
+                                  matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                                  map is equivalent to an element of matchExpressions, whose key field is "key", the
+                                  operator is "In", and the values array contains only "value". The requirements are ANDed.
+                                type: object
+                            type: object
+                            x-kubernetes-map-type: atomic
+                          timeout:
+                            description: |-
+                              Timeout is how long DeleteAfterTimeout waits, from the start of the
+                              drain, before it deletes the pods that are left.
+                            type: string
+                            x-kubernetes-validations:
+                            - message: must be at least 1m
+                              rule: duration(self) >= duration('1m')
+                        required:
+                        - mode
+                        type: object
+                        x-kubernetes-validations:
+                        - message: set timeout with the mode DeleteAfterTimeout, and
+                            only with it
+                          rule: 'self.mode == ''DeleteAfterTimeout'' ? has(self.timeout)
+                            : !has(self.timeout)'
+                      maxItems: 32
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    podScope:
+                      default: All
+                      description: PodScope is which pods a drain of the whole node
+                        moves.
+                      enum:
+                      - All
+                      - DevicePods
+                      type: string
+                    priority:
+                      description: |-
+                        Priority orders the rules: the rule with the highest priority that
+                        matches wins.
+                      format: int32
+                      type: integer
+                  required:
+                  - match
+                  - name
+                  type: object
+                  x-kubernetes-validations:
+                  - message: 'match can use only Node rules: the drain of a node is
+                      decided once'
+                    rule: (!has(self.match.all) || self.match.all.all(r, r.kind ==
+                      'Node')) && (!has(self.match.any) || self.match.any.all(r, r.kind
+                      == 'Node'))
+                maxItems: 64
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+            type: object
+          status:
+            description: Status is the state of the policy.
+            properties:
+              conditions:
+                description: |-
+                  Conditions report the state of the policy. Accepted is True when the
+                  core uses the policy, and False when one of its expressions does not
+                  compile or does not return a bool.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

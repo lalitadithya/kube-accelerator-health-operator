@@ -1,0 +1,39 @@
+# An Incident, as the router writes it from the reports about a node, with the
+# status that the stages of the pipeline report. The Incident is named after
+# the node. kubectl apply ignores the status.
+apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+kind: Incident
+metadata:
+  name: gpu-node-17
+spec:
+  incidents:
+  # An open failure: a health check reported that a GPU fell off the bus, and
+  # suggested a reboot of the node.
+  - type: NodeFailed
+    status: "True"
+    message: gpu-health-check reported DeviceFellOffBus
+    impact:
+    - selector:
+        kind: Node
+        match: gpu-node-17
+      recoveryLadder:
+      - scope: NODE
+        action: REBOOT
+      reasons:
+      - DeviceFellOffBus
+  # A warning that the reporter has since resolved.
+  - type: NodeDegraded
+    status: "False"
+    message: Resolved
+status:
+  conditions:
+  - type: Quarantined
+    status: "True"
+    reason: Succeeded
+    message: Cordoned by the rule fatal-failures of the QuarantinePolicy gpu-nodes
+    lastTransitionTime: "2026-12-15T10:05:00Z"
+  - type: Drained
+    status: "False"
+    reason: InProgress
+    message: Waiting for 2 pods to exit
+    lastTransitionTime: "2026-12-15T10:05:01Z"

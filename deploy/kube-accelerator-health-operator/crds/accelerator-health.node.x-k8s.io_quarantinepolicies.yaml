@@ -1,0 +1,492 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: quarantinepolicies.accelerator-health.node.x-k8s.io
+spec:
+  group: accelerator-health.node.x-k8s.io
+  names:
+    kind: QuarantinePolicy
+    listKind: QuarantinePolicyList
+    plural: quarantinepolicies
+    singular: quarantinepolicy
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.conditions[?(@.type=="Accepted")].status
+      name: Accepted
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="CircuitBreakerTripped")].status
+      name: Tripped
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          QuarantinePolicy decides how the quarantine stage keeps a failed node from
+          accepting new workloads, and limits how many nodes it quarantines. It holds
+          the configuration of the fault-quarantine of NVSentinel.
+
+          The rules of every QuarantinePolicy apply together, and so do their circuit
+          breakers, so a policy can hold the rules of one team or of one kind of
+          accelerator. The quarantine lasts until the node returns to service. The
+          core then removes the cordon, the taints and the labels that it applied, and
+          keeps those that were there before.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: Spec is the rules and the circuit breakers.
+            properties:
+              circuitBreakers:
+                description: CircuitBreakers limit how many nodes the core quarantines.
+                items:
+                  description: |-
+                    CircuitBreaker stops the quarantines when too many nodes fail at once,
+                    which is more likely a fault of the cluster or of a health check than of
+                    the nodes. It counts the quarantines of the nodes that it guards, whichever
+                    rule applied them, and trips when one of its limits is reached. While it is
+                    tripped, the core does not quarantine the nodes that it guards, and does not
+                    end their quarantines either, until an operator resets it with
+                    AnnotationResetCircuitBreakers.
+
+                    To bound both a share of the nodes and a number of nodes, such as 5% but
+                    never more than 10 nodes, use two breakers with the same match: the lower
+                    limit binds.
+                  properties:
+                    match:
+                      description: |-
+                        Match selects the nodes that the breaker guards, such as the nodes with
+                        accelerators. The percentages of the limits are of these nodes. It can
+                        read only the Node.
+                      properties:
+                        all:
+                          description: All matches when every rule matches.
+                          items:
+                            description: Rule is one condition of a policy rule, as
+                              a CEL expression.
+                            properties:
+                              expression:
+                                description: |-
+                                  Expression is a CEL expression that returns a bool, for example
+                                  incident.type == 'NodeFailed'. A rule that reads a missing label or
+                                  field fails, so test for it first, for example
+                                  'example.com/pool' in node.metadata.labels.
+                                maxLength: 4096
+                                minLength: 1
+                                type: string
+                              kind:
+                                description: Kind is the kind of object that the expression
+                                  reads.
+                                enum:
+                                - Incident
+                                - Node
+                                type: string
+                            required:
+                            - expression
+                            - kind
+                            type: object
+                          maxItems: 16
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        any:
+                          description: Any matches when one of the rules matches.
+                          items:
+                            description: Rule is one condition of a policy rule, as
+                              a CEL expression.
+                            properties:
+                              expression:
+                                description: |-
+                                  Expression is a CEL expression that returns a bool, for example
+                                  incident.type == 'NodeFailed'. A rule that reads a missing label or
+                                  field fails, so test for it first, for example
+                                  'example.com/pool' in node.metadata.labels.
+                                maxLength: 4096
+                                minLength: 1
+                                type: string
+                              kind:
+                                description: Kind is the kind of object that the expression
+                                  reads.
+                                enum:
+                                - Incident
+                                - Node
+                                type: string
+                            required:
+                            - expression
+                            - kind
+                            type: object
+                          maxItems: 16
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: atomic
+                      type: object
+                      x-kubernetes-validations:
+                      - message: set exactly one of all and any
+                        rule: has(self.all) != has(self.any)
+                    maxQuarantined:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      description: |-
+                        MaxQuarantined limits the total: the breaker trips when the core holds
+                        this many of the nodes that it guards quarantined at the same time,
+                        whenever it quarantined them. It counts only the quarantines of the core,
+                        not the cordons of others. It is a number of nodes, or a percentage of
+                        the nodes that the breaker guards, rounded up.
+                      maxLength: 4
+                      x-kubernetes-int-or-string: true
+                      x-kubernetes-validations:
+                      - message: must be a number of nodes from 1, or a percentage
+                          from 1% to 100%
+                        rule: 'type(self) == int ? self >= 1 : self.matches(''^(100|[1-9][0-9]?)%$'')'
+                    maxQuarantinedInWindow:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      description: |-
+                        MaxQuarantinedInWindow limits the rate of the quarantines: the breaker
+                        trips when the core has quarantined this many of the nodes that it
+                        guards within the window. It is a number of nodes, or a percentage of the
+                        nodes that the breaker guards, rounded up. A rate under the limit can
+                        still quarantine every node over time: MaxQuarantined bounds the total.
+                      maxLength: 4
+                      x-kubernetes-int-or-string: true
+                      x-kubernetes-validations:
+                      - message: must be a number of nodes from 1, or a percentage
+                          from 1% to 100%
+                        rule: 'type(self) == int ? self >= 1 : self.matches(''^(100|[1-9][0-9]?)%$'')'
+                    name:
+                      description: Name identifies the breaker in the status, the
+                        events and the metrics.
+                      maxLength: 63
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    window:
+                      default: 5m
+                      description: Window is the sliding window of MaxQuarantinedInWindow,
+                        from 1s to 24h.
+                      type: string
+                      x-kubernetes-validations:
+                      - message: must be from 1s to 24h
+                        rule: duration(self) >= duration('1s') && duration(self) <=
+                          duration('24h')
+                  required:
+                  - match
+                  - name
+                  type: object
+                  x-kubernetes-validations:
+                  - message: match can use only Node rules
+                    rule: (!has(self.match.all) || self.match.all.all(r, r.kind ==
+                      'Node')) && (!has(self.match.any) || self.match.any.all(r, r.kind
+                      == 'Node'))
+                  - message: set at least one of maxQuarantinedInWindow and maxQuarantined
+                    rule: has(self.maxQuarantinedInWindow) || has(self.maxQuarantined)
+                maxItems: 8
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              rules:
+                description: |-
+                  Rules decide the quarantine of a node. Every rule that matches applies:
+                  the node gets the cordon, the taint and the label of each of them. A node
+                  that no rule matches is not quarantined, and the pipeline does not go on
+                  with its Incident.
+                items:
+                  description: QuarantineRule quarantines the nodes that it matches.
+                  properties:
+                    cordon:
+                      description: Cordon is true to mark the node unschedulable.
+                      type: boolean
+                    label:
+                      description: |-
+                        Label is set on the node while it is quarantined, for example for the
+                        workloads or the tools that select nodes by label.
+                      properties:
+                        key:
+                          description: Key is the key of the label.
+                          maxLength: 317
+                          pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
+                          type: string
+                        value:
+                          description: Value is the value of the label.
+                          maxLength: 63
+                          pattern: ^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$
+                          type: string
+                      required:
+                      - key
+                      type: object
+                    match:
+                      description: |-
+                        Match selects the failures that the rule quarantines. It can read the
+                        Incident and the Node.
+                      properties:
+                        all:
+                          description: All matches when every rule matches.
+                          items:
+                            description: Rule is one condition of a policy rule, as
+                              a CEL expression.
+                            properties:
+                              expression:
+                                description: |-
+                                  Expression is a CEL expression that returns a bool, for example
+                                  incident.type == 'NodeFailed'. A rule that reads a missing label or
+                                  field fails, so test for it first, for example
+                                  'example.com/pool' in node.metadata.labels.
+                                maxLength: 4096
+                                minLength: 1
+                                type: string
+                              kind:
+                                description: Kind is the kind of object that the expression
+                                  reads.
+                                enum:
+                                - Incident
+                                - Node
+                                type: string
+                            required:
+                            - expression
+                            - kind
+                            type: object
+                          maxItems: 16
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        any:
+                          description: Any matches when one of the rules matches.
+                          items:
+                            description: Rule is one condition of a policy rule, as
+                              a CEL expression.
+                            properties:
+                              expression:
+                                description: |-
+                                  Expression is a CEL expression that returns a bool, for example
+                                  incident.type == 'NodeFailed'. A rule that reads a missing label or
+                                  field fails, so test for it first, for example
+                                  'example.com/pool' in node.metadata.labels.
+                                maxLength: 4096
+                                minLength: 1
+                                type: string
+                              kind:
+                                description: Kind is the kind of object that the expression
+                                  reads.
+                                enum:
+                                - Incident
+                                - Node
+                                type: string
+                            required:
+                            - expression
+                            - kind
+                            type: object
+                          maxItems: 16
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: atomic
+                      type: object
+                      x-kubernetes-validations:
+                      - message: set exactly one of all and any
+                        rule: has(self.all) != has(self.any)
+                    name:
+                      description: Name identifies the rule in the events, the logs
+                        and the metrics.
+                      maxLength: 63
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    priority:
+                      description: |-
+                        Priority settles the conflicts between the rules that match a node: when
+                        two of them set a taint with the same key and effect, or a label with the
+                        same key, the rule with the highest priority sets the value, and a later
+                        failure of the node cannot lower it while the node is quarantined. For
+                        equal priorities, the first rule by the name of its policy and its place
+                        in the policy wins.
+                      format: int32
+                      type: integer
+                    taint:
+                      description: |-
+                        Taint keeps the new pods that do not tolerate it off the node. Its
+                        effect is NoSchedule or PreferNoSchedule, not NoExecute: only the drain
+                        stage moves the pods of the node.
+                      properties:
+                        effect:
+                          description: |-
+                            Required. The effect of the taint on pods
+                            that do not tolerate the taint.
+                            Valid effects are NoSchedule, PreferNoSchedule and NoExecute.
+                          type: string
+                        key:
+                          description: Required. The taint key to be applied to a
+                            node.
+                          type: string
+                        timeAdded:
+                          description: TimeAdded represents the time at which the
+                            taint was added.
+                          format: date-time
+                          type: string
+                        value:
+                          description: The taint value corresponding to the taint
+                            key.
+                          type: string
+                      required:
+                      - effect
+                      - key
+                      type: object
+                      x-kubernetes-validations:
+                      - message: 'the effect must be NoSchedule or PreferNoSchedule:
+                          only the drain stage moves the pods of the node'
+                        rule: self.effect == 'NoSchedule' || self.effect == 'PreferNoSchedule'
+                      - message: timeAdded cannot be set
+                        rule: '!has(self.timeAdded)'
+                  required:
+                  - match
+                  - name
+                  type: object
+                  x-kubernetes-validations:
+                  - message: set at least one of cordon, taint and label
+                    rule: (has(self.cordon) && self.cordon) || has(self.taint) ||
+                      has(self.label)
+                maxItems: 64
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+            type: object
+          status:
+            description: Status is the state of the policy and of its circuit breakers.
+            properties:
+              circuitBreakers:
+                description: CircuitBreakers is the state of each circuit breaker.
+                items:
+                  description: CircuitBreakerStatus is the state of one circuit breaker.
+                  properties:
+                    lastTransitionTime:
+                      description: LastTransitionTime is when the state last changed.
+                      format: date-time
+                      type: string
+                    name:
+                      description: Name is the name of the breaker.
+                      type: string
+                    nodes:
+                      description: Nodes is the number of nodes that the breaker guards.
+                      format: int32
+                      type: integer
+                    quarantined:
+                      description: |-
+                        Quarantined is the number of these nodes that the core holds
+                        quarantined.
+                      format: int32
+                      type: integer
+                    quarantinedInWindow:
+                      description: |-
+                        QuarantinedInWindow is the number of these nodes that the core
+                        quarantined within the window.
+                      format: int32
+                      type: integer
+                    state:
+                      description: State is Closed or Tripped.
+                      enum:
+                      - Closed
+                      - Tripped
+                      type: string
+                  required:
+                  - name
+                  - state
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              conditions:
+                description: |-
+                  Conditions report the state of the policy: Accepted, and
+                  CircuitBreakerTripped, which is True while one of its breakers is
+                  tripped.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              lastHandledReset:
+                description: |-
+                  LastHandledReset is the last value of AnnotationResetCircuitBreakers
+                  that the core handled.
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

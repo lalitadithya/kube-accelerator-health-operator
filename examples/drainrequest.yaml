@@ -1,0 +1,28 @@
+# A DrainRequest, as the core creates it for a node whose DrainPolicy gives
+# its pods the mode External, with the status that the Slinky drainer reports
+# when the Slurm jobs have left the node. The core creates it in its own
+# namespace. kubectl apply ignores the status.
+apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+kind: DrainRequest
+metadata:
+  name: drain-slurm-node-17
+  namespace: kube-accelerator-health-operator
+spec:
+  nodeName: slurm-node-17
+  checkName: DeviceFellOffBus
+  recommendedAction: REBOOT
+  healthEventID: slurm-node-17
+  entitiesImpacted:
+  - type: Node
+    value: slurm-node-17
+  reason: gpu-health-check reported DeviceFellOffBus
+  podsToDrain:
+    slurm:
+    - slurm-worker-slurm-node-17
+status:
+  conditions:
+  - type: DrainComplete
+    status: "True"
+    reason: DrainComplete
+    message: All Slinky pods drained successfully
+    lastTransitionTime: "2026-12-15T10:20:00Z"

@@ -40,18 +40,27 @@ k8s_yaml(helm(
     ],
 ))
 
-# The incident gRPC API of the router is forwarded to localhost:50051. The
-# Incident CRD and the RBAC of the router are deployed with it.
+# The CRDs of the chart: the Incident, the policies of the quarantine, the
+# drain and the remediation stages, and the DrainRequest of the drain plugins.
+k8s_resource(
+    new_name='crds',
+    objects=[
+        '%s.accelerator-health.node.x-k8s.io:customresourcedefinition' % plural
+        for plural in ['incidents', 'quarantinepolicies', 'drainpolicies', 'drainrequests', 'remediationpolicies']
+    ],
+)
+
+# The incident gRPC API of the router is forwarded to localhost:50051. The RBAC
+# of the router is deployed with it.
 k8s_resource(
     'router',
     port_forwards='50051:50051',
     objects=[
-        'incidents.accelerator-health.node.x-k8s.io:customresourcedefinition',
         'router:serviceaccount',
         '%s-router:clusterrole' % namespace,
         '%s-router:clusterrolebinding' % namespace,
     ],
-    resource_deps=['namespace'],
+    resource_deps=['namespace', 'crds'],
 )
 
 # The health check client: a DaemonSet on the worker nodes that reports the

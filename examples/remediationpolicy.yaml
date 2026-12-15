@@ -1,0 +1,51 @@
+# The default configuration of the fault-remediation of NVSentinel, the
+# post-remediation validation of its fault-quarantine, and the examples of its
+# documentation, as a RemediationPolicy. The comments name the NVSentinel
+# settings that each part replaces.
+apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+kind: RemediationPolicy
+metadata:
+  name: gpu-nodes
+spec:
+  rules:
+  # ruleSets with remediation.stop: the nodes that an operator labels for an
+  # investigation stay quarantined.
+  - name: hold-for-investigation
+    priority: 100
+    match:
+      all:
+      - kind: Node
+        expression: >-
+          'example.com/hold' in node.metadata.labels &&
+          node.metadata.labels['example.com/hold'] == 'investigate'
+    remediate: false
+  # ruleSets with remediation.stop: no remediation for XID 79.
+  - name: no-reboot-for-xid-79
+    priority: 100
+    match:
+      all:
+      - kind: Incident
+        expression: incident.impact.exists(i, 'Xid79' in i.reasons)
+    remediate: false
+  # validation of the fault-quarantine: the node passes dcgm-diag-test after a
+  # reboot (RESTART_VM or RESTART_BM) before it returns to service.
+  - name: post-reboot-validation
+    priority: 10
+    match:
+      all:
+      - kind: Incident
+        expression: >-
+          incident.impact.exists(i, i.recoveryLadder.exists(s,
+          s.scope == 'NODE' && s.action in ['REBOOT', 'RESTART_VM', 'RESTART_BM']))
+    tests:
+    - name: dcgm-diag-test
+  # maintenance.actions: every other failure is remediated with its recovery
+  # ladder. The parameters reach the remediation plugin, in place of the spec
+  # of the maintenance templates.
+  - name: default
+    match:
+      all:
+      - kind: Node
+        expression: "true"
+    parameters:
+      force: "false"
