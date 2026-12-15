@@ -37,11 +37,13 @@ The development environment is a [kind](https://kind.sigs.k8s.io/) cluster
 with one control plane node and two worker nodes.
 [Tilt](https://tilt.dev/) builds the images and deploys:
 
-- the router, the quarantine controller and the drainer, on the control plane
-  node, with the Helm chart in
+- the router, the quarantine controller, the drainer and the remediation
+  controller, on the control plane node, with the Helm chart in
   [`deploy/kube-accelerator-health-operator`](deploy/kube-accelerator-health-operator).
   The quarantine controller quarantines the node of an Incident as the
-  QuarantinePolicies say, and the drainer drains it as the DrainPolicies say;
+  QuarantinePolicies say, and the drainer drains it as the DrainPolicies say.
+  The remediation controller reconciles the Incidents, and only logs them for
+  now;
 - a health check client, on each worker node, from
   [`test/health-check-client`](test/health-check-client). It reports the
   incident in an annotation of its node to the router.
@@ -253,12 +255,14 @@ status:
 ```
 
 The node stays cordoned: the controllers do not lift a quarantine yet. The logs
-of the router, the quarantine controller and the drainer:
+of the router, the quarantine controller, the drainer, and the remediation
+controller, which only logs each change of the Incident for now:
 
 ```bash
 kubectl -n kube-accelerator-health-operator logs deploy/router
 kubectl -n kube-accelerator-health-operator logs deploy/quarantine
 kubectl -n kube-accelerator-health-operator logs deploy/drainer
+kubectl -n kube-accelerator-health-operator logs deploy/remediation
 ```
 
 #### Start over

@@ -1,0 +1,84 @@
+# The remediation controller reads the Incidents, and its replicas elect a
+# leader with a Lease in their namespace. The cluster-scoped objects are
+# prefixed with the namespace, so that their names do not clash with those of
+# other components.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: remediation
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.remediation.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-remediation
+  labels:
+    {{- include "kube-accelerator-health-operator.remediation.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - incidents
+    verbs:
+      - get
+      - list
+      - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-remediation
+  labels:
+    {{- include "kube-accelerator-health-operator.remediation.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-remediation
+subjects:
+  - kind: ServiceAccount
+    name: remediation
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: remediation
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.remediation.labels" . | nindent 4 }}
+rules:
+  # The leader election, and its events.
+  - apiGroups:
+      - coordination.k8s.io
+    resources:
+      - leases
+    verbs:
+      - get
+      - create
+      - update
+  - apiGroups:
+      - ""
+      - events.k8s.io
+    resources:
+      - events
+    verbs:
+      - create
+      - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: remediation
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.remediation.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: remediation
+subjects:
+  - kind: ServiceAccount
+    name: remediation
+    namespace: {{ .Release.Namespace }}

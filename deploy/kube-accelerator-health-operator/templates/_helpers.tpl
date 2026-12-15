@@ -63,3 +63,19 @@ Selector labels of the drainer objects.
 {{ include "kube-accelerator-health-operator.selectorLabels" . }}
 app.kubernetes.io/component: drainer
 {{- end }}
+
+{{/*
+Labels of the remediation objects.
+*/}}
+{{- define "kube-accelerator-health-operator.remediation.labels" -}}
+{{ include "kube-accelerator-health-operator.labels" . }}
+app.kubernetes.io/component: remediation
+{{- end }}
+
+{{/*
+Selector labels of the remediation objects.
+*/}}
+{{- define "kube-accelerator-health-operator.remediation.selectorLabels" -}}
+{{ include "kube-accelerator-health-operator.selectorLabels" . }}
+app.kubernetes.io/component: remediation
+{{- end }}
