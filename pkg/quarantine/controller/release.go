@@ -43,8 +43,8 @@ of its node: the conditions Remediated and Revalidated, which are their states.
     resolved before its drain or its remediation, or that no recovery step acts on, as fault-quarantine releases a node
     whose session has no test, or did not complete a drain.
   - A remediation that runs, or that ended with no revalidation yet, pauses the release: the remediation stage
-    revalidates the node after a remediation that succeeded, and when the Incident is resolved after one that failed or
-    that a rule stopped.
+    revalidates the node after a remediation that succeeded, and when the Incident is resolved after one that failed,
+    that a rule stopped, or that the resolution cancelled.
   - A revalidation that failed holds the quarantine: the node failed its tests. The design document then tries the
     next step of the recovery ladder, which the remediation stage does not do yet.
 */
@@ -63,8 +63,8 @@ func decideRelease(incident *v1alpha1.Incident) (releaseStep, string) {
 	case v1alpha1.ReasonInProgress:
 		return releasePause, fmt.Sprintf("The failures of the node are resolved: the quarantine waits for the "+
 			"ValidationRequest %s", request)
-	case "":
-		// No revalidation yet.
+	case "", v1alpha1.ReasonCancelled:
+		// No revalidation yet, or one that the end of an earlier quarantine cancelled: it runs again.
 	default:
 		return releaseHold, fmt.Sprintf("The node failed its revalidation in the ValidationRequest %s: the quarantine "+
 			"holds", request)

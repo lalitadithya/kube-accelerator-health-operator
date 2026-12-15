@@ -34,7 +34,8 @@ func NewNodeDrainEvaluator(policies *Policies, informers InformersInterface) *No
 // set of NVSentinel does, and a node that no rule set matches is not drained either. It writes nothing and evaluates
 // no pod, so the caller records the decision before any drain.
 //
-// node is the live Node that the pass read before it decides. A Node cache that lags cannot choose the drain.
+// node is the Node of the cache, with the quarantine that the Incident records on top: the cache can lag the update of
+// the Node that quarantined it.
 func (e *NodeDrainEvaluator) EvaluateFault(ctx context.Context, node *v1.Node) (*Decision, error) {
 	logger := klog.FromContext(ctx)
 	nodeName := node.Name

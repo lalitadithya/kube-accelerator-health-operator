@@ -36,7 +36,8 @@ func (r *Reconciler) revalidate(ctx context.Context, incident *v1alpha1.Incident
 	current := incident.Status.Revalidation
 
 	switch v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionRevalidated) {
-	case "":
+	case "", v1alpha1.ReasonCancelled:
+		// A revalidation that the end of an earlier quarantine cancelled runs again.
 		return r.createValidationRequestIfRequested(ctx, incident, remediation)
 	case v1alpha1.ReasonInProgress:
 		// The create records the section with the condition, in one write.
@@ -55,10 +56,11 @@ func (r *Reconciler) revalidate(ctx context.Context, incident *v1alpha1.Incident
 // condition Revalidated InProgress in the one write of the pass. A rule set with no test gives no request, as
 // fault-quarantine creates no ValidationRequest for a session with no test: the revalidation succeeds at once, with
 // the condition Revalidated True and no section, so that the pipeline of the node ends as after a validation that
-// passed. The remediation of a device, such as the reset of a GPU, needs no revalidation: it succeeds at once too. A recorded rule set that the RemediationPolicies
-// no longer have waits, as a Pending remediation does. recheckBeforeCreate reads the Node and the
-// Incident again before the create, as before the create of a RemediationRequest: a node that lost its quarantine is
-// not tested, because the design document runs a revalidation on a quarantined node only.
+// passed. The remediation of a device, such as the reset of a GPU, needs no revalidation: it succeeds at once too. A
+// recorded rule set that the RemediationPolicies no longer have waits, as a Pending remediation does.
+// recheckBeforeCreate reads the Incident again before the create, as before the create of a RemediationRequest: a
+// node whose quarantine ended is not tested, because the design document runs a revalidation on a quarantined node
+// only.
 func (r *Reconciler) createValidationRequestIfRequested(ctx context.Context, incident *v1alpha1.Incident,
 	remediation *v1alpha1.RemediationStatus) (reconcile.Result, error) {
 	logger := klog.FromContext(ctx)
@@ -94,8 +96,8 @@ func (r *Reconciler) createValidationRequestIfRequested(ctx context.Context, inc
 			metav1.ConditionTrue, v1alpha1.ReasonSucceeded, noTestMessage(remediation)))
 	}
 
-	if create, result, err := r.recheckBeforeCreate(ctx, incident, "ValidationRequest"); !create || err != nil {
-		return result, err
+	if create, err := r.recheckBeforeCreate(ctx, incident, "ValidationRequest"); !create || err != nil {
+		return reconcile.Result{}, err
 	}
 
 	request, err := r.validations.Create(ctx, incident, revalidation.Name(incident.Name), tests)
@@ -124,8 +126,8 @@ func (r *Reconciler) createValidationRequestIfRequested(ctx context.Context, inc
 // advanceRevalidation reads the ValidationRequest of a revalidation in progress, as advanceRunning reads the
 // RemediationRequest of a remediation in progress. A request in progress waits: its next change queues the node. A
 // request that succeeded gives the condition Revalidated True. A request that failed, or that is gone, gives the
-// condition Revalidated False with the reason Failed. The design document then tries the next step of the recovery ladder, and lifts the quarantine after a pass:
-// neither is in the stages yet, so the node stays quarantined.
+// condition Revalidated False with the reason Failed. The design document then tries the next step of the recovery
+// ladder, and lifts the quarantine after a pass: neither is in the stages yet, so the node stays quarantined.
 func (r *Reconciler) advanceRevalidation(ctx context.Context, incident *v1alpha1.Incident,
 	current *v1alpha1.RevalidationStatus) error {
 	state, message, err := r.validations.State(ctx, incident, current.Request)

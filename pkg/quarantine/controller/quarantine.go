@@ -95,9 +95,29 @@ func (r *Reconciler) quarantineIncident(ctx context.Context, incident *v1alpha1.
 		logger.Info("A failure of the node is open after the release of its quarantine", "node", incident.Name)
 	}
 
+	if cancelled(incident) {
+		// Someone else ended the quarantine. The failures that are open do not quarantine the node again: the
+		// quarantine stays cancelled until the Incident is resolved, as a release. A failure after that quarantines
+		// the node again.
+		if v1alpha1.IncidentResolved(&incident.Spec) {
+			return r.recordQuarantineCondition(ctx, incident, metav1.ConditionFalse, v1alpha1.ReasonUnquarantined,
+				"The failures of the node are resolved, after someone else ended its quarantine")
+		}
+
+		logger.V(4).Info("Someone else ended the quarantine of the node")
+
+		return nil
+	}
+
 	node, live, err := r.nodeForPass(ctx, incident.Name)
 	if node == nil {
 		return err
+	}
+
+	// Step 1: an uncordon or an untaint by someone else ends the quarantine. The Node comes from nodeForPass, which
+	// does not lag a write of this stage.
+	if lost := manualChange(incident, node); lost != "" {
+		return r.cancelQuarantine(ctx, incident, lost)
 	}
 
 	matches, err := r.matchActions(ctx, incident, node)

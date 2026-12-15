@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -29,17 +30,32 @@ import (
 // decision, as the second lane of the queue of node-drainer does.
 var lowPriority = handler.LowPriority
 
-// drainNode runs the steps of one pass for the node of an Incident. Step 1, the session check, runs the drain only
-// while the quarantine holds the node. Step 2 decides the drain of a node with no decision, records the decision, and
-// ends the pass: the next pass acts on it, so a crash never acts on a decision that is not recorded. Step 3 runs the
-// next step of a drain in progress, and records the end of the drain. The condition Drained is the state of the
-// drain: no condition is a node with no decision. A pass writes the status at most once, at its end. While a drain
-// runs, the node polls every pollInterval, behind the other nodes.
+// drainNode runs the steps of one pass for the node of an Incident. Step 1, the session check (endOldSession of
+// node-drainer), runs the drain only while the quarantine holds the node and a failure is open: a drain that runs when
+// the failures of the node are resolved, or when the quarantine ends, records Cancelled, and moves no other pod. Step 2
+// decides the drain of a node with no decision, records the decision, and ends the pass: the next pass acts on it, so a
+// crash never acts on a decision that is not recorded. A drain that was cancelled is decided again when a failure is
+// open again. Step 3 runs the next step of a drain in progress, and records the end of the drain. The condition Drained
+// is the state of the drain: no condition is a node with no decision. A pass writes the status at most once, at its
+// end. While a drain runs, the node polls every pollInterval, behind the other nodes.
 func (r *Reconciler) drainNode(ctx context.Context, incident *v1alpha1.Incident) (reconcile.Result, error) {
 	logger := klog.FromContext(ctx)
 	name := incident.Name
 
-	if !meta.IsStatusConditionTrue(incident.Status.Conditions, v1alpha1.ConditionQuarantined) {
+	conditions := incident.Status.Conditions
+	drained := v1alpha1.ConditionReason(conditions, v1alpha1.ConditionDrained)
+	resolved := v1alpha1.IncidentResolved(&incident.Spec)
+
+	if drained == v1alpha1.ReasonInProgress {
+		switch {
+		case resolved:
+			return reconcile.Result{}, r.cancelDrain(ctx, incident, "the failures of the node are resolved")
+		case !v1alpha1.QuarantineHolds(conditions):
+			return reconcile.Result{}, r.cancelDrain(ctx, incident, v1alpha1.QuarantineEnd(conditions))
+		}
+	}
+
+	if !meta.IsStatusConditionTrue(conditions, v1alpha1.ConditionQuarantined) {
 		return reconcile.Result{}, nil
 	}
 
@@ -52,8 +68,14 @@ func (r *Reconciler) drainNode(ctx context.Context, incident *v1alpha1.Incident)
 
 	drain := incident.Status.Drain
 
-	switch v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionDrained) {
-	case "":
+	switch drained {
+	case "", v1alpha1.ReasonCancelled:
+		// A resolved Incident needs no drain. A drain that was cancelled is decided again for the failures that are open
+		// again.
+		if resolved {
+			return reconcile.Result{}, nil
+		}
+
 		return reconcile.Result{}, r.decideDrain(ctx, incident)
 	case v1alpha1.ReasonInProgress:
 		// The decision records the section with the condition, in one write.
@@ -67,11 +89,11 @@ func (r *Reconciler) drainNode(ctx context.Context, incident *v1alpha1.Incident)
 	}
 }
 
-// decideDrain is step 2, the drain decision. It decides on the Node from the API server, because the cache can lag a
-// label that the quarantine wrote with the quarantine. It records the decision, with the start of the drain for a
-// drain that runs, in one write.
+// decideDrain is step 2, the drain decision. It decides on the Node from the cache, with the cordon, the taints and
+// the labels that the quarantine recorded in the Incident on top, because the cache can lag the update of the Node
+// that quarantined it. It records the decision, with the start of the drain for a drain that runs, in one write.
 func (r *Reconciler) decideDrain(ctx context.Context, incident *v1alpha1.Incident) error {
-	node, err := r.informers.GetLiveNode(ctx, incident.Name)
+	node, err := r.informers.GetNode(ctx, incident.Name)
 	if apierrors.IsNotFound(err) {
 		return nil
 	}
@@ -80,7 +102,7 @@ func (r *Reconciler) decideDrain(ctx context.Context, incident *v1alpha1.Inciden
 		return err
 	}
 
-	decision, err := r.evaluator.EvaluateFault(ctx, node)
+	decision, err := r.evaluator.EvaluateFault(ctx, withQuarantine(node, incident.Status.Quarantine))
 	if err != nil {
 		return fmt.Errorf("failed to decide the drain of node %s: %w", incident.Name, err)
 	}
@@ -167,6 +189,42 @@ func (r *Reconciler) runDrain(ctx context.Context, incident *v1alpha1.Incident, 
 	}
 
 	return r.poll(), nil
+}
+
+// withQuarantine returns a copy of node with what the quarantine q applied to it, as the quarantine stage records it
+// in the Incident: the cordon, the taints and the labels.
+func withQuarantine(node *corev1.Node, q *v1alpha1.QuarantineStatus) *corev1.Node {
+	if q == nil {
+		return node
+	}
+
+	node = node.DeepCopy()
+
+	if q.Cordoned {
+		node.Spec.Unschedulable = true
+	}
+
+	for _, taint := range q.Taints {
+		i := slices.IndexFunc(node.Spec.Taints, func(t corev1.Taint) bool {
+			return t.Key == taint.Key && t.Effect == taint.Effect
+		})
+		if i < 0 {
+			node.Spec.Taints = append(node.Spec.Taints, corev1.Taint{Key: taint.Key, Effect: taint.Effect})
+			i = len(node.Spec.Taints) - 1
+		}
+
+		node.Spec.Taints[i].Value = taint.Value
+	}
+
+	if len(q.Labels) > 0 && node.Labels == nil {
+		node.Labels = make(map[string]string, len(q.Labels))
+	}
+
+	for _, label := range q.Labels {
+		node.Labels[label.Key] = label.Value
+	}
+
+	return node
 }
 
 // drainDevices returns the devices of a partial drain of the Incident, the PartialDrainEntity of NVSentinel: the
@@ -272,14 +330,15 @@ func isRequeueSignal(err error) bool {
 }
 
 // sessionEnded returns the cancel check of a timeout eviction. It reads the Incident again. It is true when the
-// quarantine no longer holds the node, or when the Incident cannot be read. So a failed read never force-deletes a
-// pod.
+// quarantine no longer holds the node, when the failures of the node are resolved, or when the Incident cannot be read.
+// So a failed read never force-deletes a pod.
 func (r *Reconciler) sessionEnded(ctx context.Context, name string) func() bool {
 	return func() bool {
 		cur, err := r.store.Get(ctx, name)
 
 		return err != nil || cur == nil ||
-			!meta.IsStatusConditionTrue(cur.Status.Conditions, v1alpha1.ConditionQuarantined)
+			!meta.IsStatusConditionTrue(cur.Status.Conditions, v1alpha1.ConditionQuarantined) ||
+			v1alpha1.IncidentResolved(&cur.Spec)
 	}
 }
 
@@ -349,14 +408,6 @@ func (r *Reconciler) executeCheckCompletion(ctx context.Context, action *evaluat
 	if !allPodsComplete {
 		sort.Strings(remainingPods)
 
-		message := fmt.Sprintf("Waiting for following pods to finish: %v", remainingPods)
-		reason := "AwaitingPodCompletion"
-
-		if err := r.informers.UpdateNodeEvent(ctx, nodeName, reason, message); err != nil {
-			// Don't fail the whole operation just because event update failed
-			logger.Error(err, "Failed to update node event", "node", nodeName)
-		}
-
 		logger.V(2).Info("Pods still running on node, requeuing for later check",
 			"node", nodeName,
 			"remainingPods", remainingPods)
@@ -367,6 +418,21 @@ func (r *Reconciler) executeCheckCompletion(ctx context.Context, action *evaluat
 	logger.V(2).Info("All pods completed on node", "node", nodeName)
 
 	return fmt.Errorf("pod completion verified, requeuing for status update")
+}
+
+// cancelDrain records the end of a drain that runs when the failures of its node are resolved, or when the quarantine
+// of its node ends: the condition Drained False with the reason Cancelled, and the drain section as it is. why says
+// why the drain stops. The pods that left the node stay away.
+func (r *Reconciler) cancelDrain(ctx context.Context, incident *v1alpha1.Incident, why string) error {
+	condition := drainedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonCancelled,
+		"The drain is cancelled: "+why)
+	if err := r.recordDrain(ctx, incident, incident.Status.Drain, condition); err != nil {
+		return err
+	}
+
+	klog.FromContext(ctx).V(2).Info("Cancelled the drain", "node", incident.Name, "message", condition.Message)
+
+	return nil
 }
 
 // recordDrain writes the drain section of the Incident and the condition Drained, in the one write of the pass.

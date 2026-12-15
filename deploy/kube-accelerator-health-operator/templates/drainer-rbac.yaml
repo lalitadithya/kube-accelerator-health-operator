@@ -75,15 +75,6 @@ rules:
       - get
       - list
       - watch
-  # The events of the Nodes, which are in the namespace default.
-  - apiGroups:
-      - ""
-      - events.k8s.io
-    resources:
-      - events
-    verbs:
-      - create
-      - patch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

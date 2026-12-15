@@ -60,16 +60,17 @@ func NewReconciler(
 
 // SetupWithManager registers the controller with mgr. The Incidents come from
 // the source of the store, so the controller works the same with every store.
-// A new Node can be the node of an Incident that no pass could quarantine yet.
-// The controller does not watch the QuarantinePolicies: it reads them when it
-// starts.
+// A new Node can be the node of an Incident that no pass could quarantine yet,
+// and a Node that lost its cordon or a taint can be the node of a quarantine
+// that someone else ended. The controller does not watch the
+// QuarantinePolicies: it reads them when it starts.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		WatchesRawSource(r.store.Source()).
 		Watches(&v1.Node{}, handler.Funcs{
 			CreateFunc: queueNewNode,
-			UpdateFunc: queueReplacedNode,
+			UpdateFunc: queueChangedNode,
 		}).
 		Complete(r)
 }
@@ -112,12 +113,17 @@ func queueNewNode(
 	}
 }
 
-// queueReplacedNode queues the Incident of a Node that someone created again
-// with the same name. A relist delivers such a Node as an update.
-func queueReplacedNode(
+// queueChangedNode queues the Incident of a Node that someone created again
+// with the same name, which a relist delivers as an update, and of a Node that
+// lost its cordon or a taint, which can end its quarantine.
+func queueChangedNode(
 	_ context.Context, e event.UpdateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request],
 ) {
-	if e.ObjectOld.GetUID() != e.ObjectNew.GetUID() {
+	oldNode, oldOK := e.ObjectOld.(*v1.Node)
+	newNode, newOK := e.ObjectNew.(*v1.Node)
+
+	if !oldOK || !newOK || oldNode.UID != newNode.UID ||
+		(oldNode.Spec.Unschedulable && !newNode.Spec.Unschedulable) || lostTaint(oldNode, newNode) {
 		q.Add(reconcile.Request{NamespacedName: types.NamespacedName{Name: e.ObjectNew.GetName()}})
 	}
 }

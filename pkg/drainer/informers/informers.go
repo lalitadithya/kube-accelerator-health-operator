@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -27,7 +28,6 @@ import (
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/recorder"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
@@ -42,10 +42,8 @@ const NodeIndex = "spec.nodeName"
 const notReadyTimeout = 5 * time.Minute
 
 type Informers struct {
-	cache         client.Reader
-	nodeTransform cache.TransformFunc
-	eventRecorder recorder.EventRecorder
-	clientset     kubernetes.Interface
+	cache     client.Reader
+	clientset kubernetes.Interface
 	// kinds are the device kinds of the pod device mapper, which a partial drain reads.
 	kinds devices.Kinds
 }
@@ -54,16 +52,12 @@ type Informers struct {
 type PodFilter func(*v1.Pod) bool
 
 // NewInformers returns the Informers that read the pods, the nodes and the ResourceClaims from c, the cache of the
-// manager, which keeps the nodes with the transform of nodeFields. It evicts and deletes the pods with clientset, and
-// records the events of the nodes with eventRecorder. kinds are the device kinds of the pod device mapper.
-func NewInformers(c client.Reader, clientset kubernetes.Interface, eventRecorder recorder.EventRecorder,
-	nodeFields nodecache.Keys, kinds devices.Kinds) *Informers {
+// manager. It evicts and deletes the pods with clientset. kinds are the device kinds of the pod device mapper.
+func NewInformers(c client.Reader, clientset kubernetes.Interface, kinds devices.Kinds) *Informers {
 	return &Informers{
-		cache:         c,
-		nodeTransform: NodeTransform(nodeFields),
-		eventRecorder: eventRecorder,
-		clientset:     clientset,
-		kinds:         kinds,
+		cache:     c,
+		clientset: clientset,
+		kinds:     kinds,
 	}
 }
 
@@ -543,6 +537,8 @@ func (i *Informers) EvictAllPodsInImmediateMode(ctx context.Context,
 		return fmt.Errorf("failed to find evictable pods in namespace %s on node %s: %w", namespace, nodeName, err)
 	}
 
+	// A pod that terminates got its eviction already. The completion check still waits for it.
+	pods = slices.DeleteFunc(pods, func(pod *v1.Pod) bool { return pod.DeletionTimestamp != nil })
 	if len(pods) == 0 {
 		return nil
 	}
@@ -630,18 +626,6 @@ func (i *Informers) sendEvictionRequestForPod(ctx context.Context, namespace str
 	return nil
 }
 
-// UpdateNodeEvent records a normal event for the named node.
-func (i *Informers) UpdateNodeEvent(ctx context.Context, nodeName string, reason string, message string) error {
-	node, err := i.GetNode(ctx, nodeName)
-	if err != nil {
-		return fmt.Errorf("error getting node from cache %s: %w", nodeName, err)
-	}
-
-	i.eventRecorder.Eventf(node, nil, v1.EventTypeNormal, reason, "Drain", "%s", message)
-
-	return nil
-}
-
 // GetNode reads the node from the cache. A node missing from the cache gives a NotFound error.
 func (i *Informers) GetNode(ctx context.Context, nodeName string) (*v1.Node, error) {
 	node := &v1.Node{}
@@ -650,28 +634,6 @@ func (i *Informers) GetNode(ctx context.Context, nodeName string) (*v1.Node, err
 	}
 
 	return node, nil
-}
-
-// GetLiveNode reads the node from the API server and keeps the same fields as the node cache.
-// Use it for a decision that must see a write the cache can still miss, such as a label that
-// the quarantine stage adds in the same update that quarantines the node.
-func (i *Informers) GetLiveNode(ctx context.Context, nodeName string) (*v1.Node, error) {
-	node, err := i.clientset.CoreV1().Nodes().Get(ctx, nodeName, metav1.GetOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("get node %s: %w", nodeName, err)
-	}
-
-	trimmed, err := i.nodeTransform(node)
-	if err != nil {
-		return nil, fmt.Errorf("trim node %s: %w", nodeName, err)
-	}
-
-	trimmedNode, ok := trimmed.(*v1.Node)
-	if !ok {
-		return nil, fmt.Errorf("trim node %s: got %T, want *v1.Node", nodeName, trimmed)
-	}
-
-	return trimmedNode, nil
 }
 
 // DeletePodsAfterTimeout waits for selected pods until timeout after startedAt, the start of the drain,
@@ -721,22 +683,12 @@ func (i *Informers) DeletePodsAfterTimeout(ctx context.Context, nodeName string,
 
 	sort.Strings(podNames)
 
-	message := fmt.Sprintf(
-		"Waiting for following pods to finish: %v in namespace: %v or they will be force deleted on: %s",
-		podNames, namespaces, deleteDateTimeUTC,
-	)
-
-	reason := "WaitingBeforeForceDelete"
-
-	if err := i.UpdateNodeEvent(ctx, nodeName, reason, message); err != nil {
-		logger.Error(err, "Failed to update node event", "node", nodeName)
-	}
-
 	logger.V(2).Info("Still waiting for pods to finish",
 		"pods", podNames,
 		"namespaces", namespaces,
 		"node", nodeName,
-		"timeout", drainTimeout)
+		"timeout", drainTimeout,
+		"forceDeleteAt", deleteDateTimeUTC)
 
 	return fmt.Errorf("waiting for %d pods to complete or timeout (%v remaining) on node %s",
 		len(remainingPods), drainTimeout, nodeName)

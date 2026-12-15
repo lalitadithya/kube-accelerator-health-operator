@@ -45,22 +45,28 @@ const (
 	// cordon or a taint of the Node. True with the reason Succeeded while the
 	// quarantine holds the node; False with the reason Paused while the
 	// release waits for the validation of the node; False with the reason
-	// Unquarantined after the release.
+	// Unquarantined after the release; False with the reason Cancelled after
+	// someone else uncordoned the node or removed a taint of the quarantine.
 	ConditionQuarantined = "Quarantined"
 	// ConditionDrained reports the drain of the workloads: False with the
 	// reason InProgress while the drain runs, True with the reason Succeeded
-	// after it, or False with the reason Stopped when no drain runs.
+	// after it, False with the reason Stopped when no drain runs, or False
+	// with the reason Cancelled when the failures of the node are resolved or
+	// the quarantine ends while the drain runs.
 	ConditionDrained = "Drained"
 	// ConditionRemediated reports the remediation: False with the reason
 	// Pending when the stage decided the remediation and creates its
 	// RemediationRequest next, False with the reason InProgress while the
-	// request runs, True with the reason Succeeded after it, or False with the
-	// reason Failed or Stopped.
+	// request runs, True with the reason Succeeded after it, False with the
+	// reason Failed or Stopped, or False with the reason Cancelled when the
+	// failures of the node are resolved or the quarantine ends while the
+	// remediation is Pending or InProgress.
 	ConditionRemediated = "Remediated"
 	// ConditionRevalidated reports the validation after the remediation: False
 	// with the reason InProgress while the ValidationRequest runs, True with
-	// the reason Succeeded when the node passed its tests or needs none, or
-	// False with the reason Failed.
+	// the reason Succeeded when the node passed its tests or needs none, False
+	// with the reason Failed, or False with the reason Cancelled when the
+	// quarantine ends while the ValidationRequest runs.
 	ConditionRevalidated = "Revalidated"
 )
 
@@ -76,8 +82,14 @@ const (
 	// ReasonPending is the reason of Remediated when the stage decided the
 	// remediation, and creates its RemediationRequest next.
 	ReasonPending = "Pending"
-	// ReasonCancelled is the reason of every stage after an operator removed
-	// the quarantine by hand.
+	// ReasonCancelled is the reason of Quarantined after someone else
+	// uncordoned the node, or removed a taint of the quarantine: the
+	// quarantine ends. The failures that are open then do not quarantine the
+	// node again until the Incident is resolved. It is also the reason of
+	// Drained and Remediated when the failures of the node are resolved while
+	// the stage is in progress, and of Drained, Remediated and Revalidated
+	// when the quarantine ends while the stage is in progress: the stage
+	// stops, and its message says why.
 	ReasonCancelled = "Cancelled"
 	// ReasonPaused is the reason of a stage that waits: the incident is
 	// resolved, but the quarantine stays until the node completes validation

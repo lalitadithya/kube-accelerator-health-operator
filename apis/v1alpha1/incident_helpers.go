@@ -33,3 +33,13 @@ func ConditionReason(conditions []metav1.Condition, conditionType string) string
 
 	return ""
 }
+
+// QuarantineEnd describes how the quarantine of an Incident with the given conditions ended, for the message of a
+// stage that the end cancels: someone else ended the quarantine, or the quarantine stage released the node.
+func QuarantineEnd(conditions []metav1.Condition) string {
+	if ConditionReason(conditions, ConditionQuarantined) == ReasonCancelled {
+		return "someone else ended the quarantine of the node"
+	}
+
+	return "the quarantine of the node ended"
+}

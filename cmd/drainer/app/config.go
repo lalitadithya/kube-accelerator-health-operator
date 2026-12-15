@@ -188,8 +188,7 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 			"devices moves only their pods", "kinds", kinds.Names())
 	}
 
-	podInformers := informers.NewInformers(mgr.GetCache(), clientset, mgr.GetEventRecorder("drainer"), nodeFields,
-		kinds)
+	podInformers := informers.NewInformers(mgr.GetCache(), clientset, kinds)
 
 	return &Config{
 		Options:   opts,
