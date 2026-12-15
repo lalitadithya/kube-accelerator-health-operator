@@ -168,13 +168,13 @@ func findConditionStatus(conditions []metav1.Condition, completeConditionType st
 	return "", nil
 }
 
-// Create creates the RemediationRequest named name for the node of incident, with the recovery action and the
-// parameters of the rule set (createMaintenanceCR of fault-remediation). The Incident controls the request, so the
-// request goes with the Incident, and its changes queue the Incident. An existing request with the name that the
-// Incident controls counts as created, as an existing maintenance CR does: a pass after a crash finds it. The
-// returned request has the creation time of the request that exists.
-func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, name, action string,
-	parameters map[string]string) (*v1alpha1.RemediationRequest, error) {
+// Create creates the RemediationRequest named name for target, the node of incident or a device of the node, with the
+// recovery action and the parameters of the rule set (createMaintenanceCR of fault-remediation). The Incident controls
+// the request, so the request goes with the Incident, and its changes queue the Incident. An existing request with
+// the name that the Incident controls counts as created, as an existing maintenance CR does: a pass after a crash
+// finds it. The returned request has the creation time of the request that exists.
+func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, name string, target v1alpha1.EntitySelector,
+	action string, parameters map[string]string) (*v1alpha1.RemediationRequest, error) {
 	logger := klog.FromContext(ctx)
 
 	logger.V(2).Info("Creating RemediationRequest", "node", incident.Name, "request", name, "action", action)
@@ -182,7 +182,7 @@ func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, name, 
 	request := &v1alpha1.RemediationRequest{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec: v1alpha1.RemediationRequestSpec{
-			ImpactSelector: v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: incident.Name},
+			ImpactSelector: target,
 			RecoveryAction: action,
 			Parameters:     parameters,
 		},

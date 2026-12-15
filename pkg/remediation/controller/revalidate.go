@@ -49,13 +49,24 @@ func (r *Reconciler) revalidate(ctx context.Context, incident *v1alpha1.Incident
 // the remediation names tests (createValidationRequestIfRequested of fault-quarantine), and records it as Running in
 // the one write of the pass. A rule set with no test gives no request, as fault-quarantine creates no
 // ValidationRequest for a session with no test: the revalidation succeeds at once, with the condition Revalidated
-// True, so that the pipeline of the node ends as after a validation that passed. A recorded rule set that the
-// RemediationPolicies no longer have waits, as a Pending remediation does. recheckBeforeCreate reads the Node and the
+// True, so that the pipeline of the node ends as after a validation that passed. The remediation of a device, such as
+// the reset of a GPU, needs no revalidation: it succeeds at once too. A recorded rule set that the RemediationPolicies
+// no longer have waits, as a Pending remediation does. recheckBeforeCreate reads the Node and the
 // Incident again before the create, as before the create of a RemediationRequest: a node that lost its quarantine is
 // not tested, because the design document runs a revalidation on a quarantined node only.
 func (r *Reconciler) createValidationRequestIfRequested(ctx context.Context, incident *v1alpha1.Incident,
 	remediation *v1alpha1.RemediationStatus) (reconcile.Result, error) {
 	logger := klog.FromContext(ctx)
+
+	if target := remediationTarget(incident, remediation); target.Kind != v1alpha1.EntityKindNode {
+		logger.V(2).Info("The remediation of a device needs no revalidation", "node", incident.Name,
+			"kind", target.Kind, "device", target.Match)
+
+		return reconcile.Result{}, r.recordRevalidation(ctx, incident, &v1alpha1.RevalidationStatus{
+			State: v1alpha1.RevalidationStateSucceeded,
+		}, revalidatedCondition(incident, metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
+			fmt.Sprintf("The remediation of the device %s %s needs no revalidation", target.Kind, target.Match)))
+	}
 
 	// A remediation that no rule set decided, because no rule set matched, has no test.
 	var ruleTests []v1alpha1.ValidationTestReference

@@ -65,9 +65,9 @@ func (e *NodeDrainEvaluator) EvaluateFault(ctx context.Context, node *v1.Node) (
 // eviction step for its pod policies, or ActionUpdateStatus when no selected pod is left. That check can force-delete
 // overdue pods, so call it only after the decision is recorded. A recorded rule set that the DrainPolicies no longer
 // have waits, as a recorded method that the configuration cannot run does in NVSentinel: the drain does not choose
-// another rule set.
-func (e *NodeDrainEvaluator) EvaluateRecordedDrain(ctx context.Context, nodeName, ruleSet string) (
-	*DrainActionResult, error) {
+// another rule set. devices are the recorded devices of a partial drain, and nil a drain of the whole node.
+func (e *NodeDrainEvaluator) EvaluateRecordedDrain(ctx context.Context, nodeName, ruleSet string,
+	devices []v1alpha1.EntitySelector) (*DrainActionResult, error) {
 	recorded, ok := e.ruleSets[ruleSet]
 	if !ok {
 		klog.FromContext(ctx).Error(nil, "Recorded rule set is not in the DrainPolicies", "node", nodeName,
@@ -76,19 +76,19 @@ func (e *NodeDrainEvaluator) EvaluateRecordedDrain(ctx context.Context, nodeName
 		return &DrainActionResult{Action: ActionWait, WaitDelay: time.Minute}, nil
 	}
 
-	return e.evaluatePodPolicyActions(ctx, nodeName, recorded.podPolicies)
+	return e.evaluatePodPolicyActions(ctx, nodeName, recorded.podPolicies, devices)
 }
 
 // evaluatePodPolicyActions lists each namespace once to group eligible pods by mode,
 // then checks the entire selected scope again before reporting success.
 func (e *NodeDrainEvaluator) evaluatePodPolicyActions(ctx context.Context, nodeName string,
-	podPolicies *PodPolicyMatcher) (*DrainActionResult, error) {
+	podPolicies *PodPolicyMatcher, devices []v1alpha1.EntitySelector) (*DrainActionResult, error) {
 	allNamespaces, err := e.informers.GetNamespacesMatchingPattern(ctx, "*", nodeName)
 	if err != nil {
 		return nil, fmt.Errorf("find namespaces for pod drain policies: %w", err)
 	}
 
-	podsByMode, err := e.listPodsByMode(ctx, allNamespaces, nodeName, podPolicies)
+	podsByMode, err := e.listPodsByMode(ctx, allNamespaces, nodeName, podPolicies, devices)
 	if err != nil {
 		return nil, err
 	}
@@ -102,12 +102,13 @@ func (e *NodeDrainEvaluator) evaluatePodPolicyActions(ctx context.Context, nodeN
 		filter := podModeFilter(podPolicies, &candidate.mode)
 		if candidate.mode.mode == v1alpha1.DrainModeEvict &&
 			e.informers.CheckIfObservedPodsAreEvictedInImmediateMode(ctx, allNamespaces, nodeName,
-				candidate.mode.timeout, pods, filter) {
+				candidate.mode.timeout, pods, devices, filter) {
 			continue
 		}
 
 		return &DrainActionResult{
 			Action: candidate.action, Namespaces: allNamespaces, Timeout: candidate.mode.timeout, PodFilter: filter,
+			Devices: devices,
 		}, nil
 	}
 
@@ -115,7 +116,7 @@ func (e *NodeDrainEvaluator) evaluatePodPolicyActions(ctx context.Context, nodeN
 	// Refresh it before completing the drain, including after force deletion.
 	selected := podModeFilter(podPolicies, nil)
 	for _, namespace := range allNamespaces {
-		pods, err := e.informers.FindEvictablePodsInNamespaceAndNode(ctx, namespace, nodeName, selected)
+		pods, err := e.informers.FindEvictablePodsInNamespaceAndNode(ctx, namespace, nodeName, devices, selected)
 		if err != nil {
 			return nil, fmt.Errorf("check remaining selected pods: %w", err)
 		}
@@ -160,11 +161,11 @@ func candidates(podsByMode map[podMode][]*v1.Pod) []candidate {
 
 // listPodsByMode groups one observation of each namespace by its first matching policy.
 func (e *NodeDrainEvaluator) listPodsByMode(ctx context.Context, namespaces []string, nodeName string,
-	podPolicies *PodPolicyMatcher) (map[podMode][]*v1.Pod, error) {
+	podPolicies *PodPolicyMatcher, devices []v1alpha1.EntitySelector) (map[podMode][]*v1.Pod, error) {
 	podsByMode := make(map[podMode][]*v1.Pod)
 
 	for _, namespace := range namespaces {
-		pods, err := e.informers.FindEvictablePodsInNamespaceAndNode(ctx, namespace, nodeName,
+		pods, err := e.informers.FindEvictablePodsInNamespaceAndNode(ctx, namespace, nodeName, devices,
 			podModeFilter(podPolicies, nil))
 		if err != nil {
 			return nil, fmt.Errorf("list pods for drain policies in namespace %q: %w", namespace, err)

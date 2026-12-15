@@ -40,6 +40,8 @@ message Impact {
     string name = 4;
     string label = 5;
   }
+
+  string node = 6; // the node of the impacted entity; for a device, the node that has the device
 }
 
 message RecoveryStep {

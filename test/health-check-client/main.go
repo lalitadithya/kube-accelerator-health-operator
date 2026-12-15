@@ -11,7 +11,11 @@
 //
 // An incident without an agent is reported with the agent health-check-client,
 // and an incident without an impact as a fault of the node: the impact has the
-// component kind node, and its identifier is the node name.
+// component kind node, and its identifier and node are the node name. A device
+// fault names the device and the node that has it in the impact, for example:
+//
+//	kubectl annotate node accelerator-health-worker2 --overwrite \
+//	  health-check-client/incident='{"reason":"GpuDoubleBitEccError","status":"CRITICAL","impact":{"scope":"DEVICE","componentKind":"GPU","id":"gpu-1a2b","node":"accelerator-health-worker2"},"recoveryLadder":[{"scope":"DEVICE","suggestedAction":"COMPONENT_RESET"}]}'
 package main
 
 import (
@@ -146,6 +150,7 @@ func (r *reporter) report(ctx context.Context, obj any) {
 			Scope:         incidentv1.ScopeType_NODE,
 			ComponentKind: "node",
 			Identifier:    &incidentv1.Impact_Name{Name: r.node},
+			Node:          r.node,
 		}
 	}
 

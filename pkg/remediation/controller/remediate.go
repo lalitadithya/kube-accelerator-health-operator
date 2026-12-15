@@ -114,9 +114,9 @@ func (r *Reconciler) decideRemediation(ctx context.Context, incident *v1alpha1.I
 }
 
 // decided returns the remediation section and the condition Remediated of a decision. A rule set that stops the
-// remediation, or no match, gives Stopped. A first step with another scope than the node gives Failed, as an action
-// with no remediation configuration does in fault-remediation: the stage remediates only nodes yet. Else the
-// remediation is Pending, with the name of its RemediationRequest.
+// remediation, or no match, gives Stopped. A first step at the scope of a node group gives Failed, as an action with
+// no remediation configuration does in fault-remediation: the stage remediates only nodes and their devices yet. Else
+// the remediation is Pending, with the entity that the action acts on and the name of its RemediationRequest.
 func decided(incident *v1alpha1.Incident, decision *evaluator.Decision) (*v1alpha1.RemediationStatus,
 	metav1.Condition) {
 	step := decision.Candidate.Step
@@ -128,19 +128,20 @@ func decided(incident *v1alpha1.Incident, decision *evaluator.Decision) (*v1alph
 
 		return remediation, remediatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonStopped,
 			stopMessage(decision))
-	case step.Scope != "" && step.Scope != v1alpha1.ScopeNode:
+	case step.Scope != "" && step.Scope != v1alpha1.ScopeNode && step.Scope != v1alpha1.ScopeDevice:
 		remediation.State, remediation.Action = v1alpha1.RemediationStateFailed, step.Action
 
 		return remediation, remediatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonFailed,
-			fmt.Sprintf("The recovery ladder of %s starts with the scope %s: only the scope %s is remediated yet",
-				decision.Candidate.Entry.Type, step.Scope, v1alpha1.ScopeNode))
+			fmt.Sprintf("The recovery ladder of %s starts with the scope %s: only the scopes %s and %s are "+
+				"remediated yet", decision.Candidate.Entry.Type, step.Scope, v1alpha1.ScopeNode, v1alpha1.ScopeDevice))
 	default:
 		remediation.State, remediation.Action = v1alpha1.RemediationStatePending, step.Action
+		remediation.Target = new(decision.Candidate.Target)
 		remediation.Request = requests.Name(incident.Name)
 
 		return remediation, remediatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonInProgress,
-			fmt.Sprintf("Remediating %s with %s, by the rule set %s", decision.Candidate.Entry.Type, step.Action,
-				decision.RuleSet))
+			fmt.Sprintf("Remediating %s with %s of %s %s, by the rule set %s", decision.Candidate.Entry.Type,
+				step.Action, remediation.Target.Kind, remediation.Target.Match, decision.RuleSet))
 	}
 }
 
@@ -169,7 +170,9 @@ func (r *Reconciler) advancePending(ctx context.Context, incident *v1alpha1.Inci
 		return reconcile.Result{}, r.recordRunning(ctx, incident, remediation, existing)
 	}
 
-	if !evaluator.NeedsAction(incident, remediation.Action) {
+	target := remediationTarget(incident, remediation)
+
+	if !evaluator.NeedsAction(incident, remediation.Action, target) {
 		logger.Info("No open failure of the node needs the action of the Pending remediation; "+
 			"it fails with no RemediationRequest", "node", incident.Name, "action", remediation.Action)
 
@@ -195,7 +198,7 @@ func (r *Reconciler) advancePending(ctx context.Context, incident *v1alpha1.Inci
 		return result, err
 	}
 
-	request, err := r.requests.Create(ctx, incident, remediation.Request, remediation.Action, parameters)
+	request, err := r.requests.Create(ctx, incident, remediation.Request, target, remediation.Action, parameters)
 	if requests.IsRequestCollision(err) {
 		logger.Error(err, "The remediation waits for the name of its RemediationRequest", "node", incident.Name)
 
@@ -354,6 +357,16 @@ func endMessage(remediation *v1alpha1.RemediationStatus, state requests.CRState,
 	default:
 		return fmt.Sprintf("The RemediationRequest %s failed%s", remediation.Request, detail)
 	}
+}
+
+// remediationTarget returns the entity that the action of the remediation acts on: the recorded target, or the node
+// for a remediation that recorded no target.
+func remediationTarget(incident *v1alpha1.Incident, remediation *v1alpha1.RemediationStatus) v1alpha1.EntitySelector {
+	if remediation.Target != nil {
+		return *remediation.Target
+	}
+
+	return v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: incident.Name}
 }
 
 // readLiveNode uses the API reader to bypass the informer cache.

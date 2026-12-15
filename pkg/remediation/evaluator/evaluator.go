@@ -17,17 +17,19 @@ import (
 const noAction = "NONE"
 
 // Candidate is an open failure of the node of an Incident that a remediation can start from, with the first step of
-// the recovery ladder of the node in it. The remediation stage runs only the first step of a ladder yet.
+// the recovery ladder of an impacted entity in it, and the entity that the step acts on: the node, or a device of the
+// node for a step at the scope of a device. The remediation stage runs only the first step of a ladder yet.
 type Candidate struct {
-	Entry *v1alpha1.IncidentEntry
-	Step  v1alpha1.RecoveryStep
+	Entry  *v1alpha1.IncidentEntry
+	Step   v1alpha1.RecoveryStep
+	Target v1alpha1.EntitySelector
 }
 
 // Candidates returns the remediation candidates of incident (step 5 of the pass of fault-remediation in Kubernetes
-// mode, "Remediation candidates"): its open failures whose recovery ladder for the node starts with an action. A
-// failure whose first step has no action, or the action NONE, is not a candidate, as a fault with the recommended
-// action NONE in NVSentinel. The NodeFailed failures come first, so that their ladder wins over the ladder of a
-// degraded node when one rule set matches both.
+// mode, "Remediation candidates"): its open failures whose recovery ladder for the node, or for a device of the node,
+// starts with an action. A failure whose first step has no action, or the action NONE, is not a candidate, as a fault
+// with the recommended action NONE in NVSentinel. The NodeFailed failures come first, so that their ladder wins over
+// the ladder of a degraded node or of a device when one rule set matches both.
 func Candidates(incident *v1alpha1.Incident) []Candidate {
 	var candidates []Candidate
 
@@ -37,8 +39,10 @@ func Candidates(incident *v1alpha1.Incident) []Candidate {
 			continue // only open failures are remediated
 		}
 
-		if step, ok := firstStep(entry, incident.Name); ok {
-			candidates = append(candidates, Candidate{Entry: entry, Step: step})
+		for _, impact := range entry.Impact {
+			if step, target, ok := firstStep(impact, incident.Name); ok {
+				candidates = append(candidates, Candidate{Entry: entry, Step: step, Target: target})
+			}
 		}
 	}
 
@@ -49,27 +53,41 @@ func Candidates(incident *v1alpha1.Incident) []Candidate {
 	return candidates
 }
 
-// NeedsAction reports whether an open failure of the node of incident still starts its recovery ladder with action. A
-// Pending remediation creates its RemediationRequest only then, as a Pending record of fault-remediation needs an open
-// fault with its action (qualifyingFault).
-func NeedsAction(incident *v1alpha1.Incident, action string) bool {
-	return slices.ContainsFunc(Candidates(incident), func(c Candidate) bool { return c.Step.Action == action })
+// NeedsAction reports whether an open failure of the node of incident still starts its recovery ladder with action on
+// target. A Pending remediation creates its RemediationRequest only then, as a Pending record of fault-remediation
+// needs an open fault with its action (qualifyingFault).
+func NeedsAction(incident *v1alpha1.Incident, action string, target v1alpha1.EntitySelector) bool {
+	return slices.ContainsFunc(Candidates(incident), func(c Candidate) bool {
+		return c.Step.Action == action && c.Target == target
+	})
 }
 
-// firstStep returns the first step of the recovery ladder of the impact of entry on the node, when it has an action.
-func firstStep(entry *v1alpha1.IncidentEntry, node string) (v1alpha1.RecoveryStep, bool) {
-	for _, impact := range entry.Impact {
-		if impact.Selector.Kind != v1alpha1.EntityKindNode || impact.Selector.Match != node ||
-			len(impact.RecoveryLadder) == 0 {
-			continue
-		}
+// firstStep returns the first step of the recovery ladder of an impact, when it has an action, with the entity that the
+// step acts on. The impact on the node is recovered on the node. The impact on a device is recovered on the device for
+// a step at the scope of a device, such as a reset, and on the node for a step at the scope of the node, such as a
+// reboot.
+func firstStep(impact v1alpha1.Impact, node string) (v1alpha1.RecoveryStep, v1alpha1.EntitySelector, bool) {
+	nodeTarget := v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node}
 
-		step := impact.RecoveryLadder[0]
-
-		return step, step.Action != "" && step.Action != noAction
+	if len(impact.RecoveryLadder) == 0 {
+		return v1alpha1.RecoveryStep{}, v1alpha1.EntitySelector{}, false
 	}
 
-	return v1alpha1.RecoveryStep{}, false
+	step := impact.RecoveryLadder[0]
+	if step.Action == "" || step.Action == noAction {
+		return v1alpha1.RecoveryStep{}, v1alpha1.EntitySelector{}, false
+	}
+
+	switch {
+	case impact.Selector == nodeTarget:
+		return step, nodeTarget, true
+	case impact.Selector.Kind == v1alpha1.EntityKindNode:
+		return v1alpha1.RecoveryStep{}, v1alpha1.EntitySelector{}, false // another node
+	case step.Scope == v1alpha1.ScopeDevice:
+		return step, impact.Selector, true
+	default:
+		return step, nodeTarget, true
+	}
 }
 
 // failedFirst orders the failures of a node: NodeFailed first.

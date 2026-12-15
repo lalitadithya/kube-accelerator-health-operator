@@ -287,6 +287,7 @@ type Impact struct {
 	//	*Impact_Name
 	//	*Impact_Label
 	Identifier    isImpact_Identifier `protobuf_oneof:"identifier"`
+	Node          string              `protobuf:"bytes,6,opt,name=node,proto3" json:"node,omitempty"` // the node of the impacted entity; for a device, the node that has the device
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -365,6 +366,13 @@ func (x *Impact) GetLabel() string {
 		if x, ok := x.Identifier.(*Impact_Label); ok {
 			return x.Label
 		}
+	}
+	return ""
+}
+
+func (x *Impact) GetNode() string {
+	if x != nil {
+		return x.Node
 	}
 	return ""
 }
@@ -462,13 +470,14 @@ const file_incident_proto_rawDesc = "" +
 	"\x10validation_tests\x18\b \x03(\tR\x0fvalidationTests\x1aU\n" +
 	"\x11MeasurementsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12*\n" +
-	"\x05value\x18\x02 \x01(\v2\x14.google.protobuf.AnyR\x05value:\x028\x01\"\xa8\x01\n" +
+	"\x05value\x18\x02 \x01(\v2\x14.google.protobuf.AnyR\x05value:\x028\x01\"\xbc\x01\n" +
 	"\x06Impact\x12)\n" +
 	"\x05scope\x18\x01 \x01(\x0e2\x13.incident.ScopeTypeR\x05scope\x12%\n" +
 	"\x0ecomponent_kind\x18\x02 \x01(\tR\rcomponentKind\x12\x10\n" +
 	"\x02id\x18\x03 \x01(\tH\x00R\x02id\x12\x14\n" +
 	"\x04name\x18\x04 \x01(\tH\x00R\x04name\x12\x16\n" +
-	"\x05label\x18\x05 \x01(\tH\x00R\x05labelB\f\n" +
+	"\x05label\x18\x05 \x01(\tH\x00R\x05label\x12\x12\n" +
+	"\x04node\x18\x06 \x01(\tR\x04nodeB\f\n" +
 	"\n" +
 	"identifier\"d\n" +
 	"\fRecoveryStep\x12)\n" +

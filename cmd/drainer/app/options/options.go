@@ -44,6 +44,11 @@ type Options struct {
 	// drain. The wait doubles up to two minutes, as in the node-drainer of
 	// NVSentinel.
 	RequeueBackoffBase time.Duration
+
+	// DeviceConfig is the file of the device kinds of the pod device mapper,
+	// as JSON. A partial drain reads it to find the pods of a failed device.
+	// Empty drains the whole node for every failure.
+	DeviceConfig string
 }
 
 // NewOptions creates a new Options object with default parameters
@@ -82,6 +87,10 @@ func (o *Options) Flags() (fss cliflag.NamedFlagSets) {
 	fs.DurationVar(&o.RequeueBackoffBase, "requeue-backoff-base", o.RequeueBackoffBase,
 		"The first wait between two polls of a running drain. The wait doubles up to two minutes. "+
 			"Its useful floor is the termination time of the pods.")
+	fs.StringVar(&o.DeviceConfig, "device-config", o.DeviceConfig,
+		"Path to the device kinds of the pod device mapper, as JSON. A drain for the failures of devices moves "+
+			"only the pods of the failed devices, which the mapper records. Empty drains the whole node for every "+
+			"failure.")
 
 	fs = fss.FlagSet("serving")
 	fs.StringVar(&o.MetricsBindAddress, "metrics-bind-address", o.MetricsBindAddress,

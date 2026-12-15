@@ -1,13 +1,15 @@
 package controller
 
-// This file is the pass of the node-drainer of NVSentinel in Kubernetes mode (nodestore_loop.go), for the drain of the
-// whole node by the built-in method, with the execute steps of its reconciler (reconciler.go). The drain section of
-// the status of the Incident is the node-drainer section of the NodeHealth object, and the open failures of the
-// Incident are the faults of the session.
+// This file is the pass of the node-drainer of NVSentinel in Kubernetes mode (nodestore_loop.go), for the drain by the
+// built-in method of the whole node, or of the pods of the failed devices (a partial drain), with the execute steps of
+// its reconciler (reconciler.go). The drain section of the status of the Incident is the node-drainer section of the
+// NodeHealth object, and the open failures of the Incident are the faults of the session.
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -81,10 +83,12 @@ func (r *Reconciler) decideDrain(ctx context.Context, incident *v1alpha1.Inciden
 		return fmt.Errorf("failed to decide the drain of node %s: %w", incident.Name, err)
 	}
 
+	devices, _ := r.drainDevices(ctx, incident)
+
 	drain := &v1alpha1.DrainStatus{RuleSet: decision.RuleSet, State: v1alpha1.DrainStateRunning,
-		StartTime: new(metav1.Now())}
+		StartTime: new(metav1.Now()), Devices: devices}
 	condition := drainedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonInProgress,
-		"Draining with the rule set "+decision.RuleSet)
+		"Draining "+drainScope(drain)+" with the rule set "+decision.RuleSet)
 
 	if decision.Stopped {
 		drain = &v1alpha1.DrainStatus{RuleSet: decision.RuleSet, State: v1alpha1.DrainStateStopped}
@@ -96,7 +100,7 @@ func (r *Reconciler) decideDrain(ctx context.Context, incident *v1alpha1.Inciden
 	}
 
 	klog.FromContext(ctx).V(2).Info("Recorded the drain decision", "node", incident.Name, "ruleSet",
-		decision.RuleSet, "state", drain.State)
+		decision.RuleSet, "state", drain.State, "devices", drain.Devices)
 
 	return nil
 }
@@ -108,7 +112,20 @@ func (r *Reconciler) runDrain(ctx context.Context, incident *v1alpha1.Incident, 
 	logger := klog.FromContext(ctx)
 	name := incident.Name
 
-	action, err := r.evaluator.EvaluateRecordedDrain(ctx, name, drain.RuleSet)
+	// A failure that needs the whole node, or another failed device, widens a partial drain before its next step.
+	if widened, ok := r.widenedDrain(ctx, incident, drain); ok {
+		condition := drainedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonInProgress,
+			"Draining "+drainScope(widened)+" with the rule set "+widened.RuleSet)
+		if err := r.recordDrain(ctx, incident, widened, condition); err != nil {
+			return reconcile.Result{}, err
+		}
+
+		logger.V(2).Info("Widened the partial drain", "node", name, "devices", widened.Devices)
+
+		return r.poll(name), nil
+	}
+
+	action, err := r.evaluator.EvaluateRecordedDrain(ctx, name, drain.RuleSet, drain.Devices)
 	if err != nil {
 		logger.Error(err, "Failed to evaluate the drain", "node", name)
 
@@ -121,13 +138,13 @@ func (r *Reconciler) runDrain(ctx context.Context, incident *v1alpha1.Incident, 
 		succeeded.State = v1alpha1.DrainStateSucceeded
 
 		condition := drainedCondition(incident, metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
-			"Drained with the rule set "+drain.RuleSet)
+			"Drained "+drainScope(drain)+" with the rule set "+drain.RuleSet)
 		if err := r.recordDrain(ctx, incident, succeeded, condition); err != nil {
 			return reconcile.Result{}, err
 		}
 
 		r.polls.Forget(name)
-		logger.V(2).Info("Drained node", "node", name, "ruleSet", drain.RuleSet)
+		logger.V(2).Info("Drained node", "node", name, "ruleSet", drain.RuleSet, "devices", drain.Devices)
 
 		return reconcile.Result{}, nil
 	case evaluator.ActionEvictImmediate:
@@ -147,6 +164,92 @@ func (r *Reconciler) runDrain(ctx context.Context, incident *v1alpha1.Incident, 
 	}
 
 	return r.poll(name), nil
+}
+
+// drainDevices returns the devices of a partial drain of the Incident, the PartialDrainEntity of NVSentinel: the
+// devices of its open failures, when each open failure is a failure of a device, such as a GPU that needs a reset.
+// full is true when the drain moves the pods of the whole node: an open failure is of the node, or the pod device
+// mapper does not record the devices of its kind, so the drain cannot find their pods. An Incident with no open
+// failure has no device, and full is false.
+func (r *Reconciler) drainDevices(ctx context.Context, incident *v1alpha1.Incident) (
+	devices []v1alpha1.EntitySelector, full bool) {
+	for _, entry := range incident.Spec.Incidents {
+		if entry.Status == metav1.ConditionFalse {
+			continue
+		}
+
+		if entry.Type != v1alpha1.IncidentTypeDeviceFailed && entry.Type != v1alpha1.IncidentTypeDeviceDegraded {
+			return nil, true
+		}
+
+		for _, impact := range entry.Impact {
+			device := impact.Selector
+			if device.Kind == v1alpha1.EntityKindNode {
+				return nil, true
+			}
+
+			if !r.informers.SupportsDevice(device.Kind) {
+				klog.FromContext(ctx).Info("The pod device mapper records no device of the kind: the drain moves "+
+					"the pods of the whole node", "node", incident.Name, "kind", device.Kind)
+
+				return nil, true
+			}
+
+			if !slices.Contains(devices, device) {
+				devices = append(devices, device)
+			}
+		}
+	}
+
+	slices.SortFunc(devices, func(a, b v1alpha1.EntitySelector) int {
+		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Match, b.Match))
+	})
+
+	return devices, false
+}
+
+// widenedDrain returns the drain to record when the open failures of the Incident need more than the partial drain
+// that runs: the whole node, or more devices. A failure that ends does not narrow the drain.
+func (r *Reconciler) widenedDrain(ctx context.Context, incident *v1alpha1.Incident,
+	drain *v1alpha1.DrainStatus) (*v1alpha1.DrainStatus, bool) {
+	if len(drain.Devices) == 0 {
+		return nil, false
+	}
+
+	devices, full := r.drainDevices(ctx, incident)
+
+	widened := drain.DeepCopy()
+
+	switch {
+	case full:
+		widened.Devices = nil
+	default:
+		for _, device := range devices {
+			if !slices.Contains(widened.Devices, device) {
+				widened.Devices = append(widened.Devices, device)
+			}
+		}
+
+		if len(widened.Devices) == len(drain.Devices) {
+			return nil, false
+		}
+	}
+
+	return widened, true
+}
+
+// drainScope describes what the drain moves: the pods of the whole node, or the pods of the failed devices.
+func drainScope(drain *v1alpha1.DrainStatus) string {
+	if len(drain.Devices) == 0 {
+		return "the node"
+	}
+
+	names := make([]string, 0, len(drain.Devices))
+	for _, device := range drain.Devices {
+		names = append(names, device.Kind+" "+device.Match)
+	}
+
+	return "the pods of " + strings.Join(names, ", ")
 }
 
 // poll requeues a node whose drain runs, after the backoff of its polls, behind the nodes that need a decision.
@@ -180,7 +283,8 @@ func (r *Reconciler) sessionEnded(ctx context.Context, name string) func() bool 
 func (r *Reconciler) executeImmediateEviction(ctx context.Context, action *evaluator.DrainActionResult,
 	nodeName string) error {
 	for _, namespace := range action.Namespaces {
-		if err := r.informers.EvictAllPodsInImmediateMode(ctx, namespace, nodeName, action.PodFilter); err != nil {
+		if err := r.informers.EvictAllPodsInImmediateMode(ctx, namespace, nodeName, action.Devices,
+			action.PodFilter); err != nil {
 			return fmt.Errorf("failed immediate eviction for namespace %s on node %s: %w", namespace, nodeName, err)
 		}
 	}
@@ -198,7 +302,7 @@ func (r *Reconciler) executeTimeoutEviction(ctx context.Context, action *evaluat
 	}
 
 	if err := r.informers.DeletePodsAfterTimeout(ctx, nodeName, action.Namespaces, action.Timeout, startedAt,
-		action.PodFilter); err != nil {
+		action.Devices, action.PodFilter); err != nil {
 		if cancelled() {
 			return errStoppedAtCancelCheck
 		}
@@ -224,7 +328,8 @@ func (r *Reconciler) executeCheckCompletion(ctx context.Context, action *evaluat
 	var remainingPods []string
 
 	for _, namespace := range action.Namespaces {
-		pods, err := r.informers.FindEvictablePodsInNamespaceAndNode(ctx, namespace, nodeName, action.PodFilter)
+		pods, err := r.informers.FindEvictablePodsInNamespaceAndNode(ctx, namespace, nodeName, action.Devices,
+			action.PodFilter)
 		if err != nil {
 			return fmt.Errorf("failed to check pods in namespace %s on node %s: %w", namespace, nodeName, err)
 		}

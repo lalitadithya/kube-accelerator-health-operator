@@ -36,10 +36,10 @@ func NewIncidentService(c client.Client) *IncidentService {
 }
 
 // Report writes the incidents of one batch to the Incidents of their nodes, and
-// replies once they are written. Only node faults are supported yet: a batch
-// with an incident that is not about a node is rejected whole. When a write
-// fails, the reply is Unavailable, and the caller sends the batch again:
-// writing an incident again does not change the Incident.
+// replies once they are written. Only node and device faults are supported
+// yet: a batch with another incident is rejected whole. When a write fails,
+// the reply is Unavailable, and the caller sends the batch again: writing an
+// incident again does not change the Incident.
 func (s *IncidentService) Report(ctx context.Context, incidents *incidentv1.Incidents) (*emptypb.Empty, error) {
 	logger := klog.FromContext(ctx)
 	logger.V(4).Info("Incidents received", "count", len(incidents.GetIncidents()))

@@ -8,12 +8,14 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -23,6 +25,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/drainer/app/options"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/informers"
 )
@@ -116,6 +119,11 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 
 	nodeFields := policies.NodeFields()
 
+	kinds, err := devices.Load(opts.DeviceConfig)
+	if err != nil {
+		return nil, err
+	}
+
 	leaderElection := opts.LeaderElection
 	shutdownTimeout := gracefulShutdownTimeout
 
@@ -126,8 +134,9 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 		Cache: cache.Options{
 			DefaultTransform: cache.TransformStripManagedFields(),
 			ByObject: map[client.Object]cache.ByObject{
-				&corev1.Pod{}:  {Transform: informers.PodTransform(policies.PodLabelKeys()...)},
-				&corev1.Node{}: {Transform: informers.NodeTransform(nodeFields)},
+				&corev1.Pod{}:               {Transform: informers.PodTransform(policies.PodLabelKeys()...)},
+				&corev1.Node{}:              {Transform: informers.NodeTransform(nodeFields)},
+				&resourcev1.ResourceClaim{}: {Transform: informers.ResourceClaimTransform},
 			},
 		},
 		Metrics: metricsserver.Options{
@@ -168,7 +177,19 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 		return nil, fmt.Errorf("failed to create the clientset: %w", err)
 	}
 
-	podInformers := informers.NewInformers(mgr.GetCache(), clientset, mgr.GetEventRecorder("drainer"), nodeFields)
+	// A partial drain reads the claims of the pods. The informer starts with the cache, so that the readiness check
+	// waits for it, and the first drain does not.
+	if len(kinds) > 0 {
+		if _, err := mgr.GetCache().GetInformer(ctx, &resourcev1.ResourceClaim{}); err != nil {
+			return nil, fmt.Errorf("failed to add the informer of the ResourceClaims: %w", err)
+		}
+
+		klog.FromContext(ctx).Info("Read the device kinds of the pod device mapper: a drain for the failures of "+
+			"devices moves only their pods", "kinds", kinds.Names())
+	}
+
+	podInformers := informers.NewInformers(mgr.GetCache(), clientset, mgr.GetEventRecorder("drainer"), nodeFields,
+		kinds)
 
 	return &Config{
 		Options:   opts,

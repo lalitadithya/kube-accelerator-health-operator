@@ -307,6 +307,12 @@ type RemediationStatus struct {
 	// +optional
 	Action string `json:"action,omitempty"`
 
+	// Target is the entity that the action acts on: the node, or a device of
+	// the node for a recovery at the scope of a device. The core does not
+	// revalidate the node after the remediation of a device.
+	// +optional
+	Target *EntitySelector `json:"target,omitempty"`
+
 	// Request is the name of the RemediationRequest of the remediation.
 	// +optional
 	Request string `json:"request,omitempty"`
@@ -350,6 +356,16 @@ type DrainStatus struct {
 	// count from it.
 	// +optional
 	StartTime *metav1.Time `json:"startTime,omitempty"`
+
+	// Devices are the devices of a partial drain: the devices of the open
+	// failures, when the recovery of each of them is at the scope of a
+	// device. The drain moves only the pods that use them. Empty for a drain
+	// of the whole node. A failure that needs the whole node widens a partial
+	// drain that runs to the whole node.
+	// +kubebuilder:validation:MaxItems=64
+	// +listType=atomic
+	// +optional
+	Devices []EntitySelector `json:"devices,omitempty"`
 }
 
 // QuarantineStatus is what the quarantine stage applied to the node of an

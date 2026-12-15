@@ -65,6 +65,16 @@ rules:
       - pods/eviction
     verbs:
       - create
+  # The claims of the pods, which a partial drain reads to check that the pod
+  # device mapper recorded the devices of a pod.
+  - apiGroups:
+      - resource.k8s.io
+    resources:
+      - resourceclaims
+    verbs:
+      - get
+      - list
+      - watch
   # The events of the Nodes, which are in the namespace default.
   - apiGroups:
       - ""

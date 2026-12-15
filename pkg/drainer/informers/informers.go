@@ -1,8 +1,10 @@
-// Package informers reads the Pods and the Nodes of the drain stage from the
-// informer cache of the manager, and evicts and deletes pods. It is the
-// informers package of the node-drainer of NVSentinel, on the cache of
-// controller-runtime: the transforms keep the same fields, and a field index
-// replaces the indexes of the pod informer.
+// Package informers reads the Pods, the Nodes and the ResourceClaims of the
+// drain stage from the informer cache of the manager, and evicts and deletes
+// pods. It is the informers package of the node-drainer of NVSentinel, on the
+// cache of controller-runtime: the transforms keep the same fields, and a field
+// index replaces the indexes of the pod informer. A partial drain, of the
+// devices of an Incident, selects only the pods that use the devices (see
+// partial.go).
 package informers
 
 import (
@@ -17,6 +19,7 @@ import (
 
 	v1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -26,6 +29,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/recorder"
 
+	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 )
 
@@ -41,21 +46,24 @@ type Informers struct {
 	nodeTransform cache.TransformFunc
 	eventRecorder recorder.EventRecorder
 	clientset     kubernetes.Interface
+	// kinds are the device kinds of the pod device mapper, which a partial drain reads.
+	kinds devices.Kinds
 }
 
 // PodFilter narrows an action to pods assigned to its drain mode.
 type PodFilter func(*v1.Pod) bool
 
-// NewInformers returns the Informers that read the pods and the nodes from c, the cache of the manager, which keeps
-// the nodes with the transform of nodeFields. It evicts and deletes the pods with clientset, and records the events of
-// the nodes with eventRecorder.
+// NewInformers returns the Informers that read the pods, the nodes and the ResourceClaims from c, the cache of the
+// manager, which keeps the nodes with the transform of nodeFields. It evicts and deletes the pods with clientset, and
+// records the events of the nodes with eventRecorder. kinds are the device kinds of the pod device mapper.
 func NewInformers(c client.Reader, clientset kubernetes.Interface, eventRecorder recorder.EventRecorder,
-	nodeFields nodecache.Keys) *Informers {
+	nodeFields nodecache.Keys, kinds devices.Kinds) *Informers {
 	return &Informers{
 		cache:         c,
 		nodeTransform: NodeTransform(nodeFields),
 		eventRecorder: eventRecorder,
 		clientset:     clientset,
+		kinds:         kinds,
 	}
 }
 
@@ -121,6 +129,11 @@ func drainEligiblePodCacheObject(pod *v1.Pod, podLabelKeys ...string) *v1.Pod {
 		}
 	}
 
+	var annotations map[string]string
+	if podDevices, exists := pod.Annotations[devices.PodDeviceAnnotationName]; exists {
+		annotations = map[string]string{devices.PodDeviceAnnotationName: podDevices}
+	}
+
 	var deletionTimestamp *metav1.Time
 	if pod.DeletionTimestamp != nil {
 		deletionTimestamp = pod.DeletionTimestamp.DeepCopy()
@@ -138,17 +151,103 @@ func drainEligiblePodCacheObject(pod *v1.Pod, podLabelKeys ...string) *v1.Pod {
 		UID:               pod.UID,
 		ResourceVersion:   pod.ResourceVersion,
 		Labels:            podLabels,
+		Annotations:       annotations,
 		OwnerReferences:   ownerReferences,
 		DeletionTimestamp: deletionTimestamp,
 		Spec: v1.PodSpec{
 			NodeName:                      pod.Spec.NodeName,
 			TerminationGracePeriodSeconds: terminationGracePeriodSeconds,
+			Containers:                    trimContainers(pod.Spec.Containers),
+			InitContainers:                trimContainers(pod.Spec.InitContainers),
+			ResourceClaims:                pod.Spec.ResourceClaims,
 		},
 		Status: v1.PodStatus{
-			Phase:      pod.Status.Phase,
-			Conditions: trimPodReadyConditions(pod.Status.Conditions),
+			Phase:                       pod.Status.Phase,
+			Conditions:                  trimPodReadyConditions(pod.Status.Conditions),
+			ResourceClaimStatuses:       pod.Status.ResourceClaimStatuses,
+			ExtendedResourceClaimStatus: pod.Status.ExtendedResourceClaimStatus,
 		},
 	}
+}
+
+// ResourceClaimTransform retains only the fields that drains read from a ResourceClaim.
+func ResourceClaimTransform(obj any) (any, error) {
+	claim, ok := obj.(*resourcev1.ResourceClaim)
+	if !ok {
+		return obj, nil
+	}
+
+	return drainResourceClaimCacheObject(claim), nil
+}
+
+// drainResourceClaimCacheObject retains the identity of a claim, the DeviceClasses of its requests, and the request
+// and driver of each allocation result. Keep this contract in sync with the cached claim reads in this package
+// (claimDeviceClasses, claimDrivers and unrecordedExtendedResource). Cached claims are pruned, so never update one.
+func drainResourceClaimCacheObject(claim *resourcev1.ResourceClaim) *resourcev1.ResourceClaim {
+	return &resourcev1.ResourceClaim{
+		TypeMeta: claim.TypeMeta,
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            claim.Name,
+			Namespace:       claim.Namespace,
+			UID:             claim.UID,
+			ResourceVersion: claim.ResourceVersion,
+		},
+		Spec: resourcev1.ResourceClaimSpec{Devices: resourcev1.DeviceClaim{
+			Requests: trimClaimRequests(claim.Spec.Devices.Requests),
+		}},
+		Status: resourcev1.ResourceClaimStatus{Allocation: trimClaimAllocation(claim.Status.Allocation)},
+	}
+}
+
+func trimClaimRequests(requests []resourcev1.DeviceRequest) []resourcev1.DeviceRequest {
+	cached := make([]resourcev1.DeviceRequest, len(requests))
+
+	for idx, request := range requests {
+		if request.Exactly != nil {
+			cached[idx].Exactly = &resourcev1.ExactDeviceRequest{DeviceClassName: request.Exactly.DeviceClassName}
+		}
+
+		if len(request.FirstAvailable) > 0 {
+			cached[idx].FirstAvailable = make([]resourcev1.DeviceSubRequest, len(request.FirstAvailable))
+			for subIdx, subRequest := range request.FirstAvailable {
+				cached[idx].FirstAvailable[subIdx].DeviceClassName = subRequest.DeviceClassName
+			}
+		}
+	}
+
+	return cached
+}
+
+// trimClaimAllocation keeps a nil allocation nil, because an allocated claim and a claim that is not allocated yet
+// are read differently.
+func trimClaimAllocation(allocation *resourcev1.AllocationResult) *resourcev1.AllocationResult {
+	if allocation == nil {
+		return nil
+	}
+
+	results := make([]resourcev1.DeviceRequestAllocationResult, len(allocation.Devices.Results))
+	for idx, result := range allocation.Devices.Results {
+		results[idx].Request = result.Request
+		results[idx].Driver = result.Driver
+	}
+
+	return &resourcev1.AllocationResult{Devices: resourcev1.DeviceAllocationResult{Results: results}}
+}
+
+func trimContainers(containers []v1.Container) []v1.Container {
+	cached := make([]v1.Container, len(containers))
+	for idx, container := range containers {
+		limits := make(v1.ResourceList, len(container.Resources.Limits))
+		for resourceName, quantity := range container.Resources.Limits {
+			limits[resourceName] = quantity.DeepCopy()
+		}
+
+		// The name links a container to its entry in status.extendedResourceClaimStatus.
+		cached[idx].Name = container.Name
+		cached[idx].Resources.Limits = limits
+	}
+
+	return cached
 }
 
 func trimPodReadyConditions(conditions []v1.PodCondition) []v1.PodCondition {
@@ -288,9 +387,10 @@ func isDaemonSetOwned(ownerReferences []metav1.OwnerReference) bool {
 }
 
 // FindEvictablePodsInNamespaceAndNode returns cached pods that pass the drain eligibility and the supplied pod
-// filters. All non-nil pod filters must match.
+// filters. All non-nil pod filters must match. devices are the devices of a partial drain: only the pods that use one
+// of them are returned. nil is a drain of the whole node.
 func (i *Informers) FindEvictablePodsInNamespaceAndNode(ctx context.Context, namespace, nodeName string,
-	podFilters ...PodFilter) ([]*v1.Pod, error) {
+	devices []v1alpha1.EntitySelector, podFilters ...PodFilter) ([]*v1.Pod, error) {
 	list := &v1.PodList{}
 	if err := i.cache.List(ctx, list, client.InNamespace(namespace),
 		client.MatchingFields{NodeIndex: nodeName}); err != nil {
@@ -307,7 +407,14 @@ func (i *Informers) FindEvictablePodsInNamespaceAndNode(ctx context.Context, nam
 		}
 	}
 
-	return i.filterEvictablePods(ctx, pods), nil
+	pods = i.filterEvictablePods(ctx, pods, devices)
+
+	pods, err := i.filterPodsUsingDevices(ctx, pods, devices, nodeName)
+	if err != nil {
+		return nil, fmt.Errorf("failed to filter pods using devices: %w", err)
+	}
+
+	return pods, nil
 }
 
 // matchesPodFilters accepts a pod when every non-nil filter accepts it.
@@ -321,7 +428,8 @@ func matchesPodFilters(pod *v1.Pod, filters []PodFilter) bool {
 	return true
 }
 
-func (i *Informers) filterEvictablePods(ctx context.Context, pods []*v1.Pod) []*v1.Pod {
+func (i *Informers) filterEvictablePods(ctx context.Context, pods []*v1.Pod,
+	devices []v1alpha1.EntitySelector) []*v1.Pod {
 	logger := klog.FromContext(ctx)
 	filteredPods := []*v1.Pod{}
 
@@ -342,8 +450,10 @@ func (i *Informers) filterEvictablePods(ctx context.Context, pods []*v1.Pod) []*
 			continue
 		}
 
-		// A drain of the whole node does not wait for pods stuck terminating or not ready.
-		if i.isPodStuckInTerminating(ctx, pod) || i.isPodNotReady(ctx, pod) {
+		// Only skip draining for pods stuck terminating or not ready if we are executing a full drain.
+		// There is no guarantee that a pod in either state does not still have a device handle that
+		// would cause the reset of the device to fail.
+		if len(devices) == 0 && (i.isPodStuckInTerminating(ctx, pod) || i.isPodNotReady(ctx, pod)) {
 			logger.V(2).Info("Ignoring pod in namespace on node",
 				"pod", pod.Name,
 				"namespace", pod.Namespace,
@@ -421,10 +531,10 @@ func (i *Informers) isPodNotReady(ctx context.Context, pod *v1.Pod) bool {
 // EvictAllPodsInImmediateMode requests eviction of eligible pods within the supplied filters.
 // A nil error means the requests succeeded, not that the pods have finished terminating.
 func (i *Informers) EvictAllPodsInImmediateMode(ctx context.Context,
-	namespace, nodeName string, podFilters ...PodFilter) error {
+	namespace, nodeName string, devices []v1alpha1.EntitySelector, podFilters ...PodFilter) error {
 	logger := klog.FromContext(ctx)
 
-	pods, err := i.FindEvictablePodsInNamespaceAndNode(ctx, namespace, nodeName, podFilters...)
+	pods, err := i.FindEvictablePodsInNamespaceAndNode(ctx, namespace, nodeName, devices, podFilters...)
 	if err != nil {
 		logger.Error(err, "Failed to find evictable pods in namespace on node",
 			"namespace", namespace,
@@ -567,7 +677,7 @@ func (i *Informers) GetLiveNode(ctx context.Context, nodeName string) (*v1.Node,
 // DeletePodsAfterTimeout waits for selected pods until timeout after startedAt, the start of the drain,
 // then requests force deletion. It returns an error until a later observation finds no pods.
 func (i *Informers) DeletePodsAfterTimeout(ctx context.Context, nodeName string, namespaces []string,
-	timeout time.Duration, startedAt time.Time, podFilters ...PodFilter) error {
+	timeout time.Duration, startedAt time.Time, devices []v1alpha1.EntitySelector, podFilters ...PodFilter) error {
 	logger := klog.FromContext(ctx)
 
 	drainTimeout := getNodeDrainTimeout(timeout, startedAt)
@@ -576,7 +686,8 @@ func (i *Informers) DeletePodsAfterTimeout(ctx context.Context, nodeName string,
 	deleteDateTimeUTC := timeoutDeadline.UTC().Format(time.RFC3339)
 	timeoutReached := drainTimeout <= 0
 
-	evicted, remainingPods := i.checkIfPodsPresentInNamespaceAndNode(ctx, namespaces, nodeName, podFilters...)
+	evicted, remainingPods := i.checkIfPodsPresentInNamespaceAndNode(ctx, namespaces, nodeName, devices,
+		podFilters...)
 	if evicted {
 		logger.V(2).Info("All pods on node have been deleted", "node", nodeName)
 
@@ -761,13 +872,13 @@ func (i *Informers) convertSetToSlice(namespaceSet map[string]struct{}) []string
 // checkIfPodsPresentInNamespaceAndNode returns whether all selected pods are gone and
 // any remaining pods. A cache lookup error prevents reporting that all pods are gone.
 func (i *Informers) checkIfPodsPresentInNamespaceAndNode(ctx context.Context, namespaces []string, nodeName string,
-	podFilters ...PodFilter) (bool, []*v1.Pod) {
+	devices []v1alpha1.EntitySelector, podFilters ...PodFilter) (bool, []*v1.Pod) {
 	allEvicted := true
 
 	var remainingPods []*v1.Pod
 
 	for _, namespace := range namespaces {
-		pods, err := i.FindEvictablePodsInNamespaceAndNode(ctx, namespace, nodeName, podFilters...)
+		pods, err := i.FindEvictablePodsInNamespaceAndNode(ctx, namespace, nodeName, devices, podFilters...)
 		if err != nil {
 			klog.FromContext(ctx).Error(err, "Failed to check namespace on node",
 				"namespace", namespace,
@@ -791,7 +902,7 @@ func (i *Informers) checkIfPodsPresentInNamespaceAndNode(ctx context.Context, na
 // enforcing termination deadlines and refreshing the cache after any force deletion.
 func (i *Informers) CheckIfObservedPodsAreEvictedInImmediateMode(ctx context.Context,
 	namespaces []string, nodeName string, timeout time.Duration, remainingPods []*v1.Pod,
-	podFilters ...PodFilter) bool {
+	devices []v1alpha1.EntitySelector, podFilters ...PodFilter) bool {
 	logger := klog.FromContext(ctx)
 
 	if len(remainingPods) == 0 {
@@ -828,7 +939,7 @@ func (i *Informers) CheckIfObservedPodsAreEvictedInImmediateMode(ctx context.Con
 			return false
 		}
 
-		allEvicted, _ := i.checkIfPodsPresentInNamespaceAndNode(ctx, namespaces, nodeName, podFilters...)
+		allEvicted, _ := i.checkIfPodsPresentInNamespaceAndNode(ctx, namespaces, nodeName, devices, podFilters...)
 		if allEvicted {
 			logger.V(2).Info("All pods evicted after force deletion on node", "node", nodeName)
 		}

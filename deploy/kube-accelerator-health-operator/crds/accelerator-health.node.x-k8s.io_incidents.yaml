@@ -217,6 +217,33 @@ spec:
               drain:
                 description: Drain is the drain of the node.
                 properties:
+                  devices:
+                    description: |-
+                      Devices are the devices of a partial drain: the devices of the open
+                      failures, when the recovery of each of them is at the scope of a
+                      device. The drain moves only the pods that use them. Empty for a drain
+                      of the whole node. A failure that needs the whole node widens a partial
+                      drain that runs to the whole node.
+                    items:
+                      description: 'EntitySelector selects an entity: a device, a
+                        node or a node group.'
+                      properties:
+                        kind:
+                          description: |-
+                            Kind is the kind of the entity: a device kind such as GPU, Node, or
+                            NodeGroup.
+                          type: string
+                        match:
+                          description: |-
+                            Match identifies the entity of its kind: the PCI address of a device,
+                            the name of a node, or the label of a node group, such as rack=rack-10.
+                          type: string
+                      required:
+                      - kind
+                      type: object
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: atomic
                   ruleSet:
                     description: |-
                       RuleSet is the rule of the DrainPolicies that decided the drain: the
@@ -341,6 +368,25 @@ spec:
                     - Failed
                     - Stopped
                     type: string
+                  target:
+                    description: |-
+                      Target is the entity that the action acts on: the node, or a device of
+                      the node for a recovery at the scope of a device. The core does not
+                      revalidate the node after the remediation of a device.
+                    properties:
+                      kind:
+                        description: |-
+                          Kind is the kind of the entity: a device kind such as GPU, Node, or
+                          NodeGroup.
+                        type: string
+                      match:
+                        description: |-
+                          Match identifies the entity of its kind: the PCI address of a device,
+                          the name of a node, or the label of a node group, such as rack=rack-10.
+                        type: string
+                    required:
+                    - kind
+                    type: object
                 required:
                 - state
                 type: object

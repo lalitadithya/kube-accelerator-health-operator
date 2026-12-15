@@ -57,6 +57,21 @@ spec:
     - namespaces: [ml-training]
       mode: DeleteAfterTimeout
       timeout: 60m
+  # The inference nodes of the example workloads of the README: the pods of the
+  # namespaces inference-* leave at once. For the failure of a device, such as
+  # a GPU that needs a reset, the drain moves only the pods that use the
+  # device, as the partial drains of NVSentinel do.
+  - name: inference
+    priority: 50
+    match:
+      all:
+      - kind: Node
+        expression: >-
+          'example.com/pool' in node.metadata.labels &&
+          node.metadata.labels['example.com/pool'] == 'inference'
+    podPolicies:
+    - namespaces: ["inference-*"]
+      mode: Evict
   # The defaults: the pods of systemNamespaces stay, and the drain waits for
   # the pods of the other namespaces to exit (userNamespaces "*" with the mode
   # AllowCompletion).

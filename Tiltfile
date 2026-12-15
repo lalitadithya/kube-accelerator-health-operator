@@ -47,29 +47,13 @@ docker_build(
     only=['Dockerfile', 'go.mod', 'go.sum', 'apis', 'cmd', 'pkg', 'proto'],
 )
 
-# The pod device mapper records the devices of the example DRA driver: the
-# value of the attribute uuid of each device. Helm replaces the list of devices
-# of the chart, which holds the NVIDIA GPUs, with this one.
-mapper_devices = 'podDeviceMapper.partialRemediationEntityTypes.GPU_UUID.devices[0].'
-
+# The chart with its default values, which are the values of the development
+# environment: the controllers run on the control plane node, and the pod
+# device mapper records the GPUs of the example DRA driver.
 k8s_yaml(helm(
     'deploy/kube-accelerator-health-operator',
     name='kube-accelerator-health-operator',
     namespace=namespace,
-    set=[
-        '%s.%s' % (component, value)
-        for component in ['router', 'quarantine', 'drainer', 'remediation', 'lifecycle']
-        for value in [
-            'nodeSelector.node-role\\.kubernetes\\.io/control-plane=',
-            'tolerations[0].key=node-role.kubernetes.io/control-plane',
-            'tolerations[0].operator=Exists',
-            'tolerations[0].effect=NoSchedule',
-        ]
-    ] + [
-        mapper_devices + 'driver=gpu.example.com',
-        mapper_devices + 'deviceClasses[0]=gpu.example.com',
-        mapper_devices + 'entityValueAttribute=uuid',
-    ],
 ))
 
 # The CRDs of the chart: the Incident, the policies of the quarantine, the

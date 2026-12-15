@@ -14,9 +14,9 @@ import (
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 )
 
-// ComponentKindNode is the component kind of the impact of a node fault. The
-// router supports only node faults yet, not the faults of devices or of node
-// groups.
+// ComponentKindNode is the component kind of the impact of a node fault. Any
+// other component kind with the scope DEVICE is a device of a node, such as a
+// GPU. The router does not support the faults of node groups yet.
 const ComponentKindNode = "node"
 
 // byNode groups the incidents of a batch by the node that they impact.
@@ -35,13 +35,14 @@ func byNode(incidents []*incidentv1.Incident) (map[string][]*incidentv1.Incident
 	return nodes, nil
 }
 
-// nodeOf returns the node of the impact of a node fault: the component kind of
-// the impact is node, and its identifier is the name of the node.
+// nodeOf returns the node of an impact. The impact of a node fault has the
+// component kind node, and its identifier is the name of the node. The impact
+// of a device fault has the scope DEVICE, the kind of the device as component
+// kind, the ID of the device as identifier, and the node that has the device as
+// node.
 func nodeOf(impact *incidentv1.Impact) (string, error) {
-	if !strings.EqualFold(impact.GetComponentKind(), ComponentKindNode) {
-		return "", fmt.Errorf("the impact has component kind %q, but only node faults are supported: "+
-			"set the component kind to %q and the identifier to the node name",
-			impact.GetComponentKind(), ComponentKindNode)
+	if !isNodeImpact(impact) {
+		return deviceNodeOf(impact)
 	}
 
 	node := identifier(impact)
@@ -54,7 +55,58 @@ func nodeOf(impact *incidentv1.Impact) (string, error) {
 			node, strings.Join(errs, ", "))
 	}
 
+	if impact.GetNode() != "" && impact.GetNode() != node {
+		return "", fmt.Errorf("the impact names the node %q as identifier, but %q as node", node, impact.GetNode())
+	}
+
 	return node, nil
+}
+
+// deviceNodeOf returns the node of the impact of a device fault: the node that
+// has the device.
+func deviceNodeOf(impact *incidentv1.Impact) (string, error) {
+	if impact.GetScope() != incidentv1.ScopeType_DEVICE {
+		return "", fmt.Errorf("the impact has the scope %s and component kind %q, but only node and device faults "+
+			"are supported: set the component kind to %q, or the scope to DEVICE", impact.GetScope(),
+			impact.GetComponentKind(), ComponentKindNode)
+	}
+
+	if impact.GetComponentKind() == "" {
+		return "", errors.New("the impact of a device fault has no component kind: set it to the kind of the " +
+			"device, such as GPU")
+	}
+
+	if identifier(impact) == "" {
+		return "", errors.New("the impact of a device fault does not name the device: set its identifier to the " +
+			"ID of the device")
+	}
+
+	node := impact.GetNode()
+	if node == "" {
+		return "", fmt.Errorf("the impact of the device fault %s %s does not name the node that has the device: "+
+			"set its node", impact.GetComponentKind(), identifier(impact))
+	}
+
+	if errs := validation.IsDNS1123Subdomain(node); len(errs) > 0 {
+		return "", fmt.Errorf("the node of the impact, %q, is not a node name: %s", node, strings.Join(errs, ", "))
+	}
+
+	return node, nil
+}
+
+// isNodeImpact reports whether the impact is a node.
+func isNodeImpact(impact *incidentv1.Impact) bool {
+	return strings.EqualFold(impact.GetComponentKind(), ComponentKindNode)
+}
+
+// selectorOf returns the selector of the impacted entity: the node, or the
+// device of the node.
+func selectorOf(impact *incidentv1.Impact, node string) v1alpha1.EntitySelector {
+	if isNodeImpact(impact) {
+		return v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node}
+	}
+
+	return v1alpha1.EntitySelector{Kind: impact.GetComponentKind(), Match: identifier(impact)}
 }
 
 // identifier returns the identifier of an impact, whichever field of the oneof
@@ -76,9 +128,10 @@ func identifier(impact *incidentv1.Impact) string {
 // and reports whether the spec changed.
 func apply(spec *v1alpha1.IncidentSpec, node string, incidents []*incidentv1.Incident) bool {
 	before := spec.DeepCopy()
-	selector := v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node}
 
 	for _, incident := range incidents {
+		selector := selectorOf(incident.GetImpact(), node)
+
 		if incident.GetStatus() == incidentv1.IncidentStatus_RESOLVED {
 			resolve(spec, selector, incident.GetReason(), "")
 		} else {
@@ -114,14 +167,29 @@ func open(spec *v1alpha1.IncidentSpec, selector v1alpha1.EntitySelector, inciden
 	}
 }
 
-// typeOf returns the type of the entry of a node fault: a warning degrades the
-// node, and a critical fault fails it.
+// typeOf returns the type of the entry of a fault: a warning degrades the
+// entity, and a critical fault fails it. The type follows the scope of the
+// recovery: a node fault is of the node. A device fault is of the device, or of
+// the node when the first step of its recovery ladder acts on the whole node,
+// such as a reboot for a GPU that fell off the bus.
 func typeOf(incident *incidentv1.Incident) v1alpha1.IncidentType {
-	if incident.GetStatus() == incidentv1.IncidentStatus_WARNING {
-		return v1alpha1.IncidentTypeNodeDegraded
+	degraded := incident.GetStatus() == incidentv1.IncidentStatus_WARNING
+
+	deviceScope := !isNodeImpact(incident.GetImpact())
+	if ladder := incident.GetRecoveryLadder(); deviceScope && len(ladder) > 0 {
+		deviceScope = ladder[0].GetScope() == incidentv1.ScopeType_DEVICE
 	}
 
-	return v1alpha1.IncidentTypeNodeFailed
+	switch {
+	case deviceScope && degraded:
+		return v1alpha1.IncidentTypeDeviceDegraded
+	case deviceScope:
+		return v1alpha1.IncidentTypeDeviceFailed
+	case degraded:
+		return v1alpha1.IncidentTypeNodeDegraded
+	default:
+		return v1alpha1.IncidentTypeNodeFailed
+	}
 }
 
 // entryOf returns the entry of spec of the given type, and adds it when spec has

@@ -13,10 +13,14 @@ router:
   # The log verbosity of the router (--v). At 2 it logs each Incident that it
   # writes, and at 4 every batch that it receives.
   logLevel: 2
-  # Where the router runs. The development environment pins it to the control
-  # plane node (see the Tiltfile).
-  nodeSelector: {}
-  tolerations: []
+  # Where the router runs: the control plane node of the development
+  # environment.
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: ""
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
   resources:
     requests:
       cpu: 50m
@@ -34,10 +38,14 @@ quarantine:
   # endpoints.
   metricsPort: 8080
   healthPort: 8081
-  # Where the controller runs. The development environment pins it to the
-  # control plane node (see the Tiltfile).
-  nodeSelector: {}
-  tolerations: []
+  # Where the controller runs: the control plane node of the development
+  # environment.
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: ""
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
   resources:
     requests:
       cpu: 50m
@@ -55,10 +63,14 @@ drainer:
   # endpoints.
   metricsPort: 8080
   healthPort: 8081
-  # Where the drainer runs. The development environment pins it to the
-  # control plane node (see the Tiltfile).
-  nodeSelector: {}
-  tolerations: []
+  # Where the drainer runs: the control plane node of the development
+  # environment.
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: ""
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
   resources:
     requests:
       cpu: 50m
@@ -76,10 +88,14 @@ remediation:
   # endpoints.
   metricsPort: 8080
   healthPort: 8081
-  # Where the remediation controller runs. The development environment pins it
-  # to the control plane node (see the Tiltfile).
-  nodeSelector: {}
-  tolerations: []
+  # Where the remediation controller runs: the control plane node of the
+  # development environment.
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: ""
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
   resources:
     requests:
       cpu: 50m
@@ -100,10 +116,14 @@ lifecycle:
   metricsPort: 8080
   healthPort: 8081
   webhookPort: 9443
-  # Where the lifecycle controller runs. The development environment pins it
-  # to the control plane node (see the Tiltfile).
-  nodeSelector: {}
-  tolerations: []
+  # Where the lifecycle controller runs: the control plane node of the
+  # development environment.
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: ""
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
   resources:
     requests:
       cpu: 50m
@@ -131,22 +151,30 @@ podDeviceMapper:
   # The --root-dir of the kubelet. The mapper reads the PodResources socket of
   # the kubelet in its pod-resources directory.
   kubeletRootDir: /var/lib/kubelet
-  # The devices that the mapper records, by entity type: the
-  # partialRemediationEntityTypes of NVSentinel. A device plugin entry gives
-  # the resource names that pods request. A DRA entry gives the driver, its
-  # DeviceClasses, and the attribute of the device in the ResourceSlice whose
-  # value the mapper records. The default is the default of NVSentinel: the
-  # NVIDIA GPUs. The development environment records the devices of the
-  # example DRA driver (see the Tiltfile).
+  # The devices that the mapper records, by the kind of the device in the
+  # impact of an Incident, such as GPU: the partialRemediationEntityTypes of
+  # NVSentinel. A device plugin entry gives the resource names that pods
+  # request. A DRA entry gives the driver, its DeviceClasses, and the attribute
+  # of the device in the ResourceSlice whose value the mapper records: the ID
+  # of the device in an Incident. The drainer reads them too, to move only the
+  # pods of a failed device. The default records the simulated GPUs of the
+  # example DRA driver of Kubernetes (kubernetes-sigs/dra-example-driver), which
+  # the development environment runs. The default of NVSentinel, for NVIDIA
+  # GPUs, is:
+  #
+  #   GPU:
+  #     devices:
+  #       - resourceNames: ["nvidia.com/gpu", "nvidia.com/pgpu", "nvidia.com/gpu.shared"]
+  #         replicaSeparator: "::"
+  #       - driver: gpu.nvidia.com
+  #         deviceClasses: ["gpu.nvidia.com"]
+  #         entityValueAttribute: uuid
   partialRemediationEntityTypes:
-    GPU_UUID:
+    GPU:
       devices:
-        - resourceNames: ["nvidia.com/gpu", "nvidia.com/pgpu", "nvidia.com/gpu.shared"]
-          replicaSeparator: "::"
-        - driver: gpu.nvidia.com
-          deviceClasses: ["gpu.nvidia.com"]
+        - driver: gpu.example.com
+          deviceClasses: ["gpu.example.com"]
           entityValueAttribute: uuid
-      scopedActions: ["COMPONENT_RESET"]
   # Where the mapper runs. The mapper writes no annotation on a node with no
   # device.
   nodeSelector: {}

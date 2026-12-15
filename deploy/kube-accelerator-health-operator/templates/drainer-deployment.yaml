@@ -41,6 +41,11 @@ spec:
             - --health-probe-bind-address=:{{ .Values.drainer.healthPort }}
             - --leader-elect-resource-namespace={{ .Release.Namespace }}
             - --v={{ .Values.drainer.logLevel }}
+            {{- if .Values.podDeviceMapper.enabled }}
+            # The devices that the pod device mapper records: a drain for the
+            # failures of devices moves only the pods of the failed devices.
+            - --device-config=/etc/devices/devices.json
+            {{- end }}
           ports:
             - name: metrics
               containerPort: {{ .Values.drainer.metricsPort }}
@@ -73,3 +78,15 @@ spec:
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+          {{- if .Values.podDeviceMapper.enabled }}
+          volumeMounts:
+            - name: devices
+              mountPath: /etc/devices
+              readOnly: true
+          {{- end }}
+      {{- if .Values.podDeviceMapper.enabled }}
+      volumes:
+        - name: devices
+          configMap:
+            name: pod-device-mapper
+      {{- end }}
