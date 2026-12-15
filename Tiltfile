@@ -19,10 +19,10 @@ metadata:
 
 k8s_resource(new_name='namespace', objects=['%s:namespace' % namespace])
 
-# The image of a release, with the router and the quarantine controller, built
-# with the Dockerfile at the root of the repository. Tilt pushes it to the
-# registry of the cluster, and sets it as the image of the chart. Both run on
-# the control plane node.
+# The image of a release, with the router, the quarantine controller and the
+# drainer, built with the Dockerfile at the root of the repository. Tilt pushes
+# it to the registry of the cluster, and sets it as the image of the chart.
+# They run on the control plane node.
 docker_build(
     'kube-accelerator-health-operator',
     '.',
@@ -35,7 +35,7 @@ k8s_yaml(helm(
     namespace=namespace,
     set=[
         '%s.%s' % (component, value)
-        for component in ['router', 'quarantine']
+        for component in ['router', 'quarantine', 'drainer']
         for value in [
             'nodeSelector.node-role\\.kubernetes\\.io/control-plane=',
             'tolerations[0].key=node-role.kubernetes.io/control-plane',
@@ -78,6 +78,19 @@ k8s_resource(
         '%s-quarantine:clusterrolebinding' % namespace,
         'quarantine:role',
         'quarantine:rolebinding',
+    ],
+    resource_deps=['namespace', 'crds'],
+)
+
+# The drainer reconciles the Incidents. Its RBAC is deployed with it.
+k8s_resource(
+    'drainer',
+    objects=[
+        'drainer:serviceaccount',
+        '%s-drainer:clusterrole' % namespace,
+        '%s-drainer:clusterrolebinding' % namespace,
+        'drainer:role',
+        'drainer:rolebinding',
     ],
     resource_deps=['namespace', 'crds'],
 )

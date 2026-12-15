@@ -1,0 +1,75 @@
+# The drainer: the drain stage of the pipeline. It reconciles the Incidents.
+# Its replicas elect a leader, which runs the controller.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: drainer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.drainer.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.drainer.replicas }}
+  selector:
+    matchLabels:
+      {{- include "kube-accelerator-health-operator.drainer.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "kube-accelerator-health-operator.drainer.selectorLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: drainer
+      # Shutdown waits up to 20s for the reconciles in flight. The grace
+      # period leaves margin over that, so SIGKILL does not cut the shutdown
+      # short.
+      terminationGracePeriodSeconds: 30
+      {{- with .Values.drainer.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.drainer.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: drainer
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - /drainer
+          args:
+            - --metrics-bind-address=:{{ .Values.drainer.metricsPort }}
+            - --health-probe-bind-address=:{{ .Values.drainer.healthPort }}
+            - --leader-elect-resource-namespace={{ .Release.Namespace }}
+            - --v={{ .Values.drainer.logLevel }}
+          ports:
+            - name: metrics
+              containerPort: {{ .Values.drainer.metricsPort }}
+              protocol: TCP
+            - name: health
+              containerPort: {{ .Values.drainer.healthPort }}
+              protocol: TCP
+          # /readyz passes once the informers have synced.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            periodSeconds: 20
+          securityContext:
+            runAsUser: 65532
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          {{- with .Values.drainer.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}

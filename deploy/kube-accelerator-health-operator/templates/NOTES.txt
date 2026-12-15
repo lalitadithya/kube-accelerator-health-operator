@@ -14,3 +14,7 @@ Its logs:
 The quarantine controller reconciles the Incidents. Its logs:
 
   kubectl logs --namespace {{ .Release.Namespace }} deployment/quarantine --follow
+
+The drainer reconciles the Incidents. Its logs:
+
+  kubectl logs --namespace {{ .Release.Namespace }} deployment/drainer --follow

@@ -36,11 +36,12 @@ The development environment is a [kind](https://kind.sigs.k8s.io/) cluster
 with one control plane node and two worker nodes.
 [Tilt](https://tilt.dev/) builds the images and deploys:
 
-- the router and the quarantine controller, on the control plane node, with
-  the Helm chart in
+- the router, the quarantine controller and the drainer, on the control plane
+  node, with the Helm chart in
   [`deploy/kube-accelerator-health-operator`](deploy/kube-accelerator-health-operator).
   The quarantine controller quarantines the node of an Incident as the
-  QuarantinePolicies say;
+  QuarantinePolicies say. The drainer reconciles the Incidents, and only logs
+  them for now;
 - a health check client, on each worker node, from
   [`test/health-check-client`](test/health-check-client). It reports the
   incident in an annotation of its node to the router.
@@ -173,6 +174,12 @@ Its logs:
 
 ```bash
 kubectl -n kube-accelerator-health-operator logs deploy/quarantine -f
+```
+
+The drainer logs each change of the Incident:
+
+```bash
+kubectl -n kube-accelerator-health-operator logs deploy/drainer -f
 ```
 
 ### Tear it down

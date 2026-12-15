@@ -47,3 +47,19 @@ Selector labels of the quarantine objects.
 {{ include "kube-accelerator-health-operator.selectorLabels" . }}
 app.kubernetes.io/component: quarantine
 {{- end }}
+
+{{/*
+Labels of the drainer objects.
+*/}}
+{{- define "kube-accelerator-health-operator.drainer.labels" -}}
+{{ include "kube-accelerator-health-operator.labels" . }}
+app.kubernetes.io/component: drainer
+{{- end }}
+
+{{/*
+Selector labels of the drainer objects.
+*/}}
+{{- define "kube-accelerator-health-operator.drainer.selectorLabels" -}}
+{{ include "kube-accelerator-health-operator.selectorLabels" . }}
+app.kubernetes.io/component: drainer
+{{- end }}
