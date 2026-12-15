@@ -27,8 +27,9 @@ example of each:
 | `DrainRequest` | [`drainrequest.yaml`](examples/drainrequest.yaml) | The drain of a node by a drain plugin, such as the Slinky drainer |
 | `RemediationPolicy` | [`remediationpolicy.yaml`](examples/remediationpolicy.yaml) | Which nodes are remediated, and the tests that they pass before they return to service |
 
-The policy examples are the default configuration of NVSentinel. No controller
-reads the policies yet.
+The policy examples are the default configuration of NVSentinel. The quarantine
+controller reads the QuarantinePolicies, and the drainer the DrainPolicies. No
+controller reads the RemediationPolicies yet.
 
 ## Development environment
 
@@ -66,23 +67,118 @@ switches the kubectl context to it, and starts Tilt. The Tilt UI is at
 Tilt deploys only to `kind-accelerator-health`, whatever kubectl context is
 current.
 
-### Report an incident
+### Walk through a node failure
 
-Annotate a worker node with an incident, as the JSON of an `Incident`. The
-health check client on that node reports it to the router. This incident is
-critical, and suggests a reboot of the node as its remediation:
+This walk-through fails the worker node `accelerator-health-worker`, which runs
+a workload. The router writes the failure to the Incident of the node, the
+quarantine controller cordons the node, and the drainer evicts the workload,
+which its Deployment starts again on `accelerator-health-worker2`.
+
+#### 1. Apply the policies
+
+The quarantine controller and the drainer read their policies when they start,
+as NVSentinel reads its configuration. Apply the example policies, restart the
+controllers, and wait for the new pods:
+
+```bash
+kubectl apply -f examples/quarantinepolicy.yaml -f examples/drainpolicy.yaml -f examples/remediationpolicy.yaml
+kubectl -n kube-accelerator-health-operator rollout restart deployment/quarantine deployment/drainer
+kubectl -n kube-accelerator-health-operator rollout status deployment/quarantine deployment/drainer
+```
+
+Wait for the rollout before you send the fault: a drainer that started before
+the DrainPolicy stops the drain of every node. A controller does not start when
+a rule of its policies does not compile, or uses what it does not support yet:
+the drain modes `EvictionRequest` and `External`, and `podScope: DevicePods`.
+Its log names the policy and the rule. No controller reads the
+RemediationPolicy yet.
+
+#### 2. Create a workload
+
+Each rule of the DrainPolicy selects a pool of nodes, and drains it with its own
+pod policies. The rule `training` evicts at once the pods of the namespaces
+`training-*` with the label `example.com/drain-mode: immediate`. On the other
+nodes, the rule `default` waits for the pods to finish, as NVSentinel does by
+default. Put the node in the pool `training`, and run a workload there that
+sleeps:
+
+```bash
+kubectl label node accelerator-health-worker example.com/pool=training
+kubectl apply -f - <<EOF
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: training-demo
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sleep
+  namespace: training-demo
+spec:
+  selector:
+    matchLabels:
+      app: sleep
+  template:
+    metadata:
+      labels:
+        app: sleep
+        example.com/drain-mode: immediate
+    spec:
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            preference:
+              matchExpressions:
+              - key: example.com/pool
+                operator: In
+                values: [training]
+      containers:
+      - name: sleep
+        image: busybox
+        command: [sleep, infinity]
+EOF
+kubectl -n training-demo rollout status deployment/sleep
+```
+
+The pod of the workload prefers the nodes of the pool `training`, so it runs on
+`accelerator-health-worker`.
+
+#### 3. Send a fault
+
+Watch the node, and the pods of the workload, each in a terminal of its own:
+
+```bash
+kubectl get node accelerator-health-worker -w
+```
+
+```bash
+kubectl -n training-demo get pods -o wide -w
+```
+
+Then annotate the node with an incident, as the JSON of an `Incident` of the
+`IncidentServiceV1` API. The health check client on the node reports it to the
+router each time the annotation changes. This incident is critical, and
+suggests a reboot of the node as its remediation:
 
 ```bash
 kubectl annotate node accelerator-health-worker --overwrite \
   health-check-client/incident='{"reason":"DeviceFellOffBus","status":"CRITICAL","recoveryLadder":[{"scope":"NODE","suggestedAction":"REBOOT"}]}'
 ```
 
-The client reports the annotation each time its value changes. An incident
-without an `agent` is reported with the agent `health-check-client`, and an
-incident without an `impact` as a fault of its node:
-`{"scope":"NODE","componentKind":"node","name":"<node>"}`.
+An incident without an `agent` is reported with the agent
+`health-check-client`, and an incident without an `impact` as a fault of its
+node: `{"scope":"NODE","componentKind":"node","name":"<node>"}`.
 
-The router writes it to the `Incident` of the node:
+#### 4. Watch the quarantine
+
+Within seconds, the node is `Ready,SchedulingDisabled`. The router wrote the
+incident to the Incident of the node as a `NodeFailed` entry, which lists the
+reasons of the open faults; a `WARNING` incident would be a `NodeDegraded`
+entry. The rule `fatal-failures` of the QuarantinePolicy matches the entry, so
+the quarantine controller cordoned the node, and recorded the quarantine in the
+status of the Incident:
 
 ```bash
 kubectl get incident accelerator-health-worker -o yaml
@@ -103,105 +199,79 @@ spec:
     message: health-check-client reported DeviceFellOffBus
     status: "True"
     type: NodeFailed
-```
-
-A `CRITICAL` incident is a `NodeFailed` entry, and a `WARNING` incident a
-`NodeDegraded` entry. Each entry lists the reasons of the open faults. Resolve
-the fault with the same reason:
-
-```bash
-kubectl annotate node accelerator-health-worker --overwrite \
-  health-check-client/incident='{"reason":"DeviceFellOffBus","status":"RESOLVED"}'
-```
-
-The entry stays, with the status `False`:
-
-```yaml
-spec:
-  incidents:
-  - message: Resolved
+status:
+  conditions:
+  - type: Quarantined
+    status: "True"
+    reason: Succeeded
+    message: Quarantined by the rules gpu-nodes/fatal-failures
+  - type: Drained
     status: "False"
-    type: NodeFailed
+    reason: InProgress
+    message: Draining with the rule set gpu-nodes/training
+  drain:
+    ruleSet: gpu-nodes/training
+    startTime: "2026-12-15T10:13:36Z"
+    state: Running
+  quarantine:
+    cordoned: true
 ```
 
-A `RESOLVED` incident without a reason resolves every fault of the node. The
-router does not delete Incidents yet. It logs each Incident that it writes:
+The drain started with the quarantine. The rule `training` decided it, once:
+it has the highest priority of the rules of the DrainPolicy that match the node.
+
+#### 5. Watch the eviction
+
+The drainer evicted the pod of the workload at once: its watch shows it
+`Terminating`, and a new pod of the Deployment `Running` on
+`accelerator-health-worker2`. `sleep` does not stop on the SIGTERM of the
+eviction, so the pod stops at the end of its grace period, 30 seconds later.
+The drainer then records the end of the drain, about a minute after the fault:
 
 ```bash
-kubectl -n kube-accelerator-health-operator logs deploy/router -f
-```
-
-### Quarantine the node
-
-The quarantine controller quarantines the node of an open failure when a rule
-of a QuarantinePolicy matches it. It reads the QuarantinePolicies when it
-starts, as NVSentinel reads its configuration, so restart it after a change.
-Apply the example policy, which holds the default rules of NVSentinel, restart
-the controller, then report the incident again:
-
-```bash
-kubectl apply -f examples/quarantinepolicy.yaml
-kubectl -n kube-accelerator-health-operator rollout restart deployment/quarantine
-```
-
-The controller does not start when a rule of a policy does not compile. Its
-log names the policy and the rule.
-
-The rule `fatal-failures` cordons the node. The controller records in the
-status of the Incident what it applied, and reports the quarantine in the
-condition `Quarantined`:
-
-```bash
-kubectl get node accelerator-health-worker
-kubectl get incident accelerator-health-worker -o jsonpath='{.status}'
+kubectl wait incident/accelerator-health-worker --for=condition=Drained --timeout=5m
+kubectl get incident accelerator-health-worker -o yaml
 ```
 
 ```yaml
-conditions:
-- type: Quarantined
-  status: "True"
-  reason: Succeeded
-  message: Quarantined by the rules gpu-nodes/fatal-failures
-quarantine:
-  cordoned: true
+status:
+  conditions:
+  - type: Quarantined
+    status: "True"
+    reason: Succeeded
+    message: Quarantined by the rules gpu-nodes/fatal-failures
+  - type: Drained
+    status: "True"
+    reason: Succeeded
+    message: Drained with the rule set gpu-nodes/training
+  drain:
+    ruleSet: gpu-nodes/training
+    startTime: "2026-12-15T10:13:36Z"
+    state: Succeeded
+  quarantine:
+    cordoned: true
 ```
 
-A later failure only adds to the quarantine. A cordon or a taint that the node
-had before is recorded as pre-existing, so that the end of the quarantine keeps
-it. The controller does not lift a quarantine yet: uncordon the node by hand.
-Its logs:
+The node stays cordoned: the controllers do not lift a quarantine yet. The logs
+of the router, the quarantine controller and the drainer:
 
 ```bash
-kubectl -n kube-accelerator-health-operator logs deploy/quarantine -f
+kubectl -n kube-accelerator-health-operator logs deploy/router
+kubectl -n kube-accelerator-health-operator logs deploy/quarantine
+kubectl -n kube-accelerator-health-operator logs deploy/drainer
 ```
 
-### Drain the node
+#### Start over
 
-The drainer drains a quarantined node when a rule of a DrainPolicy matches the
-node. It reads the DrainPolicies when it starts, so restart it after a change:
-
-```bash
-kubectl apply -f examples/drainpolicy.yaml
-kubectl -n kube-accelerator-health-operator rollout restart deployment/drainer
-```
-
-The rule with the highest priority that matches the node decides, once, when
-the drain starts. Its pod policies give each pod a mode: `Evict` evicts it,
-`DeleteAfterTimeout` waits for it and deletes it at the timeout, which counts
-from the start of the drain, `WaitForCompletion` waits for it, and `Skip`
-leaves it. A rule with no pod policy, or no rule, stops the drain: the node
-stays quarantined. The drainer records the drain in the status of the
-Incident, and reports it in the condition `Drained`:
+To walk through it again from step 2, remove the annotation and the Incident,
+uncordon the node, and remove the workload:
 
 ```bash
-kubectl get incident accelerator-health-worker -o jsonpath='{.status.drain}'
-```
-
-The drainer does not support the modes `EvictionRequest` and `External`, nor
-`podScope: DevicePods`, yet, and does not start with them. Its logs:
-
-```bash
-kubectl -n kube-accelerator-health-operator logs deploy/drainer -f
+kubectl annotate node accelerator-health-worker health-check-client/incident-
+kubectl delete incident accelerator-health-worker
+kubectl uncordon accelerator-health-worker
+kubectl label node accelerator-health-worker example.com/pool-
+kubectl delete namespace training-demo
 ```
 
 ### Tear it down
