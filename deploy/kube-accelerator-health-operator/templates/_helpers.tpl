@@ -31,3 +31,19 @@ Selector labels of the router objects.
 {{ include "kube-accelerator-health-operator.selectorLabels" . }}
 app.kubernetes.io/component: router
 {{- end }}
+
+{{/*
+Labels of the quarantine objects.
+*/}}
+{{- define "kube-accelerator-health-operator.quarantine.labels" -}}
+{{ include "kube-accelerator-health-operator.labels" . }}
+app.kubernetes.io/component: quarantine
+{{- end }}
+
+{{/*
+Selector labels of the quarantine objects.
+*/}}
+{{- define "kube-accelerator-health-operator.quarantine.selectorLabels" -}}
+{{ include "kube-accelerator-health-operator.selectorLabels" . }}
+app.kubernetes.io/component: quarantine
+{{- end }}

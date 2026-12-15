@@ -10,3 +10,7 @@ named after the node:
 Its logs:
 
   kubectl logs --namespace {{ .Release.Namespace }} deployment/router --follow
+
+The quarantine controller reconciles the Incidents. Its logs:
+
+  kubectl logs --namespace {{ .Release.Namespace }} deployment/quarantine --follow

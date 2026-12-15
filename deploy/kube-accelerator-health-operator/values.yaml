@@ -23,3 +23,24 @@ router:
       memory: 64Mi
     limits:
       memory: 256Mi
+
+quarantine:
+  # The replicas elect a leader, which runs the controller.
+  replicas: 1
+  # The log verbosity of the quarantine controller (--v). At 2 it logs each
+  # Incident that it reconciles.
+  logLevel: 2
+  # The ports of the metrics endpoint, and of the /healthz and /readyz
+  # endpoints.
+  metricsPort: 8080
+  healthPort: 8081
+  # Where the controller runs. The development environment pins it to the
+  # control plane node (see the Tiltfile).
+  nodeSelector: {}
+  tolerations: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi

@@ -1,0 +1,84 @@
+# The quarantine controller reads the Incidents, and its replicas elect a
+# leader with a Lease in their namespace. The cluster-scoped objects are
+# prefixed with the namespace, so that their names do not clash with those of
+# other components.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: quarantine
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.quarantine.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-quarantine
+  labels:
+    {{- include "kube-accelerator-health-operator.quarantine.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - incidents
+    verbs:
+      - get
+      - list
+      - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-quarantine
+  labels:
+    {{- include "kube-accelerator-health-operator.quarantine.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-quarantine
+subjects:
+  - kind: ServiceAccount
+    name: quarantine
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: quarantine
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.quarantine.labels" . | nindent 4 }}
+rules:
+  # The leader election, and its events.
+  - apiGroups:
+      - coordination.k8s.io
+    resources:
+      - leases
+    verbs:
+      - get
+      - create
+      - update
+  - apiGroups:
+      - ""
+      - events.k8s.io
+    resources:
+      - events
+    verbs:
+      - create
+      - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: quarantine
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.quarantine.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: quarantine
+subjects:
+  - kind: ServiceAccount
+    name: quarantine
+    namespace: {{ .Release.Namespace }}

@@ -19,9 +19,10 @@ metadata:
 
 k8s_resource(new_name='namespace', objects=['%s:namespace' % namespace])
 
-# The router: the image of a release, built with the Dockerfile at the root of
-# the repository. Tilt pushes it to the registry of the cluster, and sets it as
-# the image of the chart. The router runs on the control plane node.
+# The image of a release, with the router and the quarantine controller, built
+# with the Dockerfile at the root of the repository. Tilt pushes it to the
+# registry of the cluster, and sets it as the image of the chart. Both run on
+# the control plane node.
 docker_build(
     'kube-accelerator-health-operator',
     '.',
@@ -33,10 +34,14 @@ k8s_yaml(helm(
     name='kube-accelerator-health-operator',
     namespace=namespace,
     set=[
-        'router.nodeSelector.node-role\\.kubernetes\\.io/control-plane=',
-        'router.tolerations[0].key=node-role.kubernetes.io/control-plane',
-        'router.tolerations[0].operator=Exists',
-        'router.tolerations[0].effect=NoSchedule',
+        '%s.%s' % (component, value)
+        for component in ['router', 'quarantine']
+        for value in [
+            'nodeSelector.node-role\\.kubernetes\\.io/control-plane=',
+            'tolerations[0].key=node-role.kubernetes.io/control-plane',
+            'tolerations[0].operator=Exists',
+            'tolerations[0].effect=NoSchedule',
+        ]
     ],
 ))
 
@@ -59,6 +64,20 @@ k8s_resource(
         'router:serviceaccount',
         '%s-router:clusterrole' % namespace,
         '%s-router:clusterrolebinding' % namespace,
+    ],
+    resource_deps=['namespace', 'crds'],
+)
+
+# The quarantine controller reconciles the Incidents. Its RBAC is deployed with
+# it.
+k8s_resource(
+    'quarantine',
+    objects=[
+        'quarantine:serviceaccount',
+        '%s-quarantine:clusterrole' % namespace,
+        '%s-quarantine:clusterrolebinding' % namespace,
+        'quarantine:role',
+        'quarantine:rolebinding',
     ],
     resource_deps=['namespace', 'crds'],
 )
