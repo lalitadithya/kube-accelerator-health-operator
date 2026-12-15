@@ -34,9 +34,11 @@ func NewQuarantineCommand() *cobra.Command {
 		Use: "quarantine",
 		Long: `The quarantine controller is the quarantine stage of the accelerator health
 pipeline. It keeps the nodes of the open Incidents from accepting new
-workloads, as the QuarantinePolicies say.
+workloads, as the QuarantinePolicies say. It reads the QuarantinePolicies when
+it starts, and does not start when one of their rules does not compile.
 
-This prototype reconciles the Incidents, and only logs them.`,
+It quarantines only nodes yet, and records each quarantine in the status of
+its Incident.`,
 
 		// stop printing usage when the command errors
 		SilenceUsage: true,
@@ -103,7 +105,7 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 	// controller-runtime logs through this logger.
 	ctrllog.SetLogger(klog.NewKlogr())
 
-	config, err := NewConfig(opts)
+	config, err := NewConfig(ctx, opts)
 	if err != nil {
 		return err
 	}
@@ -120,10 +122,12 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 	return completed.Manager.Start(ctx)
 }
 
-// CreateControllers registers the controllers of the quarantine stage with the
+// CreateControllers registers the controller of the quarantine stage with the
 // manager.
 func CreateControllers(config CompletedConfig) error {
-	if err := controller.NewReconciler(config.Store).SetupWithManager(config.Manager); err != nil {
+	reconciler := controller.NewReconciler(config.Store, config.Manager.GetCache(), config.Clientset.CoreV1().Nodes(),
+		config.Policies)
+	if err := reconciler.SetupWithManager(config.Manager); err != nil {
 		return fmt.Errorf("failed to set up the %s controller: %w", controller.Name, err)
 	}
 

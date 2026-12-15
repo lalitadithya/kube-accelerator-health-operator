@@ -1,7 +1,8 @@
-# The quarantine controller reads the Incidents, and its replicas elect a
-# leader with a Lease in their namespace. The cluster-scoped objects are
-# prefixed with the namespace, so that their names do not clash with those of
-# other components.
+# The quarantine controller reads the QuarantinePolicies when it starts,
+# watches the Incidents, quarantines their Nodes, and records each quarantine
+# in the status of its Incident. Its replicas elect a leader with a Lease in
+# their namespace. The cluster-scoped objects are prefixed with the namespace,
+# so that their names do not clash with those of other components.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -25,6 +26,29 @@ rules:
       - get
       - list
       - watch
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - quarantinepolicies
+    verbs:
+      - list
+  # The quarantine section of the status, with server-side apply.
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - incidents/status
+    verbs:
+      - patch
+  # The cordon, the taints and the labels of a quarantine.
+  - apiGroups:
+      - ""
+    resources:
+      - nodes
+    verbs:
+      - get
+      - list
+      - watch
+      - patch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

@@ -9,10 +9,10 @@ import (
 type RuleKind string
 
 const (
-	// RuleKindIncident is a rule that reads one failure of the Incident as the
-	// variable incident: an entry of its spec.incidents, with its type,
-	// status, message and impact. The rule matches when it matches one of the
-	// failures of the Incident.
+	// RuleKindIncident is a rule that reads one open failure of the Incident
+	// as the variable incident: an entry of its spec.incidents with the status
+	// True, with its type, status, message and impact. The rule matches when
+	// it matches one of the open failures of the Incident.
 	RuleKindIncident RuleKind = "Incident"
 	// RuleKindNode is a rule that reads the Node of the Incident as the
 	// variable node, with its metadata and spec. The status of the Node is not
@@ -56,9 +56,7 @@ type Match struct {
 
 // PolicyStatus is the state of a policy.
 type PolicyStatus struct {
-	// Conditions report the state of the policy. Accepted is True when the
-	// core uses the policy, and False when one of its expressions does not
-	// compile or does not return a bool.
+	// Conditions report the state of the policy.
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -67,8 +65,6 @@ type PolicyStatus struct {
 
 // The condition types of the policies.
 const (
-	// ConditionAccepted reports whether the core uses a policy.
-	ConditionAccepted = "Accepted"
 	// ConditionCircuitBreakerTripped reports whether a circuit breaker of a
 	// QuarantinePolicy tripped.
 	ConditionCircuitBreakerTripped = "CircuitBreakerTripped"
@@ -76,11 +72,6 @@ const (
 
 // The reasons of the conditions of the policies.
 const (
-	// ReasonAccepted is the reason of Accepted when the core uses the policy.
-	ReasonAccepted = "Accepted"
-	// ReasonInvalidRule is the reason of Accepted when an expression of the
-	// policy does not compile or does not return a bool.
-	ReasonInvalidRule = "InvalidRule"
 	// ReasonTripped is the reason of CircuitBreakerTripped when a circuit
 	// breaker of the policy tripped.
 	ReasonTripped = "Tripped"

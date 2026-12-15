@@ -7,19 +7,23 @@ import (
 	"net/http"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/quarantine/app/options"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/controller"
 )
 
 // gracefulShutdownTimeout bounds the wait for the reconciles in flight at
@@ -34,8 +38,15 @@ type Config struct {
 	// leader election.
 	Manager ctrl.Manager
 
-	// Store is where the controllers read the Incidents.
+	// Store is where the controllers read the Incidents and write their
+	// status.
 	Store datastore.IncidentStore
+
+	// Clientset patches the Nodes.
+	Clientset kubernetes.Interface
+
+	// Policies is the rule sets of the QuarantinePolicies, read at the start.
+	Policies *controller.Policies
 }
 
 type completedConfig struct {
@@ -44,6 +55,10 @@ type completedConfig struct {
 	Manager ctrl.Manager
 
 	Store datastore.IncidentStore
+
+	Clientset kubernetes.Interface
+
+	Policies *controller.Policies
 }
 
 // CompletedConfig is a Config that Complete has filled in.
@@ -60,13 +75,19 @@ func (c *Config) Complete() (CompletedConfig, error) {
 		Manager: c.Manager,
 
 		Store: c.Store,
+
+		Clientset: c.Clientset,
+
+		Policies: c.Policies,
 	}}, nil
 }
 
 // NewConfig creates all the resources for running the quarantine controller,
 // but runs none of them: the manager, with its client, its cache and its
-// endpoints, and the store of the Incidents.
-func NewConfig(opts options.CompletedOptions) (*Config, error) {
+// endpoints, and the store of the Incidents. It reads the QuarantinePolicies,
+// once, and fails when one of their rules does not compile, as the
+// fault-quarantine of NVSentinel does with its configuration.
+func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, error) {
 	restConfig, err := restConfig(opts.Kubeconfig)
 	if err != nil {
 		return nil, err
@@ -86,8 +107,13 @@ func NewConfig(opts options.CompletedOptions) (*Config, error) {
 	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
 		Scheme: scheme,
 		// Only the API server reads the managed fields, so the informers drop
-		// them.
-		Cache: cache.Options{DefaultTransform: cache.TransformStripManagedFields()},
+		// them, and the rules cannot read the status of a Node.
+		Cache: cache.Options{
+			DefaultTransform: cache.TransformStripManagedFields(),
+			ByObject: map[client.Object]cache.ByObject{
+				&corev1.Node{}: {Transform: controller.TransformNode},
+			},
+		},
 		Metrics: metricsserver.Options{
 			BindAddress: opts.MetricsBindAddress,
 		},
@@ -117,10 +143,23 @@ func NewConfig(opts options.CompletedOptions) (*Config, error) {
 		return nil, fmt.Errorf("failed to add the readiness check: %w", err)
 	}
 
+	clientset, err := kubernetes.NewForConfig(restConfig)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create the clientset: %w", err)
+	}
+
+	// The cache of the manager does not run yet, so the policies are read from the API server.
+	policies, err := controller.LoadPolicies(ctx, mgr.GetAPIReader())
+	if err != nil {
+		return nil, err
+	}
+
 	return &Config{
-		Options: opts,
-		Manager: mgr,
-		Store:   datastore.NewKubernetesStore(mgr.GetCache()),
+		Options:   opts,
+		Manager:   mgr,
+		Store:     datastore.NewKubernetesStore(mgr.GetCache(), mgr.GetClient()),
+		Clientset: clientset,
+		Policies:  policies,
 	}, nil
 }
 

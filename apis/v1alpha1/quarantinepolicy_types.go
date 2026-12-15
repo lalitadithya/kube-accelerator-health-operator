@@ -16,7 +16,6 @@ const AnnotationResetCircuitBreakers = "accelerator-health.node.x-k8s.io/reset-c
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster
-// +kubebuilder:printcolumn:name="Accepted",type=string,JSONPath=`.status.conditions[?(@.type=="Accepted")].status`
 // +kubebuilder:printcolumn:name="Tripped",type=string,JSONPath=`.status.conditions[?(@.type=="CircuitBreakerTripped")].status`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
@@ -29,6 +28,11 @@ const AnnotationResetCircuitBreakers = "accelerator-health.node.x-k8s.io/reset-c
 // accelerator. The quarantine lasts until the node returns to service. The
 // core then removes the cordon, the taints and the labels that it applied, and
 // keeps those that were there before.
+//
+// The quarantine controller reads the QuarantinePolicies once, when it starts,
+// as the fault-quarantine of NVSentinel reads its configuration: a change of a
+// policy takes effect when the controller starts again. The controller does
+// not start when a rule does not compile.
 type QuarantinePolicy struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -73,11 +77,12 @@ type QuarantineRule struct {
 	Name string `json:"name"`
 
 	// Priority settles the conflicts between the rules that match a node: when
-	// two of them set a taint with the same key and effect, or a label with the
-	// same key, the rule with the highest priority sets the value, and a later
-	// failure of the node cannot lower it while the node is quarantined. For
-	// equal priorities, the first rule by the name of its policy and its place
-	// in the policy wins.
+	// two of them set a taint with the same key and value, the rule with the
+	// highest priority sets its effect, and when two of them set a label with
+	// the same key, the rule with the highest priority sets its value. A later
+	// failure of the node cannot lower the value of a label while the node is
+	// quarantined. For equal priorities, the later rule wins, in the order of
+	// the names of the policies and of their rules.
 	// +optional
 	Priority int32 `json:"priority,omitempty"`
 
@@ -189,9 +194,8 @@ const (
 // QuarantinePolicyStatus is the state of a QuarantinePolicy and of its
 // circuit breakers.
 type QuarantinePolicyStatus struct {
-	// Conditions report the state of the policy: Accepted, and
-	// CircuitBreakerTripped, which is True while one of its breakers is
-	// tripped.
+	// Conditions report the state of the policy: CircuitBreakerTripped, which
+	// is True while one of its breakers is tripped.
 	// +listType=map
 	// +listMapKey=type
 	// +optional

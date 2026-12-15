@@ -12,13 +12,14 @@ package datastore
 import (
 	"context"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 )
 
-// IncidentStore is the Incidents, as a stage of the pipeline reads them. The
-// stages will write their progress through it too.
+// IncidentStore is the Incidents, as a stage of the pipeline reads them and
+// writes its progress.
 type IncidentStore interface {
 	// Source is the source of the reconcile requests of a stage: a request
 	// with the name of each Incident when the stage starts, and each time the
@@ -27,4 +28,13 @@ type IncidentStore interface {
 
 	// Get returns the Incident with the given name, or nil when there is none.
 	Get(ctx context.Context, name string) (*v1alpha1.Incident, error)
+
+	// RecordQuarantine records the quarantine of the node of an Incident that
+	// Get returned: the quarantine section of its status, and the condition
+	// Quarantined. It changes no other field, so it does not conflict with a
+	// write of the spec, or of the section of another stage. It fails when the
+	// Incident is gone, or is another object with the same name. It is the
+	// RecordQuarantine of the NodeStore of NVSentinel.
+	RecordQuarantine(ctx context.Context, incident *v1alpha1.Incident, quarantine *v1alpha1.QuarantineStatus,
+		condition metav1.Condition) error
 }

@@ -1,6 +1,7 @@
 package v1alpha1
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -190,6 +191,80 @@ type IncidentStatus struct {
 	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+
+	// Quarantine is what the quarantine stage applied to the node.
+	// +optional
+	Quarantine *QuarantineStatus `json:"quarantine,omitempty"`
+}
+
+// QuarantineStatus is what the quarantine stage applied to the node of an
+// Incident: a later failure of the node only adds to it, and the end of the
+// quarantine lifts only it. The stage records it at the end of each pass that
+// changes the Node, with the condition Quarantined, in one write. It holds
+// what the quarantine annotations of the Node hold in NVSentinel.
+type QuarantineStatus struct {
+	// Cordoned is true when the quarantine keeps the node cordoned.
+	// +optional
+	Cordoned bool `json:"cordoned,omitempty"`
+
+	// CordonPreExisting is true when the node was cordoned before the
+	// quarantine. The end of the quarantine does not uncordon it.
+	// +optional
+	CordonPreExisting bool `json:"cordonPreExisting,omitempty"`
+
+	// Taints are the taints of the quarantine.
+	// +kubebuilder:validation:MaxItems=64
+	// +listType=atomic
+	// +optional
+	Taints []AppliedTaint `json:"taints,omitempty"`
+
+	// Labels are the labels of the quarantine.
+	// +kubebuilder:validation:MaxItems=64
+	// +listType=atomic
+	// +optional
+	Labels []AppliedLabel `json:"labels,omitempty"`
+}
+
+// AppliedTaint is a taint of a quarantine.
+type AppliedTaint struct {
+	// Key is the key of the taint.
+	// +required
+	Key string `json:"key"`
+
+	// Value is the value of the taint.
+	// +optional
+	Value string `json:"value,omitempty"`
+
+	// Effect is the effect of the taint.
+	// +required
+	Effect corev1.TaintEffect `json:"effect"`
+
+	// PreExisting is true when the node had the taint before the quarantine.
+	// The end of the quarantine does not remove it.
+	// +optional
+	PreExisting bool `json:"preExisting,omitempty"`
+}
+
+// AppliedLabel is a label of a quarantine, with the priority and the order of
+// the rule that set its value.
+type AppliedLabel struct {
+	// Key is the key of the label.
+	// +required
+	Key string `json:"key"`
+
+	// Value is the value of the label.
+	// +optional
+	Value string `json:"value,omitempty"`
+
+	// Priority is the priority of the rule that set the value. A later failure
+	// of the node, of a rule with a lower priority, does not change it.
+	// +optional
+	Priority int32 `json:"priority,omitempty"`
+
+	// Order is the place of that rule among the rules of the policies, which
+	// settles equal priorities.
+	// +optional
+	Order int32 `json:"order,omitempty"`
 }
 
 // +kubebuilder:object:root=true

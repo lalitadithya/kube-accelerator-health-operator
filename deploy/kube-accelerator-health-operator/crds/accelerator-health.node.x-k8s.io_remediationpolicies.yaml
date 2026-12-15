@@ -15,9 +15,6 @@ spec:
   scope: Cluster
   versions:
   - additionalPrinterColumns:
-    - jsonPath: .status.conditions[?(@.type=="Accepted")].status
-      name: Accepted
-      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -202,10 +199,7 @@ spec:
             description: Status is the state of the policy.
             properties:
               conditions:
-                description: |-
-                  Conditions report the state of the policy. Accepted is True when the
-                  core uses the policy, and False when one of its expressions does not
-                  compile or does not return a bool.
+                description: Conditions report the state of the policy.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

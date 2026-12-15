@@ -2,26 +2,38 @@ package datastore
 
 import (
 	"context"
+	"fmt"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 )
 
+// quarantineFieldOwner is the field manager of the quarantine section of the
+// status of the Incidents.
+const quarantineFieldOwner = "quarantine"
+
 // kubernetesStore keeps the Incidents as Incident objects. It reads them from
-// the informer cache of the manager, which the source of the store starts.
+// the informer cache of the manager, which the source of the store starts, and
+// writes their status to the API server.
 type kubernetesStore struct {
-	cache cache.Cache
+	cache  cache.Cache
+	client client.Client
 }
 
 // NewKubernetesStore returns an IncidentStore that reads the Incident objects
-// through c, the cache of the manager of the stage.
-func NewKubernetesStore(c cache.Cache) IncidentStore {
-	return &kubernetesStore{cache: c}
+// through c, the cache of the manager of the stage, and writes them with cl.
+func NewKubernetesStore(c cache.Cache, cl client.Client) IncidentStore {
+	return &kubernetesStore{cache: c, client: cl}
 }
 
 // Source watches the Incident objects: it sends a request for each Incident
@@ -44,4 +56,43 @@ func (s *kubernetesStore) Get(ctx context.Context, name string) (*v1alpha1.Incid
 	}
 
 	return incident, nil
+}
+
+// RecordQuarantine applies the quarantine section and the condition
+// Quarantined to the status subresource of the Incident, with server-side
+// apply. The apply carries no resourceVersion, so a write of the spec or of
+// the section of another stage does not conflict with it, and the conditions
+// of the other stages stay, because the conditions are a list map by type.
+// The apply carries the UID of the Incident, so it fails with a conflict on
+// another object with the same name. It retries the errors that a retry can
+// fix, as the Node patches do: the Node already has the quarantine.
+func (s *kubernetesStore) RecordQuarantine(
+	ctx context.Context, incident *v1alpha1.Incident, quarantine *v1alpha1.QuarantineStatus,
+	condition metav1.Condition,
+) error {
+	status, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&v1alpha1.IncidentStatus{
+		Conditions: []metav1.Condition{condition},
+		Quarantine: quarantine,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to convert the quarantine of Incident %s: %w", incident.Name, err)
+	}
+
+	apply := client.ApplyConfigurationFromUnstructured(&unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": v1alpha1.GroupVersion.String(),
+		"kind":       "Incident",
+		"metadata": map[string]any{
+			"name": incident.Name,
+			"uid":  string(incident.UID),
+		},
+		"status": status,
+	}})
+
+	retryable := func(err error) bool {
+		return !apierrors.IsConflict(err) && kubeclient.IsRetryableNodePatchError(err)
+	}
+
+	return retry.OnError(kubeclient.NodePatchBackoff(), retryable, func() error {
+		return s.client.Status().Apply(ctx, apply, client.FieldOwner(quarantineFieldOwner), client.ForceOwnership)
+	})
 }

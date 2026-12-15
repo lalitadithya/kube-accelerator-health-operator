@@ -214,6 +214,77 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              quarantine:
+                description: Quarantine is what the quarantine stage applied to the
+                  node.
+                properties:
+                  cordonPreExisting:
+                    description: |-
+                      CordonPreExisting is true when the node was cordoned before the
+                      quarantine. The end of the quarantine does not uncordon it.
+                    type: boolean
+                  cordoned:
+                    description: Cordoned is true when the quarantine keeps the node
+                      cordoned.
+                    type: boolean
+                  labels:
+                    description: Labels are the labels of the quarantine.
+                    items:
+                      description: |-
+                        AppliedLabel is a label of a quarantine, with the priority and the order of
+                        the rule that set its value.
+                      properties:
+                        key:
+                          description: Key is the key of the label.
+                          type: string
+                        order:
+                          description: |-
+                            Order is the place of that rule among the rules of the policies, which
+                            settles equal priorities.
+                          format: int32
+                          type: integer
+                        priority:
+                          description: |-
+                            Priority is the priority of the rule that set the value. A later failure
+                            of the node, of a rule with a lower priority, does not change it.
+                          format: int32
+                          type: integer
+                        value:
+                          description: Value is the value of the label.
+                          type: string
+                      required:
+                      - key
+                      type: object
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  taints:
+                    description: Taints are the taints of the quarantine.
+                    items:
+                      description: AppliedTaint is a taint of a quarantine.
+                      properties:
+                        effect:
+                          description: Effect is the effect of the taint.
+                          type: string
+                        key:
+                          description: Key is the key of the taint.
+                          type: string
+                        preExisting:
+                          description: |-
+                            PreExisting is true when the node had the taint before the quarantine.
+                            The end of the quarantine does not remove it.
+                          type: boolean
+                        value:
+                          description: Value is the value of the taint.
+                          type: string
+                      required:
+                      - effect
+                      - key
+                      type: object
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: atomic
+                type: object
             type: object
         type: object
     served: true

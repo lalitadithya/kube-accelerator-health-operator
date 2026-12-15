@@ -39,8 +39,8 @@ with one control plane node and two worker nodes.
 - the router and the quarantine controller, on the control plane node, with
   the Helm chart in
   [`deploy/kube-accelerator-health-operator`](deploy/kube-accelerator-health-operator).
-  The quarantine controller reconciles the Incidents, and only logs them for
-  now;
+  The quarantine controller quarantines the node of an Incident as the
+  QuarantinePolicies say;
 - a health check client, on each worker node, from
   [`test/health-check-client`](test/health-check-client). It reports the
   incident in an annotation of its node to the router.
@@ -131,7 +131,45 @@ router does not delete Incidents yet. It logs each Incident that it writes:
 kubectl -n kube-accelerator-health-operator logs deploy/router -f
 ```
 
-The quarantine controller logs each change of the Incident:
+### Quarantine the node
+
+The quarantine controller quarantines the node of an open failure when a rule
+of a QuarantinePolicy matches it. It reads the QuarantinePolicies when it
+starts, as NVSentinel reads its configuration, so restart it after a change.
+Apply the example policy, which holds the default rules of NVSentinel, restart
+the controller, then report the incident again:
+
+```bash
+kubectl apply -f examples/quarantinepolicy.yaml
+kubectl -n kube-accelerator-health-operator rollout restart deployment/quarantine
+```
+
+The controller does not start when a rule of a policy does not compile. Its
+log names the policy and the rule.
+
+The rule `fatal-failures` cordons the node. The controller records in the
+status of the Incident what it applied, and reports the quarantine in the
+condition `Quarantined`:
+
+```bash
+kubectl get node accelerator-health-worker
+kubectl get incident accelerator-health-worker -o jsonpath='{.status}'
+```
+
+```yaml
+conditions:
+- type: Quarantined
+  status: "True"
+  reason: Succeeded
+  message: Quarantined by the rules gpu-nodes/fatal-failures
+quarantine:
+  cordoned: true
+```
+
+A later failure only adds to the quarantine. A cordon or a taint that the node
+had before is recorded as pre-existing, so that the end of the quarantine keeps
+it. The controller does not lift a quarantine yet: uncordon the node by hand.
+Its logs:
 
 ```bash
 kubectl -n kube-accelerator-health-operator logs deploy/quarantine -f
