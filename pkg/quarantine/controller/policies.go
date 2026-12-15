@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -15,20 +16,25 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/evaluator"
 )
 
-// Policies is the rule sets of the QuarantinePolicies, with their actions. The
-// controller reads them once, when it starts, as the fault-quarantine of
-// NVSentinel reads its configuration: a change of a policy takes effect when
-// the controller starts again.
+// Policies is the rule sets of the QuarantinePolicies, with their actions, and
+// their circuit breakers. The controller reads them once, when it starts, as
+// the fault-quarantine of NVSentinel reads its configuration: a change of a
+// policy takes effect when the controller starts again.
 type Policies struct {
 	ruleSetEvals []evaluator.RuleSetEvaluatorIface
 	rulesets     rulesetsConfig
+	breakers     []namedBreaker
 }
 
 // LoadPolicies reads the QuarantinePolicies with reader, which reads from the
 // API server, and compiles their rules, in the order of the names of the
-// policies and of their rules. It fails when a rule does not compile, so the
-// controller does not start with a policy that it cannot apply.
-func LoadPolicies(ctx context.Context, reader client.Reader) (*Policies, error) {
+// policies and of their rules. It fails when a rule does not compile, or when
+// a circuit breaker is not supported, so the controller does not start with a
+// policy that it cannot apply. It creates the circuit breakers, which count
+// the nodes and the Incidents of cache, and keep their state in ConfigMaps in
+// namespace with clientset.
+func LoadPolicies(ctx context.Context, reader, cache client.Reader, clientset kubernetes.Interface,
+	namespace string) (*Policies, error) {
 	list := &v1alpha1.QuarantinePolicyList{}
 	if err := reader.List(ctx, list); err != nil {
 		return nil, fmt.Errorf("failed to list the QuarantinePolicies: %w", err)
@@ -43,6 +49,11 @@ func LoadPolicies(ctx context.Context, reader client.Reader) (*Policies, error) 
 		return nil, err
 	}
 
+	breakers, err := loadCircuitBreakers(ctx, list.Items, &breakerClient{cache: cache, clientset: clientset}, namespace)
+	if err != nil {
+		return nil, err
+	}
+
 	names := make([]string, 0, len(list.Items))
 	for _, policy := range list.Items {
 		names = append(names, policy.Name)
@@ -51,12 +62,14 @@ func LoadPolicies(ctx context.Context, reader client.Reader) (*Policies, error) 
 	if len(names) == 0 {
 		klog.FromContext(ctx).Info("No QuarantinePolicy: the controller quarantines no node")
 	} else {
-		klog.FromContext(ctx).Info("Read the QuarantinePolicies", "policies", names, "ruleSets", len(ruleSetEvals))
+		klog.FromContext(ctx).Info("Read the QuarantinePolicies", "policies", names, "ruleSets", len(ruleSetEvals),
+			"circuitBreakers", len(breakers))
 	}
 
 	return &Policies{
 		ruleSetEvals: ruleSetEvals,
 		rulesets:     buildRulesetsConfig(list.Items),
+		breakers:     breakers,
 	}, nil
 }
 

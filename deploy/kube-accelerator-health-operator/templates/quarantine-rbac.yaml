@@ -73,6 +73,16 @@ metadata:
   labels:
     {{- include "kube-accelerator-health-operator.quarantine.labels" . | nindent 4 }}
 rules:
+  # The state of the circuit breakers, in one ConfigMap for each breaker, as
+  # in fault-quarantine.
+  - apiGroups:
+      - ""
+    resources:
+      - configmaps
+    verbs:
+      - get
+      - create
+      - update
   # The leader election, and its events.
   - apiGroups:
       - coordination.k8s.io

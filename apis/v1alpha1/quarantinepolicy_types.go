@@ -6,17 +6,9 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
-// AnnotationResetCircuitBreakers resets the tripped circuit breakers of a
-// QuarantinePolicy. After the cause of a trip is fixed, set it to a new value,
-// such as the current time: the core closes the breakers that tripped before
-// it saw the value, records the value in status.lastHandledReset, and goes on
-// with the Incidents that are still open. A reset lifts no quarantine.
-const AnnotationResetCircuitBreakers = "accelerator-health.node.x-k8s.io/reset-circuit-breakers"
-
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster
-// +kubebuilder:printcolumn:name="Tripped",type=string,JSONPath=`.status.conditions[?(@.type=="CircuitBreakerTripped")].status`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // QuarantinePolicy decides how the quarantine stage keeps a failed node from
@@ -41,9 +33,9 @@ type QuarantinePolicy struct {
 	// +optional
 	Spec QuarantinePolicySpec `json:"spec,omitempty"`
 
-	// Status is the state of the policy and of its circuit breakers.
+	// Status is the state of the policy.
 	// +optional
-	Status QuarantinePolicyStatus `json:"status,omitempty"`
+	Status PolicyStatus `json:"status,omitempty"`
 }
 
 // QuarantinePolicySpec is the rules and the circuit breakers of a
@@ -127,16 +119,21 @@ type QuarantineLabel struct {
 
 // CircuitBreaker stops the quarantines when too many nodes fail at once,
 // which is more likely a fault of the cluster or of a health check than of
-// the nodes. It counts the quarantines of the nodes that it guards, whichever
-// rule applied them, and trips when one of its limits is reached. While it is
-// tripped, the core does not quarantine the nodes that it guards, and does not
-// end their quarantines either, until an operator resets it with
-// AnnotationResetCircuitBreakers.
+// the nodes. It is the circuit breaker of the fault-quarantine of NVSentinel.
+// It guards every node of the cluster: it counts the quarantines of the nodes,
+// whichever rule applied them, and trips when one of its limits is reached.
+// While it is tripped, the core does not quarantine nodes, and does not end
+// their quarantines either, until an operator resets it.
+//
+// The state of the breaker is in the ConfigMap circuit-breaker-<policy>-<name>
+// in the namespace of the quarantine controller, as in fault-quarantine: the
+// key status is CLOSED or TRIPPED. To reset the breaker, set status to CLOSED
+// and restart the quarantine controller. The key cursor must be RESUME: the
+// cursor CREATE of fault-quarantine is not supported.
 //
 // To bound both a share of the nodes and a number of nodes, such as 5% but
-// never more than 10 nodes, use two breakers with the same match: the lower
-// limit binds.
-// +kubebuilder:validation:XValidation:rule="(!has(self.match.all) || self.match.all.all(r, r.kind == 'Node')) && (!has(self.match.any) || self.match.any.all(r, r.kind == 'Node'))",message="match can use only Node rules"
+// never more than 10 nodes, use two breakers: the lower limit binds.
+// +kubebuilder:validation:XValidation:rule="!has(self.match) || ((!has(self.match.all) || self.match.all.all(r, r.kind == 'Node')) && (!has(self.match.any) || self.match.any.all(r, r.kind == 'Node')))",message="match can use only Node rules"
 // +kubebuilder:validation:XValidation:rule="has(self.maxQuarantinedInWindow) || has(self.maxQuarantined)",message="set at least one of maxQuarantinedInWindow and maxQuarantined"
 type CircuitBreaker struct {
 	// Name identifies the breaker in the status, the events and the metrics.
@@ -145,11 +142,12 @@ type CircuitBreaker struct {
 	// +required
 	Name string `json:"name"`
 
-	// Match selects the nodes that the breaker guards, such as the nodes with
-	// accelerators. The percentages of the limits are of these nodes. It can
-	// read only the Node.
-	// +required
-	Match Match `json:"match"`
+	// Match selects the nodes that the breaker guards, such as the nodes of a
+	// pool. It can read only the Node. It is not supported yet: the quarantine
+	// controller does not start when it is set, and a breaker guards every
+	// node of the cluster.
+	// +optional
+	Match *Match `json:"match,omitempty"`
 
 	// Window is the sliding window of MaxQuarantinedInWindow, from 1s to 24h.
 	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1s') && duration(self) <= duration('24h')",message="must be from 1s to 24h"
@@ -160,8 +158,10 @@ type CircuitBreaker struct {
 	// MaxQuarantinedInWindow limits the rate of the quarantines: the breaker
 	// trips when the core has quarantined this many of the nodes that it
 	// guards within the window. It is a number of nodes, or a percentage of the
-	// nodes that the breaker guards, rounded up. A rate under the limit can
-	// still quarantine every node over time: MaxQuarantined bounds the total.
+	// nodes that the breaker guards, rounded up. The breaker is checked before
+	// each quarantine and each release: it trips at the first check after the
+	// limit is reached. A rate under the limit can still quarantine every node
+	// over time: MaxQuarantined bounds the total.
 	// +kubebuilder:validation:XIntOrString
 	// +kubebuilder:validation:MaxLength=4
 	// +kubebuilder:validation:XValidation:rule="type(self) == int ? self >= 1 : self.matches('^(100|[1-9][0-9]?)%$')",message="must be a number of nodes from 1, or a percentage from 1% to 100%"
@@ -178,69 +178,6 @@ type CircuitBreaker struct {
 	// +kubebuilder:validation:XValidation:rule="type(self) == int ? self >= 1 : self.matches('^(100|[1-9][0-9]?)%$')",message="must be a number of nodes from 1, or a percentage from 1% to 100%"
 	// +optional
 	MaxQuarantined *intstr.IntOrString `json:"maxQuarantined,omitempty"`
-}
-
-// CircuitBreakerState is the state of a circuit breaker.
-// +kubebuilder:validation:Enum=Closed;Tripped
-type CircuitBreakerState string
-
-const (
-	// CircuitBreakerClosed lets the core quarantine the nodes.
-	CircuitBreakerClosed CircuitBreakerState = "Closed"
-	// CircuitBreakerTripped stops the quarantines until an operator resets the
-	// breaker.
-	CircuitBreakerTripped CircuitBreakerState = "Tripped"
-)
-
-// QuarantinePolicyStatus is the state of a QuarantinePolicy and of its
-// circuit breakers.
-type QuarantinePolicyStatus struct {
-	// Conditions report the state of the policy: CircuitBreakerTripped, which
-	// is True while one of its breakers is tripped.
-	// +listType=map
-	// +listMapKey=type
-	// +optional
-	Conditions []metav1.Condition `json:"conditions,omitempty"`
-
-	// CircuitBreakers is the state of each circuit breaker.
-	// +listType=map
-	// +listMapKey=name
-	// +optional
-	CircuitBreakers []CircuitBreakerStatus `json:"circuitBreakers,omitempty"`
-
-	// LastHandledReset is the last value of AnnotationResetCircuitBreakers
-	// that the core handled.
-	// +optional
-	LastHandledReset string `json:"lastHandledReset,omitempty"`
-}
-
-// CircuitBreakerStatus is the state of one circuit breaker.
-type CircuitBreakerStatus struct {
-	// Name is the name of the breaker.
-	// +required
-	Name string `json:"name"`
-
-	// State is Closed or Tripped.
-	// +required
-	State CircuitBreakerState `json:"state"`
-
-	// LastTransitionTime is when the state last changed.
-	// +optional
-	LastTransitionTime metav1.Time `json:"lastTransitionTime,omitempty"`
-
-	// Nodes is the number of nodes that the breaker guards.
-	// +optional
-	Nodes int32 `json:"nodes,omitempty"`
-
-	// Quarantined is the number of these nodes that the core holds
-	// quarantined.
-	// +optional
-	Quarantined int32 `json:"quarantined,omitempty"`
-
-	// QuarantinedInWindow is the number of these nodes that the core
-	// quarantined within the window.
-	// +optional
-	QuarantinedInWindow int32 `json:"quarantinedInWindow,omitempty"`
 }
 
 // +kubebuilder:object:root=true

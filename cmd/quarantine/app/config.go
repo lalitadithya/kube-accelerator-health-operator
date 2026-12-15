@@ -148,8 +148,11 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 		return nil, fmt.Errorf("failed to create the clientset: %w", err)
 	}
 
-	// The cache of the manager does not run yet, so the policies are read from the API server.
-	policies, err := controller.LoadPolicies(ctx, mgr.GetAPIReader())
+	// The cache of the manager does not run yet, so the policies are read from the API server. The circuit breakers
+	// count the nodes and the Incidents from the cache once it runs, and keep their state in ConfigMaps in the
+	// namespace of the controller, as the circuit breaker of fault-quarantine does.
+	policies, err := controller.LoadPolicies(ctx, mgr.GetAPIReader(), mgr.GetCache(), clientset,
+		leaderElection.ResourceNamespace)
 	if err != nil {
 		return nil, err
 	}

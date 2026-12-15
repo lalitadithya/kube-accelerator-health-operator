@@ -39,6 +39,7 @@ type Reconciler struct {
 	nodes        *nodeClient
 	ruleSetEvals []evaluator.RuleSetEvaluatorIface
 	rulesets     rulesetsConfig
+	breakers     []namedBreaker
 
 	taintUpdateMu sync.Mutex // Protects taint priority updates
 	labelUpdateMu sync.Mutex // Protects label priority updates
@@ -55,6 +56,7 @@ func NewReconciler(
 		nodes:        &nodeClient{nodes: nodes, cache: reader},
 		ruleSetEvals: policies.ruleSetEvals,
 		rulesets:     policies.rulesets,
+		breakers:     policies.breakers,
 	}
 }
 

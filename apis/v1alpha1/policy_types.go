@@ -74,20 +74,3 @@ type PolicyStatus struct {
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
-
-// The condition types of the policies.
-const (
-	// ConditionCircuitBreakerTripped reports whether a circuit breaker of a
-	// QuarantinePolicy tripped.
-	ConditionCircuitBreakerTripped = "CircuitBreakerTripped"
-)
-
-// The reasons of the conditions of the policies.
-const (
-	// ReasonTripped is the reason of CircuitBreakerTripped when a circuit
-	// breaker of the policy tripped.
-	ReasonTripped = "Tripped"
-	// ReasonClosed is the reason of CircuitBreakerTripped when no circuit
-	// breaker of the policy tripped.
-	ReasonClosed = "Closed"
-)

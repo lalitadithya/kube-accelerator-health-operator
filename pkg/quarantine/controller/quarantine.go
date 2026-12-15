@@ -146,6 +146,16 @@ func (r *Reconciler) quarantineIncident(ctx context.Context, incident *v1alpha1.
 		return r.releaseOrResume(ctx, incident, node)
 	}
 
+	// Step 2 waits while a circuit breaker is tripped. The breakers count a new quarantine, and a quarantine that gets
+	// the cordon, before the update of the Node, as fault-quarantine does (startOnNode and joinOnNode).
+	if stop, err := r.breakerStops(ctx); stop {
+		return err
+	}
+
+	if recorded == nil || (q.Cordoned && !recorded.Cordoned) {
+		r.recordCordonEvent(node.Name)
+	}
+
 	err = r.nodes.UpdateNode(WithNodeUID(ctx, node.UID), node.Name, func(n *v1.Node) error {
 		return quarantineNode(ctx, n, q)
 	})
@@ -265,22 +275,29 @@ func quarantineMessage(matches []match) string {
 
 // releaseOrResume ends a pass with no quarantine to apply. While the quarantine holds, a resolved Incident goes to step
 // 3, the release. A paused release whose Incident has an open failure again resumes the quarantine: the condition
-// Quarantined is True again.
+// Quarantined is True again. Both wait while a circuit breaker is tripped, as steps 2 and 3 of fault-quarantine do.
 func (r *Reconciler) releaseOrResume(ctx context.Context, incident *v1alpha1.Incident, node *v1.Node) error {
 	if !v1alpha1.QuarantineHolds(incident.Status.Conditions) {
 		return nil
 	}
 
-	if v1alpha1.IncidentResolved(&incident.Spec) {
+	resolved := v1alpha1.IncidentResolved(&incident.Spec)
+	resume := !resolved && meta.IsStatusConditionFalse(incident.Status.Conditions, v1alpha1.ConditionQuarantined)
+
+	if !resolved && !resume {
+		return nil
+	}
+
+	if stop, err := r.breakerStops(ctx); stop {
+		return err
+	}
+
+	if resolved {
 		return r.releaseResolved(ctx, incident, node)
 	}
 
-	if meta.IsStatusConditionFalse(incident.Status.Conditions, v1alpha1.ConditionQuarantined) {
-		return r.recordQuarantineCondition(ctx, incident, metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
-			"A failure of the node is open again: the quarantine holds")
-	}
-
-	return nil
+	return r.recordQuarantineCondition(ctx, incident, metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
+		"A failure of the node is open again: the quarantine holds")
 }
 
 // quarantinedCondition returns the condition Quarantined of a quarantine of the Incident.
