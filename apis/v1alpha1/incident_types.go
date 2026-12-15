@@ -37,16 +37,30 @@ const (
 // EntityKindNode is the kind of a node in an EntitySelector.
 const EntityKindNode = "Node"
 
-// The condition types of an Incident, one for each stage of the pipeline.
+// The condition types of an Incident, one for each stage of the pipeline. The
+// condition of a stage is its state: its status and its reason. The section of
+// the stage in the status holds only the data of the stage.
 const (
 	// ConditionQuarantined reports the quarantine: a DRA device taint, or a
-	// cordon or a taint of the Node.
+	// cordon or a taint of the Node. True with the reason Succeeded while the
+	// quarantine holds the node; False with the reason Paused while the
+	// release waits for the validation of the node; False with the reason
+	// Unquarantined after the release.
 	ConditionQuarantined = "Quarantined"
-	// ConditionDrained reports the drain of the workloads.
+	// ConditionDrained reports the drain of the workloads: False with the
+	// reason InProgress while the drain runs, True with the reason Succeeded
+	// after it, or False with the reason Stopped when no drain runs.
 	ConditionDrained = "Drained"
-	// ConditionRemediated reports the remediation.
+	// ConditionRemediated reports the remediation: False with the reason
+	// Pending when the stage decided the remediation and creates its
+	// RemediationRequest next, False with the reason InProgress while the
+	// request runs, True with the reason Succeeded after it, or False with the
+	// reason Failed or Stopped.
 	ConditionRemediated = "Remediated"
-	// ConditionRevalidated reports the validation after the remediation.
+	// ConditionRevalidated reports the validation after the remediation: False
+	// with the reason InProgress while the ValidationRequest runs, True with
+	// the reason Succeeded when the node passed its tests or needs none, or
+	// False with the reason Failed.
 	ConditionRevalidated = "Revalidated"
 )
 
@@ -56,9 +70,12 @@ const (
 	// was applied, or the drain, the remediation or the validation completed.
 	ReasonSucceeded = "Succeeded"
 	// ReasonInProgress is the reason of a stage in progress: the node is being
-	// drained, the remediation is in progress, or a ValidationRequest was
-	// created and the validation started.
+	// drained, the RemediationRequest of the remediation runs, or the
+	// ValidationRequest of the validation runs.
 	ReasonInProgress = "InProgress"
+	// ReasonPending is the reason of Remediated when the stage decided the
+	// remediation, and creates its RemediationRequest next.
+	ReasonPending = "Pending"
 	// ReasonCancelled is the reason of every stage after an operator removed
 	// the quarantine by hand.
 	ReasonCancelled = "Cancelled"
@@ -191,8 +208,8 @@ type RecoveryStep struct {
 // IncidentStatus is how far the pipeline is with an Incident. Each stage of
 // the pipeline sets its own condition.
 type IncidentStatus struct {
-	// Conditions are the stages of the pipeline: Quarantined, Drained,
-	// Remediated and Revalidated.
+	// Conditions are the states of the stages of the pipeline: Quarantined,
+	// Drained, Remediated and Revalidated.
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -215,24 +232,6 @@ type IncidentStatus struct {
 	Revalidation *RevalidationStatus `json:"revalidation,omitempty"`
 }
 
-// RevalidationState is the state of the validation of a node after its
-// remediation.
-// +kubebuilder:validation:Enum=Running;Succeeded;Failed
-type RevalidationState string
-
-const (
-	// RevalidationStateRunning is a revalidation whose ValidationRequest
-	// exists, and has not ended.
-	RevalidationStateRunning RevalidationState = "Running"
-	// RevalidationStateSucceeded is a revalidation whose ValidationRequest
-	// succeeded: the node passed the tests. A revalidation with no test
-	// succeeds at once, with no ValidationRequest.
-	RevalidationStateSucceeded RevalidationState = "Succeeded"
-	// RevalidationStateFailed is a revalidation whose ValidationRequest
-	// failed, or is gone.
-	RevalidationStateFailed RevalidationState = "Failed"
-)
-
 // RevalidationStatus is the validation of the node of an Incident after its
 // remediation succeeded: one ValidationRequest with the tests of the rule of
 // the RemediationPolicies that decided the remediation. A rule with no test
@@ -240,12 +239,10 @@ const (
 // records it with the condition Revalidated, which ends the pipeline of the
 // node. It replaces the validation
 // annotation of the Node of the fault-quarantine of NVSentinel, which creates
-// the ValidationRequest of the node when its quarantine ends.
+// the ValidationRequest of the node when its quarantine ends. The condition
+// Revalidated is the state of the revalidation. A revalidation with no
+// ValidationRequest has no section.
 type RevalidationStatus struct {
-	// State is Running, Succeeded or Failed.
-	// +required
-	State RevalidationState `json:"state"`
-
 	// Request is the name of the ValidationRequest of the revalidation. It is
 	// empty when the revalidation has no test.
 	// +optional
@@ -262,45 +259,19 @@ type RevalidationStatus struct {
 	StartTime *metav1.Time `json:"startTime,omitempty"`
 }
 
-// RemediationState is the state of the remediation of a node.
-// +kubebuilder:validation:Enum=Pending;Running;Succeeded;Failed;Stopped
-type RemediationState string
-
-const (
-	// RemediationStatePending is a remediation that the stage decided, and
-	// whose RemediationRequest it creates next.
-	RemediationStatePending RemediationState = "Pending"
-	// RemediationStateRunning is a remediation whose RemediationRequest
-	// exists, and has not ended.
-	RemediationStateRunning RemediationState = "Running"
-	// RemediationStateSucceeded is a remediation whose RemediationRequest
-	// succeeded.
-	RemediationStateSucceeded RemediationState = "Succeeded"
-	// RemediationStateFailed is a remediation whose RemediationRequest
-	// failed, was refused or is gone, or that could not start.
-	RemediationStateFailed RemediationState = "Failed"
-	// RemediationStateStopped is a remediation that a rule stopped, or that
-	// no rule matched: the node stays quarantined.
-	RemediationStateStopped RemediationState = "Stopped"
-)
-
 // RemediationStatus is the remediation of the node of a drained Incident. The
 // remediation stage decides it once, after the drain, and records the
 // decision before it creates the RemediationRequest, so that a change of the
 // labels of the node does not change it, and a restart finds the request by
 // its name. It holds what the fault-remediation section of the status of a
 // NodeHealth object, and the remediation state annotation of the Node, hold
-// in NVSentinel.
+// in NVSentinel. The condition Remediated is the state of the remediation.
 type RemediationStatus struct {
 	// RuleSet is the rule of the RemediationPolicies that decided the
 	// remediation: the name of the policy and of the rule, such as
 	// gpu-nodes/default. It is empty when no rule matched.
 	// +optional
 	RuleSet string `json:"ruleSet,omitempty"`
-
-	// State is Pending, Running, Succeeded, Failed or Stopped.
-	// +required
-	State RemediationState `json:"state"`
 
 	// Action is the recovery action: the first step of the recovery ladder
 	// of the failure that the rule matched.
@@ -322,35 +293,18 @@ type RemediationStatus struct {
 	StartTime *metav1.Time `json:"startTime,omitempty"`
 }
 
-// DrainState is the state of the drain of a node.
-// +kubebuilder:validation:Enum=Running;Succeeded;Stopped
-type DrainState string
-
-const (
-	// DrainStateRunning is a drain that moves the pods off the node.
-	DrainStateRunning DrainState = "Running"
-	// DrainStateSucceeded is a drain whose pods left the node.
-	DrainStateSucceeded DrainState = "Succeeded"
-	// DrainStateStopped is a drain that a rule stopped, or that no rule
-	// matched: the node stays quarantined, and is not remediated.
-	DrainStateStopped DrainState = "Stopped"
-)
-
 // DrainStatus is the drain of the node of a quarantined Incident. The drain
 // stage decides it once, when the drain starts, and records the decision
 // before it moves any pod, so that a change of the labels of the node during
 // the drain does not change it. It holds what the node-drainer section of the
-// status of a NodeHealth object holds in NVSentinel.
+// status of a NodeHealth object holds in NVSentinel. The condition Drained is
+// the state of the drain.
 type DrainStatus struct {
 	// RuleSet is the rule of the DrainPolicies that decided the drain: the
 	// name of the policy and of the rule, such as gpu-nodes/default. It is
 	// empty when no rule matched the node.
 	// +optional
 	RuleSet string `json:"ruleSet,omitempty"`
-
-	// State is Running, Succeeded or Stopped.
-	// +required
-	State DrainState `json:"state"`
 
 	// StartTime is when the drain started. The timeouts of the pod policies
 	// count from it.

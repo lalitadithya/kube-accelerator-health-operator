@@ -41,32 +41,42 @@ var lowPriority = handler.LowPriority
 // stopped is never remediated. Step 2 decides the remediation of a node with
 // no decision, records it, and ends the pass: the next pass acts on it, so a crash never acts on a decision that is
 // not recorded. Step 3 creates the RemediationRequest of a Pending remediation, and step 4 reads the request of a
-// Running one. Step 5 revalidates the node of a remediation that succeeded (see revalidate.go). A pass writes the
-// status at most once, at its end.
+// remediation in progress. Step 5 revalidates the node of a remediation that succeeded (see revalidate.go). The
+// conditions are the states of the stages: Drained is the state of the drain, and Remediated the state of the
+// remediation, with no condition for a node with no decision. A pass writes the status at most once, at its end.
 func (r *Reconciler) remediateNode(ctx context.Context, incident *v1alpha1.Incident) (reconcile.Result, error) {
 	if !v1alpha1.QuarantineHolds(incident.Status.Conditions) {
 		return reconcile.Result{}, nil
 	}
 
 	// The end of a running drain writes the Incident, and so queues the node.
-	if drain := incident.Status.Drain; drain == nil || drain.State != v1alpha1.DrainStateSucceeded {
+	conditions := incident.Status.Conditions
+	if v1alpha1.ConditionReason(conditions, v1alpha1.ConditionDrained) != v1alpha1.ReasonSucceeded {
 		return reconcile.Result{}, nil
 	}
 
 	remediation := incident.Status.Remediation
+	reason := v1alpha1.ConditionReason(conditions, v1alpha1.ConditionRemediated)
 
 	switch {
-	case remediation == nil:
+	case reason == "",
+		// The decision records the section with the condition, in one write.
+		(reason == v1alpha1.ReasonPending || reason == v1alpha1.ReasonInProgress) && remediation == nil:
 		return reconcile.Result{}, r.decideRemediation(ctx, incident)
-	case remediation.State == v1alpha1.RemediationStatePending:
+	case reason == v1alpha1.ReasonPending:
 		return r.advancePending(ctx, incident, remediation)
-	case remediation.State == v1alpha1.RemediationStateRunning:
+	case reason == v1alpha1.ReasonInProgress:
 		return reconcile.Result{}, r.advanceRunning(ctx, incident, remediation)
-	case remediation.State == v1alpha1.RemediationStateSucceeded:
+	case reason == v1alpha1.ReasonSucceeded:
 		return r.revalidate(ctx, incident, remediation)
 	case v1alpha1.IncidentResolved(&incident.Spec):
 		// The failures of the node resolved after a remediation that failed, or that a rule stopped, for example after
-		// a repair outside the pipeline: the node passes its revalidation before the quarantine stage releases it.
+		// a repair outside the pipeline: the node passes its revalidation before the quarantine stage releases it. A
+		// remediation that no rule set decided has no section.
+		if remediation == nil {
+			remediation = &v1alpha1.RemediationStatus{}
+		}
+
 		return r.revalidate(ctx, incident, remediation)
 	default:
 		return reconcile.Result{}, nil // the remediation ended
@@ -108,15 +118,16 @@ func (r *Reconciler) decideRemediation(ctx context.Context, incident *v1alpha1.I
 	}
 
 	logger.V(2).Info("Recorded the remediation decision", "node", incident.Name, "ruleSet", decision.RuleSet,
-		"state", remediation.State, "action", remediation.Action)
+		"reason", condition.Reason, "action", decision.Candidate.Step.Action)
 
 	return nil
 }
 
 // decided returns the remediation section and the condition Remediated of a decision. A rule set that stops the
-// remediation, or no match, gives Stopped. A first step at the scope of a node group gives Failed, as an action with
-// no remediation configuration does in fault-remediation: the stage remediates only nodes and their devices yet. Else
-// the remediation is Pending, with the entity that the action acts on and the name of its RemediationRequest.
+// remediation, or no match, gives Stopped, with no section when no rule set matched. A first step at the scope of a
+// node group gives Failed, as an action with no remediation configuration does in fault-remediation: the stage
+// remediates only nodes and their devices yet. Else the remediation is Pending, with the entity that the action acts
+// on and the name of its RemediationRequest.
 func decided(incident *v1alpha1.Incident, decision *evaluator.Decision) (*v1alpha1.RemediationStatus,
 	metav1.Condition) {
 	step := decision.Candidate.Step
@@ -124,29 +135,31 @@ func decided(incident *v1alpha1.Incident, decision *evaluator.Decision) (*v1alph
 
 	switch {
 	case decision.Stopped:
-		remediation.State = v1alpha1.RemediationStateStopped
+		if decision.RuleSet == "" {
+			remediation = nil
+		}
 
 		return remediation, remediatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonStopped,
 			stopMessage(decision))
 	case step.Scope != "" && step.Scope != v1alpha1.ScopeNode && step.Scope != v1alpha1.ScopeDevice:
-		remediation.State, remediation.Action = v1alpha1.RemediationStateFailed, step.Action
+		remediation.Action = step.Action
 
 		return remediation, remediatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonFailed,
 			fmt.Sprintf("The recovery ladder of %s starts with the scope %s: only the scopes %s and %s are "+
 				"remediated yet", decision.Candidate.Entry.Type, step.Scope, v1alpha1.ScopeNode, v1alpha1.ScopeDevice))
 	default:
-		remediation.State, remediation.Action = v1alpha1.RemediationStatePending, step.Action
+		remediation.Action = step.Action
 		remediation.Target = new(decision.Candidate.Target)
 		remediation.Request = requests.Name(incident.Name)
 
-		return remediation, remediatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonInProgress,
+		return remediation, remediatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonPending,
 			fmt.Sprintf("Remediating %s with %s of %s %s, by the rule set %s", decision.Candidate.Entry.Type,
 				step.Action, remediation.Target.Kind, remediation.Target.Match, decision.RuleSet))
 	}
 }
 
 // advancePending is step 3: it moves a Pending remediation on (advancePending and createRequest of fault-remediation).
-// A RemediationRequest that exists, from before a crash or a lost write, gives Running with no create. Else the
+// A RemediationRequest that exists, from before a crash or a lost write, gives InProgress with no create. Else the
 // remediation needs an open failure that still starts its recovery ladder with the action (qualifyingFault): with
 // none, it gives Failed with no request. recheckBeforeCreate reads the Node and the Incident again before the create.
 // A remediation that waits queues the node again after waitRequeue.
@@ -176,10 +189,7 @@ func (r *Reconciler) advancePending(ctx context.Context, incident *v1alpha1.Inci
 		logger.Info("No open failure of the node needs the action of the Pending remediation; "+
 			"it fails with no RemediationRequest", "node", incident.Name, "action", remediation.Action)
 
-		failed := remediation.DeepCopy()
-		failed.State = v1alpha1.RemediationStateFailed
-
-		return reconcile.Result{}, r.recordRemediation(ctx, incident, failed, remediatedCondition(incident,
+		return reconcile.Result{}, r.recordRemediation(ctx, incident, remediation, remediatedCondition(incident,
 			metav1.ConditionFalse, v1alpha1.ReasonFailed, fmt.Sprintf(
 				"No open failure of the node starts its recovery ladder with %s any more", remediation.Action)))
 	}
@@ -295,12 +305,11 @@ func (r *Reconciler) incidentChangedSince(ctx context.Context, incident *v1alpha
 		!v1alpha1.QuarantineHolds(cur.Status.Conditions), nil
 }
 
-// recordRunning records the RemediationRequest of a Pending remediation as Running (recordCreated of
-// fault-remediation): the request that the pass created, or one from before a crash.
+// recordRunning records the RemediationRequest of a Pending remediation, with the condition Remediated InProgress
+// (recordCreated of fault-remediation): the request that the pass created, or one from before a crash.
 func (r *Reconciler) recordRunning(ctx context.Context, incident *v1alpha1.Incident,
 	remediation *v1alpha1.RemediationStatus, request *v1alpha1.RemediationRequest) error {
 	running := remediation.DeepCopy()
-	running.State = v1alpha1.RemediationStateRunning
 	running.StartTime = new(request.CreationTimestamp)
 
 	return r.recordRemediation(ctx, incident, running, remediatedCondition(incident, metav1.ConditionFalse,
@@ -308,7 +317,7 @@ func (r *Reconciler) recordRunning(ctx context.Context, incident *v1alpha1.Incid
 			request.Name, remediation.Action)))
 }
 
-// advanceRunning is step 4: it reads the RemediationRequest of a Running remediation (advanceRunning of
+// advanceRunning is step 4: it reads the RemediationRequest of a remediation in progress (advanceRunning of
 // fault-remediation). A request in progress waits: its next change queues the node. A request that succeeded gives
 // Succeeded. A request that failed, that its plugin refused, or that is gone gives Failed, for example when an operator
 // deletes it. No timer ends a remediation, as no timer ends a record in fault-remediation.
@@ -319,27 +328,23 @@ func (r *Reconciler) advanceRunning(ctx context.Context, incident *v1alpha1.Inci
 		return err
 	}
 
-	rec := remediation.DeepCopy()
-
 	var remediated metav1.Condition
 
 	switch state {
 	case requests.CRStateInProgress:
 		return nil
 	case requests.CRStateSucceeded:
-		rec.State = v1alpha1.RemediationStateSucceeded
 		remediated = remediatedCondition(incident, metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
-			fmt.Sprintf("Remediated with %s by the RemediationRequest %s", rec.Action, rec.Request))
+			fmt.Sprintf("Remediated with %s by the RemediationRequest %s", remediation.Action, remediation.Request))
 	case requests.CRStateFailed, requests.CRStateRefused, requests.CRStateNotFound:
-		rec.State = v1alpha1.RemediationStateFailed
 		remediated = remediatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonFailed,
-			endMessage(rec, state, condition))
+			endMessage(remediation, state, condition))
 	}
 
 	klog.FromContext(ctx).V(2).Info("The RemediationRequest of a remediation ended", "node", incident.Name,
-		"request", rec.Request, "crState", state, "state", rec.State)
+		"request", remediation.Request, "crState", state, "reason", remediated.Reason)
 
-	return r.recordRemediation(ctx, incident, rec, remediated)
+	return r.recordRemediation(ctx, incident, remediation, remediated)
 }
 
 // endMessage describes a RemediationRequest that ended without success, with the message of its plugin.

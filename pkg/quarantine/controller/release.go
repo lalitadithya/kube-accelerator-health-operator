@@ -36,7 +36,7 @@ const (
 
 /*
 decideRelease decides the release of the quarantine of a resolved Incident, from the remediation and the revalidation
-of its node:
+of its node: the conditions Remediated and Revalidated, which are their states.
   - A revalidation that succeeded lifts the quarantine. A rule of the RemediationPolicies with no test gives such a
     revalidation at once, so a node with no validation is released when the Incident is resolved.
   - A node with no remediation has nothing to revalidate: the quarantine is lifted. This is the node of a failure that
@@ -49,20 +49,31 @@ of its node:
     next step of the recovery ladder, which the remediation stage does not do yet.
 */
 func decideRelease(incident *v1alpha1.Incident) (releaseStep, string) {
-	remediation, revalidation := incident.Status.Remediation, incident.Status.Revalidation
+	conditions := incident.Status.Conditions
+	remediated := v1alpha1.ConditionReason(conditions, v1alpha1.ConditionRemediated)
 
-	switch {
-	case revalidation != nil && revalidation.State == v1alpha1.RevalidationStateSucceeded:
+	var request string
+	if revalidation := incident.Status.Revalidation; revalidation != nil {
+		request = revalidation.Request
+	}
+
+	switch v1alpha1.ConditionReason(conditions, v1alpha1.ConditionRevalidated) {
+	case v1alpha1.ReasonSucceeded:
 		return releaseNow, "The failures of the node are resolved, and its revalidation succeeded"
-	case revalidation != nil && revalidation.State == v1alpha1.RevalidationStateRunning:
+	case v1alpha1.ReasonInProgress:
 		return releasePause, fmt.Sprintf("The failures of the node are resolved: the quarantine waits for the "+
-			"ValidationRequest %s", revalidation.Request)
-	case revalidation != nil:
+			"ValidationRequest %s", request)
+	case "":
+		// No revalidation yet.
+	default:
 		return releaseHold, fmt.Sprintf("The node failed its revalidation in the ValidationRequest %s: the quarantine "+
-			"holds", revalidation.Request)
-	case remediation == nil:
+			"holds", request)
+	}
+
+	switch remediated {
+	case "":
 		return releaseNow, "The failures of the node are resolved, and the node had no remediation to revalidate"
-	case remediation.State == v1alpha1.RemediationStatePending || remediation.State == v1alpha1.RemediationStateRunning:
+	case v1alpha1.ReasonPending, v1alpha1.ReasonInProgress:
 		return releasePause, "The failures of the node are resolved: the quarantine waits for the end of the " +
 			"remediation, and for the revalidation of the node"
 	default:

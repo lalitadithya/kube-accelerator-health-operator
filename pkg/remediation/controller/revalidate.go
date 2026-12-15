@@ -27,18 +27,23 @@ import (
 
 // revalidate is step 5: the revalidation of a node whose remediation succeeded, or whose failures resolved after a
 // remediation that failed or that a rule stopped, as the design document revalidates a node after a remediation
-// outside the pipeline. A node with no revalidation gets its ValidationRequest, and a Running revalidation reads its
-// request. A revalidation that ended is final: the stage runs only the first step of the recovery ladder yet, so a
-// failed revalidation does not start the next step. The quarantine stage releases the node of a resolved Incident
-// after its revalidation succeeded.
+// outside the pipeline. The condition Revalidated is the state of the revalidation. A node with no condition gets its
+// ValidationRequest, and a revalidation in progress reads its request. A revalidation that ended is final: the stage
+// runs only the first step of the recovery ladder yet, so a failed revalidation does not start the next step. The
+// quarantine stage releases the node of a resolved Incident after its revalidation succeeded.
 func (r *Reconciler) revalidate(ctx context.Context, incident *v1alpha1.Incident,
 	remediation *v1alpha1.RemediationStatus) (reconcile.Result, error) {
 	current := incident.Status.Revalidation
 
-	switch {
-	case current == nil:
+	switch v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionRevalidated) {
+	case "":
 		return r.createValidationRequestIfRequested(ctx, incident, remediation)
-	case current.State == v1alpha1.RevalidationStateRunning:
+	case v1alpha1.ReasonInProgress:
+		// The create records the section with the condition, in one write.
+		if current == nil {
+			return r.createValidationRequestIfRequested(ctx, incident, remediation)
+		}
+
 		return reconcile.Result{}, r.advanceRevalidation(ctx, incident, current)
 	default:
 		return reconcile.Result{}, nil // the revalidation ended
@@ -46,11 +51,11 @@ func (r *Reconciler) revalidate(ctx context.Context, incident *v1alpha1.Incident
 }
 
 // createValidationRequestIfRequested creates the ValidationRequest of the revalidation when the rule set that decided
-// the remediation names tests (createValidationRequestIfRequested of fault-quarantine), and records it as Running in
-// the one write of the pass. A rule set with no test gives no request, as fault-quarantine creates no
-// ValidationRequest for a session with no test: the revalidation succeeds at once, with the condition Revalidated
-// True, so that the pipeline of the node ends as after a validation that passed. The remediation of a device, such as
-// the reset of a GPU, needs no revalidation: it succeeds at once too. A recorded rule set that the RemediationPolicies
+// the remediation names tests (createValidationRequestIfRequested of fault-quarantine), and records it with the
+// condition Revalidated InProgress in the one write of the pass. A rule set with no test gives no request, as
+// fault-quarantine creates no ValidationRequest for a session with no test: the revalidation succeeds at once, with
+// the condition Revalidated True and no section, so that the pipeline of the node ends as after a validation that
+// passed. The remediation of a device, such as the reset of a GPU, needs no revalidation: it succeeds at once too. A recorded rule set that the RemediationPolicies
 // no longer have waits, as a Pending remediation does. recheckBeforeCreate reads the Node and the
 // Incident again before the create, as before the create of a RemediationRequest: a node that lost its quarantine is
 // not tested, because the design document runs a revalidation on a quarantined node only.
@@ -62,9 +67,8 @@ func (r *Reconciler) createValidationRequestIfRequested(ctx context.Context, inc
 		logger.V(2).Info("The remediation of a device needs no revalidation", "node", incident.Name,
 			"kind", target.Kind, "device", target.Match)
 
-		return reconcile.Result{}, r.recordRevalidation(ctx, incident, &v1alpha1.RevalidationStatus{
-			State: v1alpha1.RevalidationStateSucceeded,
-		}, revalidatedCondition(incident, metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
+		return reconcile.Result{}, r.recordRevalidation(ctx, incident, nil, revalidatedCondition(incident,
+			metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
 			fmt.Sprintf("The remediation of the device %s %s needs no revalidation", target.Kind, target.Match)))
 	}
 
@@ -86,9 +90,8 @@ func (r *Reconciler) createValidationRequestIfRequested(ctx context.Context, inc
 		logger.V(2).Info("The rule set names no test: the revalidation succeeds with no ValidationRequest",
 			"node", incident.Name, "ruleSet", remediation.RuleSet)
 
-		return reconcile.Result{}, r.recordRevalidation(ctx, incident, &v1alpha1.RevalidationStatus{
-			State: v1alpha1.RevalidationStateSucceeded,
-		}, revalidatedCondition(incident, metav1.ConditionTrue, v1alpha1.ReasonSucceeded, noTestMessage(remediation)))
+		return reconcile.Result{}, r.recordRevalidation(ctx, incident, nil, revalidatedCondition(incident,
+			metav1.ConditionTrue, v1alpha1.ReasonSucceeded, noTestMessage(remediation)))
 	}
 
 	if create, result, err := r.recheckBeforeCreate(ctx, incident, "ValidationRequest"); !create || err != nil {
@@ -110,7 +113,6 @@ func (r *Reconciler) createValidationRequestIfRequested(ctx context.Context, inc
 	logger.Info("Created ValidationRequest", "node", incident.Name, "request", request.Name, "tests", tests)
 
 	return reconcile.Result{}, r.recordRevalidation(ctx, incident, &v1alpha1.RevalidationStatus{
-		State:     v1alpha1.RevalidationStateRunning,
 		Request:   request.Name,
 		Tests:     tests,
 		StartTime: new(request.CreationTimestamp),
@@ -119,10 +121,10 @@ func (r *Reconciler) createValidationRequestIfRequested(ctx context.Context, inc
 			strings.Join(tests, ", "))))
 }
 
-// advanceRevalidation reads the ValidationRequest of a Running revalidation, as advanceRunning reads the
-// RemediationRequest of a Running remediation. A request in progress waits: its next change queues the node. A request
-// that succeeded gives Succeeded, and the condition Revalidated True. A request that failed, or that is gone, gives
-// Failed. The design document then tries the next step of the recovery ladder, and lifts the quarantine after a pass:
+// advanceRevalidation reads the ValidationRequest of a revalidation in progress, as advanceRunning reads the
+// RemediationRequest of a remediation in progress. A request in progress waits: its next change queues the node. A
+// request that succeeded gives the condition Revalidated True. A request that failed, or that is gone, gives the
+// condition Revalidated False with the reason Failed. The design document then tries the next step of the recovery ladder, and lifts the quarantine after a pass:
 // neither is in the stages yet, so the node stays quarantined.
 func (r *Reconciler) advanceRevalidation(ctx context.Context, incident *v1alpha1.Incident,
 	current *v1alpha1.RevalidationStatus) error {
@@ -131,27 +133,23 @@ func (r *Reconciler) advanceRevalidation(ctx context.Context, incident *v1alpha1
 		return err
 	}
 
-	rec := current.DeepCopy()
-
 	var revalidated metav1.Condition
 
 	switch state {
 	case revalidation.StateInProgress:
 		return nil
 	case revalidation.StateSucceeded:
-		rec.State = v1alpha1.RevalidationStateSucceeded
 		revalidated = revalidatedCondition(incident, metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
-			fmt.Sprintf("The node passed %s in the ValidationRequest %s", strings.Join(rec.Tests, ", "),
-				rec.Request))
+			fmt.Sprintf("The node passed %s in the ValidationRequest %s", strings.Join(current.Tests, ", "),
+				current.Request))
 	case revalidation.StateFailed, revalidation.StateNotFound:
-		rec.State = v1alpha1.RevalidationStateFailed
 		revalidated = revalidatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonFailed, message)
 	}
 
 	klog.FromContext(ctx).V(2).Info("The ValidationRequest of a revalidation ended", "node", incident.Name,
-		"request", rec.Request, "requestState", state, "state", rec.State)
+		"request", current.Request, "requestState", state, "reason", revalidated.Reason)
 
-	return r.recordRevalidation(ctx, incident, rec, revalidated)
+	return r.recordRevalidation(ctx, incident, current, revalidated)
 }
 
 // noTestMessage describes a revalidation with no test.

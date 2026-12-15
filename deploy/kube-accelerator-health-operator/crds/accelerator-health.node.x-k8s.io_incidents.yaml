@@ -154,8 +154,8 @@ spec:
             properties:
               conditions:
                 description: |-
-                  Conditions are the stages of the pipeline: Quarantined, Drained,
-                  Remediated and Revalidated.
+                  Conditions are the states of the stages of the pipeline: Quarantined,
+                  Drained, Remediated and Revalidated.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -256,15 +256,6 @@ spec:
                       count from it.
                     format: date-time
                     type: string
-                  state:
-                    description: State is Running, Succeeded or Stopped.
-                    enum:
-                    - Running
-                    - Succeeded
-                    - Stopped
-                    type: string
-                required:
-                - state
                 type: object
               quarantine:
                 description: Quarantine is what the quarantine stage applied to the
@@ -359,15 +350,6 @@ spec:
                     description: StartTime is when the RemediationRequest was created.
                     format: date-time
                     type: string
-                  state:
-                    description: State is Pending, Running, Succeeded, Failed or Stopped.
-                    enum:
-                    - Pending
-                    - Running
-                    - Succeeded
-                    - Failed
-                    - Stopped
-                    type: string
                   target:
                     description: |-
                       Target is the entity that the action acts on: the node, or a device of
@@ -387,8 +369,6 @@ spec:
                     required:
                     - kind
                     type: object
-                required:
-                - state
                 type: object
               revalidation:
                 description: Revalidation is the validation of the node after its
@@ -403,13 +383,6 @@ spec:
                     description: StartTime is when the ValidationRequest was created.
                     format: date-time
                     type: string
-                  state:
-                    description: State is Running, Succeeded or Failed.
-                    enum:
-                    - Running
-                    - Succeeded
-                    - Failed
-                    type: string
                   tests:
                     description: Tests are the ValidationTests of the request.
                     items:
@@ -417,8 +390,6 @@ spec:
                     maxItems: 16
                     type: array
                     x-kubernetes-list-type: atomic
-                required:
-                - state
                 type: object
             type: object
         type: object

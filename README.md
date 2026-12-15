@@ -88,8 +88,7 @@ kubectl annotate node accelerator-health-worker --overwrite \
   health-check-client/incident='{"reason":"DeviceFellOffBus","status":"CRITICAL","recoveryLadder":[{"scope":"NODE","suggestedAction":"REBOOT"}]}'
 
 # The pipeline cordons the node and evicts the training pod. Wait until it asks for the reboot.
-kubectl wait --for=create incident/accelerator-health-worker --timeout=1m
-kubectl wait incident/accelerator-health-worker --for=jsonpath='{.status.remediation.state}'=Running --timeout=5m
+kubectl wait --for=create remediationrequest/accelerator-health-worker-a1 --timeout=5m
 kubectl get remediationrequest accelerator-health-worker-a1
 ```
 
@@ -145,8 +144,7 @@ kubectl annotate node accelerator-health-worker2 --overwrite \
   health-check-client/incident='{"reason":"GpuDoubleBitEccError","status":"CRITICAL","impact":'"$IMPACT"',"recoveryLadder":[{"scope":"DEVICE","suggestedAction":"COMPONENT_RESET"}]}'
 
 # The pipeline cordons the node, and evicts only the pod of the GPU. Wait until it asks for the reset.
-kubectl wait --for=create incident/accelerator-health-worker2 --timeout=1m
-kubectl wait incident/accelerator-health-worker2 --for=jsonpath='{.status.remediation.state}'=Running --timeout=5m
+kubectl wait --for=create remediationrequest/accelerator-health-worker2-a1 --timeout=5m
 kubectl -n inference-demo get pods
 kubectl get remediationrequest accelerator-health-worker2-a1
 ```

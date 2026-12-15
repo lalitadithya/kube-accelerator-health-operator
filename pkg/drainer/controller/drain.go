@@ -32,8 +32,9 @@ var lowPriority = handler.LowPriority
 // drainNode runs the steps of one pass for the node of an Incident. Step 1, the session check, runs the drain only
 // while the quarantine holds the node. Step 2 decides the drain of a node with no decision, records the decision, and
 // ends the pass: the next pass acts on it, so a crash never acts on a decision that is not recorded. Step 3 runs the
-// next step of a Running drain, and records the end of the drain. A pass writes the status at most once, at its end.
-// While a drain runs, the node polls with the backoff of --requeue-backoff-base, behind the other nodes.
+// next step of a drain in progress, and records the end of the drain. The condition Drained is the state of the
+// drain: no condition is a node with no decision. A pass writes the status at most once, at its end. While a drain
+// runs, the node polls with the backoff of --requeue-backoff-base, behind the other nodes.
 func (r *Reconciler) drainNode(ctx context.Context, incident *v1alpha1.Incident) (reconcile.Result, error) {
 	logger := klog.FromContext(ctx)
 	name := incident.Name
@@ -52,17 +53,22 @@ func (r *Reconciler) drainNode(ctx context.Context, incident *v1alpha1.Incident)
 	}
 
 	drain := incident.Status.Drain
-	if drain == nil {
-		return reconcile.Result{}, r.decideDrain(ctx, incident)
-	}
 
-	if drain.State != v1alpha1.DrainStateRunning {
+	switch v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionDrained) {
+	case "":
+		return reconcile.Result{}, r.decideDrain(ctx, incident)
+	case v1alpha1.ReasonInProgress:
+		// The decision records the section with the condition, in one write.
+		if drain == nil {
+			return reconcile.Result{}, r.decideDrain(ctx, incident)
+		}
+
+		return r.runDrain(ctx, incident, drain)
+	default:
 		r.polls.Forget(name)
 
-		return reconcile.Result{}, nil
+		return reconcile.Result{}, nil // the drain ended
 	}
-
-	return r.runDrain(ctx, incident, drain)
 }
 
 // decideDrain is step 2, the drain decision. It decides on the Node from the API server, because the cache can lag a
@@ -85,13 +91,17 @@ func (r *Reconciler) decideDrain(ctx context.Context, incident *v1alpha1.Inciden
 
 	devices, _ := r.drainDevices(ctx, incident)
 
-	drain := &v1alpha1.DrainStatus{RuleSet: decision.RuleSet, State: v1alpha1.DrainStateRunning,
-		StartTime: new(metav1.Now()), Devices: devices}
+	drain := &v1alpha1.DrainStatus{RuleSet: decision.RuleSet, StartTime: new(metav1.Now()), Devices: devices}
 	condition := drainedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonInProgress,
 		"Draining "+drainScope(drain)+" with the rule set "+decision.RuleSet)
 
 	if decision.Stopped {
-		drain = &v1alpha1.DrainStatus{RuleSet: decision.RuleSet, State: v1alpha1.DrainStateStopped}
+		// A drain that no rule set decided has no data: it has no section.
+		drain = nil
+		if decision.RuleSet != "" {
+			drain = &v1alpha1.DrainStatus{RuleSet: decision.RuleSet}
+		}
+
 		condition = drainedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonStopped, stopMessage(decision))
 	}
 
@@ -100,13 +110,14 @@ func (r *Reconciler) decideDrain(ctx context.Context, incident *v1alpha1.Inciden
 	}
 
 	klog.FromContext(ctx).V(2).Info("Recorded the drain decision", "node", incident.Name, "ruleSet",
-		decision.RuleSet, "state", drain.State, "devices", drain.Devices)
+		decision.RuleSet, "reason", condition.Reason, "devices", devices)
 
 	return nil
 }
 
-// runDrain is step 3, the drain result. It runs the next step of the Running drain, and records the drain Succeeded
-// when no selected pod is left. A drain that runs polls with the backoff; a failed step polls the same way.
+// runDrain is step 3, the drain result. It runs the next step of the drain in progress, and records the condition
+// Drained True when no selected pod is left. A drain that runs polls with the backoff; a failed step polls the same
+// way.
 func (r *Reconciler) runDrain(ctx context.Context, incident *v1alpha1.Incident, drain *v1alpha1.DrainStatus) (
 	reconcile.Result, error) {
 	logger := klog.FromContext(ctx)
@@ -134,12 +145,9 @@ func (r *Reconciler) runDrain(ctx context.Context, incident *v1alpha1.Incident, 
 
 	switch action.Action {
 	case evaluator.ActionUpdateStatus:
-		succeeded := drain.DeepCopy()
-		succeeded.State = v1alpha1.DrainStateSucceeded
-
 		condition := drainedCondition(incident, metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
 			"Drained "+drainScope(drain)+" with the rule set "+drain.RuleSet)
-		if err := r.recordDrain(ctx, incident, succeeded, condition); err != nil {
+		if err := r.recordDrain(ctx, incident, drain, condition); err != nil {
 			return reconcile.Result{}, err
 		}
 

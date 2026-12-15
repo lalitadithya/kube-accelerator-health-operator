@@ -23,3 +23,13 @@ func IncidentResolved(spec *IncidentSpec) bool {
 		return entry.Status != metav1.ConditionFalse
 	})
 }
+
+// ConditionReason returns the reason of the condition of the given type, which is the state of a stage of the
+// pipeline, such as InProgress or Succeeded. It returns "" when the stage has no condition yet.
+func ConditionReason(conditions []metav1.Condition, conditionType string) string {
+	if condition := meta.FindStatusCondition(conditions, conditionType); condition != nil {
+		return condition.Reason
+	}
+
+	return ""
+}
