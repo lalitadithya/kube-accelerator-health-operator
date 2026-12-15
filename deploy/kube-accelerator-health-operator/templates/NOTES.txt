@@ -11,7 +11,9 @@ Its logs:
 
   kubectl logs --namespace {{ .Release.Namespace }} deployment/router --follow
 
-The quarantine controller reconciles the Incidents. Its logs:
+The quarantine controller reconciles the Incidents, and lifts the quarantine of
+a node when its Incident is resolved and the node passed its revalidation. Its
+logs:
 
   kubectl logs --namespace {{ .Release.Namespace }} deployment/quarantine --follow
 

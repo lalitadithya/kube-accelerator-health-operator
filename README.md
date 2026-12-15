@@ -28,6 +28,11 @@ The pipeline has four components:
    creates a ValidationRequest with the tests of its rule, and the lifecycle
    controller runs the tests. If the rule has no tests, the node passes
    immediately.
+6. When no failure of the node is open and the node passed its tests, the
+   quarantine controller removes the quarantine. It removes only the cordon,
+   the taints, and the labels that the quarantine added. If the node had no
+   repair, the quarantine controller removes the quarantine when no failure of
+   the node is open.
 
 The quarantine controller, the drainer, and the remediation controller record
 their progress in the status of the `Incident`.
@@ -73,8 +78,12 @@ The router receives incidents through the `IncidentServiceV1` API in
 - The lifecycle controller does not use the fields `publishIncident`,
   `localizeFaults`, and `localizeBy` of a ValidationRequest. A failed test
   does not cause a quarantine.
-- No component removes a quarantine, also after the node passes its tests. To
-  return a node to service, uncordon the node manually.
+- If the node fails its tests after the repair, the quarantine stays. To return
+  the node to service, uncordon the node manually.
+- No component deletes an `Incident` yet. After the quarantine controller
+  removes a quarantine, delete the `Incident` of the node. Otherwise, a new
+  failure of the node uses the drain, the repair, and the tests of the earlier
+  failures.
 
 ## API
 
@@ -165,6 +174,8 @@ occur:
 4. The remediation controller asks a remediation plugin to reboot the node.
 5. The remediation controller asks the lifecycle controller to test the node
    again. The node passes the test.
+6. You report the end of the failure. The quarantine controller uncordons the
+   node.
 
 #### 1. Apply the policies
 
@@ -515,7 +526,42 @@ reason `Failed`. Its message gives the result of the test. If the rule of the
 RemediationPolicy has no tests, the remediation controller creates no
 ValidationRequest. Then the condition `Revalidated` is `True` immediately.
 
-The node remains cordoned. No component removes the quarantine.
+The node remains cordoned, because the failure is still open.
+
+#### 8. Report the end of the failure
+
+Report the end of the failure:
+
+```bash
+kubectl annotate node accelerator-health-worker --overwrite \
+  health-check-client/incident='{"reason":"DeviceFellOffBus","status":"RESOLVED"}'
+```
+
+The router sets the status of the failure to `False`. Now no failure of the
+node is open, and the node passed its test. For this reason, the quarantine
+controller removes the quarantine: it uncordons the node.
+
+```bash
+kubectl wait incident/accelerator-health-worker --for=jsonpath='{.status.conditions[?(@.type=="Quarantined")].reason}'=Unquarantined --timeout=1m
+kubectl get node accelerator-health-worker
+kubectl get incident accelerator-health-worker -o jsonpath='{.status.conditions[?(@.type=="Quarantined")]}{"\n"}'
+```
+
+```text
+NAME                        STATUS   ROLES    AGE   VERSION
+accelerator-health-worker   Ready    <none>   31m   v1.37.0
+{"lastTransitionTime":"2026-12-15T10:16:02Z","message":"The failures of the node are resolved, and its revalidation succeeded","observedGeneration":2,"reason":"Unquarantined","status":"False","type":"Quarantined"}
+```
+
+The `Incident` has no `quarantine` section after the release.
+
+If the failure ends before the node passes its test, the quarantine stays.
+Then the condition `Quarantined` is `False`, with the reason `Paused`. The
+quarantine controller removes the quarantine after the node passes the test.
+If the node fails the test, the quarantine stays. If the node had no repair,
+the quarantine controller removes the quarantine when the failure ends.
+
+The `Incident` stays after the release. No component deletes it yet.
 
 Show the logs of the components:
 
@@ -534,7 +580,7 @@ To do the procedure again from step 2, do these steps:
 1. Remove the incident annotation from the node.
 2. Delete the `Incident`. This also deletes its RemediationRequest and its
    ValidationRequest.
-3. Uncordon the node.
+3. Uncordon the node. This step is necessary only if you did not do step 8.
 4. Remove the node from the pool `training`.
 5. Delete the namespace of the workload.
 

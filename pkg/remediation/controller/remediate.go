@@ -36,14 +36,15 @@ const waitRequeue = 30 * time.Second
 var lowPriority = handler.LowPriority
 
 // remediateNode runs the steps of one pass for the node of an Incident. Step 1, the session check, runs the
-// remediation only while the quarantine holds the node, and only after the drain succeeded (safety rule "Remediation
-// only after a drain"): a drain that a rule stopped is never remediated. Step 2 decides the remediation of a node with
+// remediation only while the quarantine holds the node, also while its release waits for the revalidation of the node
+// (Paused), and only after the drain succeeded (safety rule "Remediation only after a drain"): a drain that a rule
+// stopped is never remediated. Step 2 decides the remediation of a node with
 // no decision, records it, and ends the pass: the next pass acts on it, so a crash never acts on a decision that is
 // not recorded. Step 3 creates the RemediationRequest of a Pending remediation, and step 4 reads the request of a
 // Running one. Step 5 revalidates the node of a remediation that succeeded (see revalidate.go). A pass writes the
 // status at most once, at its end.
 func (r *Reconciler) remediateNode(ctx context.Context, incident *v1alpha1.Incident) (reconcile.Result, error) {
-	if !meta.IsStatusConditionTrue(incident.Status.Conditions, v1alpha1.ConditionQuarantined) {
+	if !v1alpha1.QuarantineHolds(incident.Status.Conditions) {
 		return reconcile.Result{}, nil
 	}
 
@@ -62,6 +63,10 @@ func (r *Reconciler) remediateNode(ctx context.Context, incident *v1alpha1.Incid
 	case remediation.State == v1alpha1.RemediationStateRunning:
 		return reconcile.Result{}, r.advanceRunning(ctx, incident, remediation)
 	case remediation.State == v1alpha1.RemediationStateSucceeded:
+		return r.revalidate(ctx, incident, remediation)
+	case v1alpha1.IncidentResolved(&incident.Spec):
+		// The failures of the node resolved after a remediation that failed, or that a rule stopped, for example after
+		// a repair outside the pipeline: the node passes its revalidation before the quarantine stage releases it.
 		return r.revalidate(ctx, incident, remediation)
 	default:
 		return reconcile.Result{}, nil // the remediation ended
@@ -284,7 +289,7 @@ func (r *Reconciler) incidentChangedSince(ctx context.Context, incident *v1alpha
 	}
 
 	return cur == nil || cur.UID != incident.UID || cur.Generation != incident.Generation ||
-		!meta.IsStatusConditionTrue(cur.Status.Conditions, v1alpha1.ConditionQuarantined), nil
+		!v1alpha1.QuarantineHolds(cur.Status.Conditions), nil
 }
 
 // recordRunning records the RemediationRequest of a Pending remediation as Running (recordCreated of

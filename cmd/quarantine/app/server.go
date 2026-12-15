@@ -38,7 +38,9 @@ workloads, as the QuarantinePolicies say. It reads the QuarantinePolicies when
 it starts, and does not start when one of their rules does not compile.
 
 It quarantines only nodes yet, and records each quarantine in the status of
-its Incident.`,
+its Incident. It lifts the quarantine when the Incident is resolved and the
+node passed its revalidation, or when the node had no remediation to
+revalidate.`,
 
 		// stop printing usage when the command errors
 		SilenceUsage: true,

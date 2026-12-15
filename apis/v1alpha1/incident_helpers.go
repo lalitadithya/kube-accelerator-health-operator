@@ -1,0 +1,25 @@
+package v1alpha1
+
+import (
+	"slices"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// QuarantineHolds reports whether the quarantine of an Incident with the given conditions holds its node: the
+// condition Quarantined is True, or it is False with the reason Paused, while the Incident is resolved and the node
+// completes its validation. The stages after the quarantine act only while it holds.
+func QuarantineHolds(conditions []metav1.Condition) bool {
+	condition := meta.FindStatusCondition(conditions, ConditionQuarantined)
+
+	return condition != nil && (condition.Status == metav1.ConditionTrue ||
+		(condition.Status == metav1.ConditionFalse && condition.Reason == ReasonPaused))
+}
+
+// IncidentResolved reports whether every failure of spec is resolved: no entry is open, or Unknown.
+func IncidentResolved(spec *IncidentSpec) bool {
+	return !slices.ContainsFunc(spec.Incidents, func(entry IncidentEntry) bool {
+		return entry.Status != metav1.ConditionFalse
+	})
+}

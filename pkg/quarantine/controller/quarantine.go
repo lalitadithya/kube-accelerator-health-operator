@@ -74,12 +74,26 @@ type match struct {
 	actions sessionActionUpdate
 }
 
-// quarantineIncident runs step 2 of a pass of Kubernetes mode for one Incident: it evaluates the rule sets for each
-// open failure, and applies to the Node what they require that the quarantine does not have yet. As in Kubernetes
-// mode, the Node comes first and the record second: the pass ends with one write, which records the quarantine in the
-// status of the Incident with the condition Quarantined. A pass that finds no work to do writes nothing.
+// quarantineIncident runs a pass of Kubernetes mode for one Incident. Step 2 evaluates the rule sets for each open
+// failure, and applies to the Node what they require that the quarantine does not have yet. As in Kubernetes mode, the
+// Node comes first and the record second: the pass ends with one write, which records the quarantine in the status of
+// the Incident with the condition Quarantined. Step 3 releases the node of a resolved Incident (see release.go). The
+// stage does not delete the Incident after the release: the TTL controller of the router does. A pass that finds no
+// work to do writes nothing.
 func (r *Reconciler) quarantineIncident(ctx context.Context, incident *v1alpha1.Incident) error {
 	logger := klog.FromContext(ctx)
+
+	if released(incident) {
+		if v1alpha1.IncidentResolved(&incident.Spec) {
+			logger.V(4).Info("The quarantine of the node was released")
+
+			return nil
+		}
+
+		// A failure after the release starts the quarantine again, on an Incident that keeps the drain, the
+		// remediation and the revalidation of the earlier failures.
+		logger.Info("A failure of the node is open after the release of its quarantine", "node", incident.Name)
+	}
 
 	node, live, err := r.nodeForPass(ctx, incident.Name)
 	if node == nil {
@@ -109,7 +123,7 @@ func (r *Reconciler) quarantineIncident(ctx context.Context, incident *v1alpha1.
 	if !changed {
 		logger.V(4).Info("No quarantine to apply", "matches", len(matches))
 
-		return nil
+		return r.releaseOrResume(ctx, incident, node)
 	}
 
 	err = r.nodes.UpdateNode(WithNodeUID(ctx, node.UID), node.Name, func(n *v1.Node) error {
@@ -229,16 +243,42 @@ func quarantineMessage(matches []match) string {
 	return "Quarantined by the rules " + strings.Join(names, ", ")
 }
 
-// quarantinedCondition returns the condition Quarantined of a quarantine of the Incident. It keeps the time of the
-// last transition of the condition while its status stays.
+// releaseOrResume ends a pass with no quarantine to apply. While the quarantine holds, a resolved Incident goes to step
+// 3, the release. A paused release whose Incident has an open failure again resumes the quarantine: the condition
+// Quarantined is True again.
+func (r *Reconciler) releaseOrResume(ctx context.Context, incident *v1alpha1.Incident, node *v1.Node) error {
+	if !v1alpha1.QuarantineHolds(incident.Status.Conditions) {
+		return nil
+	}
+
+	if v1alpha1.IncidentResolved(&incident.Spec) {
+		return r.releaseResolved(ctx, incident, node)
+	}
+
+	if meta.IsStatusConditionFalse(incident.Status.Conditions, v1alpha1.ConditionQuarantined) {
+		return r.recordQuarantineCondition(ctx, incident, metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
+			"A failure of the node is open again: the quarantine holds")
+	}
+
+	return nil
+}
+
+// quarantinedCondition returns the condition Quarantined of a quarantine of the Incident.
 func quarantinedCondition(incident *v1alpha1.Incident, message string) metav1.Condition {
+	return quarantineCondition(incident, metav1.ConditionTrue, v1alpha1.ReasonSucceeded, message)
+}
+
+// quarantineCondition returns the condition Quarantined of the Incident, with status, reason and message. It keeps the
+// time of the last transition of the condition while its status stays.
+func quarantineCondition(incident *v1alpha1.Incident, status metav1.ConditionStatus, reason,
+	message string) metav1.Condition {
 	conditions := slices.Clone(incident.Status.Conditions)
 
 	meta.SetStatusCondition(&conditions, metav1.Condition{
 		Type:               v1alpha1.ConditionQuarantined,
-		Status:             metav1.ConditionTrue,
+		Status:             status,
 		ObservedGeneration: incident.Generation,
-		Reason:             v1alpha1.ReasonSucceeded,
+		Reason:             reason,
 		Message:            message,
 	})
 

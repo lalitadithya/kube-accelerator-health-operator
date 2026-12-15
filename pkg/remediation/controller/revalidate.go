@@ -4,9 +4,11 @@ package controller
 // post-remediation validation of the fault-quarantine of NVSentinel (triggerValidationOnUnquarantine and
 // createValidationRequestIfRequested in reconciler.go). fault-quarantine creates the ValidationRequest when the
 // quarantine session of the node ends after a full drain, with the tests of the validation rule sets that the events
-// of the session matched. The design document revalidates the node when its remediation attempt succeeds, with the
-// tests of the rule of the RemediationPolicies that decided the remediation. The revalidation section of the status of
-// the Incident replaces the validation annotation of the Node, and the condition Revalidated reports the validation.
+// of the session matched. The design document revalidates the node when its remediation attempt succeeds, or when its
+// failures resolve after a remediation outside the pipeline, with the tests of the rule of the RemediationPolicies that
+// decided the remediation. The revalidation section of the status of the Incident replaces the validation annotation
+// of the Node, and the condition Revalidated reports the validation. The quarantine stage, not the lifecycle stage,
+// then lifts the quarantine (see release.go of the quarantine controller).
 
 import (
 	"context"
@@ -23,9 +25,12 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/revalidation"
 )
 
-// revalidate is step 5: the revalidation of a node whose remediation succeeded. A node with no revalidation gets its
-// ValidationRequest, and a Running revalidation reads its request. A revalidation that ended is final: the stage runs
-// only the first step of the recovery ladder yet, so a failed revalidation does not start the next step.
+// revalidate is step 5: the revalidation of a node whose remediation succeeded, or whose failures resolved after a
+// remediation that failed or that a rule stopped, as the design document revalidates a node after a remediation
+// outside the pipeline. A node with no revalidation gets its ValidationRequest, and a Running revalidation reads its
+// request. A revalidation that ended is final: the stage runs only the first step of the recovery ladder yet, so a
+// failed revalidation does not start the next step. The quarantine stage releases the node of a resolved Incident
+// after its revalidation succeeded.
 func (r *Reconciler) revalidate(ctx context.Context, incident *v1alpha1.Incident,
 	remediation *v1alpha1.RemediationStatus) (reconcile.Result, error) {
 	current := incident.Status.Revalidation
@@ -52,12 +57,17 @@ func (r *Reconciler) createValidationRequestIfRequested(ctx context.Context, inc
 	remediation *v1alpha1.RemediationStatus) (reconcile.Result, error) {
 	logger := klog.FromContext(ctx)
 
-	ruleTests, ok := r.policies.Tests(remediation.RuleSet)
-	if !ok {
-		logger.Error(nil, "Recorded rule set is not in the RemediationPolicies", "node", incident.Name,
-			"ruleSet", remediation.RuleSet)
+	// A remediation that no rule set decided, because no rule set matched, has no test.
+	var ruleTests []v1alpha1.ValidationTestReference
 
-		return waitResult(), nil
+	if remediation.RuleSet != "" {
+		var ok bool
+		if ruleTests, ok = r.policies.Tests(remediation.RuleSet); !ok {
+			logger.Error(nil, "Recorded rule set is not in the RemediationPolicies", "node", incident.Name,
+				"ruleSet", remediation.RuleSet)
+
+			return waitResult(), nil
+		}
 	}
 
 	tests := revalidation.Tests(ruleTests)
@@ -67,8 +77,7 @@ func (r *Reconciler) createValidationRequestIfRequested(ctx context.Context, inc
 
 		return reconcile.Result{}, r.recordRevalidation(ctx, incident, &v1alpha1.RevalidationStatus{
 			State: v1alpha1.RevalidationStateSucceeded,
-		}, revalidatedCondition(incident, metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
-			fmt.Sprintf("The rule set %s names no test: the node needs no validation", remediation.RuleSet)))
+		}, revalidatedCondition(incident, metav1.ConditionTrue, v1alpha1.ReasonSucceeded, noTestMessage(remediation)))
 	}
 
 	if create, result, err := r.recheckBeforeCreate(ctx, incident, "ValidationRequest"); !create || err != nil {
@@ -132,6 +141,15 @@ func (r *Reconciler) advanceRevalidation(ctx context.Context, incident *v1alpha1
 		"request", rec.Request, "requestState", state, "state", rec.State)
 
 	return r.recordRevalidation(ctx, incident, rec, revalidated)
+}
+
+// noTestMessage describes a revalidation with no test.
+func noTestMessage(remediation *v1alpha1.RemediationStatus) string {
+	if remediation.RuleSet == "" {
+		return "No rule set of the RemediationPolicies matched the failures of the node: it needs no validation"
+	}
+
+	return fmt.Sprintf("The rule set %s names no test: the node needs no validation", remediation.RuleSet)
 }
 
 // recordRevalidation writes the revalidation section of the Incident and the condition Revalidated, in the one write
