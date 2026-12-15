@@ -40,8 +40,7 @@ with one control plane node and two worker nodes.
   node, with the Helm chart in
   [`deploy/kube-accelerator-health-operator`](deploy/kube-accelerator-health-operator).
   The quarantine controller quarantines the node of an Incident as the
-  QuarantinePolicies say. The drainer reconciles the Incidents, and only logs
-  them for now;
+  QuarantinePolicies say, and the drainer drains it as the DrainPolicies say;
 - a health check client, on each worker node, from
   [`test/health-check-client`](test/health-check-client). It reports the
   incident in an annotation of its node to the router.
@@ -176,7 +175,30 @@ Its logs:
 kubectl -n kube-accelerator-health-operator logs deploy/quarantine -f
 ```
 
-The drainer logs each change of the Incident:
+### Drain the node
+
+The drainer drains a quarantined node when a rule of a DrainPolicy matches the
+node. It reads the DrainPolicies when it starts, so restart it after a change:
+
+```bash
+kubectl apply -f examples/drainpolicy.yaml
+kubectl -n kube-accelerator-health-operator rollout restart deployment/drainer
+```
+
+The rule with the highest priority that matches the node decides, once, when
+the drain starts. Its pod policies give each pod a mode: `Evict` evicts it,
+`DeleteAfterTimeout` waits for it and deletes it at the timeout, which counts
+from the start of the drain, `WaitForCompletion` waits for it, and `Skip`
+leaves it. A rule with no pod policy, or no rule, stops the drain: the node
+stays quarantined. The drainer records the drain in the status of the
+Incident, and reports it in the condition `Drained`:
+
+```bash
+kubectl get incident accelerator-health-worker -o jsonpath='{.status.drain}'
+```
+
+The drainer does not support the modes `EvictionRequest` and `External`, nor
+`podScope: DevicePods`, yet, and does not start with them. Its logs:
 
 ```bash
 kubectl -n kube-accelerator-health-operator logs deploy/drainer -f

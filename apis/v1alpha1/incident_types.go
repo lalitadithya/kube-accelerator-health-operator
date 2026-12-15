@@ -76,6 +76,10 @@ const (
 	// ReasonFailed is the reason of a stage that failed: the remediation
 	// controller reported a failure, or the validation failed.
 	ReasonFailed = "Failed"
+	// ReasonStopped is the reason of Drained when a rule of the DrainPolicies
+	// stops the drain, or no rule matches the node: the node stays
+	// quarantined, and is not remediated.
+	ReasonStopped = "Stopped"
 )
 
 // +kubebuilder:object:root=true
@@ -195,6 +199,46 @@ type IncidentStatus struct {
 	// Quarantine is what the quarantine stage applied to the node.
 	// +optional
 	Quarantine *QuarantineStatus `json:"quarantine,omitempty"`
+
+	// Drain is the drain of the node.
+	// +optional
+	Drain *DrainStatus `json:"drain,omitempty"`
+}
+
+// DrainState is the state of the drain of a node.
+// +kubebuilder:validation:Enum=Running;Succeeded;Stopped
+type DrainState string
+
+const (
+	// DrainStateRunning is a drain that moves the pods off the node.
+	DrainStateRunning DrainState = "Running"
+	// DrainStateSucceeded is a drain whose pods left the node.
+	DrainStateSucceeded DrainState = "Succeeded"
+	// DrainStateStopped is a drain that a rule stopped, or that no rule
+	// matched: the node stays quarantined, and is not remediated.
+	DrainStateStopped DrainState = "Stopped"
+)
+
+// DrainStatus is the drain of the node of a quarantined Incident. The drain
+// stage decides it once, when the drain starts, and records the decision
+// before it moves any pod, so that a change of the labels of the node during
+// the drain does not change it. It holds what the node-drainer section of the
+// status of a NodeHealth object holds in NVSentinel.
+type DrainStatus struct {
+	// RuleSet is the rule of the DrainPolicies that decided the drain: the
+	// name of the policy and of the rule, such as gpu-nodes/default. It is
+	// empty when no rule matched the node.
+	// +optional
+	RuleSet string `json:"ruleSet,omitempty"`
+
+	// State is Running, Succeeded or Stopped.
+	// +required
+	State DrainState `json:"state"`
+
+	// StartTime is when the drain started. The timeouts of the pod policies
+	// count from it.
+	// +optional
+	StartTime *metav1.Time `json:"startTime,omitempty"`
 }
 
 // QuarantineStatus is what the quarantine stage applied to the node of an

@@ -22,6 +22,10 @@ func (o CompletedOptions) Validate() []error {
 		errs = append(errs, fmt.Errorf("--kube-api-burst must be positive, got %d", o.KubeAPIBurst))
 	}
 
+	if o.RequeueBackoffBase <= 0 {
+		errs = append(errs, fmt.Errorf("--requeue-backoff-base must be positive, got %v", o.RequeueBackoffBase))
+	}
+
 	errs = append(errs, validateBindAddress("--metrics-bind-address", o.MetricsBindAddress)...)
 	errs = append(errs, validateBindAddress("--health-probe-bind-address", o.HealthProbeBindAddress)...)
 

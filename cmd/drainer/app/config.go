@@ -7,19 +7,24 @@ import (
 	"net/http"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/drainer/app/options"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/informers"
 )
 
 // gracefulShutdownTimeout bounds the wait for the reconciles in flight at
@@ -34,8 +39,15 @@ type Config struct {
 	// leader election.
 	Manager ctrl.Manager
 
-	// Store is where the controllers read the Incidents.
+	// Store is where the controllers read the Incidents and write their
+	// status.
 	Store datastore.IncidentStore
+
+	// Informers read the pods and the nodes, and evict and delete the pods.
+	Informers *informers.Informers
+
+	// Evaluator decides the drains, with the DrainPolicies read at the start.
+	Evaluator *evaluator.NodeDrainEvaluator
 }
 
 type completedConfig struct {
@@ -44,6 +56,10 @@ type completedConfig struct {
 	Manager ctrl.Manager
 
 	Store datastore.IncidentStore
+
+	Informers *informers.Informers
+
+	Evaluator *evaluator.NodeDrainEvaluator
 }
 
 // CompletedConfig is a Config that Complete has filled in.
@@ -60,13 +76,21 @@ func (c *Config) Complete() (CompletedConfig, error) {
 		Manager: c.Manager,
 
 		Store: c.Store,
+
+		Informers: c.Informers,
+
+		Evaluator: c.Evaluator,
 	}}, nil
 }
 
 // NewConfig creates all the resources for running the drainer, but runs none
-// of them: the manager, with its client, its cache and its endpoints, and the
-// store of the Incidents.
-func NewConfig(opts options.CompletedOptions) (*Config, error) {
+// of them: the manager, with its client, its cache and its endpoints, the
+// store of the Incidents, and the informers and the evaluator of the drains.
+// It reads the DrainPolicies, once, and fails when one of their rules does not
+// compile, as the node-drainer of NVSentinel does with its configuration. The
+// caches keep only the fields of the pods and of the nodes that the policies
+// read, so the policies are read before the manager is created.
+func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, error) {
 	restConfig, err := restConfig(opts.Kubeconfig)
 	if err != nil {
 		return nil, err
@@ -80,14 +104,32 @@ func NewConfig(opts options.CompletedOptions) (*Config, error) {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(v1alpha1.AddToScheme(scheme))
 
+	reader, err := client.New(restConfig, client.Options{Scheme: scheme})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create the client of the API server: %w", err)
+	}
+
+	policies, err := evaluator.LoadPolicies(ctx, reader)
+	if err != nil {
+		return nil, err
+	}
+
+	nodeFields := policies.NodeFields()
+
 	leaderElection := opts.LeaderElection
 	shutdownTimeout := gracefulShutdownTimeout
 
 	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
 		Scheme: scheme,
 		// Only the API server reads the managed fields, so the informers drop
-		// them.
-		Cache: cache.Options{DefaultTransform: cache.TransformStripManagedFields()},
+		// them. The pods and the nodes keep only what the drains read.
+		Cache: cache.Options{
+			DefaultTransform: cache.TransformStripManagedFields(),
+			ByObject: map[client.Object]cache.ByObject{
+				&corev1.Pod{}:  {Transform: informers.PodTransform(policies.PodLabelKeys()...)},
+				&corev1.Node{}: {Transform: informers.NodeTransform(nodeFields)},
+			},
+		},
 		Metrics: metricsserver.Options{
 			BindAddress: opts.MetricsBindAddress,
 		},
@@ -117,10 +159,23 @@ func NewConfig(opts options.CompletedOptions) (*Config, error) {
 		return nil, fmt.Errorf("failed to add the readiness check: %w", err)
 	}
 
+	if err := informers.SetupIndexes(ctx, mgr.GetFieldIndexer()); err != nil {
+		return nil, fmt.Errorf("failed to add the index of the pods by node: %w", err)
+	}
+
+	clientset, err := kubernetes.NewForConfig(restConfig)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create the clientset: %w", err)
+	}
+
+	podInformers := informers.NewInformers(mgr.GetCache(), clientset, mgr.GetEventRecorder("drainer"), nodeFields)
+
 	return &Config{
-		Options: opts,
-		Manager: mgr,
-		Store:   datastore.NewKubernetesStore(mgr.GetCache(), mgr.GetClient()),
+		Options:   opts,
+		Manager:   mgr,
+		Store:     datastore.NewKubernetesStore(mgr.GetCache(), mgr.GetClient()),
+		Informers: podInformers,
+		Evaluator: evaluator.NewNodeDrainEvaluator(policies, podInformers),
 	}, nil
 }
 

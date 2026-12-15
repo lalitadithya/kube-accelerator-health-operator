@@ -1,6 +1,9 @@
-# The drainer reads the Incidents, and its replicas elect a leader with a Lease
-# in their namespace. The cluster-scoped objects are prefixed with the
-# namespace, so that their names do not clash with those of other components.
+# The drainer reads the DrainPolicies when it starts, watches the Incidents, the
+# Nodes and the Pods, evicts and deletes the Pods of the nodes that it drains,
+# and records each drain in the status of its Incident. Its replicas elect a
+# leader with a Lease in their namespace. The cluster-scoped objects are
+# prefixed with the namespace, so that their names do not clash with those of
+# other components.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -24,6 +27,53 @@ rules:
       - get
       - list
       - watch
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - drainpolicies
+    verbs:
+      - list
+  # The drain section of the status, with server-side apply.
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - incidents/status
+    verbs:
+      - patch
+  - apiGroups:
+      - ""
+    resources:
+      - nodes
+    verbs:
+      - get
+      - list
+      - watch
+  # The evictions of Evict, and the deletes after the timeout of
+  # DeleteAfterTimeout.
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - get
+      - list
+      - watch
+      - delete
+  - apiGroups:
+      - ""
+    resources:
+      - pods/eviction
+    verbs:
+      - create
+  # The events of the Nodes, which are in the namespace default.
+  - apiGroups:
+      - ""
+      - events.k8s.io
+    resources:
+      - events
+    verbs:
+      - create
+      - patch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

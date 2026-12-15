@@ -1,6 +1,8 @@
 # The default configuration of the node-drainer of NVSentinel, and the
 # examples of its documentation, as a DrainPolicy. The comments name the
-# NVSentinel settings that each part replaces.
+# NVSentinel settings that each part replaces. The drainer does not support
+# customDrain (the mode External) and drainOnlyConfiguredDevicePods (podScope
+# DevicePods) yet, and does not start with them, so they are commented out.
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
 kind: DrainPolicy
 metadata:
@@ -20,18 +22,18 @@ spec:
   # customDrain with nodeSelector scheduler=slurm: the Slinky drainer drains
   # the Slurm nodes through a DrainRequest, with the pods outside the system
   # namespaces.
-  - name: slurm
-    priority: 100
-    match:
-      all:
-      - kind: Node
-        expression: >-
-          'nvsentinel.example.com/scheduler' in node.metadata.labels &&
-          node.metadata.labels['nvsentinel.example.com/scheduler'] == 'slurm'
-    podPolicies:
-    - namespaces: [nvsentinel, kube-system, gpu-operator, gmp-system, network-operator, skyhook]
-      mode: Skip
-    - mode: External
+  # - name: slurm
+  #   priority: 100
+  #   match:
+  #     all:
+  #     - kind: Node
+  #       expression: >-
+  #         'nvsentinel.example.com/scheduler' in node.metadata.labels &&
+  #         node.metadata.labels['nvsentinel.example.com/scheduler'] == 'slurm'
+  #   podPolicies:
+  #   - namespaces: [nvsentinel, kube-system, gpu-operator, gmp-system, network-operator, skyhook]
+  #     mode: Skip
+  #   - mode: External
   # podDrainPolicies, deleteAfterTimeoutMinutes and
   # drainOnlyConfiguredDevicePods: on the training nodes, only the pods that
   # use a GPU leave, each in the mode of the first pod policy that selects it.
@@ -43,7 +45,7 @@ spec:
         expression: >-
           'example.com/pool' in node.metadata.labels &&
           node.metadata.labels['example.com/pool'] == 'training'
-    podScope: DevicePods
+    # podScope: DevicePods
     podPolicies:
     - namespaces: ["training-*"]
       podSelector:

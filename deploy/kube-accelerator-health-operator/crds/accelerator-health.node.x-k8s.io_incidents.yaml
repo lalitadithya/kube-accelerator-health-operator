@@ -214,6 +214,31 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              drain:
+                description: Drain is the drain of the node.
+                properties:
+                  ruleSet:
+                    description: |-
+                      RuleSet is the rule of the DrainPolicies that decided the drain: the
+                      name of the policy and of the rule, such as gpu-nodes/default. It is
+                      empty when no rule matched the node.
+                    type: string
+                  startTime:
+                    description: |-
+                      StartTime is when the drain started. The timeouts of the pod policies
+                      count from it.
+                    format: date-time
+                    type: string
+                  state:
+                    description: State is Running, Succeeded or Stopped.
+                    enum:
+                    - Running
+                    - Succeeded
+                    - Stopped
+                    type: string
+                required:
+                - state
+                type: object
               quarantine:
                 description: Quarantine is what the quarantine stage applied to the
                   node.

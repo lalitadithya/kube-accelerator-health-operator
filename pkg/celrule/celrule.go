@@ -17,6 +17,7 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/celfields"
 )
 
 const (
@@ -119,6 +120,25 @@ func NodeToUnstructured(node *corev1.Node) (map[string]any, error) {
 	return map[string]any{
 		NodeVar: unstructuredObj,
 	}, nil
+}
+
+// NodeFieldPaths returns the paths of the node a Node rule reads, parsed in the
+// environment the rule compiles in. isComplete is false when the expression uses
+// the node in a way no set of paths describes.
+func NodeFieldPaths(expression string) (fieldPaths [][]string, isComplete bool, err error) {
+	env, err := newEnv(NodeVar)
+	if err != nil {
+		return nil, false, err
+	}
+
+	ast, issues := env.Parse(expression)
+	if issues != nil && issues.Err() != nil {
+		return nil, false, fmt.Errorf("failed to parse expression: %w", issues.Err())
+	}
+
+	fieldPaths, isComplete = celfields.FieldPaths(ast, NodeVar)
+
+	return fieldPaths, isComplete, nil
 }
 
 // CheckBooleanExpression reports whether expression compiles to a boolean in the

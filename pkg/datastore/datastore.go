@@ -37,4 +37,11 @@ type IncidentStore interface {
 	// RecordQuarantine of the NodeStore of NVSentinel.
 	RecordQuarantine(ctx context.Context, incident *v1alpha1.Incident, quarantine *v1alpha1.QuarantineStatus,
 		condition metav1.Condition) error
+
+	// RecordDrain records the drain of the node of an Incident that Get
+	// returned: the drain section of its status, and the condition Drained,
+	// as RecordQuarantine does for the quarantine. It is the RecordDrain of
+	// the NodeStore of NVSentinel.
+	RecordDrain(ctx context.Context, incident *v1alpha1.Incident, drain *v1alpha1.DrainStatus,
+		condition metav1.Condition) error
 }

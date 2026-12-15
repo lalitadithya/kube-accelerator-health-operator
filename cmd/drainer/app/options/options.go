@@ -39,6 +39,11 @@ type Options struct {
 
 	// LeaderElection lets one replica at a time run the drainer.
 	LeaderElection componentbaseconfig.LeaderElectionConfiguration
+
+	// RequeueBackoffBase is the first wait between two polls of a running
+	// drain. The wait doubles up to two minutes, as in the node-drainer of
+	// NVSentinel.
+	RequeueBackoffBase time.Duration
 }
 
 // NewOptions creates a new Options object with default parameters
@@ -53,6 +58,7 @@ func NewOptions() *Options {
 		KubeAPIBurst:           30,
 		MetricsBindAddress:     ":8080",
 		HealthProbeBindAddress: ":8081",
+		RequeueBackoffBase:     10 * time.Second,
 		// The defaults of the leader election of the core components.
 		LeaderElection: componentbaseconfig.LeaderElectionConfiguration{
 			LeaderElect:   true,
@@ -73,6 +79,9 @@ func (o *Options) Flags() (fss cliflag.NamedFlagSets) {
 		"Path to the kubeconfig file of the cluster of the Incidents. Empty uses the in-cluster configuration.")
 	fs.Float32Var(&o.KubeAPIQPS, "kube-api-qps", o.KubeAPIQPS, "QPS to use while talking with the API server.")
 	fs.IntVar(&o.KubeAPIBurst, "kube-api-burst", o.KubeAPIBurst, "Burst to use while talking with the API server.")
+	fs.DurationVar(&o.RequeueBackoffBase, "requeue-backoff-base", o.RequeueBackoffBase,
+		"The first wait between two polls of a running drain. The wait doubles up to two minutes. "+
+			"Its useful floor is the termination time of the pods.")
 
 	fs = fss.FlagSet("serving")
 	fs.StringVar(&o.MetricsBindAddress, "metrics-bind-address", o.MetricsBindAddress,

@@ -1,0 +1,298 @@
+package controller
+
+// This file is the pass of the node-drainer of NVSentinel in Kubernetes mode (nodestore_loop.go), for the drain of the
+// whole node by the built-in method, with the execute steps of its reconciler (reconciler.go). The drain section of
+// the status of the Incident is the node-drainer section of the NodeHealth object, and the open failures of the
+// Incident are the faults of the session.
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/klog/v2"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
+)
+
+// lowPriority is the priority of the polls of a running drain: they wait behind the passes of the nodes that need a
+// decision, as the second lane of the queue of node-drainer does.
+var lowPriority = handler.LowPriority
+
+// drainNode runs the steps of one pass for the node of an Incident. Step 1, the session check, runs the drain only
+// while the quarantine holds the node. Step 2 decides the drain of a node with no decision, records the decision, and
+// ends the pass: the next pass acts on it, so a crash never acts on a decision that is not recorded. Step 3 runs the
+// next step of a Running drain, and records the end of the drain. A pass writes the status at most once, at its end.
+// While a drain runs, the node polls with the backoff of --requeue-backoff-base, behind the other nodes.
+func (r *Reconciler) drainNode(ctx context.Context, incident *v1alpha1.Incident) (reconcile.Result, error) {
+	logger := klog.FromContext(ctx)
+	name := incident.Name
+
+	if !meta.IsStatusConditionTrue(incident.Status.Conditions, v1alpha1.ConditionQuarantined) {
+		r.polls.Forget(name)
+
+		return reconcile.Result{}, nil
+	}
+
+	// The node trigger queues a Node that the cache gets later.
+	if _, err := r.informers.GetNode(ctx, name); err != nil {
+		logger.V(4).Info("The Incident has no Node in the cache", "error", err)
+
+		return reconcile.Result{}, nil
+	}
+
+	drain := incident.Status.Drain
+	if drain == nil {
+		return reconcile.Result{}, r.decideDrain(ctx, incident)
+	}
+
+	if drain.State != v1alpha1.DrainStateRunning {
+		r.polls.Forget(name)
+
+		return reconcile.Result{}, nil
+	}
+
+	return r.runDrain(ctx, incident, drain)
+}
+
+// decideDrain is step 2, the drain decision. It decides on the Node from the API server, because the cache can lag a
+// label that the quarantine wrote with the quarantine. It records the decision, with the start of the drain for a
+// drain that runs, in one write.
+func (r *Reconciler) decideDrain(ctx context.Context, incident *v1alpha1.Incident) error {
+	node, err := r.informers.GetLiveNode(ctx, incident.Name)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+
+	if err != nil {
+		return err
+	}
+
+	decision, err := r.evaluator.EvaluateFault(ctx, node)
+	if err != nil {
+		return fmt.Errorf("failed to decide the drain of node %s: %w", incident.Name, err)
+	}
+
+	drain := &v1alpha1.DrainStatus{RuleSet: decision.RuleSet, State: v1alpha1.DrainStateRunning,
+		StartTime: new(metav1.Now())}
+	condition := drainedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonInProgress,
+		"Draining with the rule set "+decision.RuleSet)
+
+	if decision.Stopped {
+		drain = &v1alpha1.DrainStatus{RuleSet: decision.RuleSet, State: v1alpha1.DrainStateStopped}
+		condition = drainedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonStopped, stopMessage(decision))
+	}
+
+	if err := r.recordDrain(ctx, incident, drain, condition); err != nil {
+		return err
+	}
+
+	klog.FromContext(ctx).V(2).Info("Recorded the drain decision", "node", incident.Name, "ruleSet",
+		decision.RuleSet, "state", drain.State)
+
+	return nil
+}
+
+// runDrain is step 3, the drain result. It runs the next step of the Running drain, and records the drain Succeeded
+// when no selected pod is left. A drain that runs polls with the backoff; a failed step polls the same way.
+func (r *Reconciler) runDrain(ctx context.Context, incident *v1alpha1.Incident, drain *v1alpha1.DrainStatus) (
+	reconcile.Result, error) {
+	logger := klog.FromContext(ctx)
+	name := incident.Name
+
+	action, err := r.evaluator.EvaluateRecordedDrain(ctx, name, drain.RuleSet)
+	if err != nil {
+		logger.Error(err, "Failed to evaluate the drain", "node", name)
+
+		return r.poll(name), nil
+	}
+
+	switch action.Action {
+	case evaluator.ActionUpdateStatus:
+		succeeded := drain.DeepCopy()
+		succeeded.State = v1alpha1.DrainStateSucceeded
+
+		condition := drainedCondition(incident, metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
+			"Drained with the rule set "+drain.RuleSet)
+		if err := r.recordDrain(ctx, incident, succeeded, condition); err != nil {
+			return reconcile.Result{}, err
+		}
+
+		r.polls.Forget(name)
+		logger.V(2).Info("Drained node", "node", name, "ruleSet", drain.RuleSet)
+
+		return reconcile.Result{}, nil
+	case evaluator.ActionEvictImmediate:
+		err = r.executeImmediateEviction(ctx, action, name)
+	case evaluator.ActionEvictWithTimeout:
+		err = r.executeTimeoutEviction(ctx, action, name, drain.StartTime.Time, r.sessionEnded(ctx, name))
+	case evaluator.ActionCheckCompletion:
+		err = r.executeCheckCompletion(ctx, action, name)
+	case evaluator.ActionWait:
+		err = fmt.Errorf("waiting for retry delay: %v", action.WaitDelay)
+	}
+
+	if err != nil && !isRequeueSignal(err) {
+		logger.Error(err, "The drain step failed", "node", name, "action", action.Action)
+	} else {
+		logger.V(4).Info("The drain runs", "node", name, "action", action.Action, "step", err)
+	}
+
+	return r.poll(name), nil
+}
+
+// poll requeues a node whose drain runs, after the backoff of its polls, behind the nodes that need a decision.
+func (r *Reconciler) poll(name string) reconcile.Result {
+	return reconcile.Result{RequeueAfter: r.polls.When(name), Priority: &lowPriority}
+}
+
+// isRequeueSignal reports whether err is the wait of a running drain, not a failure.
+func isRequeueSignal(err error) bool {
+	if err == nil {
+		return false
+	}
+
+	message := err.Error()
+
+	return strings.Contains(message, "requeu") || strings.Contains(message, "waiting for")
+}
+
+// sessionEnded returns the cancel check of a timeout eviction. It reads the Incident again. It is true when the
+// quarantine no longer holds the node, or when the Incident cannot be read. So a failed read never force-deletes a
+// pod.
+func (r *Reconciler) sessionEnded(ctx context.Context, name string) func() bool {
+	return func() bool {
+		cur, err := r.store.Get(ctx, name)
+
+		return err != nil || cur == nil ||
+			!meta.IsStatusConditionTrue(cur.Status.Conditions, v1alpha1.ConditionQuarantined)
+	}
+}
+
+func (r *Reconciler) executeImmediateEviction(ctx context.Context, action *evaluator.DrainActionResult,
+	nodeName string) error {
+	for _, namespace := range action.Namespaces {
+		if err := r.informers.EvictAllPodsInImmediateMode(ctx, namespace, nodeName, action.PodFilter); err != nil {
+			return fmt.Errorf("failed immediate eviction for namespace %s on node %s: %w", namespace, nodeName, err)
+		}
+	}
+
+	return fmt.Errorf("immediate eviction completed, requeuing for status verification")
+}
+
+// executeTimeoutEviction runs the filtered deadline-based drain, whose timeout starts at startedAt. It calls cancelled
+// before DeletePodsAfterTimeout, and again when DeletePodsAfterTimeout returns an error. It returns a wait when
+// cancelled reports true. Otherwise, it returns an error that requeues the drain to verify completion.
+func (r *Reconciler) executeTimeoutEviction(ctx context.Context, action *evaluator.DrainActionResult,
+	nodeName string, startedAt time.Time, cancelled func() bool) error {
+	if cancelled() {
+		return errStoppedAtCancelCheck
+	}
+
+	if err := r.informers.DeletePodsAfterTimeout(ctx, nodeName, action.Namespaces, action.Timeout, startedAt,
+		action.PodFilter); err != nil {
+		if cancelled() {
+			return errStoppedAtCancelCheck
+		}
+
+		return fmt.Errorf("failed timeout eviction for node %s: %w", nodeName, err)
+	}
+
+	return fmt.Errorf("timeout eviction initiated, requeuing for status verification")
+}
+
+// errStoppedAtCancelCheck is the wait of a timeout eviction that stopped at its cancel check. The next pass runs the
+// session check.
+var errStoppedAtCancelCheck = fmt.Errorf("waiting for the session check: the timeout eviction stopped at its cancel check")
+
+// executeCheckCompletion observes the action's selected pods without evicting them.
+// It requeues while pods remain and again after completion so the evaluator can update status.
+func (r *Reconciler) executeCheckCompletion(ctx context.Context, action *evaluator.DrainActionResult,
+	nodeName string) error {
+	logger := klog.FromContext(ctx)
+
+	allPodsComplete := true
+
+	var remainingPods []string
+
+	for _, namespace := range action.Namespaces {
+		pods, err := r.informers.FindEvictablePodsInNamespaceAndNode(ctx, namespace, nodeName, action.PodFilter)
+		if err != nil {
+			return fmt.Errorf("failed to check pods in namespace %s on node %s: %w", namespace, nodeName, err)
+		}
+
+		if len(pods) > 0 {
+			allPodsComplete = false
+
+			for _, pod := range pods {
+				remainingPods = append(remainingPods, fmt.Sprintf("%s/%s", namespace, pod.Name))
+			}
+		}
+	}
+
+	if !allPodsComplete {
+		sort.Strings(remainingPods)
+
+		message := fmt.Sprintf("Waiting for following pods to finish: %v", remainingPods)
+		reason := "AwaitingPodCompletion"
+
+		if err := r.informers.UpdateNodeEvent(ctx, nodeName, reason, message); err != nil {
+			// Don't fail the whole operation just because event update failed
+			logger.Error(err, "Failed to update node event", "node", nodeName)
+		}
+
+		logger.V(2).Info("Pods still running on node, requeuing for later check",
+			"node", nodeName,
+			"remainingPods", remainingPods)
+
+		return fmt.Errorf("waiting for pods to complete: %d pods remaining", len(remainingPods))
+	}
+
+	logger.V(2).Info("All pods completed on node", "node", nodeName)
+
+	return fmt.Errorf("pod completion verified, requeuing for status update")
+}
+
+// recordDrain writes the drain section of the Incident and the condition Drained, in the one write of the pass.
+func (r *Reconciler) recordDrain(ctx context.Context, incident *v1alpha1.Incident, drain *v1alpha1.DrainStatus,
+	condition metav1.Condition) error {
+	if err := r.store.RecordDrain(ctx, incident, drain, condition); err != nil {
+		return fmt.Errorf("failed to record the drain section of node %s: %w", incident.Name, err)
+	}
+
+	return nil
+}
+
+// drainedCondition returns the condition Drained of the Incident. It keeps the time of the last transition of the
+// condition while its status stays.
+func drainedCondition(incident *v1alpha1.Incident, status metav1.ConditionStatus, reason,
+	message string) metav1.Condition {
+	conditions := append([]metav1.Condition(nil), incident.Status.Conditions...)
+
+	meta.SetStatusCondition(&conditions, metav1.Condition{
+		Type:               v1alpha1.ConditionDrained,
+		Status:             status,
+		ObservedGeneration: incident.Generation,
+		Reason:             reason,
+		Message:            message,
+	})
+
+	return *meta.FindStatusCondition(conditions, v1alpha1.ConditionDrained)
+}
+
+// stopMessage describes a decision that stops the drain.
+func stopMessage(decision *evaluator.Decision) string {
+	if decision.RuleSet == "" {
+		return "No rule set of the DrainPolicies matches the node: it is not drained"
+	}
+
+	return "Stopped by the rule set " + decision.RuleSet + ": the node is not drained"
+}

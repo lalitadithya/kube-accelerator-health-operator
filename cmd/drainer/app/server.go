@@ -33,9 +33,11 @@ func NewDrainerCommand() *cobra.Command {
 		Use: "drainer",
 		Long: `The drainer is the drain stage of the accelerator health pipeline. It moves
 the workloads off the nodes that the quarantine stage quarantined, as the
-DrainPolicies say.
+DrainPolicies say. It reads the DrainPolicies when it starts, and does not
+start when one of their rules does not compile.
 
-This prototype reconciles the Incidents, and only logs them.`,
+It drains only whole nodes yet, with the modes Evict, DeleteAfterTimeout and
+WaitForCompletion, and records each drain in the status of its Incident.`,
 
 		// stop printing usage when the command errors
 		SilenceUsage: true,
@@ -101,7 +103,7 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 	// controller-runtime logs through this logger.
 	ctrllog.SetLogger(klog.NewKlogr())
 
-	config, err := NewConfig(opts)
+	config, err := NewConfig(ctx, opts)
 	if err != nil {
 		return err
 	}
@@ -121,7 +123,9 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 // CreateControllers registers the controller of the drain stage with the
 // manager.
 func CreateControllers(config CompletedConfig) error {
-	if err := controller.NewReconciler(config.Store).SetupWithManager(config.Manager); err != nil {
+	reconciler := controller.NewReconciler(config.Store, config.Informers, config.Evaluator,
+		config.Options.RequeueBackoffBase)
+	if err := reconciler.SetupWithManager(config.Manager); err != nil {
 		return fmt.Errorf("failed to set up the %s controller: %w", controller.Name, err)
 	}
 

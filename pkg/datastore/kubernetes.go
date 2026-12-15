@@ -18,9 +18,11 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 )
 
-// quarantineFieldOwner is the field manager of the quarantine section of the
-// status of the Incidents.
-const quarantineFieldOwner = "quarantine"
+// The field managers of the sections of the status of the Incidents.
+const (
+	quarantineFieldOwner = "quarantine"
+	drainFieldOwner      = "drainer"
+)
 
 // kubernetesStore keeps the Incidents as Incident objects. It reads them from
 // the informer cache of the manager, which the source of the store starts, and
@@ -70,12 +72,30 @@ func (s *kubernetesStore) RecordQuarantine(
 	ctx context.Context, incident *v1alpha1.Incident, quarantine *v1alpha1.QuarantineStatus,
 	condition metav1.Condition,
 ) error {
-	status, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&v1alpha1.IncidentStatus{
+	return s.applyStatus(ctx, incident, quarantineFieldOwner, &v1alpha1.IncidentStatus{
 		Conditions: []metav1.Condition{condition},
 		Quarantine: quarantine,
 	})
+}
+
+// RecordDrain applies the drain section and the condition Drained, as
+// RecordQuarantine does.
+func (s *kubernetesStore) RecordDrain(
+	ctx context.Context, incident *v1alpha1.Incident, drain *v1alpha1.DrainStatus, condition metav1.Condition,
+) error {
+	return s.applyStatus(ctx, incident, drainFieldOwner, &v1alpha1.IncidentStatus{
+		Conditions: []metav1.Condition{condition},
+		Drain:      drain,
+	})
+}
+
+// applyStatus applies the fields of status that one stage owns, with the field manager of the stage.
+func (s *kubernetesStore) applyStatus(
+	ctx context.Context, incident *v1alpha1.Incident, fieldOwner string, section *v1alpha1.IncidentStatus,
+) error {
+	status, err := runtime.DefaultUnstructuredConverter.ToUnstructured(section)
 	if err != nil {
-		return fmt.Errorf("failed to convert the quarantine of Incident %s: %w", incident.Name, err)
+		return fmt.Errorf("failed to convert the status of Incident %s: %w", incident.Name, err)
 	}
 
 	apply := client.ApplyConfigurationFromUnstructured(&unstructured.Unstructured{Object: map[string]any{
@@ -93,6 +113,6 @@ func (s *kubernetesStore) RecordQuarantine(
 	}
 
 	return retry.OnError(kubeclient.NodePatchBackoff(), retryable, func() error {
-		return s.client.Status().Apply(ctx, apply, client.FieldOwner(quarantineFieldOwner), client.ForceOwnership)
+		return s.client.Status().Apply(ctx, apply, client.FieldOwner(fieldOwner), client.ForceOwnership)
 	})
 }
