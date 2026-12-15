@@ -34,14 +34,12 @@ var lowPriority = handler.LowPriority
 // ends the pass: the next pass acts on it, so a crash never acts on a decision that is not recorded. Step 3 runs the
 // next step of a drain in progress, and records the end of the drain. The condition Drained is the state of the
 // drain: no condition is a node with no decision. A pass writes the status at most once, at its end. While a drain
-// runs, the node polls with the backoff of --requeue-backoff-base, behind the other nodes.
+// runs, the node polls every pollInterval, behind the other nodes.
 func (r *Reconciler) drainNode(ctx context.Context, incident *v1alpha1.Incident) (reconcile.Result, error) {
 	logger := klog.FromContext(ctx)
 	name := incident.Name
 
 	if !meta.IsStatusConditionTrue(incident.Status.Conditions, v1alpha1.ConditionQuarantined) {
-		r.polls.Forget(name)
-
 		return reconcile.Result{}, nil
 	}
 
@@ -65,8 +63,6 @@ func (r *Reconciler) drainNode(ctx context.Context, incident *v1alpha1.Incident)
 
 		return r.runDrain(ctx, incident, drain)
 	default:
-		r.polls.Forget(name)
-
 		return reconcile.Result{}, nil // the drain ended
 	}
 }
@@ -116,7 +112,7 @@ func (r *Reconciler) decideDrain(ctx context.Context, incident *v1alpha1.Inciden
 }
 
 // runDrain is step 3, the drain result. It runs the next step of the drain in progress, and records the condition
-// Drained True when no selected pod is left. A drain that runs polls with the backoff; a failed step polls the same
+// Drained True when no selected pod is left. A drain that runs polls every pollInterval; a failed step polls the same
 // way.
 func (r *Reconciler) runDrain(ctx context.Context, incident *v1alpha1.Incident, drain *v1alpha1.DrainStatus) (
 	reconcile.Result, error) {
@@ -133,14 +129,14 @@ func (r *Reconciler) runDrain(ctx context.Context, incident *v1alpha1.Incident, 
 
 		logger.V(2).Info("Widened the partial drain", "node", name, "devices", widened.Devices)
 
-		return r.poll(name), nil
+		return r.poll(), nil
 	}
 
 	action, err := r.evaluator.EvaluateRecordedDrain(ctx, name, drain.RuleSet, drain.Devices)
 	if err != nil {
 		logger.Error(err, "Failed to evaluate the drain", "node", name)
 
-		return r.poll(name), nil
+		return r.poll(), nil
 	}
 
 	switch action.Action {
@@ -151,7 +147,6 @@ func (r *Reconciler) runDrain(ctx context.Context, incident *v1alpha1.Incident, 
 			return reconcile.Result{}, err
 		}
 
-		r.polls.Forget(name)
 		logger.V(2).Info("Drained node", "node", name, "ruleSet", drain.RuleSet, "devices", drain.Devices)
 
 		return reconcile.Result{}, nil
@@ -171,7 +166,7 @@ func (r *Reconciler) runDrain(ctx context.Context, incident *v1alpha1.Incident, 
 		logger.V(4).Info("The drain runs", "node", name, "action", action.Action, "step", err)
 	}
 
-	return r.poll(name), nil
+	return r.poll(), nil
 }
 
 // drainDevices returns the devices of a partial drain of the Incident, the PartialDrainEntity of NVSentinel: the
@@ -260,9 +255,9 @@ func drainScope(drain *v1alpha1.DrainStatus) string {
 	return "the pods of " + strings.Join(names, ", ")
 }
 
-// poll requeues a node whose drain runs, after the backoff of its polls, behind the nodes that need a decision.
-func (r *Reconciler) poll(name string) reconcile.Result {
-	return reconcile.Result{RequeueAfter: r.polls.When(name), Priority: &lowPriority}
+// poll requeues a node whose drain runs after pollInterval, behind the nodes that need a decision.
+func (r *Reconciler) poll() reconcile.Result {
+	return reconcile.Result{RequeueAfter: pollInterval, Priority: &lowPriority}
 }
 
 // isRequeueSignal reports whether err is the wait of a running drain, not a failure.

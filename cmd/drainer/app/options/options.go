@@ -40,11 +40,6 @@ type Options struct {
 	// LeaderElection lets one replica at a time run the drainer.
 	LeaderElection componentbaseconfig.LeaderElectionConfiguration
 
-	// RequeueBackoffBase is the first wait between two polls of a running
-	// drain. The wait doubles up to two minutes, as in the node-drainer of
-	// NVSentinel.
-	RequeueBackoffBase time.Duration
-
 	// DeviceConfig is the file of the device kinds of the pod device mapper,
 	// as JSON. A partial drain reads it to find the pods of a failed device.
 	// Empty drains the whole node for every failure.
@@ -63,7 +58,6 @@ func NewOptions() *Options {
 		KubeAPIBurst:           30,
 		MetricsBindAddress:     ":8080",
 		HealthProbeBindAddress: ":8081",
-		RequeueBackoffBase:     10 * time.Second,
 		// The defaults of the leader election of the core components.
 		LeaderElection: componentbaseconfig.LeaderElectionConfiguration{
 			LeaderElect:   true,
@@ -84,9 +78,6 @@ func (o *Options) Flags() (fss cliflag.NamedFlagSets) {
 		"Path to the kubeconfig file of the cluster of the Incidents. Empty uses the in-cluster configuration.")
 	fs.Float32Var(&o.KubeAPIQPS, "kube-api-qps", o.KubeAPIQPS, "QPS to use while talking with the API server.")
 	fs.IntVar(&o.KubeAPIBurst, "kube-api-burst", o.KubeAPIBurst, "Burst to use while talking with the API server.")
-	fs.DurationVar(&o.RequeueBackoffBase, "requeue-backoff-base", o.RequeueBackoffBase,
-		"The first wait between two polls of a running drain. The wait doubles up to two minutes. "+
-			"Its useful floor is the termination time of the pods.")
 	fs.StringVar(&o.DeviceConfig, "device-config", o.DeviceConfig,
 		"Path to the device kinds of the pod device mapper, as JSON. A drain for the failures of devices moves "+
 			"only the pods of the failed devices, which the mapper records. Empty drains the whole node for every "+

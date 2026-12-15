@@ -26,28 +26,27 @@ import (
 // Name is the name of the controller in the logs and the metrics.
 const Name = "drainer"
 
-// MaxRequeueBackoff is the longest wait between two polls of a running drain, as in the queue of node-drainer.
-const MaxRequeueBackoff = 2 * time.Minute
+// pollInterval is the wait between two polls of a running drain. A poll reads the pods and the node from the cache.
+// A poll of an Evict step also requests the eviction of the pods that are left again, and a poll of a
+// WaitForCompletion step records an event on the Node. node-drainer polls with a backoff from 10 seconds to two
+// minutes instead.
+const pollInterval = 30 * time.Second
 
 // Reconciler reconciles the Incidents for the drain stage.
 type Reconciler struct {
 	store     datastore.IncidentStore
 	informers *informers.Informers
 	evaluator *evaluator.NodeDrainEvaluator
-	// polls is the backoff of the polls of a running drain: it starts at --requeue-backoff-base and doubles up to
-	// MaxRequeueBackoff, as the queue of node-drainer does.
-	polls workqueue.TypedRateLimiter[string]
 }
 
 // NewReconciler returns a Reconciler that reads the Incidents from store, the pods and the nodes with informers, and
 // decides the drains with evaluator.
 func NewReconciler(store datastore.IncidentStore, informers *informers.Informers,
-	evaluator *evaluator.NodeDrainEvaluator, requeueBackoffBase time.Duration) *Reconciler {
+	evaluator *evaluator.NodeDrainEvaluator) *Reconciler {
 	return &Reconciler{
 		store:     store,
 		informers: informers,
 		evaluator: evaluator,
-		polls:     workqueue.NewTypedItemExponentialFailureRateLimiter[string](requeueBackoffBase, MaxRequeueBackoff),
 	}
 }
 
@@ -77,7 +76,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	// The logger of the request already names the Incident.
 	if incident == nil {
-		r.polls.Forget(req.Name)
 		logger.V(4).Info("No Incident")
 
 		return reconcile.Result{}, nil

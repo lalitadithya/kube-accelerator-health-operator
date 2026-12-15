@@ -123,8 +123,7 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 // CreateControllers registers the controller of the drain stage with the
 // manager.
 func CreateControllers(config CompletedConfig) error {
-	reconciler := controller.NewReconciler(config.Store, config.Informers, config.Evaluator,
-		config.Options.RequeueBackoffBase)
+	reconciler := controller.NewReconciler(config.Store, config.Informers, config.Evaluator)
 	if err := reconciler.SetupWithManager(config.Manager); err != nil {
 		return fmt.Errorf("failed to set up the %s controller: %w", controller.Name, err)
 	}
