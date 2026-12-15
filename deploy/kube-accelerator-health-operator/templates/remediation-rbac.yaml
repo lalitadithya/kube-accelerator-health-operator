@@ -1,7 +1,9 @@
-# The remediation controller reads the Incidents, and its replicas elect a
-# leader with a Lease in their namespace. The cluster-scoped objects are
-# prefixed with the namespace, so that their names do not clash with those of
-# other components.
+# The remediation controller reads the RemediationPolicies when it starts,
+# watches the Incidents and the RemediationRequests, reads the Nodes, creates
+# the RemediationRequests of the nodes that it remediates, and records each
+# remediation in the status of its Incident. Its replicas elect a leader with a
+# Lease in their namespace. The cluster-scoped objects are prefixed with the
+# namespace, so that their names do not clash with those of other components.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -25,6 +27,36 @@ rules:
       - get
       - list
       - watch
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - remediationpolicies
+    verbs:
+      - list
+  # The remediation section of the status, with server-side apply.
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - incidents/status
+    verbs:
+      - patch
+  # The RemediationRequests, which the Incidents own.
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - remediationrequests
+    verbs:
+      - get
+      - list
+      - watch
+      - create
+  # The Nodes, read from the API server when a pass has work.
+  - apiGroups:
+      - ""
+    resources:
+      - nodes
+    verbs:
+      - get
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

@@ -20,6 +20,8 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/remediation/app/options"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/evaluator"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/requests"
 )
 
 // gracefulShutdownTimeout bounds the wait for the reconciles in flight at
@@ -34,8 +36,16 @@ type Config struct {
 	// leader election.
 	Manager ctrl.Manager
 
-	// Store is where the controllers read the Incidents.
+	// Store is where the controllers read the Incidents and write their
+	// status.
 	Store datastore.IncidentStore
+
+	// Policies decide the remediations, with the RemediationPolicies read at
+	// the start.
+	Policies *evaluator.Policies
+
+	// Requests creates the RemediationRequests and reads their state.
+	Requests *requests.Client
 }
 
 type completedConfig struct {
@@ -44,6 +54,10 @@ type completedConfig struct {
 	Manager ctrl.Manager
 
 	Store datastore.IncidentStore
+
+	Policies *evaluator.Policies
+
+	Requests *requests.Client
 }
 
 // CompletedConfig is a Config that Complete has filled in.
@@ -60,13 +74,21 @@ func (c *Config) Complete() (CompletedConfig, error) {
 		Manager: c.Manager,
 
 		Store: c.Store,
+
+		Policies: c.Policies,
+
+		Requests: c.Requests,
 	}}, nil
 }
 
 // NewConfig creates all the resources for running the remediation controller,
 // but runs none of them: the manager, with its client, its cache and its
-// endpoints, and the store of the Incidents.
-func NewConfig(opts options.CompletedOptions) (*Config, error) {
+// endpoints, the store of the Incidents, the policies and the client of the
+// RemediationRequests. It reads the RemediationPolicies, once, and fails when
+// one of their rules does not compile, as the fault-remediation of NVSentinel
+// does with its configuration. The controller keeps no Node cache: it reads
+// the Nodes from the API server, as fault-remediation does.
+func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, error) {
 	restConfig, err := restConfig(opts.Kubeconfig)
 	if err != nil {
 		return nil, err
@@ -117,10 +139,17 @@ func NewConfig(opts options.CompletedOptions) (*Config, error) {
 		return nil, fmt.Errorf("failed to add the readiness check: %w", err)
 	}
 
+	policies, err := evaluator.LoadPolicies(ctx, mgr.GetAPIReader())
+	if err != nil {
+		return nil, err
+	}
+
 	return &Config{
-		Options: opts,
-		Manager: mgr,
-		Store:   datastore.NewKubernetesStore(mgr.GetCache(), mgr.GetClient()),
+		Options:  opts,
+		Manager:  mgr,
+		Store:    datastore.NewKubernetesStore(mgr.GetCache(), mgr.GetClient()),
+		Policies: policies,
+		Requests: requests.NewClient(mgr.GetClient(), mgr.GetAPIReader(), scheme),
 	}, nil
 }
 

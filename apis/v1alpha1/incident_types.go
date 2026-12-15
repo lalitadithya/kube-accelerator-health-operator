@@ -77,8 +77,10 @@ const (
 	// controller reported a failure, or the validation failed.
 	ReasonFailed = "Failed"
 	// ReasonStopped is the reason of Drained when a rule of the DrainPolicies
-	// stops the drain, or no rule matches the node: the node stays
-	// quarantined, and is not remediated.
+	// stops the drain, or no rule matches the node, and of Remediated when a
+	// rule of the RemediationPolicies stops the remediation, or no rule
+	// matches the failures of the node: the node stays quarantined, and is
+	// not remediated.
 	ReasonStopped = "Stopped"
 )
 
@@ -203,6 +205,64 @@ type IncidentStatus struct {
 	// Drain is the drain of the node.
 	// +optional
 	Drain *DrainStatus `json:"drain,omitempty"`
+
+	// Remediation is the remediation of the node.
+	// +optional
+	Remediation *RemediationStatus `json:"remediation,omitempty"`
+}
+
+// RemediationState is the state of the remediation of a node.
+// +kubebuilder:validation:Enum=Pending;Running;Succeeded;Failed;Stopped
+type RemediationState string
+
+const (
+	// RemediationStatePending is a remediation that the stage decided, and
+	// whose RemediationRequest it creates next.
+	RemediationStatePending RemediationState = "Pending"
+	// RemediationStateRunning is a remediation whose RemediationRequest
+	// exists, and has not ended.
+	RemediationStateRunning RemediationState = "Running"
+	// RemediationStateSucceeded is a remediation whose RemediationRequest
+	// succeeded.
+	RemediationStateSucceeded RemediationState = "Succeeded"
+	// RemediationStateFailed is a remediation whose RemediationRequest
+	// failed, was refused or is gone, or that could not start.
+	RemediationStateFailed RemediationState = "Failed"
+	// RemediationStateStopped is a remediation that a rule stopped, or that
+	// no rule matched: the node stays quarantined.
+	RemediationStateStopped RemediationState = "Stopped"
+)
+
+// RemediationStatus is the remediation of the node of a drained Incident. The
+// remediation stage decides it once, after the drain, and records the
+// decision before it creates the RemediationRequest, so that a change of the
+// labels of the node does not change it, and a restart finds the request by
+// its name. It holds what the fault-remediation section of the status of a
+// NodeHealth object, and the remediation state annotation of the Node, hold
+// in NVSentinel.
+type RemediationStatus struct {
+	// RuleSet is the rule of the RemediationPolicies that decided the
+	// remediation: the name of the policy and of the rule, such as
+	// gpu-nodes/default. It is empty when no rule matched.
+	// +optional
+	RuleSet string `json:"ruleSet,omitempty"`
+
+	// State is Pending, Running, Succeeded, Failed or Stopped.
+	// +required
+	State RemediationState `json:"state"`
+
+	// Action is the recovery action: the first step of the recovery ladder
+	// of the failure that the rule matched.
+	// +optional
+	Action string `json:"action,omitempty"`
+
+	// Request is the name of the RemediationRequest of the remediation.
+	// +optional
+	Request string `json:"request,omitempty"`
+
+	// StartTime is when the RemediationRequest was created.
+	// +optional
+	StartTime *metav1.Time `json:"startTime,omitempty"`
 }
 
 // DrainState is the state of the drain of a node.

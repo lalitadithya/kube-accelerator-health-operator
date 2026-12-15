@@ -20,8 +20,9 @@ import (
 
 // The field managers of the sections of the status of the Incidents.
 const (
-	quarantineFieldOwner = "quarantine"
-	drainFieldOwner      = "drainer"
+	quarantineFieldOwner  = "quarantine"
+	drainFieldOwner       = "drainer"
+	remediationFieldOwner = "remediation"
 )
 
 // kubernetesStore keeps the Incidents as Incident objects. It reads them from
@@ -86,6 +87,18 @@ func (s *kubernetesStore) RecordDrain(
 	return s.applyStatus(ctx, incident, drainFieldOwner, &v1alpha1.IncidentStatus{
 		Conditions: []metav1.Condition{condition},
 		Drain:      drain,
+	})
+}
+
+// RecordRemediation applies the remediation section and the condition
+// Remediated, as RecordQuarantine does.
+func (s *kubernetesStore) RecordRemediation(
+	ctx context.Context, incident *v1alpha1.Incident, remediation *v1alpha1.RemediationStatus,
+	condition metav1.Condition,
+) error {
+	return s.applyStatus(ctx, incident, remediationFieldOwner, &v1alpha1.IncidentStatus{
+		Conditions:  []metav1.Condition{condition},
+		Remediation: remediation,
 	})
 }
 

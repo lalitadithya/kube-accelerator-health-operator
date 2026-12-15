@@ -310,6 +310,40 @@ spec:
                     type: array
                     x-kubernetes-list-type: atomic
                 type: object
+              remediation:
+                description: Remediation is the remediation of the node.
+                properties:
+                  action:
+                    description: |-
+                      Action is the recovery action: the first step of the recovery ladder
+                      of the failure that the rule matched.
+                    type: string
+                  request:
+                    description: Request is the name of the RemediationRequest of
+                      the remediation.
+                    type: string
+                  ruleSet:
+                    description: |-
+                      RuleSet is the rule of the RemediationPolicies that decided the
+                      remediation: the name of the policy and of the rule, such as
+                      gpu-nodes/default. It is empty when no rule matched.
+                    type: string
+                  startTime:
+                    description: StartTime is when the RemediationRequest was created.
+                    format: date-time
+                    type: string
+                  state:
+                    description: State is Pending, Running, Succeeded, Failed or Stopped.
+                    enum:
+                    - Pending
+                    - Running
+                    - Succeeded
+                    - Failed
+                    - Stopped
+                    type: string
+                required:
+                - state
+                type: object
             type: object
         type: object
     served: true

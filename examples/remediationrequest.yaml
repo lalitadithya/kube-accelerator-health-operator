@@ -1,0 +1,30 @@
+# A RemediationRequest, as the remediation stage creates it for the node of the
+# Incident gpu-node-17, with the status that a remediation plugin reports when
+# it has rebooted the node. The core names it after the Incident and the
+# attempt, a1 for the first step of the recovery ladder, and the Incident
+# controls it. kubectl apply ignores the status.
+apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+kind: RemediationRequest
+metadata:
+  name: gpu-node-17-a1
+spec:
+  impactSelector:
+    kind: Node
+    match: gpu-node-17
+  recoveryAction: REBOOT
+  # The parameters of the rule of the RemediationPolicies that decided the
+  # remediation.
+  parameters:
+    force: "false"
+status:
+  conditions:
+  - type: Accepted
+    status: "True"
+    reason: Accepted
+    message: Rebooting the node
+    lastTransitionTime: "2026-12-15T10:30:00Z"
+  - type: Succeeded
+    status: "True"
+    reason: Rebooted
+    message: The node rebooted, and is Ready
+    lastTransitionTime: "2026-12-15T10:34:00Z"

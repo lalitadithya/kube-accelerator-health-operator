@@ -29,6 +29,7 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&DrainPolicy{}, &DrainPolicyList{},
 		&DrainRequest{}, &DrainRequestList{},
 		&RemediationPolicy{}, &RemediationPolicyList{},
+		&RemediationRequest{}, &RemediationRequestList{},
 	)
 	metav1.AddToGroupVersion(scheme, GroupVersion)
 

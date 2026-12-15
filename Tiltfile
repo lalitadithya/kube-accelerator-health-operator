@@ -46,12 +46,14 @@ k8s_yaml(helm(
 ))
 
 # The CRDs of the chart: the Incident, the policies of the quarantine, the
-# drain and the remediation stages, and the DrainRequest of the drain plugins.
+# drain and the remediation stages, the DrainRequest of the drain plugins, and
+# the RemediationRequest of the remediation plugins.
 k8s_resource(
     new_name='crds',
     objects=[
         '%s.accelerator-health.node.x-k8s.io:customresourcedefinition' % plural
-        for plural in ['incidents', 'quarantinepolicies', 'drainpolicies', 'drainrequests', 'remediationpolicies']
+        for plural in ['incidents', 'quarantinepolicies', 'drainpolicies', 'drainrequests', 'remediationpolicies',
+                       'remediationrequests']
     ],
 )
 
