@@ -1,0 +1,115 @@
+# A ValidationRequest, as a cluster admin creates it, with the status that the
+# core and the plugin gpu.example.com report. It runs collective-test of
+# validationtest.yaml on the nodes of the rack rack-10, with fault
+# localization. The rack failed, so the core divided it by sub-rack: sub-rack-a
+# passed and sub-rack-b failed. A sub-rack has two nodes, the minimum of the
+# test, so the search ended at sub-rack-b. kubectl apply ignores the status.
+apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+kind: ValidationRequest
+metadata:
+  name: rack-10-validation
+spec:
+  targets:
+  - selector:
+      kind: NodeGroup
+      match: example.com/rack=rack-10
+  tests:
+  - collective-test
+  trigger: OnDemand
+  publishIncident: false
+  localizeFaults: true
+  localizeBy:
+  - example.com/sub-rack
+status:
+  phase: Failed
+  startTime: "2026-12-15T10:00:00Z"
+  completionTime: "2026-12-15T10:41:00Z"
+  testGroups:
+  # The run on the rack. The plugin prepared the interconnect domain of the
+  # rack, and released it after the test pods exited.
+  - name: collective-test-rack-10
+    target: example.com/rack=rack-10
+    tests:
+    - collective-test
+    nodes:
+    - gpu-node-05
+    - gpu-node-06
+    - gpu-node-07
+    - gpu-node-08
+    phase: Failed
+    attempts:
+    - objectName: rack-10-validation-collective-test-rack-10-1
+      phase: Failed
+      failureReason: TestFailed
+      startTime: "2026-12-15T10:01:00Z"
+      endTime: "2026-12-15T10:14:00Z"
+    conditions:
+    - type: EnvironmentReady
+      status: "True"
+      reason: Ready
+      message: Created the compute domain rack-10-domain
+      lastTransitionTime: "2026-12-15T10:00:30Z"
+    - type: EnvironmentReleased
+      status: "True"
+      reason: Released
+      message: Deleted the compute domain rack-10-domain
+      lastTransitionTime: "2026-12-15T10:14:30Z"
+    patch:
+      spec:
+        containers:
+        - name: test
+          env:
+          - name: COMPUTE_DOMAIN
+            value: rack-10-domain
+  # The runs of fault localization, one for each sub-rack. The plugin also
+  # prepared and released a domain for each sub-rack: the conditions and the
+  # patch of these runs are left out here.
+  - name: collective-test-sub-rack-a
+    target: example.com/rack=rack-10
+    tests:
+    - collective-test
+    nodes:
+    - gpu-node-05
+    - gpu-node-06
+    phase: Succeeded
+    attempts:
+    - objectName: rack-10-validation-collective-test-sub-rack-a-1
+      phase: Succeeded
+      startTime: "2026-12-15T10:16:00Z"
+      endTime: "2026-12-15T10:27:00Z"
+  - name: collective-test-sub-rack-b
+    target: example.com/rack=rack-10
+    tests:
+    - collective-test
+    nodes:
+    - gpu-node-07
+    - gpu-node-08
+    phase: Failed
+    attempts:
+    - objectName: rack-10-validation-collective-test-sub-rack-b-1
+      phase: Failed
+      failureReason: TestFailed
+      failedNodes:
+      - gpu-node-07
+      - gpu-node-08
+      startTime: "2026-12-15T10:28:00Z"
+      endTime: "2026-12-15T10:40:00Z"
+  results:
+  - target: example.com/rack=rack-10
+    test: collective-test
+    outcome: Failed
+    metrics:
+      busbw_gbps: "251.7"
+  - target: example.com/sub-rack=sub-rack-a
+    test: collective-test
+    outcome: Passed
+    metrics:
+      busbw_gbps: "438.2"
+  # The sub-group at fault.
+  - target: example.com/sub-rack=sub-rack-b
+    test: collective-test
+    outcome: Failed
+    errorCode: LOW_BANDWIDTH
+    metrics:
+      busbw_gbps: "212.4"
+    message: The bus bandwidth is below the pass criteria

@@ -1,0 +1,94 @@
+# The ValidationTests of the default configuration of the lifecycle-manager of
+# NVSentinel and of its NVCRE overrides (values-nvcre.yaml), and the
+# representative test of the design document. The comments name the NVSentinel
+# settings that each part replaces.
+#
+# dcgm-diag-test: the test dcgm-diag-test of the provider k8s-job-provider. The
+# core runs the template, a Job, on each node. The template replaces the Go
+# template k8s-job-template.yaml, and the image and the command of the test.
+apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+kind: ValidationTest
+metadata:
+  name: dcgm-diag-test
+spec:
+  template:
+    apiVersion: batch/v1
+    kind: Job
+    # The core sets the name, the namespace, the node of the run, and
+    # activeDeadlineSeconds from the timeout.
+    spec:
+      backoffLimit: 0
+      template:
+        spec:
+          restartPolicy: Never
+          # The test runs on a quarantined node, so it tolerates the NoExecute
+          # taints, as k8s-job-template.yaml does.
+          tolerations:
+          - operator: Exists
+            effect: NoExecute
+          containers:
+          - name: test
+            image: nvcr.io/nvidia/cloud-native/dcgm:4.7.0-ubuntu24.04
+            command:
+            - sh
+            - -c
+            - |
+              # One DCGM Service exists per cluster: nvidia-dcgm-dra in GPU
+              # Operator GPUCluster (DRA) mode, nvidia-dcgm otherwise. Use the
+              # first name that resolves.
+              for h in nvidia-dcgm-dra.gpu-operator.svc nvidia-dcgm.gpu-operator.svc; do
+                getent hosts "$h" >/dev/null 2>&1 && exec dcgmi diag --host "$h:5555" --run 2 --json
+              done
+              # Without a hostengine, the test cannot tell: exit 2 gives the
+              # outcome Unknown.
+              echo "no DCGM hostengine Service resolved" >&2
+              exit 2
+  # supportsBatchingNodes: false, minimumNodesPerBatch: 1 and
+  # batchFailurePolicy: fail of the test.
+  minimumNodesPerBatch: 1
+  batchFailurePolicy: Fail
+  # timeoutSeconds: 1800 and retries: 5 of the provider.
+  timeout: 30m
+  retries: 5
+---
+# nccl-all-reduce: the test nccl-all-reduce of the provider nvcre-provider. The
+# NVCRE plugin runs it with its own Certification resources, so the test has
+# no template. passIf replaces bandwidthGBps: "700", and the plugin applies it.
+apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+kind: ValidationTest
+metadata:
+  name: nccl-all-reduce
+spec:
+  plugin: nvcre.nvidia.com
+  passIf: double(status.metrics.busbw_gbps) >= 700.0
+  supportsBatchingNodes: true
+  minimumNodesPerBatch: 2
+  batchFailurePolicy: Ignore
+  # timeoutSeconds: 5400 and retries: 2 of the provider.
+  timeout: 90m
+  retries: 2
+---
+# collective-test: the representative test of the design document. The plugin
+# gpu.example.com prepares the interconnect domain of each node group, and adds
+# its patch to the test pods. The core runs the template in that domain, and
+# applies passIf to the result that the test writes.
+apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+kind: ValidationTest
+metadata:
+  name: collective-test
+spec:
+  plugin: gpu.example.com
+  template:
+    apiVersion: batch/v1
+    kind: Job
+    spec:
+      backoffLimit: 0
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+          - name: test
+            image: registry.example.com/collective-test:1.0
+  passIf: double(status.metrics.busbw_gbps) >= 400.0
+  supportsBatchingNodes: true
+  minimumNodesPerBatch: 2

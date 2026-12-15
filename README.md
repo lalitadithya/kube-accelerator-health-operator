@@ -45,6 +45,7 @@ The router receives incidents through the `IncidentServiceV1` API in
   of a failure. It does not apply a time limit to a RemediationRequest.
 - This project has no remediation plugin, and no component tests a node after
   its repair.
+- No component runs the tests of a ValidationRequest.
 - No component removes a quarantine. To return a node to service, uncordon the
   node manually.
 
@@ -62,8 +63,10 @@ version `v1alpha1`. The Go types are in [`apis/v1alpha1`](apis/v1alpha1). The
 | `DrainRequest` | [`drainrequest.yaml`](examples/drainrequest.yaml) | A request to a drain plugin, such as the Slinky drainer, to drain a node. |
 | `RemediationPolicy` | [`remediationpolicy.yaml`](examples/remediationpolicy.yaml) | Which nodes to repair, and the tests that a node must pass before it returns to service. |
 | `RemediationRequest` | [`remediationrequest.yaml`](examples/remediationrequest.yaml) | One repair attempt on a node. A remediation plugin does the repair. |
+| `ValidationTest` | [`validationtest.yaml`](examples/validationtest.yaml) | A test that runs a workload on a node or a group of nodes to find failures. |
+| `ValidationRequest` | [`validationrequest.yaml`](examples/validationrequest.yaml) | A request to run tests on nodes and groups of nodes, and the results of the tests. |
 
-The examples of the policies use the default configuration of
+The examples of the policies and of the tests use the default configuration of
 [NVSentinel](https://github.com/NVIDIA/NVSentinel).
 
 The controllers read their policies only when they start. After you change a
