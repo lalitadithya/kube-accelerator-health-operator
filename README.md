@@ -1,88 +1,140 @@
 # kube-accelerator-health-operator
 
-Kubernetes Operator for managing accelerator health.
+> [!CAUTION]
+> Do not use this prototype in production. AI tools generated the code and the
+> documentation of this prototype.
 
-The router is the entry point of the accelerator health pipeline: knowledge
-plugins report incidents to it over gRPC, with the `IncidentServiceV1` API of
-[`proto/v1/incident.proto`](proto/v1/incident.proto). It writes the incidents of
-each node to the `Incident` of the node: a cluster-scoped
-`accelerator-health.node.x-k8s.io/v1alpha1` resource, defined in
-[`apis/v1alpha1`](apis/v1alpha1), and named after the node.
+This project is a prototype of a common health and remediation pipeline for
+accelerators, such as GPUs, in Kubernetes. When a node fails, the pipeline
+quarantines the node, moves the workloads off the node, and asks for a repair.
 
-This prototype supports only node faults. The `impact` of an incident has the
-`componentKind` `node`, and its identifier (`name`, `id` or `label`) is the node
-name. The router rejects a batch with any other impact with `InvalidArgument`.
+## How it works
+
+The pipeline has four components:
+
+1. The **router** receives incidents from health checks through a gRPC API. An
+   incident shows that a node failed, and it gives the steps to repair the
+   node. The router writes the incidents of each node to an `Incident`
+   resource. The `Incident` has the name of the node.
+2. The **quarantine controller** uses the rules of the QuarantinePolicies to
+   quarantine the failed node. For example, it cordons the node. Then no new
+   pods start on the node.
+3. The **drainer** uses the rules of the DrainPolicies to move the workloads
+   off the quarantined node.
+4. The **remediation controller** uses the rules of the RemediationPolicies to
+   ask for a repair of the drained node. It creates a RemediationRequest. A
+   remediation plugin does the repair, for example a reboot.
+
+The quarantine controller, the drainer, and the remediation controller record
+their progress in the status of the `Incident`.
+
+The router receives incidents through the `IncidentServiceV1` API in
+[`proto/v1/incident.proto`](proto/v1/incident.proto).
+
+## Limits of the prototype
+
+- The pipeline accepts only failures of a full node. It does not accept
+  failures of a device or of a group of nodes.
+- The router accepts an incident only when its impact identifies a node. The
+  `componentKind` must be `node`, and the identifier must be the node name. If
+  a batch contains another impact, the router rejects the full batch with the
+  error `InvalidArgument`.
+- The drainer cannot use the drain modes `EvictionRequest` and `External`, or
+  `podScope: DevicePods`.
+- The remediation controller uses only the first step of the recovery ladder
+  of a failure. It does not apply a time limit to a RemediationRequest.
+- This project has no remediation plugin, and no component tests a node after
+  its repair.
+- No component removes a quarantine. To return a node to service, uncordon the
+  node manually.
 
 ## API
 
-The custom resources of the pipeline are in [`apis/v1alpha1`](apis/v1alpha1),
-in the group `accelerator-health.node.x-k8s.io`. [`examples`](examples) has an
-example of each:
+The custom resources are in the API group `accelerator-health.node.x-k8s.io`,
+version `v1alpha1`. The Go types are in [`apis/v1alpha1`](apis/v1alpha1). The
+[`examples`](examples) folder has an example of each resource:
 
-| Kind | Example | What it is |
+| Kind | Example | Purpose |
 | --- | --- | --- |
-| `Incident` | [`incident.yaml`](examples/incident.yaml) | The open failures of a node, which the router writes |
-| `QuarantinePolicy` | [`quarantinepolicy.yaml`](examples/quarantinepolicy.yaml) | How a failed node is kept from new workloads, and the circuit breakers that limit the quarantines |
-| `DrainPolicy` | [`drainpolicy.yaml`](examples/drainpolicy.yaml) | How the workloads leave a quarantined node |
-| `DrainRequest` | [`drainrequest.yaml`](examples/drainrequest.yaml) | The drain of a node by a drain plugin, such as the Slinky drainer |
-| `RemediationPolicy` | [`remediationpolicy.yaml`](examples/remediationpolicy.yaml) | Which nodes are remediated, and the tests that they pass before they return to service |
-| `RemediationRequest` | [`remediationrequest.yaml`](examples/remediationrequest.yaml) | One remediation attempt on a node, which a remediation plugin performs |
+| `Incident` | [`incident.yaml`](examples/incident.yaml) | The open failures of a node. The router writes it. |
+| `QuarantinePolicy` | [`quarantinepolicy.yaml`](examples/quarantinepolicy.yaml) | How to prevent new workloads on a failed node, and the circuit breakers that limit the number of quarantines. |
+| `DrainPolicy` | [`drainpolicy.yaml`](examples/drainpolicy.yaml) | How to move the workloads off a quarantined node. |
+| `DrainRequest` | [`drainrequest.yaml`](examples/drainrequest.yaml) | A request to a drain plugin, such as the Slinky drainer, to drain a node. |
+| `RemediationPolicy` | [`remediationpolicy.yaml`](examples/remediationpolicy.yaml) | Which nodes to repair, and the tests that a node must pass before it returns to service. |
+| `RemediationRequest` | [`remediationrequest.yaml`](examples/remediationrequest.yaml) | One repair attempt on a node. A remediation plugin does the repair. |
 
-The policy examples are the default configuration of NVSentinel. The quarantine
-controller reads the QuarantinePolicies, the drainer the DrainPolicies, and the
-remediation controller the RemediationPolicies.
+The examples of the policies use the default configuration of
+[NVSentinel](https://github.com/NVIDIA/NVSentinel).
+
+The controllers read their policies only when they start. After you change a
+policy, restart the controller that uses the policy.
 
 ## Development environment
 
-The development environment is a [kind](https://kind.sigs.k8s.io/) cluster
-with one control plane node and two worker nodes.
-[Tilt](https://tilt.dev/) builds the images and deploys:
+The development environment is a [kind](https://kind.sigs.k8s.io/) cluster with
+one control plane node and two worker nodes. [Tilt](https://tilt.dev/) builds
+the images and deploys these components:
 
-- the router, the quarantine controller, the drainer and the remediation
-  controller, on the control plane node, with the Helm chart in
-  [`deploy/kube-accelerator-health-operator`](deploy/kube-accelerator-health-operator).
-  The quarantine controller quarantines the node of an Incident as the
-  QuarantinePolicies say, the drainer drains it as the DrainPolicies say, and
-  the remediation controller remediates it as the RemediationPolicies say, with
-  a RemediationRequest that a remediation plugin performs;
-- a health check client, on each worker node, from
-  [`test/health-check-client`](test/health-check-client). It reports the
-  incident in an annotation of its node to the router.
+- The router, the quarantine controller, the drainer, and the remediation
+  controller. They operate on the control plane node. The Helm chart in
+  [`deploy/kube-accelerator-health-operator`](deploy/kube-accelerator-health-operator)
+  deploys them.
+- A health check client on each worker node, from
+  [`test/health-check-client`](test/health-check-client). The client reads an
+  annotation on its node, and sends the incident in the annotation to the
+  router.
 
 ### Prerequisites
 
-[Docker](https://docs.docker.com/get-docker/),
-[kind](https://kind.sigs.k8s.io/), [ctlptl](https://github.com/tilt-dev/ctlptl),
-[Tilt](https://tilt.dev/), [Helm](https://helm.sh/) and
-[kubectl](https://kubernetes.io/docs/tasks/tools/).
+Install these tools:
 
-### Bring it up
+- [Docker](https://docs.docker.com/get-docker/)
+- [kind](https://kind.sigs.k8s.io/)
+- [ctlptl](https://github.com/tilt-dev/ctlptl)
+- [Tilt](https://tilt.dev/)
+- [Helm](https://helm.sh/)
+- [kubectl](https://kubernetes.io/docs/tasks/tools/)
+
+### Start the environment
+
+Start the environment:
 
 ```bash
 make dev-env
 ```
 
-This creates the cluster `kind-accelerator-health` with a local registry,
-switches the kubectl context to it, and starts Tilt. The Tilt UI is at
-<http://localhost:10350>, and the gRPC API of the router is forwarded to
-`localhost:50051`. Tilt rebuilds and redeploys on every change.
+This command creates the kind cluster `kind-accelerator-health` and a local
+image registry. It sets the kubectl context to the cluster, and it starts Tilt.
 
-Tilt deploys only to `kind-accelerator-health`, whatever kubectl context is
-current.
+The Tilt UI is at <http://localhost:10350>. Tilt forwards the gRPC API of the
+router to `localhost:50051`. When you change the code, Tilt builds and deploys
+the components again.
 
-### Walk through a node failure
+> [!NOTE]
+> Tilt deploys only to the cluster `kind-accelerator-health`. It does not use
+> other kubectl contexts.
 
-This walk-through fails the worker node `accelerator-health-worker`, which runs
-a workload. The router writes the failure to the Incident of the node, the
-quarantine controller cordons the node, the drainer evicts the workload, which
-its Deployment starts again on `accelerator-health-worker2`, and the
-remediation controller asks a remediation plugin to reboot the node.
+### Simulate a node failure
+
+In this procedure, you simulate a failure of the worker node
+`accelerator-health-worker`. A workload operates on this node. These events
+occur:
+
+1. The router writes the failure to the `Incident` of the node.
+2. The quarantine controller cordons the node.
+3. The drainer evicts the workload. The Deployment of the workload starts a new
+   pod on `accelerator-health-worker2`.
+4. The remediation controller asks a remediation plugin to reboot the node.
 
 #### 1. Apply the policies
 
-The quarantine controller, the drainer and the remediation controller read
-their policies when they start, as NVSentinel reads its configuration. Apply
-the example policies, restart the controllers, and wait for the new pods:
+The controllers read their policies only when they start. For this reason, you
+must restart the controllers after you apply the policies.
+
+1. Apply the example policies.
+2. Restart the quarantine controller, the drainer, and the remediation
+   controller.
+3. Wait until the new pods are ready.
 
 ```bash
 kubectl apply -f examples/quarantinepolicy.yaml -f examples/drainpolicy.yaml -f examples/remediationpolicy.yaml
@@ -90,21 +142,29 @@ kubectl -n kube-accelerator-health-operator rollout restart deployment/quarantin
 kubectl -n kube-accelerator-health-operator rollout status deployment/quarantine deployment/drainer deployment/remediation
 ```
 
-Wait for the rollout before you send the fault: a drainer or a remediation
-controller that started before its policy stops the drain, or the remediation,
-of every node. A controller does not start when a rule of its policies does not
-compile, or uses what it does not support yet: the drain modes
-`EvictionRequest` and `External`, and `podScope: DevicePods`. Its log names the
-policy and the rule.
+> [!IMPORTANT]
+> Wait until the restart is complete before you send a fault. A drainer or a
+> remediation controller that started before its policy existed does not drain
+> or repair a node.
+
+If a rule of a policy is not correct, the controller does not start. The log of
+the controller shows the policy and the rule.
 
 #### 2. Create a workload
 
-Each rule of the DrainPolicy selects a pool of nodes, and drains it with its own
-pod policies. The rule `training` evicts at once the pods of the namespaces
-`training-*` with the label `example.com/drain-mode: immediate`. On the other
-nodes, the rule `default` waits for the pods to finish, as NVSentinel does by
-default. Put the node in the pool `training`, and run a workload there that
-sleeps:
+The DrainPolicy has a rule for each pool of nodes. Each rule has its own pod
+policies:
+
+- The rule `training` immediately evicts the pods that have the label
+  `example.com/drain-mode: immediate` in the namespaces `training-*`.
+- The rule `default` applies to the other nodes. It waits until the pods stop.
+  This is the default behavior of NVSentinel.
+
+Do these steps:
+
+1. Add the node to the pool `training`.
+2. Create a namespace, and a Deployment that starts the `sleep` command.
+3. Wait until the pod of the Deployment is ready.
 
 ```bash
 kubectl label node accelerator-health-worker example.com/pool=training
@@ -146,43 +206,55 @@ EOF
 kubectl -n training-demo rollout status deployment/sleep
 ```
 
-The pod of the workload prefers the nodes of the pool `training`, so it runs on
-`accelerator-health-worker`.
+The Deployment has a node affinity for the pool `training`. For this reason,
+its pod starts on `accelerator-health-worker`.
 
 #### 3. Send a fault
 
-Watch the node, and the pods of the workload, each in a terminal of its own:
+1. Open two more terminals.
+2. In the first terminal, monitor the node:
 
-```bash
-kubectl get node accelerator-health-worker -w
-```
+   ```bash
+   kubectl get node accelerator-health-worker -w
+   ```
 
-```bash
-kubectl -n training-demo get pods -o wide -w
-```
+3. In the second terminal, monitor the pods of the workload:
 
-Then annotate the node with an incident, as the JSON of an `Incident` of the
-`IncidentServiceV1` API. The health check client on the node reports it to the
-router each time the annotation changes. This incident is critical, and
-suggests a reboot of the node as its remediation:
+   ```bash
+   kubectl -n training-demo get pods -o wide -w
+   ```
 
-```bash
-kubectl annotate node accelerator-health-worker --overwrite \
-  health-check-client/incident='{"reason":"DeviceFellOffBus","status":"CRITICAL","recoveryLadder":[{"scope":"NODE","suggestedAction":"REBOOT"}]}'
-```
+4. Add an incident annotation to the node:
 
-An incident without an `agent` is reported with the agent
-`health-check-client`, and an incident without an `impact` as a fault of its
-node: `{"scope":"NODE","componentKind":"node","name":"<node>"}`.
+   ```bash
+   kubectl annotate node accelerator-health-worker --overwrite \
+     health-check-client/incident='{"reason":"DeviceFellOffBus","status":"CRITICAL","recoveryLadder":[{"scope":"NODE","suggestedAction":"REBOOT"}]}'
+   ```
 
-#### 4. Watch the quarantine
+The annotation contains an incident in JSON format. The format is the
+`Incident` message of the `IncidentServiceV1` API. This incident is critical.
+Its recovery ladder has one step: a reboot of the node.
 
-Within seconds, the node is `Ready,SchedulingDisabled`. The router wrote the
-incident to the Incident of the node as a `NodeFailed` entry, which lists the
-reasons of the open faults; a `WARNING` incident would be a `NodeDegraded`
-entry. The rule `fatal-failures` of the QuarantinePolicy matches the entry, so
-the quarantine controller cordoned the node, and recorded the quarantine in the
-status of the Incident:
+When the annotation changes, the health check client on the node sends the
+incident to the router. If the incident has no `agent`, the client uses the
+agent `health-check-client`. If the incident has no `impact`, the client uses
+the node as the impact:
+`{"scope":"NODE","componentKind":"node","name":"<node>"}`.
+
+#### 4. Monitor the quarantine
+
+After some seconds, the status of the node changes to
+`Ready,SchedulingDisabled`. These events occur:
+
+- The router writes the incident to the `Incident` of the node, as an entry of
+  the type `NodeFailed`. A `WARNING` incident gives an entry of the type
+  `NodeDegraded`.
+- The rule `fatal-failures` of the QuarantinePolicy matches the entry. As a
+  result, the quarantine controller cordons the node.
+- The quarantine controller records the quarantine in the status of the
+  `Incident`.
+
+Show the `Incident`:
 
 ```bash
 kubectl get incident accelerator-health-worker -o yaml
@@ -221,16 +293,23 @@ status:
     cordoned: true
 ```
 
-The drain started with the quarantine. The rule `training` decided it, once:
-it has the highest priority of the rules of the DrainPolicy that match the node.
+The drain starts immediately after the quarantine. The rule `training` of the
+DrainPolicy controls the drain. This rule has the highest priority of the rules
+that match the node.
 
-#### 5. Watch the eviction
+#### 5. Monitor the eviction
 
-The drainer evicted the pod of the workload at once: its watch shows it
-`Terminating`, and a new pod of the Deployment `Running` on
-`accelerator-health-worker2`. `sleep` does not stop on the SIGTERM of the
-eviction, so the pod stops at the end of its grace period, 30 seconds later.
-The drainer then records the end of the drain, about a minute after the fault:
+The drainer evicts the pod of the workload immediately. In the second terminal,
+you see these changes:
+
+- The pod on `accelerator-health-worker` changes to `Terminating`.
+- A new pod of the Deployment starts on `accelerator-health-worker2`.
+
+The `sleep` command does not stop when it gets the signal SIGTERM. For this
+reason, the pod stops at the end of its grace period, after 30 seconds.
+
+Wait until the drainer records the end of the drain. The drain ends
+approximately one minute after the fault.
 
 ```bash
 kubectl wait incident/accelerator-health-worker --for=condition=Drained --timeout=5m
@@ -241,14 +320,19 @@ kubectl get incident accelerator-health-worker -o jsonpath='{.status.drain}{"\n"
 {"ruleSet":"gpu-nodes/training","startTime":"2026-12-15T10:13:36Z","state":"Succeeded"}
 ```
 
-#### 6. Watch the remediation
+#### 6. Monitor the remediation
 
-Once the node is drained, the remediation controller decides its remediation.
-The rules of the RemediationPolicy read the failure and the node, and the rule
-with the highest priority that matches decides: here `post-reboot-validation`,
-which matches a failure whose recovery ladder reboots the node. The controller
-creates a RemediationRequest with the first step of the ladder, `REBOOT`, for a
-remediation plugin, and the remediation runs:
+After the drain, the remediation controller selects the repair for the node:
+
+1. It compares the failure and the node with the rules of the
+   RemediationPolicy.
+2. It uses the rule with the highest priority that matches. In this procedure,
+   the rule is `post-reboot-validation`. This rule matches a failure with a
+   reboot in its recovery ladder.
+3. The controller creates a RemediationRequest for the first step of the
+   recovery ladder: `REBOOT`.
+
+Show the RemediationRequest after the remediation starts:
 
 ```bash
 kubectl wait incident/accelerator-health-worker --for=jsonpath='{.status.remediation.state}'=Running --timeout=1m
@@ -260,9 +344,12 @@ NAME                           ENTITY                      ACTION   ACCEPTED   S
 accelerator-health-worker-a1   accelerator-health-worker   REBOOT                          20s
 ```
 
-While the request runs, the Incident reports `Remediated` as `False`, with the
-reason `InProgress`. No remediation plugin runs in the development environment,
-so act as one: accept the request, and report that the reboot succeeded:
+While the request is in progress, the condition `Remediated` of the `Incident`
+is `False`, with the reason `InProgress`.
+
+The development environment has no remediation plugin. For this reason, you
+must do the work of the plugin. Set the conditions of the request to show that
+the plugin accepted the request, and that the reboot is complete:
 
 ```bash
 kubectl patch remediationrequest accelerator-health-worker-a1 --subresource=status --type=merge -p "$(cat <<EOF
@@ -282,7 +369,8 @@ EOF
 )"
 ```
 
-The controller records the end of the remediation:
+The remediation controller records the end of the remediation. Show the
+`Incident`:
 
 ```bash
 kubectl wait incident/accelerator-health-worker --for=condition=Remediated --timeout=1m
@@ -318,14 +406,16 @@ status:
     state: Succeeded
 ```
 
-A request that the plugin refuses, with `Accepted` set to `False`, or whose
-action fails, with `Succeeded` set to `False`, fails the remediation: the
-controller runs only the first step of the recovery ladder yet.
+If the plugin does not accept the request, it sets `Accepted` to `False`. If the
+action fails, the plugin sets `Succeeded` to `False`. If one of these occurs,
+the remediation fails. The remediation controller does not try the next step of
+the recovery ladder.
 
-The node stays cordoned: no stage validates the node after its remediation and
-lifts the quarantine yet. The rule `post-reboot-validation` names the tests
-that the node will pass first. The logs of the router, the quarantine
-controller, the drainer and the remediation controller:
+The node remains cordoned. No component tests the node after the repair, and
+no component removes the quarantine. The rule `post-reboot-validation`
+gives the tests that the node must pass before it returns to service.
+
+Show the logs of the components:
 
 ```bash
 kubectl -n kube-accelerator-health-operator logs deploy/router
@@ -334,11 +424,15 @@ kubectl -n kube-accelerator-health-operator logs deploy/drainer
 kubectl -n kube-accelerator-health-operator logs deploy/remediation
 ```
 
-#### Start over
+#### Do the procedure again
 
-To walk through it again from step 2, remove the annotation and the Incident,
-which takes its RemediationRequest with it, uncordon the node, and remove the
-workload:
+To do the procedure again from step 2, do these steps:
+
+1. Remove the incident annotation from the node.
+2. Delete the `Incident`. This also deletes its RemediationRequest.
+3. Uncordon the node.
+4. Remove the node from the pool `training`.
+5. Delete the namespace of the workload.
 
 ```bash
 kubectl annotate node accelerator-health-worker health-check-client/incident-
@@ -348,26 +442,28 @@ kubectl label node accelerator-health-worker example.com/pool-
 kubectl delete namespace training-demo
 ```
 
-### Tear it down
+### Delete the environment
+
+Delete the cluster and all of the components in it:
 
 ```bash
 make dev-env-clean
 ```
 
-This deletes the cluster with everything in it. The registry stays, so that
-other ctlptl clusters can share it.
+This command does not delete the local image registry. Other ctlptl clusters
+can use the registry.
 
 ### Make targets
 
 | Target | What it does |
 | --- | --- |
-| `make dev-env` | Create the cluster and start Tilt |
-| `make dev-env-clean` | Delete the cluster, with everything that Tilt deployed in it |
-| `make cluster-create` | Create the cluster and its registry, and switch the kubectl context to the cluster |
-| `make cluster-delete` | Delete the cluster. The registry stays |
-| `make tilt-up` | Build and deploy, then redeploy on every change |
-| `make tilt-down` | Delete what Tilt deployed |
-| `make tilt-ci` | Build and deploy once, and wait until everything is ready |
-| `make gen` | Generate the Go code of `proto/v1/incident.proto`, and the deepcopy functions and the CRDs of the API types |
-| `make deepcopy` | Generate the deepcopy functions of the API types in `apis/` with controller-gen |
-| `make crds` | Generate the CRDs of the API types in `apis/` into `deploy/kube-accelerator-health-operator/crds`, which Helm installs before the chart |
+| `make dev-env` | Creates the cluster and starts Tilt. |
+| `make dev-env-clean` | Deletes the cluster and all of the components that Tilt deployed. |
+| `make cluster-create` | Creates the cluster and its image registry. Sets the kubectl context to the cluster. |
+| `make cluster-delete` | Deletes the cluster. It does not delete the registry. |
+| `make tilt-up` | Builds and deploys the components. Deploys them again after each change. |
+| `make tilt-down` | Deletes the components that Tilt deployed. |
+| `make tilt-ci` | Builds and deploys the components one time. Waits until all of the components are ready. |
+| `make gen` | Generates the Go code for `proto/v1/incident.proto`, the deepcopy functions, and the CRDs. |
+| `make deepcopy` | Generates the deepcopy functions of the API types in `apis/` with controller-gen. |
+| `make crds` | Generates the CRDs of the API types in `apis/` into `deploy/kube-accelerator-health-operator/crds`. Helm installs these CRDs before the chart. |
