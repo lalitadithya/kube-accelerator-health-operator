@@ -209,6 +209,57 @@ type IncidentStatus struct {
 	// Remediation is the remediation of the node.
 	// +optional
 	Remediation *RemediationStatus `json:"remediation,omitempty"`
+
+	// Revalidation is the validation of the node after its remediation.
+	// +optional
+	Revalidation *RevalidationStatus `json:"revalidation,omitempty"`
+}
+
+// RevalidationState is the state of the validation of a node after its
+// remediation.
+// +kubebuilder:validation:Enum=Running;Succeeded;Failed
+type RevalidationState string
+
+const (
+	// RevalidationStateRunning is a revalidation whose ValidationRequest
+	// exists, and has not ended.
+	RevalidationStateRunning RevalidationState = "Running"
+	// RevalidationStateSucceeded is a revalidation whose ValidationRequest
+	// succeeded: the node passed the tests. A revalidation with no test
+	// succeeds at once, with no ValidationRequest.
+	RevalidationStateSucceeded RevalidationState = "Succeeded"
+	// RevalidationStateFailed is a revalidation whose ValidationRequest
+	// failed, or is gone.
+	RevalidationStateFailed RevalidationState = "Failed"
+)
+
+// RevalidationStatus is the validation of the node of an Incident after its
+// remediation succeeded: one ValidationRequest with the tests of the rule of
+// the RemediationPolicies that decided the remediation. A rule with no test
+// needs no request: the revalidation succeeds at once. The remediation stage
+// records it with the condition Revalidated, which ends the pipeline of the
+// node. It replaces the validation
+// annotation of the Node of the fault-quarantine of NVSentinel, which creates
+// the ValidationRequest of the node when its quarantine ends.
+type RevalidationStatus struct {
+	// State is Running, Succeeded or Failed.
+	// +required
+	State RevalidationState `json:"state"`
+
+	// Request is the name of the ValidationRequest of the revalidation. It is
+	// empty when the revalidation has no test.
+	// +optional
+	Request string `json:"request,omitempty"`
+
+	// Tests are the ValidationTests of the request.
+	// +kubebuilder:validation:MaxItems=16
+	// +listType=atomic
+	// +optional
+	Tests []string `json:"tests,omitempty"`
+
+	// StartTime is when the ValidationRequest was created.
+	// +optional
+	StartTime *metav1.Time `json:"startTime,omitempty"`
 }
 
 // RemediationState is the state of the remediation of a node.

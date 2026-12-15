@@ -113,9 +113,10 @@ k8s_resource(
     resource_deps=['namespace', 'crds'],
 )
 
-# The lifecycle controller reconciles the ValidationRequests, the new Nodes and
-# the pods of the gangs, and serves the preflight webhook. Its RBAC is deployed
-# with it.
+# The lifecycle controller runs the tests of the ValidationRequests, reconciles
+# the new Nodes and the pods of the gangs, and serves the preflight webhook. Its
+# RBAC is deployed with it: also the aggregated ClusterRole of the custom
+# resources of the test runners, and its RoleBinding in the namespace.
 k8s_resource(
     'lifecycle',
     objects=[
@@ -124,6 +125,8 @@ k8s_resource(
         '%s-lifecycle:clusterrolebinding' % namespace,
         'lifecycle:role',
         'lifecycle:rolebinding',
+        '%s-lifecycle-test-runners:clusterrole' % namespace,
+        'lifecycle-test-runners:rolebinding',
     ],
     resource_deps=['namespace', 'crds'],
 )

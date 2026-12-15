@@ -1,0 +1,163 @@
+package controller
+
+// This file is the validation of a node after its remediation, the Revalidate step of the design document. It is the
+// post-remediation validation of the fault-quarantine of NVSentinel (triggerValidationOnUnquarantine and
+// createValidationRequestIfRequested in reconciler.go). fault-quarantine creates the ValidationRequest when the
+// quarantine session of the node ends after a full drain, with the tests of the validation rule sets that the events
+// of the session matched. The design document revalidates the node when its remediation attempt succeeds, with the
+// tests of the rule of the RemediationPolicies that decided the remediation. The revalidation section of the status of
+// the Incident replaces the validation annotation of the Node, and the condition Revalidated reports the validation.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/klog/v2"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/revalidation"
+)
+
+// revalidate is step 5: the revalidation of a node whose remediation succeeded. A node with no revalidation gets its
+// ValidationRequest, and a Running revalidation reads its request. A revalidation that ended is final: the stage runs
+// only the first step of the recovery ladder yet, so a failed revalidation does not start the next step.
+func (r *Reconciler) revalidate(ctx context.Context, incident *v1alpha1.Incident,
+	remediation *v1alpha1.RemediationStatus) (reconcile.Result, error) {
+	current := incident.Status.Revalidation
+
+	switch {
+	case current == nil:
+		return r.createValidationRequestIfRequested(ctx, incident, remediation)
+	case current.State == v1alpha1.RevalidationStateRunning:
+		return reconcile.Result{}, r.advanceRevalidation(ctx, incident, current)
+	default:
+		return reconcile.Result{}, nil // the revalidation ended
+	}
+}
+
+// createValidationRequestIfRequested creates the ValidationRequest of the revalidation when the rule set that decided
+// the remediation names tests (createValidationRequestIfRequested of fault-quarantine), and records it as Running in
+// the one write of the pass. A rule set with no test gives no request, as fault-quarantine creates no
+// ValidationRequest for a session with no test: the revalidation succeeds at once, with the condition Revalidated
+// True, so that the pipeline of the node ends as after a validation that passed. A recorded rule set that the
+// RemediationPolicies no longer have waits, as a Pending remediation does. recheckBeforeCreate reads the Node and the
+// Incident again before the create, as before the create of a RemediationRequest: a node that lost its quarantine is
+// not tested, because the design document runs a revalidation on a quarantined node only.
+func (r *Reconciler) createValidationRequestIfRequested(ctx context.Context, incident *v1alpha1.Incident,
+	remediation *v1alpha1.RemediationStatus) (reconcile.Result, error) {
+	logger := klog.FromContext(ctx)
+
+	ruleTests, ok := r.policies.Tests(remediation.RuleSet)
+	if !ok {
+		logger.Error(nil, "Recorded rule set is not in the RemediationPolicies", "node", incident.Name,
+			"ruleSet", remediation.RuleSet)
+
+		return waitResult(), nil
+	}
+
+	tests := revalidation.Tests(ruleTests)
+	if len(tests) == 0 {
+		logger.V(2).Info("The rule set names no test: the revalidation succeeds with no ValidationRequest",
+			"node", incident.Name, "ruleSet", remediation.RuleSet)
+
+		return reconcile.Result{}, r.recordRevalidation(ctx, incident, &v1alpha1.RevalidationStatus{
+			State: v1alpha1.RevalidationStateSucceeded,
+		}, revalidatedCondition(incident, metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
+			fmt.Sprintf("The rule set %s names no test: the node needs no validation", remediation.RuleSet)))
+	}
+
+	if create, result, err := r.recheckBeforeCreate(ctx, incident, "ValidationRequest"); !create || err != nil {
+		return result, err
+	}
+
+	request, err := r.validations.Create(ctx, incident, revalidation.Name(incident.Name), tests)
+	if errors.Is(err, revalidation.ErrRequestOwnerMismatch) {
+		logger.Error(err, "The revalidation waits for the name of its ValidationRequest", "node", incident.Name)
+
+		return waitResult(), nil
+	}
+
+	if err != nil {
+		return reconcile.Result{}, fmt.Errorf("failed to create the ValidationRequest of node %s: %w", incident.Name,
+			err)
+	}
+
+	logger.Info("Created ValidationRequest", "node", incident.Name, "request", request.Name, "tests", tests)
+
+	return reconcile.Result{}, r.recordRevalidation(ctx, incident, &v1alpha1.RevalidationStatus{
+		State:     v1alpha1.RevalidationStateRunning,
+		Request:   request.Name,
+		Tests:     tests,
+		StartTime: new(request.CreationTimestamp),
+	}, revalidatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonInProgress,
+		fmt.Sprintf("Waiting for the ValidationRequest %s to run %s on the node", request.Name,
+			strings.Join(tests, ", "))))
+}
+
+// advanceRevalidation reads the ValidationRequest of a Running revalidation, as advanceRunning reads the
+// RemediationRequest of a Running remediation. A request in progress waits: its next change queues the node. A request
+// that succeeded gives Succeeded, and the condition Revalidated True. A request that failed, or that is gone, gives
+// Failed. The design document then tries the next step of the recovery ladder, and lifts the quarantine after a pass:
+// neither is in the stages yet, so the node stays quarantined.
+func (r *Reconciler) advanceRevalidation(ctx context.Context, incident *v1alpha1.Incident,
+	current *v1alpha1.RevalidationStatus) error {
+	state, message, err := r.validations.State(ctx, incident, current.Request)
+	if err != nil {
+		return err
+	}
+
+	rec := current.DeepCopy()
+
+	var revalidated metav1.Condition
+
+	switch state {
+	case revalidation.StateInProgress:
+		return nil
+	case revalidation.StateSucceeded:
+		rec.State = v1alpha1.RevalidationStateSucceeded
+		revalidated = revalidatedCondition(incident, metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
+			fmt.Sprintf("The node passed %s in the ValidationRequest %s", strings.Join(rec.Tests, ", "),
+				rec.Request))
+	case revalidation.StateFailed, revalidation.StateNotFound:
+		rec.State = v1alpha1.RevalidationStateFailed
+		revalidated = revalidatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonFailed, message)
+	}
+
+	klog.FromContext(ctx).V(2).Info("The ValidationRequest of a revalidation ended", "node", incident.Name,
+		"request", rec.Request, "requestState", state, "state", rec.State)
+
+	return r.recordRevalidation(ctx, incident, rec, revalidated)
+}
+
+// recordRevalidation writes the revalidation section of the Incident and the condition Revalidated, in the one write
+// of the pass.
+func (r *Reconciler) recordRevalidation(ctx context.Context, incident *v1alpha1.Incident,
+	rec *v1alpha1.RevalidationStatus, condition metav1.Condition) error {
+	if err := r.store.RecordRevalidation(ctx, incident, rec, condition); err != nil {
+		return fmt.Errorf("failed to record the revalidation section of node %s: %w", incident.Name, err)
+	}
+
+	return nil
+}
+
+// revalidatedCondition returns the condition Revalidated of the Incident. It keeps the time of the last transition of
+// the condition while its status stays.
+func revalidatedCondition(incident *v1alpha1.Incident, status metav1.ConditionStatus, reason,
+	message string) metav1.Condition {
+	conditions := append([]metav1.Condition(nil), incident.Status.Conditions...)
+
+	meta.SetStatusCondition(&conditions, metav1.Condition{
+		Type:               v1alpha1.ConditionRevalidated,
+		Status:             status,
+		ObservedGeneration: incident.Generation,
+		Reason:             reason,
+		Message:            message,
+	})
+
+	return *meta.FindStatusCondition(conditions, v1alpha1.ConditionRevalidated)
+}

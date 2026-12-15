@@ -23,6 +23,11 @@ const (
 	quarantineFieldOwner  = "quarantine"
 	drainFieldOwner       = "drainer"
 	remediationFieldOwner = "remediation"
+	// revalidationFieldOwner is a field manager of the remediation stage. A
+	// server-side apply removes the fields that its field manager applied
+	// before and leaves out, so the two sections of the stage, which it
+	// writes in different passes, have one field manager each.
+	revalidationFieldOwner = "revalidation"
 )
 
 // kubernetesStore keeps the Incidents as Incident objects. It reads them from
@@ -99,6 +104,18 @@ func (s *kubernetesStore) RecordRemediation(
 	return s.applyStatus(ctx, incident, remediationFieldOwner, &v1alpha1.IncidentStatus{
 		Conditions:  []metav1.Condition{condition},
 		Remediation: remediation,
+	})
+}
+
+// RecordRevalidation applies the revalidation section and the condition
+// Revalidated, as RecordQuarantine does.
+func (s *kubernetesStore) RecordRevalidation(
+	ctx context.Context, incident *v1alpha1.Incident, revalidation *v1alpha1.RevalidationStatus,
+	condition metav1.Condition,
+) error {
+	return s.applyStatus(ctx, incident, revalidationFieldOwner, &v1alpha1.IncidentStatus{
+		Conditions:   []metav1.Condition{condition},
+		Revalidation: revalidation,
 	})
 }
 

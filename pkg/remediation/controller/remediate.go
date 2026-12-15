@@ -40,7 +40,8 @@ var lowPriority = handler.LowPriority
 // only after a drain"): a drain that a rule stopped is never remediated. Step 2 decides the remediation of a node with
 // no decision, records it, and ends the pass: the next pass acts on it, so a crash never acts on a decision that is
 // not recorded. Step 3 creates the RemediationRequest of a Pending remediation, and step 4 reads the request of a
-// Running one. A pass writes the status at most once, at its end.
+// Running one. Step 5 revalidates the node of a remediation that succeeded (see revalidate.go). A pass writes the
+// status at most once, at its end.
 func (r *Reconciler) remediateNode(ctx context.Context, incident *v1alpha1.Incident) (reconcile.Result, error) {
 	if !meta.IsStatusConditionTrue(incident.Status.Conditions, v1alpha1.ConditionQuarantined) {
 		return reconcile.Result{}, nil
@@ -60,6 +61,8 @@ func (r *Reconciler) remediateNode(ctx context.Context, incident *v1alpha1.Incid
 		return r.advancePending(ctx, incident, remediation)
 	case remediation.State == v1alpha1.RemediationStateRunning:
 		return reconcile.Result{}, r.advanceRunning(ctx, incident, remediation)
+	case remediation.State == v1alpha1.RemediationStateSucceeded:
+		return r.revalidate(ctx, incident, remediation)
 	default:
 		return reconcile.Result{}, nil // the remediation ended
 	}
@@ -183,7 +186,7 @@ func (r *Reconciler) advancePending(ctx context.Context, incident *v1alpha1.Inci
 		return waitResult(), nil
 	}
 
-	if create, result, err := r.recheckBeforeCreate(ctx, incident); !create || err != nil {
+	if create, result, err := r.recheckBeforeCreate(ctx, incident, "RemediationRequest"); !create || err != nil {
 		return result, err
 	}
 
@@ -201,17 +204,17 @@ func (r *Reconciler) advancePending(ctx context.Context, incident *v1alpha1.Inci
 	return reconcile.Result{}, r.recordRunning(ctx, incident, remediation, request)
 }
 
-// recheckBeforeCreate reads the Node and the Incident again before the create of a RemediationRequest
-// (recheckBeforeCreate of fault-remediation). It returns false when the pass must not go on to the create.
+// recheckBeforeCreate reads the Node and the Incident again before the create of a request of the kind kind: a
+// RemediationRequest, or the ValidationRequest of a revalidation (recheckBeforeCreate of fault-remediation). It returns
+// false when the pass must not go on to the create.
 //
 // The Node read applies the rule with which the quarantine is lost at an uncordon or an untaint (see quarantineLost).
-// So the remediation waits as Pending, with no request, and the node queues again after waitRequeue. A Node that is
-// gone gets no request.
+// So the node waits with no request, and queues again after waitRequeue. A Node that is gone gets no request.
 //
 // Last, the pass reads the Incident again from the cache (see incidentChangedSince). An end of the quarantine, or a
 // change of the failures, that the cache got during the Node read stops the create. The change queues the node, and
 // the next pass checks again.
-func (r *Reconciler) recheckBeforeCreate(ctx context.Context, incident *v1alpha1.Incident) (create bool,
+func (r *Reconciler) recheckBeforeCreate(ctx context.Context, incident *v1alpha1.Incident, kind string) (create bool,
 	result reconcile.Result, err error) {
 	logger := klog.FromContext(ctx)
 
@@ -226,8 +229,7 @@ func (r *Reconciler) recheckBeforeCreate(ctx context.Context, incident *v1alpha1
 	}
 
 	if lost := quarantineLost(node, incident.Status.Quarantine); lost != "" {
-		logger.Info("The node lost the "+lost+" of its quarantine; "+
-			"the remediation waits with no RemediationRequest", "node", incident.Name)
+		logger.Info("The node lost the "+lost+" of its quarantine; it waits with no "+kind, "node", incident.Name)
 
 		return false, waitResult(), nil
 	}
@@ -238,8 +240,8 @@ func (r *Reconciler) recheckBeforeCreate(ctx context.Context, incident *v1alpha1
 	}
 
 	if changed {
-		logger.V(2).Info("The quarantine or the failures of the node changed during the pass; "+
-			"the remediation waits with no RemediationRequest", "node", incident.Name)
+		logger.V(2).Info("The quarantine or the failures of the node changed during the pass; it waits with no "+
+			kind, "node", incident.Name)
 
 		return false, reconcile.Result{}, nil
 	}

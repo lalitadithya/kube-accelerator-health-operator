@@ -39,7 +39,10 @@ plugin performs. It reads the RemediationPolicies when it starts, and does not
 start when one of their rules does not compile.
 
 It remediates only whole nodes yet, with the first step of the recovery ladder
-of the failure, and records each remediation in the status of its Incident.`,
+of the failure, and records each remediation in the status of its Incident.
+After a remediation succeeds, it revalidates the node: it creates a
+ValidationRequest with the tests of the rule that decided the remediation, and
+records the outcome in the condition Revalidated of the Incident.`,
 
 		// stop printing usage when the command errors
 		SilenceUsage: true,
@@ -126,7 +129,7 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 // CreateControllers registers the controller of the remediation stage with
 // the manager.
 func CreateControllers(config CompletedConfig) error {
-	reconciler := controller.NewReconciler(config.Store, config.Policies, config.Requests,
+	reconciler := controller.NewReconciler(config.Store, config.Policies, config.Requests, config.Validations,
 		config.Manager.GetAPIReader())
 	if err := reconciler.SetupWithManager(config.Manager); err != nil {
 		return fmt.Errorf("failed to set up the %s controller: %w", controller.Name, err)

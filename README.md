@@ -24,6 +24,10 @@ The pipeline has four components:
 4. The **remediation controller** uses the rules of the RemediationPolicies to
    ask for a repair of the drained node. It creates a RemediationRequest. A
    remediation plugin does the repair, for example a reboot.
+5. After the repair, the remediation controller tests the node again. It
+   creates a ValidationRequest with the tests of its rule, and the lifecycle
+   controller runs the tests. If the rule has no tests, the node passes
+   immediately.
 
 The quarantine controller, the drainer, and the remediation controller record
 their progress in the status of the `Incident`.
@@ -54,9 +58,10 @@ The router receives incidents through the `IncidentServiceV1` API in
 - The drainer cannot use the drain modes `EvictionRequest` and `External`, or
   `podScope: DevicePods`.
 - The remediation controller uses only the first step of the recovery ladder
-  of a failure. It does not apply a time limit to a RemediationRequest.
-- This project has no remediation plugin, and no component tests a node after
-  its repair.
+  of a failure. It does not apply a time limit to a RemediationRequest. If the
+  node fails its tests after the repair, the remediation controller does not
+  try the next step.
+- This project has no remediation plugin.
 - The lifecycle controller does not read the LifecyclePolicies, and it does
   not request tests for new nodes. Its webhook server admits all pods without
   changes, and no webhook configuration sends pods to it.
@@ -68,8 +73,8 @@ The router receives incidents through the `IncidentServiceV1` API in
 - The lifecycle controller does not use the fields `publishIncident`,
   `localizeFaults`, and `localizeBy` of a ValidationRequest. A failed test
   does not cause a quarantine.
-- No component removes a quarantine. To return a node to service, uncordon the
-  node manually.
+- No component removes a quarantine, also after the node passes its tests. To
+  return a node to service, uncordon the node manually.
 
 ## API
 
@@ -90,7 +95,10 @@ version `v1alpha1`. The Go types are in [`apis/v1alpha1`](apis/v1alpha1). The
 | `LifecyclePolicy` | [`lifecyclepolicy.yaml`](examples/lifecyclepolicy.yaml) | When to run tests outside of a failure: on idle nodes, on new nodes, and before and after workloads. It also gives the scheduler that groups the pods of a workload. |
 
 The examples of the policies and of the tests use the default configuration of
-[NVSentinel](https://github.com/NVIDIA/NVSentinel).
+[NVSentinel](https://github.com/NVIDIA/NVSentinel). The development environment
+has no GPUs. For this reason,
+[`validationtest-simulated.yaml`](examples/validationtest-simulated.yaml) has a
+simulated `dcgm-diag-test`, which passes immediately.
 
 The policies hold all of the configuration of the pipeline. If a policy does
 not specify an action, the pipeline does not do it. The controllers read their
@@ -155,21 +163,31 @@ occur:
 3. The drainer evicts the workload. The Deployment of the workload starts a new
    pod on `accelerator-health-worker2`.
 4. The remediation controller asks a remediation plugin to reboot the node.
+5. The remediation controller asks the lifecycle controller to test the node
+   again. The node passes the test.
 
 #### 1. Apply the policies
 
 The controllers read their policies only when they start. For this reason, you
 must restart the controllers after you apply the policies.
 
-1. Apply the example policies.
-2. Restart the quarantine controller, the drainer, and the remediation
-   controller.
+The rule `post-reboot-validation` of the RemediationPolicy gives the test
+`dcgm-diag-test`. The node must pass this test after its repair. The
+development environment has no GPUs. For this reason, you apply the simulated
+`dcgm-diag-test` of
+[`validationtest-simulated.yaml`](examples/validationtest-simulated.yaml).
+This test passes immediately. The lifecycle controller reads the
+ValidationTests only when it starts.
+
+1. Apply the example policies, and the simulated test.
+2. Restart the quarantine controller, the drainer, the remediation controller,
+   and the lifecycle controller.
 3. Wait until the new pods are ready.
 
 ```bash
-kubectl apply -f examples/quarantinepolicy.yaml -f examples/drainpolicy.yaml -f examples/remediationpolicy.yaml
-kubectl -n kube-accelerator-health-operator rollout restart deployment/quarantine deployment/drainer deployment/remediation
-kubectl -n kube-accelerator-health-operator rollout status deployment/quarantine deployment/drainer deployment/remediation
+kubectl apply -f examples/quarantinepolicy.yaml -f examples/drainpolicy.yaml -f examples/remediationpolicy.yaml -f examples/validationtest-simulated.yaml
+kubectl -n kube-accelerator-health-operator rollout restart deployment/quarantine deployment/drainer deployment/remediation deployment/lifecycle
+kubectl -n kube-accelerator-health-operator rollout status deployment/quarantine deployment/drainer deployment/remediation deployment/lifecycle
 ```
 
 > [!IMPORTANT]
@@ -400,10 +418,46 @@ EOF
 ```
 
 The remediation controller records the end of the remediation. Show the
-`Incident`:
+remediation section of the `Incident`:
 
 ```bash
 kubectl wait incident/accelerator-health-worker --for=condition=Remediated --timeout=1m
+kubectl get incident accelerator-health-worker -o jsonpath='{.status.remediation}{"\n"}'
+```
+
+```json
+{"action":"REBOOT","request":"accelerator-health-worker-a1","ruleSet":"gpu-nodes/post-reboot-validation","startTime":"2026-12-15T10:14:47Z","state":"Succeeded"}
+```
+
+If the plugin does not accept the request, it sets `Accepted` to `False`. If the
+action fails, the plugin sets `Succeeded` to `False`. If one of these occurs,
+the remediation fails. The remediation controller does not try the next step of
+the recovery ladder.
+
+#### 7. Monitor the revalidation
+
+After the repair, the remediation controller tests the node again. It creates
+a ValidationRequest with the tests of the rule `post-reboot-validation`. The
+ValidationRequest has the same name as the RemediationRequest. The lifecycle
+controller runs the simulated `dcgm-diag-test` on the node.
+
+Show the ValidationRequest:
+
+```bash
+kubectl get validationrequests
+```
+
+```text
+NAME                           TRIGGER        PHASE     AGE
+accelerator-health-worker-a1   Revalidation   Running   2s
+```
+
+While the test runs, the condition `Revalidated` of the `Incident` is `False`,
+with the reason `InProgress`. After some seconds, the test passes. The
+remediation controller records the result in the `Incident`:
+
+```bash
+kubectl wait incident/accelerator-health-worker --for=condition=Revalidated --timeout=3m
 kubectl get incident accelerator-health-worker -o yaml
 ```
 
@@ -422,6 +476,10 @@ status:
     status: "True"
     reason: Succeeded
     message: Remediated with REBOOT by the RemediationRequest accelerator-health-worker-a1
+  - type: Revalidated
+    status: "True"
+    reason: Succeeded
+    message: The node passed dcgm-diag-test in the ValidationRequest accelerator-health-worker-a1
   drain:
     ruleSet: gpu-nodes/training
     startTime: "2026-12-15T10:13:36Z"
@@ -434,16 +492,30 @@ status:
     ruleSet: gpu-nodes/post-reboot-validation
     startTime: "2026-12-15T10:14:47Z"
     state: Succeeded
+  revalidation:
+    request: accelerator-health-worker-a1
+    startTime: "2026-12-15T10:15:30Z"
+    state: Succeeded
+    tests:
+    - dcgm-diag-test
 ```
 
-If the plugin does not accept the request, it sets `Accepted` to `False`. If the
-action fails, the plugin sets `Succeeded` to `False`. If one of these occurs,
-the remediation fails. The remediation controller does not try the next step of
-the recovery ladder.
+Show the result of the test:
 
-The node remains cordoned. No component tests the node after the repair, and
-no component removes the quarantine. The rule `post-reboot-validation`
-gives the tests that the node must pass before it returns to service.
+```bash
+kubectl get validationrequest accelerator-health-worker-a1 -o jsonpath='{.status.results}{"\n"}'
+```
+
+```json
+[{"message":"Simulated DCGM diagnostics passed","outcome":"Passed","target":"accelerator-health-worker","test":"dcgm-diag-test"}]
+```
+
+If the node fails the test, the condition `Revalidated` is `False`, with the
+reason `Failed`. Its message gives the result of the test. If the rule of the
+RemediationPolicy has no tests, the remediation controller creates no
+ValidationRequest. Then the condition `Revalidated` is `True` immediately.
+
+The node remains cordoned. No component removes the quarantine.
 
 Show the logs of the components:
 
@@ -460,7 +532,8 @@ kubectl -n kube-accelerator-health-operator logs deploy/lifecycle
 To do the procedure again from step 2, do these steps:
 
 1. Remove the incident annotation from the node.
-2. Delete the `Incident`. This also deletes its RemediationRequest.
+2. Delete the `Incident`. This also deletes its RemediationRequest and its
+   ValidationRequest.
 3. Uncordon the node.
 4. Remove the node from the pool `training`.
 5. Delete the namespace of the workload.

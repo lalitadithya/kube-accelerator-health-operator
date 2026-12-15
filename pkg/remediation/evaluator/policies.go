@@ -47,7 +47,8 @@ type Policies struct {
 // LoadPolicies reads the RemediationPolicies with reader, which reads from the API server, and compiles their rules,
 // in the order of the names of the policies and of their rules. It fails when a rule does not compile, so the
 // controller does not start with a policy that it cannot apply. The tests of the rules are for the validation of the
-// node after its remediation, which no stage runs yet.
+// node after its remediation: the controller names them in a ValidationRequest, and the lifecycle controller checks
+// that they exist.
 func LoadPolicies(ctx context.Context, reader client.Reader) (*Policies, error) {
 	list := &v1alpha1.RemediationPolicyList{}
 	if err := reader.List(ctx, list); err != nil {
@@ -99,4 +100,17 @@ func (p *Policies) Parameters(ruleSet string) (parameters map[string]string, ok 
 	}
 
 	return maps.Clone(recorded.rule.Parameters), true
+}
+
+// Tests returns the ValidationTests of the recorded rule set ruleSet, which the node passes after its remediation. ok
+// is false when the RemediationPolicies no longer have the rule set. It holds the tests of the validation rule sets of
+// the fault-quarantine of NVSentinel: the rule set that decided the remediation gives them, so the tests need no
+// evaluation of their own.
+func (p *Policies) Tests(ruleSet string) (tests []v1alpha1.ValidationTestReference, ok bool) {
+	recorded, ok := p.ruleSets[ruleSet]
+	if !ok {
+		return nil, false
+	}
+
+	return slices.Clone(recorded.rule.Tests), true
 }

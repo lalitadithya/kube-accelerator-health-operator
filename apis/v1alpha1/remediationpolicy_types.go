@@ -75,9 +75,10 @@ type RemediationRule struct {
 	// +optional
 	Remediate *bool `json:"remediate,omitempty"`
 
-	// Tests are the ValidationTests that the node passes before it returns to
-	// service, in addition to the tests that the reporters of the Incident
-	// named.
+	// Tests are the ValidationTests that the node passes after its
+	// remediation succeeds, before it returns to service. The core runs them
+	// in one ValidationRequest, with the trigger Revalidation. With no test,
+	// the revalidation succeeds with no ValidationRequest.
 	// +kubebuilder:validation:MaxItems=16
 	// +listType=map
 	// +listMapKey=name

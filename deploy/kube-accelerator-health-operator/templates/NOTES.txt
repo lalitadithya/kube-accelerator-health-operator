@@ -19,7 +19,8 @@ The drainer reconciles the Incidents. Its logs:
 
   kubectl logs --namespace {{ .Release.Namespace }} deployment/drainer --follow
 
-The remediation controller reconciles the Incidents. Its logs:
+The remediation controller reconciles the Incidents, and revalidates the nodes
+after their remediation. Its logs:
 
   kubectl logs --namespace {{ .Release.Namespace }} deployment/remediation --follow
 

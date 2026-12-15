@@ -344,6 +344,36 @@ spec:
                 required:
                 - state
                 type: object
+              revalidation:
+                description: Revalidation is the validation of the node after its
+                  remediation.
+                properties:
+                  request:
+                    description: |-
+                      Request is the name of the ValidationRequest of the revalidation. It is
+                      empty when the revalidation has no test.
+                    type: string
+                  startTime:
+                    description: StartTime is when the ValidationRequest was created.
+                    format: date-time
+                    type: string
+                  state:
+                    description: State is Running, Succeeded or Failed.
+                    enum:
+                    - Running
+                    - Succeeded
+                    - Failed
+                    type: string
+                  tests:
+                    description: Tests are the ValidationTests of the request.
+                    items:
+                      type: string
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-type: atomic
+                required:
+                - state
+                type: object
             type: object
         type: object
     served: true

@@ -51,4 +51,12 @@ type IncidentStore interface {
 	// is the RecordRemediation of the NodeStore of NVSentinel.
 	RecordRemediation(ctx context.Context, incident *v1alpha1.Incident, remediation *v1alpha1.RemediationStatus,
 		condition metav1.Condition) error
+
+	// RecordRevalidation records the validation of the node of an Incident
+	// that Get returned, after its remediation: the revalidation section of
+	// its status, and the condition Revalidated, as RecordQuarantine does for
+	// the quarantine. It writes with a field manager of its own, so that it
+	// does not remove the remediation section, which the same stage writes.
+	RecordRevalidation(ctx context.Context, incident *v1alpha1.Incident, revalidation *v1alpha1.RevalidationStatus,
+		condition metav1.Condition) error
 }
