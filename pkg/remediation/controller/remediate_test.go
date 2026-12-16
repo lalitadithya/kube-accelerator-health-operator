@@ -735,6 +735,21 @@ var _ = Describe("The remediation of a node", func() {
 			}, false),
 		)
 
+		It("stops its polls for the name of its request when someone deletes the Incident", func(ctx SpecContext) {
+			r, _ := remediating(ctx)
+			name := drainedNode(ctx, rebootFailure)
+			decideOnce(ctx, r, name)
+			holder := createRemediationRequest(ctx, requests.Name(name), nodeSelector(name), reboot, nil)
+			Expect(pass(ctx, r, name)).To(waitRequeueResult())
+			pending := remediatedOf(ctx, name)
+
+			markDeleted(ctx, name)
+
+			Expect(pass(ctx, r, name)).To(Equal(reconcile.Result{}))
+			Expect(remediatedOf(ctx, name)).To(Equal(pending))
+			Expect(remediationRequest(ctx, holder.Name).UID).To(Equal(holder.UID))
+		})
+
 		// NVSentinel: fault-remediation/pkg/reconciler/nodestore_never_test.go: TestNodeStoreRemediation_FaultClearsDuringPending_NeverCreatesTheRequest
 		// NVSentinel records Failed, with no fault-quarantine in the test. The prototype cancels the remediation.
 		It("is cancelled, with no request, when every failure is resolved", func(ctx SpecContext) {

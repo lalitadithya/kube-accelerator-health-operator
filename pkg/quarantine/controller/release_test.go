@@ -6,7 +6,9 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 )
@@ -221,10 +223,12 @@ var _ = Describe("The release of a node", func() {
 		// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ManualUncordonWithCancellation
 		// fault-quarantine cancels the quarantine at the uncordon. Here the hold stays, and the stage cordons the node
 		// again.
+		// The message of the hold now names its end: the deletion of the Incident.
 		It("holds a node that failed its validation, and cordons it again when an operator uncordons it",
 			func(ctx context.Context) {
 				request := resolve(ctx)
-				held := "The node failed its validation in the ValidationRequest " + request + ": the quarantine holds"
+				held := "The node failed its validation in the ValidationRequest " + request +
+					": the quarantine holds until someone deletes the Incident"
 
 				s.endValidation(ctx, name, request, v1alpha1.ValidationPhaseFailed, tests...)
 				s.settle(ctx, name)
@@ -363,5 +367,126 @@ var _ = Describe("The release of a node", func() {
 		expectReleased(ctx, nodeA)
 		expectHeld(ctx, nodeB, metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
 			"A failure of the node is open again: the quarantine holds", xidTaint)
+	})
+})
+
+// deleteIncident deletes the Incident, as an operator does. The finalizer of the stage keeps it.
+func deleteIncident(ctx context.Context, name string) {
+	GinkgoHelper()
+
+	Expect(env.Client.Delete(ctx, getIncident(ctx, name))).To(Succeed())
+	Expect(getIncident(ctx, name).DeletionTimestamp).NotTo(BeNil(), "the finalizer keeps the deleted Incident")
+}
+
+// expectGone checks that the Incident is gone.
+func expectGone(ctx context.Context, name string) {
+	GinkgoHelper()
+
+	err := env.Client.Get(ctx, client.ObjectKey{Name: name}, &v1alpha1.Incident{})
+	Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the Incident %s is not gone: %v", name, err)
+}
+
+// The specs of the deletion step: the deletion of an Incident lifts its quarantine, whatever the failures and the
+// validation say.
+var _ = Describe("The deletion of an Incident", func() {
+	const failedTest = "dcgm-diag-test"
+
+	failure := checkFailure("GpuXidError", "gpu-0", true)
+
+	DescribeTable("lifts the quarantine from the Node, records the release, and then removes the finalizer",
+		func(ctx context.Context, preExisting bool, prepare func(ctx context.Context, s *quarantineStage, name string)) {
+			name := uniqueName("deleted")
+			s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), fullRule()))
+
+			var options []func(*corev1.Node)
+			if preExisting {
+				options = append(options, cordoned, withTaints(xidTaint))
+			}
+
+			createNode(ctx, name, options...)
+			createIncident(ctx, name, failure)
+			s.settle(ctx, name)
+			expectFullQuarantine(ctx, name)
+			prepare(ctx, s, name)
+			Expect(v1alpha1.QuarantineHolds(getIncident(ctx, name).Status.Conditions)).To(BeTrue())
+
+			deleteIncident(ctx, name)
+			s.mustPass(ctx, name)
+
+			incident := expectQuarantined(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonUnquarantined)
+			Expect(quarantinedMessage(incident)).To(Equal("The Incident is deleted: the stage lifted the quarantine"))
+			Expect(incident.Status.Quarantine).To(BeNil())
+			Expect(incident.Finalizers).To(ContainElement(v1alpha1.QuarantineFinalizer),
+				"the finalizer stays for one more pass, so the other stages see the release")
+
+			node := getNode(ctx, name)
+			Expect(node.Labels).NotTo(HaveKey(faultLabelKey))
+			Expect(node.Spec.Unschedulable).To(Equal(preExisting))
+
+			if preExisting {
+				Expect(taintsOf(node)).To(ConsistOf(xidTaint))
+			} else {
+				Expect(node.Spec.Taints).To(BeEmpty())
+			}
+
+			s.mustPass(ctx, name)
+			expectGone(ctx, name)
+		},
+		Entry("a quarantine that holds while a failure is open", false,
+			func(context.Context, *quarantineStage, string) {}),
+		Entry("a release that waits for the validation of the node", false,
+			func(ctx context.Context, s *quarantineStage, name string) {
+				setFailures(ctx, name, resolvedFailure(failure))
+				s.startValidation(ctx, name, failedTest)
+				s.settle(ctx, name)
+				expectQuarantined(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonPaused)
+			}),
+		Entry("the hold of a node that failed its validation", false,
+			func(ctx context.Context, s *quarantineStage, name string) {
+				setFailures(ctx, name, resolvedFailure(failure))
+				request := s.startValidation(ctx, name, failedTest)
+				s.endValidation(ctx, name, request, v1alpha1.ValidationPhaseFailed, failedTest)
+				s.settle(ctx, name)
+				held := expectQuarantined(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+				Expect(quarantinedMessage(held)).To(HaveSuffix("the quarantine holds until someone deletes the Incident"))
+			}),
+		Entry("a quarantine that keeps the cordon and the taint that the node had before it", true,
+			func(context.Context, *quarantineStage, string) {}),
+	)
+
+	It("applies no part of the quarantine again after the deletion", func(ctx context.Context) {
+		name := uniqueName("deleted-uncordoned")
+		s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), fullRule()))
+		createNode(ctx, name)
+		createIncident(ctx, name, failure)
+		s.settle(ctx, name)
+
+		nodeUpdates := countUpdates(ctx, getNode(ctx, name))
+		updateNode(ctx, name, uncordon)
+		deleteIncident(ctx, name)
+		s.settle(ctx, name)
+
+		Expect(nodeUpdates()).To(Equal(2), "the uncordon, and the release with no repair before it")
+		node := getNode(ctx, name)
+		Expect(node.Spec.Unschedulable).To(BeFalse())
+		Expect(node.Spec.Taints).To(BeEmpty())
+		Expect(node.Labels).NotTo(HaveKey(faultLabelKey))
+		expectGone(ctx, name)
+	})
+
+	It("removes the finalizer at once when no quarantine holds the node", func(ctx context.Context) {
+		name := uniqueName("deleted-unrecorded")
+		s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), fullRule()))
+		createNode(ctx, name)
+		createIncident(ctx, name, failure)
+		s.mustPass(ctx, name) // the finalizer comes first
+		Expect(getIncident(ctx, name).Finalizers).To(ContainElement(v1alpha1.QuarantineFinalizer))
+		before := getNode(ctx, name)
+
+		deleteIncident(ctx, name)
+		s.mustPass(ctx, name)
+
+		expectGone(ctx, name)
+		Expect(getNode(ctx, name).ResourceVersion).To(Equal(before.ResourceVersion))
 	})
 })

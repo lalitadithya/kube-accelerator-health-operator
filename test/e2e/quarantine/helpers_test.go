@@ -93,15 +93,6 @@ func breakerState(ctx context.Context, configMap string) (string, error) {
 	return cm.Data["status"], nil
 }
 
-// unloadPoliciesAtCleanup restarts the quarantine controller after the cleanup of the container deletes its policies.
-// Call it just before [framework.Framework.UsePolicies]: DeferCleanup runs the cleanups in the reverse order. Thus no
-// TRIPPED breaker stops the release of the nodes in their cleanup.
-func unloadPoliciesAtCleanup() {
-	DeferCleanup(func(ctx context.Context) {
-		Expect(f.RestartControllers(ctx, framework.Quarantine)).To(Succeed())
-	})
-}
-
 // expectQuarantined checks that the quarantine of basicMatchPolicy holds the node: the condition Quarantined is True,
 // and the node has the cordon and the taint of the rule.
 func expectQuarantined(ctx context.Context, g Gomega, node string) {

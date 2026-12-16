@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -402,6 +403,21 @@ func quarantine(ctx context.Context, node *corev1.Node) {
 // endQuarantine records the end of the quarantine of the Incident with the reason, and keeps its quarantine section.
 func endQuarantine(ctx context.Context, name, reason string) {
 	recordQuarantine(ctx, name, getIncident(ctx, name).Status.Quarantine, metav1.ConditionFalse, reason)
+}
+
+// markDeleted deletes the Incident named name while the finalizer of the quarantine stage keeps it, as for a
+// quarantine that holds. The finalizer goes at the end of the spec, so the cleanup of the Incident can delete it.
+func markDeleted(ctx context.Context, name string) {
+	incident := getIncident(ctx, name)
+	incident.Finalizers = append(incident.Finalizers, v1alpha1.QuarantineFinalizer)
+	Expect(env.Client.Update(ctx, incident)).To(Succeed())
+	DeferCleanup(func(ctx SpecContext) {
+		Expect(client.IgnoreNotFound(env.Client.Patch(ctx, &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name}},
+			client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))))).To(Succeed())
+	})
+
+	Expect(env.Client.Delete(ctx, incident)).To(Succeed())
+	Expect(getIncident(ctx, name).DeletionTimestamp).NotTo(BeNil())
 }
 
 // seedDrain records the drain section and the condition Drained, as a drainer recorded them before a restart.

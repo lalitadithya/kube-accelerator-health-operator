@@ -188,9 +188,8 @@ Revalidated: No rule of the RemediationPolicies with tests matched a failure of 
 ### 5. Clean up
 
 ```bash
-# Reset the demo. Then you can do it again from step 2.
+# Reset the demo. The deletion of an Incident ends the quarantine of its node, and deletes the requests of the Incident. Then you can do it again from step 2.
 kubectl annotate node accelerator-health-worker accelerator-health-worker2 health-check-client/incident-
-kubectl uncordon accelerator-health-worker accelerator-health-worker2
 kubectl delete incident accelerator-health-worker accelerator-health-worker2 --ignore-not-found
 kubectl label node accelerator-health-worker accelerator-health-worker2 example.com/pool-
 kubectl delete namespace training-demo inference-demo

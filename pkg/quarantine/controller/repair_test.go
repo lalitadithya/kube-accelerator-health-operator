@@ -432,23 +432,24 @@ var _ = Describe("A quarantine whose Node is gone", func() {
 			Expect(taintsOf(node)).To(ConsistOf(xidTaint))
 		})
 
-	It("lets a deleted Incident go when its Node is gone", func(ctx context.Context) {
+	It("lets a deleted Incident go at once when its Node is gone", func(ctx context.Context) {
+		// The deletion of the Incident now lifts the quarantine of a Node that exists, so the Node goes first.
 		name := uniqueName("deleted-gone")
 		s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
 		createNode(ctx, name)
 		createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", true))
 		s.settle(ctx, name)
 
-		Expect(env.Client.Delete(ctx, getIncident(ctx, name))).To(Succeed())
-		s.settle(ctx, name)
-		Expect(getIncident(ctx, name).DeletionTimestamp).NotTo(BeNil(), "the finalizer keeps the deleted Incident")
-		Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
-
 		deleteNode(ctx, name)
 		s.settle(ctx, name)
+		quarantinedIncident := getIncident(ctx, name)
+		Expect(quarantinedIncident.Finalizers).To(ContainElement(v1alpha1.QuarantineFinalizer))
+
+		Expect(env.Client.Delete(ctx, quarantinedIncident)).To(Succeed())
+		s.mustPass(ctx, name)
 
 		Expect(apierrors.IsNotFound(env.Client.Get(ctx, client.ObjectKey{Name: name}, &v1alpha1.Incident{}))).
-			To(BeTrue())
+			To(BeTrue(), "one pass removes the finalizer, with no record")
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreLoop_NodeCreatedAgainBehindTheCache_QuarantinesWhenTheCacheCatchesUp

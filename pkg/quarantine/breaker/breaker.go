@@ -12,6 +12,7 @@ import (
 	"slices"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/klog/v2"
 )
 
@@ -43,7 +44,8 @@ func NewSlidingWindowBreaker(ctx context.Context, cfg Config) (*SlidingWindowBre
 		b.indexToNodes[i] = make(map[string]bool)
 	}
 
-	err := cfg.K8sClient.EnsureCircuitBreakerConfigMap(ctx, cfg.ConfigMapName, cfg.ConfigMapNamespace, StateClosed)
+	err := cfg.K8sClient.EnsureCircuitBreakerConfigMap(ctx, cfg.ConfigMapName, cfg.ConfigMapNamespace, StateClosed,
+		cfg.Owner)
 	if err != nil {
 		klog.FromContext(ctx).Error(err, "Error ensuring circuit breaker config map")
 		return nil, fmt.Errorf("error ensuring circuit breaker config map: %w", err)
@@ -323,6 +325,9 @@ func (b *SlidingWindowBreaker) IsTripped(ctx context.Context) (bool, error) {
 }
 
 // forceState sets the state of the breaker, and writes it to the ConfigMap. It is safe for concurrent use.
+//
+// A ConfigMap that is gone is not an error. The garbage collector deletes it with its QuarantinePolicy, but the
+// controller keeps the policy until it restarts. The breaker keeps the state until the restart, and the pass goes on.
 func (b *SlidingWindowBreaker) forceState(ctx context.Context, s State) error {
 	b.mu.Lock()
 	b.state = s
@@ -330,6 +335,13 @@ func (b *SlidingWindowBreaker) forceState(ctx context.Context, s State) error {
 
 	err := b.cfg.K8sClient.WriteCircuitBreakerState(
 		ctx, b.cfg.ConfigMapName, b.cfg.ConfigMapNamespace, s)
+	if apierrors.IsNotFound(err) {
+		klog.FromContext(ctx).Info("The ConfigMap of the circuit breaker is gone: the breaker keeps the state until "+
+			"the controller restarts", "configMap", b.cfg.ConfigMapName, "state", s)
+
+		return nil
+	}
+
 	if err != nil {
 		klog.FromContext(ctx).Error(err, "Error writing circuit breaker state")
 		return fmt.Errorf("error writing circuit breaker state: %w", err)

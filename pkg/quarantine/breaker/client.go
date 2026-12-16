@@ -83,9 +83,10 @@ func (c *Client) NodeExists(ctx context.Context, name string) (bool, error) {
 }
 
 // EnsureCircuitBreakerConfigMap creates the ConfigMap of a breaker with initialStatus and the cursor RESUME, when the
-// ConfigMap does not exist.
+// ConfigMap does not exist. A ConfigMap that it creates gets owner, when owner is not nil. A ConfigMap that exists
+// keeps its owners.
 func (c *Client) EnsureCircuitBreakerConfigMap(ctx context.Context,
-	name, namespace string, initialStatus State) error {
+	name, namespace string, initialStatus State, owner *metav1.OwnerReference) error {
 	klog.FromContext(ctx).Info("Ensuring circuit breaker config map",
 		"name", name, "namespace", namespace, "initialStatus", initialStatus)
 
@@ -110,6 +111,10 @@ func (c *Client) EnsureCircuitBreakerConfigMap(ctx context.Context,
 			"status": string(initialStatus),
 			"cursor": string(CursorModeResume),
 		},
+	}
+
+	if owner != nil {
+		cm.OwnerReferences = []metav1.OwnerReference{*owner}
 	}
 
 	_, err = cmClient.Create(ctx, cm, metav1.CreateOptions{})

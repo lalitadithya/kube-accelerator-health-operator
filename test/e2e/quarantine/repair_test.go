@@ -103,3 +103,39 @@ var _ = Describe("A quarantine that someone else changes on the node", Ordered, 
 		Expect(n.Labels).NotTo(HaveKey(repairLabel))
 	})
 })
+
+// The deletion of an Incident lifts its quarantine, also while a failure is open. Then the quarantine stage removes its
+// finalizer, and the Incident goes.
+var _ = Describe("A quarantined node whose Incident someone deletes", Ordered, func() {
+	var node string
+
+	BeforeAll(func(ctx SpecContext) {
+		f.UsePolicies(ctx, []string{framework.Quarantine}, repairPolicy())
+
+		node = f.SelectNode(ctx, framework.KWOK)
+	})
+
+	It("cordons, taints and labels the node for a failure", func(ctx SpecContext) {
+		f.Report(ctx, framework.NewIncident(node))
+
+		f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+		Eventually(ctx, func(g Gomega) {
+			expectFullQuarantine(ctx, g, node)
+		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
+	})
+
+	It("lifts the whole quarantine while the failure is open, and the Incident goes", func(ctx SpecContext) {
+		incident, err := f.GetIncident(ctx, node)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(v1alpha1.IncidentResolved(&incident.Spec)).To(BeFalse())
+
+		// The stage lifts the quarantine before it removes its finalizer. Thus the node is free when the Incident is gone.
+		Expect(f.DeleteAndWait(ctx, incident)).To(Succeed())
+
+		n, err := f.GetNode(ctx, node)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(n.Spec.Unschedulable).To(BeFalse())
+		Expect(n.Spec.Taints).NotTo(ContainElement(HaveField("Key", basicMatchTaint.Key)))
+		Expect(n.Labels).NotTo(HaveKey(repairLabel))
+	})
+})

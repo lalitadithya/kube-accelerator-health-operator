@@ -28,8 +28,9 @@ spec:
           acts on the whole node is a failure of the node. The router does not
           support node groups yet.
 
-          The finalizer of the quarantine stage keeps a deleted Incident until its
-          quarantine ends or its Node is gone. The core does not delete Incidents
+          When someone deletes an Incident, the quarantine stage lifts its quarantine
+          from the Node, and then removes its finalizer. The garbage collector then
+          deletes the requests of the Incident. The core does not delete Incidents
           yet.
         properties:
           apiVersion:

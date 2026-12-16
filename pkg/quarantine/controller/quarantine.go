@@ -71,15 +71,19 @@ type match struct {
 	actions sessionActionUpdate
 }
 
-// quarantineIncident runs a pass of Kubernetes mode for one Incident. Step 1 applies a quarantine that holds again to a
-// Node that lacks a part of it. Step 2 applies to the Node the actions of the rule sets that match the open failures.
-// Step 3 releases the node of a resolved Incident. A pass writes the Incident at most once, and a pass with no work
-// writes nothing.
+// quarantineIncident runs a pass of Kubernetes mode for one Incident. The deletion step lifts the quarantine of a
+// deleted Incident. Step 1 applies a quarantine that holds again to a Node that lacks a part of it. Step 2 applies to
+// the Node the actions of the rule sets that match the open failures. Step 3 releases the node of a resolved Incident.
+// A pass writes the Incident at most once, and a pass with no work writes nothing.
 //
 // The finalizer of the stage keeps the Incident until its quarantine ends. A pass adds it before the first change of
 // the Node, and removes it when no quarantine holds the node. A quarantine that holds also keeps it while its Node is
-// gone, so a new Node with the name gets the quarantine. A deleted Incident whose Node is gone needs no finalizer.
+// gone, so a new Node with the name gets the quarantine. A deleted Incident gets no repair and no new quarantine.
 func (r *Reconciler) quarantineIncident(ctx context.Context, incident *v1alpha1.Incident) error {
+	if incident.DeletionTimestamp != nil {
+		return r.releaseDeleted(ctx, incident)
+	}
+
 	if done, err := r.passAfterRelease(ctx, incident); done {
 		return err
 	}
@@ -89,12 +93,8 @@ func (r *Reconciler) quarantineIncident(ctx context.Context, incident *v1alpha1.
 		return err
 	}
 
-	switch {
-	case node == nil:
+	if node == nil {
 		return r.passWithNoNode(ctx, incident)
-	case incident.DeletionTimestamp != nil && !v1alpha1.QuarantineHolds(incident.Status.Conditions):
-		// No quarantine starts for a deleted Incident.
-		return r.dropFinalizer(ctx, incident)
 	}
 
 	// Step 1 applies the parts of a quarantine that holds again when the Node lacks them. nodeForPass returns a Node
@@ -109,10 +109,9 @@ func (r *Reconciler) quarantineIncident(ctx context.Context, incident *v1alpha1.
 }
 
 // passWithNoNode ends the pass of an Incident whose Node is gone. A quarantine that holds keeps its finalizer, and
-// waits: step 1 applies it to a new Node with the name. A deleted Incident, or an Incident with no quarantine, needs no
-// finalizer.
+// waits: step 1 applies it to a new Node with the name. An Incident with no quarantine needs no finalizer.
 func (r *Reconciler) passWithNoNode(ctx context.Context, incident *v1alpha1.Incident) error {
-	if incident.DeletionTimestamp == nil && v1alpha1.QuarantineHolds(incident.Status.Conditions) {
+	if v1alpha1.QuarantineHolds(incident.Status.Conditions) {
 		klog.FromContext(ctx).V(4).Info("The Node of the quarantine is gone: the quarantine waits for a Node with "+
 			"the name", "node", incident.Name)
 

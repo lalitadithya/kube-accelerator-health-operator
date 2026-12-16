@@ -41,10 +41,17 @@ var lowPriority = handler.LowPriority
 // the node, also while its release waits for the validation (Paused). The end of the quarantine cancels a remediation
 // in progress (see cancel.go). The remediation needs a drain that succeeded (safety rule "Remediation only after a
 // drain"). A pass writes the status at most once, at its end.
+//
+// A deleted Incident gets no new decision, no new request and no poll. The quarantine stage lifts its quarantine, and
+// the end of the quarantine cancels a remediation in progress.
 func (r *Reconciler) remediateNode(ctx context.Context, incident *v1alpha1.Incident) (reconcile.Result, error) {
 	conditions := incident.Status.Conditions
 	if !v1alpha1.QuarantineHolds(conditions) {
 		return reconcile.Result{}, r.cancelRemediation(ctx, incident, stage.QuarantineEnded)
+	}
+
+	if incident.DeletionTimestamp != nil {
+		return reconcile.Result{}, nil
 	}
 
 	if v1alpha1.IncidentResolved(&incident.Spec) {

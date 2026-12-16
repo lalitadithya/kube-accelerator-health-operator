@@ -39,8 +39,9 @@ const (
 const EntityKindNode = "Node"
 
 // QuarantineFinalizer is the finalizer of the quarantine stage. It keeps a
-// deleted Incident until its quarantine ends or its Node is gone. Thus the
-// Incident does not leave a quarantine on its node with no record.
+// deleted Incident until the stage lifts its quarantine from the Node, or
+// until the Node is gone. Thus the deletion of an Incident ends its
+// quarantine, and leaves no quarantine on the node with no record.
 const QuarantineFinalizer = "accelerator-health.node.x-k8s.io/quarantine"
 
 // An Incident has one condition type for each stage of the pipeline. The
@@ -52,7 +53,9 @@ const (
 	// with the reason Succeeded while the quarantine holds the node. While
 	// the quarantine holds, the stage applies again each part of it that
 	// someone else removes from the Node. It can also be False with the
-	// reason Paused, Unquarantined or Stopped.
+	// reason Paused, Unquarantined or Stopped. The deletion of the Incident
+	// lifts the quarantine in all cases: the condition is then False with the
+	// reason Unquarantined.
 	ConditionQuarantined = "Quarantined"
 	// ConditionDrained reports the drain of the workloads. It is False with
 	// the reason InProgress while the drain runs, and True with the reason
@@ -95,7 +98,7 @@ const (
 	// condition Revalidated of the revalidation stage tells the end.
 	ReasonPaused = "Paused"
 	// ReasonUnquarantined is the reason of Quarantined after the removal of
-	// the quarantine.
+	// the quarantine: at the release, or after the deletion of the Incident.
 	ReasonUnquarantined = "Unquarantined"
 	// ReasonReleased is the reason of Remediated after the core releases the
 	// node to the remediation plugin.
@@ -134,8 +137,9 @@ const (
 // acts on the whole node is a failure of the node. The router does not
 // support node groups yet.
 //
-// The finalizer of the quarantine stage keeps a deleted Incident until its
-// quarantine ends or its Node is gone. The core does not delete Incidents
+// When someone deletes an Incident, the quarantine stage lifts its quarantine
+// from the Node, and then removes its finalizer. The garbage collector then
+// deletes the requests of the Incident. The core does not delete Incidents
 // yet.
 type Incident struct {
 	metav1.TypeMeta   `json:",inline"`

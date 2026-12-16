@@ -75,7 +75,6 @@ var _ = Describe("Quarantine circuit breaker at scale", Ordered, func() {
 		nodes = f.SelectNodes(ctx, framework.KWOK, limit+1)
 		GinkgoWriter.Printf("The breaker trips after %d quarantines of %d nodes\n", limit, len(all.Items))
 
-		unloadPoliciesAtCleanup()
 		f.UsePolicies(ctx, []string{framework.Quarantine}, policy)
 	})
 

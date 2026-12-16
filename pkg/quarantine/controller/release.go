@@ -1,9 +1,10 @@
 package controller
 
-// This file releases the quarantine of a resolved Incident. It ports step 3 of the pass of fault-quarantine in
-// Kubernetes mode (releaseClearedFaults in nodestore_loop.go), with performUncordon and prepareUncordonParams. In
-// NVSentinel, the lifecycle-manager lifts the quarantine of a node after its validation. Here the quarantine stage
-// lifts it, when the condition Revalidated of the revalidation stage allows it. The stage reads no ValidationRequest.
+// This file releases the quarantine of a resolved Incident, and of a deleted Incident. It ports step 3 of the pass of
+// fault-quarantine in Kubernetes mode (releaseClearedFaults in nodestore_loop.go), with performUncordon and
+// prepareUncordonParams. In NVSentinel, the lifecycle-manager lifts the quarantine of a node after its validation. Here
+// the quarantine stage lifts it, when the condition Revalidated of the revalidation stage allows it. The stage reads no
+// ValidationRequest.
 
 import (
 	"context"
@@ -30,11 +31,14 @@ const (
 	releaseHold
 )
 
+// incidentDeleted is the message of the condition Quarantined after the deletion step.
+const incidentDeleted = "The Incident is deleted: the stage lifted the quarantine"
+
 // decideRelease decides the release of the quarantine of a resolved Incident from the condition Revalidated, which the
 // revalidation stage records:
 //   - Succeeded or Stopped: the release comes now.
-//   - Failed: the quarantine holds the node. No step of the pipeline ends this hold yet. Step 1 applies the quarantine
-//     again when someone else removes a part of it.
+//   - Failed: the quarantine holds the node until someone deletes the Incident. Step 1 applies the quarantine again
+//     when someone else removes a part of it.
 //   - No condition yet, InProgress or Cancelled: the release waits.
 //
 // It also returns the message of the condition Quarantined. The message names the ValidationRequest of the
@@ -56,7 +60,7 @@ func decideRelease(incident *v1alpha1.Incident) (releaseStep, string) {
 			message += " in the ValidationRequest " + request
 		}
 
-		return releaseHold, message + ": the quarantine holds"
+		return releaseHold, message + ": the quarantine holds until someone deletes the Incident"
 	case v1alpha1.ReasonInProgress:
 		if request != "" {
 			return releasePause, "The failures of the node are resolved: the quarantine waits for the " +
@@ -70,13 +74,9 @@ func decideRelease(incident *v1alpha1.Incident) (releaseStep, string) {
 	}
 }
 
-// releaseResolved runs step 3 of a pass for a resolved Incident whose quarantine holds. It lifts the quarantine, or
-// records why the quarantine waits. It updates the Node first, and then records the release: the condition
-// Quarantined False with the reason Unquarantined, and no quarantine section. It ports releaseClearedFaults of
-// fault-quarantine.
+// releaseResolved runs step 3 of a pass for a resolved Incident whose quarantine holds. It lifts the quarantine with
+// release, or records why the quarantine waits. It ports releaseClearedFaults of fault-quarantine.
 func (r *Reconciler) releaseResolved(ctx context.Context, incident *v1alpha1.Incident, node *v1.Node) error {
-	logger := klog.FromContext(ctx)
-
 	step, message := decideRelease(incident)
 
 	switch step {
@@ -88,6 +88,37 @@ func (r *Reconciler) releaseResolved(ctx context.Context, incident *v1alpha1.Inc
 		// The code after the switch lifts the quarantine.
 	}
 
+	return r.release(ctx, incident, node, message)
+}
+
+// releaseDeleted is the deletion step of a pass. It lifts the quarantine of a deleted Incident with release, whatever
+// the failures and the condition Revalidated say. The record of the release comes before the removal of the
+// finalizer, so the other stages see the end of the quarantine and stop. The next pass removes the finalizer. With no
+// quarantine that holds, or with no Node, the step removes the finalizer at once.
+//
+// The circuit breakers do not stop the deletion step, and it counts nothing for them, as for a repair. The deletion is
+// an action on the Incident, the source of truth, and the step applies it to the Node.
+func (r *Reconciler) releaseDeleted(ctx context.Context, incident *v1alpha1.Incident) error {
+	if !v1alpha1.QuarantineHolds(incident.Status.Conditions) {
+		return r.dropFinalizer(ctx, incident)
+	}
+
+	node, _, err := r.nodeForPass(ctx, incident.Name)
+	if err != nil {
+		return err
+	}
+
+	if node == nil {
+		return r.dropFinalizer(ctx, incident)
+	}
+
+	return r.release(ctx, incident, node, incidentDeleted)
+}
+
+// release lifts the quarantine of the Incident from node, and keeps the cordon and the taints that the node had before
+// the quarantine. It updates the Node first, and then records the release: the condition Quarantined False with the
+// reason Unquarantined and message, and no quarantine section.
+func (r *Reconciler) release(ctx context.Context, incident *v1alpha1.Incident, node *v1.Node, message string) error {
 	if q := incident.Status.Quarantine; q != nil {
 		err := r.nodes.UpdateNode(WithNodeUID(ctx, node.UID), node.Name, func(n *v1.Node) error {
 			return unquarantineNode(ctx, n, q)
@@ -102,7 +133,7 @@ func (r *Reconciler) releaseResolved(ctx context.Context, incident *v1alpha1.Inc
 		return fmt.Errorf("failed to record the release of node %s: %w", node.Name, err)
 	}
 
-	logger.Info("Unquarantined node", "node", node.Name, "message", message)
+	klog.FromContext(ctx).Info("Unquarantined node", "node", node.Name, "message", message)
 
 	return nil
 }

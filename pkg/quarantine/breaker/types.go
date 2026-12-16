@@ -6,6 +6,8 @@ import (
 	"math"
 	"sync"
 	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // CursorMode is the cursor of a breaker, which its ConfigMap keeps. It tells fault-quarantine how to go on after a
@@ -58,6 +60,10 @@ type Config struct {
 
 	// ConfigMapNamespace is the namespace of the ConfigMap.
 	ConfigMapNamespace string
+
+	// Owner is the owner of a ConfigMap that the breaker creates: the QuarantinePolicy of the breaker. The garbage
+	// collector deletes the ConfigMap with the policy. A nil Owner gives a ConfigMap with no owner.
+	Owner *metav1.OwnerReference
 }
 
 // validatePercentageBound rejects a percentage that resolveThreshold cannot use. NaN passes each comparison, and its

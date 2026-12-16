@@ -152,8 +152,8 @@ func newTestBreaker(ctx context.Context, totalNodes int, tripPercentage float64,
 
 	if initialState != "" {
 		deleteConfigMapAfterSpec(configMapName)
-		Expect(newClient().EnsureCircuitBreakerConfigMap(ctx, configMapName, configMapNamespace, initialState)).
-			To(Succeed())
+		Expect(newClient().EnsureCircuitBreakerConfigMap(ctx, configMapName, configMapNamespace, initialState,
+			nil)).To(Succeed())
 	}
 
 	return newBreaker(ctx, Config{

@@ -1,10 +1,11 @@
 # The quarantine controller reads the QuarantinePolicies when it starts. It
 # watches the Incidents, quarantines their Nodes, and records each quarantine
-# in the status of the Incident. A finalizer keeps an Incident until its
-# quarantine ends. The condition Revalidated of the Incident decides the
-# release. Its replicas elect a leader with a Lease in their namespace. The
-# names of the cluster-scoped objects start with the namespace, so that they
-# do not conflict with the names of other components.
+# in the status of the Incident. The condition Revalidated of the Incident
+# decides the release. A finalizer keeps a deleted Incident until the
+# controller lifts its quarantine from the Node. Its replicas elect a leader
+# with a Lease in their namespace. The names of the cluster-scoped objects
+# start with the namespace, so that they do not conflict with the names of
+# other components.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -78,7 +79,7 @@ metadata:
     {{- include "kube-accelerator-health-operator.quarantine.labels" . | nindent 4 }}
 rules:
   # The state of the circuit breakers, in one ConfigMap for each breaker, as
-  # in fault-quarantine.
+  # in fault-quarantine. The QuarantinePolicy of a breaker owns its ConfigMap.
   - apiGroups:
       - ""
     resources:

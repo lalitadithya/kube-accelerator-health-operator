@@ -291,6 +291,26 @@ var _ = Describe("The decision of a drain", func() {
 		Entry("the quarantine was released", metav1.ConditionFalse, v1alpha1.ReasonUnquarantined),
 	)
 
+	It("is not made for an Incident that is being deleted", func(ctx SpecContext) {
+		evictPolicy(ctx)
+		node := createNode(ctx, nil)
+		namespace := createNamespace(ctx)
+		createPod(ctx, namespace, "app", node.Name)
+		createIncident(ctx, node.Name, nodeFailure(node.Name))
+		quarantine(ctx, node)
+		markDeleted(ctx, node.Name)
+		r := newDrainer(ctx, nil)
+
+		recorded := getIncident(ctx, node.Name).ResourceVersion
+
+		for range 2 {
+			Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
+		}
+
+		Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(recorded))
+		Expect(evicted(ctx, namespace, "app")).To(BeFalse())
+	})
+
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_HealthyNodes_NeverEvictOrWrite/Cancelled session
 	// node-drainer does not drain a cancelled session. Here the quarantine stage cordons the node again, and the
 	// condition Quarantined stays True, so the drainer decides from the cordon of the quarantine section.

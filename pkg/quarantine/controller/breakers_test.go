@@ -11,6 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -34,13 +35,25 @@ func errorRule() v1alpha1.QuarantineRule {
 // breakerPolicy returns a QuarantinePolicy with the rules and a breaker, and deletes the ConfigMap of the breaker when
 // the spec ends.
 func breakerPolicy(cb v1alpha1.CircuitBreaker, rules ...v1alpha1.QuarantineRule) *v1alpha1.QuarantinePolicy {
+	return namedBreakerPolicy(uniqueName("breaker"), cb, rules...)
+}
+
+// namedBreakerPolicy returns the policy of breakerPolicy with the name. The stage checks the breakers in the order of
+// the names of their policies.
+func namedBreakerPolicy(name string, cb v1alpha1.CircuitBreaker,
+	rules ...v1alpha1.QuarantineRule) *v1alpha1.QuarantinePolicy {
 	cb.Name = breakerName
-	policy := quarantinePolicy(uniqueName("breaker"), rules...)
+	policy := quarantinePolicy(name, rules...)
 	policy.Spec.CircuitBreakers = []v1alpha1.CircuitBreaker{cb}
-	DeferCleanup(deleteObject, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
-		Name: ConfigMapName(policy.Name, breakerName), Namespace: breakerNamespace}})
+	DeferCleanup(deleteObject, breakerConfigMap(policy))
 
 	return policy
+}
+
+// breakerConfigMap returns the ConfigMap of the breaker of the policy, with only its name and its namespace.
+func breakerConfigMap(policy *v1alpha1.QuarantinePolicy) *corev1.ConfigMap {
+	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+		Name: ConfigMapName(policy.Name, breakerName), Namespace: breakerNamespace}}
 }
 
 func nodes(count intstr.IntOrString) *intstr.IntOrString {
@@ -306,6 +319,102 @@ var _ = Describe("The circuit breakers", func() {
 		Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateTripped)))
 		Expect(getNode(ctx, names[0]).Spec.Unschedulable).To(BeTrue())
 	})
+
+	DescribeTable("keep their state in a ConfigMap that their QuarantinePolicy controls",
+		func(ctx context.Context, earlier bool) {
+			policy := breakerPolicy(v1alpha1.CircuitBreaker{MaxQuarantinedInWindow: nodes(intstr.FromString("50%"))},
+				errorRule())
+			if earlier {
+				configMap := breakerConfigMap(policy)
+				configMap.Data = map[string]string{"status": string(breaker.StateClosed)}
+				Expect(env.Client.Create(ctx, configMap)).To(Succeed())
+			}
+
+			newStage(ctx, policy)
+
+			configMap := breakerConfigMap(policy)
+			Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(configMap), configMap)).To(Succeed())
+
+			if earlier {
+				Expect(configMap.OwnerReferences).To(BeEmpty())
+
+				return
+			}
+
+			// envtest runs no garbage collector, so the spec checks the reference.
+			Expect(configMap.OwnerReferences).To(ConsistOf(metav1.OwnerReference{
+				APIVersion:         v1alpha1.GroupVersion.String(),
+				Kind:               "QuarantinePolicy",
+				Name:               policy.Name,
+				UID:                policy.UID,
+				Controller:         ptr.To(true),
+				BlockOwnerDeletion: ptr.To(false),
+			}))
+		},
+		Entry("a ConfigMap that the stage creates", false),
+		Entry("a ConfigMap from an earlier start, which keeps no owner", true),
+	)
+
+	It("do not stop the deletion step while TRIPPED", func(ctx context.Context) {
+		policy := breakerPolicy(v1alpha1.CircuitBreaker{MaxQuarantinedInWindow: nodes(intstr.FromInt32(2))},
+			errorRule())
+		s := newStage(ctx, policy)
+		names := failingNodes(ctx, "deleted-tripped", 3)
+		for _, name := range names {
+			s.settle(ctx, name)
+		}
+
+		expectNotQuarantined(ctx, names[2])
+		Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateTripped)))
+
+		deleteIncident(ctx, names[0])
+		s.settle(ctx, names[0])
+
+		expectGone(ctx, names[0])
+		node := getNode(ctx, names[0])
+		Expect(node.Spec.Unschedulable).To(BeFalse())
+		Expect(node.Spec.Taints).To(BeEmpty())
+		Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateTripped)))
+	})
+
+	It("are not checked by the deletion step", func(ctx context.Context) {
+		// One quarantined node reaches the limit of the breaker. A release checks the breaker, and trips it.
+		policy := breakerPolicy(v1alpha1.CircuitBreaker{MaxQuarantined: nodes(intstr.FromInt32(1))}, errorRule())
+		s := newStage(ctx, policy)
+		names := failingNodes(ctx, "deleted-standing", 1)
+		s.settle(ctx, names[0])
+		Expect(getNode(ctx, names[0]).Spec.Unschedulable).To(BeTrue())
+
+		deleteIncident(ctx, names[0])
+		s.settle(ctx, names[0])
+
+		expectGone(ctx, names[0])
+		Expect(getNode(ctx, names[0]).Spec.Unschedulable).To(BeFalse())
+		Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateClosed)))
+	})
+
+	It("trip with no error when the ConfigMap of a breaker is gone, and check the breakers of the other policies",
+		func(ctx context.Context) {
+			// The garbage collector deletes the ConfigMap with its policy, and the stage keeps the policy until it
+			// restarts. The stage checks the breaker of the policy gone-... before the breaker of kept-....
+			limit := v1alpha1.CircuitBreaker{MaxQuarantinedInWindow: nodes(intstr.FromInt32(1))}
+			gone := namedBreakerPolicy(uniqueName("gone"), limit, errorRule())
+			kept := namedBreakerPolicy(uniqueName("kept"), limit)
+			s := newStage(ctx, gone, kept)
+			names := failingNodes(ctx, "configmap-gone", 2)
+			s.settle(ctx, names[0])
+			Expect(getNode(ctx, names[0]).Spec.Unschedulable).To(BeTrue())
+
+			deleteObject(ctx, breakerConfigMap(gone))
+
+			for range 2 {
+				_, err := s.pass(ctx, names[1])
+				Expect(err).NotTo(HaveOccurred())
+			}
+
+			expectNotQuarantined(ctx, names[1])
+			Expect(breakerState(ctx, kept)).To(Equal(string(breaker.StateTripped)))
+		})
 
 	DescribeTable("stop the quarantines when the state of a breaker cannot be read or written",
 		func(ctx context.Context, breakerFails func(context.Context, *v1alpha1.QuarantinePolicy) *quarantineStage) {

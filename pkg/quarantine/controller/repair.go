@@ -19,8 +19,8 @@ import (
 
 // partsToRepair returns the parts of the recorded quarantine of the Incident that node lacks, while the quarantine
 // holds (see missingParts). It returns nothing for a quarantine that this pass releases: the release changes the Node
-// itself, and the pass can read the Incident from before the record of the release. It also returns nothing for a
-// deleted Incident with no finalizer, because the API server refuses a new finalizer on it.
+// itself, and the pass can read the Incident from before the record of the release. A deleted Incident gets no repair:
+// the deletion step comes first.
 func partsToRepair(incident *v1alpha1.Incident, node *v1.Node) []string {
 	q := incident.Status.Quarantine
 	if q == nil || !v1alpha1.QuarantineHolds(incident.Status.Conditions) {
@@ -31,10 +31,6 @@ func partsToRepair(incident *v1alpha1.Incident, node *v1.Node) []string {
 		if step, _ := decideRelease(incident); step == releaseNow {
 			return nil
 		}
-	}
-
-	if incident.DeletionTimestamp != nil && !controllerutil.ContainsFinalizer(incident, v1alpha1.QuarantineFinalizer) {
-		return nil
 	}
 
 	return missingParts(node, q)

@@ -13,9 +13,11 @@ import (
 	"strings"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/klog/v2"
+	"k8s.io/utils/ptr"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/breaker"
@@ -48,7 +50,7 @@ func loadCircuitBreakers(ctx context.Context, policies []v1alpha1.QuarantinePoli
 		policy := &policies[i]
 
 		for _, cb := range policy.Spec.CircuitBreakers {
-			nb, err := initializeCircuitBreaker(ctx, policy.Name, cb, k8sClient, namespace)
+			nb, err := initializeCircuitBreaker(ctx, policy, cb, k8sClient, namespace)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("QuarantinePolicy %s, circuit breaker %s: %w", policy.Name, cb.Name, err))
 
@@ -69,18 +71,24 @@ func loadCircuitBreakers(ctx context.Context, policies []v1alpha1.QuarantinePoli
 // initializeCircuitBreaker creates one circuit breaker. maxQuarantinedInWindow gives the bound percentage or maxNodes
 // of fault-quarantine, and maxQuarantined gives maxCordonedPercentage or maxCordonedNodes. The stage does not support
 // match, or the cursor CREATE. It ports initializeCircuitBreaker of fault-quarantine.
-func initializeCircuitBreaker(ctx context.Context, policy string, cb v1alpha1.CircuitBreaker,
+func initializeCircuitBreaker(ctx context.Context, policy *v1alpha1.QuarantinePolicy, cb v1alpha1.CircuitBreaker,
 	k8sClient *breaker.Client, namespace string) (namedBreaker, error) {
 	if cb.Match != nil {
 		return namedBreaker{}, errors.New("match is not supported yet: a circuit breaker guards every node of the " +
 			"cluster")
 	}
 
+	// The policy controls the ConfigMap of the breaker. The reference does not block the deletion of the policy, so
+	// the controller needs no permission to update the finalizers of the policy.
+	owner := metav1.NewControllerRef(policy, v1alpha1.GroupVersion.WithKind("QuarantinePolicy"))
+	owner.BlockOwnerDeletion = ptr.To(false)
+
 	cfg := breaker.Config{
 		Window:             defaultWindow,
 		K8sClient:          k8sClient,
-		ConfigMapName:      ConfigMapName(policy, cb.Name),
+		ConfigMapName:      ConfigMapName(policy.Name, cb.Name),
 		ConfigMapNamespace: namespace,
+		Owner:              owner,
 	}
 
 	if errs := validation.IsDNS1123Subdomain(cfg.ConfigMapName); len(errs) > 0 {
@@ -157,9 +165,9 @@ func limit(value *intstr.IntOrString) (percentage float64, nodes int, err error)
 }
 
 // breakerStops reports whether the steps that change a quarantine must wait: the start, the growth and the release.
-// They wait while a circuit breaker is TRIPPED, and when the check of a breaker fails. The method checks each breaker,
-// so each breaker records its own trip. A tripped breaker gets no requeue: after a reset, the controller restarts and
-// queues each Incident. It ports breakerStops of fault-quarantine.
+// They wait while a circuit breaker is TRIPPED, and when the check of a breaker fails. The repair and the deletion step
+// do not wait. The method checks each breaker, so each breaker records its own trip. A tripped breaker gets no
+// requeue: after a reset, the controller restarts and queues each Incident. It ports breakerStops of fault-quarantine.
 func (r *Reconciler) breakerStops(ctx context.Context) (bool, error) {
 	var tripped []string
 

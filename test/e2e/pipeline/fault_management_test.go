@@ -345,6 +345,59 @@ var _ = Describe("A node that someone uncordons during its remediation", Ordered
 	})
 })
 
+// The deletion of an Incident lifts its quarantine, also during a remediation. The garbage collector deletes the
+// RemediationRequest with the Incident, and no stage creates it again.
+var _ = Describe("A node whose Incident someone deletes during its remediation", Ordered, func() {
+	var (
+		node, namespace string
+		request         string
+	)
+
+	BeforeAll(func(ctx SpecContext) {
+		f.UsePolicies(ctx, framework.Controllers, defaultPolicies()...)
+
+		node = f.SelectNode(ctx, framework.KWOK)
+		request = framework.RemediationRequestName(node, 1)
+		namespace = f.CreateNamespace(ctx, immediatePrefix, nil)
+	})
+
+	It("cordons the node, evicts its pods, and requests the reboot of the node", func(ctx SpecContext) {
+		pods := f.CreatePods(ctx, namespace, node, 1, framework.PodOptions{})
+		f.WaitForPodsRunning(ctx, namespace, pods)
+
+		f.Report(ctx, gpuFailure(node, gpu0, reboot))
+		waitForCordon(ctx, node, true)
+
+		f.WaitForPodsDeleted(ctx, namespace, pods)
+		Expect(f.WaitForRemediationRequest(ctx, request).Spec.RecoveryAction).To(Equal(reboot))
+		Expect(f.SetRemediationRequestConditions(ctx, request, metav1.Condition{
+			Type: v1alpha1.ConditionAccepted, Status: metav1.ConditionTrue, Reason: "Accepted",
+			Message: "Rebooting the node",
+		})).To(Succeed())
+
+		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionFalse, v1alpha1.ReasonInProgress)
+	})
+
+	It("lifts the quarantine when someone deletes the Incident, and the Incident and its request go",
+		func(ctx SpecContext) {
+			incident := getIncident(ctx, node)
+			Expect(v1alpha1.IncidentResolved(&incident.Spec)).To(BeFalse())
+
+			Expect(f.DeleteAndWait(ctx, incident)).To(Succeed())
+
+			n, err := f.GetNode(ctx, node)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(n.Spec.Unschedulable).To(BeFalse())
+
+			Expect(f.WaitForGone(ctx, &v1alpha1.RemediationRequest{ObjectMeta: metav1.ObjectMeta{Name: request}})).
+				To(Succeed())
+		})
+
+	It("creates no new RemediationRequest", func(ctx SpecContext) {
+		consistentlyNoRemediationRequest(ctx, node, framework.NeverTimeout)
+	})
+})
+
 // NVSentinel: fault_management_test.go: TestPartialRecoveryClearsStaleRemediationFailed
 var _ = Describe("A node whose later failure ends while its first failure stays open", Ordered, func() {
 	var (

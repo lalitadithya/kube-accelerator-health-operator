@@ -37,6 +37,9 @@ var lowPriority = handler.LowPriority
 // A pass that decides ends after the record, and the next pass acts on the decision. So a crash never acts on a
 // decision that the status does not have. The condition Drained is the state of the drain: a node with no condition
 // has no decision. A pass writes the status at most once.
+//
+// A deleted Incident gets no new drain, no eviction and no poll. The quarantine stage lifts its quarantine, and the end
+// of the quarantine cancels a drain in progress.
 func (r *Reconciler) drainNode(ctx context.Context, incident *v1alpha1.Incident) (reconcile.Result, error) {
 	logger := klog.FromContext(ctx)
 	name := incident.Name
@@ -49,7 +52,7 @@ func (r *Reconciler) drainNode(ctx context.Context, incident *v1alpha1.Incident)
 		return reconcile.Result{}, err
 	}
 
-	if !meta.IsStatusConditionTrue(conditions, v1alpha1.ConditionQuarantined) {
+	if incident.DeletionTimestamp != nil || !meta.IsStatusConditionTrue(conditions, v1alpha1.ConditionQuarantined) {
 		return reconcile.Result{}, nil
 	}
 
@@ -342,12 +345,12 @@ func isRequeueSignal(err error) bool {
 }
 
 // sessionEnded is the cancel check of a timeout eviction. It reads the Incident again from the store. It returns true
-// when the condition Quarantined is not True, when the Incident has no open failure, or when the read fails. So a
-// failed read never force-deletes a pod.
+// when the condition Quarantined is not True, when the Incident has no open failure or is deleted, or when the read
+// fails. So a failed read never force-deletes a pod.
 func (r *Reconciler) sessionEnded(ctx context.Context, name string) bool {
 	cur, err := r.store.Get(ctx, name)
 
-	return err != nil || cur == nil ||
+	return err != nil || cur == nil || cur.DeletionTimestamp != nil ||
 		!meta.IsStatusConditionTrue(cur.Status.Conditions, v1alpha1.ConditionQuarantined) ||
 		v1alpha1.IncidentResolved(&cur.Spec)
 }

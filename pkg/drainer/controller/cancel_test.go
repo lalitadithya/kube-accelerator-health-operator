@@ -217,6 +217,62 @@ var _ = Describe("A drain that runs", func() {
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonCancelled, ""))
 		Expect(evicted(ctx, namespace, "batch")).To(BeFalse())
 	})
+
+	It("moves no pod and stops its polls when someone deletes the Incident, and is cancelled when the quarantine ends",
+		func(ctx SpecContext) {
+			evictPolicy(ctx)
+			node := createNode(ctx, nil)
+			namespace := createNamespace(ctx)
+			pod := createPod(ctx, namespace, "app", node.Name, withLabels(map[string]string{"app": "app"}))
+			runPod(ctx, pod)
+			unblock := blockEvictions(ctx, namespace, "app", "app")
+			createIncident(ctx, node.Name, nodeFailure(node.Name))
+			quarantine(ctx, node)
+			r := newDrainer(ctx, nil)
+
+			mustPass(ctx, r, node.Name)
+			Expect(mustPass(ctx, r, node.Name)).To(Equal(pollResult))
+			unblock()
+
+			markDeleted(ctx, node.Name)
+			recorded := getIncident(ctx, node.Name).ResourceVersion
+
+			Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}), "no poll for a deleted Incident")
+			Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(recorded))
+			Expect(evicted(ctx, namespace, "app")).To(BeFalse(), "no eviction for a deleted Incident")
+
+			// The quarantine stage lifts the quarantine of the deleted Incident.
+			endQuarantine(ctx, node.Name, v1alpha1.ReasonUnquarantined)
+
+			Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
+			Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonCancelled,
+				"The drain is cancelled: the quarantine of the node ended"))
+			Expect(evicted(ctx, namespace, "app")).To(BeFalse())
+		})
+
+	It("does not force-delete a pod when someone deletes the Incident after the read of the pass", func(ctx SpecContext) {
+		ruleSet := v1alpha1.RuleSetName(createPolicy(ctx, drainRule(timeoutPolicy(nil, time.Hour))), "drain")
+		node := createNode(ctx, nil)
+		namespace := createNamespace(ctx)
+		createPod(ctx, namespace, "batch", node.Name)
+		createIncident(ctx, node.Name, nodeFailure(node.Name))
+		quarantine(ctx, node)
+		seedDrain(ctx, node.Name, &v1alpha1.DrainStatus{RuleSet: ruleSet,
+			StartTime: new(metav1.NewTime(time.Now().Add(-61 * time.Minute)))},
+			metav1.ConditionFalse, v1alpha1.ReasonInProgress)
+		r := newDrainer(ctx, nil)
+
+		stale := getIncident(ctx, node.Name)
+
+		markDeleted(ctx, node.Name)
+		waitForCache(ctx, getIncident(ctx, node.Name))
+
+		Expect(r.drainNode(ctx, stale)).To(Equal(pollResult))
+		Expect(evicted(ctx, namespace, "batch")).To(BeFalse(), "the drainer must not force-delete after the deletion")
+
+		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
+		Expect(evicted(ctx, namespace, "batch")).To(BeFalse())
+	})
 })
 
 var _ = Describe("A drain that ended", func() {
