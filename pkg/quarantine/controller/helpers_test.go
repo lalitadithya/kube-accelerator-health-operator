@@ -1,0 +1,782 @@
+package controller
+
+import (
+	"context"
+	"fmt"
+	"sync/atomic"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/client-go/util/retry"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
+)
+
+var nameCounter atomic.Int64
+
+// uniqueName returns a name for an object of one spec: the specs share the API server.
+func uniqueName(prefix string) string {
+	return fmt.Sprintf("%s-%d", prefix, nameCounter.Add(1))
+}
+
+// The policies of the specs.
+
+// incidentMatch matches the failures for which every expression is true.
+func incidentMatch(expressions ...string) v1alpha1.Match {
+	rules := make([]v1alpha1.Rule, 0, len(expressions))
+	for _, expression := range expressions {
+		rules = append(rules, v1alpha1.Rule{Kind: v1alpha1.RuleKindIncident, Expression: expression})
+	}
+
+	return v1alpha1.Match{All: rules}
+}
+
+// matchAll matches every failure.
+func matchAll() v1alpha1.Match {
+	return incidentMatch("true")
+}
+
+func quarantinePolicy(name string, rules ...v1alpha1.QuarantineRule) *v1alpha1.QuarantinePolicy {
+	return &v1alpha1.QuarantinePolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec:       v1alpha1.QuarantinePolicySpec{Rules: rules},
+	}
+}
+
+func remediationPolicy(name string, rules ...v1alpha1.RemediationRule) *v1alpha1.RemediationPolicy {
+	return &v1alpha1.RemediationPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec:       v1alpha1.RemediationPolicySpec{Rules: rules},
+	}
+}
+
+// testsRule is a rule of a RemediationPolicy that names tests for the failures that match.
+func testsRule(name string, match v1alpha1.Match, tests ...string) v1alpha1.RemediationRule {
+	rule := v1alpha1.RemediationRule{Name: name, Match: match}
+	for _, test := range tests {
+		rule.Tests = append(rule.Tests, v1alpha1.ValidationTestReference{Name: test})
+	}
+
+	return rule
+}
+
+func cordonRule(name string, match v1alpha1.Match) v1alpha1.QuarantineRule {
+	return v1alpha1.QuarantineRule{Name: name, Match: match, Cordon: true}
+}
+
+func taintRule(name string, match v1alpha1.Match, key, value string, effect corev1.TaintEffect) v1alpha1.QuarantineRule {
+	return v1alpha1.QuarantineRule{Name: name, Match: match, Taint: &corev1.Taint{Key: key, Value: value, Effect: effect}}
+}
+
+func labelRule(name string, match v1alpha1.Match, key, value string) v1alpha1.QuarantineRule {
+	return v1alpha1.QuarantineRule{Name: name, Match: match, Label: &v1alpha1.QuarantineLabel{Key: key, Value: value}}
+}
+
+// createPolicies creates the policies of a spec, which the stage reads when it starts.
+func createPolicies(ctx context.Context, policies ...client.Object) {
+	GinkgoHelper()
+
+	for _, policy := range policies {
+		Expect(env.Client.Create(ctx, policy)).To(Succeed())
+		DeferCleanup(deleteObject, policy)
+	}
+}
+
+// quarantineStage is the quarantine controller of a spec, wired as NewConfig of cmd/quarantine/app wires it, with the
+// informers of the suite as the cache of its manager. The specs call its passes, as the workqueue of the controller
+// would.
+type quarantineStage struct {
+	*Reconciler
+	store datastore.IncidentStore
+}
+
+// startStage reads the policies, as the controller does when it starts.
+func startStage(ctx context.Context) *quarantineStage {
+	GinkgoHelper()
+
+	policies, err := LoadPolicies(ctx, env.Client, informers, env.Clientset, breakerNamespace)
+	Expect(err).NotTo(HaveOccurred())
+
+	store := datastore.NewKubernetesStore(informers, env.Client)
+
+	return &quarantineStage{
+		Reconciler: NewReconciler(store, informers, env.Client, env.Clientset.CoreV1().Nodes(), policies),
+		store:      store,
+	}
+}
+
+// newStage creates the policies, and starts the stage with them.
+func newStage(ctx context.Context, policies ...client.Object) *quarantineStage {
+	GinkgoHelper()
+
+	createPolicies(ctx, policies...)
+
+	return startStage(ctx)
+}
+
+// pass runs one pass of the stage for the Incident of the node, as the controller does for a request of the Incident,
+// once the informers hold the objects of the API server.
+func (s *quarantineStage) pass(ctx context.Context, name string) (reconcile.Result, error) {
+	GinkgoHelper()
+
+	syncInformers(ctx)
+
+	return s.Reconcile(ctx, stage.IncidentRequest(name))
+}
+
+// mustPass runs one pass that succeeds.
+func (s *quarantineStage) mustPass(ctx context.Context, name string) {
+	GinkgoHelper()
+
+	_, err := s.pass(ctx, name)
+	Expect(err).NotTo(HaveOccurred())
+}
+
+// settle runs passes until a pass changes neither the Incident nor the Node, as the controller does until it is idle.
+func (s *quarantineStage) settle(ctx context.Context, name string) {
+	GinkgoHelper()
+
+	for range 10 {
+		before := objectVersions(ctx, name)
+
+		result, err := s.pass(ctx, name)
+		Expect(err).NotTo(HaveOccurred())
+
+		if result.IsZero() && objectVersions(ctx, name) == before {
+			return
+		}
+	}
+
+	Fail("the stage changed the Incident or the Node in each of 10 passes")
+}
+
+// objectVersions returns the resource versions of the Incident and of the Node with the name.
+func objectVersions(ctx context.Context, name string) string {
+	GinkgoHelper()
+
+	var versions string
+
+	for _, obj := range []client.Object{&v1alpha1.Incident{}, &corev1.Node{}} {
+		err := env.Client.Get(ctx, client.ObjectKey{Name: name}, obj)
+		Expect(client.IgnoreNotFound(err)).To(Succeed())
+		versions += "/" + obj.GetResourceVersion()
+	}
+
+	return versions
+}
+
+// syncInformers waits until the informers hold the Nodes, the Incidents and the ValidationRequests of the API server.
+func syncInformers(ctx context.Context) {
+	GinkgoHelper()
+
+	for _, list := range []client.ObjectList{
+		&corev1.NodeList{}, &v1alpha1.IncidentList{}, &v1alpha1.ValidationRequestList{},
+	} {
+		Eventually(func(g Gomega) {
+			g.Expect(listVersions(ctx, g, informers, list)).To(Equal(listVersions(ctx, g, env.Client, list)))
+		}).Should(Succeed())
+	}
+}
+
+func listVersions(ctx context.Context, g Gomega, reader client.Reader, list client.ObjectList) map[string]string {
+	list, ok := list.DeepCopyObject().(client.ObjectList)
+	g.Expect(ok).To(BeTrue())
+	g.Expect(reader.List(ctx, list)).To(Succeed())
+
+	versions := map[string]string{}
+
+	g.Expect(meta.EachListItem(list, func(item runtime.Object) error {
+		obj, ok := item.(client.Object)
+		if !ok {
+			return fmt.Errorf("%T is not a client.Object", item)
+		}
+
+		versions[obj.GetName()] = obj.GetResourceVersion()
+
+		return nil
+	})).To(Succeed())
+
+	return versions
+}
+
+// runController runs the controller with its watches in a manager, as cmd/quarantine/app does, with the policies that
+// exist, until the spec ends or it calls the returned function, which stops the manager.
+func runController() (stop func()) {
+	GinkgoHelper()
+
+	options := env.ManagerOptions()
+	options.Cache = managerCacheOptions()
+
+	mgr, err := ctrl.NewManager(env.Config, options)
+	Expect(err).NotTo(HaveOccurred())
+
+	ctx, cancel := context.WithCancel(context.Background())
+
+	policies, err := LoadPolicies(ctx, mgr.GetAPIReader(), mgr.GetCache(), env.Clientset, breakerNamespace)
+	Expect(err).NotTo(HaveOccurred())
+
+	store := datastore.NewKubernetesStore(mgr.GetCache(), mgr.GetClient())
+	r := NewReconciler(store, mgr.GetCache(), mgr.GetAPIReader(), env.Clientset.CoreV1().Nodes(), policies)
+	Expect(r.SetupWithManager(ctx, mgr)).To(Succeed())
+
+	done := make(chan error, 1)
+
+	go func() {
+		done <- mgr.Start(ctx)
+	}()
+
+	stopped := false
+	stop = func() {
+		if stopped {
+			return
+		}
+
+		stopped = true
+
+		cancel()
+		Eventually(done).WithTimeout(30 * time.Second).Should(Receive(Not(HaveOccurred())))
+	}
+	DeferCleanup(stop)
+
+	return stop
+}
+
+// Nodes.
+
+// notReadyTaint is the taint that the admission plugin TaintNodesByCondition of the API server adds to a new Node.
+const notReadyTaint = "node.kubernetes.io/not-ready"
+
+// createNode creates a Node with the options. It removes the taint that the API server adds to a new Node, so that the
+// Node has the taints of the options only, as a Node of a cluster has once its kubelet reports it ready.
+func createNode(ctx context.Context, name string, options ...func(*corev1.Node)) *corev1.Node {
+	GinkgoHelper()
+
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	for _, option := range options {
+		option(node)
+	}
+
+	Expect(env.Client.Create(ctx, node)).To(Succeed())
+	DeferCleanup(deleteObject, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})
+	updateNode(ctx, name, removeTaint(notReadyTaint))
+
+	return getNode(ctx, name)
+}
+
+func cordoned(node *corev1.Node) {
+	node.Spec.Unschedulable = true
+}
+
+func withTaints(taints ...corev1.Taint) func(*corev1.Node) {
+	return func(node *corev1.Node) {
+		node.Spec.Taints = append(node.Spec.Taints, taints...)
+	}
+}
+
+func withLabels(labels map[string]string) func(*corev1.Node) {
+	return func(node *corev1.Node) {
+		if node.Labels == nil {
+			node.Labels = map[string]string{}
+		}
+
+		for key, value := range labels {
+			node.Labels[key] = value
+		}
+	}
+}
+
+func getNode(ctx context.Context, name string) *corev1.Node {
+	GinkgoHelper()
+
+	node := &corev1.Node{}
+	Expect(env.Client.Get(ctx, client.ObjectKey{Name: name}, node)).To(Succeed())
+
+	return node
+}
+
+// updateNode changes the Node as someone else, such as an operator, does.
+func updateNode(ctx context.Context, name string, mutate func(*corev1.Node)) {
+	GinkgoHelper()
+
+	Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		node := &corev1.Node{}
+		if err := env.Client.Get(ctx, client.ObjectKey{Name: name}, node); err != nil {
+			return err
+		}
+
+		mutate(node)
+
+		return env.Client.Update(ctx, node)
+	})).To(Succeed())
+}
+
+func uncordon(node *corev1.Node) {
+	node.Spec.Unschedulable = false
+}
+
+func removeTaint(key string) func(*corev1.Node) {
+	return func(node *corev1.Node) {
+		var taints []corev1.Taint
+
+		for _, taint := range node.Spec.Taints {
+			if taint.Key != key {
+				taints = append(taints, taint)
+			}
+		}
+
+		node.Spec.Taints = taints
+	}
+}
+
+// deleteNode deletes the Node, and waits until it is gone.
+func deleteNode(ctx context.Context, name string) {
+	GinkgoHelper()
+
+	Expect(env.Client.Delete(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
+	Eventually(func() bool {
+		return apierrors.IsNotFound(env.Client.Get(ctx, client.ObjectKey{Name: name}, &corev1.Node{}))
+	}).Should(BeTrue())
+}
+
+// taintsOf returns the taints of the Node with no time.
+func taintsOf(node *corev1.Node) []corev1.Taint {
+	taints := make([]corev1.Taint, 0, len(node.Spec.Taints))
+	for _, taint := range node.Spec.Taints {
+		taint.TimeAdded = nil
+		taints = append(taints, taint)
+	}
+
+	return taints
+}
+
+// Incidents.
+
+// openFailure is an open failure of the type, as the router writes it.
+func openFailure(incidentType v1alpha1.IncidentType, message string) v1alpha1.IncidentEntry {
+	return v1alpha1.IncidentEntry{Type: incidentType, Status: metav1.ConditionTrue, Message: message}
+}
+
+// The specs translate a report of a health check of NVSentinel into a failure of the Incident: the router writes a
+// fatal report of a check on a GPU as an open DeviceFailed entry, and a report that is not fatal as an open
+// DeviceDegraded entry, with the GPU as the impact and the check as its reason. A rule set of fault-quarantine that
+// matches the check name becomes a rule that matches the reason, and a rule set that also needs isFatal matches only
+// DeviceFailed entries.
+
+// checkFailure is the open failure of a report of the check on the GPU.
+func checkFailure(check, gpu string, fatal bool) v1alpha1.IncidentEntry {
+	incidentType := v1alpha1.IncidentTypeDeviceDegraded
+	if fatal {
+		incidentType = v1alpha1.IncidentTypeDeviceFailed
+	}
+
+	entry := openFailure(incidentType, check+" on "+gpu)
+	entry.Impact = []v1alpha1.Impact{{
+		Selector: v1alpha1.EntitySelector{Kind: "GPU", Match: gpu},
+		Reasons:  []string{check},
+	}}
+
+	return entry
+}
+
+// checkMatch matches the failures of the check.
+func checkMatch(check string) v1alpha1.Match {
+	return incidentMatch(checkExpression(check))
+}
+
+// fatalCheckMatch matches the fatal failures of the check.
+func fatalCheckMatch(check string) v1alpha1.Match {
+	return incidentMatch(checkExpression(check), "incident.type == 'DeviceFailed'")
+}
+
+func checkExpression(check string) string {
+	return fmt.Sprintf("has(incident.impact) && incident.impact.exists(i, has(i.reasons) && '%s' in i.reasons)", check)
+}
+
+// resolvedFailure is the failure, resolved.
+func resolvedFailure(entry v1alpha1.IncidentEntry) v1alpha1.IncidentEntry {
+	entry.Status = metav1.ConditionFalse
+
+	return entry
+}
+
+// createIncident creates the Incident of the node, as the router does.
+func createIncident(ctx context.Context, name string, entries ...v1alpha1.IncidentEntry) *v1alpha1.Incident {
+	GinkgoHelper()
+
+	incident := &v1alpha1.Incident{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec:       v1alpha1.IncidentSpec{Incidents: entries},
+	}
+	Expect(env.Client.Create(ctx, incident)).To(Succeed())
+	DeferCleanup(removeIncident, name)
+
+	return incident
+}
+
+// setFailures replaces the failures of the Incident, as the router does.
+func setFailures(ctx context.Context, name string, entries ...v1alpha1.IncidentEntry) {
+	GinkgoHelper()
+
+	Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		incident := &v1alpha1.Incident{}
+		if err := env.Client.Get(ctx, client.ObjectKey{Name: name}, incident); err != nil {
+			return err
+		}
+
+		incident.Spec.Incidents = entries
+
+		return env.Client.Update(ctx, incident)
+	})).To(Succeed())
+}
+
+func getIncident(ctx context.Context, name string) *v1alpha1.Incident {
+	GinkgoHelper()
+
+	incident := &v1alpha1.Incident{}
+	Expect(env.Client.Get(ctx, client.ObjectKey{Name: name}, incident)).To(Succeed())
+
+	return incident
+}
+
+// quarantined returns the condition Quarantined of the Incident.
+func quarantined(ctx context.Context, name string) *metav1.Condition {
+	GinkgoHelper()
+
+	return meta.FindStatusCondition(getIncident(ctx, name).Status.Conditions, v1alpha1.ConditionQuarantined)
+}
+
+// expectQuarantined checks the condition Quarantined of the Incident, and returns the Incident.
+func expectQuarantined(ctx context.Context, name string, status metav1.ConditionStatus,
+	reason string) *v1alpha1.Incident {
+	GinkgoHelper()
+
+	incident := getIncident(ctx, name)
+	condition := meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionQuarantined)
+	Expect(condition).NotTo(BeNil(), "the Incident has no condition Quarantined")
+	Expect(condition.Status).To(Equal(status), "message: %s", condition.Message)
+	Expect(condition.Reason).To(Equal(reason), "message: %s", condition.Message)
+
+	return incident
+}
+
+// removeIncident removes the finalizers of the Incident, and deletes it.
+func removeIncident(ctx context.Context, name string) {
+	incident := &v1alpha1.Incident{}
+
+	err := env.Client.Get(ctx, client.ObjectKey{Name: name}, incident)
+	if apierrors.IsNotFound(err) {
+		return
+	}
+
+	Expect(err).NotTo(HaveOccurred())
+
+	if len(incident.Finalizers) > 0 {
+		Expect(client.IgnoreNotFound(env.Client.Patch(ctx, incident,
+			client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))))).To(Succeed())
+	}
+
+	Expect(client.IgnoreNotFound(env.Client.Delete(ctx, incident))).To(Succeed())
+}
+
+// The other stages, which write their sections of the status as the drain and the remediation stages do.
+
+// recordFullDrain records the drain of the whole node, as the drain stage does.
+func (s *quarantineStage) recordFullDrain(ctx context.Context, name string) {
+	GinkgoHelper()
+
+	incident := getIncident(ctx, name)
+	Expect(s.store.RecordDrain(ctx, incident, &v1alpha1.DrainStatus{RuleSet: "drain/all"},
+		v1alpha1.StageCondition(incident, v1alpha1.ConditionDrained, metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
+			"Drained the node"))).To(Succeed())
+}
+
+// recordRevalidation records the revalidation of the node, as the remediation stage does: the reason of the condition
+// Revalidated, and the ValidationRequest of the revalidation, which is empty when the node gets no validation.
+func (s *quarantineStage) recordRevalidation(ctx context.Context, name, reason, request string, tests ...string) {
+	GinkgoHelper()
+
+	status := metav1.ConditionFalse
+	if reason == v1alpha1.ReasonSucceeded {
+		status = metav1.ConditionTrue
+	}
+
+	incident := getIncident(ctx, name)
+
+	var revalidation *v1alpha1.RevalidationStatus
+	if request != "" || len(tests) > 0 {
+		revalidation = &v1alpha1.RevalidationStatus{Request: request, Tests: tests}
+	}
+
+	Expect(s.store.RecordRevalidation(ctx, incident, revalidation,
+		v1alpha1.StageCondition(incident, v1alpha1.ConditionRevalidated, status, reason,
+			"Recorded by the spec"))).To(Succeed())
+}
+
+// ValidationRequests.
+
+// createValidationRequest creates a ValidationRequest of the tests on the nodes.
+func createValidationRequest(ctx context.Context, name string, nodes []string,
+	tests ...string) *v1alpha1.ValidationRequest {
+	GinkgoHelper()
+
+	vr := &v1alpha1.ValidationRequest{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec:       v1alpha1.ValidationRequestSpec{Tests: tests, Trigger: v1alpha1.ValidationTriggerRevalidation},
+	}
+	for _, node := range nodes {
+		vr.Spec.Targets = append(vr.Spec.Targets, v1alpha1.ValidationTarget{Name: node})
+	}
+
+	Expect(env.Client.Create(ctx, vr)).To(Succeed())
+	DeferCleanup(deleteObject, &v1alpha1.ValidationRequest{ObjectMeta: metav1.ObjectMeta{Name: name}})
+
+	return vr
+}
+
+// setValidationPhase sets the phase of the ValidationRequest, as the lifecycle stage does, with a completion time for
+// a request that ended.
+func setValidationPhase(ctx context.Context, name string, phase v1alpha1.ValidationPhase) {
+	GinkgoHelper()
+
+	Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		vr := &v1alpha1.ValidationRequest{}
+		if err := env.Client.Get(ctx, client.ObjectKey{Name: name}, vr); err != nil {
+			return err
+		}
+
+		vr.Status.Phase = phase
+		if phase == v1alpha1.ValidationPhaseSucceeded || phase == v1alpha1.ValidationPhaseFailed {
+			vr.Status.CompletionTime = new(metav1.Now())
+		}
+
+		return env.Client.Status().Update(ctx, vr)
+	})).To(Succeed())
+}
+
+// deleteObject deletes the object, if it exists.
+func deleteObject(ctx context.Context, obj client.Object) {
+	Expect(client.IgnoreNotFound(env.Client.Delete(ctx, obj))).To(Succeed())
+}
+
+// frozenInformers returns informers that hold the objects of the API server as they are now, and then stop: they lag
+// behind every later change, as informers do before they deliver an event. A stopped informer still serves the
+// objects that it holds.
+func frozenInformers(ctx context.Context) cache.Cache {
+	GinkgoHelper()
+
+	frozen, err := cache.New(env.Config, managerCacheOptions())
+	Expect(err).NotTo(HaveOccurred())
+
+	cacheCtx, stop := context.WithCancel(context.Background())
+	Expect(stage.IndexValidationRequestsByNode(cacheCtx, frozen)).To(Succeed())
+
+	done := make(chan error, 1)
+
+	go func() {
+		done <- frozen.Start(cacheCtx)
+	}()
+
+	Expect(frozen.WaitForCacheSync(cacheCtx)).To(BeTrue())
+
+	for _, list := range []client.ObjectList{
+		&corev1.NodeList{}, &v1alpha1.IncidentList{}, &v1alpha1.ValidationRequestList{},
+	} {
+		Eventually(func(g Gomega) {
+			g.Expect(listVersions(ctx, g, frozen, list)).To(Equal(listVersions(ctx, g, env.Client, list)))
+		}).Should(Succeed())
+	}
+
+	stop()
+	Eventually(done).WithTimeout(30 * time.Second).Should(Receive(Not(HaveOccurred())))
+
+	return frozen
+}
+
+// startStageWithNodeInformers starts the stage with the informers nodeInformers in place of the informers of the
+// suite for the Nodes and the ValidationRequests. The Incidents still come from the informers of the suite.
+func startStageWithNodeInformers(ctx context.Context, nodeInformers client.Reader) *quarantineStage {
+	GinkgoHelper()
+
+	policies, err := LoadPolicies(ctx, env.Client, informers, env.Clientset, breakerNamespace)
+	Expect(err).NotTo(HaveOccurred())
+
+	store := datastore.NewKubernetesStore(informers, env.Client)
+
+	return &quarantineStage{
+		Reconciler: NewReconciler(store, nodeInformers, env.Client, env.Clientset.CoreV1().Nodes(), policies),
+		store:      store,
+	}
+}
+
+// denyUpdates makes the API server deny each update of the object, or of its subresource when subresource is not
+// empty, with a ValidatingAdmissionPolicy, as an admission webhook or an unavailable API server can. It returns a
+// function that lifts the denial. Each waits until the API server applies the change of the policy.
+func denyUpdates(ctx context.Context, obj client.Object, subresource string) (allow func()) {
+	GinkgoHelper()
+
+	return denyUpdatesUnless(ctx, obj, subresource, "false", nil)
+}
+
+// denyUpdatesUnless makes the API server deny each update of the object, or of its subresource, for which the CEL
+// expression is false, as denyUpdates does. probe changes a copy of the object into an update that the policy denies,
+// to check that the API server applies the policy: nil for an expression that denies every update.
+func denyUpdatesUnless(ctx context.Context, obj client.Object, subresource, expression string,
+	probe func(client.Object)) (allow func()) {
+	GinkgoHelper()
+
+	gvk, err := apiutil.GVKForObject(obj, env.Scheme)
+	Expect(err).NotTo(HaveOccurred())
+
+	mapping, err := env.Client.RESTMapper().RESTMapping(gvk.GroupKind(), gvk.Version)
+	Expect(err).NotTo(HaveOccurred())
+
+	resource := mapping.Resource.Resource
+	if subresource != "" {
+		resource += "/" + subresource
+	}
+
+	name := uniqueName("deny")
+	policy := &admissionregistrationv1.ValidatingAdmissionPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: admissionregistrationv1.ValidatingAdmissionPolicySpec{
+			FailurePolicy: new(admissionregistrationv1.Fail),
+			MatchConstraints: &admissionregistrationv1.MatchResources{
+				ResourceRules: []admissionregistrationv1.NamedRuleWithOperations{{
+					ResourceNames: []string{obj.GetName()},
+					RuleWithOperations: admissionregistrationv1.RuleWithOperations{
+						Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Update},
+						Rule: admissionregistrationv1.Rule{
+							APIGroups:   []string{gvk.Group},
+							APIVersions: []string{"*"},
+							Resources:   []string{resource},
+						},
+					},
+				}},
+			},
+			Validations: []admissionregistrationv1.Validation{{
+				Expression: expression,
+				Message:    "denied by the spec",
+				Reason:     new(metav1.StatusReasonForbidden),
+			}},
+		},
+	}
+	binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: admissionregistrationv1.ValidatingAdmissionPolicyBindingSpec{
+			PolicyName:        name,
+			ValidationActions: []admissionregistrationv1.ValidationAction{admissionregistrationv1.Deny},
+		},
+	}
+
+	Expect(env.Client.Create(ctx, policy)).To(Succeed())
+	Expect(env.Client.Create(ctx, binding)).To(Succeed())
+	Eventually(func() error { return dryRunUpdate(ctx, obj, subresource, probe) }).
+		WithTimeout(10 * time.Second).Should(Satisfy(apierrors.IsForbidden))
+
+	allowed := false
+	lift := func(ctx context.Context) {
+		if allowed {
+			return
+		}
+
+		allowed = true
+
+		deleteObject(ctx, binding)
+		deleteObject(ctx, policy)
+		Eventually(func() error { return dryRunUpdate(ctx, obj, subresource, probe) }).
+			WithTimeout(10 * time.Second).Should(Succeed())
+	}
+	DeferCleanup(lift)
+
+	return func() { lift(ctx) }
+}
+
+// dryRunUpdate sends an update of the current object, or of its subresource, changed by probe when probe is not nil,
+// that the API server checks and does not store.
+func dryRunUpdate(ctx context.Context, obj client.Object, subresource string, probe func(client.Object)) error {
+	current, ok := obj.DeepCopyObject().(client.Object)
+	if !ok {
+		return fmt.Errorf("%T is not a client.Object", obj)
+	}
+
+	if err := env.Client.Get(ctx, client.ObjectKeyFromObject(obj), current); err != nil {
+		return err
+	}
+
+	if probe != nil {
+		probe(current)
+	}
+
+	if subresource == "status" {
+		return env.Client.Status().Update(ctx, current, client.DryRunAll)
+	}
+
+	return env.Client.Update(ctx, current, client.DryRunAll)
+}
+
+// countUpdates watches the Node or the Incident, and returns a function that returns how many times it changed since,
+// once the watch delivered its last change.
+func countUpdates(ctx context.Context, obj client.Object) (count func() int) {
+	GinkgoHelper()
+
+	var list client.ObjectList = &corev1.NodeList{}
+	if _, ok := obj.(*v1alpha1.Incident); ok {
+		list = &v1alpha1.IncidentList{}
+	}
+
+	Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
+
+	watchCtx, stop := context.WithCancel(ctx)
+	DeferCleanup(stop)
+
+	watcher, err := env.Client.Watch(watchCtx, list, client.MatchingFields{"metadata.name": obj.GetName()},
+		&client.ListOptions{Raw: &metav1.ListOptions{ResourceVersion: obj.GetResourceVersion()}})
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(watcher.Stop)
+
+	var (
+		updates int
+		last    string
+	)
+
+	return func() int {
+		GinkgoHelper()
+
+		current, ok := obj.DeepCopyObject().(client.Object)
+		Expect(ok).To(BeTrue())
+		Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(obj), current)).To(Succeed())
+
+		for last != current.GetResourceVersion() {
+			select {
+			case event := <-watcher.ResultChan():
+				if event.Type == watch.Modified {
+					updates++
+				}
+
+				if changed, ok := event.Object.(client.Object); ok {
+					last = changed.GetResourceVersion()
+				}
+			case <-time.After(10 * time.Second):
+				Fail("the watch did not deliver the last change of " + obj.GetName())
+			}
+		}
+
+		return updates
+	}
+}

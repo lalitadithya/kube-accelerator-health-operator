@@ -1,0 +1,84 @@
+package testenv_test
+
+import (
+	"context"
+	"testing"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
+)
+
+func TestTestEnv(t *testing.T) {
+	RegisterFailHandler(Fail)
+	RunSpecs(t, "Test Environment Suite")
+}
+
+var env *testenv.Environment
+
+var _ = BeforeSuite(func() {
+	var err error
+
+	env, err = testenv.Start()
+	Expect(err).NotTo(HaveOccurred())
+})
+
+var _ = AfterSuite(func() {
+	if env != nil {
+		Expect(env.Stop()).To(Succeed())
+	}
+})
+
+var _ = Describe("The API server of the tests", func() {
+	It("serves the CRDs of the chart, with their validation", func(ctx context.Context) {
+		incident := &v1alpha1.Incident{
+			ObjectMeta: metav1.ObjectMeta{Name: "smoke-node"},
+			Spec: v1alpha1.IncidentSpec{Incidents: []v1alpha1.IncidentEntry{{
+				Type:   v1alpha1.IncidentTypeNodeFailed,
+				Status: metav1.ConditionTrue,
+			}}},
+		}
+		Expect(env.Client.Create(ctx, incident)).To(Succeed())
+		DeferCleanup(func(ctx context.Context) {
+			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, incident))).To(Succeed())
+		})
+
+		invalid := &v1alpha1.Incident{
+			ObjectMeta: metav1.ObjectMeta{Name: "smoke-invalid"},
+			Spec: v1alpha1.IncidentSpec{Incidents: []v1alpha1.IncidentEntry{{
+				Type:   "NotAType",
+				Status: metav1.ConditionTrue,
+			}}},
+		}
+		Expect(apierrors.IsInvalid(env.Client.Create(ctx, invalid))).To(BeTrue())
+	})
+
+	It("takes the status of a stage with server-side apply", func(ctx context.Context) {
+		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "smoke-apply"}}
+		Expect(env.Client.Create(ctx, node)).To(Succeed())
+		DeferCleanup(func(ctx context.Context) { Expect(env.Client.Delete(ctx, node)).To(Succeed()) })
+
+		incident := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: "smoke-apply"}}
+		Expect(env.Client.Create(ctx, incident)).To(Succeed())
+		DeferCleanup(func(ctx context.Context) { Expect(env.Client.Delete(ctx, incident)).To(Succeed()) })
+
+		store := datastore.NewKubernetesStore(nil, env.Client)
+		condition := v1alpha1.StageCondition(incident, v1alpha1.ConditionQuarantined, metav1.ConditionTrue,
+			v1alpha1.ReasonSucceeded, "smoke test")
+		Expect(store.RecordQuarantine(ctx, incident, &v1alpha1.QuarantineStatus{Cordoned: true}, condition)).
+			To(Succeed())
+
+		Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(incident), incident)).To(Succeed())
+		Expect(incident.Status.Quarantine).NotTo(BeNil())
+		Expect(incident.Status.Quarantine.Cordoned).To(BeTrue())
+		Expect(meta.IsStatusConditionTrue(incident.Status.Conditions, v1alpha1.ConditionQuarantined)).To(BeTrue())
+	})
+})
