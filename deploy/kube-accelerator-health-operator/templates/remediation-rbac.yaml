@@ -1,11 +1,10 @@
 # The remediation controller reads the RemediationPolicies when it starts. It
-# watches the Incidents, the RemediationRequests and the ValidationRequests,
-# and reads the Nodes. It creates the RemediationRequests of the nodes that it
-# remediates, and the ValidationRequests that revalidate them. It records each
-# remediation and revalidation in the status of the Incident. It deletes the
-# requests of a deleted Node. Its replicas elect a leader with a Lease in their
-# namespace. The names of the cluster-scoped objects start with the namespace,
-# so that they do not conflict with the names of other components.
+# watches the Incidents and the RemediationRequests, and reads the Nodes. It
+# creates the RemediationRequests of the nodes that it remediates. It records
+# each remediation in the status of the Incident. It deletes the request of a
+# deleted Node. Its replicas elect a leader with a Lease in their namespace.
+# The names of the cluster-scoped objects start with the namespace, so that
+# they do not conflict with the names of other components.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -35,8 +34,7 @@ rules:
       - remediationpolicies
     verbs:
       - list
-  # The remediation and revalidation sections of the status, with server-side
-  # apply.
+  # The remediation section of the status, with server-side apply.
   - apiGroups:
       - accelerator-health.node.x-k8s.io
     resources:
@@ -48,17 +46,6 @@ rules:
       - accelerator-health.node.x-k8s.io
     resources:
       - remediationrequests
-    verbs:
-      - get
-      - list
-      - watch
-      - create
-      - delete
-  # The ValidationRequests that revalidate the nodes, which the Incidents own.
-  - apiGroups:
-      - accelerator-health.node.x-k8s.io
-    resources:
-      - validationrequests
     verbs:
       - get
       - list

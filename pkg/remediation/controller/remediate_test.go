@@ -921,9 +921,9 @@ var _ = Describe("The remediation of a node", func() {
 
 		// NVSentinel: fault-remediation/pkg/crstatus/crstatus_test.go: TestGetCRState_EquivalenceGroupMarker/marker for another group
 		// BUG: the stage follows a request with its name that another object controls. advanceRunning reads the
-		// request with requests.GetCRState, which does not check what controls the request. revalidation.State gives
-		// StateNotFound for such a request, and GetCRState of fault-remediation ignores a CR of another equivalence
-		// group. A fix: GetCRState takes the Incident, and gives NotFound for a request that the Incident does not
+		// request with requests.GetCRState, which does not check what controls the request. The State of the
+		// ValidationRequests of the revalidation stage gives StateNotFound for such a request. GetCRState of
+		// fault-remediation ignores a CR of another equivalence group. A fix: GetCRState takes the Incident, and gives NotFound for a request that the Incident does not
 		// control.
 		PIt("counts a request with its name that another object controls as gone", func(ctx SpecContext) {
 			r, _ := remediating(ctx)
@@ -950,6 +950,5 @@ var _ = Describe("The remediation of a node", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result).To(Equal(reconcile.Result{}))
 		Expect(remediationRequest(ctx, requests.Name(name))).To(BeNil())
-		Expect(validationRequest(ctx, requests.Name(name))).To(BeNil())
 	})
 })

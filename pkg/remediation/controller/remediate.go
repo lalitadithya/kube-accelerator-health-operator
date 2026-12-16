@@ -12,12 +12,10 @@ import (
 	"strings"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -26,6 +24,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/evaluator"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/requests"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // failuresResolved says why the stage cancels a remediation when the failures of the node are resolved.
@@ -40,8 +39,8 @@ var lowPriority = handler.LowPriority
 
 // remediateNode runs one pass of the stage for the node of an Incident. The stage acts only while the quarantine holds
 // the node, also while its release waits for the validation (Paused). The end of the quarantine cancels a remediation
-// or a revalidation in progress (see cancel.go). The remediation needs a drain that succeeded (safety rule "Remediation
-// only after a drain"). A pass writes the status at most once, at its end.
+// in progress (see cancel.go). The remediation needs a drain that succeeded (safety rule "Remediation only after a
+// drain"). A pass writes the status at most once, at its end.
 func (r *Reconciler) remediateNode(ctx context.Context, incident *v1alpha1.Incident) (reconcile.Result, error) {
 	conditions := incident.Status.Conditions
 	if !v1alpha1.QuarantineHolds(conditions) {
@@ -62,20 +61,18 @@ func (r *Reconciler) remediateNode(ctx context.Context, incident *v1alpha1.Incid
 
 // afterResolution runs the pass of a node whose failures are resolved. It cancels a Pending remediation, and a
 // remediation whose request is in progress (endSession of fault-remediation). A remediation whose request ended records
-// its outcome. Then step 5 revalidates the node (see revalidate.go).
+// its outcome. After the end of the remediation, the pass does nothing more.
 func (r *Reconciler) afterResolution(ctx context.Context, incident *v1alpha1.Incident) (reconcile.Result, error) {
 	remediation := incident.Status.Remediation
 	reason := v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionRemediated)
 
 	switch {
 	case reason == v1alpha1.ReasonPending, reason == v1alpha1.ReasonInProgress && remediation == nil:
-		_, err := r.cancelRemediation(ctx, incident, failuresResolved, false)
-
-		return reconcile.Result{}, err
+		return reconcile.Result{}, r.cancelRemediation(ctx, incident, failuresResolved, false)
 	case reason == v1alpha1.ReasonInProgress:
 		return reconcile.Result{}, r.advanceRunning(ctx, incident, remediation, true)
 	default:
-		return r.revalidate(ctx, incident)
+		return reconcile.Result{}, nil // the remediation ended
 	}
 }
 
@@ -141,7 +138,7 @@ func (r *Reconciler) decideRemediation(ctx context.Context, incident *v1alpha1.I
 				"remediated"))
 	}
 
-	node, err := r.readLiveNode(ctx, incident.Name)
+	node, err := nodecache.ReadForRules(ctx, r.nodes, incident.Name)
 	if apierrors.IsNotFound(err) {
 		return nil
 	}
@@ -255,7 +252,7 @@ func (r *Reconciler) advancePending(ctx context.Context, incident *v1alpha1.Inci
 		return waitResult(), nil
 	}
 
-	if create, err := r.recheckBeforeCreate(ctx, incident, "RemediationRequest"); !create || err != nil {
+	if create, err := stage.RecheckBeforeCreate(ctx, r.store, incident, "RemediationRequest"); !create || err != nil {
 		return reconcile.Result{}, err
 	}
 
@@ -271,40 +268,6 @@ func (r *Reconciler) advancePending(ctx context.Context, incident *v1alpha1.Inci
 	}
 
 	return reconcile.Result{}, r.recordRunning(ctx, incident, remediation, request)
-}
-
-// recheckBeforeCreate reads the Incident again before the create of a request of the kind kind, as recheckBeforeCreate
-// of fault-remediation. It returns false when the quarantine or the failures changed during the pass: the change
-// queues the node, and the next pass checks again. The pass does not read the Node: the quarantine stage ends the
-// quarantine when someone else uncordons or untaints the node.
-func (r *Reconciler) recheckBeforeCreate(ctx context.Context, incident *v1alpha1.Incident, kind string) (bool, error) {
-	changed, err := r.incidentChangedSince(ctx, incident)
-	if err != nil {
-		return false, err
-	}
-
-	if changed {
-		klog.FromContext(ctx).V(2).Info("The quarantine or the failures of the node changed during the pass; it "+
-			"waits with no "+kind, "node", incident.Name)
-
-		return false, nil
-	}
-
-	return true, nil
-}
-
-// incidentChangedSince reads the Incident again from the cache, with no API call, and reports whether it changed. A
-// change is an Incident that is gone or is another object, another generation, or a quarantine that no longer holds
-// the node. The read sees what the cache got during the pass, such as a failure that cleared. It ports
-// viewChangedSince of fault-remediation.
-func (r *Reconciler) incidentChangedSince(ctx context.Context, incident *v1alpha1.Incident) (bool, error) {
-	cur, err := r.store.Get(ctx, incident.Name)
-	if err != nil {
-		return false, fmt.Errorf("failed to read the Incident %s again: %w", incident.Name, err)
-	}
-
-	return cur == nil || cur.UID != incident.UID || cur.Generation != incident.Generation ||
-		!v1alpha1.QuarantineHolds(cur.Status.Conditions), nil
 }
 
 // recordRunning records request, which the pass created or adopted, with the condition Remediated InProgress. It ports
@@ -335,9 +298,7 @@ func (r *Reconciler) advanceRunning(ctx context.Context, incident *v1alpha1.Inci
 	switch state {
 	case requests.CRStateInProgress:
 		if resolved {
-			_, err := r.cancelRemediation(ctx, incident, failuresResolved, false)
-
-			return err
+			return r.cancelRemediation(ctx, incident, failuresResolved, false)
 		}
 
 		return nil
@@ -382,19 +343,6 @@ func remediationTarget(incident *v1alpha1.Incident, remediation *v1alpha1.Remedi
 	}
 
 	return v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: incident.Name}
-}
-
-// readLiveNode reads the Node from the API server, not from a cache. It removes the status and the managed fields, so
-// the rules see the Node as the rules of the quarantine stage see it.
-func (r *Reconciler) readLiveNode(ctx context.Context, nodeName string) (*corev1.Node, error) {
-	node := &corev1.Node{}
-	if err := r.nodes.Get(ctx, client.ObjectKey{Name: nodeName}, node); err != nil {
-		return nil, fmt.Errorf("failed to read node %s from the API: %w", nodeName, err)
-	}
-
-	nodecache.StripForRules(node)
-
-	return node, nil
 }
 
 // waitResult queues the Incident again after waitRequeue, behind the nodes that need a decision.

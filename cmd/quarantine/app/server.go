@@ -39,8 +39,8 @@ QuarantinePolicies once, when it starts. It does not start when a rule does
 not compile.
 
 It records each quarantine in the status of the Incident. It lifts the
-quarantine when the Incident is resolved, and no ValidationRequest of the node
-is unfinished or failed.`,
+quarantine when the Incident is resolved, after the revalidation stage records
+that the node passed its validation or gets no validation.`,
 
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -116,7 +116,7 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 		return err
 	}
 
-	if err := CreateControllers(ctx, completed); err != nil {
+	if err := CreateControllers(completed); err != nil {
 		return err
 	}
 
@@ -125,10 +125,10 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 
 // CreateControllers registers the controller of the quarantine stage with the
 // manager.
-func CreateControllers(ctx context.Context, config CompletedConfig) error {
-	reconciler := controller.NewReconciler(config.Store, config.Manager.GetCache(), config.Manager.GetAPIReader(),
-		config.Clientset.CoreV1().Nodes(), config.Policies)
-	if err := reconciler.SetupWithManager(ctx, config.Manager); err != nil {
+func CreateControllers(config CompletedConfig) error {
+	reconciler := controller.NewReconciler(config.Store, config.Manager.GetCache(), config.Clientset.CoreV1().Nodes(),
+		config.Policies)
+	if err := reconciler.SetupWithManager(config.Manager); err != nil {
 		return fmt.Errorf("failed to set up the %s controller: %w", controller.Name, err)
 	}
 

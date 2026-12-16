@@ -23,9 +23,9 @@ var _ = Describe("A rule that stops the remediation", Ordered, func() {
 		// The controller keeps a policy until it starts again. Thus the cleanup restarts it after the deletion of the
 		// policy, and the next specs run with the policies of the suite only.
 		DeferCleanup(func(ctx context.Context) {
-			Expect(f.RestartControllers(ctx, framework.Remediation)).To(Succeed())
+			Expect(f.RestartControllers(ctx, framework.Remediation, framework.Revalidation)).To(Succeed())
 		})
-		f.UsePolicies(ctx, []string{framework.Remediation}, stopPolicy())
+		f.UsePolicies(ctx, []string{framework.Remediation, framework.Revalidation}, stopPolicy())
 
 		node = f.SelectNode(ctx, framework.KWOK)
 		Expect(f.SetNodeLabels(ctx, node, map[string]string{stopLabel: "true"})).To(Succeed())

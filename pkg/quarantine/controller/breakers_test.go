@@ -338,7 +338,7 @@ var _ = Describe("The circuit breakers", func() {
 			store := datastore.NewKubernetesStore(informers, env.Client)
 
 			return &quarantineStage{
-				Reconciler: NewReconciler(store, informers, env.Client, env.Clientset.CoreV1().Nodes(), policies),
+				Reconciler: NewReconciler(store, informers, env.Clientset.CoreV1().Nodes(), policies),
 				store:      store,
 			}
 		}),

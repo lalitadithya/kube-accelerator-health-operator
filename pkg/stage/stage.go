@@ -1,12 +1,17 @@
-// Package stage holds the code that the controllers of the pipeline share: the reconcile of an Incident, the watch
-// handlers of the Nodes, and the index of the ValidationRequests by node.
+// Package stage holds the code that the controllers of the pipeline share. It has the reconcile of an Incident, the
+// watch handlers of the Nodes, and the index of the ValidationRequests by node. It also has the name of the requests of
+// an Incident, and the check of an Incident before the create of a request.
 package stage
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/util/workqueue"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -17,11 +22,15 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
 )
 
+// firstAttempt is the name suffix of the requests of the first step of a recovery ladder, as in the design document.
+// The stages run only the first step yet.
+const firstAttempt = "a1"
+
 // ValidationRequestNodeField indexes the ValidationRequests by the names of the nodes that they target.
 const ValidationRequestNodeField = ".spec.targets.name"
 
-// IndexValidationRequestsByNode registers the index ValidationRequestNodeField with indexer. The quarantine stage reads
-// the validation session of a node with it. The lifecycle stage reads the requests that share a node with it.
+// IndexValidationRequestsByNode registers the index ValidationRequestNodeField with indexer. The lifecycle stage reads
+// the requests that share a node with it.
 func IndexValidationRequestsByNode(ctx context.Context, indexer client.FieldIndexer) error {
 	if err := indexer.IndexField(ctx, &v1alpha1.ValidationRequest{}, ValidationRequestNodeField,
 		func(obj client.Object) []string {
@@ -74,4 +83,62 @@ func ReconcileIncident(ctx context.Context, store datastore.IncidentStore, name 
 	logger.V(4).Info("Reconciling Incident", "generation", incident.Generation, "entries", len(incident.Spec.Incidents))
 
 	return pass(ctx, incident)
+}
+
+// RequestName returns the name of the requests of the first step of the recovery ladder of the Incident named
+// incident: its RemediationRequest and its ValidationRequest. The design document gives both the same name, because a
+// remediation and its revalidation are one attempt. The name comes from the Incident only, so each pass finds the
+// request of an earlier pass. A name of more than 253 characters gets a hash in place of its end (see boundName).
+func RequestName(incident string) string {
+	return boundName(incident+"-"+firstAttempt, validation.DNS1123SubdomainMaxLength)
+}
+
+// boundName returns name when it has at most limit characters. Else it cuts name, and adds a hash of the full name, so
+// the result stays unique, deterministic and ends in an alphanumeric character.
+func boundName(name string, limit int) string {
+	if len(name) <= limit {
+		return name
+	}
+
+	sum := sha256.Sum256([]byte(name))
+	suffix := hex.EncodeToString(sum[:])[:8]
+	prefix := strings.TrimRight(name[:limit-len(suffix)-1], "-_.")
+
+	return prefix + "-" + suffix
+}
+
+// RecheckBeforeCreate reads the Incident again from store before the create of a request of the kind kind, as
+// recheckBeforeCreate of fault-remediation. It returns false when the quarantine or the failures changed during the
+// pass: the change queues the node, and the next pass checks again. The pass does not read the Node: the quarantine
+// stage ends the quarantine when someone else uncordons or untaints the node.
+func RecheckBeforeCreate(ctx context.Context, store datastore.IncidentStore, incident *v1alpha1.Incident,
+	kind string) (bool, error) {
+	changed, err := incidentChangedSince(ctx, store, incident)
+	if err != nil {
+		return false, err
+	}
+
+	if changed {
+		klog.FromContext(ctx).V(2).Info("The quarantine or the failures of the node changed during the pass; it "+
+			"waits with no "+kind, "node", incident.Name)
+
+		return false, nil
+	}
+
+	return true, nil
+}
+
+// incidentChangedSince reads the Incident again from the cache of store, with no API call, and reports whether it
+// changed. A change is an Incident that is gone or is another object, another generation, or a quarantine that no
+// longer holds the node. The read sees what the cache got during the pass, such as a failure that cleared. It ports
+// viewChangedSince of fault-remediation.
+func incidentChangedSince(ctx context.Context, store datastore.IncidentStore, incident *v1alpha1.Incident) (bool,
+	error) {
+	cur, err := store.Get(ctx, incident.Name)
+	if err != nil {
+		return false, fmt.Errorf("failed to read the Incident %s again: %w", incident.Name, err)
+	}
+
+	return cur == nil || cur.UID != incident.UID || cur.Generation != incident.Generation ||
+		!v1alpha1.QuarantineHolds(cur.Status.Conditions), nil
 }

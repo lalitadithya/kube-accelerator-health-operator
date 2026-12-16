@@ -12,7 +12,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
@@ -26,8 +25,8 @@ const breakerNamespace = "quarantine-test"
 
 var (
 	env *testenv.Environment
-	// informers is the informer cache of the suite, with the transforms and the index of the manager of the
-	// controller. The Reconcilers of the specs use it as the cache of the manager.
+	// informers is the informer cache of the suite, with the transforms of the manager of the controller. The
+	// Reconcilers of the specs use it as the cache of the manager.
 	informers      cache.Cache
 	stopInformers  context.CancelFunc
 	informersError = make(chan error, 1)
@@ -48,7 +47,6 @@ var _ = BeforeSuite(func() {
 	var ctx context.Context
 
 	ctx, stopInformers = context.WithCancel(context.Background())
-	Expect(stage.IndexValidationRequestsByNode(ctx, informers)).To(Succeed())
 
 	go func() {
 		informersError <- informers.Start(ctx)

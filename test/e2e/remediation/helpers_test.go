@@ -37,8 +37,10 @@ const workloadPrefix = "e2e-remediation-"
 // basicMatchTaint is the taint of the quarantine, as the taint of `basic-matching-configmap.yaml` of NVSentinel.
 var basicMatchTaint = corev1.Taint{Key: "AggregatedNodeHealth", Value: "False", Effect: corev1.TaintEffectNoSchedule}
 
-// pipelineControllers are the controllers that read the policies of the suite.
-var pipelineControllers = []string{framework.Quarantine, framework.Drainer, framework.Remediation}
+// pipelineControllers are the controllers that read the policies of the suite. The revalidation controller reads the
+// RemediationPolicy, and records the end of the validation that the release of the quarantine waits for.
+var pipelineControllers = []string{framework.Quarantine, framework.Drainer, framework.Remediation,
+	framework.Revalidation}
 
 // pipelinePolicies returns the policies of the suite. The QuarantinePolicy cordons and taints a node for each failure
 // of a node or of a device, as `basic-matching-configmap.yaml` of NVSentinel. The DrainPolicy evicts the pods of the

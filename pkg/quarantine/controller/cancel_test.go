@@ -80,15 +80,13 @@ var _ = Describe("A quarantine that someone else ends", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2ECordonAndTaint_ManualUntaint
-	It("is cancelled when someone removes a taint, which drops its tests and leaves its cordon and its labels",
+	It("is cancelled when someone removes a taint, which leaves its cordon and its labels",
 		func(ctx context.Context) {
 			name := uniqueName("untaint")
-			s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), fullRule()),
-				remediationPolicy(uniqueName("gpu"), testsRule("dcgm-diag", checkMatch("GpuXidError"), "dcgm-diag-test")))
+			s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), fullRule()))
 			createNode(ctx, name)
 			createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", false))
 			s.settle(ctx, name)
-			Expect(getIncident(ctx, name).Status.Quarantine.Tests).To(ConsistOf("dcgm-diag-test"))
 
 			updateNode(ctx, name, removeTaint(xidTaintKey))
 			s.settle(ctx, name)
@@ -101,14 +99,13 @@ var _ = Describe("A quarantine that someone else ends", func() {
 		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestSkippedWhenManuallyUncordoned
-	It("drops the tests of the quarantine and leaves its taint when someone uncordons the node", func(ctx context.Context) {
+	// The revalidation stage creates no ValidationRequest after the cancel (see its controller).
+	It("leaves its taint when someone uncordons the node", func(ctx context.Context) {
 		name := uniqueName("uncordon-tests")
-		s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError"))),
-			remediationPolicy(uniqueName("gpu"), testsRule("dcgm-diag", checkMatch("GpuXidError"), "dcgm-diag-test")))
+		s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError"))))
 		createNode(ctx, name)
 		createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", true))
 		s.settle(ctx, name)
-		Expect(getIncident(ctx, name).Status.Quarantine.Tests).To(ConsistOf("dcgm-diag-test"))
 
 		updateNode(ctx, name, uncordon)
 		s.settle(ctx, name)

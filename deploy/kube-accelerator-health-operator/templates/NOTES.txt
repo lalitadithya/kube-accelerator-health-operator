@@ -12,8 +12,8 @@ Its logs:
   kubectl logs --namespace {{ .Release.Namespace }} deployment/router --follow
 
 The quarantine controller reconciles the Incidents, and lifts the quarantine of
-a node when its Incident is resolved and the node passed its revalidation. Its
-logs:
+a node when its Incident is resolved and the node passed its revalidation, or
+gets none. Its logs:
 
   kubectl logs --namespace {{ .Release.Namespace }} deployment/quarantine --follow
 
@@ -21,10 +21,15 @@ The drainer reconciles the Incidents. Its logs:
 
   kubectl logs --namespace {{ .Release.Namespace }} deployment/drainer --follow
 
-The remediation controller reconciles the Incidents, and revalidates the nodes
-after their remediation. Its logs:
+The remediation controller reconciles the Incidents, and remediates the nodes.
+Its logs:
 
   kubectl logs --namespace {{ .Release.Namespace }} deployment/remediation --follow
+
+The revalidation controller reconciles the Incidents, and revalidates the nodes
+after their failures are resolved. Its logs:
+
+  kubectl logs --namespace {{ .Release.Namespace }} deployment/revalidation --follow
 
 The lifecycle controller runs the tests of the ValidationRequests in the
 namespace {{ .Release.Namespace }}, reconciles the new Nodes and the pods of the

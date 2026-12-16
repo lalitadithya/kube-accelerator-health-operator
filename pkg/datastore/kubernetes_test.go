@@ -73,6 +73,29 @@ var _ = Describe("The Kubernetes store", func() {
 				HaveField("Reason", v1alpha1.ReasonInProgress))
 		})
 
+	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestMergeQuarantineValidationHealthEventAnnotation_Concatenates
+	It("records the tests of a revalidation with no condition, and then with the condition of the stage",
+		func(ctx context.Context) {
+			store := NewKubernetesStore(nil, env.Client)
+			incident := createIncident(ctx, "revalidation-tests")
+
+			Expect(store.RecordRevalidation(ctx, incident, &v1alpha1.RevalidationStatus{Tests: []string{"dcgm-diag-test"}},
+				metav1.Condition{})).To(Succeed())
+
+			incident = getIncident(ctx, incident.Name)
+			Expect(incident.Status.Revalidation).To(Equal(&v1alpha1.RevalidationStatus{Tests: []string{"dcgm-diag-test"}}))
+			Expect(meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionRevalidated)).To(BeNil())
+
+			stopped := v1alpha1.StageCondition(incident, v1alpha1.ConditionRevalidated, metav1.ConditionFalse,
+				v1alpha1.ReasonStopped, "The drain of the node did not complete: it gets no validation")
+			Expect(store.RecordRevalidation(ctx, incident, incident.Status.Revalidation, stopped)).To(Succeed())
+
+			incident = getIncident(ctx, incident.Name)
+			Expect(incident.Status.Revalidation).To(Equal(&v1alpha1.RevalidationStatus{Tests: []string{"dcgm-diag-test"}}))
+			Expect(meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionRevalidated)).To(
+				HaveField("Reason", v1alpha1.ReasonStopped))
+		})
+
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_NoEvidence_NeverReleases/object deleted and a new object written
 	// BUG: RecordQuarantine says that the UID of its apply makes it fail on another object with the same name. The API
 	// server does not check the UID of a server-side apply of the status. Thus the record for a deleted Incident goes

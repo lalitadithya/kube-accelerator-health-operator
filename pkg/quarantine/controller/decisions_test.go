@@ -180,15 +180,6 @@ var _ = Describe("The decisions of a pass", func() {
 			[]v1alpha1.AppliedLabel{{Key: faultLabelKey, Value: "later", Priority: 10, Order: 2}}),
 	)
 
-	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestMergeQuarantineValidationHealthEventAnnotation_Concatenates
-	It("adds the tests of a failure to the tests of the quarantine", func() {
-		// The quarantine keeps each test once, sorted, and keeps the first 16 (mergeTests).
-		Expect(mergeTests([]string{"dcgm-diag-test"}, []string{"nccl-test"})).
-			To(Equal([]string{"dcgm-diag-test", "nccl-test"}))
-		Expect(mergeTests([]string{"nccl-test"}, []string{"dcgm-diag-test", "nccl-test"})).
-			To(Equal([]string{"dcgm-diag-test", "nccl-test"}))
-	})
-
 	DescribeTable("finds a quarantine that someone else ended from the Node",
 		func(node *corev1.Node, q *v1alpha1.QuarantineStatus, want string) {
 			Expect(quarantineLost(node, q)).To(Equal(want))

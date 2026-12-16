@@ -101,7 +101,8 @@ const (
 	// resolved.
 	ReasonNodeDeleted = "NodeDeleted"
 	// ReasonPaused is the reason of Quarantined when the Incident is resolved,
-	// but the quarantine stays until the validation of the node ends.
+	// but the quarantine stays until the validation of the node ends. The
+	// condition Revalidated of the revalidation stage tells the end.
 	ReasonPaused = "Paused"
 	// ReasonUnquarantined is the reason of Quarantined after the removal of
 	// the quarantine.
@@ -261,21 +262,25 @@ type IncidentStatus struct {
 }
 
 // RevalidationStatus is the validation of the node of an Incident after its
-// failures are resolved. After a drain of the whole node, the remediation
-// stage runs the tests that the quarantine kept, in one ValidationRequest. A
-// node with no test, or with no drain of the whole node, gets no validation.
-// The quarantine stage releases the node when no ValidationRequest of the
-// node is unfinished or failed. It replaces the ValidationRequest that
-// fault-quarantine of NVSentinel creates at the end of a quarantine. The
-// condition Revalidated is the state of the revalidation.
+// failures are resolved. While the quarantine holds the node, the
+// revalidation stage keeps the tests of the failures. After a drain of the
+// whole node, it runs the tests in one ValidationRequest. A node with no test,
+// or with no drain of the whole node, gets no validation. The quarantine stage
+// releases the node when the condition Revalidated is Succeeded or Stopped.
+// It replaces the ValidationRequest that fault-quarantine of NVSentinel
+// creates at the end of a quarantine. The condition Revalidated is the state
+// of the revalidation.
 type RevalidationStatus struct {
 	// Request is the name of the ValidationRequest of the revalidation. It is
 	// empty when the node gets no validation.
 	// +optional
 	Request string `json:"request,omitempty"`
 
-	// Tests are the ValidationTests of the revalidation: the tests that the
-	// quarantine kept.
+	// Tests are the ValidationTests of the revalidation: the tests of each
+	// rule of the RemediationPolicies that matched an open failure while the
+	// quarantine held the node, the first 16 in order. A test stays after its
+	// failure is resolved. They replace the validation annotation of the Node
+	// in NVSentinel.
 	// +kubebuilder:validation:MaxItems=16
 	// +listType=atomic
 	// +optional
@@ -360,16 +365,6 @@ type QuarantineStatus struct {
 	// of the Incident and another UID is a new node: the quarantine ends.
 	// +optional
 	NodeUID types.UID `json:"nodeUID,omitempty"`
-
-	// Tests are the ValidationTests of the rules of the RemediationPolicies
-	// that matched a failure of the quarantine: the first 16, in order. They
-	// stay after the failure is resolved. The node runs them when all its
-	// failures are resolved, after a drain of the whole node. They replace
-	// the validation annotation of the Node in NVSentinel.
-	// +kubebuilder:validation:MaxItems=16
-	// +listType=atomic
-	// +optional
-	Tests []string `json:"tests,omitempty"`
 
 	// Cordoned is true when the quarantine keeps the node cordoned.
 	// +optional

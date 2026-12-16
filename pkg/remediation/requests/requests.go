@@ -5,25 +5,18 @@ package requests
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
-	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
-
-// firstAttempt is the name suffix of the RemediationRequest of the first step of a recovery ladder, as in the design
-// document. The stage runs only the first step yet.
-const firstAttempt = "a1"
 
 // CRState is the state of a RemediationRequest. It ports CRState of crstatus in fault-remediation, and adds
 // CRStateRefused for a request that its plugin refused.
@@ -51,24 +44,9 @@ func NewClient(c client.Client, reader client.Reader, scheme *runtime.Scheme) *C
 }
 
 // Name returns the name of the RemediationRequest of the first step of the recovery ladder of the Incident named
-// incident. The name comes from the Incident only, so each pass finds the request of an earlier pass. A name of more
-// than 253 characters gets a hash in place of its end (see boundName).
+// incident: [stage.RequestName].
 func Name(incident string) string {
-	return boundName(incident+"-"+firstAttempt, validation.DNS1123SubdomainMaxLength)
-}
-
-// boundName returns name when it has at most limit characters. Else it cuts name, and adds a hash of the full name, so
-// the result stays unique, deterministic and ends in an alphanumeric character.
-func boundName(name string, limit int) string {
-	if len(name) <= limit {
-		return name
-	}
-
-	sum := sha256.Sum256([]byte(name))
-	suffix := hex.EncodeToString(sum[:])[:8]
-	prefix := strings.TrimRight(name[:limit-len(suffix)-1], "-_.")
-
-	return prefix + "-" + suffix
+	return stage.RequestName(incident)
 }
 
 // GetCRState returns the state of the RemediationRequest named crName, with the condition that decides it. A request

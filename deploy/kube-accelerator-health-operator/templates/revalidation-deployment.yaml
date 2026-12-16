@@ -1,0 +1,75 @@
+# The revalidation controller: the revalidation stage of the pipeline. It
+# reconciles the Incidents. Its replicas elect a leader, which runs the
+# controller.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: revalidation
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.revalidation.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.revalidation.replicas }}
+  selector:
+    matchLabels:
+      {{- include "kube-accelerator-health-operator.revalidation.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "kube-accelerator-health-operator.revalidation.selectorLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: revalidation
+      # The shutdown waits up to 20 seconds for the reconciles in flight. The
+      # grace period is longer, so that SIGKILL does not stop the shutdown.
+      terminationGracePeriodSeconds: 30
+      {{- with .Values.revalidation.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.revalidation.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: revalidation
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - /revalidation
+          args:
+            - --metrics-bind-address=:{{ .Values.revalidation.metricsPort }}
+            - --health-probe-bind-address=:{{ .Values.revalidation.healthPort }}
+            - --leader-elect-resource-namespace={{ .Release.Namespace }}
+            - --v={{ .Values.revalidation.logLevel }}
+          ports:
+            - name: metrics
+              containerPort: {{ .Values.revalidation.metricsPort }}
+              protocol: TCP
+            - name: health
+              containerPort: {{ .Values.revalidation.healthPort }}
+              protocol: TCP
+          # /readyz passes when the informers are in sync.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            periodSeconds: 20
+          securityContext:
+            runAsUser: 65532
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          {{- with .Values.revalidation.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}

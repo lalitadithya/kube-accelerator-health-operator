@@ -103,6 +103,31 @@ remediation:
     limits:
       memory: 256Mi
 
+revalidation:
+  # The replicas elect a leader, which runs the controller.
+  replicas: 1
+  # The log verbosity of the revalidation controller (--v). At 2 it logs each
+  # Incident that it reconciles.
+  logLevel: 2
+  # The ports of the metrics endpoint, and of the /healthz and /readyz
+  # endpoints.
+  metricsPort: 8080
+  healthPort: 8081
+  # Where the revalidation controller runs: the control plane node of the
+  # development environment.
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: ""
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+
 lifecycle:
   # The replicas elect a leader, which runs the controllers. Each replica
   # serves the webhook.

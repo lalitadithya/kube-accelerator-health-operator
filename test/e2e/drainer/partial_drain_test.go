@@ -78,7 +78,7 @@ var _ = Describe("A partial drain", Ordered, func() {
 	// The condition Remediated replaces the sequence of the state label of NVSentinel, from placeholder to
 	// remediation-succeeded.
 	It("does not drain again for a later failure of the GPU, and the GPU gets its remediation", func(ctx SpecContext) {
-		f.UsePolicies(ctx, []string{framework.Remediation}, remediationPolicy())
+		f.UsePolicies(ctx, []string{framework.Remediation, framework.Revalidation}, remediationPolicy())
 
 		// The router does not change the Incident for a report that has nothing new. So the later failure of the GPU
 		// has another reason, where NVSentinel sends the same event again.

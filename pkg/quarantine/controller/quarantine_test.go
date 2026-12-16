@@ -35,7 +35,7 @@ func xidRule(name string, match v1alpha1.Match) v1alpha1.QuarantineRule {
 	return v1alpha1.QuarantineRule{Name: name, Match: match, Cordon: true, Taint: xidTaint.DeepCopy()}
 }
 
-// recordNoValidation records that the node gets no validation, as the remediation stage does for a node with no test.
+// recordNoValidation records that the node gets no validation, as the revalidation stage does for a node with no test.
 func (s *quarantineStage) recordNoValidation(ctx context.Context, name string) {
 	GinkgoHelper()
 

@@ -209,23 +209,6 @@ var _ = Describe("The decision of the rules of the RemediationPolicies", func() 
 		Expect(apierrors.IsInvalid(err)).To(BeTrue())
 	})
 
-	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestCreatedWhenEventDrained
-	// The quarantine stage keeps these tests for each failure.
-	It("give the tests of every rule that matches a failure, each once, in order", func(ctx SpecContext) {
-		name := uniqueName("policy")
-		tests := loadTests(ctx, policy(name,
-			withTests(rule("dcgm-diag", 0, incidentMatch("incident.type == 'DeviceFailed'")), "dcgm-diag-test"),
-			withTests(rule("dcgm-and-nccl", 0, incidentMatch("incident.type == 'DeviceFailed'")),
-				"nccl-test", "dcgm-diag-test"),
-			withTests(rule("dcgm-diag-memory", 0, incidentMatch("incident.type == 'NodeFailed'")),
-				"dcgm-diag-memory-test"),
-			rule("no-tests", 0, incidentMatch("true"))))
-
-		entry := failure(v1alpha1.IncidentTypeDeviceFailed,
-			impact(gpu("GPU-0"), step(v1alpha1.ScopeDevice, "COMPONENT_RESET")))
-
-		Expect(tests.Matched(ctx, &entry, liveNode(nil))).To(Equal([]string{"dcgm-diag-test", "nccl-test"}))
-	})
 })
 
 // resolvedEntry returns entry with the status False: the failure is resolved.

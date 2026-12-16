@@ -10,7 +10,6 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/breaker"
-	remediationevaluator "github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/evaluator"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ruleset"
 )
 
@@ -38,15 +37,12 @@ func (r quarantineRuleSet) mergePriority() int32 {
 type Policies struct {
 	ruleSets *ruleset.Evaluator[quarantineRuleSet]
 	breakers []namedBreaker
-	// tests holds the rules of the RemediationPolicies that name tests.
-	tests *remediationevaluator.Tests
 }
 
 // LoadPolicies reads the QuarantinePolicies from the API server with reader, and compiles their rules in the order of
 // the policy names. It fails for a rule that does not compile, or for a circuit breaker that the stage does not
 // support. Thus the controller does not start with a policy that it cannot apply. The circuit breakers count the nodes
-// and the Incidents of cache, and keep their state in ConfigMaps in namespace. LoadPolicies also reads the tests of
-// the RemediationPolicies.
+// and the Incidents of cache, and keep their state in ConfigMaps in namespace.
 func LoadPolicies(ctx context.Context, reader, cache client.Reader, clientset kubernetes.Interface,
 	namespace string) (*Policies, error) {
 	list := &v1alpha1.QuarantinePolicyList{}
@@ -82,11 +78,6 @@ func LoadPolicies(ctx context.Context, reader, cache client.Reader, clientset ku
 		return nil, err
 	}
 
-	tests, err := remediationevaluator.LoadTests(ctx, reader)
-	if err != nil {
-		return nil, err
-	}
-
 	if len(ruleSets) == 0 {
 		klog.FromContext(ctx).Info("No QuarantinePolicy: the controller quarantines no node")
 	} else {
@@ -94,5 +85,5 @@ func LoadPolicies(ctx context.Context, reader, cache client.Reader, clientset ku
 			"circuitBreakers", len(breakers))
 	}
 
-	return &Policies{ruleSets: evaluator, breakers: breakers, tests: tests}, nil
+	return &Policies{ruleSets: evaluator, breakers: breakers}, nil
 }

@@ -54,14 +54,6 @@ func loadPolicies(ctx context.Context, policies ...*v1alpha1.RemediationPolicy) 
 	return loaded
 }
 
-// loadTests reads the tests of policies as the quarantine controller does.
-func loadTests(ctx context.Context, policies ...*v1alpha1.RemediationPolicy) *Tests {
-	loaded, err := withPolicies(ctx, LoadTests, policies...)
-	Expect(err).NotTo(HaveOccurred())
-
-	return loaded
-}
-
 // incidentMatch matches the failures for which expression is true.
 func incidentMatch(expression string) v1alpha1.Match {
 	return v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindIncident, Expression: expression}}}
@@ -80,15 +72,6 @@ func rule(name string, priority int32, match v1alpha1.Match) v1alpha1.Remediatio
 // stop is a rule named name that stops the remediation of the failures that match matches.
 func stop(name string, priority int32, match v1alpha1.Match) v1alpha1.RemediationRule {
 	return v1alpha1.RemediationRule{Name: name, Priority: priority, Match: match, Remediate: ptr.To(false)}
-}
-
-// withTests adds tests to r.
-func withTests(r v1alpha1.RemediationRule, tests ...string) v1alpha1.RemediationRule {
-	for _, test := range tests {
-		r.Tests = append(r.Tests, v1alpha1.ValidationTestReference{Name: test})
-	}
-
-	return r
 }
 
 // onNode selects the node of the specs.

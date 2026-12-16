@@ -15,6 +15,7 @@ COPY . .
 RUN CGO_ENABLED=0 go build -o quarantine ./cmd/quarantine
 RUN CGO_ENABLED=0 go build -o drainer ./cmd/drainer
 RUN CGO_ENABLED=0 go build -o remediation ./cmd/remediation
+RUN CGO_ENABLED=0 go build -o revalidation ./cmd/revalidation
 RUN CGO_ENABLED=0 go build -o lifecycle ./cmd/lifecycle
 RUN CGO_ENABLED=0 go build -o router ./cmd/router
 
@@ -23,6 +24,7 @@ WORKDIR /
 COPY --from=builder /workspace/quarantine .
 COPY --from=builder /workspace/drainer .
 COPY --from=builder /workspace/remediation .
+COPY --from=builder /workspace/revalidation .
 COPY --from=builder /workspace/lifecycle .
 COPY --from=builder /workspace/router .
 USER 65532:65532

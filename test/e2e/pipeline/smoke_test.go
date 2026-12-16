@@ -205,10 +205,10 @@ var _ = Describe("A fatal failure of a GPU of a real node", Ordered, func() {
 
 	// NVSentinel: smoke_test.go: TestFatalHealthEvent: Node is uncordoned
 	// In NVSentinel, the lifecycle-manager uncordons the node after the validation. Here the quarantine stage releases
-	// the node after the success of its ValidationRequest (see release.go of the quarantine stage).
+	// the node after the revalidation stage records the success of its ValidationRequest (see release.go of the
+	// quarantine stage).
 	It("releases the node after the test", func(ctx SpecContext) {
-		expectReleased(ctx, node, "The failures of the node are resolved, and no ValidationRequest of the node is "+
-			"unfinished or failed")
+		expectReleased(ctx, node, "The failures of the node are resolved, and the node passed its validation")
 	})
 
 	// NVSentinel: smoke_test.go: TestFatalHealthEvent: Observed NVSentinel expected state label changes
@@ -295,9 +295,9 @@ var _ = Describe("A fatal failure of a GPU of a real node with an action that no
 var _ = Describe("A real node that fails again after its release", func() {
 	// BUG: a failure after the release quarantines the node again, but no other stage acts again. drainNode stops at
 	// the condition Drained Succeeded of the first quarantine (pkg/drainer/controller/drain.go:81), so the new pod
-	// stays. advanceRemediation stops at Remediated Succeeded (pkg/remediation/controller/remediate.go:100), and
-	// revalidate stops at Revalidated Succeeded (pkg/remediation/controller/revalidate.go:42). The quarantine stage
-	// then releases the node with the ValidationRequest of the first failure.
+	// stays. advanceRemediation stops at Remediated Succeeded (pkg/remediation/controller/remediate.go:97), and
+	// revalidate stops at Revalidated Succeeded (pkg/revalidation/controller/revalidate.go:75). The quarantine stage
+	// then releases the node with the condition Revalidated of the first failure.
 	//
 	// NVSentinel drains, remediates and validates each session (ADR-067). The pending unit specs at
 	// pkg/drainer/controller/cancel_test.go:271 and pkg/remediation/controller/remediate_test.go:74 have the same
@@ -322,8 +322,7 @@ var _ = Describe("A real node that fails again after its release", func() {
 		Expect(f.CompleteRemediationRequest(ctx, first, true, "The node rebooted")).To(Succeed())
 
 		f.Report(ctx, gpuFailure(node, gpu0, reboot).Resolved())
-		expectReleased(ctx, node, "The failures of the node are resolved, and no ValidationRequest of the node is "+
-			"unfinished or failed")
+		expectReleased(ctx, node, "The failures of the node are resolved, and the node passed its validation")
 
 		By("the second failure: the pipeline acts again, also on a pod that started after the release")
 
@@ -367,7 +366,6 @@ var _ = Describe("A real node that fails again after its release", func() {
 			v1alpha1.ValidationPhaseSucceeded, v1alpha1.ValidationPhaseSucceeded,
 		}))
 
-		expectReleased(ctx, node, "The failures of the node are resolved, and no ValidationRequest of the node is "+
-			"unfinished or failed")
+		expectReleased(ctx, node, "The failures of the node are resolved, and the node passed its validation")
 	})
 })

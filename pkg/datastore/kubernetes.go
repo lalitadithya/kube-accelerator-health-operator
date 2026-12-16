@@ -19,14 +19,12 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 )
 
-// The field managers of the sections of the status of the Incidents.
+// The field managers of the sections of the status of the Incidents, one for each stage. A server-side apply removes
+// the fields that its field manager applied before and now leaves out. Thus each stage applies its whole section.
 const (
-	quarantineFieldOwner  = "quarantine"
-	drainFieldOwner       = "drainer"
-	remediationFieldOwner = "remediation"
-	// revalidationFieldOwner is the second field manager of the remediation stage. A server-side apply removes the
-	// fields that its field manager applied before and now leaves out. The stage writes its two sections in different
-	// passes, so each section has its own field manager.
+	quarantineFieldOwner   = "quarantine"
+	drainFieldOwner        = "drainer"
+	remediationFieldOwner  = "remediation"
 	revalidationFieldOwner = "revalidation"
 )
 
@@ -100,15 +98,18 @@ func (s *kubernetesStore) RecordRemediation(
 	})
 }
 
-// RecordRevalidation applies the revalidation section and the condition Revalidated, as RecordQuarantine does.
+// RecordRevalidation applies the revalidation section and the condition Revalidated, as RecordQuarantine does. A
+// condition with no type stays out of the apply. The apply then removes a condition that the stage applied before.
 func (s *kubernetesStore) RecordRevalidation(
 	ctx context.Context, incident *v1alpha1.Incident, revalidation *v1alpha1.RevalidationStatus,
 	condition metav1.Condition,
 ) error {
-	return s.applyStatus(ctx, incident, revalidationFieldOwner, &v1alpha1.IncidentStatus{
-		Conditions:   []metav1.Condition{condition},
-		Revalidation: revalidation,
-	})
+	section := &v1alpha1.IncidentStatus{Revalidation: revalidation}
+	if condition.Type != "" {
+		section.Conditions = []metav1.Condition{condition}
+	}
+
+	return s.applyStatus(ctx, incident, revalidationFieldOwner, section)
 }
 
 // SetQuarantineFinalizer adds the finalizer of the quarantine stage to the Incident, or removes it, with a merge patch.

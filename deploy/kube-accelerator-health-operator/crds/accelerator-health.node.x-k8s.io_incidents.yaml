@@ -332,18 +332,6 @@ spec:
                     maxItems: 64
                     type: array
                     x-kubernetes-list-type: atomic
-                  tests:
-                    description: |-
-                      Tests are the ValidationTests of the rules of the RemediationPolicies
-                      that matched a failure of the quarantine: the first 16, in order. They
-                      stay after the failure is resolved. The node runs them when all its
-                      failures are resolved, after a drain of the whole node. They replace
-                      the validation annotation of the Node in NVSentinel.
-                    items:
-                      type: string
-                    maxItems: 16
-                    type: array
-                    x-kubernetes-list-type: atomic
                 type: object
               remediation:
                 description: Remediation is the remediation of the node.
@@ -405,8 +393,11 @@ spec:
                     type: string
                   tests:
                     description: |-
-                      Tests are the ValidationTests of the revalidation: the tests that the
-                      quarantine kept.
+                      Tests are the ValidationTests of the revalidation: the tests of each
+                      rule of the RemediationPolicies that matched an open failure while the
+                      quarantine held the node, the first 16 in order. A test stays after its
+                      failure is resolved. They replace the validation annotation of the Node
+                      in NVSentinel.
                     items:
                       type: string
                     maxItems: 16

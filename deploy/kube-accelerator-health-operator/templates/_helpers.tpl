@@ -81,6 +81,22 @@ app.kubernetes.io/component: remediation
 {{- end }}
 
 {{/*
+Labels of the revalidation objects.
+*/}}
+{{- define "kube-accelerator-health-operator.revalidation.labels" -}}
+{{ include "kube-accelerator-health-operator.labels" . }}
+app.kubernetes.io/component: revalidation
+{{- end }}
+
+{{/*
+Selector labels of the revalidation objects.
+*/}}
+{{- define "kube-accelerator-health-operator.revalidation.selectorLabels" -}}
+{{ include "kube-accelerator-health-operator.selectorLabels" . }}
+app.kubernetes.io/component: revalidation
+{{- end }}
+
+{{/*
 Labels of the lifecycle objects.
 */}}
 {{- define "kube-accelerator-health-operator.lifecycle.labels" -}}

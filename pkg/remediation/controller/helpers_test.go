@@ -25,19 +25,12 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/evaluator"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/requests"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/revalidation"
 )
 
 // The actions of the recovery ladders of the specs.
 const (
 	reboot = "REBOOT"
 	reset  = "COMPONENT_RESET"
-)
-
-// The ValidationTests that the quarantines of the specs keep.
-const (
-	dcgmDiag = "dcgm-diag-test"
-	ncclTest = "nccl-test"
 )
 
 // uniqueName returns a name for an object of one spec: the specs share the API server.
@@ -118,8 +111,7 @@ func loadPoliciesNamed(ctx context.Context, name string, rules ...v1alpha1.Remed
 // wires it: it reads the Incidents and the requests from the cache, and the Nodes from the API server.
 func newReconciler(policies *evaluator.Policies) *Reconciler {
 	return NewReconciler(datastore.NewKubernetesStore(informers, cached), policies,
-		requests.NewClient(cached, env.Client, env.Scheme), revalidation.NewClient(cached, env.Client, env.Scheme),
-		env.Client)
+		requests.NewClient(cached, env.Client, env.Scheme), env.Client)
 }
 
 // remediating returns a reconciler whose one rule remediates every failure, and the name of its rule set.
@@ -190,8 +182,7 @@ func startManager(policies *evaluator.Policies) {
 	Expect(err).NotTo(HaveOccurred())
 
 	r := NewReconciler(datastore.NewKubernetesStore(mgr.GetCache(), mgr.GetClient()), policies,
-		requests.NewClient(mgr.GetClient(), mgr.GetAPIReader(), mgr.GetScheme()),
-		revalidation.NewClient(mgr.GetClient(), mgr.GetAPIReader(), mgr.GetScheme()), mgr.GetAPIReader())
+		requests.NewClient(mgr.GetClient(), mgr.GetAPIReader(), mgr.GetScheme()), mgr.GetAPIReader())
 	Expect(r.SetupWithManager(mgr)).To(Succeed())
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -223,7 +214,7 @@ func createNode(ctx context.Context, name string, nodeLabels map[string]string) 
 }
 
 // createIncident creates the Incident of the node named name with entries, as the router does. It deletes the Incident
-// and its requests after the spec, because envtest runs no garbage collector.
+// and its request after the spec, because envtest runs no garbage collector.
 func createIncident(ctx context.Context, name string, entries ...v1alpha1.IncidentEntry) *v1alpha1.Incident {
 	incident := &v1alpha1.Incident{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
@@ -233,7 +224,6 @@ func createIncident(ctx context.Context, name string, entries ...v1alpha1.Incide
 	DeferCleanup(func(ctx SpecContext) {
 		for _, obj := range []client.Object{
 			&v1alpha1.RemediationRequest{ObjectMeta: metav1.ObjectMeta{Name: requests.Name(name)}},
-			&v1alpha1.ValidationRequest{ObjectMeta: metav1.ObjectMeta{Name: revalidation.Name(name)}},
 			incident,
 		} {
 			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, obj))).To(Succeed())
@@ -345,16 +335,15 @@ func recordQuarantine(ctx context.Context, name string, quarantine *v1alpha1.Qua
 		v1alpha1.ConditionQuarantined, status, reason, "set by the spec"))).To(Succeed())
 }
 
-// quarantine records a quarantine that cordons the node, with the tests that it kept.
-func quarantine(ctx context.Context, name string, tests ...string) {
-	recordQuarantine(ctx, name, &v1alpha1.QuarantineStatus{Cordoned: true, Tests: tests}, metav1.ConditionTrue,
+// quarantine records a quarantine that cordons the node.
+func quarantine(ctx context.Context, name string) {
+	recordQuarantine(ctx, name, &v1alpha1.QuarantineStatus{Cordoned: true}, metav1.ConditionTrue,
 		v1alpha1.ReasonSucceeded)
 }
 
-// endQuarantine records the end of the quarantine with reason: Unquarantined, Cancelled or NodeDeleted. The section
-// keeps the tests.
-func endQuarantine(ctx context.Context, name, reason string, tests ...string) {
-	recordQuarantine(ctx, name, &v1alpha1.QuarantineStatus{Tests: tests}, metav1.ConditionFalse, reason)
+// endQuarantine records the end of the quarantine with reason: Unquarantined, Cancelled or NodeDeleted.
+func endQuarantine(ctx context.Context, name, reason string) {
+	recordQuarantine(ctx, name, &v1alpha1.QuarantineStatus{}, metav1.ConditionFalse, reason)
 }
 
 // recordDrain records the drain of the Incident named name, as the drain stage does: the condition Drained with
@@ -374,12 +363,11 @@ func drain(ctx context.Context, name string, devices ...v1alpha1.EntitySelector)
 	recordDrain(ctx, name, time.Now(), metav1.ConditionTrue, v1alpha1.ReasonSucceeded, devices...)
 }
 
-// synced waits until the cache has the live Incident named name and its live requests, as before the pass that a
+// synced waits until the cache has the live Incident named name and its live request, as before the pass that a
 // change queues.
 func synced(ctx context.Context, name string) {
 	waitCached(ctx, &v1alpha1.Incident{}, name)
 	waitCached(ctx, &v1alpha1.RemediationRequest{}, requests.Name(name))
-	waitCached(ctx, &v1alpha1.ValidationRequest{}, revalidation.Name(name))
 }
 
 // waitCached waits until the cache has the live object named name of the type of like: the same resourceVersion, or
@@ -434,11 +422,6 @@ func remediatedOf(ctx context.Context, name string) *metav1.Condition {
 	return conditionOf(getIncident(ctx, name), v1alpha1.ConditionRemediated)
 }
 
-// revalidatedOf returns the condition Revalidated of the Incident named name.
-func revalidatedOf(ctx context.Context, name string) *metav1.Condition {
-	return conditionOf(getIncident(ctx, name), v1alpha1.ConditionRevalidated)
-}
-
 // beCondition matches a condition with status and reason, and a message that contains each of parts.
 func beCondition(status metav1.ConditionStatus, reason string, parts ...string) gomegatypes.GomegaMatcher {
 	matchers := []gomegatypes.GomegaMatcher{
@@ -484,38 +467,6 @@ func requestsOf(ctx context.Context, name string) []v1alpha1.RemediationRequest 
 	}
 
 	return controlled
-}
-
-// validationRequest reads the ValidationRequest named name from the API server, or returns nil when there is none.
-func validationRequest(ctx context.Context, name string) *v1alpha1.ValidationRequest {
-	request := &v1alpha1.ValidationRequest{}
-
-	err := env.Client.Get(ctx, client.ObjectKey{Name: name}, request)
-	if apierrors.IsNotFound(err) {
-		return nil
-	}
-
-	Expect(err).NotTo(HaveOccurred())
-
-	return request
-}
-
-// validationRequestsOf returns the ValidationRequests that target the node named name.
-func validationRequestsOf(ctx context.Context, name string) []v1alpha1.ValidationRequest {
-	list := &v1alpha1.ValidationRequestList{}
-	Expect(env.Client.List(ctx, list)).To(Succeed())
-
-	var targeting []v1alpha1.ValidationRequest
-
-	for _, request := range list.Items {
-		for _, target := range request.TargetNodeNames() {
-			if target == name {
-				targeting = append(targeting, request)
-			}
-		}
-	}
-
-	return targeting
 }
 
 // requestCondition is a condition of a RemediationRequest, as a remediation plugin sets it.
@@ -568,13 +519,13 @@ func createRemediationRequest(ctx context.Context, name string, target v1alpha1.
 	return request
 }
 
-// drainedNode creates a Node, and its Incident with entries, quarantined with tests and drained as the whole node: the
-// Incident that the remediation stage acts on.
-func drainedNode(ctx context.Context, entries func(node string) []v1alpha1.IncidentEntry, tests ...string) string {
+// drainedNode creates a Node, and its Incident with entries, quarantined and drained as the whole node: the Incident
+// that the remediation stage acts on.
+func drainedNode(ctx context.Context, entries func(node string) []v1alpha1.IncidentEntry) string {
 	name := uniqueName("node")
 	createNode(ctx, name, nil)
 	createIncident(ctx, name, entries(name)...)
-	quarantine(ctx, name, tests...)
+	quarantine(ctx, name)
 	drain(ctx, name)
 
 	return name

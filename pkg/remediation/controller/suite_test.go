@@ -30,7 +30,7 @@ var (
 	// manager does.
 	cached client.Client
 	// stages writes what the other stages of the pipeline write: the quarantine and the drain sections, with their
-	// conditions. A spec also writes with it the remediation or the revalidation that it starts from.
+	// conditions. A spec also writes with it the remediation that it starts from.
 	stages datastore.IncidentStore
 	// stopInformers stops the informer cache.
 	stopInformers context.CancelFunc

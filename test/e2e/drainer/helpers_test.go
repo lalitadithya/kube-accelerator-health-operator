@@ -31,9 +31,11 @@ const (
 // drainRuleSet is the rule set of drainRule in the status of an Incident.
 var drainRuleSet = v1alpha1.RuleSetName(policyName, drainRuleName)
 
-// policyControllers are the controllers that read the policies of the specs. Each Ordered container restarts all
-// three, so that they read only the policies of the container.
-var policyControllers = []string{framework.Quarantine, framework.Drainer, framework.Remediation}
+// policyControllers are the controllers that read the policies of the specs. Each Ordered container restarts all of
+// them, so that they read only the policies of the container. The revalidation controller reads the RemediationPolicy,
+// and records the end of the validation that the release of the quarantine waits for.
+var policyControllers = []string{framework.Quarantine, framework.Drainer, framework.Remediation,
+	framework.Revalidation}
 
 // failedExpression matches each failure of a node or of a device.
 const failedExpression = "incident.type in ['NodeFailed', 'DeviceFailed']"

@@ -115,7 +115,7 @@ func startStage(ctx context.Context) *quarantineStage {
 	store := datastore.NewKubernetesStore(informers, env.Client)
 
 	return &quarantineStage{
-		Reconciler: NewReconciler(store, informers, env.Client, env.Clientset.CoreV1().Nodes(), policies),
+		Reconciler: NewReconciler(store, informers, env.Clientset.CoreV1().Nodes(), policies),
 		store:      store,
 	}
 }
@@ -180,13 +180,11 @@ func objectVersions(ctx context.Context, name string) string {
 	return versions
 }
 
-// syncInformers waits until the informers hold the Nodes, the Incidents and the ValidationRequests of the API server.
+// syncInformers waits until the informers hold the Nodes and the Incidents of the API server.
 func syncInformers(ctx context.Context) {
 	GinkgoHelper()
 
-	for _, list := range []client.ObjectList{
-		&corev1.NodeList{}, &v1alpha1.IncidentList{}, &v1alpha1.ValidationRequestList{},
-	} {
+	for _, list := range []client.ObjectList{&corev1.NodeList{}, &v1alpha1.IncidentList{}} {
 		Eventually(func(g Gomega) {
 			g.Expect(listVersions(ctx, g, informers, list)).To(Equal(listVersions(ctx, g, env.Client, list)))
 		}).Should(Succeed())
@@ -231,8 +229,8 @@ func runController() (stop func()) {
 	Expect(err).NotTo(HaveOccurred())
 
 	store := datastore.NewKubernetesStore(mgr.GetCache(), mgr.GetClient())
-	r := NewReconciler(store, mgr.GetCache(), mgr.GetAPIReader(), env.Clientset.CoreV1().Nodes(), policies)
-	Expect(r.SetupWithManager(ctx, mgr)).To(Succeed())
+	r := NewReconciler(store, mgr.GetCache(), env.Clientset.CoreV1().Nodes(), policies)
+	Expect(r.SetupWithManager(mgr)).To(Succeed())
 
 	done := make(chan error, 1)
 
@@ -491,7 +489,7 @@ func removeIncident(ctx context.Context, name string) {
 	Expect(client.IgnoreNotFound(env.Client.Delete(ctx, incident))).To(Succeed())
 }
 
-// The other stages, which write their sections of the status as the drain and the remediation stages do.
+// The other stages, which write their sections of the status as the drain and the revalidation stages do.
 
 // recordFullDrain records the drain of the whole node, as the drain stage does.
 func (s *quarantineStage) recordFullDrain(ctx context.Context, name string) {
@@ -503,7 +501,7 @@ func (s *quarantineStage) recordFullDrain(ctx context.Context, name string) {
 			"Drained the node"))).To(Succeed())
 }
 
-// recordRevalidation records the revalidation of the node, as the remediation stage does: the reason of the condition
+// recordRevalidation records the revalidation of the node, as the revalidation stage does: the reason of the condition
 // Revalidated, and the ValidationRequest of the revalidation, which is empty when the node gets no validation.
 func (s *quarantineStage) recordRevalidation(ctx context.Context, name, reason, request string, tests ...string) {
 	GinkgoHelper()
@@ -581,7 +579,6 @@ func frozenInformers(ctx context.Context) cache.Cache {
 	Expect(err).NotTo(HaveOccurred())
 
 	cacheCtx, stop := context.WithCancel(context.Background())
-	Expect(stage.IndexValidationRequestsByNode(cacheCtx, frozen)).To(Succeed())
 
 	done := make(chan error, 1)
 
@@ -591,9 +588,7 @@ func frozenInformers(ctx context.Context) cache.Cache {
 
 	Expect(frozen.WaitForCacheSync(cacheCtx)).To(BeTrue())
 
-	for _, list := range []client.ObjectList{
-		&corev1.NodeList{}, &v1alpha1.IncidentList{}, &v1alpha1.ValidationRequestList{},
-	} {
+	for _, list := range []client.ObjectList{&corev1.NodeList{}, &v1alpha1.IncidentList{}} {
 		Eventually(func(g Gomega) {
 			g.Expect(listVersions(ctx, g, frozen, list)).To(Equal(listVersions(ctx, g, env.Client, list)))
 		}).Should(Succeed())
@@ -606,7 +601,7 @@ func frozenInformers(ctx context.Context) cache.Cache {
 }
 
 // startStageWithNodeInformers starts the stage with the informers nodeInformers in place of the informers of the
-// suite for the Nodes and the ValidationRequests. The Incidents still come from the informers of the suite.
+// suite for the Nodes. The Incidents still come from the informers of the suite.
 func startStageWithNodeInformers(ctx context.Context, nodeInformers client.Reader) *quarantineStage {
 	GinkgoHelper()
 
@@ -616,7 +611,7 @@ func startStageWithNodeInformers(ctx context.Context, nodeInformers client.Reade
 	store := datastore.NewKubernetesStore(informers, env.Client)
 
 	return &quarantineStage{
-		Reconciler: NewReconciler(store, nodeInformers, env.Client, env.Clientset.CoreV1().Nodes(), policies),
+		Reconciler: NewReconciler(store, nodeInformers, env.Clientset.CoreV1().Nodes(), policies),
 		store:      store,
 	}
 }

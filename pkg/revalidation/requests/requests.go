@@ -1,7 +1,7 @@
-// Package revalidation creates the ValidationRequests that test a node after its failures are resolved, and reads
-// their state. It ports the validation package of fault-quarantine, for one kind of request that the core fills from
-// the Incident, with no template.
-package revalidation
+// Package requests creates the ValidationRequests of the revalidation stage, which test a node after its failures are
+// resolved, and reads their state. It ports the validation package of fault-quarantine, for one kind of request that
+// the core fills from the Incident, with no template.
+package requests
 
 import (
 	"context"
@@ -15,7 +15,7 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/requests"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // State is the state of a ValidationRequest of a revalidation.
@@ -45,9 +45,10 @@ func NewClient(c client.Client, reader client.Reader, scheme *runtime.Scheme) *C
 }
 
 // Name returns the name of the ValidationRequest that validates the node of the Incident named incident. It is the
-// name of the RemediationRequest, as in the design document: a remediation and its revalidation are one attempt.
+// name of the RemediationRequest, as in the design document: a remediation and its revalidation are one attempt
+// ([stage.RequestName]).
 func Name(incident string) string {
-	return requests.Name(incident)
+	return stage.RequestName(incident)
 }
 
 // Create creates the ValidationRequest named name, which runs tests on the node of incident with the trigger

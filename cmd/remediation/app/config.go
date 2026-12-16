@@ -22,7 +22,6 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/evaluator"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/requests"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/revalidation"
 )
 
 // gracefulShutdownTimeout is the longest wait for the reconciles in flight at
@@ -47,10 +46,6 @@ type Config struct {
 
 	// Requests creates the RemediationRequests and reads their state.
 	Requests *requests.Client
-
-	// Validations creates the ValidationRequests that revalidate the nodes
-	// after their remediation, and reads their state.
-	Validations *revalidation.Client
 }
 
 type completedConfig struct {
@@ -63,8 +58,6 @@ type completedConfig struct {
 	Policies *evaluator.Policies
 
 	Requests *requests.Client
-
-	Validations *revalidation.Client
 }
 
 // CompletedConfig is the Config after Complete.
@@ -86,15 +79,13 @@ func (c *Config) Complete() (CompletedConfig, error) {
 		Policies: c.Policies,
 
 		Requests: c.Requests,
-
-		Validations: c.Validations,
 	}}, nil
 }
 
 // NewConfig creates the resources of the remediation controller, but runs none
 // of them. They are the manager, with its client, its cache and its endpoints,
 // and the store of the Incidents. They also include the policies, and the
-// clients of the RemediationRequests and of the ValidationRequests. It reads
+// client of the RemediationRequests. It reads
 // the RemediationPolicies once. It fails when a rule does not compile, as
 // fault-remediation of NVSentinel does with its configuration. The controller
 // keeps no Node cache: it reads the Nodes from the API server, as
@@ -161,8 +152,6 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 		Store:    datastore.NewKubernetesStore(mgr.GetCache(), mgr.GetClient()),
 		Policies: policies,
 		Requests: requests.NewClient(mgr.GetClient(), mgr.GetAPIReader(), scheme),
-
-		Validations: revalidation.NewClient(mgr.GetClient(), mgr.GetAPIReader(), scheme),
 	}, nil
 }
 

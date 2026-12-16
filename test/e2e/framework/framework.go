@@ -63,15 +63,16 @@ const (
 
 // The Deployments of the chart.
 const (
-	Router      = "router"
-	Quarantine  = "quarantine"
-	Drainer     = "drainer"
-	Remediation = "remediation"
-	Lifecycle   = "lifecycle"
+	Router       = "router"
+	Quarantine   = "quarantine"
+	Drainer      = "drainer"
+	Remediation  = "remediation"
+	Revalidation = "revalidation"
+	Lifecycle    = "lifecycle"
 )
 
 // Controllers are the Deployments that read the policies when they start.
-var Controllers = []string{Quarantine, Drainer, Remediation, Lifecycle}
+var Controllers = []string{Quarantine, Drainer, Remediation, Revalidation, Lifecycle}
 
 // Framework has the clients of the cluster.
 type Framework struct {

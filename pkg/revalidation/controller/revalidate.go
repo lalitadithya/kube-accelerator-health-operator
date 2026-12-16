@@ -2,28 +2,61 @@ package controller
 
 // This file validates a node after its failures are resolved: the Revalidate step of the design document. It ports the
 // post-remediation validation of fault-quarantine: triggerValidationOnUnquarantine and
-// createValidationRequestIfRequested. The quarantine stage keeps the tests in the quarantine section, in place of the
-// validation annotation of the Node. The revalidation section and the condition Revalidated record the
-// ValidationRequest and its outcome. Then the quarantine stage, not the lifecycle stage, lifts the quarantine (see
-// release.go of the quarantine controller).
+// createValidationRequestIfRequested. The revalidation section keeps the tests, in place of the validation annotation
+// of the Node. The section and the condition Revalidated record the ValidationRequest and its outcome. Then the
+// quarantine stage, not the lifecycle stage, lifts the quarantine (see release.go of the quarantine controller).
 
 import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/revalidation"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/revalidation/requests"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
+// waitRequeue is the delay before the next pass when the stage waits for the name of its request. It is
+// defaultInProgressRequeueDelay of fault-remediation.
+const waitRequeue = 30 * time.Second
+
+// lowPriority is the queue priority of a pass that waits, so the nodes that need a decision come first.
+var lowPriority = handler.LowPriority
+
+// revalidateNode runs one pass of the stage for the node of an Incident. The stage acts only while the quarantine holds
+// the node, also while its release waits for the validation (Paused). The end of the quarantine cancels a revalidation
+// in progress (see cancel.go). While a failure is open, the stage keeps the tests of the failures (see tests.go). After
+// the failures are resolved, it waits until the remediation stage ends or cancels a remediation in progress. Then step
+// 5 validates the node. A pass writes the status at most once, at its end.
+func (r *Reconciler) revalidateNode(ctx context.Context, incident *v1alpha1.Incident) (reconcile.Result, error) {
+	conditions := incident.Status.Conditions
+	if !v1alpha1.QuarantineHolds(conditions) {
+		return reconcile.Result{}, r.endWithQuarantine(ctx, incident)
+	}
+
+	if !v1alpha1.IncidentResolved(&incident.Spec) {
+		return reconcile.Result{}, r.recordTests(ctx, incident)
+	}
+
+	// The record of the remediation stage queues the Incident again.
+	switch v1alpha1.ConditionReason(conditions, v1alpha1.ConditionRemediated) {
+	case v1alpha1.ReasonPending, v1alpha1.ReasonInProgress:
+		return reconcile.Result{}, nil
+	}
+
+	return r.revalidate(ctx, incident)
+}
+
 // revalidate is step 5: it validates a node whose failures are resolved. The condition Revalidated is the state of the
-// revalidation. A revalidation that ended is final: the stage runs only the first step of the recovery ladder yet, so a
-// failed revalidation does not start the next step.
+// revalidation. A revalidation that ended is final: the stages run only the first step of the recovery ladder yet, so
+// a failed revalidation does not start the next step.
 func (r *Reconciler) revalidate(ctx context.Context, incident *v1alpha1.Incident) (reconcile.Result, error) {
 	current := incident.Status.Revalidation
 
@@ -43,18 +76,18 @@ func (r *Reconciler) revalidate(ctx context.Context, incident *v1alpha1.Incident
 	}
 }
 
-// createValidationRequestIfRequested creates the ValidationRequest with the tests that the quarantine kept, and records
+// createValidationRequestIfRequested creates the ValidationRequest with the tests that the stage kept, and records
 // Revalidated InProgress. A node with no test, or with no full drain, gets no request, as in
 // FetchValidationTestsFromQuarantineSession of fault-quarantine. The pass then records Stopped, and the quarantine
-// stage releases the node. Before the create, recheckBeforeCreate checks the Incident again: the design document
-// validates only a quarantined node.
+// stage releases the node. Before the create, [stage.RecheckBeforeCreate] checks the Incident again: the design
+// document validates only a quarantined node.
 func (r *Reconciler) createValidationRequestIfRequested(ctx context.Context, incident *v1alpha1.Incident) (
 	reconcile.Result, error) {
 	logger := klog.FromContext(ctx)
 
 	var tests []string
-	if q := incident.Status.Quarantine; q != nil {
-		tests = q.Tests
+	if revalidation := incident.Status.Revalidation; revalidation != nil {
+		tests = revalidation.Tests
 	}
 
 	if len(tests) == 0 {
@@ -78,11 +111,11 @@ func (r *Reconciler) createValidationRequestIfRequested(ctx context.Context, inc
 			revalidatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonStopped, message))
 	}
 
-	if create, err := r.recheckBeforeCreate(ctx, incident, "ValidationRequest"); !create || err != nil {
+	if create, err := stage.RecheckBeforeCreate(ctx, r.store, incident, "ValidationRequest"); !create || err != nil {
 		return reconcile.Result{}, err
 	}
 
-	request, err := r.validations.Create(ctx, incident, revalidation.Name(incident.Name), tests)
+	request, err := r.validations.Create(ctx, incident, requests.Name(incident.Name), tests)
 	if kubeclient.IsCollision(err) {
 		logger.Error(err, "The revalidation waits for the name of its ValidationRequest", "node", incident.Name)
 
@@ -119,15 +152,15 @@ func (r *Reconciler) advanceRevalidation(ctx context.Context, incident *v1alpha1
 	var revalidated metav1.Condition
 
 	switch state {
-	case revalidation.StateInProgress:
+	case requests.StateInProgress:
 		return nil
-	case revalidation.StateSucceeded:
+	case requests.StateSucceeded:
 		revalidated = revalidatedCondition(incident, metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
 			fmt.Sprintf("The node passed %s in the ValidationRequest %s", strings.Join(current.Tests, ", "),
 				current.Request))
-	case revalidation.StateFailed:
+	case requests.StateFailed:
 		revalidated = revalidatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonFailed, message)
-	case revalidation.StateNotFound:
+	case requests.StateNotFound:
 		revalidated = revalidatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonStopped,
 			message+": the node gets no validation")
 	}
@@ -136,6 +169,21 @@ func (r *Reconciler) advanceRevalidation(ctx context.Context, incident *v1alpha1
 		"request", current.Request, "requestState", state, "reason", revalidated.Reason)
 
 	return r.store.RecordRevalidation(ctx, incident, current, revalidated)
+}
+
+// drainedDevices names the devices of a partial drain.
+func drainedDevices(drain *v1alpha1.DrainStatus) string {
+	names := make([]string, 0, len(drain.Devices))
+	for _, device := range drain.Devices {
+		names = append(names, device.Kind+" "+device.Match)
+	}
+
+	return strings.Join(names, ", ")
+}
+
+// waitResult queues the Incident again after waitRequeue, behind the nodes that need a decision.
+func waitResult() reconcile.Result {
+	return reconcile.Result{RequeueAfter: waitRequeue, Priority: &lowPriority}
 }
 
 // revalidatedCondition returns the condition Revalidated of the Incident.

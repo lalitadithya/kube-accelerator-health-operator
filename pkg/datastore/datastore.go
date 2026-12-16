@@ -40,8 +40,8 @@ type IncidentStore interface {
 		condition metav1.Condition) error
 
 	// RecordRevalidation records the revalidation section and the condition Revalidated of an Incident that Get
-	// returned, as RecordQuarantine does. It writes with a field manager of its own, so it does not remove the
-	// remediation section, which the same stage writes.
+	// returned, as RecordQuarantine does. A condition with no type leaves out the condition: the revalidation stage
+	// records its tests before the revalidation starts, when the Incident has no condition Revalidated yet.
 	RecordRevalidation(ctx context.Context, incident *v1alpha1.Incident, revalidation *v1alpha1.RevalidationStatus,
 		condition metav1.Condition) error
 

@@ -38,9 +38,8 @@ RemediationPolicies say. For each remediation, it creates a RemediationRequest
 for a remediation plugin. It reads the RemediationPolicies once, when it
 starts. It does not start when a rule does not compile.
 
-It records each remediation in the status of the Incident. When the failures
-of a node are resolved after a full drain, it creates a ValidationRequest that
-revalidates the node.`,
+It records each remediation in the status of the Incident. It only
+remediates: the revalidation controller validates the nodes.`,
 
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -126,7 +125,7 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 // CreateControllers registers the controller of the remediation stage with
 // the manager.
 func CreateControllers(config CompletedConfig) error {
-	reconciler := controller.NewReconciler(config.Store, config.Policies, config.Requests, config.Validations,
+	reconciler := controller.NewReconciler(config.Store, config.Policies, config.Requests,
 		config.Manager.GetAPIReader())
 	if err := reconciler.SetupWithManager(config.Manager); err != nil {
 		return fmt.Errorf("failed to set up the %s controller: %w", controller.Name, err)

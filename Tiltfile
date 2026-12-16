@@ -38,9 +38,10 @@ helm_resource(
 )
 
 # The image of a release has the router, the quarantine controller, the
-# drainer, the remediation controller and the lifecycle controller. Tilt builds
-# it with the Dockerfile at the root of the repository. Tilt pushes the image to
-# the registry of the cluster, and sets it as the image of the chart.
+# drainer, the remediation controller, the revalidation controller and the
+# lifecycle controller. Tilt builds it with the Dockerfile at the root of the
+# repository. Tilt pushes the image to the registry of the cluster, and sets it
+# as the image of the chart.
 docker_build(
     'kube-accelerator-health-operator',
     '.',
@@ -118,6 +119,19 @@ k8s_resource(
         '%s-remediation:clusterrolebinding' % namespace,
         'remediation:role',
         'remediation:rolebinding',
+    ],
+    resource_deps=['namespace', 'crds'],
+)
+
+# The revalidation controller, with its RBAC.
+k8s_resource(
+    'revalidation',
+    objects=[
+        'revalidation:serviceaccount',
+        '%s-revalidation:clusterrole' % namespace,
+        '%s-revalidation:clusterrolebinding' % namespace,
+        'revalidation:role',
+        'revalidation:rolebinding',
     ],
     resource_deps=['namespace', 'crds'],
 )

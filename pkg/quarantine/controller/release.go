@@ -3,7 +3,7 @@ package controller
 // This file releases the quarantine of a resolved Incident. It ports step 3 of the pass of fault-quarantine in
 // Kubernetes mode (releaseClearedFaults in nodestore_loop.go), with performUncordon and prepareUncordonParams. In
 // NVSentinel, the lifecycle-manager lifts the quarantine of a node after its validation. Here the quarantine stage
-// lifts it, when no ValidationRequest of the node is unfinished or failed.
+// lifts it, when the condition Revalidated of the revalidation stage allows it. The stage reads no ValidationRequest.
 
 import (
 	"context"
@@ -26,60 +26,48 @@ const (
 	// releasePause keeps the quarantine until the node completes its validation: the condition Quarantined is False,
 	// with the reason Paused.
 	releasePause
-	// releaseHold keeps the quarantine of a node that failed a validation: the condition Quarantined stays True.
+	// releaseHold keeps the quarantine of a node that failed its validation: the condition Quarantined stays True.
 	releaseHold
 )
 
-// decideRelease decides the release of the quarantine of a resolved Incident. It reads the condition Revalidated,
-// which the remediation stage records, and the validation session of the node:
-//   - A node with no ValidationRequest gets its release now.
-//   - A node with a ValidationRequest gets the step of handOff. A request that someone deletes no longer holds the
-//     node.
-//   - Before the remediation stage records Revalidated, the release waits.
+// decideRelease decides the release of the quarantine of a resolved Incident from the condition Revalidated, which the
+// revalidation stage records:
+//   - Succeeded or Stopped: the release comes now.
+//   - Failed: the quarantine holds the node. An operator ends the hold with an uncordon of the node, or with the
+//     removal of a taint of the quarantine. The stage then cancels the quarantine.
+//   - No condition yet, InProgress or Cancelled: the release waits.
 //
-// It also returns the message of the condition Quarantined.
-func (r *Reconciler) decideRelease(ctx context.Context, incident *v1alpha1.Incident, node *v1.Node) (releaseStep,
-	string, error) {
-	var own string
+// It also returns the message of the condition Quarantined. The message names the ValidationRequest of the
+// revalidation section, when the section has one.
+func decideRelease(incident *v1alpha1.Incident) (releaseStep, string) {
+	var request string
 	if revalidation := incident.Status.Revalidation; revalidation != nil {
-		own = revalidation.Request
+		request = revalidation.Request
 	}
 
 	switch v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionRevalidated) {
+	case v1alpha1.ReasonSucceeded:
+		return releaseNow, "The failures of the node are resolved, and the node passed its validation"
 	case v1alpha1.ReasonStopped:
-		if own == "" {
-			return releaseNow, "The failures of the node are resolved, and the node gets no validation", nil
+		return releaseNow, "The failures of the node are resolved, and the node gets no validation"
+	case v1alpha1.ReasonFailed:
+		message := "The node failed its validation"
+		if request != "" {
+			message += " in the ValidationRequest " + request
 		}
 
-		// Someone deleted the ValidationRequest of the Incident. The validation session of the node still decides.
+		return releaseHold, message + ": the quarantine holds until an operator uncordons the node, or removes a " +
+			"taint of the quarantine"
+	case v1alpha1.ReasonInProgress:
+		if request != "" {
+			return releasePause, "The failures of the node are resolved: the quarantine waits for the " +
+				"ValidationRequest " + request
+		}
+
 		fallthrough
-	case v1alpha1.ReasonInProgress, v1alpha1.ReasonSucceeded, v1alpha1.ReasonFailed:
-		s, err := r.validationSession(ctx, node, own)
-		if err != nil {
-			return releasePause, "", err
-		}
-
-		step, message := handOff(s)
-
-		return step, message, nil
 	default:
 		return releasePause, "The failures of the node are resolved: the quarantine waits for the validation of " +
-			"the node", nil
-	}
-}
-
-// handOff decides the release of a node from its validation session.
-func handOff(s session) (releaseStep, string) {
-	switch {
-	case s.unfinished != "":
-		return releasePause, fmt.Sprintf("The failures of the node are resolved: the quarantine waits for the "+
-			"ValidationRequest %s", s.unfinished)
-	case s.failed != "":
-		return releaseHold, fmt.Sprintf("The node failed the ValidationRequest %s: the quarantine holds until "+
-			"someone deletes the request, or a later ValidationRequest with the same tests succeeds", s.failed)
-	default:
-		return releaseNow, "The failures of the node are resolved, and no ValidationRequest of the node is " +
-			"unfinished or failed"
+			"the node"
 	}
 }
 
@@ -90,10 +78,7 @@ func handOff(s session) (releaseStep, string) {
 func (r *Reconciler) releaseResolved(ctx context.Context, incident *v1alpha1.Incident, node *v1.Node) error {
 	logger := klog.FromContext(ctx)
 
-	step, message, err := r.decideRelease(ctx, incident, node)
-	if err != nil {
-		return err
-	}
+	step, message := decideRelease(incident)
 
 	switch step {
 	case releasePause:

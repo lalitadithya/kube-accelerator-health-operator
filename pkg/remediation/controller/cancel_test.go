@@ -75,9 +75,9 @@ var _ = Describe("The end of the quarantine of a remediated node", func() {
 	// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestHandleCancellationEvent_StateLabelOwnership_ClearsOnlyFaultRemediationLabels/drain succeeded belongs to node drainer
 	It("leaves the conditions and the sections of the other stages as they wrote them", func(ctx SpecContext) {
 		r, _ := remediating(ctx)
-		name := drainedNode(ctx, rebootFailure, dcgmDiag)
+		name := drainedNode(ctx, rebootFailure)
 		startedRemediation(ctx, r, name)
-		endQuarantine(ctx, name, v1alpha1.ReasonUnquarantined, dcgmDiag)
+		endQuarantine(ctx, name, v1alpha1.ReasonUnquarantined)
 		before := getIncident(ctx, name)
 
 		pass(ctx, r, name)

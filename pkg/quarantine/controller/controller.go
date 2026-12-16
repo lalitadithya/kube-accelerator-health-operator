@@ -21,7 +21,6 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
-	remediationevaluator "github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/evaluator"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ruleset"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
@@ -39,39 +38,27 @@ type Reconciler struct {
 	nodes    *nodeClient
 	ruleSets *ruleset.Evaluator[quarantineRuleSet]
 	breakers []namedBreaker
-	tests    *remediationevaluator.Tests
-	// validations reads the ValidationRequests from the cache of the manager. apiReader reads them from the API server,
-	// because the cache can lag.
-	validations client.Reader
-	apiReader   client.Reader
 }
 
-// NewReconciler returns a Reconciler for the Incidents of store. It reads the Nodes and the ValidationRequests from
-// reader, the cache of the manager. Where the cache can lag, it reads from the API server: the Nodes with nodes, and
-// the ValidationRequests with apiReader. It patches the Nodes with nodes, and applies the rule sets of policies.
-func NewReconciler(store datastore.IncidentStore, reader, apiReader client.Reader, nodes typedcorev1.NodeInterface,
+// NewReconciler returns a Reconciler for the Incidents of store. It reads the Nodes from reader, the cache of the
+// manager, and from the API server with nodes where the cache can lag. It patches the Nodes with nodes, and applies
+// the rule sets of policies.
+func NewReconciler(store datastore.IncidentStore, reader client.Reader, nodes typedcorev1.NodeInterface,
 	policies *Policies) *Reconciler {
 	return &Reconciler{
-		store:       store,
-		nodes:       &nodeClient{nodes: nodes, cache: reader},
-		ruleSets:    policies.ruleSets,
-		breakers:    policies.breakers,
-		tests:       policies.tests,
-		validations: reader,
-		apiReader:   apiReader,
+		store:    store,
+		nodes:    &nodeClient{nodes: nodes, cache: reader},
+		ruleSets: policies.ruleSets,
+		breakers: policies.breakers,
 	}
 }
 
 // SetupWithManager registers the controller with mgr. The Incidents come from the source of the store, so the
 // controller works the same with each store. A new Node can need a quarantine. A deleted Node, or a Node that lost its
-// cordon or a taint, can end a quarantine. These Node events queue the Incident of the node. A change of a
-// ValidationRequest can release the nodes that it targets. The controller reads the QuarantinePolicies only when it
-// starts.
-func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) error {
-	if err := stage.IndexValidationRequestsByNode(ctx, mgr.GetFieldIndexer()); err != nil {
-		return err
-	}
-
+// cordon or a taint, can end a quarantine. These Node events queue the Incident of the node. The condition Revalidated
+// is in the Incident, so the source of the store also queues the release. The controller reads the QuarantinePolicies
+// only when it starts.
+func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		WatchesRawSource(r.store.Source()).
@@ -80,7 +67,6 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) err
 			UpdateFunc: queueChangedNode,
 			DeleteFunc: queueDeletedNode,
 		}).
-		Watches(&v1alpha1.ValidationRequest{}, handler.EnqueueRequestsFromMapFunc(queueValidatedNodes)).
 		Complete(r)
 }
 

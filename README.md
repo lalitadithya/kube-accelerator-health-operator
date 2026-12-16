@@ -63,8 +63,8 @@ Wait until all of the resources are ready in the Tilt UI at
 ```bash
 # Apply the policies and the simulated test. The controllers read them only when they start.
 kubectl apply -f examples/quarantinepolicy.yaml -f examples/drainpolicy.yaml -f examples/remediationpolicy.yaml -f examples/validationtest-simulated.yaml
-kubectl -n kube-accelerator-health-operator rollout restart deployment/quarantine deployment/drainer deployment/remediation deployment/lifecycle
-kubectl -n kube-accelerator-health-operator rollout status deployment/quarantine deployment/drainer deployment/remediation deployment/lifecycle
+kubectl -n kube-accelerator-health-operator rollout restart deployment/quarantine deployment/drainer deployment/remediation deployment/revalidation deployment/lifecycle
+kubectl -n kube-accelerator-health-operator rollout status deployment/quarantine deployment/drainer deployment/remediation deployment/revalidation deployment/lifecycle
 
 # Put each worker node in a pool, and start the workloads
 kubectl label node accelerator-health-worker example.com/pool=training
@@ -119,7 +119,7 @@ kubectl get incident accelerator-health-worker -o jsonpath='{range .status.condi
 ```
 
 ```text
-Quarantined: The failures of the node are resolved, and no ValidationRequest of the node is unfinished or failed
+Quarantined: The failures of the node are resolved, and the node passed its validation
 Drained: Drained the node with the rule set gpu-nodes/training
 Remediated: Remediated with REBOOT by the RemediationRequest accelerator-health-worker-a1
 Revalidated: The node passed dcgm-diag-test in the ValidationRequest accelerator-health-worker-a1

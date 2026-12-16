@@ -27,23 +27,18 @@ const (
 // manualChange returns how someone else ended the quarantine of the Incident, as quarantineLost does. It returns ""
 // when the quarantine does not hold. It does not check a quarantine that this pass releases: the release uncordons the
 // node itself, and the pass can read the Incident from before the record of the release.
-func (r *Reconciler) manualChange(ctx context.Context, incident *v1alpha1.Incident, node *v1.Node) (string, error) {
+func manualChange(incident *v1alpha1.Incident, node *v1.Node) string {
 	if !v1alpha1.QuarantineHolds(incident.Status.Conditions) {
-		return "", nil
+		return ""
 	}
 
 	if v1alpha1.IncidentResolved(&incident.Spec) {
-		step, _, err := r.decideRelease(ctx, incident, node)
-		if err != nil {
-			return "", err
-		}
-
-		if step == releaseNow {
-			return "", nil
+		if step, _ := decideRelease(incident); step == releaseNow {
+			return ""
 		}
 	}
 
-	return quarantineLost(node, incident.Status.Quarantine), nil
+	return quarantineLost(node, incident.Status.Quarantine)
 }
 
 // nodeGone returns how the Node of a quarantine that holds is gone: nodeDeleted when no Node has the name of the
@@ -126,10 +121,10 @@ func (r *Reconciler) cancelQuarantine(ctx context.Context, incident *v1alpha1.In
 	return nil
 }
 
-// requestsInFlight reports whether someone deleted the Node of the quarantine, and the remediation stage has not
-// recorded the end of its requests yet: a remediation that is Pending or InProgress, or a revalidation that is
-// InProgress. The remediation stage deletes the requests before it records their end. Thus a new Node with the name
-// gets no action and no test of the deleted Node.
+// requestsInFlight reports whether someone deleted the Node of the quarantine, and another stage has not recorded the
+// end of its request yet: a remediation that is Pending or InProgress, or a revalidation that is InProgress. The
+// remediation and the revalidation stages delete their requests before they record the end. Thus a new Node with the
+// name gets no action and no test of the deleted Node. The stage reads only the conditions of the two stages.
 func requestsInFlight(incident *v1alpha1.Incident) bool {
 	conditions := incident.Status.Conditions
 	if !v1alpha1.NodeDeleted(conditions) {

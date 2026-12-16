@@ -10,6 +10,7 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediationpolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ruleset"
 )
 
@@ -131,7 +132,7 @@ func (p *Policies) Decide(ctx context.Context, candidates []Candidate, node *cor
 	logger := klog.FromContext(ctx)
 
 	var (
-		winner remediationRuleSet
+		winner remediationpolicy.RuleSet
 		chosen Candidate
 		best   = -1
 	)
@@ -144,7 +145,7 @@ func (p *Policies) Decide(ctx context.Context, candidates []Candidate, node *cor
 			return nil, fmt.Errorf("evaluate the rule sets for node %s: %w", node.Name, err)
 		}
 
-		if order := p.order[matched.name]; ok && (best < 0 || order < best) {
+		if order := p.order[matched.Name]; ok && (best < 0 || order < best) {
 			winner, chosen, best = matched, candidate, order
 		}
 	}
@@ -155,11 +156,11 @@ func (p *Policies) Decide(ctx context.Context, candidates []Candidate, node *cor
 		return &Decision{Stopped: true}, nil
 	}
 
-	if winner.stopped() {
-		logger.V(2).Info("Stop rule set matched, remediation will not run", "node", node.Name, "ruleSet", winner.name)
+	if stopped(winner) {
+		logger.V(2).Info("Stop rule set matched, remediation will not run", "node", node.Name, "ruleSet", winner.Name)
 
-		return &Decision{RuleSet: winner.name, Stopped: true}, nil
+		return &Decision{RuleSet: winner.Name, Stopped: true}, nil
 	}
 
-	return &Decision{RuleSet: winner.name, Candidate: chosen}, nil
+	return &Decision{RuleSet: winner.Name, Candidate: chosen}, nil
 }

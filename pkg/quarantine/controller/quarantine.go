@@ -65,16 +65,11 @@ type sessionActionUpdate struct {
 	matched []string
 }
 
-// match is an open failure that a rule set matches. It holds the actions of the rule sets that match the failure, and
-// the tests of the RemediationPolicy rules that match it.
+// match is an open failure that a rule set matches, with the actions of the rule sets that match the failure.
 type match struct {
 	entry   *v1alpha1.IncidentEntry
 	actions sessionActionUpdate
-	tests   []string
 }
-
-// maxTests is the maximum number of tests of a quarantine, and of a ValidationRequest.
-const maxTests = 16
 
 // quarantineIncident runs a pass of Kubernetes mode for one Incident. Step 1 ends the quarantine of a Node that is
 // gone, or that someone else uncordoned or untainted. Step 2 applies to the Node the actions of the rule sets that
@@ -105,12 +100,7 @@ func (r *Reconciler) quarantineIncident(ctx context.Context, incident *v1alpha1.
 
 	// Step 1 also ends a quarantine that someone else uncordoned or untainted. nodeForPass returns a Node with each
 	// write of this stage, so a lag of the cache does not look like such a change.
-	lost, err := r.manualChange(ctx, incident, node)
-	if err != nil {
-		return err
-	}
-
-	if lost != "" {
+	if lost := manualChange(incident, node); lost != "" {
 		return r.cancelQuarantine(ctx, incident, lost)
 	}
 
@@ -362,15 +352,14 @@ func (r *Reconciler) matchActions(ctx context.Context, incident *v1alpha1.Incide
 		}
 
 		if len(actions.matched) > 0 {
-			// Only a failure that joins the quarantine adds tests.
-			matches = append(matches, match{entry: entry, actions: actions, tests: r.tests.Matched(ctx, entry, node)})
+			matches = append(matches, match{entry: entry, actions: actions})
 		}
 	}
 
 	return matches, nil
 }
 
-// applyMatches adds the actions and the tests of the matches to the recorded quarantine, in the order of the Incident.
+// applyMatches adds the actions of the matches to the recorded quarantine, in the order of the Incident.
 // It returns the quarantine, and whether it differs from the recorded one. A new quarantine records the UID of its
 // Node, so it differs from no quarantine even when it applies nothing to the node. node can come from the informer
 // cache, so applyMatches does not change it.
@@ -394,8 +383,6 @@ func (r *Reconciler) applyMatches(
 			q.Cordoned = true
 			q.CordonPreExisting = update.cordonPreExisting
 		}
-
-		q.Tests = mergeTests(q.Tests, m.tests)
 	}
 
 	if q.NodeUID == "" && (recorded != nil || len(matches) > 0) {
@@ -403,27 +390,6 @@ func (r *Reconciler) applyMatches(
 	}
 
 	return q, !equality.Semantic.DeepEqual(before, q)
-}
-
-// mergeTests adds the tests of a failure to the tests of a quarantine. It keeps each test once, sorts the tests, and
-// keeps the first maxTests. A test stays after its failure ends. It ports
-// FetchValidationTestsFromQuarantineSession of fault-quarantine.
-func mergeTests(kept, added []string) []string {
-	tests := slices.Clone(kept)
-
-	for _, test := range added {
-		if !slices.Contains(tests, test) {
-			tests = append(tests, test)
-		}
-	}
-
-	slices.Sort(tests)
-
-	if len(tests) > maxTests {
-		tests = tests[:maxTests]
-	}
-
-	return tests
 }
 
 // quarantineMessage names the rule sets that match, and says when the quarantine q applies nothing to the node.
