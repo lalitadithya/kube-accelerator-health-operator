@@ -38,9 +38,10 @@ QuarantinePolicies say, so that the nodes get no new workloads. It reads the
 QuarantinePolicies once, when it starts. It does not start when a rule does
 not compile.
 
-It records each quarantine in the status of the Incident. It lifts the
-quarantine when the Incident is resolved, after the revalidation stage records
-that the node passed its validation or gets no validation.`,
+It records each quarantine in the status of the Incident, and applies it again
+when someone else removes a part of it from the node, such as the cordon. It
+lifts the quarantine when the Incident is resolved, after the revalidation stage
+records that the node passed its validation or gets no validation.`,
 
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {

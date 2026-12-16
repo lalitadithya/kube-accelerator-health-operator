@@ -38,7 +38,7 @@ var lowPriority = handler.LowPriority
 func (r *Reconciler) revalidateNode(ctx context.Context, incident *v1alpha1.Incident) (reconcile.Result, error) {
 	conditions := incident.Status.Conditions
 	if !v1alpha1.QuarantineHolds(conditions) {
-		return reconcile.Result{}, r.endWithQuarantine(ctx, incident)
+		return reconcile.Result{}, r.cancelRevalidation(ctx, incident)
 	}
 
 	if !v1alpha1.IncidentResolved(&incident.Spec) {
@@ -70,14 +70,15 @@ func (r *Reconciler) revalidate(ctx context.Context, incident *v1alpha1.Incident
 			return r.createValidationRequestIfRequested(ctx, incident)
 		}
 
-		return reconcile.Result{}, r.advanceRevalidation(ctx, incident, current)
+		return r.advanceRevalidation(ctx, incident, current)
 	default:
 		return reconcile.Result{}, nil // the revalidation ended
 	}
 }
 
 // createValidationRequestIfRequested creates the ValidationRequest with the tests that the stage kept, and records
-// Revalidated InProgress. A node with no test, or with no full drain, gets no request, as in
+// Revalidated InProgress with the creation time of the request. It creates the first request of a revalidation, and a
+// request that is gone again. A node with no test, or with no full drain, gets no request, as in
 // FetchValidationTestsFromQuarantineSession of fault-quarantine. The pass then records Stopped, and the quarantine
 // stage releases the node. Before the create, [stage.RecheckBeforeCreate] checks the Incident again: the design
 // document validates only a quarantined node.
@@ -139,36 +140,38 @@ func (r *Reconciler) createValidationRequestIfRequested(ctx context.Context, inc
 }
 
 // advanceRevalidation reads the ValidationRequest of a revalidation in progress, and records its end. A request that
-// someone deleted gives the reason Stopped, because the lifecycle-manager also removes a deleted request from the
-// validation session of the node. After a failure, the design document tries the next step of the recovery ladder,
-// which the stages do not do yet.
+// is gone runs again: the stage creates it again with the same tests. The lifecycle-manager removes a deleted request
+// from the validation session of the node instead. After a failure, the design document tries the next step of the
+// recovery ladder, which the stages do not do yet.
 func (r *Reconciler) advanceRevalidation(ctx context.Context, incident *v1alpha1.Incident,
-	current *v1alpha1.RevalidationStatus) error {
+	current *v1alpha1.RevalidationStatus) (reconcile.Result, error) {
 	state, message, err := r.validations.State(ctx, incident, current.Request)
 	if err != nil {
-		return err
+		return reconcile.Result{}, err
 	}
 
 	var revalidated metav1.Condition
 
 	switch state {
 	case requests.StateInProgress:
-		return nil
+		return reconcile.Result{}, nil
+	case requests.StateNotFound:
+		klog.FromContext(ctx).Info("The ValidationRequest of the revalidation in progress is gone: the stage "+
+			"creates it again", "node", incident.Name, "request", current.Request)
+
+		return r.createValidationRequestIfRequested(ctx, incident)
 	case requests.StateSucceeded:
 		revalidated = revalidatedCondition(incident, metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
 			fmt.Sprintf("The node passed %s in the ValidationRequest %s", strings.Join(current.Tests, ", "),
 				current.Request))
 	case requests.StateFailed:
 		revalidated = revalidatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonFailed, message)
-	case requests.StateNotFound:
-		revalidated = revalidatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonStopped,
-			message+": the node gets no validation")
 	}
 
 	klog.FromContext(ctx).V(2).Info("The ValidationRequest of a revalidation ended", "node", incident.Name,
 		"request", current.Request, "requestState", state, "reason", revalidated.Reason)
 
-	return r.store.RecordRevalidation(ctx, incident, current, revalidated)
+	return reconcile.Result{}, r.store.RecordRevalidation(ctx, incident, current, revalidated)
 }
 
 // drainedDevices names the devices of a partial drain.

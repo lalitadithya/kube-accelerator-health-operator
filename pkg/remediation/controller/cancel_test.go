@@ -24,7 +24,7 @@ var _ = Describe("The end of the quarantine of a remediated node", func() {
 			name := drainedNode(ctx, rebootFailure)
 			decideOnce(ctx, r, name)
 
-			if reason == v1alpha1.ReasonNodeDeleted {
+			if reason == reasonNodeDeleted {
 				deleteNode(ctx, name)
 			}
 
@@ -40,12 +40,25 @@ var _ = Describe("The end of the quarantine of a remediated node", func() {
 
 			Expect(remediationRequest(ctx, requests.Name(name))).To(BeNil())
 		},
-		// NVSentinel: fault-remediation/pkg/reconciler/stop_e2e_test.go: TestStopRule_CancellationKeepsStopNotRemediated/action
-		Entry("someone else ends the quarantine", v1alpha1.ReasonCancelled,
-			"someone else ended the quarantine of the node"),
 		// NVSentinel: fault-remediation/pkg/reconciler/stop_e2e_test.go: TestStopRule_CancellationKeepsStopNotRemediated/action-node-deleted
-		Entry("the Node is deleted", v1alpha1.ReasonNodeDeleted, "the Node of the quarantine was deleted"),
+		// DROPPED: the quarantine no longer ends when its Node is deleted; the TTL controller will handle a deleted Node.
+		PEntry("the Node is deleted", reasonNodeDeleted, "the Node of the quarantine was deleted"),
 	)
+
+	// NVSentinel: fault-remediation/pkg/reconciler/stop_e2e_test.go: TestStopRule_CancellationKeepsStopNotRemediated/action
+	// fault-remediation cancels the remediation. Here the quarantine stage cordons the node again, and the condition
+	// Quarantined stays True, so the remediation goes on.
+	It("creates the request of a Pending remediation when someone uncordons the node", func(ctx SpecContext) {
+		r, _ := remediating(ctx)
+		name := drainedNode(ctx, rebootFailure)
+		decideOnce(ctx, r, name)
+
+		uncordon(ctx, name)
+		pass(ctx, r, name)
+
+		Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress))
+		Expect(remediationRequest(ctx, requests.Name(name))).NotTo(BeNil())
+	})
 
 	// As in fault-remediation, the stage does not delete the request, so a plugin that acts on it can finish.
 	DescribeTable("cancels a remediation in progress, and keeps its request",
@@ -64,13 +77,29 @@ var _ = Describe("The end of the quarantine of a remediated node", func() {
 			Expect(cancelled.Message).NotTo(ContainSubstring("deleted it"))
 			Expect(remediationRequest(ctx, request.Name).UID).To(Equal(request.UID))
 		},
-		// NVSentinel: fault-remediation/pkg/reconciler/reconciler_e2e_test.go: TestReconciler_CancelledEventCleansAnnotation
-		Entry("someone else ends the quarantine", v1alpha1.ReasonCancelled,
-			"someone else ended the quarantine of the node"),
 		// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestHandleCancellationEvent_StateLabelOwnership_ClearsOnlyFaultRemediationLabels/remediating
 		Entry("the quarantine stage releases the node", v1alpha1.ReasonUnquarantined,
 			"the quarantine of the node ended"),
 	)
+
+	// NVSentinel: fault-remediation/pkg/reconciler/reconciler_e2e_test.go: TestReconciler_CancelledEventCleansAnnotation
+	// fault-remediation cancels the remediation. Here the quarantine stage cordons the node again, so the stage follows
+	// the request until it ends.
+	It("follows the request of a remediation in progress when someone uncordons the node", func(ctx SpecContext) {
+		r, _ := remediating(ctx)
+		name := drainedNode(ctx, rebootFailure)
+		request := startedRemediation(ctx, r, name)
+		running := getIncident(ctx, name)
+
+		uncordon(ctx, name)
+		pass(ctx, r, name)
+		Expect(getIncident(ctx, name).ResourceVersion).To(Equal(running.ResourceVersion))
+
+		remediationSucceeded(ctx, request.Name)
+		pass(ctx, r, name)
+
+		Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionTrue, v1alpha1.ReasonSucceeded))
+	})
 
 	// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestHandleCancellationEvent_StateLabelOwnership_ClearsOnlyFaultRemediationLabels/drain succeeded belongs to node drainer
 	It("leaves the conditions and the sections of the other stages as they wrote them", func(ctx SpecContext) {
@@ -100,7 +129,7 @@ var _ = Describe("The end of the quarantine of a remediated node", func() {
 			prepare(ctx, r, name)
 			kept := requestsOf(ctx, name)
 
-			if reason == v1alpha1.ReasonNodeDeleted {
+			if reason == reasonNodeDeleted {
 				deleteNode(ctx, name)
 			}
 
@@ -133,19 +162,20 @@ var _ = Describe("The end of the quarantine of a remediated node", func() {
 		// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestHandleCancellationEvent_StateLabelOwnership_ClearsOnlyFaultRemediationLabels/state label absent
 		Entry("no remediation", func(context.Context, *Reconciler, string) {}, v1alpha1.ReasonUnquarantined),
 		// NVSentinel: fault-remediation/pkg/reconciler/stop_e2e_test.go: TestStopRule_CancellationKeepsStopNotRemediated/stopped-node-deleted
-		Entry("a remediation that a rule stopped, on a Node that is deleted", stoppedByRule,
-			v1alpha1.ReasonNodeDeleted),
+		// DROPPED: the quarantine no longer ends when its Node is deleted; the TTL controller will handle a deleted Node.
+		PEntry("a remediation that a rule stopped, on a Node that is deleted", stoppedByRule, reasonNodeDeleted),
 	)
 
 	// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestDeletedNodeCancellationEventMarkedTerminal
+	// DROPPED: the quarantine no longer ends when its Node is deleted; the TTL controller will handle a deleted Node.
 	// In NVSentinel, the garbage collector deletes the maintenance CR of the deleted Node.
-	It("deletes the request of a remediation in progress when the Node of the quarantine was deleted",
+	PIt("deletes the request of a remediation in progress when the Node of the quarantine was deleted",
 		func(ctx SpecContext) {
 			r, _ := remediating(ctx)
 			name := drainedNode(ctx, rebootFailure)
 			request := startedRemediation(ctx, r, name)
 			deleteNode(ctx, name)
-			endQuarantine(ctx, name, v1alpha1.ReasonNodeDeleted)
+			endQuarantine(ctx, name, reasonNodeDeleted)
 
 			pass(ctx, r, name)
 

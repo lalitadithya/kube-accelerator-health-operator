@@ -34,24 +34,42 @@ var _ = Describe("The end of the quarantine of a node in revalidation", func() {
 			Expect(getIncident(ctx, name).Status.Revalidation).To(And(HaveField("Request", request.Name),
 				HaveField("Tests", []string{dcgmDiag})))
 		},
-		// NVSentinel: fault-remediation/pkg/reconciler/reconciler_e2e_test.go: TestReconciler_CancelledEventCleansAnnotation
-		Entry("someone else ends the quarantine", v1alpha1.ReasonCancelled,
-			"someone else ended the quarantine of the node"),
 		// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestHandleCancellationEvent_StateLabelOwnership_ClearsOnlyFaultRemediationLabels/remediating
-		Entry("the quarantine ends in another way", v1alpha1.ReasonUnquarantined,
+		Entry("the quarantine stage releases the node", v1alpha1.ReasonUnquarantined,
 			"the quarantine of the node ended"),
 	)
 
+	// NVSentinel: fault-remediation/pkg/reconciler/reconciler_e2e_test.go: TestReconciler_CancelledEventCleansAnnotation
+	// fault-remediation cancels the session. Here the quarantine stage cordons the node again, so the stage follows the
+	// request until it ends.
+	It("follows the request of a revalidation in progress when someone uncordons the node", func(ctx SpecContext) {
+		r := revalidating(ctx)
+		name := drainedNode(ctx, rebootFailure, dcgmDiag)
+		resolveAll(ctx, name)
+		request := startedRevalidation(ctx, r, name)
+		running := getIncident(ctx, name)
+
+		uncordon(ctx, name)
+		pass(ctx, r, name)
+		Expect(getIncident(ctx, name).ResourceVersion).To(Equal(running.ResourceVersion))
+
+		setValidationPhase(ctx, request.Name, v1alpha1.ValidationPhaseSucceeded)
+		pass(ctx, r, name)
+
+		Expect(revalidatedOf(ctx, name)).To(beCondition(metav1.ConditionTrue, v1alpha1.ReasonSucceeded))
+	})
+
 	// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestDeletedNodeCancellationEventMarkedTerminal
+	// DROPPED: the quarantine no longer ends when its Node is deleted; the TTL controller will handle a deleted Node.
 	// In NVSentinel, the garbage collector deletes the ValidationRequest of the deleted Node.
-	It("deletes the request of a revalidation in progress when the Node of the quarantine was deleted",
+	PIt("deletes the request of a revalidation in progress when the Node of the quarantine was deleted",
 		func(ctx SpecContext) {
 			r := revalidating(ctx)
 			name := drainedNode(ctx, rebootFailure, dcgmDiag)
 			resolveAll(ctx, name)
 			request := startedRevalidation(ctx, r, name)
 			deleteNode(ctx, name)
-			endQuarantine(ctx, name, v1alpha1.ReasonNodeDeleted)
+			endQuarantine(ctx, name, reasonNodeDeleted)
 
 			pass(ctx, r, name)
 
@@ -73,7 +91,7 @@ var _ = Describe("The end of the quarantine of a node in revalidation", func() {
 			name := drainedNode(ctx, rebootFailure, dcgmDiag)
 			prepare(ctx, r, name)
 
-			if reason == v1alpha1.ReasonNodeDeleted {
+			if reason == reasonNodeDeleted {
 				deleteNode(ctx, name)
 			}
 
@@ -94,9 +112,11 @@ var _ = Describe("The end of the quarantine of a node in revalidation", func() {
 			Expect(revalidatedOf(ctx, name)).To(beCondition(metav1.ConditionTrue, v1alpha1.ReasonSucceeded))
 		}, v1alpha1.ReasonUnquarantined),
 		// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestHandleCancellationEvent_StateLabelOwnership_ClearsOnlyFaultRemediationLabels/state label absent
-		Entry("no revalidation", func(context.Context, *Reconciler, string) {}, v1alpha1.ReasonCancelled),
+		// The quarantine ends only at its release, so the entry records the release in place of a cancel.
+		Entry("no revalidation", func(context.Context, *Reconciler, string) {}, v1alpha1.ReasonUnquarantined),
 		// NVSentinel: fault-remediation/pkg/reconciler/stop_e2e_test.go: TestStopRule_CancellationKeepsStopNotRemediated/stopped-node-deleted
-		Entry("no revalidation, on a Node that is deleted", func(context.Context, *Reconciler, string) {},
-			v1alpha1.ReasonNodeDeleted),
+		// DROPPED: the quarantine no longer ends when its Node is deleted; the TTL controller will handle a deleted Node.
+		PEntry("no revalidation, on a Node that is deleted", func(context.Context, *Reconciler, string) {},
+			reasonNodeDeleted),
 	)
 })

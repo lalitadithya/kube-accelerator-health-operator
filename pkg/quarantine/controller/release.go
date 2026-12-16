@@ -33,8 +33,8 @@ const (
 // decideRelease decides the release of the quarantine of a resolved Incident from the condition Revalidated, which the
 // revalidation stage records:
 //   - Succeeded or Stopped: the release comes now.
-//   - Failed: the quarantine holds the node. An operator ends the hold with an uncordon of the node, or with the
-//     removal of a taint of the quarantine. The stage then cancels the quarantine.
+//   - Failed: the quarantine holds the node. No step of the pipeline ends this hold yet. Step 1 applies the quarantine
+//     again when someone else removes a part of it.
 //   - No condition yet, InProgress or Cancelled: the release waits.
 //
 // It also returns the message of the condition Quarantined. The message names the ValidationRequest of the
@@ -56,8 +56,7 @@ func decideRelease(incident *v1alpha1.Incident) (releaseStep, string) {
 			message += " in the ValidationRequest " + request
 		}
 
-		return releaseHold, message + ": the quarantine holds until an operator uncordons the node, or removes a " +
-			"taint of the quarantine"
+		return releaseHold, message + ": the quarantine holds"
 	case v1alpha1.ReasonInProgress:
 		if request != "" {
 			return releasePause, "The failures of the node are resolved: the quarantine waits for the " +

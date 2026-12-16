@@ -219,21 +219,25 @@ var _ = Describe("The circuit breakers", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_TrippedBreaker_RunsOnlyStep1UntilReset
-	It("stop the quarantines and the releases while tripped, but not the cancels, until a reset", func(ctx context.Context) {
+	// Step 1 of fault-quarantine cancels the quarantines while tripped. Here step 1 applies the quarantines again.
+	It("stop the quarantines and the releases while tripped, but not the repairs, until a reset", func(ctx context.Context) {
 		policy := breakerPolicy(v1alpha1.CircuitBreaker{MaxQuarantinedInWindow: nodes(intstr.FromInt32(2))},
 			errorRule())
 		s := newStage(ctx, policy)
 		names := failingNodes(ctx, "tripped", 3)
-		cancelled, released, waiting := names[0], names[1], names[2]
-		s.settle(ctx, cancelled)
+		repaired, released, waiting := names[0], names[1], names[2]
+		s.settle(ctx, repaired)
 		s.settle(ctx, released)
 		s.settle(ctx, waiting)
 		expectNotQuarantined(ctx, waiting)
 		Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateTripped)))
 
-		updateNode(ctx, cancelled, uncordon)
-		s.settle(ctx, cancelled)
-		expectCancelled(ctx, cancelled, uncordonedMessage)
+		quarantinedIncident := getIncident(ctx, repaired)
+		updateNode(ctx, repaired, uncordon)
+		s.settle(ctx, repaired)
+		expectNoRecord(ctx, quarantinedIncident)
+		Expect(getNode(ctx, repaired).Spec.Unschedulable).To(BeTrue())
+		Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateTripped)))
 
 		setFailures(ctx, released, resolvedFailure(checkFailure("TestCheck", "gpu-0", true)))
 		s.recordNoValidation(ctx, released)

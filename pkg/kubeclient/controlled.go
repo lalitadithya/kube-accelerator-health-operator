@@ -1,7 +1,7 @@
 package kubeclient
 
-// This file reads, creates and deletes the objects that an object of the pipeline controls. Examples are the requests
-// of an Incident, and the test resources of a ValidationRequest. It generalizes createOrReuseMaintenanceCR and
+// This file reads and creates the objects that an object of the pipeline controls. Examples are the requests of an
+// Incident, and the test resources of a ValidationRequest. It generalizes createOrReuseMaintenanceCR and
 // checkExistingMaintenanceCR of fault-remediation to every kind of object.
 
 import (
@@ -106,38 +106,6 @@ func GetCachedOrLive(ctx context.Context, cache, live client.Reader, key client.
 	}
 
 	return true, nil
-}
-
-// DeleteControlled deletes the object with the name of obj when owner controls it, and leaves any other object as it
-// is. It reads the object into obj with [GetCachedOrLive]. deleted reports whether the call deleted the object, and
-// gone whether no object that owner controls has the name after the call.
-func DeleteControlled(ctx context.Context, c client.Client, live client.Reader, owner client.Object,
-	obj client.Object) (deleted, gone bool, err error) {
-	found, err := GetCachedOrLive(ctx, c, live, client.ObjectKeyFromObject(obj), obj)
-	if err != nil {
-		return false, false, err
-	}
-
-	if !found || obj.GetDeletionTimestamp() != nil {
-		return false, true, nil
-	}
-
-	if !metav1.IsControlledBy(obj, owner) {
-		return false, false, nil
-	}
-
-	uid := obj.GetUID()
-
-	err = c.Delete(ctx, obj, client.Preconditions{UID: &uid})
-	if apierrors.IsNotFound(err) {
-		return false, true, nil
-	}
-
-	if err != nil {
-		return false, false, fmt.Errorf("failed to delete %s %s: %w", kindOf(obj), obj.GetName(), err)
-	}
-
-	return true, true, nil
 }
 
 // newObject returns an empty object of the type and the kind of like, to read an object into.

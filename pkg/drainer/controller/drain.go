@@ -26,6 +26,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodequarantine"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // lowPriority is the priority of the polls of a drain that runs. The polls wait behind the passes of the nodes that
@@ -97,7 +98,7 @@ func (r *Reconciler) cancelIfSessionEnded(ctx context.Context, incident *v1alpha
 	case resolved:
 		return true, r.cancelDrain(ctx, incident, "the failures of the node are resolved")
 	case !v1alpha1.QuarantineHolds(conditions):
-		return true, r.cancelDrain(ctx, incident, v1alpha1.QuarantineEnd(conditions))
+		return true, r.cancelDrain(ctx, incident, stage.QuarantineEnded)
 	}
 
 	return false, nil

@@ -71,99 +71,76 @@ type match struct {
 	actions sessionActionUpdate
 }
 
-// quarantineIncident runs a pass of Kubernetes mode for one Incident. Step 1 ends the quarantine of a Node that is
-// gone, or that someone else uncordoned or untainted. Step 2 applies to the Node the actions of the rule sets that
-// match the open failures. Step 3 releases the node of a resolved Incident. A pass writes the Incident at most once,
-// and a pass with no work writes nothing.
+// quarantineIncident runs a pass of Kubernetes mode for one Incident. Step 1 applies a quarantine that holds again to a
+// Node that lacks a part of it. Step 2 applies to the Node the actions of the rule sets that match the open failures.
+// Step 3 releases the node of a resolved Incident. A pass writes the Incident at most once, and a pass with no work
+// writes nothing.
 //
 // The finalizer of the stage keeps the Incident until its quarantine ends. A pass adds it before the first change of
-// the Node, and removes it when no quarantine holds the node. The TTL controller of the router deletes the Incident.
+// the Node, and removes it when no quarantine holds the node. A quarantine that holds also keeps it while its Node is
+// gone, so a new Node with the name gets the quarantine. A deleted Incident whose Node is gone needs no finalizer.
 func (r *Reconciler) quarantineIncident(ctx context.Context, incident *v1alpha1.Incident) error {
-	if done, err := r.passAfterEnd(ctx, incident); done {
+	if done, err := r.passAfterRelease(ctx, incident); done {
 		return err
 	}
 
-	node, live, err := r.nodeOfIncident(ctx, incident)
+	node, live, err := r.nodeForPass(ctx, incident.Name)
 	if err != nil {
 		return err
 	}
 
-	// Step 1 ends the quarantine of a Node that is gone, and changes no Node.
-	if gone := nodeGone(incident, node); gone != "" {
-		return r.endForDeletedNode(ctx, incident, gone)
-	}
-
-	// With no Node, or for a deleted Incident with no quarantine, no quarantine starts.
-	if node == nil || (incident.DeletionTimestamp != nil && !v1alpha1.QuarantineHolds(incident.Status.Conditions)) {
+	switch {
+	case node == nil:
+		return r.passWithNoNode(ctx, incident)
+	case incident.DeletionTimestamp != nil && !v1alpha1.QuarantineHolds(incident.Status.Conditions):
+		// No quarantine starts for a deleted Incident.
 		return r.dropFinalizer(ctx, incident)
 	}
 
-	// Step 1 also ends a quarantine that someone else uncordoned or untainted. nodeForPass returns a Node with each
-	// write of this stage, so a lag of the cache does not look like such a change.
-	if lost := manualChange(incident, node); lost != "" {
-		return r.cancelQuarantine(ctx, incident, lost)
+	// Step 1 applies the parts of a quarantine that holds again when the Node lacks them. nodeForPass returns a Node
+	// with each write of this stage. Thus a lag of the cache does not look like a part that the Node lacks.
+	if missing := partsToRepair(incident, node); len(missing) > 0 {
+		if node, live, err = r.repairQuarantine(ctx, incident, node, missing); err != nil || node == nil {
+			return err
+		}
 	}
 
 	return r.applyRuleSets(ctx, incident, node, live)
 }
 
-// passAfterEnd runs the pass of an Incident whose quarantine ended, and reports whether the pass ends there. After a
-// release, a new failure starts a new quarantine. A quarantine that ended before its release stays ended while a
-// failure is open. It becomes a release when no failure is open.
-func (r *Reconciler) passAfterEnd(ctx context.Context, incident *v1alpha1.Incident) (bool, error) {
-	logger := klog.FromContext(ctx)
-	resolved := v1alpha1.IncidentResolved(&incident.Spec)
+// passWithNoNode ends the pass of an Incident whose Node is gone. A quarantine that holds keeps its finalizer, and
+// waits: step 1 applies it to a new Node with the name. A deleted Incident, or an Incident with no quarantine, needs no
+// finalizer.
+func (r *Reconciler) passWithNoNode(ctx context.Context, incident *v1alpha1.Incident) error {
+	if incident.DeletionTimestamp == nil && v1alpha1.QuarantineHolds(incident.Status.Conditions) {
+		klog.FromContext(ctx).V(4).Info("The Node of the quarantine is gone: the quarantine waits for a Node with "+
+			"the name", "node", incident.Name)
 
-	if released(incident) {
-		if resolved {
-			logger.V(4).Info("The quarantine of the node was released")
-
-			return true, r.dropFinalizer(ctx, incident)
-		}
-
-		// A failure after the release starts a new quarantine. The Incident keeps the drain, the remediation and the
-		// revalidation of the earlier failures.
-		logger.Info("A failure of the node is open after the release of its quarantine", "node", incident.Name)
+		return nil
 	}
 
-	if !ended(incident) {
+	return r.dropFinalizer(ctx, incident)
+}
+
+// passAfterRelease runs the pass of an Incident whose quarantine the stage released, and reports whether the pass ends
+// there. The quarantine ends only at its release. After the release, a new failure starts a new quarantine.
+func (r *Reconciler) passAfterRelease(ctx context.Context, incident *v1alpha1.Incident) (bool, error) {
+	if !released(incident) {
 		return false, nil
 	}
 
-	// After the deletion of the Node, the release waits until the remediation stage records the end of its requests.
-	if resolved && !requestsInFlight(incident) {
-		return true, r.recordQuarantineCondition(ctx, incident, metav1.ConditionFalse, v1alpha1.ReasonUnquarantined,
-			"The failures of the node are resolved, after "+v1alpha1.QuarantineEnd(incident.Status.Conditions))
+	logger := klog.FromContext(ctx)
+
+	if v1alpha1.IncidentResolved(&incident.Spec) {
+		logger.V(4).Info("The quarantine of the node was released")
+
+		return true, r.dropFinalizer(ctx, incident)
 	}
 
-	logger.V(4).Info("The quarantine of the node ended", "reason",
-		v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionQuarantined))
+	// The Incident keeps the drain, the remediation and the revalidation of the earlier failures.
+	logger.Info("A failure of the node is open after the release of its quarantine", "node", incident.Name)
 
-	return true, r.dropFinalizer(ctx, incident)
-}
-
-// nodeOfIncident returns the Node of the Incident, as nodeForPass does. The cache can still have the earlier Node after
-// someone created a new Node with the name. Thus it reads a Node with another UID again from the API server.
-func (r *Reconciler) nodeOfIncident(ctx context.Context, incident *v1alpha1.Incident) (*v1.Node, bool, error) {
-	node, live, err := r.nodeForPass(ctx, incident.Name)
-	if err != nil {
-		return nil, false, err
-	}
-
-	if live || nodeGone(incident, node) != nodeReplaced {
-		return node, live, nil
-	}
-
-	node, err = r.nodes.GetNodeDirect(ctx, incident.Name)
-	if apierrors.IsNotFound(err) {
-		return nil, true, nil
-	}
-
-	if err != nil {
-		return nil, true, fmt.Errorf("failed to read node %s: %w", incident.Name, err)
-	}
-
-	return node, true, nil
+	return false, nil
 }
 
 // applyRuleSets runs step 2 of a pass: it applies to the Node the actions of the rule sets that match the open

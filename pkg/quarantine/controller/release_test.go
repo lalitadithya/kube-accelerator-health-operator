@@ -219,26 +219,27 @@ var _ = Describe("The release of a node", func() {
 			})
 
 		// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ManualUncordonWithCancellation
-		// The quarantine reads only the condition Revalidated. Thus an operator ends the hold of a failed validation.
-		It("holds a node that failed its validation until an operator uncordons the node", func(ctx context.Context) {
-			request := resolve(ctx)
+		// fault-quarantine cancels the quarantine at the uncordon. Here the hold stays, and the stage cordons the node
+		// again.
+		It("holds a node that failed its validation, and cordons it again when an operator uncordons it",
+			func(ctx context.Context) {
+				request := resolve(ctx)
+				held := "The node failed its validation in the ValidationRequest " + request + ": the quarantine holds"
 
-			s.endValidation(ctx, name, request, v1alpha1.ValidationPhaseFailed, tests...)
-			s.settle(ctx, name)
-			expectHeld(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
-				"The node failed its validation in the ValidationRequest "+request+": the quarantine holds until an "+
-					"operator uncordons the node, or removes a taint of the quarantine", xidTaint, memoryTaint)
+				s.endValidation(ctx, name, request, v1alpha1.ValidationPhaseFailed, tests...)
+				s.settle(ctx, name)
+				expectHeld(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded, held, xidTaint, memoryTaint)
+				failed := getIncident(ctx, name)
 
-			updateNode(ctx, name, uncordon)
-			s.settle(ctx, name)
+				updateNode(ctx, name, func(node *corev1.Node) {
+					uncordon(node)
+					removeTaint(memoryTaint.Key)(node)
+				})
+				s.settle(ctx, name)
 
-			// The cancel leaves the taints of the quarantine on the node.
-			incident := expectQuarantined(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonUnquarantined)
-			Expect(quarantinedMessage(incident)).To(Equal(resolvedAfterEnd))
-			Expect(incident.Status.Quarantine).To(BeNil())
-			Expect(incident.Finalizers).NotTo(ContainElement(v1alpha1.QuarantineFinalizer))
-			Expect(taintsOf(getNode(ctx, name))).To(ConsistOf(xidTaint, memoryTaint))
-		})
+				expectNoRecord(ctx, failed)
+				expectHeld(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded, held, xidTaint, memoryTaint)
+			})
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check lets a later request with the same tests clear the failed entry and release the node
 		// BUG: a later ValidationRequest with the same tests no longer clears a failed one; the quarantine reads only the condition Revalidated since the controllers were split (one role per controller).
@@ -261,50 +262,68 @@ var _ = Describe("The release of a node", func() {
 			})
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check releases the gate when the last request is deleted and the node is ready
-		It("releases the node when someone deletes the ValidationRequest of its validation", func(ctx context.Context) {
-			request := resolve(ctx)
+		// The lifecycle-manager releases the node. Here the revalidation stage creates the request again, and the node
+		// waits for it.
+		It("holds the node when someone deletes the ValidationRequest of its validation, until the new request succeeds",
+			func(ctx context.Context) {
+				request := resolve(ctx)
 
-			deleteObject(ctx, &v1alpha1.ValidationRequest{ObjectMeta: metav1.ObjectMeta{Name: request}})
-			// The revalidation stage records that the node gets no validation (advanceRevalidation).
-			s.recordRevalidation(ctx, name, v1alpha1.ReasonStopped, request, tests...)
-			s.settle(ctx, name)
+				deleteObject(ctx, &v1alpha1.ValidationRequest{ObjectMeta: metav1.ObjectMeta{Name: request}})
+				// The revalidation stage creates the request again with the same name (advanceRevalidation).
+				createValidationRequest(ctx, request, []string{name}, tests...)
+				s.recordRevalidation(ctx, name, v1alpha1.ReasonInProgress, request, tests...)
+				s.settle(ctx, name)
+				expectHeld(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonPaused, waitsFor(request), xidTaint,
+					memoryTaint)
 
-			Expect(getNode(ctx, name).Spec.Unschedulable).To(BeFalse())
-			expectReleased(ctx, name)
-		})
+				s.endValidation(ctx, name, request, v1alpha1.ValidationPhaseSucceeded, tests...)
+				s.settle(ctx, name)
+
+				Expect(getNode(ctx, name).Spec.Unschedulable).To(BeFalse())
+				expectReleased(ctx, name)
+			})
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check keeps the gate when a deleted request was not the last session entry
-		// BUG: another unfinished ValidationRequest of the node no longer holds the node; the quarantine reads only the condition Revalidated since the controllers were split (one role per controller).
-		PIt("holds the node for another unfinished ValidationRequest of the node when someone deletes its own",
+		// The lifecycle-manager keeps the gate for the other request of the session. Here the revalidation stage creates
+		// the deleted request again, and the node waits for it.
+		It("holds the node when someone deletes its ValidationRequest while another request of the node runs",
 			func(ctx context.Context) {
 				request := resolve(ctx)
 				other := uniqueName(name + "-other")
 				createValidationRequest(ctx, other, []string{name}, "basic")
 
 				deleteObject(ctx, &v1alpha1.ValidationRequest{ObjectMeta: metav1.ObjectMeta{Name: request}})
-				s.recordRevalidation(ctx, name, v1alpha1.ReasonStopped, request, tests...)
+				// The revalidation stage creates the request again with the same name (advanceRevalidation).
+				createValidationRequest(ctx, request, []string{name}, tests...)
+				s.recordRevalidation(ctx, name, v1alpha1.ReasonInProgress, request, tests...)
 				s.settle(ctx, name)
 
-				expectHeld(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonPaused, waitsFor(other), xidTaint, memoryTaint)
+				expectHeld(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonPaused, waitsFor(request), xidTaint,
+					memoryTaint)
 			})
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check retains the gate when the last request is deleted while the node fails readiness
-		It("holds the node while a failure is open after someone deleted its ValidationRequest, and releases it after",
+		It("holds the node after someone deleted its ValidationRequest, until a new request succeeds",
 			func(ctx context.Context) {
-				// The lifecycle-manager keeps the gate until a later request succeeds. Here the revalidation stage
-				// records Stopped for the deleted request, and Stopped releases the node (decideRelease). Thus the
-				// stage releases the node when no failure is open again.
+				// As the lifecycle-manager, the stage keeps the node until a later request succeeds. Here the
+				// revalidation stage creates the deleted request again after the failures end (advanceRevalidation).
 				request := resolve(ctx)
 				setFailures(ctx, name, xid, resolvedFailure(memory))
 				s.settle(ctx, name)
 
 				deleteObject(ctx, &v1alpha1.ValidationRequest{ObjectMeta: metav1.ObjectMeta{Name: request}})
-				s.recordRevalidation(ctx, name, v1alpha1.ReasonStopped, request, tests...)
 				s.settle(ctx, name)
 				expectHeld(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
 					"A failure of the node is open again: the quarantine holds", xidTaint, memoryTaint)
 
 				setFailures(ctx, name, resolvedFailure(xid), resolvedFailure(memory))
+				createValidationRequest(ctx, request, []string{name}, tests...)
+				s.recordRevalidation(ctx, name, v1alpha1.ReasonInProgress, request, tests...)
+				s.settle(ctx, name)
+				expectHeld(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonPaused, waitsFor(request), xidTaint,
+					memoryTaint)
+
+				s.endValidation(ctx, name, request, v1alpha1.ValidationPhaseSucceeded, tests...)
 				s.settle(ctx, name)
 
 				Expect(getNode(ctx, name).Spec.Unschedulable).To(BeFalse())

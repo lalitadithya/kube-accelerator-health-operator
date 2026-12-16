@@ -33,7 +33,7 @@ func (r *Reconciler) recordTests(ctx context.Context, incident *v1alpha1.Inciden
 
 	node, err := nodecache.ReadForRules(ctx, r.nodes, incident.Name)
 	if apierrors.IsNotFound(err) {
-		return nil // the quarantine stage ends the quarantine of a deleted Node
+		return nil // the Node of the quarantine is gone, and the rules cannot read it
 	}
 
 	if err != nil {

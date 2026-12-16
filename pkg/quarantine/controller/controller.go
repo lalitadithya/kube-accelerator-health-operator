@@ -6,6 +6,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	v1 "k8s.io/api/core/v1"
@@ -54,10 +55,10 @@ func NewReconciler(store datastore.IncidentStore, reader client.Reader, nodes ty
 }
 
 // SetupWithManager registers the controller with mgr. The Incidents come from the source of the store, so the
-// controller works the same with each store. A new Node can need a quarantine. A deleted Node, or a Node that lost its
-// cordon or a taint, can end a quarantine. These Node events queue the Incident of the node. The condition Revalidated
-// is in the Incident, so the source of the store also queues the release. The controller reads the QuarantinePolicies
-// only when it starts.
+// controller works the same with each store. A new Node can need a quarantine. A Node that lost a part of a quarantine
+// needs a repair. A deleted Node lets a deleted Incident go. These Node events queue the Incident of the node. The
+// condition Revalidated is in the Incident, so the source of the store also queues the release. The controller reads
+// the QuarantinePolicies only when it starts.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
@@ -88,15 +89,16 @@ func (r *Reconciler) pass(ctx context.Context, incident *v1alpha1.Incident) (rec
 	return reconcile.Result{}, err
 }
 
-// queueDeletedNode queues the Incident of a deleted Node: the quarantine of the node ends.
+// queueDeletedNode queues the Incident of a deleted Node: a deleted Incident with no Node needs no finalizer.
 func queueDeletedNode(
 	_ context.Context, e event.DeleteEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request],
 ) {
 	q.Add(stage.IncidentRequest(e.Object.GetName()))
 }
 
-// queueChangedNode queues the Incident of a Node that lost its cordon or a taint, which can end its quarantine. It also
-// queues the Incident of a Node that someone created again with the same name: a relist delivers it as an update.
+// queueChangedNode queues the Incident of a Node that lost a part of a quarantine: its cordon, a taint or the value of
+// a taint, or a label or the value of a label. The pass applies such a part again. It also queues the Incident of a
+// Node that someone created again with the same name: a relist delivers it as an update.
 func queueChangedNode(
 	_ context.Context, e event.UpdateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request],
 ) {
@@ -104,7 +106,28 @@ func queueChangedNode(
 	newNode, newOK := e.ObjectNew.(*v1.Node)
 
 	if !oldOK || !newOK || stage.NodeReplaced(e) ||
-		(oldNode.Spec.Unschedulable && !newNode.Spec.Unschedulable) || lostTaint(oldNode, newNode) {
+		(oldNode.Spec.Unschedulable && !newNode.Spec.Unschedulable) ||
+		lostTaint(oldNode, newNode) || lostLabel(oldNode, newNode) {
 		q.Add(stage.IncidentRequest(e.ObjectNew.GetName()))
 	}
+}
+
+// lostTaint reports whether newNode lacks a taint of oldNode with its key, its effect and its value.
+func lostTaint(oldNode, newNode *v1.Node) bool {
+	return slices.ContainsFunc(oldNode.Spec.Taints, func(old v1.Taint) bool {
+		return !slices.ContainsFunc(newNode.Spec.Taints, func(t v1.Taint) bool {
+			return t.Key == old.Key && t.Effect == old.Effect && t.Value == old.Value
+		})
+	})
+}
+
+// lostLabel reports whether newNode lacks a label of oldNode, or has it with another value.
+func lostLabel(oldNode, newNode *v1.Node) bool {
+	for key, value := range oldNode.Labels {
+		if newValue, found := newNode.Labels[key]; !found || newValue != value {
+			return true
+		}
+	}
+
+	return false
 }

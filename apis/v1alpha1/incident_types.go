@@ -38,9 +38,9 @@ const (
 // EntityKindNode is the kind of a node in an EntitySelector.
 const EntityKindNode = "Node"
 
-// QuarantineFinalizer is the finalizer of the quarantine stage. It keeps an
-// Incident until its quarantine ends, so that a deleted Incident does not
-// leave a quarantine on its node with no record.
+// QuarantineFinalizer is the finalizer of the quarantine stage. It keeps a
+// deleted Incident until its quarantine ends or its Node is gone. Thus the
+// Incident does not leave a quarantine on its node with no record.
 const QuarantineFinalizer = "accelerator-health.node.x-k8s.io/quarantine"
 
 // An Incident has one condition type for each stage of the pipeline. The
@@ -49,9 +49,10 @@ const QuarantineFinalizer = "accelerator-health.node.x-k8s.io/quarantine"
 const (
 	// ConditionQuarantined reports the quarantine: the cordon, the taints and
 	// the labels that the quarantine stage applies to the Node. It is True
-	// with the reason Succeeded while the quarantine holds the node. It can
-	// also be False with the reason Paused, Unquarantined, Cancelled,
-	// NodeDeleted or Stopped.
+	// with the reason Succeeded while the quarantine holds the node. While
+	// the quarantine holds, the stage applies again each part of it that
+	// someone else removes from the Node. It can also be False with the
+	// reason Paused, Unquarantined or Stopped.
 	ConditionQuarantined = "Quarantined"
 	// ConditionDrained reports the drain of the workloads. It is False with
 	// the reason InProgress while the drain runs, and True with the reason
@@ -84,22 +85,11 @@ const (
 	// ReasonPending is the reason of Remediated when the stage decided the
 	// remediation, and creates its RemediationRequest next.
 	ReasonPending = "Pending"
-	// ReasonCancelled is the reason of Quarantined after someone else
-	// uncordons the node or removes a taint of the quarantine. The quarantine
-	// then ends. The failures that are open at that time do not quarantine
-	// the node again until the Incident is resolved. It is also the reason of
-	// a stage that stops before it completes. Drained and Remediated stop
-	// when the failures of the node are resolved. Drained, Remediated and
-	// Revalidated stop when the quarantine ends. The message of the condition
-	// gives the cause.
+	// ReasonCancelled is the reason of a stage that stops before it
+	// completes. Drained and Remediated stop when the failures of the node
+	// are resolved. Drained, Remediated and Revalidated stop when the
+	// quarantine ends. The message of the condition gives the cause.
 	ReasonCancelled = "Cancelled"
-	// ReasonNodeDeleted is the reason of Quarantined after someone deletes the
-	// Node of the quarantine, or creates a new Node with its name. The
-	// quarantine ends with no change to the Node, and the other stages stop
-	// and delete their requests. As with Cancelled, the failures that are open
-	// at that time do not quarantine the node again until the Incident is
-	// resolved.
-	ReasonNodeDeleted = "NodeDeleted"
 	// ReasonPaused is the reason of Quarantined when the Incident is resolved,
 	// but the quarantine stays until the validation of the node ends. The
 	// condition Revalidated of the revalidation stage tells the end.
@@ -111,7 +101,8 @@ const (
 	// node to the remediation plugin.
 	ReasonReleased = "Released"
 	// ReasonFailed is the reason of a stage that failed: the remediation
-	// plugin reported a failure, or the validation failed.
+	// plugin refused the RemediationRequest or reported a failure, the
+	// remediation cannot act on its target, or the validation failed.
 	ReasonFailed = "Failed"
 	// ReasonStopped is the reason of a stage that does not act:
 	//
@@ -125,8 +116,7 @@ const (
 	//     stays quarantined. When no rule stopped the remediation, the stage
 	//     decides again after a change of the failures of the node.
 	//   - Revalidated: the node gets no validation. No rule with tests matched
-	//     its failures, its drain was not a full drain, or someone deleted its
-	//     ValidationRequest.
+	//     its failures, or its drain was not a full drain.
 	ReasonStopped = "Stopped"
 )
 
@@ -145,7 +135,8 @@ const (
 // support node groups yet.
 //
 // The finalizer of the quarantine stage keeps a deleted Incident until its
-// quarantine ends. The core does not delete Incidents yet.
+// quarantine ends or its Node is gone. The core does not delete Incidents
+// yet.
 type Incident struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -354,15 +345,18 @@ type DrainStatus struct {
 }
 
 // QuarantineStatus is what the quarantine stage applied to the node of an
-// Incident. A later failure of the node only adds to it, and the end of the
-// quarantine removes only what it holds. The stage writes it together with
-// the condition Quarantined, after each pass that changes the Node. It
-// replaces the quarantine annotations of the Node in NVSentinel. A quarantine
-// holds the node also when its rules apply nothing to the node. An example is
-// a taint whose key and effect the node already has, with another value.
+// Incident. A later failure only adds to it, and the end of the quarantine
+// removes only what it holds. The stage writes it with the condition
+// Quarantined, after each pass that changes the quarantine. While the
+// quarantine holds, the stage applies it again when someone else removes a
+// part of it from the Node. It replaces the quarantine annotations of the
+// Node in NVSentinel. A quarantine holds the node also when it applies
+// nothing, for example for a taint that the node has with another value.
 type QuarantineStatus struct {
-	// NodeUID is the UID of the Node of the quarantine. A Node with the name
-	// of the Incident and another UID is a new node: the quarantine ends.
+	// NodeUID is the UID of the Node when the quarantine started. A new
+	// quarantine records it, so that a quarantine that applies nothing to the
+	// node differs from no quarantine. A new Node with the name of the
+	// Incident gets the same quarantine.
 	// +optional
 	NodeUID types.UID `json:"nodeUID,omitempty"`
 

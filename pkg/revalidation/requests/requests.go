@@ -82,9 +82,9 @@ func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, name s
 }
 
 // State returns the state of the ValidationRequest named name, with a message for a request that did not succeed. A
-// request that does not exist, or that incident does not control, is StateNotFound. State returns any other read
-// error, because the error says nothing about the request. A request that succeeded but skipped the node, because the
-// node no longer exists, tested nothing: it gives StateFailed.
+// request that does not exist, or that incident does not control, is StateNotFound: the revalidation stage creates it
+// again. State returns any other read error, because the error says nothing about the request. A request that
+// succeeded but skipped the node, because the node no longer exists, tested nothing: it gives StateFailed.
 func (c *Client) State(ctx context.Context, incident *v1alpha1.Incident, name string) (State, string, error) {
 	request, err := c.Get(ctx, name)
 	if err != nil {
@@ -124,15 +124,6 @@ func (c *Client) Get(ctx context.Context, name string) (*v1alpha1.ValidationRequ
 	}
 
 	return request, nil
-}
-
-// Delete deletes the ValidationRequest named name when incident controls it: the request must not test a new Node with
-// the same name. In NVSentinel, the garbage collector deletes the ValidationRequest of a deleted Node. deleted and gone
-// are as in [kubeclient.DeleteControlled].
-func (c *Client) Delete(ctx context.Context, incident *v1alpha1.Incident, name string) (deleted, gone bool,
-	err error) {
-	return kubeclient.DeleteControlled(ctx, c.client, c.reader, incident,
-		&v1alpha1.ValidationRequest{ObjectMeta: metav1.ObjectMeta{Name: name}})
 }
 
 // failureMessage describes a ValidationRequest that failed, with the results of the tests that did not pass.

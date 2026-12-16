@@ -45,7 +45,8 @@ func getIncident(ctx context.Context, name string) *v1alpha1.Incident {
 
 var _ = Describe("The Kubernetes store", func() {
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_view_changed_test.go: TestNodeStoreLoop_CancelLosesToAnotherSection_RecordsAfterTheRequeue
-	It("records the cancel of a quarantine over a record of another stage that came after the read of the pass",
+	// The quarantine stage no longer cancels a quarantine, so the spec records the release in place of the cancel.
+	It("records the release of a quarantine over a record of another stage that came after the read of the pass",
 		func(ctx context.Context) {
 			// The record of a stage is a server-side apply of its own section, with no resourceVersion. Thus it does
 			// not conflict with the record of another stage, and both stay.
@@ -62,12 +63,13 @@ var _ = Describe("The Kubernetes store", func() {
 					v1alpha1.ReasonInProgress, "Draining"))).To(Succeed())
 
 			Expect(store.RecordQuarantine(ctx, read, nil, v1alpha1.StageCondition(read, v1alpha1.ConditionQuarantined,
-				metav1.ConditionFalse, v1alpha1.ReasonCancelled, "Someone else uncordoned the node"))).To(Succeed())
+				metav1.ConditionFalse, v1alpha1.ReasonUnquarantined, "The failures of the node are resolved"))).
+				To(Succeed())
 
 			incident := getIncident(ctx, read.Name)
 			Expect(incident.Status.Quarantine).To(BeNil())
 			Expect(meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionQuarantined)).To(
-				HaveField("Reason", v1alpha1.ReasonCancelled))
+				HaveField("Reason", v1alpha1.ReasonUnquarantined))
 			Expect(incident.Status.Drain).To(Equal(&v1alpha1.DrainStatus{RuleSet: "drain/all"}))
 			Expect(meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionDrained)).To(
 				HaveField("Reason", v1alpha1.ReasonInProgress))

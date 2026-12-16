@@ -14,6 +14,18 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 )
 
+// reasonNodeDeleted is the reason of the condition Quarantined at the end of a quarantine for a deleted Node. The
+// quarantine stage no longer ends a quarantine for a deleted Node, and the pending specs of that end keep the reason.
+const reasonNodeDeleted = "NodeDeleted"
+
+// setCordon sets the cordon of the Node, as the quarantine stage or an operator does.
+func setCordon(ctx context.Context, name string, cordoned bool) {
+	node := &corev1.Node{}
+	Expect(env.Client.Get(ctx, client.ObjectKey{Name: name}, node)).To(Succeed())
+	node.Spec.Unschedulable = cordoned
+	Expect(env.Client.Update(ctx, node)).To(Succeed())
+}
+
 // addReason adds a reason to the first impact of the first failure of the Incident: a later failure of the same
 // entity, as the router records it.
 func addReason(ctx context.Context, name, reason string) {
@@ -91,21 +103,50 @@ var _ = Describe("A drain that runs", func() {
 			Expect(env.Client.Update(ctx, node)).To(Succeed())
 			endQuarantine(ctx, node.Name, v1alpha1.ReasonUnquarantined)
 		}, "the quarantine of the node ended"),
-		// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_CancelledEventWithOngoingDrain
-		Entry("when someone else ends the quarantine", func(ctx context.Context, node *corev1.Node) {
-			endQuarantine(ctx, node.Name, v1alpha1.ReasonCancelled)
-		}, "someone else ended the quarantine of the node"),
 		// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_AllowCompletionDeletedNode_CancelsAndEndsTheWait
 		// NVSentinel: node-drainer/pkg/evaluator/custom_drain_test.go: TestEvaluateEventWithDatabase_NodeMissingFromCache_CancelsOnlyADeletedNode/deleted
+		// DROPPED: the quarantine no longer ends when its Node is deleted; the TTL controller will handle a deleted Node.
 		// The quarantine stage records NodeDeleted after the deletion of the Node. The wait gauge of NVSentinel has
 		// no counterpart.
-		Entry("when the Node of the quarantine is deleted", func(ctx context.Context, node *corev1.Node) {
+		PEntry("when the Node of the quarantine is deleted", func(ctx context.Context, node *corev1.Node) {
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
-			endQuarantine(ctx, node.Name, v1alpha1.ReasonNodeDeleted)
+			endQuarantine(ctx, node.Name, reasonNodeDeleted)
 		}, "the Node of the quarantine was deleted"),
 	)
 
+	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_CancelledEventWithOngoingDrain
+	// node-drainer cancels the drain of a cancelled quarantine. Here the quarantine stage cordons the node again, and
+	// the condition Quarantined stays True, so the drain goes on.
+	It("goes on when someone uncordons the node", func(ctx SpecContext) {
+		evictPolicy(ctx)
+		node := createNode(ctx, nil)
+		setCordon(ctx, node.Name, true)
+		namespace := createNamespace(ctx)
+		pod := createPod(ctx, namespace, "app", node.Name, withLabels(map[string]string{"app": "app"}))
+		runPod(ctx, pod)
+		unblock := blockEvictions(ctx, namespace, "app", "app")
+		createIncident(ctx, node.Name, nodeFailure(node.Name))
+		quarantine(ctx, node)
+		r := newDrainer(ctx, nil)
+
+		mustPass(ctx, r, node.Name)
+		Expect(mustPass(ctx, r, node.Name)).To(Equal(pollResult))
+
+		setCordon(ctx, node.Name, false)
+
+		Expect(mustPass(ctx, r, node.Name)).To(Equal(pollResult))
+		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress, ""))
+
+		unblock()
+		mustPass(ctx, r, node.Name)
+		Expect(evicted(ctx, namespace, "app")).To(BeTrue())
+		endPod(ctx, namespace, "app")
+		mustPass(ctx, r, node.Name)
+		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded, ""))
+	})
+
 	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_StoredCancelledEventAfterRestart_DoesNotDrain
+	// The quarantine ends only at its release, so the spec records the release in place of the cancel of NVSentinel.
 	It("is cancelled with no eviction by a drainer that starts after the end of the quarantine", func(ctx SpecContext) {
 		ruleSet := evictPolicy(ctx)
 		node := createNode(ctx, nil)
@@ -115,13 +156,13 @@ var _ = Describe("A drain that runs", func() {
 		quarantine(ctx, node)
 		seedDrain(ctx, node.Name, &v1alpha1.DrainStatus{RuleSet: ruleSet, StartTime: new(metav1.Now())},
 			metav1.ConditionFalse, v1alpha1.ReasonInProgress)
-		endQuarantine(ctx, node.Name, v1alpha1.ReasonCancelled)
+		endQuarantine(ctx, node.Name, v1alpha1.ReasonUnquarantined)
 
 		restarted := newDrainer(ctx, nil)
 
 		Expect(mustPass(ctx, restarted, node.Name)).To(Equal(reconcile.Result{}))
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonCancelled,
-			"someone else ended the quarantine of the node"))
+			"the quarantine of the node ended"))
 		Expect(evicted(ctx, namespace, "app")).To(BeFalse())
 	})
 

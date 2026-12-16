@@ -1,8 +1,8 @@
 # The revalidation controller reads the tests of the RemediationPolicies when it
 # starts. It watches the Incidents and the ValidationRequests, and reads the
-# Nodes. It creates the ValidationRequests that revalidate the nodes. It
-# records each revalidation in the status of the Incident. It deletes the
-# request of a deleted Node. Its replicas elect a leader with a Lease in their
+# Nodes. It creates the ValidationRequests that revalidate the nodes, and
+# creates a request that is gone again. It records each revalidation in the
+# status of the Incident. Its replicas elect a leader with a Lease in their
 # namespace. The names of the cluster-scoped objects start with the namespace,
 # so that they do not conflict with the names of other components.
 apiVersion: v1
@@ -52,7 +52,6 @@ rules:
       - list
       - watch
       - create
-      - delete
   # The Nodes, read from the API server when a pass evaluates the rules of the
   # tests.
   - apiGroups:

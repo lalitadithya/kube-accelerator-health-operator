@@ -50,8 +50,9 @@ func Name(incident string) string {
 }
 
 // GetCRState returns the state of the RemediationRequest named crName, with the condition that decides it. A request
-// that does not exist is CRStateNotFound. A read error that is not NotFound says nothing about the request, so
-// GetCRState returns it. NotFound for such an error fails a remediation that runs, and InProgress hides the error.
+// that does not exist is CRStateNotFound: the remediation stage creates it again while a failure is open. A read error
+// that is not NotFound says nothing about the request, so GetCRState returns it. NotFound for such an error creates a
+// second request for a remediation that runs, and InProgress hides the error.
 func (c *Client) GetCRState(ctx context.Context, crName string) (CRState, *metav1.Condition, error) {
 	request, err := c.Get(ctx, crName)
 	if err != nil {
@@ -159,13 +160,4 @@ func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, name s
 		"action", action)
 
 	return request, nil
-}
-
-// Delete deletes the RemediationRequest named name when incident controls it: a plugin must not act on a new Node with
-// the same name. In NVSentinel, the garbage collector deletes the maintenance CR of a deleted Node. deleted and gone
-// are as in [kubeclient.DeleteControlled].
-func (c *Client) Delete(ctx context.Context, incident *v1alpha1.Incident, name string) (deleted, gone bool,
-	err error) {
-	return kubeclient.DeleteControlled(ctx, c.client, c.reader, incident,
-		&v1alpha1.RemediationRequest{ObjectMeta: metav1.ObjectMeta{Name: name}})
 }

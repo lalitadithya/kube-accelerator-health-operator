@@ -29,7 +29,8 @@ spec:
           support node groups yet.
 
           The finalizer of the quarantine stage keeps a deleted Incident until its
-          quarantine ends. The core does not delete Incidents yet.
+          quarantine ends or its Node is gone. The core does not delete Incidents
+          yet.
         properties:
           apiVersion:
             description: |-
@@ -303,8 +304,10 @@ spec:
                     x-kubernetes-list-type: atomic
                   nodeUID:
                     description: |-
-                      NodeUID is the UID of the Node of the quarantine. A Node with the name
-                      of the Incident and another UID is a new node: the quarantine ends.
+                      NodeUID is the UID of the Node when the quarantine started. A new
+                      quarantine records it, so that a quarantine that applies nothing to the
+                      node differs from no quarantine. A new Node with the name of the
+                      Incident gets the same quarantine.
                     type: string
                   taints:
                     description: Taints are the taints of the quarantine.

@@ -26,6 +26,10 @@ import (
 // The stages run only the first step yet.
 const firstAttempt = "a1"
 
+// QuarantineEnded is the cause in the message of a stage that stops because the quarantine of its node ended. The
+// quarantine ends only when the quarantine stage releases the node.
+const QuarantineEnded = "the quarantine of the node ended"
+
 // ValidationRequestNodeField indexes the ValidationRequests by the names of the nodes that they target.
 const ValidationRequestNodeField = ".spec.targets.name"
 
@@ -110,17 +114,31 @@ func boundName(name string, limit int) string {
 // RecheckBeforeCreate reads the Incident again from store before the create of a request of the kind kind, as
 // recheckBeforeCreate of fault-remediation. It returns false when the quarantine or the failures changed during the
 // pass: the change queues the node, and the next pass checks again. The pass does not read the Node: the quarantine
-// stage ends the quarantine when someone else uncordons or untaints the node.
+// stage applies the quarantine again when someone else removes a part of it.
+//
+// It also returns false for an Incident with a deletion timestamp: the controllers of Kubernetes take no new action for
+// an object that someone deletes. This covers the first create of a request, and the create of a request that is gone.
+// Else the garbage collector deletes the requests of the Incident, and the stages create them again.
 func RecheckBeforeCreate(ctx context.Context, store datastore.IncidentStore, incident *v1alpha1.Incident,
 	kind string) (bool, error) {
-	changed, err := incidentChangedSince(ctx, store, incident)
+	logger := klog.FromContext(ctx)
+
+	cur, err := store.Get(ctx, incident.Name)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("failed to read the Incident %s again: %w", incident.Name, err)
 	}
 
-	if changed {
-		klog.FromContext(ctx).V(2).Info("The quarantine or the failures of the node changed during the pass; it "+
-			"waits with no "+kind, "node", incident.Name)
+	// The API server sets the deletion timestamp with a new generation. A pass that reads the Incident after that sees
+	// no change of the generation.
+	if incident.DeletionTimestamp != nil || (cur != nil && cur.DeletionTimestamp != nil) {
+		logger.V(2).Info("The Incident is being deleted; the stage creates no "+kind, "node", incident.Name)
+
+		return false, nil
+	}
+
+	if incidentChanged(incident, cur) {
+		logger.V(2).Info("The quarantine or the failures of the node changed during the pass; it waits with no "+
+			kind, "node", incident.Name)
 
 		return false, nil
 	}
@@ -128,17 +146,11 @@ func RecheckBeforeCreate(ctx context.Context, store datastore.IncidentStore, inc
 	return true, nil
 }
 
-// incidentChangedSince reads the Incident again from the cache of store, with no API call, and reports whether it
-// changed. A change is an Incident that is gone or is another object, another generation, or a quarantine that no
-// longer holds the node. The read sees what the cache got during the pass, such as a failure that cleared. It ports
-// viewChangedSince of fault-remediation.
-func incidentChangedSince(ctx context.Context, store datastore.IncidentStore, incident *v1alpha1.Incident) (bool,
-	error) {
-	cur, err := store.Get(ctx, incident.Name)
-	if err != nil {
-		return false, fmt.Errorf("failed to read the Incident %s again: %w", incident.Name, err)
-	}
-
+// incidentChanged reports whether cur, the Incident that the cache of the store has now, differs from incident, the
+// Incident of the pass. A change is an Incident that is gone or is another object, another generation, or a quarantine
+// that no longer holds the node. The read of cur sees what the cache got during the pass, such as a failure that
+// cleared. It ports viewChangedSince of fault-remediation.
+func incidentChanged(incident, cur *v1alpha1.Incident) bool {
 	return cur == nil || cur.UID != incident.UID || cur.Generation != incident.Generation ||
-		!v1alpha1.QuarantineHolds(cur.Status.Conditions), nil
+		!v1alpha1.QuarantineHolds(cur.Status.Conditions)
 }

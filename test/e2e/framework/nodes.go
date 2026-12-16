@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/yaml"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
@@ -244,22 +245,19 @@ func (f *Framework) NodeResidue(ctx context.Context, name string) (string, error
 }
 
 // CleanupNode returns the node to its clean state, as TeardownQuarantineTest of NVSentinel. It reports the end of
-// each open failure, and waits until the quarantine releases the node. Then it deletes the ValidationRequests and the
-// DrainRequests of the node, and the Incident with its RemediationRequests. At the end it uncordons the node, and
-// removes the test labels and the taints of the tests. A KWOK node that is gone is created again.
+// each open failure, and waits until the quarantine releases the node. Then it deletes the Incident. A quarantine that
+// still holds keeps the Incident with its finalizer, so the cleanup removes it: only a test does that. Then it deletes
+// the requests of the node that are left. At the end it uncordons the node, and removes the test labels and the taints
+// of the tests: with no Incident, nothing applies the quarantine again. A KWOK node that is gone is created again.
 func (f *Framework) CleanupNode(ctx context.Context, name string) error {
 	if err := f.ResolveNode(ctx, name); err != nil {
 		return fmt.Errorf("resolve the failures of the node %s: %w", name, err)
 	}
 
-	f.waitForRelease(ctx, name)
+	released := f.waitForRelease(ctx, name)
 
-	if err := f.deleteRequestsOfNode(ctx, name); err != nil {
-		return err
-	}
-
-	// The foreground deletion keeps the Incident until the garbage collector deletes its RemediationRequests and
-	// ValidationRequests. Thus the next test of the node does not find the requests of this test.
+	// The foreground deletion makes the garbage collector delete the RemediationRequests and the ValidationRequests
+	// of the Incident. The Incident does not wait for them, so the cleanup deletes the requests that are left.
 	incident := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name}}
 
 	err := f.Client.Delete(ctx, incident, client.PropagationPolicy(metav1.DeletePropagationForeground))
@@ -267,11 +265,45 @@ func (f *Framework) CleanupNode(ctx context.Context, name string) error {
 		return fmt.Errorf("delete the Incident %s: %w", name, err)
 	}
 
+	// The finalizer goes after the deletion: the quarantine stage cannot add it again to an Incident with a deletion
+	// timestamp.
+	if !released {
+		if err := f.removeQuarantineFinalizer(ctx, name); err != nil {
+			return err
+		}
+	}
+
 	if err := f.WaitForGone(ctx, incident); err != nil {
 		return err
 	}
 
+	if err := f.deleteRequestsOfNode(ctx, name); err != nil {
+		return err
+	}
+
 	return f.cleanNodeObject(ctx, name)
+}
+
+// removeQuarantineFinalizer removes the finalizer of the quarantine stage from the Incident of the node. Then the
+// deletion of the Incident ends while its quarantine holds.
+func (f *Framework) removeQuarantineFinalizer(ctx context.Context, name string) error {
+	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		incident, err := f.GetIncident(ctx, name)
+		if err != nil {
+			return err
+		}
+
+		if !controllerutil.RemoveFinalizer(incident, v1alpha1.QuarantineFinalizer) {
+			return nil
+		}
+
+		return f.Client.Update(ctx, incident)
+	})
+	if err := client.IgnoreNotFound(err); err != nil {
+		return fmt.Errorf("remove the finalizer of the quarantine from the Incident %s: %w", name, err)
+	}
+
+	return nil
 }
 
 // cleanNodeObject uncordons the node, and removes the test labels and the taints of the tests. It creates a KWOK node
@@ -349,53 +381,83 @@ func (f *Framework) GetNode(ctx context.Context, name string) (*corev1.Node, err
 	return node, nil
 }
 
-// waitForRelease waits until no quarantine holds the node, for at most [cleanupWait]. A quarantine can wait for a
-// validation that does not end. Then the cleanup ends it with the deletion of the Incident.
-func (f *Framework) waitForRelease(ctx context.Context, name string) {
+// waitForRelease waits until no quarantine holds the node, for at most [cleanupWait], and reports whether the
+// quarantine ended. A quarantine can wait for a validation that does not end. The hold of a node that failed its
+// validation does not end at all, so the wait stops at once.
+func (f *Framework) waitForRelease(ctx context.Context, name string) bool {
 	deadline := time.Now().Add(cleanupWait)
 
 	for time.Now().Before(deadline) {
 		incident, err := f.GetIncident(ctx, name)
 		if err != nil || !v1alpha1.QuarantineHolds(incident.Status.Conditions) {
-			return
+			return true
+		}
+
+		if v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionRevalidated) == v1alpha1.ReasonFailed {
+			ginkgo.GinkgoWriter.Printf("The node %s failed its validation: its quarantine holds\n", name)
+
+			return false
 		}
 
 		time.Sleep(Interval)
 	}
 
 	ginkgo.GinkgoWriter.Printf("The quarantine of the node %s did not end in %s\n", name, cleanupWait)
+
+	return false
 }
 
-// deleteRequestsOfNode deletes the ValidationRequests and the DrainRequests of the node. The garbage collector deletes
-// the RemediationRequests and the ValidationRequests that the Incident controls.
+// deleteRequestsOfNode deletes the requests of the node that are left after its Incident is gone (see requestsOfNode).
 func (f *Framework) deleteRequestsOfNode(ctx context.Context, name string) error {
-	validations := &v1alpha1.ValidationRequestList{}
-	if err := f.Client.List(ctx, validations); err != nil {
-		return fmt.Errorf("list the ValidationRequests: %w", err)
+	requests, err := f.requestsOfNode(ctx, name)
+	if err != nil {
+		return err
 	}
 
-	for i := range validations.Items {
-		if slices.Contains(validations.Items[i].TargetNodeNames(), name) {
-			if err := client.IgnoreNotFound(f.Client.Delete(ctx, &validations.Items[i])); err != nil {
-				return fmt.Errorf("delete the ValidationRequest %s: %w", validations.Items[i].Name, err)
-			}
-		}
-	}
-
-	drains := &v1alpha1.DrainRequestList{}
-	if err := f.Client.List(ctx, drains); err != nil {
-		return fmt.Errorf("list the DrainRequests: %w", err)
-	}
-
-	for i := range drains.Items {
-		if drains.Items[i].Spec.NodeName == name {
-			if err := client.IgnoreNotFound(f.Client.Delete(ctx, &drains.Items[i])); err != nil {
-				return fmt.Errorf("delete the DrainRequest %s: %w", drains.Items[i].Name, err)
-			}
+	for _, request := range requests {
+		if err := client.IgnoreNotFound(f.Client.Delete(ctx, request)); err != nil {
+			return fmt.Errorf("delete the %T %s: %w", request, request.GetName(), err)
 		}
 	}
 
 	return nil
+}
+
+// requestsOfNode returns the requests of the node: the RemediationRequests that its Incident controls or controlled,
+// and the ValidationRequests and the DrainRequests of the node.
+func (f *Framework) requestsOfNode(ctx context.Context, name string) ([]client.Object, error) {
+	var requests []client.Object
+
+	remediations, err := f.RemediationRequestsOfIncident(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+
+	for i := range remediations {
+		requests = append(requests, &remediations[i])
+	}
+
+	validations, err := f.ValidationRequestsOfNode(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+
+	for i := range validations {
+		requests = append(requests, &validations[i])
+	}
+
+	drains := &v1alpha1.DrainRequestList{}
+	if err := f.Client.List(ctx, drains); err != nil {
+		return nil, fmt.Errorf("list the DrainRequests: %w", err)
+	}
+
+	for i := range drains.Items {
+		if drains.Items[i].Spec.NodeName == name {
+			requests = append(requests, &drains.Items[i])
+		}
+	}
+
+	return requests, nil
 }
 
 // WaitForNodeReady waits until the condition Ready of the node is True.

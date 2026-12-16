@@ -85,11 +85,23 @@ var _ = Describe("The tests of a node", func() {
 		},
 		// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestFullyDrainedInSession_Views_NeedASucceededWholeNodeDrain/no section of fault-quarantine
 		Entry("no quarantine", func(context.Context, string) {}),
-		// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestSkippedWhenManuallyUncordoned
-		Entry("a quarantine that someone else ended", func(ctx context.Context, name string) {
-			endQuarantine(ctx, name, v1alpha1.ReasonCancelled)
-		}),
 	)
+
+	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestSkippedWhenManuallyUncordoned
+	// fault-quarantine discards the tests of a node that someone uncordoned. Here the quarantine stage cordons the node
+	// again, so the stage keeps the tests.
+	It("are kept when someone uncordons the node", func(ctx SpecContext) {
+		r := newReconciler(loadTests(ctx, testsRule("dcgm-diag", checkMatch("GpuXidError"), dcgmDiag)))
+		name := uniqueName("node")
+		createNode(ctx, name, nil)
+		createIncident(ctx, name, checkFailure("GpuXidError", "GPU-0"))
+		quarantine(ctx, name)
+		uncordon(ctx, name)
+
+		pass(ctx, r, name)
+
+		Expect(keptTests(ctx, name)).To(Equal([]string{dcgmDiag}))
+	})
 
 	// NVSentinel: fault-quarantine/pkg/nodecache/nodecache_test.go: TestDerive_ValidationRuleSets_AreWalked
 	It("come from rules that read the Node from the API server", func(ctx SpecContext) {

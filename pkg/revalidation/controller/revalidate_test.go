@@ -220,19 +220,39 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 	)
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestSkippedWhenManuallyUncordoned
-	// The tests stay in the revalidation section. fault-quarantine discards its validation annotation instead.
-	It("creates no ValidationRequest after someone else ended the quarantine", func(ctx SpecContext) {
+	// fault-quarantine skips the validation of a node that someone uncordoned. Here the quarantine stage cordons the
+	// node again, so the stage validates the node.
+	It("creates the ValidationRequest after someone uncordons the node", func(ctx SpecContext) {
 		r := revalidating(ctx)
 		name := drainedNode(ctx, rebootFailure, dcgmDiag)
-		endQuarantine(ctx, name, v1alpha1.ReasonCancelled)
+		uncordon(ctx, name)
 		pass(ctx, r, name)
 
 		resolveAll(ctx, name)
 		pass(ctx, r, name)
 
-		Expect(revalidatedOf(ctx, name)).To(BeNil())
-		Expect(validationRequestsOf(ctx, name)).To(BeEmpty())
+		expectRevalidating(ctx, name, dcgmDiag)
 	})
+
+	DescribeTable("creates no ValidationRequest for an Incident that is being deleted",
+		func(ctx SpecContext, prepare func(ctx context.Context, r *Reconciler, name string)) {
+			r := revalidating(ctx)
+			name := drainedNode(ctx, rebootFailure, dcgmDiag)
+			resolveAll(ctx, name)
+			prepare(ctx, r, name)
+			before := revalidatedOf(ctx, name)
+
+			markDeleted(ctx, name)
+			pass(ctx, r, name)
+
+			Expect(validationRequestsOf(ctx, name)).To(BeEmpty())
+			Expect(revalidatedOf(ctx, name)).To(Equal(before))
+		},
+		Entry("the first request", func(context.Context, *Reconciler, string) {}),
+		Entry("a request that is gone", func(ctx context.Context, r *Reconciler, name string) {
+			Expect(env.Client.Delete(ctx, startedRevalidation(ctx, r, name))).To(Succeed())
+		}),
+	)
 
 	DescribeTable("waits while the remediation stage has a remediation Pending or InProgress, and then validates",
 		func(ctx SpecContext, reason string) {
@@ -334,12 +354,47 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 			setValidationPhase(ctx, request, v1alpha1.ValidationPhaseFailed, v1alpha1.ValidationResult{
 				Target: "node", Test: dcgmDiag, Outcome: v1alpha1.ValidationOutcomeFailed, Message: "XID 79"})
 		}, metav1.ConditionFalse, v1alpha1.ReasonFailed, dcgmDiag+" Failed: XID 79"),
-		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check releases the gate when the last request is deleted and the node is ready
-		Entry("a request that someone deleted", func(ctx context.Context, request string) {
-			Expect(env.Client.Delete(ctx, &v1alpha1.ValidationRequest{ObjectMeta: metav1.ObjectMeta{Name: request}})).
-				To(Succeed())
-		}, metav1.ConditionFalse, v1alpha1.ReasonStopped, "is gone: the node gets no validation"),
 	)
+
+	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check releases the gate when the last request is deleted and the node is ready
+	// The lifecycle-manager releases the node. Here the stage creates the request again, and the node waits for it.
+	It("creates its ValidationRequest again when someone deletes it, with the same tests", func(ctx SpecContext) {
+		r := revalidating(ctx)
+		name := drainedNode(ctx, rebootFailure, dcgmDiag)
+		resolveAll(ctx, name)
+		request := startedRevalidation(ctx, r, name)
+
+		Expect(env.Client.Delete(ctx, request)).To(Succeed())
+		pass(ctx, r, name)
+
+		again := expectRevalidating(ctx, name, dcgmDiag)
+		Expect(again.UID).NotTo(Equal(request.UID))
+
+		setValidationPhase(ctx, again.Name, v1alpha1.ValidationPhaseSucceeded)
+		pass(ctx, r, name)
+
+		Expect(revalidatedOf(ctx, name)).To(beCondition(metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
+			"in the ValidationRequest "+again.Name))
+	})
+
+	It("waits for the name of its ValidationRequest when another object holds it", func(ctx SpecContext) {
+		r := revalidating(ctx)
+		name := drainedNode(ctx, rebootFailure, dcgmDiag)
+		resolveAll(ctx, name)
+		request := startedRevalidation(ctx, r, name)
+		running := revalidatedOf(ctx, name)
+
+		Expect(env.Client.Delete(ctx, request)).To(Succeed())
+		Expect(env.Client.Create(ctx, &v1alpha1.ValidationRequest{
+			ObjectMeta: metav1.ObjectMeta{Name: request.Name},
+			Spec: v1alpha1.ValidationRequestSpec{Targets: []v1alpha1.ValidationTarget{{Name: name}},
+				Tests: []string{dcgmDiag}, Trigger: v1alpha1.ValidationTriggerRevalidation},
+		})).To(Succeed())
+
+		Expect(pass(ctx, r, name)).To(And(HaveField("RequeueAfter", waitRequeue), HaveField("Priority", Not(BeNil()))))
+		Expect(revalidatedOf(ctx, name)).To(Equal(running))
+		Expect(metav1.IsControlledBy(validationRequest(ctx, request.Name), getIncident(ctx, name))).To(BeFalse())
+	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestFullyDrainedInSession_Views_NeedASucceededWholeNodeDrain/a drain of an earlier session
 	// BUG: FullDrain counts the drain of an earlier quarantine, so the stage tests a node that nobody drained since
@@ -347,6 +402,7 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 	// session. The root is in other stages: quarantineIncident quarantines the node again on the same Incident, and
 	// drainNode never drains again. A fix: FullDrain ignores a drain that started before the last transition of
 	// Quarantined to True.
+	// NOTE: a quarantine now ends only at its release, after a revalidation that ended. Thus this case does not occur.
 	PIt("does not count the drain of an earlier quarantine of the Incident", func(ctx SpecContext) {
 		r := revalidating(ctx)
 		name := uniqueName("node")

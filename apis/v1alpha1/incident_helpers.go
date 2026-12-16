@@ -71,27 +71,6 @@ func ConditionReason(conditions []metav1.Condition, conditionType string) string
 	return ""
 }
 
-// QuarantineEnd tells how the quarantine of an Incident with conditions ended, for the message of a stage that the
-// end cancels. Someone else ended the quarantine, someone deleted the Node, or the quarantine stage released the node.
-func QuarantineEnd(conditions []metav1.Condition) string {
-	switch ConditionReason(conditions, ConditionQuarantined) {
-	case ReasonCancelled:
-		return "someone else ended the quarantine of the node"
-	case ReasonNodeDeleted:
-		return "the Node of the quarantine was deleted"
-	default:
-		return "the quarantine of the node ended"
-	}
-}
-
-// NodeDeleted reports whether the quarantine of an Incident with conditions ended because someone deleted its Node:
-// the condition Quarantined is False with the reason NodeDeleted. The stages then delete their requests, as the
-// garbage collector deletes the requests that a Node owns in NVSentinel.
-func NodeDeleted(conditions []metav1.Condition) bool {
-	return meta.IsStatusConditionFalse(conditions, ConditionQuarantined) &&
-		ConditionReason(conditions, ConditionQuarantined) == ReasonNodeDeleted
-}
-
 // FullDrain reports whether the drain of the Incident with status moved the pods of the whole node. Then the reason of
 // Drained is Succeeded, and the drain has no device. A partial, stopped or cancelled drain is not a full drain. The
 // core validates a node only after a full drain, as fault-quarantine does.

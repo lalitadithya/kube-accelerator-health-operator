@@ -341,9 +341,41 @@ func quarantine(ctx context.Context, name string) {
 		v1alpha1.ReasonSucceeded)
 }
 
-// endQuarantine records the end of the quarantine with reason: Unquarantined, Cancelled or NodeDeleted.
+// endQuarantine records the end of the quarantine with reason. The quarantine stage ends a quarantine only at its
+// release, with Unquarantined. The pending specs of the end for a deleted Node give reasonNodeDeleted.
 func endQuarantine(ctx context.Context, name, reason string) {
 	recordQuarantine(ctx, name, &v1alpha1.QuarantineStatus{}, metav1.ConditionFalse, reason)
+}
+
+// reasonNodeDeleted is the reason of the condition Quarantined at the end of a quarantine for a deleted Node. The
+// quarantine stage no longer ends a quarantine for a deleted Node, and the pending specs of that end keep the reason.
+const reasonNodeDeleted = "NodeDeleted"
+
+// uncordon uncordons the Node named name, as an operator does after the quarantine stage cordoned it. The specs record
+// the quarantine with no Node update, so it cordons the Node first. The quarantine stage cordons the node again and
+// records nothing: the condition Quarantined stays as it is.
+func uncordon(ctx context.Context, name string) {
+	for _, cordoned := range []bool{true, false} {
+		node := &corev1.Node{}
+		Expect(env.Client.Get(ctx, client.ObjectKey{Name: name}, node)).To(Succeed())
+		node.Spec.Unschedulable = cordoned
+		Expect(env.Client.Update(ctx, node)).To(Succeed())
+	}
+}
+
+// markDeleted deletes the Incident named name while the finalizer of the quarantine stage keeps it, as for a
+// quarantine that holds. The finalizer goes at the end of the spec, so the cleanup of the Incident can delete it.
+func markDeleted(ctx context.Context, name string) {
+	incident := getIncident(ctx, name)
+	incident.Finalizers = append(incident.Finalizers, v1alpha1.QuarantineFinalizer)
+	Expect(env.Client.Update(ctx, incident)).To(Succeed())
+	DeferCleanup(func(ctx SpecContext) {
+		Expect(client.IgnoreNotFound(env.Client.Patch(ctx, &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name}},
+			client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))))).To(Succeed())
+	})
+
+	Expect(env.Client.Delete(ctx, incident)).To(Succeed())
+	Expect(getIncident(ctx, name).DeletionTimestamp).NotTo(BeNil())
 }
 
 // recordDrain records the drain of the Incident named name, as the drain stage does: the condition Drained with

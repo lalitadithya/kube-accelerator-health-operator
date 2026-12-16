@@ -15,7 +15,7 @@ import (
 )
 
 // The specs of the decisions of a pass that need no API server: the selection and the merge of the actions of the
-// rule sets, and the detection of a quarantine that someone else ended.
+// rule sets, and the parts of a quarantine that a Node lacks.
 
 func nodeWithTaints(taints ...corev1.Taint) *corev1.Node {
 	return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node"}, Spec: corev1.NodeSpec{Taints: taints}}
@@ -180,36 +180,34 @@ var _ = Describe("The decisions of a pass", func() {
 			[]v1alpha1.AppliedLabel{{Key: faultLabelKey, Value: "later", Priority: 10, Order: 2}}),
 	)
 
-	DescribeTable("finds a quarantine that someone else ended from the Node",
-		func(node *corev1.Node, q *v1alpha1.QuarantineStatus, want string) {
-			Expect(quarantineLost(node, q)).To(Equal(want))
+	DescribeTable("finds the parts of a quarantine that the Node lacks",
+		func(node *corev1.Node, want []string) {
+			q := &v1alpha1.QuarantineStatus{Cordoned: true,
+				Taints: []v1alpha1.AppliedTaint{appliedTaint(xidKey, "true", noSchedule)},
+				Labels: []v1alpha1.AppliedLabel{{Key: faultLabelKey, Value: "active"}}}
+
+			Expect(missingParts(node, q)).To(Equal(want))
 		},
-		// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestNewPlan_NodesAndViews_ChooseTheFirstStep1Rule/a holding session and its annotation agree
-		Entry("a Node with the cordon and the taints of the quarantine",
-			cordonedNodeWithTaints(corev1.Taint{Key: xidKey, Value: "true", Effect: noSchedule}),
-			&v1alpha1.QuarantineStatus{Cordoned: true,
-				Taints: []v1alpha1.AppliedTaint{appliedTaint(xidKey, "true", noSchedule)}}, ""),
-		// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestNewPlan_NodesAndViews_ChooseTheFirstStep1Rule/an uncordon records the cancel
+		Entry("a Node with the cordon, the taint and the label of the quarantine",
+			withLabel(cordonedNodeWithTaints(corev1.Taint{Key: xidKey, Value: "true", Effect: noSchedule}), "active"),
+			nil),
 		Entry("a Node that someone uncordoned",
-			nodeWithTaints(corev1.Taint{Key: xidKey, Value: "true", Effect: noSchedule}),
-			&v1alpha1.QuarantineStatus{Cordoned: true,
-				Taints: []v1alpha1.AppliedTaint{appliedTaint(xidKey, "true", noSchedule)}}, "cordon"),
-		// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestNewPlan_NodesAndViews_ChooseTheFirstStep1Rule/an untaint records the cancel
-		Entry("a Node that lost a taint of the quarantine", cordonedNodeWithTaints(),
-			&v1alpha1.QuarantineStatus{Cordoned: true,
-				Taints: []v1alpha1.AppliedTaint{appliedTaint(xidKey, "true", noSchedule)}}, "taint"),
-		// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestHasTaint_MatchesByKeyAndEffect
-		Entry("a Node with a taint of the quarantine with another value",
-			nodeWithTaints(corev1.Taint{Key: "shared", Value: "new", Effect: noSchedule}),
-			&v1alpha1.QuarantineStatus{Taints: []v1alpha1.AppliedTaint{appliedTaint("shared", "old", noSchedule)}}, ""),
-		// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestHasTaint_MatchesByKeyAndEffect
-		Entry("a Node with the key of a taint of the quarantine and another effect",
-			nodeWithTaints(corev1.Taint{Key: "shared", Value: "new", Effect: noSchedule}),
-			&v1alpha1.QuarantineStatus{Taints: []v1alpha1.AppliedTaint{appliedTaint("shared", "new", noExecute)}},
-			"taint"),
+			withLabel(nodeWithTaints(corev1.Taint{Key: xidKey, Value: "true", Effect: noSchedule}), "active"),
+			[]string{"cordon"}),
+		Entry("a Node that lost the taint and the label", cordonedNodeWithTaints(),
+			[]string{"taint " + xidKey + "=true:NoSchedule", "label " + faultLabelKey + "=active"}),
+		Entry("a Node with the taint of the quarantine and another value",
+			withLabel(cordonedNodeWithTaints(corev1.Taint{Key: xidKey, Value: "false", Effect: noSchedule}), "active"),
+			[]string{"taint " + xidKey + "=true:NoSchedule"}),
+		Entry("a Node with the key of the taint of the quarantine and another effect",
+			withLabel(cordonedNodeWithTaints(corev1.Taint{Key: xidKey, Value: "true", Effect: noExecute}), "active"),
+			[]string{"taint " + xidKey + "=true:NoSchedule"}),
+		Entry("a Node with the label of the quarantine and another value",
+			withLabel(cordonedNodeWithTaints(corev1.Taint{Key: xidKey, Value: "true", Effect: noSchedule}), "cleared"),
+			[]string{"label " + faultLabelKey + "=active"}),
 	)
 
-	DescribeTable("queues a pass for a change of a Node that can end its quarantine",
+	DescribeTable("queues a pass for a change of a Node that can need a repair of its quarantine",
 		func(mutate func(*corev1.Node), queued bool) {
 			oldNode := cordonedNodeWithTaints(corev1.Taint{Key: xidKey, Value: "true", Effect: noSchedule})
 			oldNode.UID = "uid-1"
@@ -231,22 +229,40 @@ var _ = Describe("The decisions of a pass", func() {
 		// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestNodeChangeQueuesPass_UIDOrQuarantineAnnotationChanges_QueuesThePass/same Node, no change
 		Entry("the same Node with no change", func(*corev1.Node) {}, false),
 		// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestNodeChangeQueuesPass_UIDOrQuarantineAnnotationChanges_QueuesThePass/same Node, other label
-		Entry("the same Node with another label", func(node *corev1.Node) { node.Labels["example.com/pool"] = "b" },
-			false),
+		// fault-quarantine queues no pass for another label. Here the pass applies a label of the quarantine again.
+		Entry("the same Node with another value of a label", func(node *corev1.Node) {
+			node.Labels["example.com/pool"] = "b"
+		}, true),
 		// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestNodeChangeQueuesPass_UIDOrQuarantineAnnotationChanges_QueuesThePass/same Node, quarantine annotation added
-		// The Node has no quarantine annotation here. A change of the Node can end its quarantine when the Node loses
-		// its cordon or a taint.
+		// The Node has no quarantine annotation here. A change of the Node can need a repair of its quarantine when the
+		// Node loses its cordon, a taint or a label.
 		Entry("the same Node that lost its cordon", func(node *corev1.Node) { node.Spec.Unschedulable = false }, true),
 		// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestNodeChangeQueuesPass_UIDOrQuarantineAnnotationChanges_QueuesThePass/same Node, quarantine annotation added
 		Entry("the same Node that lost a taint", func(node *corev1.Node) { node.Spec.Taints = nil }, true),
 		// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestNodeChangeQueuesPass_UIDOrQuarantineAnnotationChanges_QueuesThePass/Node created again
 		Entry("a Node created again with the same name", func(node *corev1.Node) { node.UID = "uid-2" }, true),
+		Entry("the same Node with another value of a taint", func(node *corev1.Node) {
+			node.Spec.Taints[0].Value = "false"
+		}, true),
+		Entry("the same Node that lost a label", func(node *corev1.Node) { delete(node.Labels, "example.com/pool") },
+			true),
+		Entry("the same Node with a new label", func(node *corev1.Node) { node.Labels["example.com/new"] = "x" }, false),
+		Entry("the same Node with a new taint", func(node *corev1.Node) {
+			node.Spec.Taints = append(node.Spec.Taints, corev1.Taint{Key: aKey, Effect: noSchedule})
+		}, false),
 	)
 })
 
 func cordonedNodeWithTaints(taints ...corev1.Taint) *corev1.Node {
 	node := nodeWithTaints(taints...)
 	node.Spec.Unschedulable = true
+
+	return node
+}
+
+// withLabel gives the node the label faultLabelKey with the value.
+func withLabel(node *corev1.Node, value string) *corev1.Node {
+	node.Labels = map[string]string{faultLabelKey: value}
 
 	return node
 }

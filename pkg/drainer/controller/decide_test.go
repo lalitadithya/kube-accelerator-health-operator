@@ -289,9 +289,30 @@ var _ = Describe("The decision of a drain", func() {
 		},
 		// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_HealthyNodes_NeverEvictOrWrite/Released session
 		Entry("the quarantine was released", metav1.ConditionFalse, v1alpha1.ReasonUnquarantined),
-		// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_HealthyNodes_NeverEvictOrWrite/Cancelled session
-		Entry("someone else ended the quarantine", metav1.ConditionFalse, v1alpha1.ReasonCancelled),
 	)
+
+	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_HealthyNodes_NeverEvictOrWrite/Cancelled session
+	// node-drainer does not drain a cancelled session. Here the quarantine stage cordons the node again, and the
+	// condition Quarantined stays True, so the drainer decides from the cordon of the quarantine section.
+	It("is made for a quarantined node that someone uncordoned", func(ctx SpecContext) {
+		ruleSet := evictPolicy(ctx)
+		node := createNode(ctx, nil)
+		setCordon(ctx, node.Name, true)
+		namespace := createNamespace(ctx)
+		createPod(ctx, namespace, "app", node.Name)
+		createIncident(ctx, node.Name, nodeFailure(node.Name))
+		quarantine(ctx, node)
+		r := newDrainer(ctx, nil)
+
+		setCordon(ctx, node.Name, false)
+
+		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
+		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
+			"Draining the node with the rule set "+ruleSet))
+
+		Expect(mustPass(ctx, r, node.Name)).To(Equal(pollResult))
+		Expect(evicted(ctx, namespace, "app")).To(BeTrue())
+	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_HealthyNodes_NeverEvictOrWrite/no NodeHealth object
 	It("is not made for a node with no Incident", func(ctx SpecContext) {
@@ -309,9 +330,8 @@ var _ = Describe("The decision of a drain", func() {
 	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_HealthyNodes_NeverEvictOrWrite/object of an earlier Node with the same name
-	// BUG: drainNode does not compare the UID of the Node with status.quarantine.nodeUID. Before the quarantine stage
-	// records NodeDeleted, the drainer drains a new Node with the same name, which no quarantine holds. The fix:
-	// drainNode waits when the UIDs differ, as for a Node that the cache does not have.
+	// DROPPED: the quarantine no longer ends when its Node is deleted; the TTL controller will handle a deleted Node.
+	// The quarantine stage applies the quarantine to a new Node with the name, so the drainer drains it.
 	PIt("is not made for a new Node with the name of the Incident", func(ctx SpecContext) {
 		evictPolicy(ctx)
 		node := createNode(ctx, nil)

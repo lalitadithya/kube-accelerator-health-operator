@@ -97,11 +97,9 @@ var _ = Describe("A pass whose write fails", func() {
 		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestNewPlan_NodesAndViews_ChooseTheFirstStep1Rule/an uncordon of a start that a crash left unrecorded records the cancel
-	// BUG: the cause of the spec above. After a stop between the Node update and the record, someone uncordons the
-	// node. The next pass knows of no quarantine, so it cordons the node again. fault-quarantine finds its entry in the
-	// annotation of the Node, and records the cancel. Needed: the record of the quarantine before, or with, its Node
-	// update.
-	PIt("cancels a quarantine whose Node update a stage made before it stopped, when someone uncordons the node",
+	// fault-quarantine finds its entry in the annotation of the Node, and records the cancel. Here the open failure
+	// still needs the quarantine, so the next pass cordons the node again and records the quarantine.
+	It("cordons the node again when someone uncordons it after a stop between the Node update and the record",
 		func(ctx context.Context) {
 			name := uniqueName("crash-start-uncordon")
 			s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), xidRule("xid-rule", checkMatch("GpuXidError"))))
@@ -115,8 +113,11 @@ var _ = Describe("A pass whose write fails", func() {
 			updateNode(ctx, name, uncordon)
 			startStage(ctx).settle(ctx, name)
 
-			Expect(getNode(ctx, name).Spec.Unschedulable).To(BeFalse())
-			expectCancelled(ctx, name, uncordonedMessage)
+			node := getNode(ctx, name)
+			Expect(node.Spec.Unschedulable).To(BeTrue())
+			Expect(taintsOf(node)).To(ConsistOf(xidTaint))
+			quarantinedIncident := expectQuarantined(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+			Expect(quarantinedIncident.Status.Quarantine.Cordoned).To(BeTrue())
 		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_crash_test.go: TestNodeStoreLoop_CrashAfterReleaseNodeUpdate_RecordsReleased

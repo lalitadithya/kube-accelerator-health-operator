@@ -1,8 +1,8 @@
 # The remediation controller reads the RemediationPolicies when it starts. It
 # watches the Incidents and the RemediationRequests, and reads the Nodes. It
-# creates the RemediationRequests of the nodes that it remediates. It records
-# each remediation in the status of the Incident. It deletes the request of a
-# deleted Node. Its replicas elect a leader with a Lease in their namespace.
+# creates the RemediationRequests of the nodes that it remediates, and creates
+# a request that is gone again. It records each remediation in the status of
+# the Incident. Its replicas elect a leader with a Lease in their namespace.
 # The names of the cluster-scoped objects start with the namespace, so that
 # they do not conflict with the names of other components.
 apiVersion: v1
@@ -51,7 +51,6 @@ rules:
       - list
       - watch
       - create
-      - delete
   # The Nodes, read from the API server when a pass has work.
   - apiGroups:
       - ""

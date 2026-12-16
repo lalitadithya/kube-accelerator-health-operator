@@ -34,10 +34,22 @@ var _ = Describe("The remediation of a node", func() {
 			// NVSentinel: fault-remediation/pkg/reconciler/nodestore_never_test.go: TestNodeStoreRemediation_UndrainedOrHealthy_NeverCreatesARequest/a released quarantine
 			Entry("the quarantine stage released the node", v1alpha1.ReasonUnquarantined),
 			// NVSentinel: fault-remediation/pkg/reconciler/nodestore_never_test.go: TestNodeStoreRemediation_UndrainedOrHealthy_NeverCreatesARequest/the object of an earlier Node
-			Entry("the Node of the quarantine was replaced", v1alpha1.ReasonNodeDeleted),
-			// NVSentinel: fault-remediation/pkg/reconciler/reconciler_e2e_test.go: TestReconcile_AlreadyDrainedEventWithStaleStateLabel_RemediatesOnlyActiveUnhealthyEvent/quarantine ended before the first attempt
-			Entry("someone else ended the quarantine", v1alpha1.ReasonCancelled),
+			// DROPPED: the quarantine no longer ends when its Node is deleted; the TTL controller will handle a deleted Node.
+			PEntry("the Node of the quarantine was replaced", reasonNodeDeleted),
 		)
+
+		// NVSentinel: fault-remediation/pkg/reconciler/reconciler_e2e_test.go: TestReconcile_AlreadyDrainedEventWithStaleStateLabel_RemediatesOnlyActiveUnhealthyEvent/quarantine ended before the first attempt
+		// fault-remediation decides nothing after the end of the quarantine. Here an uncordon does not end the
+		// quarantine, so the stage decides.
+		It("decides the remediation when someone uncordons the node", func(ctx SpecContext) {
+			r, _ := remediating(ctx)
+			name := drainedNode(ctx, rebootFailure)
+			uncordon(ctx, name)
+
+			pass(ctx, r, name)
+
+			Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonPending))
+		})
 
 		// The drain check runs before the rules, so a stop rule records nothing either.
 		DescribeTable("decides nothing before the drain succeeded",
@@ -662,21 +674,65 @@ var _ = Describe("The remediation of a node", func() {
 					"The remediation is cancelled before its RemediationRequest: "+why))
 				Expect(remediationRequest(ctx, requests.Name(name))).To(BeNil())
 			},
-			// NVSentinel: fault-remediation/pkg/reconciler/nodestore_crash_test.go: TestNodeStoreRemediation_CancelDuringThePass_CreatesNoRequest
-			Entry("someone else ends the quarantine", func(ctx context.Context, name string) {
-				endQuarantine(ctx, name, v1alpha1.ReasonCancelled)
-			}, "someone else ended the quarantine of the node"),
 			// NVSentinel: fault-remediation/pkg/reconciler/nodestore_crash_test.go: TestNodeStoreRemediation_NodeReplacedDuringThePass_NeverActsOnTheNewNode
-			Entry("a new Node replaces the Node", func(ctx context.Context, name string) {
+			// DROPPED: the quarantine no longer ends when its Node is deleted; the TTL controller will handle a deleted Node.
+			PEntry("a new Node replaces the Node", func(ctx context.Context, name string) {
 				Expect(env.Client.Delete(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
 				Expect(env.Client.Create(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
-				endQuarantine(ctx, name, v1alpha1.ReasonNodeDeleted)
+				endQuarantine(ctx, name, reasonNodeDeleted)
 			}, "the Node of the quarantine was deleted"),
 			// NVSentinel: fault-remediation/pkg/reconciler/nodestore_crash_test.go: TestNodeStoreRemediation_FaultClearedDuringTheNodeRead_CreatesNoRequest
 			// NVSentinel records Failed, with no fault-quarantine in the test. The prototype cancels the remediation.
 			Entry("the failure is resolved", func(ctx context.Context, name string) {
 				resolveAll(ctx, name)
 			}, "the failures of the node are resolved"),
+		)
+
+		// NVSentinel: fault-remediation/pkg/reconciler/nodestore_crash_test.go: TestNodeStoreRemediation_CancelDuringThePass_CreatesNoRequest
+		// fault-remediation creates no request after a cancel during the pass. Here an uncordon does not end the
+		// quarantine, so the stage creates the request.
+		It("creates the request when someone uncordons the node during the pass", func(ctx SpecContext) {
+			r, _ := remediating(ctx)
+			name := drainedNode(ctx, rebootFailure)
+			decideOnce(ctx, r, name)
+			stale := cachedIncident(ctx, name)
+
+			uncordon(ctx, name)
+			synced(ctx, name)
+
+			_, err := r.remediateNode(ctx, stale)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(remediationRequest(ctx, requests.Name(name))).NotTo(BeNil())
+			Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress))
+		})
+
+		DescribeTable("creates no request for an Incident that is being deleted",
+			func(ctx SpecContext, prepare func(ctx context.Context, r *Reconciler, name string), duringThePass bool) {
+				r, _ := remediating(ctx)
+				name := drainedNode(ctx, rebootFailure)
+				prepare(ctx, r, name)
+				before := remediatedOf(ctx, name)
+				stale := cachedIncident(ctx, name)
+
+				markDeleted(ctx, name)
+				synced(ctx, name)
+
+				if duringThePass {
+					_, err := r.remediateNode(ctx, stale)
+					Expect(err).NotTo(HaveOccurred())
+				} else {
+					pass(ctx, r, name)
+				}
+
+				Expect(remediationRequest(ctx, requests.Name(name))).To(BeNil())
+				Expect(remediatedOf(ctx, name)).To(Equal(before))
+			},
+			Entry("the first request of a Pending remediation", decideOnce, false),
+			Entry("the first request, when the deletion comes during the pass", decideOnce, true),
+			Entry("a request that is gone", func(ctx context.Context, r *Reconciler, name string) {
+				Expect(env.Client.Delete(ctx, startedRemediation(ctx, r, name))).To(Succeed())
+			}, false),
 		)
 
 		// NVSentinel: fault-remediation/pkg/reconciler/nodestore_never_test.go: TestNodeStoreRemediation_FaultClearsDuringPending_NeverCreatesTheRequest
@@ -819,21 +875,49 @@ var _ = Describe("The remediation of a node", func() {
 		})
 
 		// NVSentinel: fault-remediation/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreRemediation_RequestDeleted_FailsAndWaitsForARewrite
-		It("fails when its request is gone, and creates no other request", func(ctx SpecContext) {
+		// fault-remediation fails the remediation. Here the open failure still needs the remediation, so the stage
+		// creates the request again.
+		It("creates its request again when the request is gone, and follows the new request", func(ctx SpecContext) {
 			r, _ := remediating(ctx)
 			name := drainedNode(ctx, rebootFailure)
 			request := startedRemediation(ctx, r, name)
+			running := remediatedOf(ctx, name)
 
 			Expect(env.Client.Delete(ctx, request)).To(Succeed())
 			pass(ctx, r, name)
 
-			Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonFailed,
-				"The RemediationRequest "+request.Name+" is gone"))
+			again := remediationRequest(ctx, request.Name)
+			Expect(again).NotTo(BeNil())
+			Expect(again.UID).NotTo(Equal(request.UID))
+			Expect(again.Spec).To(Equal(request.Spec))
+			incident := getIncident(ctx, name)
+			Expect(metav1.IsControlledBy(again, incident)).To(BeTrue())
+			Expect(conditionOf(incident, v1alpha1.ConditionRemediated)).To(Equal(running))
+			Expect(incident.Status.Remediation.StartTime.Equal(&again.CreationTimestamp)).To(BeTrue())
 
+			remediationSucceeded(ctx, again.Name)
 			pass(ctx, r, name)
 
-			Expect(remediationRequest(ctx, request.Name)).To(BeNil())
+			Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
+				"by the RemediationRequest "+again.Name))
+			Expect(requestsOf(ctx, name)).To(HaveLen(1))
 		})
+
+		It("is cancelled, with no new request, when its request is gone after the failures are resolved",
+			func(ctx SpecContext) {
+				r, _ := remediating(ctx)
+				name := drainedNode(ctx, rebootFailure)
+				request := startedRemediation(ctx, r, name)
+
+				Expect(env.Client.Delete(ctx, request)).To(Succeed())
+				resolveAll(ctx, name)
+				pass(ctx, r, name)
+
+				Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonCancelled,
+					"The remediation is cancelled: the failures of the node are resolved. The stage no longer follows "+
+						"the RemediationRequest "+request.Name))
+				Expect(remediationRequest(ctx, request.Name)).To(BeNil())
+			})
 
 		// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestCRBasedDeduplication/CRSucceeded_FutureSession_AllowsRemediation
 		// A remediation that ended is final for the Incident. NVSentinel creates a maintenance CR for a later event.
@@ -924,20 +1008,20 @@ var _ = Describe("The remediation of a node", func() {
 		// request with requests.GetCRState, which does not check what controls the request. The State of the
 		// ValidationRequests of the revalidation stage gives StateNotFound for such a request. GetCRState of
 		// fault-remediation ignores a CR of another equivalence group. A fix: GetCRState takes the Incident, and gives NotFound for a request that the Incident does not
-		// control.
-		PIt("counts a request with its name that another object controls as gone", func(ctx SpecContext) {
-			r, _ := remediating(ctx)
-			name := drainedNode(ctx, rebootFailure)
-			request := startedRemediation(ctx, r, name)
-			Expect(env.Client.Delete(ctx, request)).To(Succeed())
+		// control. The stage then creates the request again, and waits for the name.
+		PIt("counts a request with its name that another object controls as gone, and waits for the name",
+			func(ctx SpecContext) {
+				r, _ := remediating(ctx)
+				name := drainedNode(ctx, rebootFailure)
+				request := startedRemediation(ctx, r, name)
+				Expect(env.Client.Delete(ctx, request)).To(Succeed())
 
-			createRemediationRequest(ctx, request.Name, nodeSelector(name), reboot, nil)
-			remediationSucceeded(ctx, request.Name)
-			pass(ctx, r, name)
+				createRemediationRequest(ctx, request.Name, nodeSelector(name), reboot, nil)
+				remediationSucceeded(ctx, request.Name)
 
-			Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonFailed,
-				"The RemediationRequest "+request.Name+" is gone"))
-		})
+				Expect(pass(ctx, r, name)).To(waitRequeueResult())
+				Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress))
+			})
 	})
 
 	// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestReconcileHandlesFetchResults/missing document is terminal
