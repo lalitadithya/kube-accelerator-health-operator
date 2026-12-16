@@ -6,17 +6,16 @@ package revalidation
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/requests"
 )
 
@@ -29,11 +28,6 @@ const (
 	StateSucceeded  State = "Succeeded"
 	StateFailed     State = "Failed"
 )
-
-// ErrRequestOwnerMismatch reports that a ValidationRequest of another Incident, or of nobody, holds the name of the
-// request of an Incident: for example the request of an earlier Incident of the node, which the garbage collector has
-// not deleted yet. Callers keep that request and wait.
-var ErrRequestOwnerMismatch = errors.New("existing ValidationRequest belongs to another Incident")
 
 // maxReportedResults bounds the results that the message of a failed revalidation names.
 const maxReportedResults = 5
@@ -62,7 +56,8 @@ func Name(incident string) string {
 // Revalidation (CreateValidationRequest of fault-quarantine). The Incident controls the request, in place of the Node in
 // fault-quarantine, so the request goes with the Incident, and its changes queue the Incident. An existing request
 // with the name that the Incident controls counts as created, as an existing ValidationRequest does in
-// fault-quarantine: a pass after a crash finds it. Another request with the name gives ErrRequestOwnerMismatch.
+// fault-quarantine: a pass after a crash finds it. Another request with the name gives an error for which
+// kubeclient.IsCollision is true.
 func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, name string,
 	tests []string) (*v1alpha1.ValidationRequest, error) {
 	request := &v1alpha1.ValidationRequest{
@@ -80,26 +75,11 @@ func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, name s
 		return nil, fmt.Errorf("failed to set the owner of ValidationRequest %s: %w", name, err)
 	}
 
-	err := c.client.Create(ctx, request)
-	if err == nil {
-		return request, nil
+	if _, err := kubeclient.CreateOrAdopt(ctx, c.client, c.reader, incident, request); err != nil {
+		return nil, err
 	}
 
-	if !apierrors.IsAlreadyExists(err) {
-		return nil, fmt.Errorf("failed to create ValidationRequest %s: %w", name, err)
-	}
-
-	existing := &v1alpha1.ValidationRequest{}
-	if err := c.reader.Get(ctx, client.ObjectKeyFromObject(request), existing); err != nil {
-		return nil, fmt.Errorf("failed to read the existing ValidationRequest %s: %w", name, err)
-	}
-
-	if !Owned(existing, incident) {
-		return nil, fmt.Errorf("%w: ValidationRequest %s is not controlled by Incident %s", ErrRequestOwnerMismatch,
-			name, incident.Name)
-	}
-
-	return existing, nil
+	return request, nil
 }
 
 // State returns the state of the ValidationRequest named name, with a message for a request that did not succeed. A
@@ -114,7 +94,7 @@ func (c *Client) State(ctx context.Context, incident *v1alpha1.Incident, name st
 		return "", "", err
 	}
 
-	if request == nil || !Owned(request, incident) {
+	if request == nil || !metav1.IsControlledBy(request, incident) {
 		return StateNotFound, fmt.Sprintf("The ValidationRequest %s is gone", name), nil
 	}
 
@@ -138,17 +118,9 @@ func (c *Client) State(ctx context.Context, incident *v1alpha1.Incident, name st
 func (c *Client) Get(ctx context.Context, name string) (*v1alpha1.ValidationRequest, error) {
 	request := &v1alpha1.ValidationRequest{}
 
-	err := c.client.Get(ctx, client.ObjectKey{Name: name}, request)
-	if apierrors.IsNotFound(err) {
-		err = c.reader.Get(ctx, client.ObjectKey{Name: name}, request)
-	}
-
-	if apierrors.IsNotFound(err) {
-		return nil, nil
-	}
-
-	if err != nil {
-		return nil, fmt.Errorf("failed to get ValidationRequest %s: %w", name, err)
+	found, err := kubeclient.GetCachedOrLive(ctx, c.client, c.reader, client.ObjectKey{Name: name}, request)
+	if !found {
+		return nil, err
 	}
 
 	return request, nil
@@ -160,29 +132,8 @@ func (c *Client) Get(ctx context.Context, name string) (*v1alpha1.ValidationRequ
 // call. A request that another object controls is left as it is.
 func (c *Client) Delete(ctx context.Context, incident *v1alpha1.Incident, name string) (deleted, gone bool,
 	err error) {
-	request, err := c.Get(ctx, name)
-	if err != nil {
-		return false, false, err
-	}
-
-	if request == nil || request.DeletionTimestamp != nil {
-		return false, true, nil
-	}
-
-	if !Owned(request, incident) {
-		return false, false, nil
-	}
-
-	err = c.client.Delete(ctx, request, client.Preconditions{UID: &request.UID})
-	if apierrors.IsNotFound(err) {
-		return false, true, nil
-	}
-
-	if err != nil {
-		return false, false, fmt.Errorf("failed to delete ValidationRequest %s: %w", name, err)
-	}
-
-	return true, true, nil
+	return kubeclient.DeleteControlled(ctx, c.client, c.reader, incident,
+		&v1alpha1.ValidationRequest{ObjectMeta: metav1.ObjectMeta{Name: name}})
 }
 
 // failureMessage describes a ValidationRequest that failed, with the results of the tests that did not pass.
@@ -215,11 +166,4 @@ func failureMessage(request *v1alpha1.ValidationRequest) string {
 	}
 
 	return fmt.Sprintf("The ValidationRequest %s failed: %s", request.Name, strings.Join(failed, "; "))
-}
-
-// Owned reports whether incident controls request.
-func Owned(request *v1alpha1.ValidationRequest, incident *v1alpha1.Incident) bool {
-	ref := metav1.GetControllerOfNoCopy(request)
-
-	return ref != nil && ref.UID == incident.UID
 }

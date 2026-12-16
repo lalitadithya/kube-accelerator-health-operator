@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -49,9 +48,7 @@ func LoadPolicies(ctx context.Context, reader client.Reader) (*Policies, error) 
 		return nil, fmt.Errorf("failed to list the DrainPolicies: %w", err)
 	}
 
-	slices.SortFunc(list.Items, func(a, b v1alpha1.DrainPolicy) int {
-		return strings.Compare(a.Name, b.Name)
-	})
+	ruleset.SortByName(list.Items)
 
 	policies := &Policies{}
 	labelKeys := map[string]bool{}
@@ -119,7 +116,7 @@ func compileRuleSet(policy v1alpha1.DrainPolicy, rule v1alpha1.DrainRule) (drain
 		return drainRuleSet{}, err
 	}
 
-	return drainRuleSet{name: policy.Name + "/" + rule.Name, rule: rule, podPolicies: podPolicies}, nil
+	return drainRuleSet{name: v1alpha1.RuleSetName(policy.Name, rule.Name), rule: rule, podPolicies: podPolicies}, nil
 }
 
 // NodeFields is the pruning set of the node cache: the fields that the Node rules read.

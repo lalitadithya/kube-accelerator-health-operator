@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 )
 
 // createTestGroupObject creates the resource of an attempt of group, from the template of its test. The request
@@ -37,26 +38,10 @@ func (r *Reconciler) createTestGroupObject(ctx context.Context, vr *v1alpha1.Val
 		return fmt.Errorf("set owner reference: %w", err)
 	}
 
-	err = r.Create(ctx, u)
-	if err == nil {
-		return nil
-	}
-
-	if !apierrors.IsAlreadyExists(err) {
-		return fmt.Errorf("create %s %q: %w", testCfg.gvk.Kind, objectName, err)
-	}
-
 	// A request that was deleted and created again with the same name can find a resource of the old request that the
-	// garbage collector has not deleted yet. Its state is not the state of this attempt.
-	existing := &unstructured.Unstructured{}
-	existing.SetGroupVersionKind(testCfg.gvk)
-
-	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(u), existing); err != nil {
-		return fmt.Errorf("get existing %s %q: %w", testCfg.gvk.Kind, objectName, err)
-	}
-
-	if !metav1.IsControlledBy(existing, vr) {
-		return fmt.Errorf("%s %q exists and belongs to another ValidationRequest", testCfg.gvk.Kind, objectName)
+	// garbage collector has not deleted yet. Its state is not the state of this attempt: that gives an error.
+	if _, err := kubeclient.CreateOrAdopt(ctx, r.Client, r.APIReader, vr, u); err != nil {
+		return err
 	}
 
 	return nil

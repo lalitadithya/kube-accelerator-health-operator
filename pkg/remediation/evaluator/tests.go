@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/klog/v2"
@@ -26,26 +25,9 @@ type Tests struct {
 // compile, so the controller does not start with a rule that it cannot apply. The controller reads them once, when it
 // starts, as fault-quarantine reads its configuration.
 func LoadTests(ctx context.Context, reader client.Reader) (*Tests, error) {
-	list := &v1alpha1.RemediationPolicyList{}
-	if err := reader.List(ctx, list); err != nil {
-		return nil, fmt.Errorf("failed to list the RemediationPolicies: %w", err)
-	}
-
-	slices.SortFunc(list.Items, func(a, b v1alpha1.RemediationPolicy) int {
-		return strings.Compare(a.Name, b.Name)
+	ruleSets, evaluator, err := loadRuleSets(ctx, reader, func(rule v1alpha1.RemediationRule) bool {
+		return len(rule.Tests) > 0
 	})
-
-	var ruleSets []remediationRuleSet
-
-	for _, policy := range list.Items {
-		for _, rule := range policy.Spec.Rules {
-			if len(rule.Tests) > 0 {
-				ruleSets = append(ruleSets, remediationRuleSet{name: policy.Name + "/" + rule.Name, rule: rule})
-			}
-		}
-	}
-
-	evaluator, err := ruleset.Compile(ruleSets)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize the tests of the RemediationPolicies: %w", err)
 	}

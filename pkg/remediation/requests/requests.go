@@ -7,11 +7,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"strings"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -20,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 )
 
 // firstAttempt is the suffix of the name of the RemediationRequest of the first step of a recovery ladder, the first
@@ -37,26 +36,6 @@ const (
 	CRStateFailed     CRState = "Failed"
 	CRStateRefused    CRState = "Refused"
 )
-
-// ErrRequestOwnerMismatch reports that a RemediationRequest of another Incident, or of nobody, holds the name of the
-// request of an Incident, which comes from the name of the Incident only: for example the request of an earlier
-// Incident of the node, which the garbage collector has not deleted yet. Callers keep that request and leave the
-// remediation Pending.
-var ErrRequestOwnerMismatch = errors.New("existing RemediationRequest belongs to another Incident")
-
-// ErrRequestUnverified reports that a RemediationRequest with the name exists, or existed, but could not be read to
-// check its owner. Callers handle it like ErrRequestOwnerMismatch.
-var ErrRequestUnverified = errors.New("existing RemediationRequest could not be verified")
-
-// IsRequestCollision reports whether another RemediationRequest holds, or may hold, the name. Nothing was created
-// and nothing failed, so the remediation is retried.
-func IsRequestCollision(err error) bool {
-	return errors.Is(err, ErrRequestOwnerMismatch) || errors.Is(err, ErrRequestUnverified)
-}
-
-// maxRequestCreates bounds the create calls of one attempt. The RemediationRequest that holds the name can be deleted
-// between the create that reports AlreadyExists and the read that verifies it, so the create runs once more.
-const maxRequestCreates = 2
 
 // Client creates the RemediationRequests and reads them.
 type Client struct {
@@ -118,17 +97,9 @@ func (c *Client) GetCRState(ctx context.Context, crName string) (CRState, *metav
 func (c *Client) Get(ctx context.Context, name string) (*v1alpha1.RemediationRequest, error) {
 	request := &v1alpha1.RemediationRequest{}
 
-	err := c.client.Get(ctx, client.ObjectKey{Name: name}, request)
-	if apierrors.IsNotFound(err) {
-		err = c.reader.Get(ctx, client.ObjectKey{Name: name}, request)
-	}
-
-	if apierrors.IsNotFound(err) {
-		return nil, nil
-	}
-
-	if err != nil {
-		return nil, fmt.Errorf("failed to get RemediationRequest %s: %w", name, err)
+	found, err := kubeclient.GetCachedOrLive(ctx, c.client, c.reader, client.ObjectKey{Name: name}, request)
+	if !found {
+		return nil, err
 	}
 
 	return request, nil
@@ -194,7 +165,9 @@ func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, name s
 		return nil, fmt.Errorf("failed to set the owner of RemediationRequest %s: %w", name, err)
 	}
 
-	created, err := c.createOrReuseRequest(ctx, request, incident)
+	// An existing request that the Incident controls counts as created (createOrReuseMaintenanceCR of
+	// fault-remediation). Another request with the name gives an error for which kubeclient.IsCollision is true.
+	created, err := kubeclient.CreateOrAdopt(ctx, c.client, c.reader, incident, request)
 	if err != nil {
 		return nil, err
 	}
@@ -212,98 +185,12 @@ func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, name s
 	return request, nil
 }
 
-// createOrReuseRequest creates the RemediationRequest, or reuses an existing one with the same name that the Incident
-// controls (createOrReuseMaintenanceCR of fault-remediation). It reports whether it created the request. A reused
-// request is copied into request.
-func (c *Client) createOrReuseRequest(ctx context.Context, request *v1alpha1.RemediationRequest,
-	incident *v1alpha1.Incident) (bool, error) {
-	for range maxRequestCreates {
-		err := c.client.Create(ctx, request)
-		if err == nil {
-			return true, nil
-		}
-
-		if !apierrors.IsAlreadyExists(err) {
-			return false, fmt.Errorf("failed to create RemediationRequest: %w", err)
-		}
-
-		existing := &v1alpha1.RemediationRequest{}
-
-		err = c.reader.Get(ctx, client.ObjectKeyFromObject(request), existing)
-		if apierrors.IsNotFound(err) {
-			klog.FromContext(ctx).V(2).Info("RemediationRequest was deleted after the create found it, "+
-				"creating it again", "request", request.Name)
-
-			continue
-		}
-
-		if err != nil {
-			return false, fmt.Errorf("%w: reading RemediationRequest %s: %w", ErrRequestUnverified, request.Name, err)
-		}
-
-		if err := checkExistingRequest(ctx, existing, incident); err != nil {
-			return false, err
-		}
-
-		existing.DeepCopyInto(request)
-
-		return false, nil
-	}
-
-	return false, fmt.Errorf("%w: RemediationRequest %s was deleted again before it could be read",
-		ErrRequestUnverified, request.Name)
-}
-
-// checkExistingRequest accepts an existing RemediationRequest with the name only when the Incident controls it
-// (checkExistingMaintenanceCR of fault-remediation). Otherwise it keeps the request and returns
-// ErrRequestOwnerMismatch.
-func checkExistingRequest(ctx context.Context, existing *v1alpha1.RemediationRequest,
-	incident *v1alpha1.Incident) error {
-	if !Owned(existing, incident) {
-		klog.FromContext(ctx).Info("RemediationRequest already exists for another Incident; "+
-			"keeping it and leaving the remediation Pending", "request", existing.Name, "node", incident.Name)
-
-		return fmt.Errorf("%w: RemediationRequest %s is not controlled by Incident %s", ErrRequestOwnerMismatch,
-			existing.Name, incident.Name)
-	}
-
-	return nil
-}
-
 // Delete deletes the RemediationRequest named name when incident controls it, as the garbage collector deletes the
 // maintenance CR of a deleted Node in NVSentinel: a plugin must not act on a new Node with the name of the node.
 // deleted reports whether the call deleted a request, and gone whether no request of incident has the name after the
 // call. A request that another object controls is left as it is.
 func (c *Client) Delete(ctx context.Context, incident *v1alpha1.Incident, name string) (deleted, gone bool,
 	err error) {
-	request, err := c.Get(ctx, name)
-	if err != nil {
-		return false, false, err
-	}
-
-	if request == nil || request.DeletionTimestamp != nil {
-		return false, true, nil
-	}
-
-	if !Owned(request, incident) {
-		return false, false, nil
-	}
-
-	err = c.client.Delete(ctx, request, client.Preconditions{UID: &request.UID})
-	if apierrors.IsNotFound(err) {
-		return false, true, nil
-	}
-
-	if err != nil {
-		return false, false, fmt.Errorf("failed to delete RemediationRequest %s: %w", name, err)
-	}
-
-	return true, true, nil
-}
-
-// Owned reports whether incident controls request.
-func Owned(request *v1alpha1.RemediationRequest, incident *v1alpha1.Incident) bool {
-	ref := metav1.GetControllerOfNoCopy(request)
-
-	return ref != nil && ref.UID == incident.UID
+	return kubeclient.DeleteControlled(ctx, c.client, c.reader, incident,
+		&v1alpha1.RemediationRequest{ObjectMeta: metav1.ObjectMeta{Name: name}})
 }

@@ -32,13 +32,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // Name is the name of the controller in the logs and the metrics.
 const Name = "validation"
-
-// targetNodeField indexes the ValidationRequests by the names of the nodes that they target.
-const targetNodeField = ".spec.targets.name"
 
 // Reconciler reconciles the ValidationRequests.
 type Reconciler struct {
@@ -77,11 +76,8 @@ func NewReconciler(cl client.Client, apiReader client.Reader, testObjects cache.
 
 // SetupWithManager registers the controller with mgr.
 func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) error {
-	if err := mgr.GetFieldIndexer().IndexField(ctx, &v1alpha1.ValidationRequest{}, targetNodeField,
-		func(obj client.Object) []string {
-			return targetNodeNames(obj.(*v1alpha1.ValidationRequest))
-		}); err != nil {
-		return fmt.Errorf("failed to index the ValidationRequests by node: %w", err)
+	if err := stage.IndexValidationRequestsByNode(ctx, mgr.GetFieldIndexer()); err != nil {
+		return err
 	}
 
 	controllerManager := ctrl.NewControllerManagedBy(mgr).
@@ -113,7 +109,7 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) err
 // lifecycle-manager of NVSentinel queues the requests of the validation session of the node.
 func (r *Reconciler) nodeToValidationRequest(ctx context.Context, obj client.Object) []reconcile.Request {
 	list := &v1alpha1.ValidationRequestList{}
-	if err := r.List(ctx, list, client.MatchingFields{targetNodeField: obj.GetName()}); err != nil {
+	if err := r.List(ctx, list, client.MatchingFields{stage.ValidationRequestNodeField: obj.GetName()}); err != nil {
 		klog.FromContext(ctx).Error(err, "Failed to list the ValidationRequests of a node", "node", obj.GetName())
 
 		return nil
@@ -143,9 +139,9 @@ func (r *Reconciler) waitingRequests(ctx context.Context, obj client.Object) []r
 
 	var requests []reconcile.Request
 
-	for _, node := range targetNodeNames(changed) {
+	for _, node := range changed.TargetNodeNames() {
 		list := &v1alpha1.ValidationRequestList{}
-		if err := r.List(ctx, list, client.MatchingFields{targetNodeField: node}); err != nil {
+		if err := r.List(ctx, list, client.MatchingFields{stage.ValidationRequestNodeField: node}); err != nil {
 			klog.FromContext(ctx).Error(err, "Failed to list the ValidationRequests of a node", "node", node)
 
 			continue
@@ -247,7 +243,7 @@ func (r *Reconciler) reconcileInit(ctx context.Context,
 	validationRequest.Status.StartTime = &now
 
 	klog.FromContext(ctx).Info("ValidationRequest started", "trigger", validationRequest.Spec.Trigger,
-		"nodes", targetNodeNames(validationRequest), "nodeGroups", nodeGroupTargets(validationRequest),
+		"nodes", validationRequest.TargetNodeNames(), "nodeGroups", nodeGroupTargets(validationRequest),
 		"tests", validationRequest.Spec.Tests)
 
 	return r.reconcilePending(ctx, validationRequest, true)
@@ -329,7 +325,7 @@ func (r *Reconciler) reconcilePending(ctx context.Context,
 
 func (r *Reconciler) classifyPendingNodes(ctx context.Context,
 	validationRequest *v1alpha1.ValidationRequest) (existingNodes map[string]bool, deletedNodes []string, err error) {
-	nodes := targetNodeNames(validationRequest)
+	nodes := validationRequest.TargetNodeNames()
 	existingNodes = make(map[string]bool, len(nodes))
 
 	for _, name := range nodes {
@@ -520,7 +516,7 @@ func (r *Reconciler) nodeHolder(ctx context.Context, validationRequest *v1alpha1
 	nodes map[string]bool) (string, error) {
 	for _, node := range slices.Sorted(maps.Keys(nodes)) {
 		list := &v1alpha1.ValidationRequestList{}
-		if err := r.List(ctx, list, client.MatchingFields{targetNodeField: node}); err != nil {
+		if err := r.List(ctx, list, client.MatchingFields{stage.ValidationRequestNodeField: node}); err != nil {
 			return "", fmt.Errorf("list the ValidationRequests of node %q: %w", node, err)
 		}
 
@@ -551,7 +547,7 @@ func (r *Reconciler) claim(validationRequest *v1alpha1.ValidationRequest) {
 	r.claimsMu.Lock()
 	defer r.claimsMu.Unlock()
 
-	for _, node := range targetNodeNames(validationRequest) {
+	for _, node := range validationRequest.TargetNodeNames() {
 		r.claims[node] = validationRequest.UID
 	}
 }
@@ -982,20 +978,5 @@ func (r *Reconciler) fetchDeletedNodes(ctx context.Context, g *v1alpha1.TestGrou
 // nodeExists reports whether the node exists. It reads the cache, and confirms a missing node with the API server,
 // because the cache can lag a node that just joined the cluster.
 func (r *Reconciler) nodeExists(ctx context.Context, name string) (bool, error) {
-	var node corev1.Node
-
-	err := r.Get(ctx, client.ObjectKey{Name: name}, &node)
-	if apierrors.IsNotFound(err) {
-		err = r.APIReader.Get(ctx, client.ObjectKey{Name: name}, &node)
-	}
-
-	if apierrors.IsNotFound(err) {
-		return false, nil
-	}
-
-	if err != nil {
-		return false, fmt.Errorf("get node %q: %w", name, err)
-	}
-
-	return true, nil
+	return kubeclient.GetCachedOrLive(ctx, r.Client, r.APIReader, client.ObjectKey{Name: name}, &corev1.Node{})
 }

@@ -6,10 +6,7 @@
 package evaluator
 
 import (
-	"context"
 	"time"
-
-	v1 "k8s.io/api/core/v1"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/informers"
@@ -17,17 +14,9 @@ import (
 )
 
 type NodeDrainEvaluator struct {
-	informers InformersInterface
+	informers *informers.Informers
 	stopRules *ruleset.Evaluator[drainRuleSet]
 	ruleSets  map[string]drainRuleSet
-}
-
-type InformersInterface interface {
-	GetNamespacesMatchingPattern(context.Context, string, string) ([]string, error)
-	CheckIfObservedPodsAreEvictedInImmediateMode(context.Context, []string, string, time.Duration, []*v1.Pod,
-		[]v1alpha1.EntitySelector, ...informers.PodFilter) bool
-	FindEvictablePodsInNamespaceAndNode(context.Context, string, string, []v1alpha1.EntitySelector,
-		...informers.PodFilter) ([]*v1.Pod, error)
 }
 
 type DrainAction int

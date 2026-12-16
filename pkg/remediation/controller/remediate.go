@@ -23,6 +23,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/evaluator"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/requests"
 )
@@ -123,7 +125,7 @@ func (r *Reconciler) decideRemediation(ctx context.Context, incident *v1alpha1.I
 		logger.V(2).Info("No open failure of the node starts its recovery ladder with an action", "node",
 			incident.Name)
 
-		return r.recordRemediation(ctx, incident, nil, remediatedCondition(incident, metav1.ConditionFalse,
+		return r.store.RecordRemediation(ctx, incident, nil, remediatedCondition(incident, metav1.ConditionFalse,
 			v1alpha1.ReasonStopped, "No open failure of the node starts its recovery ladder with an action: it is "+
 				"not remediated"))
 	}
@@ -133,7 +135,7 @@ func (r *Reconciler) decideRemediation(ctx context.Context, incident *v1alpha1.I
 		logger.Info("The drain does not cover the recovery of an open failure of the node", "node", incident.Name,
 			"devices", incident.Status.Drain.Devices)
 
-		return r.recordRemediation(ctx, incident, nil, remediatedCondition(incident, metav1.ConditionFalse,
+		return r.store.RecordRemediation(ctx, incident, nil, remediatedCondition(incident, metav1.ConditionFalse,
 			v1alpha1.ReasonStopped, "The drain moved only the pods of "+drainedDevices(incident.Status.Drain)+
 				", and the first recovery step of each open failure acts outside these devices: the node is not "+
 				"remediated"))
@@ -154,7 +156,7 @@ func (r *Reconciler) decideRemediation(ctx context.Context, incident *v1alpha1.I
 	}
 
 	remediation, condition := decided(incident, decision)
-	if err := r.recordRemediation(ctx, incident, remediation, condition); err != nil {
+	if err := r.store.RecordRemediation(ctx, incident, remediation, condition); err != nil {
 		return err
 	}
 
@@ -224,8 +226,8 @@ func (r *Reconciler) advancePending(ctx context.Context, incident *v1alpha1.Inci
 	}
 
 	if existing != nil {
-		if !requests.Owned(existing, incident) {
-			logger.Error(requests.ErrRequestOwnerMismatch, "The remediation waits for the name of its "+
+		if !metav1.IsControlledBy(existing, incident) {
+			logger.Error(kubeclient.ErrOwnerMismatch, "The remediation waits for the name of its "+
 				"RemediationRequest", "node", incident.Name, "request", remediation.Request)
 
 			return waitResult(), nil
@@ -240,7 +242,7 @@ func (r *Reconciler) advancePending(ctx context.Context, incident *v1alpha1.Inci
 		logger.Info("No open failure of the node needs the action of the Pending remediation; "+
 			"it fails with no RemediationRequest", "node", incident.Name, "action", remediation.Action)
 
-		return reconcile.Result{}, r.recordRemediation(ctx, incident, remediation, remediatedCondition(incident,
+		return reconcile.Result{}, r.store.RecordRemediation(ctx, incident, remediation, remediatedCondition(incident,
 			metav1.ConditionFalse, v1alpha1.ReasonFailed, fmt.Sprintf(
 				"No open failure of the node starts its recovery ladder with %s any more", remediation.Action)))
 	}
@@ -260,7 +262,7 @@ func (r *Reconciler) advancePending(ctx context.Context, incident *v1alpha1.Inci
 	}
 
 	request, err := r.requests.Create(ctx, incident, remediation.Request, target, remediation.Action, parameters)
-	if requests.IsRequestCollision(err) {
+	if kubeclient.IsCollision(err) {
 		logger.Error(err, "The remediation waits for the name of its RemediationRequest", "node", incident.Name)
 
 		return waitResult(), nil
@@ -316,7 +318,7 @@ func (r *Reconciler) recordRunning(ctx context.Context, incident *v1alpha1.Incid
 	running := remediation.DeepCopy()
 	running.StartTime = new(request.CreationTimestamp)
 
-	return r.recordRemediation(ctx, incident, running, remediatedCondition(incident, metav1.ConditionFalse,
+	return r.store.RecordRemediation(ctx, incident, running, remediatedCondition(incident, metav1.ConditionFalse,
 		v1alpha1.ReasonInProgress, fmt.Sprintf("Waiting for the RemediationRequest %s to remediate the node with %s",
 			request.Name, remediation.Action)))
 }
@@ -356,7 +358,7 @@ func (r *Reconciler) advanceRunning(ctx context.Context, incident *v1alpha1.Inci
 	klog.FromContext(ctx).V(2).Info("The RemediationRequest of a remediation ended", "node", incident.Name,
 		"request", remediation.Request, "crState", state, "reason", remediated.Reason)
 
-	return r.recordRemediation(ctx, incident, remediation, remediated)
+	return r.store.RecordRemediation(ctx, incident, remediation, remediated)
 }
 
 // endMessage describes a RemediationRequest that ended without success, with the message of its plugin.
@@ -386,12 +388,15 @@ func remediationTarget(incident *v1alpha1.Incident, remediation *v1alpha1.Remedi
 	return v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: incident.Name}
 }
 
-// readLiveNode uses the API reader to bypass the informer cache.
+// readLiveNode uses the API reader to bypass the informer cache. The rules read the Node with no status and no managed
+// fields, as the quarantine stage gives it to them.
 func (r *Reconciler) readLiveNode(ctx context.Context, nodeName string) (*corev1.Node, error) {
 	node := &corev1.Node{}
 	if err := r.nodes.Get(ctx, client.ObjectKey{Name: nodeName}, node); err != nil {
 		return nil, fmt.Errorf("failed to read node %s from the API: %w", nodeName, err)
 	}
+
+	nodecache.StripForRules(node)
 
 	return node, nil
 }
@@ -401,32 +406,10 @@ func waitResult() reconcile.Result {
 	return reconcile.Result{RequeueAfter: waitRequeue, Priority: &lowPriority}
 }
 
-// recordRemediation writes the remediation section of the Incident and the condition Remediated, in the one write of
-// the pass.
-func (r *Reconciler) recordRemediation(ctx context.Context, incident *v1alpha1.Incident,
-	remediation *v1alpha1.RemediationStatus, condition metav1.Condition) error {
-	if err := r.store.RecordRemediation(ctx, incident, remediation, condition); err != nil {
-		return fmt.Errorf("failed to record the remediation section of node %s: %w", incident.Name, err)
-	}
-
-	return nil
-}
-
-// remediatedCondition returns the condition Remediated of the Incident. It keeps the time of the last transition of
-// the condition while its status stays.
+// remediatedCondition returns the condition Remediated of the Incident.
 func remediatedCondition(incident *v1alpha1.Incident, status metav1.ConditionStatus, reason,
 	message string) metav1.Condition {
-	conditions := append([]metav1.Condition(nil), incident.Status.Conditions...)
-
-	meta.SetStatusCondition(&conditions, metav1.Condition{
-		Type:               v1alpha1.ConditionRemediated,
-		Status:             status,
-		ObservedGeneration: incident.Generation,
-		Reason:             reason,
-		Message:            message,
-	})
-
-	return *meta.FindStatusCondition(conditions, v1alpha1.ConditionRemediated)
+	return v1alpha1.StageCondition(incident, v1alpha1.ConditionRemediated, status, reason, message)
 }
 
 // stopMessage describes a decision that stops the remediation.

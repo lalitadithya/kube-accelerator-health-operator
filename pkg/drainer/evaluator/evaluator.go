@@ -16,7 +16,7 @@ import (
 )
 
 // NewNodeDrainEvaluator returns the evaluator of the rule sets of policies, which reads the pods with informers.
-func NewNodeDrainEvaluator(policies *Policies, informers InformersInterface) *NodeDrainEvaluator {
+func NewNodeDrainEvaluator(policies *Policies, informers *informers.Informers) *NodeDrainEvaluator {
 	ruleSets := make(map[string]drainRuleSet, len(policies.ruleSets))
 	for _, ruleSet := range policies.ruleSets {
 		ruleSets[ruleSet.name] = ruleSet

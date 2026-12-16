@@ -111,7 +111,7 @@ func (r *Reconciler) cancelRemediation(ctx context.Context, incident *v1alpha1.I
 		return false, nil
 	}
 
-	if err := r.recordRemediation(ctx, incident, remediation, remediatedCondition(incident, metav1.ConditionFalse,
+	if err := r.store.RecordRemediation(ctx, incident, remediation, remediatedCondition(incident, metav1.ConditionFalse,
 		v1alpha1.ReasonCancelled, message)); err != nil {
 		return true, err
 	}
@@ -142,7 +142,7 @@ func (r *Reconciler) cancelRevalidation(ctx context.Context, incident *v1alpha1.
 		}
 	}
 
-	if err := r.recordRevalidation(ctx, incident, current, revalidatedCondition(incident,
+	if err := r.store.RecordRevalidation(ctx, incident, current, revalidatedCondition(incident,
 		metav1.ConditionFalse, v1alpha1.ReasonCancelled, message)); err != nil {
 		return err
 	}

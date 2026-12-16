@@ -7,8 +7,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"slices"
-	"strings"
 
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -49,24 +47,7 @@ type Policies struct {
 // controller does not start with a policy that it cannot apply. The quarantine controller reads the tests of the rules
 // (see LoadTests).
 func LoadPolicies(ctx context.Context, reader client.Reader) (*Policies, error) {
-	list := &v1alpha1.RemediationPolicyList{}
-	if err := reader.List(ctx, list); err != nil {
-		return nil, fmt.Errorf("failed to list the RemediationPolicies: %w", err)
-	}
-
-	slices.SortFunc(list.Items, func(a, b v1alpha1.RemediationPolicy) int {
-		return strings.Compare(a.Name, b.Name)
-	})
-
-	var ruleSets []remediationRuleSet
-
-	for _, policy := range list.Items {
-		for _, rule := range policy.Spec.Rules {
-			ruleSets = append(ruleSets, remediationRuleSet{name: policy.Name + "/" + rule.Name, rule: rule})
-		}
-	}
-
-	evaluator, err := ruleset.Compile(ruleSets)
+	ruleSets, evaluator, err := loadRuleSets(ctx, reader, func(v1alpha1.RemediationRule) bool { return true })
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize the RemediationPolicies: %w", err)
 	}
@@ -88,6 +69,36 @@ func LoadPolicies(ctx context.Context, reader client.Reader) (*Policies, error) 
 	}
 
 	return policies, nil
+}
+
+// loadRuleSets reads the RemediationPolicies with reader, and compiles the rules for which keep is true, in the order
+// of the names of the policies and of their rules.
+func loadRuleSets(ctx context.Context, reader client.Reader, keep func(v1alpha1.RemediationRule) bool) (
+	[]remediationRuleSet, *ruleset.Evaluator[remediationRuleSet], error) {
+	list := &v1alpha1.RemediationPolicyList{}
+	if err := reader.List(ctx, list); err != nil {
+		return nil, nil, fmt.Errorf("failed to list the RemediationPolicies: %w", err)
+	}
+
+	ruleset.SortByName(list.Items)
+
+	var ruleSets []remediationRuleSet
+
+	for _, policy := range list.Items {
+		for _, rule := range policy.Spec.Rules {
+			if keep(rule) {
+				ruleSets = append(ruleSets, remediationRuleSet{name: v1alpha1.RuleSetName(policy.Name, rule.Name),
+					rule: rule})
+			}
+		}
+	}
+
+	evaluator, err := ruleset.Compile(ruleSets)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return ruleSets, evaluator, nil
 }
 
 // Parameters returns the parameters of the recorded rule set ruleSet, for its RemediationRequest. ok is false when

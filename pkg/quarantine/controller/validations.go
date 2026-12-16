@@ -16,15 +16,12 @@ import (
 
 	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
-
-// targetNodeField indexes the ValidationRequests by the names of the nodes that they target.
-const targetNodeField = ".spec.targets.name"
 
 // session is the validation session of a node: a ValidationRequest that keeps the node from its release.
 type session struct {
@@ -40,7 +37,9 @@ type session struct {
 // Node with its name, so they are not in the session, as the annotations of a deleted Node go with it.
 func (r *Reconciler) validationSession(ctx context.Context, node *v1.Node, own string) (session, error) {
 	list := &v1alpha1.ValidationRequestList{}
-	if err := r.validations.List(ctx, list, client.MatchingFields{targetNodeField: node.Name}); err != nil {
+
+	err := r.validations.List(ctx, list, client.MatchingFields{stage.ValidationRequestNodeField: node.Name})
+	if err != nil {
 		return session{}, fmt.Errorf("failed to list the ValidationRequests of node %s: %w", node.Name, err)
 	}
 
@@ -52,7 +51,7 @@ func (r *Reconciler) validationSession(ctx context.Context, node *v1.Node, own s
 		err := r.apiReader.Get(ctx, client.ObjectKey{Name: own}, vr)
 		switch {
 		case err == nil:
-			if slices.Contains(targetNodeNames(vr), node.Name) {
+			if slices.Contains(vr.TargetNodeNames(), node.Name) {
 				requests = append(requests, *vr)
 			}
 		case !apierrors.IsNotFound(err):
@@ -120,19 +119,6 @@ func sameTests(a, b []string) bool {
 	return slices.Equal(sortedA, sortedB)
 }
 
-// targetNodeNames returns the nodes that the request targets by name.
-func targetNodeNames(vr *v1alpha1.ValidationRequest) []string {
-	var names []string
-
-	for _, target := range vr.Spec.Targets {
-		if target.Name != "" {
-			names = append(names, target.Name)
-		}
-	}
-
-	return names
-}
-
 // queueValidatedNodes queues the Incidents of the nodes that a ValidationRequest targets by name: a request that ends,
 // or that someone deletes, can release them. The Incident of a node has the name of the node.
 func queueValidatedNodes(_ context.Context, obj client.Object) []reconcile.Request {
@@ -141,11 +127,11 @@ func queueValidatedNodes(_ context.Context, obj client.Object) []reconcile.Reque
 		return nil
 	}
 
-	names := targetNodeNames(vr)
+	names := vr.TargetNodeNames()
 	requests := make([]reconcile.Request, 0, len(names))
 
 	for _, name := range names {
-		requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
+		requests = append(requests, stage.IncidentRequest(name))
 	}
 
 	return requests

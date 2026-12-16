@@ -20,7 +20,7 @@ import (
 // NewSlidingWindowBreaker creates a new sliding window circuit breaker for fault quarantine.
 // It prevents cordoning more than a specified percentage of nodes within a time window.
 // The breaker uses a ring buffer with 1-second granularity to track unique cordoned nodes.
-func NewSlidingWindowBreaker(ctx context.Context, cfg Config) (CircuitBreaker, error) {
+func NewSlidingWindowBreaker(ctx context.Context, cfg Config) (*SlidingWindowBreaker, error) {
 	if err := cfg.validateBounds(); err != nil {
 		return nil, fmt.Errorf("validate circuit breaker bounds: %w", err)
 	}
@@ -32,7 +32,7 @@ func NewSlidingWindowBreaker(ctx context.Context, cfg Config) (CircuitBreaker, e
 	}
 
 	numBuckets := int((cfg.Window + time.Second - 1) / time.Second)
-	b := &slidingWindowBreaker{
+	b := &SlidingWindowBreaker{
 		cfg:          cfg,
 		bucketSize:   time.Second,
 		buckets:      make([]int, numBuckets),
@@ -66,7 +66,7 @@ func NewSlidingWindowBreaker(ctx context.Context, cfg Config) (CircuitBreaker, e
 // slideWindowToCurrentTimeLocked advances the ring buffer to the current time by shifting buckets.
 // This method must be called with the mutex locked. It calculates elapsed time since
 // the last update and shifts the ring buffer accordingly, clearing old buckets and node mappings.
-func (b *slidingWindowBreaker) slideWindow(now time.Time) {
+func (b *SlidingWindowBreaker) slideWindow(now time.Time) {
 	elapsed := now.Sub(b.startTime)
 	if elapsed <= 0 {
 		return
@@ -121,7 +121,7 @@ func (b *slidingWindowBreaker) slideWindow(now time.Time) {
 // AddCordonEvent records a new node cordoning event in the sliding window.
 // It advances the ring buffer to the current time and tracks the node uniquely
 // within the sliding window. This method is thread-safe.
-func (b *slidingWindowBreaker) AddCordonEvent(nodeName string) {
+func (b *SlidingWindowBreaker) AddCordonEvent(nodeName string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -152,7 +152,7 @@ func (b *slidingWindowBreaker) AddCordonEvent(nodeName string) {
 // sumBucketsLocked calculates the total number of cordon events across all buckets
 // in the sliding window. This method must be called with the mutex locked.
 // Returns the sum of all bucket values representing recent cordon events.
-func (b *slidingWindowBreaker) sumBuckets() int {
+func (b *SlidingWindowBreaker) sumBuckets() int {
 	sum := 0
 
 	for _, v := range b.buckets {
@@ -219,7 +219,7 @@ func resolveThreshold(
 
 // tripThreshold returns the recent-cordon count that trips the breaker for the given GPU
 // node count, along with the bound that produced it.
-func (b *slidingWindowBreaker) tripThreshold(totalNodes int) (int, Bound) {
+func (b *SlidingWindowBreaker) tripThreshold(totalNodes int) (int, Bound) {
 	threshold, bound := resolveThreshold(totalNodes, b.cfg.TripPercentage, boundPercentage,
 		b.cfg.TripMaxNodes, boundMaxNodes)
 
@@ -245,7 +245,7 @@ func (b *slidingWindowBreaker) tripThreshold(totalNodes int) (int, Bound) {
 // ones (see NodeInformer.GetNodeCounts, which keeps watching all nodes so a quarantined node
 // whose GPU label is temporarily absent stays recoverable). The count can therefore legitimately
 // exceed totalNodes, and clamping would trip the breaker spuriously whenever it did.
-func (b *slidingWindowBreaker) standingThreshold(totalNodes int) (int, Bound) {
+func (b *SlidingWindowBreaker) standingThreshold(totalNodes int) (int, Bound) {
 	return resolveThreshold(totalNodes, b.cfg.TripMaxCordonedPercentage, boundMaxCordonedPercentage,
 		b.cfg.TripMaxCordonedNodes, boundMaxCordonedNodes)
 }
@@ -258,7 +258,7 @@ func (b *slidingWindowBreaker) standingThreshold(totalNodes int) (int, Bound) {
 // the threshold still cordons without limit given enough windows. This bound is the only
 // one that caps how many nodes are held at once. Opt-in: boundNone skips the lookup entirely,
 // so a deployment configuring neither standing bound makes no extra API call.
-func (b *slidingWindowBreaker) standingBoundReached(
+func (b *SlidingWindowBreaker) standingBoundReached(
 	ctx context.Context, threshold int, bound Bound,
 ) (int, bool, error) {
 	if bound == boundNone {
@@ -279,7 +279,7 @@ func (b *slidingWindowBreaker) standingBoundReached(
 // 2. Recent cordon events reach the configured threshold
 // The threshold is the lower of the configured percentage of GPU nodes and TripMaxNodes,
 // clamped to the fleet size. The breaker trips when the recent-cordon count reaches it.
-func (b *slidingWindowBreaker) IsTripped(ctx context.Context) (bool, error) {
+func (b *SlidingWindowBreaker) IsTripped(ctx context.Context) (bool, error) {
 	b.mu.RLock()
 
 	if b.state == StateTripped {
@@ -355,7 +355,7 @@ func (b *slidingWindowBreaker) IsTripped(ctx context.Context) (bool, error) {
 			"threshold", threshold, "bindingBound", bindingBound, "recentCordonedNodes", recentCordonedNodes,
 			"cordonedNodes", cordonedNodes, "totalNodes", totalNodes)
 
-		err := b.ForceState(ctx, StateTripped)
+		err := b.forceState(ctx, StateTripped)
 		if err != nil {
 			klog.FromContext(ctx).Error(err, "Error forcing circuit breaker state to TRIPPED")
 			return true, fmt.Errorf("error forcing circuit breaker state to TRIPPED: %w", err)
@@ -367,10 +367,10 @@ func (b *slidingWindowBreaker) IsTripped(ctx context.Context) (bool, error) {
 	return false, nil
 }
 
-// ForceState manually sets the circuit breaker state to CLOSED or TRIPPED.
+// forceState manually sets the circuit breaker state to CLOSED or TRIPPED.
 // This bypasses the normal threshold checking and directly controls the breaker state.
 // If a WriteStateFn is configured, it persists the state change. This method is thread-safe.
-func (b *slidingWindowBreaker) ForceState(ctx context.Context, s State) error {
+func (b *SlidingWindowBreaker) forceState(ctx context.Context, s State) error {
 	b.mu.Lock()
 	b.state = s
 	b.mu.Unlock()
@@ -387,25 +387,12 @@ func (b *slidingWindowBreaker) ForceState(ctx context.Context, s State) error {
 	return nil
 }
 
-// CurrentState returns the current state of the circuit breaker (CLOSED or TRIPPED).
-// This method is thread-safe and provides read-only access to the breaker state.
-func (b *slidingWindowBreaker) CurrentState() State {
-	b.mu.RLock()
-	defer b.mu.RUnlock()
-
-	return b.state
-}
-
-func (b *slidingWindowBreaker) GetCursorMode(ctx context.Context) (CursorMode, error) {
+func (b *SlidingWindowBreaker) GetCursorMode(ctx context.Context) (CursorMode, error) {
 	return b.cfg.K8sClient.ReadCursorMode(ctx, b.cfg.ConfigMapName, b.cfg.ConfigMapNamespace)
 }
 
-func (b *slidingWindowBreaker) SetCursorMode(ctx context.Context, mode CursorMode) error {
-	return b.cfg.K8sClient.WriteCursorMode(ctx, b.cfg.ConfigMapName, b.cfg.ConfigMapNamespace, mode)
-}
-
 // getTotalNodes reads the node count from the synced node cache.
-func (b *slidingWindowBreaker) getTotalNodes(ctx context.Context) (int, error) {
+func (b *SlidingWindowBreaker) getTotalNodes(ctx context.Context) (int, error) {
 	totalNodes, err := b.cfg.K8sClient.GetTotalNodes(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("GetTotalNodes failed: %w", err)
@@ -419,7 +406,7 @@ func (b *slidingWindowBreaker) getTotalNodes(ctx context.Context) (int, error) {
 // being quarantined. A cordoned node that has since been deleted is not evidence of that:
 // replacing the last GPU node after quarantining it leaves a cordon in the window and no GPU
 // nodes. Otherwise the breaker stays CLOSED.
-func (b *slidingWindowBreaker) isTrippedByRecentCordons(ctx context.Context) (bool, error) {
+func (b *SlidingWindowBreaker) isTrippedByRecentCordons(ctx context.Context) (bool, error) {
 	b.mu.Lock()
 	b.slideWindow(time.Now())
 	recentCordonedNodes := slices.Collect(maps.Keys(b.nodeToIndex))
@@ -449,7 +436,7 @@ func (b *slidingWindowBreaker) isTrippedByRecentCordons(ctx context.Context) (bo
 	klog.FromContext(ctx).Error(nil, "Circuit breaker: nodes were cordoned but no nodes are counted; tripping",
 		"recentCordonedNodes", len(recentCordonedNodes), "node", presentNode, "bound", boundNoGPUNodes)
 
-	if err := b.ForceState(ctx, StateTripped); err != nil {
+	if err := b.forceState(ctx, StateTripped); err != nil {
 		return true, fmt.Errorf("error forcing circuit breaker state to TRIPPED: %w", err)
 	}
 

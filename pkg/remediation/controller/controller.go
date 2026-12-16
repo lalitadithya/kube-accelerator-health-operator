@@ -10,7 +10,6 @@ package controller
 import (
 	"context"
 
-	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -21,6 +20,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/evaluator"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/requests"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/revalidation"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // Name is the name of the controller in the logs and the metrics.
@@ -63,21 +63,5 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 // Reconcile remediates the node of one Incident.
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
-	logger := klog.FromContext(ctx)
-
-	incident, err := r.store.Get(ctx, req.Name)
-	if err != nil {
-		return reconcile.Result{}, err
-	}
-
-	// The logger of the request already names the Incident.
-	if incident == nil {
-		logger.V(4).Info("No Incident")
-
-		return reconcile.Result{}, nil
-	}
-
-	logger.V(4).Info("Reconciling Incident", "generation", incident.Generation)
-
-	return r.remediateNode(ctx, incident)
+	return stage.ReconcileIncident(ctx, r.store, req.Name, r.remediateNode)
 }

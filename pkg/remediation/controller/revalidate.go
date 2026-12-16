@@ -11,16 +11,15 @@ package controller
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/revalidation"
 )
 
@@ -70,7 +69,7 @@ func (r *Reconciler) createValidationRequestIfRequested(ctx context.Context, inc
 		logger.V(2).Info("No rule set with tests matched a failure of the node: it gets no validation",
 			"node", incident.Name)
 
-		return reconcile.Result{}, r.recordRevalidation(ctx, incident, nil, revalidatedCondition(incident,
+		return reconcile.Result{}, r.store.RecordRevalidation(ctx, incident, nil, revalidatedCondition(incident,
 			metav1.ConditionFalse, v1alpha1.ReasonStopped, "No rule of the RemediationPolicies with tests matched a "+
 				"failure of the quarantine: the node gets no validation"))
 	}
@@ -83,7 +82,7 @@ func (r *Reconciler) createValidationRequestIfRequested(ctx context.Context, inc
 
 		logger.V(2).Info("The node had no full drain: it gets no validation", "node", incident.Name)
 
-		return reconcile.Result{}, r.recordRevalidation(ctx, incident, &v1alpha1.RevalidationStatus{Tests: tests},
+		return reconcile.Result{}, r.store.RecordRevalidation(ctx, incident, &v1alpha1.RevalidationStatus{Tests: tests},
 			revalidatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonStopped, message))
 	}
 
@@ -92,7 +91,7 @@ func (r *Reconciler) createValidationRequestIfRequested(ctx context.Context, inc
 	}
 
 	request, err := r.validations.Create(ctx, incident, revalidation.Name(incident.Name), tests)
-	if errors.Is(err, revalidation.ErrRequestOwnerMismatch) {
+	if kubeclient.IsCollision(err) {
 		logger.Error(err, "The revalidation waits for the name of its ValidationRequest", "node", incident.Name)
 
 		return waitResult(), nil
@@ -105,7 +104,7 @@ func (r *Reconciler) createValidationRequestIfRequested(ctx context.Context, inc
 
 	logger.Info("Created ValidationRequest", "node", incident.Name, "request", request.Name, "tests", tests)
 
-	return reconcile.Result{}, r.recordRevalidation(ctx, incident, &v1alpha1.RevalidationStatus{
+	return reconcile.Result{}, r.store.RecordRevalidation(ctx, incident, &v1alpha1.RevalidationStatus{
 		Request:   request.Name,
 		Tests:     tests,
 		StartTime: new(request.CreationTimestamp),
@@ -146,33 +145,11 @@ func (r *Reconciler) advanceRevalidation(ctx context.Context, incident *v1alpha1
 	klog.FromContext(ctx).V(2).Info("The ValidationRequest of a revalidation ended", "node", incident.Name,
 		"request", current.Request, "requestState", state, "reason", revalidated.Reason)
 
-	return r.recordRevalidation(ctx, incident, current, revalidated)
+	return r.store.RecordRevalidation(ctx, incident, current, revalidated)
 }
 
-// recordRevalidation writes the revalidation section of the Incident and the condition Revalidated, in the one write
-// of the pass.
-func (r *Reconciler) recordRevalidation(ctx context.Context, incident *v1alpha1.Incident,
-	rec *v1alpha1.RevalidationStatus, condition metav1.Condition) error {
-	if err := r.store.RecordRevalidation(ctx, incident, rec, condition); err != nil {
-		return fmt.Errorf("failed to record the revalidation section of node %s: %w", incident.Name, err)
-	}
-
-	return nil
-}
-
-// revalidatedCondition returns the condition Revalidated of the Incident. It keeps the time of the last transition of
-// the condition while its status stays.
+// revalidatedCondition returns the condition Revalidated of the Incident.
 func revalidatedCondition(incident *v1alpha1.Incident, status metav1.ConditionStatus, reason,
 	message string) metav1.Condition {
-	conditions := append([]metav1.Condition(nil), incident.Status.Conditions...)
-
-	meta.SetStatusCondition(&conditions, metav1.Condition{
-		Type:               v1alpha1.ConditionRevalidated,
-		Status:             status,
-		ObservedGeneration: incident.Generation,
-		Reason:             reason,
-		Message:            message,
-	})
-
-	return *meta.FindStatusCondition(conditions, v1alpha1.ConditionRevalidated)
+	return v1alpha1.StageCondition(incident, v1alpha1.ConditionRevalidated, status, reason, message)
 }

@@ -10,9 +10,7 @@ import (
 	"time"
 
 	v1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
-	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -21,15 +19,15 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/informers"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // Name is the name of the controller in the logs and the metrics.
 const Name = "drainer"
 
 // pollInterval is the wait between two polls of a running drain. A poll reads the pods and the node from the cache.
-// A poll of an Evict step also requests the eviction of the pods that are left again, and a poll of a
-// WaitForCompletion step records an event on the Node. node-drainer polls with a backoff from 10 seconds to two
-// minutes instead.
+// A poll of an Evict step also requests the eviction of the pods that are left again. node-drainer polls with a
+// backoff from 10 seconds to two minutes instead.
 const pollInterval = 30 * time.Second
 
 // Reconciler reconciles the Incidents for the drain stage.
@@ -59,7 +57,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Named(Name).
 		WatchesRawSource(r.store.Source()).
 		Watches(&v1.Node{}, handler.Funcs{
-			CreateFunc: queueNewNode,
+			CreateFunc: stage.QueueNewNode,
 			UpdateFunc: queueReplacedNode,
 		}).
 		Complete(r)
@@ -67,33 +65,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 // Reconcile drains the node of one Incident.
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
-	logger := klog.FromContext(ctx)
-
-	incident, err := r.store.Get(ctx, req.Name)
-	if err != nil {
-		return reconcile.Result{}, err
-	}
-
-	// The logger of the request already names the Incident.
-	if incident == nil {
-		logger.V(4).Info("No Incident")
-
-		return reconcile.Result{}, nil
-	}
-
-	logger.V(4).Info("Reconciling Incident", "generation", incident.Generation)
-
-	return r.drainNode(ctx, incident)
-}
-
-// queueNewNode queues the Incident of a Node that the watch adds after the
-// start.
-func queueNewNode(
-	_ context.Context, e event.CreateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request],
-) {
-	if !e.IsInInitialList {
-		q.Add(reconcile.Request{NamespacedName: types.NamespacedName{Name: e.Object.GetName()}})
-	}
+	return stage.ReconcileIncident(ctx, r.store, req.Name, r.drainNode)
 }
 
 // queueReplacedNode queues the Incident of a Node that someone created again
@@ -101,7 +73,7 @@ func queueNewNode(
 func queueReplacedNode(
 	_ context.Context, e event.UpdateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request],
 ) {
-	if e.ObjectOld.GetUID() != e.ObjectNew.GetUID() {
-		q.Add(reconcile.Request{NamespacedName: types.NamespacedName{Name: e.ObjectNew.GetName()}})
+	if stage.NodeReplaced(e) {
+		q.Add(stage.IncidentRequest(e.ObjectNew.GetName()))
 	}
 }

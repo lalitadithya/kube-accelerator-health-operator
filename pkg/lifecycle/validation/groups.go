@@ -125,19 +125,6 @@ func nodeGroupTargets(validationRequest *v1alpha1.ValidationRequest) []string {
 	return nodeGroups
 }
 
-// targetNodeNames returns the nodes that the request targets by name.
-func targetNodeNames(validationRequest *v1alpha1.ValidationRequest) []string {
-	var names []string
-
-	for _, target := range validationRequest.Spec.Targets {
-		if target.Name != "" {
-			names = append(names, target.Name)
-		}
-	}
-
-	return names
-}
-
 // failedInitialTestGroup returns the failed group of the test testName on target, which cannot run, with its result.
 // nodes is the node of a node target, and nil for a node group.
 func failedInitialTestGroup(validationRequest *v1alpha1.ValidationRequest, testName, target string, nodes []string,
@@ -262,7 +249,7 @@ func allNodesSkipped(vr *v1alpha1.ValidationRequest) bool {
 		skipped[n] = true
 	}
 
-	for _, name := range targetNodeNames(vr) {
+	for _, name := range vr.TargetNodeNames() {
 		if !skipped[name] {
 			return false
 		}

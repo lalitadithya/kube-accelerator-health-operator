@@ -169,7 +169,13 @@ func (s *kubernetesStore) applyStatus(
 		return !apierrors.IsConflict(err) && kubeclient.IsRetryableNodePatchError(err)
 	}
 
-	return retry.OnError(kubeclient.NodePatchBackoff(), retryable, func() error {
+	err = retry.OnError(kubeclient.NodePatchBackoff(), retryable, func() error {
 		return s.client.Status().Apply(ctx, apply, client.FieldOwner(fieldOwner), client.ForceOwnership)
 	})
+	if err != nil {
+		return fmt.Errorf("failed to record the status of the %s stage in Incident %s: %w", fieldOwner, incident.Name,
+			err)
+	}
+
+	return nil
 }

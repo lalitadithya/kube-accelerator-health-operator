@@ -4,7 +4,6 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
-	"maps"
 	"sync"
 
 	"golang.org/x/sync/semaphore"
@@ -15,8 +14,8 @@ import (
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 )
 
 // nodeClient reads the Nodes from the informer cache of the manager, and
@@ -39,8 +38,7 @@ func TransformNode(obj any) (any, error) {
 		return nil, fmt.Errorf("expected node object, got %T", obj)
 	}
 
-	node.Status = v1.NodeStatus{}
-	node.ManagedFields = nil
+	nodecache.StripForRules(node)
 
 	return node, nil
 }
@@ -100,7 +98,7 @@ func (c *nodeClient) UpdateNode(ctx context.Context, nodeName string, updateFn f
 }
 
 // GetNode returns the informer node for quarantine decisions. While the patcher cannot confirm
-// that the cache has caught up, it reads the live node and strips its status as the informer does.
+// that the cache has caught up, it reads the live node and strips it as the informer does.
 func (c *nodeClient) GetNode(ctx context.Context, nodeName string) (*v1.Node, error) {
 	value, found := c.nodeLocks.Load(nodeName)
 	if !found {
@@ -127,7 +125,7 @@ func (c *nodeClient) GetNode(ctx context.Context, nodeName string) (*v1.Node, er
 	}
 
 	if node != cached {
-		node.Status = v1.NodeStatus{}
+		nodecache.StripForRules(node)
 	}
 
 	return node, nil
@@ -135,8 +133,8 @@ func (c *nodeClient) GetNode(ctx context.Context, nodeName string) (*v1.Node, er
 
 // GetNodeDirect retrieves current node metadata and spec from the API server.
 //
-// Status is stripped, as it is on the cached view, so a rule sees the same
-// shape either way.
+// The status and the managed fields are stripped, as they are on the cached
+// view, so a rule sees the same shape either way.
 func (c *nodeClient) GetNodeDirect(ctx context.Context, name string) (*v1.Node, error) {
 	node, err := c.nodes.Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
@@ -144,7 +142,7 @@ func (c *nodeClient) GetNodeDirect(ctx context.Context, name string) (*v1.Node, 
 	}
 
 	node = node.DeepCopy()
-	node.Status = v1.NodeStatus{}
+	nodecache.StripForRules(node)
 
 	return node, nil
 }
@@ -166,105 +164,4 @@ func (c *nodeClient) cachedNodeForPatch(ctx context.Context, nodeName string) *v
 	}
 
 	return node
-}
-
-// quarantineNode applies the taints, the cordon and the labels of the quarantine q to node, which an UpdateNode
-// mutator holds. It is QuarantineNode of the FaultQuarantineClient of NVSentinel, with no annotation: the status of
-// the Incident records the quarantine.
-func quarantineNode(ctx context.Context, node *v1.Node, q *v1alpha1.QuarantineStatus) error {
-	if len(q.Taints) > 0 {
-		if err := applyTaints(ctx, node, q.Taints, node.Name); err != nil {
-			return fmt.Errorf("failed to apply taints to node %s: %w", node.Name, err)
-		}
-	}
-
-	if q.Cordoned {
-		handleCordon(ctx, node, node.Name)
-	}
-
-	if len(q.Labels) > 0 {
-		labelsToApply := make(map[string]string, len(q.Labels))
-		for _, label := range q.Labels {
-			labelsToApply[label.Key] = label.Value
-		}
-
-		applyLabels(ctx, node, labelsToApply, node.Name)
-	}
-
-	return nil
-}
-
-type taintIdentity struct {
-	key    string
-	effect string
-}
-
-func applyTaints(
-	ctx context.Context, node *v1.Node, taints []v1alpha1.AppliedTaint, nodename string,
-) error {
-	logger := klog.FromContext(ctx)
-
-	existingTaints := make(map[taintIdentity]int, len(node.Spec.Taints))
-
-	uniqueTaints := node.Spec.Taints[:0]
-	for _, taint := range node.Spec.Taints {
-		identity := taintIdentity{key: taint.Key, effect: string(taint.Effect)}
-		if _, exists := existingTaints[identity]; exists {
-			continue
-		}
-
-		existingTaints[identity] = len(uniqueTaints)
-		uniqueTaints = append(uniqueTaints, taint)
-	}
-
-	node.Spec.Taints = uniqueTaints
-
-	for _, taintConfig := range taints {
-		identity := taintIdentity{key: taintConfig.Key, effect: string(taintConfig.Effect)}
-		if index, exists := existingTaints[identity]; exists {
-			if node.Spec.Taints[index].Value != taintConfig.Value {
-				logger.V(2).Info("Updating node taint", "node", nodename, "taintConfig", taintConfig)
-				node.Spec.Taints[index].Value = taintConfig.Value
-			}
-
-			continue
-		}
-
-		logger.V(2).Info("Tainting node", "node", nodename, "taintConfig", taintConfig)
-
-		existingTaints[identity] = len(node.Spec.Taints)
-		node.Spec.Taints = append(node.Spec.Taints, v1.Taint{
-			Key:    taintConfig.Key,
-			Value:  taintConfig.Value,
-			Effect: taintConfig.Effect,
-		})
-	}
-
-	return nil
-}
-
-func handleCordon(ctx context.Context, node *v1.Node, nodename string) {
-	logger := klog.FromContext(ctx)
-
-	if node.Spec.Unschedulable {
-		logger.V(4).Info("Node already cordoned; preserving cordon while applying updates", "node", nodename)
-
-		return
-	}
-
-	logger.V(2).Info("Cordoning node", "node", nodename)
-
-	node.Spec.Unschedulable = true
-}
-
-func applyLabels(
-	ctx context.Context, node *v1.Node, labels map[string]string, nodename string,
-) {
-	if node.Labels == nil {
-		node.Labels = make(map[string]string)
-	}
-
-	klog.FromContext(ctx).V(4).Info("Adding labels on node", "node", nodename)
-
-	maps.Copy(node.Labels, labels)
 }

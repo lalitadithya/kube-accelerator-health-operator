@@ -8,12 +8,9 @@ package controller
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -25,21 +22,21 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/celrule"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/evaluator"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodequarantine"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ruleset"
 )
-
-type rulesetsConfig struct {
-	TaintConfigMap     map[string]*v1.Taint
-	LabelConfigMap     map[string]*v1alpha1.QuarantineLabel
-	CordonConfigMap    map[string]bool
-	RuleSetPriorityMap map[string]int
-	RuleSetOrderMap    map[string]int
-}
 
 // keyValTaint represents a taint key-value pair used for deduplication and priority tracking
 type keyValTaint struct {
 	Key   string
 	Value string
+}
+
+// selectedTaint is the effect of a taint, with the priority and the order of the rule set that set it.
+type selectedTaint struct {
+	Effect   string
+	Priority int
+	Order    int
 }
 
 // keyEffectTaint identifies a node taint the way the API server does: a node holds at most one taint per key and
@@ -82,8 +79,8 @@ const maxTests = 16
 
 // quarantineIncident runs a pass of Kubernetes mode for one Incident. Step 1 ends the quarantine of a Node that is
 // gone, or that someone else uncordoned or untainted. Step 2 evaluates the rule sets for each open failure, and applies
-// to the Node what they require that the quarantine does not have yet. As in Kubernetes mode, the Node comes first and the
-// record second: the pass ends with one write, which records the quarantine in the status of the Incident with the
+// to the Node what they require that the quarantine does not have yet. As in Kubernetes mode, the Node comes first and
+// the record second: the pass ends with one write, which records the quarantine in the status of the Incident with the
 // condition Quarantined. A failure that a rule set matches quarantines the node even when the rule sets apply nothing
 // to it, as fault-quarantine quarantines a node whose only taint it drops. A failure that no rule set matches records
 // Quarantined False with the reason Stopped. Step 3 releases the node of a resolved Incident (see release.go). The
@@ -217,7 +214,7 @@ func (r *Reconciler) quarantineIncident(ctx context.Context, incident *v1alpha1.
 	}
 
 	err = r.nodes.UpdateNode(WithNodeUID(ctx, node.UID), node.Name, func(n *v1.Node) error {
-		return quarantineNode(ctx, n, q)
+		return nodequarantine.Apply(ctx, n, q)
 	})
 	if err != nil {
 		return fmt.Errorf("failed to quarantine node %s: %w", node.Name, err)
@@ -312,8 +309,7 @@ func (r *Reconciler) matchActions(ctx context.Context, incident *v1alpha1.Incide
 			continue // only open failures quarantine a node
 		}
 
-		actions, err := r.evaluateSessionActions(ctx, evaluator.Input{Entry: entry, Node: node}, r.ruleSetEvals,
-			r.rulesets)
+		actions, err := r.evaluateSessionActions(ctx, ruleset.Input{Entry: entry, Node: node})
 		if err != nil && !celrule.IsEvaluationError(err) {
 			return nil, fmt.Errorf("failed to evaluate the rule sets for node %s: %w", node.Name, err)
 		}
@@ -440,122 +436,14 @@ func quarantinedCondition(incident *v1alpha1.Incident, message string) metav1.Co
 	return quarantineCondition(incident, metav1.ConditionTrue, v1alpha1.ReasonSucceeded, message)
 }
 
-// quarantineCondition returns the condition Quarantined of the Incident, with status, reason and message. It keeps the
-// time of the last transition of the condition while its status stays.
+// quarantineCondition returns the condition Quarantined of the Incident, with status, reason and message.
 func quarantineCondition(incident *v1alpha1.Incident, status metav1.ConditionStatus, reason,
 	message string) metav1.Condition {
-	conditions := slices.Clone(incident.Status.Conditions)
-
-	meta.SetStatusCondition(&conditions, metav1.Condition{
-		Type:               v1alpha1.ConditionQuarantined,
-		Status:             status,
-		ObservedGeneration: incident.Generation,
-		Reason:             reason,
-		Message:            message,
-	})
-
-	return *meta.FindStatusCondition(conditions, v1alpha1.ConditionQuarantined)
+	return v1alpha1.StageCondition(incident, v1alpha1.ConditionQuarantined, status, reason, message)
 }
 
-func (r *Reconciler) evaluateRulesets(
-	ctx context.Context,
-	input evaluator.Input,
-	ruleSetEvals []evaluator.RuleSetEvaluatorIface,
-	rulesetsConfig rulesetsConfig,
-	taintAppliedMap map[keyValTaint]string,
-	appliedLabelsMap *sync.Map,
-	selectedLabels map[string]selectedLabel,
-	isCordoned *atomic.Bool,
-	taintEffectPriorityMap map[keyValTaint]int,
-	taintEffectOrderMap map[keyValTaint]int,
-	matched *sync.Map,
-) error {
-	var (
-		wg    sync.WaitGroup
-		errCh = make(chan error, len(ruleSetEvals))
-	)
-
-	for _, eval := range ruleSetEvals {
-		wg.Add(1)
-
-		go func(eval evaluator.RuleSetEvaluatorIface) {
-			defer wg.Done()
-
-			klog.FromContext(ctx).V(5).Info("Handling failure for ruleset", "ruleset", eval.GetName())
-
-			result, err := eval.Evaluate(ctx, input)
-			matchedRuleSet := result == evaluator.RuleEvaluationSuccess
-
-			if matchedRuleSet {
-				r.handleSuccessfulRuleEvaluation(
-					eval, rulesetsConfig, appliedLabelsMap, selectedLabels,
-					isCordoned, taintAppliedMap, taintEffectPriorityMap, taintEffectOrderMap,
-				)
-				matched.Store(eval.GetName(), true)
-			}
-
-			if err != nil {
-				r.handleRuleEvaluationError(ctx, input, eval.GetName(), err)
-
-				errCh <- err
-			}
-		}(eval)
-	}
-
-	wg.Wait()
-	close(errCh)
-
-	var evaluationErr error
-	for err := range errCh {
-		evaluationErr = errors.Join(evaluationErr, err)
-	}
-
-	return evaluationErr
-}
-
-// handleSuccessfulRuleEvaluation processes a successful rule evaluation result
-func (r *Reconciler) handleSuccessfulRuleEvaluation(
-	eval evaluator.RuleSetEvaluatorIface,
-	rulesetsConfig rulesetsConfig,
-	appliedLabelsMap *sync.Map,
-	selectedLabels map[string]selectedLabel,
-	isCordoned *atomic.Bool,
-	taintAppliedMap map[keyValTaint]string,
-	taintEffectPriorityMap map[keyValTaint]int,
-	taintEffectOrderMap map[keyValTaint]int,
-) {
-	shouldCordon := rulesetsConfig.CordonConfigMap[eval.GetName()]
-	if shouldCordon {
-		isCordoned.Store(true)
-	}
-
-	taintConfig := rulesetsConfig.TaintConfigMap[eval.GetName()]
-	if taintConfig != nil {
-		r.updateTaintMaps(eval.GetName(), taintConfig, rulesetsConfig, taintAppliedMap, taintEffectPriorityMap,
-			taintEffectOrderMap)
-	}
-
-	labelConfig := rulesetsConfig.LabelConfigMap[eval.GetName()]
-	if labelConfig != nil {
-		r.labelUpdateMu.Lock()
-		selectRuleLabel(
-			selectedLabels,
-			*labelConfig,
-			rulesetsConfig.RuleSetPriorityMap[eval.GetName()],
-			rulesetsConfig.RuleSetOrderMap[eval.GetName()],
-		)
-
-		selected := selectedLabels[labelConfig.Key]
-		appliedLabelsMap.Store(labelConfig.Key, v1alpha1.AppliedLabel{
-			Key:      labelConfig.Key,
-			Value:    selected.Value,
-			Priority: int32(selected.Priority),
-			Order:    int32(selected.Order),
-		})
-		r.labelUpdateMu.Unlock()
-	}
-}
-
+// selectRuleLabel keeps for the key of candidate the value of the rule set with the highest priority, and for equal
+// priorities, of the later rule set (selectRuleLabel of fault-quarantine).
 func selectRuleLabel(selected map[string]selectedLabel, candidate v1alpha1.QuarantineLabel, priority, order int) {
 	current, exists := selected[candidate.Key]
 	if exists && (current.Priority > priority || (current.Priority == priority && current.Order > order)) {
@@ -565,77 +453,17 @@ func selectRuleLabel(selected map[string]selectedLabel, candidate v1alpha1.Quara
 	selected[candidate.Key] = selectedLabel{Value: candidate.Value, Priority: priority, Order: order}
 }
 
-// updateTaintMaps updates taint maps with priority-based logic to handle multiple rulesets
-// affecting the same taint key-value pair. For equal priorities, the later rule set wins, as for labels.
-func (r *Reconciler) updateTaintMaps(
-	evalName string,
-	taintConfig *v1.Taint,
-	rulesetsConfig rulesetsConfig,
-	taintAppliedMap map[keyValTaint]string,
-	taintEffectPriorityMap map[keyValTaint]int,
-	taintEffectOrderMap map[keyValTaint]int,
-) {
-	keyVal := keyValTaint{Key: taintConfig.Key, Value: taintConfig.Value}
-	newPriority := rulesetsConfig.RuleSetPriorityMap[evalName]
-	newOrder := rulesetsConfig.RuleSetOrderMap[evalName]
+// selectRuleTaint keeps for the key and the value of candidate the effect of the rule set with the highest priority,
+// and for equal priorities, of the later rule set, as for labels (updateTaintMaps of fault-quarantine).
+func selectRuleTaint(selected map[keyValTaint]selectedTaint, candidate v1.Taint, priority, order int) {
+	keyVal := keyValTaint{Key: candidate.Key, Value: candidate.Value}
 
-	r.taintUpdateMu.Lock()
-	defer r.taintUpdateMu.Unlock()
-
-	currentEffect := taintAppliedMap[keyVal]
-	currentPriority := taintEffectPriorityMap[keyVal]
-	currentOrder := taintEffectOrderMap[keyVal]
-
-	if currentEffect == "" || newPriority > currentPriority ||
-		(newPriority == currentPriority && newOrder > currentOrder) {
-		taintEffectPriorityMap[keyVal] = newPriority
-		taintEffectOrderMap[keyVal] = newOrder
-		taintAppliedMap[keyVal] = string(taintConfig.Effect)
-	}
-}
-
-// handleRuleEvaluationError handles errors during rule evaluation
-func (r *Reconciler) handleRuleEvaluationError(
-	ctx context.Context,
-	input evaluator.Input,
-	evalName string,
-	err error,
-) {
-	klog.FromContext(ctx).Error(err, "Rule evaluation failed", "ruleset", evalName, "node", klog.KObj(input.Node),
-		"type", input.Entry.Type)
-}
-
-// collectTaintsToApply collects all taints that should be applied from the taint map
-func (r *Reconciler) collectTaintsToApply(taintAppliedMap map[keyValTaint]string) []v1alpha1.AppliedTaint {
-	taintsToBeApplied := make([]v1alpha1.AppliedTaint, 0, len(taintAppliedMap))
-
-	for keyVal, effect := range taintAppliedMap {
-		if effect != "" {
-			taintsToBeApplied = append(taintsToBeApplied, v1alpha1.AppliedTaint{
-				Key:    keyVal.Key,
-				Value:  keyVal.Value,
-				Effect: v1.TaintEffect(effect),
-			})
-		}
+	current, exists := selected[keyVal]
+	if exists && (current.Priority > priority || (current.Priority == priority && current.Order >= order)) {
+		return
 	}
 
-	return taintsToBeApplied
-}
-
-func collectLabelsToApply(labelsMap *sync.Map) []v1alpha1.AppliedLabel {
-	labels := []v1alpha1.AppliedLabel{}
-
-	labelsMap.Range(func(_, value any) bool {
-		label, ok := value.(v1alpha1.AppliedLabel)
-
-		if ok {
-			labels = append(labels, label)
-		}
-
-		return true
-	})
-
-	return labels
+	selected[keyVal] = selectedTaint{Effect: string(candidate.Effect), Priority: priority, Order: order}
 }
 
 // reconcileTaintsWithNode reconciles the taints to apply with the node's current taints and returns the
@@ -673,40 +501,54 @@ func reconcileTaintsWithNode(
 	return taints
 }
 
-// evaluateSessionActions evaluates every rule set against the failure and returns the actions of the ones that match.
-func (r *Reconciler) evaluateSessionActions(
-	ctx context.Context,
-	input evaluator.Input,
-	ruleSetEvals []evaluator.RuleSetEvaluatorIface,
-	rulesetsConfig rulesetsConfig,
-) (sessionActionUpdate, error) {
-	taintAppliedMap := make(map[keyValTaint]string)
-	taintEffectPriorityMap := make(map[keyValTaint]int)
-	taintEffectOrderMap := make(map[keyValTaint]int)
-
-	var (
-		appliedLabelsMap sync.Map
-		isCordoned       atomic.Bool
-		matched          sync.Map
-	)
-
-	evaluationErr := r.evaluateRulesets(
-		ctx, input, ruleSetEvals, rulesetsConfig,
-		taintAppliedMap, &appliedLabelsMap, make(map[string]selectedLabel), &isCordoned,
-		taintEffectPriorityMap, taintEffectOrderMap, &matched,
-	)
-
-	required := sessionActionUpdate{
-		taints:        r.collectTaintsToApply(taintAppliedMap),
-		cordon:        isCordoned.Load(),
-		appliedLabels: collectLabelsToApply(&appliedLabelsMap),
+// evaluateSessionActions evaluates every rule set against the failure and returns the actions of the ones that match
+// (evaluateRulesets and handleSuccessfulRuleEvaluation of fault-quarantine): the cordon of any of them, and for each
+// taint and each label, the value of the rule set with the highest priority, and for equal priorities, of the later
+// rule set. A rule set that cannot be evaluated does not match, and its error is returned.
+func (r *Reconciler) evaluateSessionActions(ctx context.Context, input ruleset.Input) (sessionActionUpdate, error) {
+	matching, evaluationErr := r.ruleSets.Matching(input)
+	if evaluationErr != nil {
+		klog.FromContext(ctx).Error(evaluationErr, "Rule evaluation failed", "node", klog.KObj(input.Node),
+			"type", input.Entry.Type)
 	}
 
-	matched.Range(func(name, _ any) bool {
-		required.matched = append(required.matched, name.(string))
+	taints := map[keyValTaint]selectedTaint{}
+	labels := map[string]selectedLabel{}
 
-		return true
-	})
+	var required sessionActionUpdate
+
+	for _, ruleSet := range matching {
+		required.matched = append(required.matched, ruleSet.name)
+
+		if ruleSet.rule.Cordon {
+			required.cordon = true
+		}
+
+		if taint := ruleSet.rule.Taint; taint != nil {
+			selectRuleTaint(taints, *taint, ruleSet.mergePriority(), ruleSet.order)
+		}
+
+		if label := ruleSet.rule.Label; label != nil {
+			selectRuleLabel(labels, *label, ruleSet.mergePriority(), ruleSet.order)
+		}
+	}
+
+	for keyVal, selected := range taints {
+		required.taints = append(required.taints, v1alpha1.AppliedTaint{
+			Key:    keyVal.Key,
+			Value:  keyVal.Value,
+			Effect: v1.TaintEffect(selected.Effect),
+		})
+	}
+
+	for key, selected := range labels {
+		required.appliedLabels = append(required.appliedLabels, v1alpha1.AppliedLabel{
+			Key:      key,
+			Value:    selected.Value,
+			Priority: int32(selected.Priority),
+			Order:    int32(selected.Order),
+		})
+	}
 
 	slices.Sort(required.matched)
 
@@ -781,10 +623,10 @@ func addSessionCordon(
 // mergeAppliedTaints merges the taints of a quarantine, as the merge of the applied taints annotation does. It
 // returns them in the order of their keys and effects, so that the status of an unchanged quarantine does not change.
 func mergeAppliedTaints(existingTaints, incomingTaints []v1alpha1.AppliedTaint) []v1alpha1.AppliedTaint {
-	mergedByKey := make(map[taintIdentity]v1alpha1.AppliedTaint, len(existingTaints)+len(incomingTaints))
+	mergedByKey := make(map[keyEffectTaint]v1alpha1.AppliedTaint, len(existingTaints)+len(incomingTaints))
 	for _, taints := range [][]v1alpha1.AppliedTaint{existingTaints, incomingTaints} {
 		for _, taint := range taints {
-			key := taintIdentity{key: taint.Key, effect: string(taint.Effect)}
+			key := keyEffectTaint{Key: taint.Key, Effect: string(taint.Effect)}
 			if existing, ok := mergedByKey[key]; ok {
 				taint.PreExisting = existing.PreExisting || taint.PreExisting
 			}

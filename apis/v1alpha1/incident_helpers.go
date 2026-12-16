@@ -17,6 +17,44 @@ func QuarantineHolds(conditions []metav1.Condition) bool {
 		(condition.Status == metav1.ConditionFalse && condition.Reason == ReasonPaused))
 }
 
+// StageCondition returns the condition of a stage of the pipeline, of the type conditionType, for the Incident, with
+// status, reason and message, and the generation of the Incident that the stage read. It keeps the time of the last
+// transition of the condition while its status stays.
+func StageCondition(incident *Incident, conditionType string, status metav1.ConditionStatus, reason,
+	message string) metav1.Condition {
+	conditions := slices.Clone(incident.Status.Conditions)
+
+	meta.SetStatusCondition(&conditions, metav1.Condition{
+		Type:               conditionType,
+		Status:             status,
+		ObservedGeneration: incident.Generation,
+		Reason:             reason,
+		Message:            message,
+	})
+
+	return *meta.FindStatusCondition(conditions, conditionType)
+}
+
+// RuleSetName returns the name of the rule set of a rule of a policy: the name of the policy and the name of the rule,
+// such as gpu-nodes/default. The status of an Incident records it, and the order of the names breaks the ties of the
+// priorities of the rules.
+func RuleSetName(policy, rule string) string {
+	return policy + "/" + rule
+}
+
+// TargetNodeNames returns the nodes that the ValidationRequest targets by name.
+func (vr *ValidationRequest) TargetNodeNames() []string {
+	var names []string
+
+	for _, target := range vr.Spec.Targets {
+		if target.Name != "" {
+			names = append(names, target.Name)
+		}
+	}
+
+	return names
+}
+
 // IncidentResolved reports whether every failure of spec is resolved: no entry is open, or Unknown.
 func IncidentResolved(spec *IncidentSpec) bool {
 	return !slices.ContainsFunc(spec.Incidents, func(entry IncidentEntry) bool {

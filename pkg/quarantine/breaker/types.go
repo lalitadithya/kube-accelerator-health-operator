@@ -1,10 +1,9 @@
-// Package breaker provides types and interfaces for the fault quarantine circuit breaker. It is the breaker package
+// Package breaker provides the types of the fault quarantine circuit breaker. It is the breaker package
 // of the fault-quarantine of NVSentinel, with its ConfigMap state and reset. A breaker of the quarantine stage guards
 // every node of the cluster, where the breaker of NVSentinel guards the nodes with its GPU node label.
 package breaker
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -19,31 +18,6 @@ const (
 	CursorModeCreate CursorMode = "CREATE"
 )
 
-// K8sClientOperations defines the minimal interface needed by the circuit breaker
-type K8sClientOperations interface {
-	GetTotalNodes(ctx context.Context) (int, error)
-	// GetCordonedNodes returns how many nodes NVSentinel currently holds quarantined.
-	// Only nodes quarantined by NVSentinel are counted: other controllers cordon nodes
-	// too, for example GPU operator upgrade flows, and those must not consume this
-	// breaker's budget.
-	GetCordonedNodes(ctx context.Context) (int, error)
-	// NodeExists reports whether the node is in the cluster.
-	NodeExists(ctx context.Context, name string) (bool, error)
-	EnsureCircuitBreakerConfigMap(ctx context.Context, name, namespace string, initialStatus State) error
-	ReadCircuitBreakerState(ctx context.Context, name, namespace string) (State, error)
-	WriteCircuitBreakerState(ctx context.Context, name, namespace string, status State) error
-	ReadCursorMode(ctx context.Context, name, namespace string) (CursorMode, error)
-	WriteCursorMode(ctx context.Context, name, namespace string, mode CursorMode) error
-}
-
-// CircuitBreakerConfig holds the Kubernetes-specific configuration for the circuit breaker
-type CircuitBreakerConfig struct {
-	Namespace  string
-	Name       string
-	Percentage int
-	Duration   time.Duration
-}
-
 // State represents the current state of the circuit breaker
 type State string
 
@@ -53,20 +27,6 @@ const (
 	// StateTripped indicates the breaker is blocking operations
 	StateTripped State = "TRIPPED"
 )
-
-type CircuitBreaker interface {
-	// AddCordonEvent records a node cordoning event in the sliding window
-	AddCordonEvent(nodeName string)
-	// IsTripped checks if the breaker should prevent further cordoning
-	IsTripped(ctx context.Context) (bool, error)
-	// ForceState manually sets the breaker state (CLOSED or TRIPPED)
-	ForceState(ctx context.Context, s State) error
-	// CurrentState returns the current breaker state
-	CurrentState() State
-
-	GetCursorMode(ctx context.Context) (CursorMode, error)
-	SetCursorMode(ctx context.Context, mode CursorMode) error
-}
 
 // Config holds the configuration parameters for the sliding window circuit breaker.
 // It defines the time window, trip threshold, and K8s client for state persistence.
@@ -108,7 +68,7 @@ type Config struct {
 	TripMaxCordonedPercentage float64
 
 	// K8sClient provides operations for node counts and ConfigMap state persistence
-	K8sClient K8sClientOperations
+	K8sClient *Client
 
 	// ConfigMapName is the name of the ConfigMap used for state persistence
 	ConfigMapName string
@@ -169,10 +129,10 @@ func (c Config) validateBounds() error {
 	return nil
 }
 
-// slidingWindowBreaker implements CircuitBreaker using a ring buffer approach.
+// SlidingWindowBreaker is the circuit breaker of a QuarantinePolicy. It uses a ring buffer approach.
 // It tracks unique nodes that have been cordoned in time-based buckets and automatically
 // expires old events as the window slides forward.
-type slidingWindowBreaker struct {
+type SlidingWindowBreaker struct {
 	// cfg holds the breaker configuration (window size, trip ratio, etc.)
 	cfg Config
 	// mu protects all mutable fields from concurrent access
@@ -195,6 +155,6 @@ type slidingWindowBreaker struct {
 	indexToNodes map[int]map[string]bool
 
 	// state is the current breaker state (CLOSED or TRIPPED)
-	// Can be manually forced via ForceState() or automatically set by IsTripped()
+	// Can be manually forced via forceState() or automatically set by IsTripped()
 	state State
 }
