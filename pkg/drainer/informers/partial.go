@@ -1,8 +1,7 @@
 package informers
 
-// This file is the pod selection of a partial drain of the node-drainer of NVSentinel (filterPodsUsingEntity and its
-// checks in informers.go), for the devices of an Incident in place of the partial drain entity of a health event: a
-// drain at the scope of a device moves only the pods that use one of the failed devices.
+// This file ports the pod selection of a partial drain: filterPodsUsingEntity and its checks in informers.go of
+// node-drainer. The devices of the Incident replace the partial drain entity of a health event.
 
 import (
 	"context"
@@ -20,32 +19,23 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 )
 
-// SupportsDevice reports whether a partial drain can select the pods of a device of the kind: the pod device mapper
-// records the devices of the kind.
+// SupportsDevice reports whether a partial drain can find the pods of a device of the kind. That is the case when
+// the pod device mapper records the devices of the kind.
 func (i *Informers) SupportsDevice(kind string) bool {
 	_, ok := i.kinds[kind]
 
 	return ok
 }
 
-/*
-filterPodsUsingDevices keeps the pods that use one of the failed devices. No device is a full drain, so every pod is
-kept. The decision of the drain picks the devices: the devices of the open failures of the Incident, when the recovery
-of each failure is at the scope of a device.
-
-The pod device mapper records the devices of each pod in a pod annotation, keyed by the device-plugin resource name or
-the DRA driver name:
-
-	annotations:
-	  dgxc.nvidia.com/devices: '{"devices":{"gpu.example.com":["gpu-123"]}}'
-
-For a failed device of the kind GPU with the ID gpu-123, we only drain the pods whose annotation lists gpu-123 under a
-resource name or a driver of the kind GPU.
-
-The annotation can miss a device: the mapper has not seen the pod yet, or it wrote the annotation before the operator
-configured that resource name or driver. Such a pod could use the failed device, so the drain fails and is retried
-until the mapper records the device.
-*/
+// filterPodsUsingDevices keeps the pods that use one of the failed devices. No device is a full drain: it keeps
+// every pod. The pod device mapper lists the devices of a pod in an annotation, by device-plugin resource name or DRA
+// driver name:
+//
+//	annotations:
+//	  dgxc.nvidia.com/devices: '{"devices":{"gpu.example.com":["gpu-123"]}}'
+//
+// For the failed GPU gpu-123, it keeps the pods with gpu-123 under a name of the kind GPU. It fails when the
+// annotation misses a device of the kind that a pod requests: the pod can use the failed device.
 func (i *Informers) filterPodsUsingDevices(ctx context.Context, pods []*v1.Pod, failed []v1alpha1.EntitySelector,
 	nodeName string) ([]*v1.Pod, error) {
 	if len(failed) == 0 {
@@ -113,6 +103,8 @@ func podDeviceAnnotation(pod *v1.Pod) (devices.DeviceAnnotation, bool, error) {
 	return deviceAnnotation, true, nil
 }
 
+// checkAnnotationRecordsRequests returns an error when the pod requests a device of the kind, and the device
+// annotation has no entry for it.
 func (i *Informers) checkAnnotationRecordsRequests(ctx context.Context, pod *v1.Pod, kind devices.Kind,
 	deviceAnnotation devices.DeviceAnnotation, hasAnnotation bool) error {
 	unrecorded, err := i.unrecordedRequest(ctx, pod, kind, deviceAnnotation)
@@ -127,17 +119,17 @@ func (i *Informers) checkAnnotationRecordsRequests(ctx context.Context, pod *v1.
 		return fmt.Errorf("pod %s is requesting devices but is missing device annotation; "+
 			"partial drains need the pod device mapper (podDeviceMapper.enabled)", pod.Name)
 	default:
-		// The mapper may not have seen the pod yet, or it may not support the device at all. Either way the pod
-		// could use the failed device, so the drain waits.
+		// The mapper did not see the pod yet, does not support the device, or wrote the annotation before the operator
+		// configured the device. In each case, the pod can use the failed device, so the drain waits.
 		return fmt.Errorf("pod %s is requesting %s but its device annotation has no entry for it; "+
 			"the partial drain waits until the pod device mapper records the device, "+
 			"and a device that the mapper does not support keeps it waiting", pod.Name, unrecorded)
 	}
 }
 
-// unrecordedRequest describes the first device of the kind that the pod requests and the device annotation has no
-// entry for, or returns "" when the annotation records every request. Resource names come from container limits. DRA
-// requests come from the drivers of the pod's claims (see claimDrivers), which are the names the annotation uses.
+// unrecordedRequest describes the first device of the kind that the pod requests with no entry in the device
+// annotation. It returns "" when the annotation records every request. It reads the resource names of the container
+// limits, and the DRA drivers of the claims of the pod: the annotation uses these names.
 func (i *Informers) unrecordedRequest(ctx context.Context, pod *v1.Pod, kind devices.Kind,
 	deviceAnnotation devices.DeviceAnnotation) (string, error) {
 	if unrecorded := unrecordedResourceName(pod, kind, deviceAnnotation); unrecorded != "" {
@@ -149,7 +141,7 @@ func (i *Informers) unrecordedRequest(ctx context.Context, pod *v1.Pod, kind dev
 		return unrecorded, err
 	}
 
-	// Reading a claim reads the cache, so skip it when the annotation has an entry for every driver.
+	// Skip the read of the claims when the annotation has an entry for every driver of the kind.
 	if len(pod.Spec.ResourceClaims) == 0 || hasAnnotationEntries(deviceAnnotation, kind.Drivers()) {
 		return "", nil
 	}
@@ -168,9 +160,9 @@ func (i *Informers) unrecordedRequest(ctx context.Context, pod *v1.Pod, kind dev
 	return "", nil
 }
 
-// unrecordedResourceName describes the first resource name of the kind that a device plugin serves to the pod and the
-// device annotation has no entry for, or returns "". A limit that a DRA driver serves is checked by
-// unrecordedExtendedResource.
+// unrecordedResourceName describes the first resource name of the kind that a device plugin serves to the pod, with
+// no entry in the device annotation. It returns "" when there is none. unrecordedExtendedResource checks a limit that
+// a DRA driver serves.
 func unrecordedResourceName(pod *v1.Pod, kind devices.Kind, deviceAnnotation devices.DeviceAnnotation) string {
 	for _, resourceName := range kind.ResourceNames() {
 		byDevicePlugin, _ := resourceRequestSources(pod, resourceName)
@@ -182,10 +174,10 @@ func unrecordedResourceName(pod *v1.Pod, kind devices.Kind, deviceAnnotation dev
 	return ""
 }
 
-// unrecordedExtendedResource describes the first resource name of the kind that a DRA driver serves to the pod and the
-// device annotation has no entry for, or returns "". The scheduler serves such a limit through a claim that it
-// generates (status.extendedResourceClaimStatus). The kubelet reports those devices as DRA devices, so the mapper
-// records them under the name of the driver that the claim allocated, not under the resource name.
+// unrecordedExtendedResource describes the first resource name of the kind that a DRA driver serves to the pod, with
+// no entry in the device annotation. It returns "" when there is none. The scheduler serves such a limit through a
+// claim that it generates (status.extendedResourceClaimStatus). The kubelet reports these devices as DRA devices. So
+// the mapper records them under the driver of the claim allocation, not under the resource name.
 func (i *Informers) unrecordedExtendedResource(ctx context.Context, pod *v1.Pod, kind devices.Kind,
 	deviceAnnotation devices.DeviceAnnotation) (string, error) {
 	status := pod.Status.ExtendedResourceClaimStatus
@@ -205,8 +197,8 @@ func (i *Informers) unrecordedExtendedResource(ctx context.Context, pod *v1.Pod,
 			status.ResourceClaimName, err)
 	}
 
-	// A claim is allocated before its pod is bound to a node, so the cache has not caught up with this claim yet.
-	// The drain fails and is retried.
+	// The scheduler allocates a claim before it binds the pod to a node. So a claim with no allocation means that the
+	// cache lags. The drain fails and tries again.
 	if claim.Status.Allocation == nil {
 		return "", fmt.Errorf("ResourceClaim %s/%s is not allocated yet", pod.Namespace, status.ResourceClaimName)
 	}
@@ -214,13 +206,12 @@ func (i *Informers) unrecordedExtendedResource(ctx context.Context, pod *v1.Pod,
 	return unrecordedAllocation(claim.Status.Allocation.Devices.Results, resourceByRequest, kind, deviceAnnotation)
 }
 
-// unrecordedAllocation describes the first device of the kind in the results of a generated claim that the device
-// annotation has no entry for, or returns "". A device belongs to the kind when its driver is a driver of the kind,
-// or when the pod requested it under a resource name of the kind. A kind with only DRA entries has no resource
-// names.
+// unrecordedAllocation describes the first device of the kind in the results of a generated claim, with no entry in
+// the device annotation. It returns "" when there is none. A device is of the kind when the kind lists its driver, or
+// when the pod requests it under a resource name of the kind. A kind with only DRA entries has no resource names.
 //
-// The drain selects pods only by the names of the kind, so it cannot select a pod for a device of a driver that the
-// kind does not list. Such a device fails the drain instead of passing it with no pod selected.
+// The drain selects pods only by the names of the kind. So a device of a driver that the kind does not list fails the
+// drain. Otherwise, the drain ends with no pod selected.
 func unrecordedAllocation(results []resourcev1.DeviceRequestAllocationResult, resourceByRequest map[string]string,
 	kind devices.Kind, deviceAnnotation devices.DeviceAnnotation) (string, error) {
 	resourceNames := kind.ResourceNames()
@@ -265,8 +256,9 @@ func hasAnnotationEntries(deviceAnnotation devices.DeviceAnnotation, names []str
 	return true
 }
 
-// resourceRequestSources reports whether a container of the pod gets the resource from a device plugin, and
-// whether a container gets it from a DRA driver through the claim that the scheduler generates for it.
+// resourceRequestSources reports how the containers of the pod get the resource. byDevicePlugin is true when a device
+// plugin serves a container. byDRA is true when a DRA driver serves a container, through a claim that the scheduler
+// generates.
 func resourceRequestSources(pod *v1.Pod, resourceName string) (byDevicePlugin, byDRA bool) {
 	resourceNames := []string{resourceName}
 
@@ -326,8 +318,8 @@ func (i *Informers) claimedDrivers(ctx context.Context, pod *v1.Pod, kind device
 }
 
 // claimDrivers returns the DRA drivers of the kind that the claim uses. For an allocated claim, they come from the
-// allocation, so a FirstAvailable sub-request that was not selected does not count. For a claim that is not allocated
-// yet, they come from the DeviceClasses of every request and sub-request.
+// allocation, so a FirstAvailable sub-request that the scheduler did not choose does not count. For a claim with no
+// allocation, they come from the DeviceClasses of every request and sub-request.
 func claimDrivers(claim *resourcev1.ResourceClaim, kind devices.Kind) []claimedDriver {
 	var claimed []claimedDriver
 
@@ -358,16 +350,16 @@ func claimDrivers(claim *resourcev1.ResourceClaim, kind devices.Kind) []claimedD
 	return claimed
 }
 
-// getPodResourceClaim returns the ResourceClaim a pod claim uses, or nil when the pod needs no claim for it. A claim
-// generated from a ResourceClaimTemplate is bound to the pod in status.resourceClaimStatuses before the pod is
-// scheduled, so the template itself is never read and deleting it does not affect the lookup.
+// getPodResourceClaim returns the ResourceClaim that a pod claim uses, or nil when the pod needs no claim for it.
+// Before the scheduler binds the pod, status.resourceClaimStatuses names the claim that the control plane generates
+// from a ResourceClaimTemplate. So the lookup never reads the template, and a deleted template has no effect.
 func (i *Informers) getPodResourceClaim(ctx context.Context, pod *v1.Pod,
 	podClaim v1.PodResourceClaim) (*resourcev1.ResourceClaim, error) {
 	claimName := podClaim.ResourceClaimName
 	if claimName == nil {
 		for _, claimStatus := range pod.Status.ResourceClaimStatuses {
 			if claimStatus.Name == podClaim.Name {
-				// An unset name means generating a claim was not necessary, so the entry holds no device.
+				// An empty name means that the pod needs no generated claim, so the entry holds no device.
 				if claimStatus.ResourceClaimName == nil {
 					return nil, nil
 				}
@@ -383,8 +375,8 @@ func (i *Informers) getPodResourceClaim(ctx context.Context, pod *v1.Pod,
 		return nil, fmt.Errorf("no ResourceClaim is bound to claim %s of pod %s/%s", podClaim.Name, pod.Namespace, pod.Name)
 	}
 
-	// A claim is created and allocated before its pod starts, so the cache has it. A claim that is not in the cache
-	// fails the drain, which is retried.
+	// The control plane creates and allocates a claim before its pod starts, so the cache has it. A claim that the
+	// cache does not have fails the drain, and the drain tries again.
 	claim := &resourcev1.ResourceClaim{}
 	if err := i.cache.Get(ctx, client.ObjectKey{Namespace: pod.Namespace, Name: *claimName}, claim); err != nil {
 		return nil, fmt.Errorf("failed to get ResourceClaim %s/%s from the cache: %w", pod.Namespace, *claimName, err)

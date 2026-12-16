@@ -26,8 +26,8 @@ const breakerNamespace = "quarantine-test"
 
 var (
 	env *testenv.Environment
-	// informers is a running informer cache of the API server, with the transforms and the index of the manager of
-	// the controller. The specs give it to the Reconciler as the cache of the manager.
+	// informers is the informer cache of the suite, with the transforms and the index of the manager of the
+	// controller. The Reconcilers of the specs use it as the cache of the manager.
 	informers      cache.Cache
 	stopInformers  context.CancelFunc
 	informersError = make(chan error, 1)

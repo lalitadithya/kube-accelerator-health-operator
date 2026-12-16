@@ -1,6 +1,5 @@
-// Package app does all of the work necessary to create the remediation
-// controller: it binds together the options, the configuration and the
-// controller-runtime manager.
+// Package app makes the command of the remediation controller. It connects
+// the options, the configuration and the controller-runtime manager.
 package app
 
 import (
@@ -25,7 +24,8 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/signals"
 )
 
-// NewRemediationCommand creates a *cobra.Command object with default parameters
+// NewRemediationCommand returns the command of the remediation controller,
+// with the default options.
 func NewRemediationCommand() *cobra.Command {
 	o := options.NewOptions()
 	ctx := signals.SetupSignalContext()
@@ -34,37 +34,33 @@ func NewRemediationCommand() *cobra.Command {
 		Use: "remediation",
 		Long: `The remediation controller is the remediation stage of the accelerator
 health pipeline. It remediates the nodes that the drain stage drained, as the
-RemediationPolicies say: it creates a RemediationRequest, which a remediation
-plugin performs. It reads the RemediationPolicies when it starts, and does not
-start when one of their rules does not compile.
+RemediationPolicies say. For each remediation, it creates a RemediationRequest
+for a remediation plugin. It reads the RemediationPolicies once, when it
+starts. It does not start when a rule does not compile.
 
-It remediates only nodes and their devices yet, with the first step of the
-recovery ladder of the failure, and records each remediation in the status of
-its Incident. When the failures of a node are resolved after a full drain, it
-revalidates the node: it creates a ValidationRequest with the tests of each
-rule that matched a failure, and records the outcome in the condition
-Revalidated of the Incident.`,
+It records each remediation in the status of the Incident. When the failures
+of a node are resolved after a full drain, it creates a ValidationRequest that
+revalidates the node.`,
 
-		// stop printing usage when the command errors
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			verflag.PrintAndExitIfRequested()
+
 			fs := cmd.Flags()
 
-			// Activate logging as soon as possible, after that
-			// show flags with the final logging configuration.
+			// The logging configuration applies first, so that
+			// [cliflag.PrintFlags] logs the flags with the final configuration.
 			if err := logsapi.ValidateAndApply(o.Logs, o.FeatureGate); err != nil {
 				return err
 			}
+
 			cliflag.PrintFlags(fs)
 
-			// set default options
 			completedOptions, err := o.Complete(ctx)
 			if err != nil {
 				return err
 			}
 
-			// validate options
 			if errs := completedOptions.Validate(); len(errs) != 0 {
 				return utilerrors.NewAggregate(errs)
 			}
@@ -101,7 +97,7 @@ Revalidated of the Incident.`,
 // Run runs the remediation controller until ctx ends. It returns nil after a
 // clean shutdown.
 func Run(ctx context.Context, opts options.CompletedOptions) error {
-	// To help debugging, immediately log version
+	// These first log lines help to find the cause of a problem.
 	klog.Infof("Version: %+v", version.Get())
 
 	klog.InfoS("Golang settings", "GOGC", os.Getenv("GOGC"), "GOMAXPROCS", os.Getenv("GOMAXPROCS"),

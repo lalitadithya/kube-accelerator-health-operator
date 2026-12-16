@@ -27,8 +27,8 @@ now - timestamp(resource.status.startTime) > duration('30m') &&
 )
 `
 
-// faultQuarantineNodePredicate is the Node rule of the fault-quarantine chart of NVSentinel, verbatim. Both keys are
-// guarded with `in`, because a read of an absent key raises `no such key` and does not evaluate to false.
+// faultQuarantineNodePredicate is the Node rule of the fault-quarantine chart of NVSentinel, verbatim. An `in` guards
+// each key, because a read of an absent key raises `no such key`, and does not give false.
 const faultQuarantineNodePredicate = `
 !('k8saas.nvidia.com/ManagedByNVSentinel' in node.metadata.labels &&
   node.metadata.labels['k8saas.nvidia.com/ManagedByNVSentinel'] == "false") &&
@@ -81,8 +81,7 @@ var _ = Describe("FieldPaths", func() {
 		// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_Expressions_ExtractsExpectedPaths/literal index narrows to the entry
 		Entry("literal index narrows to the entry", `resource.metadata.labels["gpu-present"] == "true"`,
 			[][]string{{"metadata", "labels", "gpu-present"}}, true),
-		// A key that contains dots stays one segment, so it cannot be confused with the nested fields
-		// metadata.labels.nvidia.com.gpu.present.
+		// The segment differs from the nested fields metadata.labels.nvidia.com.gpu.present.
 		// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_Expressions_ExtractsExpectedPaths/literal index key containing dots stays a single segment
 		Entry("literal index key containing dots stays a single segment",
 			`resource.metadata.labels["nvidia.com/gpu.present"] == "true"`,
@@ -105,8 +104,8 @@ var _ = Describe("FieldPaths", func() {
 			[][]string(nil), false),
 	)
 
-	// The Node rules are written with this shape: an `in` guard that kept the whole map would keep every label in the
-	// cache, which is most of the memory of a node.
+	// The Node rules have this shape. An `in` guard that keeps the whole map keeps every label in the cache, which is
+	// most of the memory of a node.
 	DescribeTable("narrows a membership test to the key that it tests",
 		func(expression, objectVar string, want [][]string, wantOK bool) {
 			expectFieldPaths(expression, objectVar, want, wantOK)
@@ -126,12 +125,10 @@ var _ = Describe("FieldPaths", func() {
 		// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_MembershipTest_NarrowsToTheTestedKey/annotations are narrowed the same way
 		Entry("annotations are narrowed the same way", `'quarantineHealthEvent' in node.metadata.annotations`,
 			testNodeVar, [][]string{{"metadata", "annotations", "quarantineHealthEvent"}}, true),
-		// The key is not known until the expression runs, so any entry can be the one tested, and the map is kept whole.
 		// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_MembershipTest_NarrowsToTheTestedKey/computed key retains the whole map
 		Entry("computed key retains the whole map", `node.spec.providerID in node.metadata.labels`, testNodeVar,
 			[][]string{{"metadata", "labels"}, {"spec", "providerID"}}, true),
-		// The membership of a list is not a key access, but the element as a path segment does no harm: pruning goes
-		// down only into maps, so a list is kept whole.
+		// The cache prunes only maps, so the extra segment keeps the whole list.
 		// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_MembershipTest_NarrowsToTheTestedKey/membership of a list records a segment that prunes nothing
 		Entry("membership of a list records a segment that prunes nothing", `'Ready' in resource.status.conditions`,
 			testResourceVar, [][]string{{"status", "conditions", "Ready"}}, true),
@@ -143,7 +140,7 @@ var _ = Describe("FieldPaths", func() {
 			testNodeVar, [][]string(nil), false),
 	)
 
-	// These shapes keep the whole map: a pruning that kept no entry would change what the expression evaluates to.
+	// A cache that keeps no entry changes the result of these expressions.
 	DescribeTable("keeps the whole map for an operation on the map",
 		func(expression string, want [][]string) {
 			got, ok := FieldPaths(compile(newTestEnv(), expression), testNodeVar)
@@ -163,8 +160,6 @@ var _ = Describe("FieldPaths", func() {
 		Entry("presence of the map itself", `has(node.metadata.annotations)`, [][]string{{"metadata", "annotations"}}),
 	)
 
-	// The iteration variable has the name of the object, so the reads in the body of the loop are of an element of the
-	// list, not of the object.
 	// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_ShadowedBinding_IgnoresLoopVariable
 	It("ignores a loop variable that shadows the object", func() {
 		compiled := compile(newTestEnv(), `resource.status.conditions.exists(resource, resource.type == "Ready")`)
@@ -175,8 +170,7 @@ var _ = Describe("FieldPaths", func() {
 		Expect(got).To(Equal([][]string{{"status", "conditions"}}))
 	})
 
-	// The walk reads only the variable that the caller names: an expression can read the failure and the node, and
-	// only the node is cached.
+	// An expression can read the failure and the node, and the cache holds only the node.
 	// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_ObjectVar_SelectsWhichVariableIsRead
 	It("reads only the variable that the caller names", func() {
 		compiled := compile(newTestEnv(), `node.metadata.name == resource.spec.nodeName`)
@@ -190,8 +184,7 @@ var _ = Describe("FieldPaths", func() {
 		Expect(resourcePaths).To(Equal([][]string{{"spec", "nodeName"}}))
 	})
 
-	// A variable that nothing binds gives an empty read, not an incomplete one: the expression reads none of that
-	// object.
+	// The result is empty, not incomplete.
 	// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_UnboundVar_ReadsNothing
 	It("reads nothing of a variable that the expression does not use", func() {
 		compiled := compile(newTestEnv(), `node.metadata.name != ""`)

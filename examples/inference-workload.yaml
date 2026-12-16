@@ -1,4 +1,4 @@
-# The inference workload of the demo: four pods in the namespace inference-demo that request one simulated GPU each, from the example DRA driver (DeviceClass gpu.example.com).
+# The inference workload of the demo: four pods in the namespace inference-demo. Each pod requests one simulated GPU from the example DRA driver (DeviceClass gpu.example.com).
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -33,7 +33,7 @@ spec:
       labels:
         app: inference-server
     spec:
-      # The pods run only on the nodes of the pool inference, so that the GPUs of the nodes of the pool training stay free for the training workload.
+      # The pods run only on the nodes of the pool inference. The GPUs of the pool training then stay free for the training workload.
       affinity:
         nodeAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:

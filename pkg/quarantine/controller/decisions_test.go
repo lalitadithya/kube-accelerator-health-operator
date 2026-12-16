@@ -136,8 +136,8 @@ var _ = Describe("The decisions of a pass", func() {
 		Entry("a quarantine that has the cordon gets no cordon again", true, &v1alpha1.QuarantineStatus{Cordoned: true},
 			true, false, false),
 		// NVSentinel: fault-quarantine/pkg/reconciler/session_actions_test.go: TestBuildSessionActionUpdate/a cordon that someone else applied is recorded as pre-existing
-		// fault-quarantine records such a cordon with no cordon to apply. The quarantine here records it with the cordon,
-		// and nodequarantine.Apply leaves a cordoned Node as it is.
+		// fault-quarantine records no cordon to apply. Here the quarantine has the cordon, and nodequarantine.Apply does
+		// not change a cordoned Node.
 		Entry("a cordon that someone else applied is recorded as pre-existing", true, &v1alpha1.QuarantineStatus{},
 			true, true, true),
 	)
@@ -182,8 +182,7 @@ var _ = Describe("The decisions of a pass", func() {
 
 	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestMergeQuarantineValidationHealthEventAnnotation_Concatenates
 	It("adds the tests of a failure to the tests of the quarantine", func() {
-		// fault-quarantine appends the events of the validation annotation. The quarantine keeps their tests: each
-		// test once, in order, and the first 16 (mergeTests).
+		// The quarantine keeps each test once, sorted, and keeps the first 16 (mergeTests).
 		Expect(mergeTests([]string{"dcgm-diag-test"}, []string{"nccl-test"})).
 			To(Equal([]string{"dcgm-diag-test", "nccl-test"}))
 		Expect(mergeTests([]string{"nccl-test"}, []string{"dcgm-diag-test", "nccl-test"})).
@@ -244,8 +243,8 @@ var _ = Describe("The decisions of a pass", func() {
 		Entry("the same Node with another label", func(node *corev1.Node) { node.Labels["example.com/pool"] = "b" },
 			false),
 		// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestNodeChangeQueuesPass_UIDOrQuarantineAnnotationChanges_QueuesThePass/same Node, quarantine annotation added
-		// The quarantine annotation is not on the Node here: a change of the Node can end its quarantine when the Node
-		// loses its cordon, or a taint.
+		// The Node has no quarantine annotation here. A change of the Node can end its quarantine when the Node loses
+		// its cordon or a taint.
 		Entry("the same Node that lost its cordon", func(node *corev1.Node) { node.Spec.Unschedulable = false }, true),
 		// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestNodeChangeQueuesPass_UIDOrQuarantineAnnotationChanges_QueuesThePass/same Node, quarantine annotation added
 		Entry("the same Node that lost a taint", func(node *corev1.Node) { node.Spec.Taints = nil }, true),

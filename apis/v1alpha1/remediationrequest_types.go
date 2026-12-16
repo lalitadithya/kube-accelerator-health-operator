@@ -7,11 +7,11 @@ import (
 // The conditions of a RemediationRequest, which the remediation plugin sets.
 const (
 	// ConditionAccepted is True when a remediation plugin accepted the
-	// request, and False when it refused it.
+	// request, and False when it refused the request.
 	ConditionAccepted = "Accepted"
 	// ConditionSucceeded is True when the action succeeded, and False when it
-	// failed. An admin, or a system outside the pipeline that repaired the
-	// entity, can also set it.
+	// failed. A cluster admin, or a system outside the pipeline that repaired
+	// the entity, can also set it.
 	ConditionSucceeded = "Succeeded"
 )
 
@@ -24,17 +24,16 @@ const (
 // +kubebuilder:printcolumn:name="Succeeded",type=string,JSONPath=`.status.conditions[?(@.type=="Succeeded")].status`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
-// RemediationRequest is one remediation attempt on an entity. The remediation
-// stage creates one for each attempt, with one recovery action, and owns it
-// with the Incident of the entity. A remediation plugin that supports the
-// action accepts the request, performs the action, and reports the result in
-// the conditions Accepted and Succeeded. Several remediation plugins can run
-// in one cluster, and only one accepts a request. The plugin owns the status;
-// nobody changes the spec after the core creates the request.
+// RemediationRequest is one remediation attempt on an entity, with one
+// recovery action. The remediation stage creates it, and the Incident of the
+// entity owns it. A remediation plugin that supports the action accepts the
+// request, does the action, and reports the result in the conditions Accepted
+// and Succeeded. More than one plugin can run in a cluster, but only one
+// accepts a request. The plugin owns the status. Nobody can change the spec.
 //
-// It replaces the maintenance custom resources of the fault-remediation of
-// NVSentinel, such as the RebootNode of janitor, which templates configure:
-// the core fills the request from the Incident and the RemediationPolicies.
+// It replaces the maintenance resources of fault-remediation of NVSentinel,
+// such as the RebootNode of janitor. The core fills it from the Incident and
+// the RemediationPolicies, with no template.
 type RemediationRequest struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -51,21 +50,20 @@ type RemediationRequest struct {
 // RemediationRequestSpec is the remediation that the core asks for.
 // +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec is immutable"
 type RemediationRequestSpec struct {
-	// ImpactSelector selects the entity to remediate. The core remediates
-	// only nodes yet: the kind Node, and the name of the node.
+	// ImpactSelector selects the entity to remediate: a node, or a device of
+	// the node. The core does not remediate node groups yet.
 	// +required
 	ImpactSelector EntitySelector `json:"impactSelector"`
 
-	// RecoveryAction is the action to perform on the entity, a step of the
+	// RecoveryAction is the action to do on the entity: a step of the
 	// recovery ladder of the Incident, such as REBOOT.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=64
 	// +required
 	RecoveryAction string `json:"recoveryAction"`
 
-	// Parameters are passed as they are to the remediation plugin: the
-	// parameters of the rule of the RemediationPolicies that decided the
-	// remediation.
+	// Parameters are the parameters of the rule of the RemediationPolicies
+	// that decided the remediation. They go to the plugin with no change.
 	// +kubebuilder:validation:MaxProperties=32
 	// +optional
 	Parameters map[string]string `json:"parameters,omitempty"`
@@ -74,8 +72,8 @@ type RemediationRequestSpec struct {
 // RemediationRequestStatus is the progress of a remediation, which the
 // remediation plugin reports.
 type RemediationRequestStatus struct {
-	// Conditions are Accepted and Succeeded. A request that the plugin
-	// refuses, or whose action fails, ends the remediation of the entity.
+	// Conditions are Accepted and Succeeded. When the plugin refuses the
+	// request, or the action fails, the remediation of the entity ends.
 	// +listType=map
 	// +listMapKey=type
 	// +optional

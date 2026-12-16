@@ -1,10 +1,9 @@
 package controller
 
-// This file is the pass of the fault-remediation of NVSentinel in Kubernetes mode (nodestore_loop.go), for the first
-// step of the recovery ladder of a node. The remediation section of the status of the Incident is the fault-remediation
-// section of the NodeHealth object, with what the remediation state annotation of the Node holds, and the condition
-// Remediated replaces the remediation values of the state label of the Node. The RemediationRequest is the maintenance
-// CR, which the core fills from the Incident in place of a template.
+// This file ports the pass of fault-remediation in Kubernetes mode (nodestore_loop.go), for the first step of the
+// recovery ladder. The remediation section and the condition Remediated of the Incident replace the NodeHealth section,
+// the state annotation and the state label of the Node. The RemediationRequest replaces the maintenance CR, with no
+// template.
 
 import (
 	"cmp"
@@ -29,67 +28,69 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/requests"
 )
 
-// failuresResolved says why a remediation in progress stops when the failures of its node are resolved.
+// failuresResolved says why the stage cancels a remediation when the failures of the node are resolved.
 const failuresResolved = "the failures of the node are resolved"
 
-// waitRequeue is the delay before the next pass of a remediation that waits: for the name of its request, or for its
-// rule set. It is the delay of the poll of a maintenance CR in progress in fault-remediation
-// (defaultInProgressRequeueDelay).
+// waitRequeue is the delay before the next pass when the stage waits for the name of a request, or for a rule set. It
+// is defaultInProgressRequeueDelay of fault-remediation.
 const waitRequeue = 30 * time.Second
 
-// lowPriority is the priority of the waits: they wait behind the passes of the nodes that need a decision.
+// lowPriority is the queue priority of a pass that waits, so the nodes that need a decision come first.
 var lowPriority = handler.LowPriority
 
-// remediateNode runs the steps of one pass for the node of an Incident. Step 1, the session check, runs the stage
-// only while the quarantine holds the node, also while its release waits for the validation of the node (Paused). A
-// remediation or a revalidation in progress when the quarantine ends records Cancelled, and when the Node of the
-// quarantine was deleted, the stage deletes its requests (see cancel.go). The remediation runs only after the drain
-// succeeded (safety rule "Remediation only after a drain"): a drain that a rule stopped is never remediated. Step 2
-// decides the remediation of a node with no decision, records it, and ends the pass: the next pass acts on it, so a
-// crash never acts on a decision that is not recorded. A remediation that was cancelled is decided again when a failure
-// is open again, and a remediation that stopped with no rule set when the failures of the node change. Step 3 creates
-// the RemediationRequest of a Pending remediation, and step 4 reads the request of a remediation in progress. When the
-// failures of the node are resolved, a remediation in progress stops (endSession of fault-remediation), and step 5
-// validates the node (see revalidate.go). The conditions are the states of the stages: Drained is the state of the
-// drain, and Remediated the state of the remediation, with no condition for a node with no decision. A pass writes the
-// status at most once, at its end.
+// remediateNode runs one pass of the stage for the node of an Incident. The stage acts only while the quarantine holds
+// the node, also while its release waits for the validation (Paused). The end of the quarantine cancels a remediation
+// or a revalidation in progress (see cancel.go). The remediation needs a drain that succeeded (safety rule "Remediation
+// only after a drain"). A pass writes the status at most once, at its end.
 func (r *Reconciler) remediateNode(ctx context.Context, incident *v1alpha1.Incident) (reconcile.Result, error) {
 	conditions := incident.Status.Conditions
 	if !v1alpha1.QuarantineHolds(conditions) {
-		// A remediation or a revalidation in progress stops, and records Cancelled.
 		return reconcile.Result{}, r.endWithQuarantine(ctx, incident)
 	}
 
-	remediation := incident.Status.Remediation
-	reason := v1alpha1.ConditionReason(conditions, v1alpha1.ConditionRemediated)
-
 	if v1alpha1.IncidentResolved(&incident.Spec) {
-		switch {
-		case reason == v1alpha1.ReasonPending, reason == v1alpha1.ReasonInProgress && remediation == nil:
-			// The failures of the node are resolved before the RemediationRequest (endSession of fault-remediation).
-			_, err := r.cancelRemediation(ctx, incident, failuresResolved, false)
-
-			return reconcile.Result{}, err
-		case reason == v1alpha1.ReasonInProgress:
-			// A request in progress is cancelled, and a request that ended keeps its outcome.
-			return reconcile.Result{}, r.advanceRunning(ctx, incident, remediation, true)
-		default:
-			return r.revalidate(ctx, incident)
-		}
+		return r.afterResolution(ctx, incident)
 	}
 
-	// The end of a running drain writes the Incident, and so queues the node.
+	// The drain stage writes the Incident at the end of the drain, and so queues the node again.
 	if v1alpha1.ConditionReason(conditions, v1alpha1.ConditionDrained) != v1alpha1.ReasonSucceeded {
 		return reconcile.Result{}, nil
 	}
 
+	return r.advanceRemediation(ctx, incident)
+}
+
+// afterResolution runs the pass of a node whose failures are resolved. It cancels a Pending remediation, and a
+// remediation whose request is in progress (endSession of fault-remediation). A remediation whose request ended records
+// its outcome. Then step 5 revalidates the node (see revalidate.go).
+func (r *Reconciler) afterResolution(ctx context.Context, incident *v1alpha1.Incident) (reconcile.Result, error) {
+	remediation := incident.Status.Remediation
+	reason := v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionRemediated)
+
+	switch {
+	case reason == v1alpha1.ReasonPending, reason == v1alpha1.ReasonInProgress && remediation == nil:
+		_, err := r.cancelRemediation(ctx, incident, failuresResolved, false)
+
+		return reconcile.Result{}, err
+	case reason == v1alpha1.ReasonInProgress:
+		return reconcile.Result{}, r.advanceRunning(ctx, incident, remediation, true)
+	default:
+		return r.revalidate(ctx, incident)
+	}
+}
+
+// advanceRemediation runs the steps 2 to 4 of the pass before the failures of the node are resolved. The condition
+// Remediated is the state of the remediation: a node with no decision has no condition.
+func (r *Reconciler) advanceRemediation(ctx context.Context, incident *v1alpha1.Incident) (reconcile.Result, error) {
+	remediation := incident.Status.Remediation
+	reason := v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionRemediated)
+
 	switch {
 	case reason == "", reason == v1alpha1.ReasonCancelled, decideAgain(incident),
-		// The decision records the section with the condition, in one write.
+		// The decision writes the section with the condition, so a condition with no section needs a decision.
 		(reason == v1alpha1.ReasonPending || reason == v1alpha1.ReasonInProgress) && remediation == nil:
-		// A remediation that was cancelled is decided again for the failures that are open again. A RemediationRequest
-		// from before the cancel, with the same name, counts as the request of the new decision, as a maintenance CR of
-		// an earlier session does in fault-remediation.
+		// After a cancel, the request of the earlier decision has the same name, and counts as the request of the new
+		// decision.
 		return reconcile.Result{}, r.decideRemediation(ctx, incident)
 	case reason == v1alpha1.ReasonPending:
 		return r.advancePending(ctx, incident, remediation)
@@ -100,10 +101,10 @@ func (r *Reconciler) remediateNode(ctx context.Context, incident *v1alpha1.Incid
 	}
 }
 
-// decideAgain reports whether a remediation that stopped with no rule set is decided again: no rule set matched, or
-// no open failure inside the drain started its recovery ladder with an action, and the failures of the node changed
-// since. fault-remediation evaluates each fault on its own, so a later fault is remediated after an earlier one that
-// nothing remediated. A rule set that stops the remediation stops it for good.
+// decideAgain reports whether a remediation that stopped with no rule set needs a new decision, because the failures of
+// the node changed. Such a stop means that no rule set matched, or that no open failure inside the drain had an action.
+// So a later failure can get a remediation, as fault-remediation evaluates each fault on its own. A rule set that stops
+// the remediation stops it for good.
 func decideAgain(incident *v1alpha1.Incident) bool {
 	condition := meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionRemediated)
 	remediation := incident.Status.Remediation
@@ -112,11 +113,10 @@ func decideAgain(incident *v1alpha1.Incident) bool {
 		(remediation == nil || remediation.RuleSet == "") && condition.ObservedGeneration != incident.Generation
 }
 
-// decideRemediation is step 2, the remediation decision. The candidates are the open failures that start their
-// recovery ladder with an action, and whose target is inside the drain: a partial drain lets the stage remediate only
-// its devices, as fault-remediation creates no maintenance CR for an action that the drain does not cover. A node with
-// no candidate is not remediated: the pass records Stopped. The rule sets read the Node from the API server, as the
-// stop rule sets of fault-remediation do (readNodeForRuleSets). The pass records the decision in one write.
+// decideRemediation is step 2: it decides the remediation, and records it in one write. The candidates are the open
+// failures whose recovery ladder starts with an action inside the drain. With no candidate, the pass records Stopped.
+// The rule sets read the live Node, as in readNodeForRuleSets of fault-remediation. The pass records nothing while the
+// Node does not exist.
 func (r *Reconciler) decideRemediation(ctx context.Context, incident *v1alpha1.Incident) error {
 	logger := klog.FromContext(ctx)
 
@@ -176,11 +176,10 @@ func drainedDevices(drain *v1alpha1.DrainStatus) string {
 	return strings.Join(names, ", ")
 }
 
-// decided returns the remediation section and the condition Remediated of a decision. A rule set that stops the
-// remediation, or no match, gives Stopped, with no section when no rule set matched. A first step at the scope of a
-// node group gives Failed, as an action with no remediation configuration does in fault-remediation: the stage
-// remediates only nodes and their devices yet. Else the remediation is Pending, with the entity that the action acts
-// on and the name of its RemediationRequest.
+// decided returns the remediation section and the condition Remediated of a decision. A stop, or no match, gives
+// Stopped, with no section when no rule set matched. A first step at the scope of a node group gives Failed, as an
+// action with no remediation configuration in fault-remediation: the stage remediates only nodes and devices yet. Else
+// the remediation is Pending, with its target and the name of its RemediationRequest.
 func decided(incident *v1alpha1.Incident, decision *evaluator.Decision) (*v1alpha1.RemediationStatus,
 	metav1.Condition) {
 	step := decision.Candidate.Step
@@ -211,11 +210,10 @@ func decided(incident *v1alpha1.Incident, decision *evaluator.Decision) (*v1alph
 	}
 }
 
-// advancePending is step 3: it moves a Pending remediation on (advancePending and createRequest of fault-remediation).
-// A RemediationRequest that exists, from before a crash or a lost write, gives InProgress with no create. Else the
-// remediation needs an open failure that still starts its recovery ladder with the action (qualifyingFault): with
-// none, it gives Failed with no request. recheckBeforeCreate reads the Incident again before the create.
-// A remediation that waits queues the node again after waitRequeue.
+// advancePending is step 3: it creates the RemediationRequest of a Pending remediation, and records InProgress. It
+// ports advancePending and createRequest of fault-remediation. A request from before a crash or a failed write counts
+// as created. With no open failure that still needs the action (qualifyingFault), the remediation fails with no
+// request.
 func (r *Reconciler) advancePending(ctx context.Context, incident *v1alpha1.Incident,
 	remediation *v1alpha1.RemediationStatus) (reconcile.Result, error) {
 	logger := klog.FromContext(ctx)
@@ -247,8 +245,8 @@ func (r *Reconciler) advancePending(ctx context.Context, incident *v1alpha1.Inci
 				"No open failure of the node starts its recovery ladder with %s any more", remediation.Action)))
 	}
 
-	// A recorded rule set that the RemediationPolicies no longer have waits, as a recorded drain does: the
-	// remediation does not choose another rule set.
+	// The remediation waits for a recorded rule set that the RemediationPolicies no longer have: it does not choose
+	// another rule set.
 	parameters, ok := r.policies.Parameters(remediation.RuleSet)
 	if !ok {
 		logger.Error(nil, "Recorded rule set is not in the RemediationPolicies", "node", incident.Name,
@@ -275,12 +273,10 @@ func (r *Reconciler) advancePending(ctx context.Context, incident *v1alpha1.Inci
 	return reconcile.Result{}, r.recordRunning(ctx, incident, remediation, request)
 }
 
-// recheckBeforeCreate reads the Incident again before the create of a request of the kind kind: a RemediationRequest,
-// or the ValidationRequest of a revalidation (recheckBeforeCreate of fault-remediation). It returns false when the pass
-// must not go on to the create. The read is from the cache (see incidentChangedSince): an end of the quarantine, or a
-// change of the failures, that the cache got during the pass stops the create. The change queues the node, and the
-// next pass checks again. The quarantine stage records an uncordon or an untaint by someone else as the end of the
-// quarantine, so the pass does not read the Node.
+// recheckBeforeCreate reads the Incident again before the create of a request of the kind kind, as recheckBeforeCreate
+// of fault-remediation. It returns false when the quarantine or the failures changed during the pass: the change
+// queues the node, and the next pass checks again. The pass does not read the Node: the quarantine stage ends the
+// quarantine when someone else uncordons or untaints the node.
 func (r *Reconciler) recheckBeforeCreate(ctx context.Context, incident *v1alpha1.Incident, kind string) (bool, error) {
 	changed, err := r.incidentChangedSince(ctx, incident)
 	if err != nil {
@@ -297,10 +293,10 @@ func (r *Reconciler) recheckBeforeCreate(ctx context.Context, incident *v1alpha1
 	return true, nil
 }
 
-// incidentChangedSince reads the Incident again from the cache (viewChangedSince of fault-remediation), so it makes no
-// API call. It reports a change when the Incident is gone or is another object, when the quarantine no longer holds
-// the node, or when its spec has another generation. The watch brings each write to the cache, so the read sees a
-// change that the cache got during the pass, for example a failure that cleared during the read of the request.
+// incidentChangedSince reads the Incident again from the cache, with no API call, and reports whether it changed. A
+// change is an Incident that is gone or is another object, another generation, or a quarantine that no longer holds
+// the node. The read sees what the cache got during the pass, such as a failure that cleared. It ports
+// viewChangedSince of fault-remediation.
 func (r *Reconciler) incidentChangedSince(ctx context.Context, incident *v1alpha1.Incident) (bool, error) {
 	cur, err := r.store.Get(ctx, incident.Name)
 	if err != nil {
@@ -311,8 +307,8 @@ func (r *Reconciler) incidentChangedSince(ctx context.Context, incident *v1alpha
 		!v1alpha1.QuarantineHolds(cur.Status.Conditions), nil
 }
 
-// recordRunning records the RemediationRequest of a Pending remediation, with the condition Remediated InProgress
-// (recordCreated of fault-remediation): the request that the pass created, or one from before a crash.
+// recordRunning records request, which the pass created or adopted, with the condition Remediated InProgress. It ports
+// recordCreated of fault-remediation.
 func (r *Reconciler) recordRunning(ctx context.Context, incident *v1alpha1.Incident,
 	remediation *v1alpha1.RemediationStatus, request *v1alpha1.RemediationRequest) error {
 	running := remediation.DeepCopy()
@@ -323,12 +319,10 @@ func (r *Reconciler) recordRunning(ctx context.Context, incident *v1alpha1.Incid
 			request.Name, remediation.Action)))
 }
 
-// advanceRunning is step 4: it reads the RemediationRequest of a remediation in progress (advanceRunning of
-// fault-remediation). A request in progress waits: its next change queues the node. When the failures of the node are
-// resolved, a request in progress is cancelled instead (endSession of fault-remediation), but a request that ended
-// keeps its outcome. A request that succeeded gives Succeeded. A request that failed, that its plugin refused, or that
-// is gone gives Failed, for example when an operator deletes it. No timer ends a remediation, as no timer ends a record
-// in fault-remediation.
+// advanceRunning is step 4: it reads the RemediationRequest of a remediation in progress, and records its end. It ports
+// advanceRunning of fault-remediation. The pass waits for the next change of a request in progress, or cancels the
+// remediation when resolved is true. A request that failed, that its plugin refused, or that is gone gives Failed. No
+// timer ends a remediation, as in fault-remediation.
 func (r *Reconciler) advanceRunning(ctx context.Context, incident *v1alpha1.Incident,
 	remediation *v1alpha1.RemediationStatus, resolved bool) error {
 	state, condition, err := r.requests.GetCRState(ctx, remediation.Request)
@@ -361,7 +355,7 @@ func (r *Reconciler) advanceRunning(ctx context.Context, incident *v1alpha1.Inci
 	return r.store.RecordRemediation(ctx, incident, remediation, remediated)
 }
 
-// endMessage describes a RemediationRequest that ended without success, with the message of its plugin.
+// endMessage describes a RemediationRequest that ended with no success, with the message of its plugin.
 func endMessage(remediation *v1alpha1.RemediationStatus, state requests.CRState, condition *metav1.Condition) string {
 	detail := ""
 	if condition != nil {
@@ -373,6 +367,8 @@ func endMessage(remediation *v1alpha1.RemediationStatus, state requests.CRState,
 		return fmt.Sprintf("The RemediationRequest %s was refused%s", remediation.Request, detail)
 	case requests.CRStateNotFound:
 		return fmt.Sprintf("The RemediationRequest %s is gone", remediation.Request)
+	case requests.CRStateFailed, requests.CRStateInProgress, requests.CRStateSucceeded:
+		fallthrough
 	default:
 		return fmt.Sprintf("The RemediationRequest %s failed%s", remediation.Request, detail)
 	}
@@ -388,8 +384,8 @@ func remediationTarget(incident *v1alpha1.Incident, remediation *v1alpha1.Remedi
 	return v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: incident.Name}
 }
 
-// readLiveNode uses the API reader to bypass the informer cache. The rules read the Node with no status and no managed
-// fields, as the quarantine stage gives it to them.
+// readLiveNode reads the Node from the API server, not from a cache. It removes the status and the managed fields, so
+// the rules see the Node as the rules of the quarantine stage see it.
 func (r *Reconciler) readLiveNode(ctx context.Context, nodeName string) (*corev1.Node, error) {
 	node := &corev1.Node{}
 	if err := r.nodes.Get(ctx, client.ObjectKey{Name: nodeName}, node); err != nil {
@@ -401,7 +397,7 @@ func (r *Reconciler) readLiveNode(ctx context.Context, nodeName string) (*corev1
 	return node, nil
 }
 
-// waitResult queues a remediation that waits again after waitRequeue, behind the nodes that need a decision.
+// waitResult queues the Incident again after waitRequeue, behind the nodes that need a decision.
 func waitResult() reconcile.Result {
 	return reconcile.Result{RequeueAfter: waitRequeue, Priority: &lowPriority}
 }

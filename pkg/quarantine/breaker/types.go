@@ -1,6 +1,3 @@
-// Package breaker provides the types of the fault quarantine circuit breaker. It is the breaker package
-// of the fault-quarantine of NVSentinel, with its ConfigMap state and reset. A breaker of the quarantine stage guards
-// every node of the cluster, where the breaker of NVSentinel guards the nodes with its GPU node label.
 package breaker
 
 import (
@@ -11,78 +8,61 @@ import (
 	"time"
 )
 
+// CursorMode is the cursor of a breaker, which its ConfigMap keeps. It tells fault-quarantine how to go on after a
+// reset.
 type CursorMode string
 
+// The cursor modes. The quarantine stage supports only CursorModeResume.
 const (
 	CursorModeResume CursorMode = "RESUME"
 	CursorModeCreate CursorMode = "CREATE"
 )
 
-// State represents the current state of the circuit breaker
+// State is the state of a circuit breaker.
 type State string
 
 const (
-	// StateClosed indicates the breaker is allowing operation
+	// StateClosed is the state of a breaker that lets the quarantine stage go on.
 	StateClosed State = "CLOSED"
-	// StateTripped indicates the breaker is blocking operations
+	// StateTripped is the state of a breaker that stops the quarantine stage until a reset.
 	StateTripped State = "TRIPPED"
 )
 
-// Config holds the configuration parameters for the sliding window circuit breaker.
-// It defines the time window, trip threshold, and K8s client for state persistence.
+// Config is the configuration of a circuit breaker. TripPercentage and TripMaxNodes are the window bounds: they limit
+// the cordons in Window. TripMaxCordonedNodes and TripMaxCordonedPercentage are the cordoned bounds: they limit the
+// nodes in quarantine at one time. A rate under the window bounds can quarantine all the nodes over enough windows, so
+// only the cordoned bounds limit the total.
 type Config struct {
-	// Window defines the sliding time window over which cordon events are counted.
-	// Default: 5 minutes. Events older than this window are automatically discarded.
+	// Window is the time in which the breaker counts the cordons. It must be positive.
 	Window time.Duration
 
-	// TripPercentage is the percentage of GPU nodes that, if reached by recent
-	// cordon events within Window, will trip the breaker (e.g., 50 for 50%).
-	// Default: 50 (50% of GPU nodes). Zero disables the percentage bound.
+	// TripPercentage is a window bound in percent of the nodes: 50 is 50%. Zero disables it.
 	TripPercentage float64
 
-	// TripMaxNodes is an absolute node count that, if reached by recent cordon
-	// events within Window, will trip the breaker regardless of fleet size. Zero
-	// disables it. When both bounds are set the lower one binds, so a fleet that
-	// grows cannot silently raise the effective limit.
+	// TripMaxNodes is a window bound in nodes. Zero disables it. When both window bounds are set, the lower one
+	// applies, so a larger cluster does not raise the limit.
 	TripMaxNodes int
 
-	// TripMaxCordonedNodes is a standing bound: the breaker trips when this many nodes
-	// are quarantined by NVSentinel at once, regardless of when they were cordoned.
-	// Zero disables it, and it is off by default.
-	//
-	// The two bounds above count cordon events inside Window, so neither limits how many
-	// nodes end up cordoned in total: a rate that stays under the threshold can cordon a
-	// whole fleet over enough windows. This bound is a level rather than a rate and is
-	// the only one that caps that.
+	// TripMaxCordonedNodes is a cordoned bound in nodes. Zero disables it.
 	TripMaxCordonedNodes int
 
-	// TripMaxCordonedPercentage is the percentage form of TripMaxCordonedNodes: the breaker
-	// trips when this share of the GPU fleet is quarantined by NVSentinel at once. Zero
-	// disables it, and it is off by default.
-	//
-	// Pairs with TripMaxCordonedNodes exactly as TripPercentage pairs with TripMaxNodes:
-	// when both are set the lower one binds, so growing the fleet cannot silently raise the
-	// effective limit. Prefer this form when the blast radius you care about is a share of
-	// the fleet rather than a number of machines, since an absolute count silently changes
-	// meaning as the fleet is resized.
+	// TripMaxCordonedPercentage is a cordoned bound in percent of the nodes. Zero disables it. When both cordoned
+	// bounds are set, the lower one applies. A percentage keeps the same share of the cluster when the cluster grows.
 	TripMaxCordonedPercentage float64
 
-	// K8sClient provides operations for node counts and ConfigMap state persistence
+	// K8sClient counts the nodes and the quarantines, and keeps the state in the ConfigMap.
 	K8sClient *Client
 
-	// ConfigMapName is the name of the ConfigMap used for state persistence
+	// ConfigMapName is the name of the ConfigMap that keeps the state of the breaker.
 	ConfigMapName string
 
-	// ConfigMapNamespace is the namespace of the ConfigMap
+	// ConfigMapNamespace is the namespace of the ConfigMap.
 	ConfigMapNamespace string
 }
 
-// validatePercentageBound rejects percentage values that would misbehave inside
-// resolveThreshold rather than failing loudly. NaN passes every comparison there and survives
-// as int(NaN), which is 0, leaving the breaker tripped from startup with no cordons at all.
-// Infinities are caught by the fleet-size comparison, but rejecting them here is explicit
-// rather than lucky. A negative value is ignored by resolveThreshold, so it silently does
-// nothing rather than what it looks like.
+// validatePercentageBound rejects a percentage that resolveThreshold cannot use. NaN passes each comparison, and its
+// int conversion gives 0, so the breaker trips at its start with no cordon. resolveThreshold ignores a negative value,
+// which then has no effect. An infinite value is not a limit either.
 func validatePercentageBound(name string, percentage float64) error {
 	if math.IsNaN(percentage) || math.IsInf(percentage, 0) {
 		return fmt.Errorf("circuit breaker %s must be a finite number, got %v", name, percentage)
@@ -95,13 +75,8 @@ func validatePercentageBound(name string, percentage float64) error {
 	return nil
 }
 
-// validateBounds rejects a configuration that cannot act as a limit. It lives here rather
-// than in the initializer so every caller is covered, including tests that build a Config
-// directly.
-//
-// Neither bound set leaves the threshold at 0, and IsTripped compares with >=, so the
-// breaker would trip on its first evaluation with no cordons at all. A negative value is
-// ignored by tripThreshold, so it silently does nothing rather than what it looks like.
+// validateBounds rejects a configuration that cannot act as a limit: a bad percentage, a negative bound, which
+// tripThreshold ignores, or no bound at all. NewSlidingWindowBreaker calls it, so each caller gets the check.
 func (c Config) validateBounds() error {
 	if err := validatePercentageBound("percentage", c.TripPercentage); err != nil {
 		return err
@@ -129,32 +104,25 @@ func (c Config) validateBounds() error {
 	return nil
 }
 
-// SlidingWindowBreaker is the circuit breaker of a QuarantinePolicy. It uses a ring buffer approach.
-// It tracks unique nodes that have been cordoned in time-based buckets and automatically
-// expires old events as the window slides forward.
+// SlidingWindowBreaker is a circuit breaker of a QuarantinePolicy. It counts each cordoned node once, in a ring buffer
+// of buckets of one second. It forgets the cordons that leave the window.
 type SlidingWindowBreaker struct {
-	// cfg holds the breaker configuration (window size, trip ratio, etc.)
 	cfg Config
-	// mu protects all mutable fields from concurrent access
+	// mu guards the fields below.
 	mu sync.RWMutex
 
-	// Ring buffer implementation for sliding window
-	// bucketSize defines the duration represented by each bucket (fixed at 1 second)
+	// bucketSize is the duration of a bucket: one second.
 	bucketSize time.Duration
-	// buckets holds per-bucket counts of recent cordon events forming a ring buffer
-	// For a 5-minute window, this contains 300 buckets (5 * 60 seconds)
+	// buckets counts the cordons of each bucket, from the oldest to the newest. A window of 5 minutes has 300 buckets.
 	buckets []int
-	// startTime marks the time corresponding to buckets[0]; used to advance the ring
-	// as time progresses, ensuring the window slides correctly
+	// startTime is the start of buckets[0].
 	startTime time.Time
 
-	// Node tracking for unique cordon events within the sliding window
-	// nodeToIndex maps node name to the bucket index where it was last cordoned
+	// nodeToIndex gives the bucket of the last cordon of each node, so the window counts each node once.
 	nodeToIndex map[string]int
-	// indexToNodes maps bucket index to a set of node names cordoned in that bucket
+	// indexToNodes gives the nodes of each bucket.
 	indexToNodes map[int]map[string]bool
 
-	// state is the current breaker state (CLOSED or TRIPPED)
-	// Can be manually forced via forceState() or automatically set by IsTripped()
+	// state is CLOSED or TRIPPED. IsTripped and forceState set it.
 	state State
 }

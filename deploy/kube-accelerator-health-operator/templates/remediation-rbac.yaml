@@ -1,11 +1,11 @@
-# The remediation controller reads the RemediationPolicies when it starts,
+# The remediation controller reads the RemediationPolicies when it starts. It
 # watches the Incidents, the RemediationRequests and the ValidationRequests,
-# reads the Nodes, creates the RemediationRequests of the nodes that it
-# remediates and the ValidationRequests that revalidate them, and records each
-# remediation and revalidation in the status of its Incident. It deletes the
-# requests of a deleted Node. Its replicas elect a leader with a
-# Lease in their namespace. The cluster-scoped objects are prefixed with the
-# namespace, so that their names do not clash with those of other components.
+# and reads the Nodes. It creates the RemediationRequests of the nodes that it
+# remediates, and the ValidationRequests that revalidate them. It records each
+# remediation and revalidation in the status of the Incident. It deletes the
+# requests of a deleted Node. Its replicas elect a leader with a Lease in their
+# namespace. The names of the cluster-scoped objects start with the namespace,
+# so that they do not conflict with the names of other components.
 apiVersion: v1
 kind: ServiceAccount
 metadata:

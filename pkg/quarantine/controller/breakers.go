@@ -1,10 +1,8 @@
 package controller
 
-// This file connects the circuit breakers of the QuarantinePolicies to the quarantine stage: setupCircuitBreaker and
-// initializeCircuitBreaker of the initializer of fault-quarantine, and breakerStops and
-// recordCordonEventInCircuitBreaker of its reconciler. Each breaker keeps its state in a ConfigMap, as the breaker of
-// fault-quarantine does, and an operator resets it the same way: set the status of the ConfigMap to CLOSED, and
-// restart the controller.
+// This file connects the circuit breakers of the QuarantinePolicies to the quarantine stage. It ports the breaker code
+// of the initializer and of the reconciler of fault-quarantine. Each breaker keeps its state in a ConfigMap. To reset a
+// breaker, an operator sets the status of its ConfigMap to CLOSED, and restarts the controller.
 
 import (
 	"context"
@@ -30,16 +28,15 @@ type namedBreaker struct {
 	configMap string
 }
 
-// ConfigMapName returns the name of the ConfigMap of the state of a circuit breaker: circuit-breaker, the name of the
-// ConfigMap of fault-quarantine, with the names of the policy and of the breaker.
+// ConfigMapName returns the name of the ConfigMap that keeps the state of a circuit breaker:
+// circuit-breaker-<policy>-<breaker>.
 func ConfigMapName(policy, circuitBreaker string) string {
 	return "circuit-breaker-" + policy + "-" + circuitBreaker
 }
 
-// loadCircuitBreakers creates the circuit breakers of the policies (setupCircuitBreaker and initializeCircuitBreaker
-// of fault-quarantine), with the state that the ConfigMap of each breaker keeps in namespace. A breaker that selects
-// its nodes with match is not supported yet, nor is the cursor CREATE of a reset: both are errors, so the controller
-// does not start.
+// loadCircuitBreakers creates the circuit breakers of the policies, with their ConfigMaps in namespace. It returns an
+// error for each breaker that the stage does not support, so the controller does not start. It ports
+// setupCircuitBreaker of fault-quarantine.
 func loadCircuitBreakers(ctx context.Context, policies []v1alpha1.QuarantinePolicy, k8sClient *breaker.Client,
 	namespace string) ([]namedBreaker, error) {
 	var (
@@ -69,9 +66,9 @@ func loadCircuitBreakers(ctx context.Context, policies []v1alpha1.QuarantinePoli
 	return breakers, nil
 }
 
-// initializeCircuitBreaker creates one circuit breaker (initializeCircuitBreaker of fault-quarantine). Its limits are
-// the bounds of fault-quarantine: maxQuarantinedInWindow is percentage or maxNodes, and maxQuarantined is
-// maxCordonedPercentage or maxCordonedNodes.
+// initializeCircuitBreaker creates one circuit breaker. maxQuarantinedInWindow gives the bound percentage or maxNodes
+// of fault-quarantine, and maxQuarantined gives maxCordonedPercentage or maxCordonedNodes. The stage does not support
+// match, or the cursor CREATE. It ports initializeCircuitBreaker of fault-quarantine.
 func initializeCircuitBreaker(ctx context.Context, policy string, cb v1alpha1.CircuitBreaker,
 	k8sClient *breaker.Client, namespace string) (namedBreaker, error) {
 	if cb.Match != nil {
@@ -119,8 +116,8 @@ func initializeCircuitBreaker(ctx context.Context, policy string, cb v1alpha1.Ci
 		return namedBreaker{}, fmt.Errorf("failed to initialize circuit breaker: %w", err)
 	}
 
-	// The cursor CREATE asks fault-quarantine for a new report of each open fault after a reset. The Incidents keep no
-	// reports, so the quarantine stage only resumes with the failures that are open.
+	// After a reset, the cursor CREATE makes fault-quarantine read the events again. The Incidents keep no events, so
+	// the stage supports only RESUME.
 	mode, err := b.GetCursorMode(ctx)
 	if err != nil {
 		return namedBreaker{}, fmt.Errorf("failed to read cursor mode: %w", err)
@@ -137,8 +134,7 @@ func initializeCircuitBreaker(ctx context.Context, policy string, cb v1alpha1.Ci
 // defaultWindow is the window of a breaker with no window: the default of the CRD, and of fault-quarantine.
 const defaultWindow = 5 * time.Minute
 
-// limit returns a limit of a breaker as a percentage or as a number of nodes, for the bounds of fault-quarantine. An
-// unset limit gives neither.
+// limit returns a limit of a breaker as a percentage or as a number of nodes. An unset limit gives zero for both.
 func limit(value *intstr.IntOrString) (percentage float64, nodes int, err error) {
 	switch {
 	case value == nil:
@@ -160,10 +156,10 @@ func limit(value *intstr.IntOrString) (percentage float64, nodes int, err error)
 	}
 }
 
-// breakerStops reports whether the steps that change a quarantine wait (breakerStops of fault-quarantine): the start
-// or the growth of a quarantine, and its release. They wait while a circuit breaker is tripped, or when the state of a
-// breaker cannot be read, which fails closed. Each breaker is checked, so each records its own trip. A tripped breaker
-// gets no requeue: a reset restarts the controller, and its first list of the Incidents queues every node.
+// breakerStops reports whether the steps that change a quarantine must wait: the start, the growth and the release.
+// They wait while a circuit breaker is TRIPPED, and when the check of a breaker fails. The method checks each breaker,
+// so each breaker records its own trip. A tripped breaker gets no requeue: after a reset, the controller restarts and
+// queues each Incident. It ports breakerStops of fault-quarantine.
 func (r *Reconciler) breakerStops(ctx context.Context) (bool, error) {
 	var tripped []string
 
@@ -189,8 +185,8 @@ func (r *Reconciler) breakerStops(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// recordCordonEvent records the quarantine of a node in the window of each breaker
-// (recordCordonEventInCircuitBreaker of fault-quarantine). The window counts each node once.
+// recordCordonEvent records the quarantine of a node in the window of each breaker. The window counts each node once.
+// It ports recordCordonEventInCircuitBreaker of fault-quarantine.
 func (r *Reconciler) recordCordonEvent(nodeName string) {
 	for _, cb := range r.breakers {
 		cb.AddCordonEvent(nodeName)

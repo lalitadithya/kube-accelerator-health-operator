@@ -1,13 +1,11 @@
 package controller
 
-// This file is the validation of a node after its failures are resolved, the Revalidate step of the design document.
-// It is the post-remediation validation of the fault-quarantine of NVSentinel: triggerValidationOnUnquarantine and
-// createValidationRequestIfRequested of reconciler.go create the ValidationRequest when the last failure of the
-// quarantine session recovers after a full drain, with the tests of every failure of the session. The quarantine stage
-// keeps the tests in the quarantine section, as fault-quarantine keeps them in the validation annotation of the Node.
-// The revalidation section of the status of the Incident records the ValidationRequest, and the condition Revalidated
-// reports the validation. The quarantine stage, not the lifecycle stage, then lifts the quarantine (see release.go of
-// the quarantine controller).
+// This file validates a node after its failures are resolved: the Revalidate step of the design document. It ports the
+// post-remediation validation of fault-quarantine: triggerValidationOnUnquarantine and
+// createValidationRequestIfRequested. The quarantine stage keeps the tests in the quarantine section, in place of the
+// validation annotation of the Node. The revalidation section and the condition Revalidated record the
+// ValidationRequest and its outcome. Then the quarantine stage, not the lifecycle stage, lifts the quarantine (see
+// release.go of the quarantine controller).
 
 import (
 	"context"
@@ -23,11 +21,9 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/revalidation"
 )
 
-// revalidate is step 5: the validation of a node whose failures are resolved. The condition Revalidated is the state of
-// the revalidation. A node with no condition gets its ValidationRequest, with the tests that its quarantine kept, and a
-// revalidation in progress reads its request. A revalidation that ended is final: the stage runs only the first step of
-// the recovery ladder yet, so a failed revalidation does not start the next step. The quarantine stage releases the
-// node of a resolved Incident when no ValidationRequest of the node is unfinished or failed.
+// revalidate is step 5: it validates a node whose failures are resolved. The condition Revalidated is the state of the
+// revalidation. A revalidation that ended is final: the stage runs only the first step of the recovery ladder yet, so a
+// failed revalidation does not start the next step.
 func (r *Reconciler) revalidate(ctx context.Context, incident *v1alpha1.Incident) (reconcile.Result, error) {
 	current := incident.Status.Revalidation
 
@@ -36,7 +32,7 @@ func (r *Reconciler) revalidate(ctx context.Context, incident *v1alpha1.Incident
 		// A revalidation that the end of an earlier quarantine cancelled runs again.
 		return r.createValidationRequestIfRequested(ctx, incident)
 	case v1alpha1.ReasonInProgress:
-		// The create records the section with the condition, in one write.
+		// The create writes the section with the condition, so a condition with no request needs the create.
 		if current == nil || current.Request == "" {
 			return r.createValidationRequestIfRequested(ctx, incident)
 		}
@@ -47,15 +43,11 @@ func (r *Reconciler) revalidate(ctx context.Context, incident *v1alpha1.Incident
 	}
 }
 
-// createValidationRequestIfRequested creates the ValidationRequest of the revalidation with the tests that the
-// quarantine kept (createValidationRequestIfRequested of fault-quarantine), and records it with the condition
-// Revalidated InProgress
-// in the one write of the pass. A node with no test, or whose drain did not move the pods of the whole node, gets no
-// request, as fault-quarantine creates no ValidationRequest for a session with no test, or with no full drain
-// (FetchValidationTestsFromQuarantineSession): the revalidation records Stopped, and the quarantine stage releases the
-// node. recheckBeforeCreate reads the Incident again before the create, as before the create of a RemediationRequest: a
-// node whose quarantine ended is not tested, because the design document runs a revalidation on a quarantined node
-// only.
+// createValidationRequestIfRequested creates the ValidationRequest with the tests that the quarantine kept, and records
+// Revalidated InProgress. A node with no test, or with no full drain, gets no request, as in
+// FetchValidationTestsFromQuarantineSession of fault-quarantine. The pass then records Stopped, and the quarantine
+// stage releases the node. Before the create, recheckBeforeCreate checks the Incident again: the design document
+// validates only a quarantined node.
 func (r *Reconciler) createValidationRequestIfRequested(ctx context.Context, incident *v1alpha1.Incident) (
 	reconcile.Result, error) {
 	logger := klog.FromContext(ctx)
@@ -113,12 +105,10 @@ func (r *Reconciler) createValidationRequestIfRequested(ctx context.Context, inc
 			strings.Join(tests, ", "))))
 }
 
-// advanceRevalidation reads the ValidationRequest of a revalidation in progress, as advanceRunning reads the
-// RemediationRequest of a remediation in progress. A request in progress waits: its next change queues the node. A
-// request that succeeded gives the condition Revalidated True. A request that failed gives the condition Revalidated
-// False with the reason Failed. A request that someone deleted gives the reason Stopped: the node gets no validation,
-// as the deletion of a request removes it from the validation session of the node in the lifecycle-manager. The design
-// document then tries the next step of the recovery ladder after a failure, which the stages do not do yet.
+// advanceRevalidation reads the ValidationRequest of a revalidation in progress, and records its end. A request that
+// someone deleted gives the reason Stopped, because the lifecycle-manager also removes a deleted request from the
+// validation session of the node. After a failure, the design document tries the next step of the recovery ladder,
+// which the stages do not do yet.
 func (r *Reconciler) advanceRevalidation(ctx context.Context, incident *v1alpha1.Incident,
 	current *v1alpha1.RevalidationStatus) error {
 	state, message, err := r.validations.State(ctx, incident, current.Request)

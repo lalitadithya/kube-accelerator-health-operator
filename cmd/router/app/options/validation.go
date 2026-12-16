@@ -4,7 +4,7 @@ import (
 	"fmt"
 )
 
-// Validate checks ServerRunOptions and return a slice of found errs.
+// Validate checks the options and returns every error that it finds.
 func (s CompletedOptions) Validate() []error {
 	var errs []error
 

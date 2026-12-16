@@ -11,33 +11,34 @@ import (
 	"k8s.io/klog/v2"
 )
 
-// Server serves the gRPC services of the router on the configured listener.
+// Server serves the gRPC services of the router on the listener of its
+// configuration.
 type Server struct {
 	grpcServer    *grpc.Server
 	secureServing *SecureServingInfo
 	stopTimeout   time.Duration
 }
 
-// RegisterService implements grpc.ServiceRegistrar, so that the services of
+// RegisterService implements [grpc.ServiceRegistrar], so that the services of
 // the router register on the server before it runs.
 func (s *Server) RegisterService(desc *grpc.ServiceDesc, impl any) {
 	s.grpcServer.RegisterService(desc, impl)
 }
 
-// preparedServer is a private wrapper that enforces a call of PrepareRun()
-// before Run can be invoked.
+// preparedServer is a private wrapper. It makes sure that PrepareRun runs
+// before Run.
 type preparedServer struct {
 	*Server
 }
 
-// PrepareRun does what has to happen after the services are registered and
-// before the server runs. Nothing has to happen yet.
+// PrepareRun does the work between the registration of the services and the
+// start of the server. No work is necessary yet.
 func (s *Server) PrepareRun() preparedServer {
 	return preparedServer{s}
 }
 
-// Run serves until ctx ends or the server fails, then shuts down in order. It
-// returns nil after a clean shutdown.
+// Run serves until ctx ends or the server fails. Then it shuts down in order.
+// It returns nil after a clean shutdown.
 func (s preparedServer) Run(ctx context.Context) error {
 	logger := klog.FromContext(ctx)
 
@@ -53,9 +54,9 @@ func (s preparedServer) Run(ctx context.Context) error {
 	g.Go(func() error {
 		logger.Info("gRPC server listening", "address", s.secureServing.Listener.Addr().String())
 
-		// Serve returns nil once Stop or GracefulStop has run, or
-		// ErrServerStopped when they ran first: the normal end of a shutdown,
-		// not an error.
+		// Serve returns nil after Stop or GracefulStop, or ErrServerStopped
+		// when they ran first. Both are the normal end of a shutdown, not an
+		// error.
 		if err := s.grpcServer.Serve(s.secureServing.Listener); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 			return fmt.Errorf("gRPC server: %w", err)
 		}
@@ -77,10 +78,10 @@ func (s preparedServer) Run(ctx context.Context) error {
 	return g.Wait()
 }
 
-// shutdown stops accepting, and lets requests in flight finish for a bounded
-// time. GracefulStop waits for every open connection; one wedged client would
-// otherwise block shutdown forever, so it is bounded. Stopping the server also
-// closes the listener.
+// shutdown stops new connections, and gives the requests in flight a limited
+// time to finish. GracefulStop waits for each open connection, so one client
+// that does not respond can block it forever. After the timeout, Stop closes
+// all the connections. Stop and GracefulStop also close the listener.
 func (s preparedServer) shutdown(ctx context.Context) {
 	done := make(chan struct{})
 

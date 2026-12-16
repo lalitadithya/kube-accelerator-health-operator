@@ -1,14 +1,11 @@
-# An Incident, as the router writes it from the reports about a node, with the
-# status that the stages of the pipeline report. The Incident is named after
-# the node. kubectl apply ignores the status.
+# An Incident, as the router writes it for the node gpu-node-17, with the status that the stages report. kubectl apply ignores the status.
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
 kind: Incident
 metadata:
   name: gpu-node-17
 spec:
   incidents:
-  # An open failure: a health check reported that a GPU fell off the bus, and
-  # suggested a reboot of the node.
+  # An open failure: a health check reported that a GPU fell off the bus, and suggested a reboot of the node.
   - type: NodeFailed
     status: "True"
     message: gpu-health-check reported DeviceFellOffBus
@@ -21,7 +18,7 @@ spec:
         action: REBOOT
       reasons:
       - DeviceFellOffBus
-  # A warning that the reporter has since resolved.
+  # A failure that the reporter resolved: its status is False.
   - type: NodeDegraded
     status: "False"
     message: Resolved

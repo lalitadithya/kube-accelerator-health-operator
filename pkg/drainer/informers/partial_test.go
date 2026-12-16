@@ -123,8 +123,8 @@ func createPartialPod(ctx context.Context, namespace string, p partialPod) strin
 	return nodeName
 }
 
-// expectPartialDrain finds the pods of a partial drain of device on the node of the row. A drain that cannot scope
-// itself fails with wantErr, and so does its timeout eviction: it waits instead of deleting no pod.
+// expectPartialDrain finds the pods of a partial drain of device on the node of the row. A drain that cannot find its
+// pods fails with wantErr. Its timeout eviction then waits, and does not force-delete.
 func expectPartialDrain(ctx context.Context, informers *Informers, namespace, nodeName string,
 	device v1alpha1.EntitySelector, wantErr string, wantPods int) {
 	failed := []v1alpha1.EntitySelector{device}
@@ -152,8 +152,8 @@ var _ = Describe("The pods of a partial drain", func() {
 	// The specs read the pods and the claims from the API server: with no cache, each read sees the last write.
 
 	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_DRAClaims_DetectsGPURequests
-	// The GPU-only drain of the table, with no failed device, is the podScope DevicePods of a DrainPolicy, which the
-	// drainer does not support yet: only the partial drain of GPU-1 is ported.
+	// The GPU-only drain of the table is the podScope DevicePods, which the drainer does not support yet. The specs
+	// port only the partial drain of GPU-1.
 	DescribeTable("of a GPU are the pods whose devices the annotation records, through a device plugin or DRA",
 		func(ctx SpecContext, p partialPod, wantErr string, wantPods int) {
 			namespace := createNamespace(ctx)
@@ -311,8 +311,7 @@ var _ = Describe("The pods of a partial drain", func() {
 	)
 
 	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_ConfiguredEntityType_UsesItsDevices
-	// The drain of the whole node with the GPU-only scope (podScope DevicePods) is not supported yet: only the partial
-	// drain of ACC-1 is ported.
+	// The drainer does not support the podScope DevicePods yet. The specs port only the partial drain of ACC-1.
 	DescribeTable("of a device of a configured kind are the pods whose devices of the kind the annotation records",
 		func(ctx SpecContext, p partialPod, wantErr string, wantPods int) {
 			namespace := createNamespace(ctx)

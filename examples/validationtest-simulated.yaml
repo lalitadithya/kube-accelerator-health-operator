@@ -1,4 +1,4 @@
-# A simulated dcgm-diag-test for the demo, which has no GPUs. The rule failed-nodes of remediationpolicy.yaml runs it on a node after its repair, and it passes at once. Apply it in place of the dcgm-diag-test of validationtest.yaml, not with it: both have the same name.
+# A simulated dcgm-diag-test that passes at once, for the demo, which has no real GPUs. Apply it in place of the dcgm-diag-test of validationtest.yaml, because both have the same name.
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
 kind: ValidationTest
 metadata:

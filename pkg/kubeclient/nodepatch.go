@@ -1,5 +1,7 @@
 package kubeclient
 
+// This file ports commons/pkg/kubeclient/nodepatch.go of NVSentinel.
+
 import (
 	"bytes"
 	"context"
@@ -20,25 +22,19 @@ import (
 	"k8s.io/client-go/util/retry"
 )
 
-// NodePatcher applies Node mutations with cache-aware retries.
-//
-// The zero value is ready to use.
+// NodePatcher writes changes to Nodes as merge patches. It retries a patch after a conflict or a transient failure.
+// It reads a Node from the API server when the cache does not show its last write yet. The zero value is ready to use.
 type NodePatcher struct {
-	pendingVersions sync.Map // map[string]string
+	pendingVersions sync.Map // node name to the resourceVersion that the cache must reach
 
-	// Versioned puts the resourceVersion of the Node that mutate saw in each
-	// patch, also in a patch that changes only labels or annotations. Such a
-	// patch then gets a conflict when the Node changed after that copy, also
-	// when someone deleted the Node and created it again with the same name,
-	// and mutate runs again on the Node from the API server. Set it before the
-	// first Patch.
+	// Versioned puts the resourceVersion of the Node that mutate saw in each patch, also in a patch of labels or
+	// annotations only. Such a patch gets a conflict when the Node changed after that copy, or when someone deleted and
+	// created the Node again. Set Versioned before the first Patch.
 	Versioned bool
 }
 
-// Patch applies mutate to a copy of cached and writes only the resulting diff.
-// cached may be nil when an informer is unavailable; in that case Patch reads the
-// current Node from the API server. A write not yet observed at cached's
-// ResourceVersion is also refreshed before the next mutation.
+// Patch runs mutate on a copy of the Node that Current returns, and writes only the difference as a merge patch. It
+// reports whether it wrote a change. After a conflict, Patch reads the Node from the API server and runs mutate again.
 func (p *NodePatcher) Patch(
 	ctx context.Context,
 	nodes typedcorev1.NodeInterface,
@@ -87,8 +83,8 @@ func (p *NodePatcher) Patch(
 			}
 
 			current = refreshed
-			// A previous attempt can land and lose its response. If the retry is a
-			// no-op, this GET is the only confirmation of the resulting node version.
+			// An earlier attempt can land and lose its response. When the retry has nothing to write, only this read
+			// confirms the version of the Node.
 			p.pendingVersions.Store(nodeName, refreshed.ResourceVersion)
 
 			return fmt.Errorf("patch node %q: %w", nodeName, patchErr)
@@ -103,16 +99,12 @@ func (p *NodePatcher) Patch(
 	return changed, nil
 }
 
-// Current returns cached unless the patcher needs to confirm that the cache
-// has observed its last patch or conflict refresh. It reads the API server if
-// the versions differ or cached is nil.
+// Current returns cached, unless the patcher needs to confirm that the cache shows its last patch, or its read after a
+// conflict. Then, and for a nil cached, it reads the Node from the API server.
 //
-// Use it to decide from a Node that this patcher may have just written. An
-// informer delivers that write only some time after the write returns, and a
-// decision from the older copy acts on a state that the write already changed.
-// Callers that share a patcher must serialize taking the cache snapshot and
-// calling Current or Patch for the same node. A newer snapshot can acknowledge
-// the pending version and make an earlier snapshot stale.
+// Use Current to decide from a Node that the patcher can have just written: the informer shows a write some time after
+// it returns. Callers that share a patcher must serialize, for one node, the read of the cache and the call of Current
+// or Patch. A newer read of the cache can confirm the pending version, and so make an earlier read stale.
 func (p *NodePatcher) Current(
 	ctx context.Context,
 	nodes typedcorev1.NodeInterface,
@@ -167,8 +159,8 @@ func (p *NodePatcher) currentNode(
 		return nil, fmt.Errorf("refresh node %q while pending write is not in cache: %w", nodeName, err)
 	}
 
-	// Another writer can advance the node past the recorded version before
-	// the next cache read. Matching the live version also confirms catch-up.
+	// Another writer can move the node past the recorded version before the next read of the cache. A cache at the live
+	// version has also caught up.
 	if cacheAtVersion(cached, current.ResourceVersion) {
 		p.pendingVersions.CompareAndDelete(nodeName, writtenVersionValue)
 	}
@@ -176,8 +168,8 @@ func (p *NodePatcher) currentNode(
 	return current, nil
 }
 
-// mergePatch returns NodeMergePatch of original and modified. With Versioned,
-// a patch that is not nil also carries the resourceVersion of original.
+// mergePatch returns NodeMergePatch of original and modified. With Versioned, a patch that is not nil also carries the
+// resourceVersion of original.
 func (p *NodePatcher) mergePatch(original, modified *v1.Node) ([]byte, error) {
 	patch, err := NodeMergePatch(original, modified)
 	if err != nil || patch == nil || !p.Versioned {
@@ -207,13 +199,12 @@ func cacheAtVersion(cached *v1.Node, version string) bool {
 	return cached != nil && version != "" && cached.ResourceVersion == version
 }
 
-// RetryNodePatch retries fn until it succeeds, exhausts the backoff, or fails
-// for a non-retryable reason.
+// RetryNodePatch runs fn until it succeeds, fails for a reason that is not retryable, or uses all the steps of the
+// backoff.
 //
-// retry.OnError replaces a context cancellation or timeout with the last
-// retryable error, which is nil when the attempt failed for a non-retryable
-// reason. Reporting fn's own error keeps a cancelled attempt from looking like
-// a completed one, so callers never continue with an unwritten result.
+// [retry.OnError] returns the last retryable error in place of the error of a cancelled or expired context, and that
+// error can be nil. RetryNodePatch then returns the error of fn, so that a cancelled attempt does not look like a
+// completed write.
 func RetryNodePatch(fn func() error) error {
 	var lastErr error
 
@@ -230,6 +221,7 @@ func RetryNodePatch(fn func() error) error {
 	return err
 }
 
+// NodePatchBackoff returns the backoff of [RetryNodePatch].
 func NodePatchBackoff() wait.Backoff {
 	return wait.Backoff{
 		Steps:    10,
@@ -239,16 +231,13 @@ func NodePatchBackoff() wait.Backoff {
 	}
 }
 
-// IsRetryableNodePatchError reports whether a node read or patch that failed
-// with err is worth another attempt.
+// IsRetryableNodePatchError reports whether a Node read or patch that failed with err can succeed at another attempt.
+// That includes a request that lost its connection, for example when the API server restarts or a load balancer drops
+// it.
 //
-// That includes a request whose connection failed before the response came
-// back, as when the API server restarts or a load balancer drops connections.
-// client-go retries those only for reads, because a write may have landed
-// anyway. Sending a node patch again is safe: a merge patch applied twice
-// leaves the node as one does, and a taint or cordon change carries the
-// resourceVersion it was computed from, so if the first write landed the retry
-// gets a conflict and the node is read again.
+// client-go retries such a request only for a read, because a write can land anyway. A Node patch can run again: a
+// merge patch that lands twice has the effect of one. A change of taints or of the cordon carries the resourceVersion
+// of the Node that mutate saw. So the retry of a landed write gets a conflict, and Patch reads the Node again.
 func IsRetryableNodePatchError(err error) bool {
 	return errors.IsConflict(err) ||
 		errors.IsServerTimeout(err) ||
@@ -261,16 +250,12 @@ func IsRetryableNodePatchError(err error) bool {
 		utilnet.IsConnectionRefused(err)
 }
 
-// NodeMergePatch builds an RFC 7386 JSON merge patch carrying differences in labels,
-// annotations, taints, and unschedulable state. It returns a nil patch when the two
-// nodes already agree, so callers can skip a no-op write.
+// NodeMergePatch returns an RFC 7386 JSON merge patch of the changes to labels, annotations, taints, and unschedulable.
+// It returns a nil patch when the two Nodes agree, so callers can skip the write.
 //
-// CreateTwoWayMergePatch compares projections containing only the fields this helper
-// supports. Excluding every other field from both inputs ensures an informer
-// projection cannot patch its gaps back over the live object.
-//
-// Taints are emitted only when the caller changed them. A projected Node whose Spec
-// is empty on both sides therefore cannot erase taints from the real object.
+// The diff compares only these fields of the two Nodes, so an informer projection cannot patch its gaps over the live
+// Node. The patch carries the taints only when the caller changed them, so the empty spec of a projection cannot erase
+// them.
 func NodeMergePatch(original, modified *v1.Node) ([]byte, error) {
 	originalProjection := projectNodePatchableFields(original)
 	modifiedProjection := projectNodePatchableFields(modified)
@@ -278,13 +263,12 @@ func NodeMergePatch(original, modified *v1.Node) ([]byte, error) {
 	specChanged := !reflect.DeepEqual(original.Spec.Taints, modified.Spec.Taints) ||
 		original.Spec.Unschedulable != modified.Spec.Unschedulable
 	if specChanged {
-		// Lists in spec, such as taints, are replaced wholesale. ResourceVersion
-		// prevents a stale list from overwriting a concurrent update.
+		// A merge patch replaces a list, such as the taints, as a whole. The resourceVersion makes the API server refuse
+		// a patch that comes from a stale list.
 		modifiedProjection.ResourceVersion = original.ResourceVersion
 	}
 
-	// A map either side carries is kept on both, so that emptying it diffs entry
-	// by entry. A map neither side carries stays absent from both.
+	// A map that one side carries stays on both sides (see patchProjectionJSON).
 	keepMaps := map[string]bool{
 		"labels":      original.Labels != nil || modified.Labels != nil,
 		"annotations": original.Annotations != nil || modified.Annotations != nil,
@@ -312,21 +296,12 @@ func NodeMergePatch(original, modified *v1.Node) ([]byte, error) {
 	return patch, nil
 }
 
-// patchProjectionJSON marshals a projection, keeping the named metadata maps in
-// the document even when they are empty.
+// patchProjectionJSON marshals a projection, and keeps the metadata maps that keepMaps names, also when they are empty.
 //
-// ObjectMeta tags both maps omitempty, so a map emptied of its last entry
-// marshals away exactly as an unset field does. CreateTwoWayMergePatch cannot
-// tell the two apart, and reads the empty map as a field the caller removed: it
-// emits "labels": null, which deletes every label on the live node rather than
-// the entries the caller deleted. The live node holds labels the projection
-// never had — hostname, zone, instance type — so that is unrecoverable.
-//
-// Keeping the key present on both sides of the diff makes the removal per
-// entry. The caller decides which maps to keep, because a map neither side
-// carries has to stay absent from both: materialising it on one side alone
-// would patch an empty map onto a node that has none, which writes nothing but
-// costs a request.
+// ObjectMeta tags both maps omitempty, so an empty map marshals as an absent field. CreateTwoWayMergePatch takes that
+// for a removed map, and emits "labels": null, which deletes every label of the live Node. That also deletes labels
+// that the projection never had, such as the hostname and the zone. A map that both sides carry gives a removal per
+// entry instead. A map that no side carries stays absent: on one side only, it costs a request that writes nothing.
 func patchProjectionJSON(projection *v1.Node, keepMaps map[string]bool) ([]byte, error) {
 	raw, err := json.Marshal(projection)
 	if err != nil {
@@ -360,8 +335,8 @@ func patchProjectionJSON(projection *v1.Node, keepMaps map[string]bool) ([]byte,
 	return json.Marshal(document)
 }
 
-// projectNodePatchableFields restricts patch generation to the Node fields this
-// helper intentionally supports, preventing callbacks from patching unrelated fields.
+// projectNodePatchableFields returns a Node with only the fields that a patch can change, so that mutate cannot patch
+// other fields.
 func projectNodePatchableFields(node *v1.Node) *v1.Node {
 	return &v1.Node{
 		Labels:      node.Labels,

@@ -1,21 +1,25 @@
 // Command health-check-client is a health check for the development
-// environment. It runs on each worker node as a DaemonSet, watches an
-// annotation of its node, and reports the incident in it to the router each
-// time the annotation changes.
+// environment. A DaemonSet runs it on each worker node. It watches an
+// annotation of its node, and reports the incident in the annotation to the
+// router after each change.
 //
-// The annotation holds one Incident of the IncidentServiceV1 API as JSON, for
-// example:
+// The annotation holds one `Incident` message of the IncidentServiceV1 API, as
+// JSON. This example reports a node fault:
 //
-//	kubectl annotate node accelerator-health-worker --overwrite \
-//	  health-check-client/incident='{"reason":"DeviceFellOffBus","status":"CRITICAL","recoveryLadder":[{"scope":"NODE","suggestedAction":"REBOOT"}]}'
+//	kubectl annotate node accelerator-health-worker --overwrite health-check-client/incident='{
+//	  "reason": "DeviceFellOffBus", "status": "CRITICAL",
+//	  "recoveryLadder": [{"scope": "NODE", "suggestedAction": "REBOOT"}]}'
 //
-// An incident without an agent is reported with the agent health-check-client,
-// and an incident without an impact as a fault of the node: the impact has the
-// component kind node, and its identifier and node are the node name. A device
-// fault names the device and the node that has it in the impact, for example:
+// When the incident has no agent, the client sets the agent
+// health-check-client. When the incident has no impact, the client reports a
+// fault of the node: the impact has the component kind node, and the node name
+// as identifier and as node. The impact of a device fault names the device and
+// the node that has it:
 //
-//	kubectl annotate node accelerator-health-worker2 --overwrite \
-//	  health-check-client/incident='{"reason":"GpuDoubleBitEccError","status":"CRITICAL","impact":{"scope":"DEVICE","componentKind":"GPU","id":"gpu-1a2b","node":"accelerator-health-worker2"},"recoveryLadder":[{"scope":"DEVICE","suggestedAction":"COMPONENT_RESET"}]}'
+//	kubectl annotate node accelerator-health-worker2 --overwrite health-check-client/incident='{
+//	  "reason": "GpuDoubleBitEccError", "status": "CRITICAL",
+//	  "impact": {"scope": "DEVICE", "componentKind": "GPU", "id": "gpu-1a2b", "node": "accelerator-health-worker2"},
+//	  "recoveryLadder": [{"scope": "DEVICE", "suggestedAction": "COMPONENT_RESET"}]}'
 package main
 
 import (
@@ -47,11 +51,12 @@ func main() {
 	klog.InitFlags(nil)
 
 	nodeName := flag.String("node-name", os.Getenv("NODE_NAME"),
-		"The node whose annotation is reported. Defaults to $NODE_NAME.")
+		"The node of the annotation. The default is $NODE_NAME.")
 	annotation := flag.String("annotation", "health-check-client/incident",
 		"The node annotation that holds the incident, as JSON.")
 	routerAddress := flag.String("router-address", "router.kube-accelerator-health-operator.svc:50051",
 		"The address of the incident gRPC API of the router.")
+
 	flag.Parse()
 
 	defer klog.Flush()
@@ -73,7 +78,7 @@ func main() {
 	if err != nil {
 		klog.Fatalf("Failed to create the router client: %v", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	r := &reporter{
 		node:       *nodeName,
@@ -81,8 +86,8 @@ func main() {
 		router:     incidentv1.NewIncidentServiceV1Client(conn),
 	}
 
-	// Watch only this node. The resync calls the handler again every 30
-	// seconds, so a report that failed is retried.
+	// The informer watches only this node. Its resync calls the handler again
+	// every 30 seconds, so the client sends a failed report again.
 	factory := informers.NewSharedInformerFactoryWithOptions(kubernetes.NewForConfigOrDie(config), 30*time.Second,
 		informers.WithTweakListOptions(func(options *metav1.ListOptions) {
 			options.FieldSelector = fields.OneTermEqualSelector("metadata.name", *nodeName).String()
@@ -110,8 +115,8 @@ type reporter struct {
 	annotation string
 	router     incidentv1.IncidentServiceV1Client
 
-	// reported is the annotation value that was last reported, or that does
-	// not hold an incident, so that each value is handled once.
+	// reported is the last annotation value that the client reported, or that
+	// holds no incident. The client handles each value once.
 	reported string
 }
 
@@ -123,8 +128,8 @@ func (r *reporter) report(ctx context.Context, obj any) {
 
 	value := node.Annotations[r.annotation]
 	if value == "" {
-		// The annotation was removed: the same value is reported again when
-		// it comes back.
+		// The annotation is gone. When the same value comes back, the client
+		// reports it again.
 		r.reported = ""
 		return
 	}

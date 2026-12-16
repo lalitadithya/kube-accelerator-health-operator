@@ -107,9 +107,8 @@ var _ = Describe("The names of the test groups and of the test resources", func(
 var _ = Describe("The test resource of an example ValidationTest", func() {
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider_test.go: chart k8s-job-template.yaml renders a Job that the API server accepts and that tolerates every NoExecute taint
 	// The ValidationTests of examples/validationtest.yaml stand for the default templates of the chart of NVSentinel.
-	// A deliberate difference: the core binds the pod to its node with nodeName in place of a toleration of the cordon
-	// taint, so the scheduler does not place the pod, and NoSchedule taints such as the cordon do not keep it off the
-	// node.
+	// A deliberate difference: the controller binds the pod to its node with nodeName, in place of a toleration of the
+	// cordon taint.
 	DescribeTable("renders a resource that the API server accepts and that tolerates every NoExecute taint",
 		func(ctx SpecContext, testName string) {
 			namespace := "render-" + utilrand.String(6)

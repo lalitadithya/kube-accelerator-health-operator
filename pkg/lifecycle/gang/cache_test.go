@@ -138,7 +138,7 @@ var _ = Describe("The Pod cache of the gang controller", func() {
 	})
 
 	// NVSentinel: preflight/pkg/controller/gang_controller_test.go: TestGangController_Reconcile/pod not belonging to gang is skipped
-	// The gang controller skips a pod that is not in a gang before a pass: its predicate does not queue it.
+	// The predicate skips the pod, so no pass runs.
 	It("does not queue a pod that is not in a gang", func() {
 		p := podIPChangedPredicate()
 		Expect(p.Create(event.CreateEvent{Object: transformed(plainPod("regular-pod", "default", "10.0.0.2"))})).

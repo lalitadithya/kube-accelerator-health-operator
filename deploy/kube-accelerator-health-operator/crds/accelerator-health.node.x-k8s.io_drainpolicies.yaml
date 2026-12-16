@@ -23,20 +23,19 @@ spec:
       openAPIV3Schema:
         description: |-
           DrainPolicy decides how the workloads leave a quarantined node before the
-          core remediates it. It holds the configuration of the node-drainer of
+          core remediates it. It holds the configuration of node-drainer of
           NVSentinel.
 
-          Among the rules of every DrainPolicy, the rule with the highest priority that
-          matches the node decides its drain. For equal priorities, the first rule by
-          the name of its policy and its place in the policy wins. The core decides
-          when the drain starts, and the decision holds until the drain ends. When no
-          rule matches, or the rule that matches has no pod policy, the core does not
-          drain the node and does not remediate it: the node stays quarantined.
+          Of the rules of all the DrainPolicies, the rule with the highest priority
+          that matches the node decides its drain. For equal priorities, the first
+          rule wins, in the order of the policy names and of the rules in each policy.
+          The decision holds until the drain ends. When no rule matches, or the rule
+          has no pod policy, the core does not drain or remediate the node. The node
+          stays quarantined.
 
-          The core never moves the pods of DaemonSets, nor mirror pods, and it does not
-          wait for a pod that has not been ready for 5 minutes. When the recovery of
-          the Incident is at the scope of a device, the drain moves only the pods that
-          use the device.
+          The core never moves the pods of DaemonSets or mirror pods. It does not wait
+          for a pod that is not ready for more than 5 minutes. For a recovery at the
+          scope of a device, the drain moves only the pods that use the device.
         properties:
           apiVersion:
             description: |-
@@ -75,10 +74,10 @@ spec:
                             properties:
                               expression:
                                 description: |-
-                                  Expression is a CEL expression that returns a bool, for example
-                                  incident.type == 'NodeFailed'. A rule that reads a missing label or
-                                  field fails, so test for it first, for example
-                                  'example.com/pool' in node.metadata.labels.
+                                  Expression is a CEL expression that returns a bool, such as
+                                  `incident.type == 'NodeFailed'`. An expression that reads a label or a
+                                  field that does not exist fails. Test for it first, such as with
+                                  `'example.com/pool' in node.metadata.labels`.
                                 maxLength: 4096
                                 minLength: 1
                                 type: string
@@ -92,9 +91,9 @@ spec:
                                 type: string
                               namespace:
                                 description: |-
-                                  Namespace is a glob of the namespaces of the pods that a Pod rule
-                                  reads, such as team-* or *. With no namespace, the rule reads the pods
-                                  of every namespace.
+                                  Namespace is a glob pattern of the namespaces of the pods that a Pod
+                                  rule reads, such as `team-*`. With no namespace, the rule reads the pods
+                                  of all the namespaces.
                                 maxLength: 253
                                 type: string
                             required:
@@ -116,10 +115,10 @@ spec:
                             properties:
                               expression:
                                 description: |-
-                                  Expression is a CEL expression that returns a bool, for example
-                                  incident.type == 'NodeFailed'. A rule that reads a missing label or
-                                  field fails, so test for it first, for example
-                                  'example.com/pool' in node.metadata.labels.
+                                  Expression is a CEL expression that returns a bool, such as
+                                  `incident.type == 'NodeFailed'`. An expression that reads a label or a
+                                  field that does not exist fails. Test for it first, such as with
+                                  `'example.com/pool' in node.metadata.labels`.
                                 maxLength: 4096
                                 minLength: 1
                                 type: string
@@ -133,9 +132,9 @@ spec:
                                 type: string
                               namespace:
                                 description: |-
-                                  Namespace is a glob of the namespaces of the pods that a Pod rule
-                                  reads, such as team-* or *. With no namespace, the rule reads the pods
-                                  of every namespace.
+                                  Namespace is a glob pattern of the namespaces of the pods that a Pod
+                                  rule reads, such as `team-*`. With no namespace, the rule reads the pods
+                                  of all the namespaces.
                                 maxLength: 253
                                 type: string
                             required:
@@ -183,7 +182,8 @@ spec:
                           namespaces:
                             description: |-
                               Namespaces are glob patterns of the namespaces of the pods, such as
-                              training-*. Empty selects every namespace.
+                              `training-*`. With no namespace, the pod policy selects all the
+                              namespaces.
                             items:
                               maxLength: 63
                               minLength: 1
@@ -251,8 +251,8 @@ spec:
                             x-kubernetes-map-type: atomic
                           timeout:
                             description: |-
-                              Timeout is how long DeleteAfterTimeout waits, from the start of the
-                              drain, before it deletes the pods that are left.
+                              Timeout is how long DeleteAfterTimeout waits before it deletes the pods
+                              that are left, from the start of the drain. It is at least 1m.
                             type: string
                             x-kubernetes-validations:
                             - message: must be at least 1m
@@ -270,8 +270,9 @@ spec:
                       x-kubernetes-list-type: atomic
                     podScope:
                       default: All
-                      description: PodScope is which pods a drain of the whole node
-                        moves.
+                      description: |-
+                        PodScope is which pods a drain of the whole node moves. The default is
+                        All.
                       enum:
                       - All
                       - DevicePods

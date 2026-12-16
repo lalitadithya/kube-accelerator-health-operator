@@ -32,8 +32,8 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/validation"
 )
 
-// gracefulShutdownTimeout bounds the wait for the reconciles in flight at
-// shutdown. The termination grace period of the pod leaves margin over it.
+// gracefulShutdownTimeout is the longest wait for the reconciles in flight at
+// shutdown. The termination grace period of the pod must be longer.
 const gracefulShutdownTimeout = 20 * time.Second
 
 // Config is the configuration of the lifecycle controller.
@@ -69,13 +69,14 @@ type completedConfig struct {
 	TestCache cache.Cache
 }
 
-// CompletedConfig is a Config that Complete has filled in.
+// CompletedConfig is the Config after Complete.
 type CompletedConfig struct {
-	// Embed a private pointer that cannot be instantiated outside of this package.
+	// Only this package can create the private pointer, so a CompletedConfig
+	// comes from Complete.
 	*completedConfig
 }
 
-// Complete fills in the fields that are not set.
+// Complete fills in the fields that have no value.
 func (c *Config) Complete() (CompletedConfig, error) {
 	return CompletedConfig{&completedConfig{
 		Options: c.Options,
@@ -90,11 +91,11 @@ func (c *Config) Complete() (CompletedConfig, error) {
 	}}, nil
 }
 
-// NewConfig creates all the resources for running the lifecycle controller,
-// but runs none of them: the manager, with its client, its cache and its
-// endpoints, the webhook server, and the cache of the resources of the tests.
-// It reads the ValidationTests, once, and fails when a test is not correct,
-// so that the controller does not start with a test that it cannot read.
+// NewConfig creates the resources of the lifecycle controller, but runs none
+// of them. They are the manager, with its client, its cache and its endpoints,
+// the webhook server, and the cache of the resources of the tests. It reads the
+// ValidationTests once. It fails when a test is not correct, so that the
+// controller does not start with a test that it cannot read.
 func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, error) {
 	restConfig, err := restConfig(opts.Kubeconfig)
 	if err != nil {
@@ -120,67 +121,15 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 		}
 	}
 
-	leaderElection := opts.LeaderElection
-	shutdownTimeout := gracefulShutdownTimeout
-
-	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
-		Scheme: scheme,
-		// Only the API server reads the managed fields, so the informers drop
-		// them. The pods keep only what the gang controller reads.
-		Cache: cache.Options{
-			DefaultTransform: cache.TransformStripManagedFields(),
-			ByObject: map[client.Object]cache.ByObject{
-				&corev1.Pod{}: {Transform: gang.TransformPod()},
-			},
-		},
-		Metrics: metricsserver.Options{
-			BindAddress: opts.MetricsBindAddress,
-		},
-		HealthProbeBindAddress: opts.HealthProbeBindAddress,
-		// The manager starts the webhook server only when a webhook is
-		// registered on it, on every replica.
-		WebhookServer:              webhookServer,
-		LeaderElection:             leaderElection.LeaderElect,
-		LeaderElectionResourceLock: leaderElection.ResourceLock,
-		LeaderElectionID:           leaderElection.ResourceName,
-		LeaderElectionNamespace:    leaderElection.ResourceNamespace,
-		LeaseDuration:              &leaderElection.LeaseDuration.Duration,
-		RenewDeadline:              &leaderElection.RenewDeadline.Duration,
-		RetryPeriod:                &leaderElection.RetryPeriod.Duration,
-		// The process exits when the manager stops, so the leader gives up
-		// the lease at once, and another replica does not wait for it to
-		// expire.
-		LeaderElectionReleaseOnCancel: true,
-		GracefulShutdownTimeout:       &shutdownTimeout,
-	})
+	mgr, err := newManager(restConfig, scheme, opts, webhookServer, certWatcher)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create the manager: %w", err)
-	}
-
-	if err := mgr.AddHealthzCheck("ping", healthz.Ping); err != nil {
-		return nil, fmt.Errorf("failed to add the health check: %w", err)
-	}
-
-	if err := mgr.AddReadyzCheck("informers", informersSynced(mgr.GetCache())); err != nil {
-		return nil, fmt.Errorf("failed to add the readiness check: %w", err)
-	}
-
-	if webhookServer != nil {
-		if certWatcher != nil {
-			if err := mgr.Add(certWatcher); err != nil {
-				return nil, fmt.Errorf("failed to add the watcher of the webhook certificate: %w", err)
-			}
-		}
-
-		if err := mgr.AddReadyzCheck("webhook", webhookServer.StartedChecker()); err != nil {
-			return nil, fmt.Errorf("failed to add the readiness check of the webhook server: %w", err)
-		}
+		return nil, err
 	}
 
 	// The validation controller creates the resources of the tests in one
-	// namespace, so their informers watch only that namespace. They are in a
-	// cache of their own because the cache of the manager watches the pods of
-	// all namespaces, with only the fields that the gang controller reads.
+	// namespace, so their informers watch only that namespace. They have a
+	// cache of their own. The cache of the manager watches the pods of all
+	// namespaces, but with only the fields that the gang controller reads.
 	testCache, err := cache.New(restConfig, cache.Options{
 		HTTPClient:        mgr.GetHTTPClient(),
 		Scheme:            scheme,
@@ -210,12 +159,77 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 	}, nil
 }
 
-// newWebhookServer returns the webhook server of serving. It serves the
-// certificate of --webhook-tls-cert-file, and reloads it when it changes, or
-// else a self-signed certificate for localhost, as the core components do
-// without a serving certificate. It returns the watcher of the certificate
-// file, which the manager runs, or nil. The server does not offer HTTP/2, as
-// the webhook servers of controller-runtime do by default.
+// newManager creates the manager and its health and readiness checks. With a
+// webhook server, it also adds the watcher of the certificate, when there is
+// one, and the readiness check of the webhook server.
+func newManager(restConfig *rest.Config, scheme *runtime.Scheme, opts options.CompletedOptions,
+	webhookServer webhook.Server, certWatcher *certwatcher.CertWatcher) (ctrl.Manager, error) {
+	leaderElection := opts.LeaderElection
+	shutdownTimeout := gracefulShutdownTimeout
+
+	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
+		Scheme: scheme,
+		// Only the API server reads the managed fields, so the informers drop
+		// them. The pods keep only what the gang controller reads.
+		Cache: cache.Options{
+			DefaultTransform: cache.TransformStripManagedFields(),
+			ByObject: map[client.Object]cache.ByObject{
+				&corev1.Pod{}: {Transform: gang.TransformPod()},
+			},
+		},
+		Metrics: metricsserver.Options{
+			BindAddress: opts.MetricsBindAddress,
+		},
+		HealthProbeBindAddress: opts.HealthProbeBindAddress,
+		// The manager starts the webhook server on each replica, but only when
+		// the server has a webhook.
+		WebhookServer:              webhookServer,
+		LeaderElection:             leaderElection.LeaderElect,
+		LeaderElectionResourceLock: leaderElection.ResourceLock,
+		LeaderElectionID:           leaderElection.ResourceName,
+		LeaderElectionNamespace:    leaderElection.ResourceNamespace,
+		LeaseDuration:              &leaderElection.LeaseDuration.Duration,
+		RenewDeadline:              &leaderElection.RenewDeadline.Duration,
+		RetryPeriod:                &leaderElection.RetryPeriod.Duration,
+		// The process ends when the manager stops. Thus the leader releases
+		// the lease at once, and another replica does not wait for it to
+		// expire.
+		LeaderElectionReleaseOnCancel: true,
+		GracefulShutdownTimeout:       &shutdownTimeout,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create the manager: %w", err)
+	}
+
+	if err := mgr.AddHealthzCheck("ping", healthz.Ping); err != nil {
+		return nil, fmt.Errorf("failed to add the health check: %w", err)
+	}
+
+	if err := mgr.AddReadyzCheck("informers", informersSynced(mgr.GetCache())); err != nil {
+		return nil, fmt.Errorf("failed to add the readiness check: %w", err)
+	}
+
+	if webhookServer != nil {
+		if certWatcher != nil {
+			if err := mgr.Add(certWatcher); err != nil {
+				return nil, fmt.Errorf("failed to add the watcher of the webhook certificate: %w", err)
+			}
+		}
+
+		if err := mgr.AddReadyzCheck("webhook", webhookServer.StartedChecker()); err != nil {
+			return nil, fmt.Errorf("failed to add the readiness check of the webhook server: %w", err)
+		}
+	}
+
+	return mgr, nil
+}
+
+// newWebhookServer returns the webhook server of the options in `serving`. It
+// serves the certificate of --webhook-tls-cert-file, and loads it again when it
+// changes. Without that file, it serves a self-signed certificate for
+// localhost, as the core components do. It also returns the watcher of the
+// certificate file, which the manager runs, or nil. The server does not offer
+// HTTP/2, the same as the default webhook server of controller-runtime.
 func newWebhookServer(serving *options.WebhookServingOptions) (webhook.Server, *certwatcher.CertWatcher, error) {
 	minVersion, err := cliflag.TLSVersion(serving.MinTLSVersion)
 	if err != nil {
@@ -264,7 +278,7 @@ func newWebhookServer(serving *options.WebhookServingOptions) (webhook.Server, *
 	}), watcher, nil
 }
 
-// selfSignedCertificate generates a self-signed certificate for localhost.
+// selfSignedCertificate creates a self-signed certificate for localhost.
 func selfSignedCertificate() (*tls.Certificate, error) {
 	certPEM, keyPEM, err := certutil.GenerateSelfSignedCertKey("localhost", []net.IP{net.ParseIP("127.0.0.1")}, nil)
 	if err != nil {
@@ -279,7 +293,7 @@ func selfSignedCertificate() (*tls.Certificate, error) {
 	return &certificate, nil
 }
 
-// informersSynced is a readiness check that passes once the informers of c,
+// informersSynced is a readiness check. It passes when the informers of c,
 // such as the informer of the ValidationRequests, hold the objects of the API
 // server.
 func informersSynced(c cache.Cache) healthz.Checker {
@@ -296,8 +310,8 @@ func informersSynced(c cache.Cache) healthz.Checker {
 }
 
 // restConfig returns the configuration of the client of the API server: the
-// in-cluster configuration, or the kubeconfig file when one is given. It never
-// falls back to the default kubeconfig of the user.
+// kubeconfig file, or the in-cluster configuration when kubeconfig is empty. It
+// never uses the default kubeconfig of the user.
 func restConfig(kubeconfig string) (*rest.Config, error) {
 	if kubeconfig == "" {
 		config, err := rest.InClusterConfig()

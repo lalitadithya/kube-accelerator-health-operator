@@ -1,6 +1,5 @@
-// Package app does all of the work necessary to create the lifecycle
-// controller: it binds together the options, the configuration and the
-// controller-runtime manager.
+// Package app makes the command of the lifecycle controller. It connects the
+// options, the configuration and the controller-runtime manager.
 package app
 
 import (
@@ -28,7 +27,8 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/signals"
 )
 
-// NewLifecycleCommand creates a *cobra.Command object with default parameters
+// NewLifecycleCommand returns the command of the lifecycle controller, with
+// the default options.
 func NewLifecycleCommand() *cobra.Command {
 	o := options.NewOptions()
 	ctx := signals.SetupSignalContext()
@@ -36,36 +36,32 @@ func NewLifecycleCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "lifecycle",
 		Long: `The lifecycle controller is the lifecycle stage of the accelerator health
-pipeline. It runs the validation tests of the ValidationRequests, requests the
-validation of the nodes that join the cluster, and adds preflight checks to
-the pods of the workloads. It merges the lifecycle-manager and the preflight
-of NVSentinel.
+pipeline. It merges the lifecycle-manager and the preflight of NVSentinel.
 
-This prototype runs the tests of the ValidationRequests, each on one node at a
-time, and records their results. It reads the ValidationTests once, when it
-starts. It only logs the new Nodes and the pods of the gangs. Its webhook
-server serves the preflight webhook, which admits each pod unchanged.`,
+It runs the tests of the ValidationRequests, each test on one node at a time,
+and records their results. It reads the ValidationTests once, when it starts.
+It only logs the new Nodes and the pods of the gangs. Its webhook server serves
+the preflight webhook, which admits each pod with no change.`,
 
-		// stop printing usage when the command errors
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			verflag.PrintAndExitIfRequested()
+
 			fs := cmd.Flags()
 
-			// Activate logging as soon as possible, after that
-			// show flags with the final logging configuration.
+			// The logging configuration applies first, so that
+			// [cliflag.PrintFlags] logs the flags with the final configuration.
 			if err := logsapi.ValidateAndApply(o.Logs, o.FeatureGate); err != nil {
 				return err
 			}
+
 			cliflag.PrintFlags(fs)
 
-			// set default options
 			completedOptions, err := o.Complete(ctx)
 			if err != nil {
 				return err
 			}
 
-			// validate options
 			if errs := completedOptions.Validate(); len(errs) != 0 {
 				return utilerrors.NewAggregate(errs)
 			}
@@ -102,7 +98,7 @@ server serves the preflight webhook, which admits each pod unchanged.`,
 // Run runs the lifecycle controller until ctx ends. It returns nil after a
 // clean shutdown.
 func Run(ctx context.Context, opts options.CompletedOptions) error {
-	// To help debugging, immediately log version
+	// These first log lines help to find the cause of a problem.
 	klog.Infof("Version: %+v", version.Get())
 
 	klog.InfoS("Golang settings", "GOGC", os.Getenv("GOGC"), "GOMAXPROCS", os.Getenv("GOMAXPROCS"),
@@ -132,7 +128,7 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 // manager: the validation controller, which runs the tests of the
 // ValidationRequests, the new node controller, and the gang controller of the
 // preflight checks. It registers the preflight webhook on the webhook server,
-// when the server runs.
+// when there is one.
 func CreateControllers(ctx context.Context, config CompletedConfig) error {
 	mgr := config.Manager
 

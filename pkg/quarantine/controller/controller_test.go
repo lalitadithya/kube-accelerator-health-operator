@@ -32,8 +32,6 @@ var _ = Describe("The controller", func() {
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ColdStartRecoversMissedFatalEvent
 	It("quarantines the node of an Incident that was open before it started, and a restart writes nothing more",
 		func(ctx context.Context) {
-			// fault-quarantine replays the stored events at a cold start. The controller lists the Incidents when it
-			// starts, so an Incident that opened while it was stopped gets its pass.
 			name := uniqueName("before-start")
 			rule := xidRule("nvlink-failure", fatalCheckMatch("GpuNvlinkWatch"))
 			rule.Label = &v1alpha1.QuarantineLabel{Key: faultLabelKey, Value: "nvlink"}
@@ -90,8 +88,8 @@ var _ = Describe("The controller", func() {
 		createIncident(ctx, name, failure)
 		eventuallyQuarantined(ctx, name)
 
-		// The other stages: the drain, the end of the failure, the ValidationRequest of the remediation stage, and
-		// the condition Revalidated, which it records once the request succeeds. The request is still running then.
+		// The spec does the part of the other stages. The condition Revalidated is Succeeded while the request still
+		// runs.
 		others := &quarantineStage{store: datastore.NewKubernetesStore(nil, env.Client)}
 		others.recordFullDrain(ctx, name)
 		setFailures(ctx, name, resolvedFailure(failure))

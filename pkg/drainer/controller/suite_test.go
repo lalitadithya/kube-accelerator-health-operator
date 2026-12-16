@@ -21,8 +21,8 @@ func TestController(t *testing.T) {
 var (
 	// env is the API server that the specs share.
 	env *testenv.Environment
-	// incidentCache is the informer cache of the Incidents that the store of the drainers of the specs reads, as the
-	// cache of the manager is in production. A pass of a spec waits until it has the Incident of the pass.
+	// incidentCache is the cache of the Incidents for the store of the drainers of the specs, as the manager cache in
+	// production. A pass of a spec waits until the cache has the Incident of the pass.
 	incidentCache cache.Cache
 	// stopCache stops incidentCache.
 	stopCache context.CancelFunc

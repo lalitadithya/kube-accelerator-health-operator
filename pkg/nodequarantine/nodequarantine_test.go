@@ -41,7 +41,7 @@ var _ = Describe("The taints of a quarantine", func() {
 			}
 			Expect(node.Spec.Taints).To(Equal(want))
 
-			// The API server accepts the taints: no key and effect twice.
+			// The API server accepts the taints: each key and effect is on the Node once.
 			Expect(env.Client.Create(ctx, node)).To(Succeed())
 			DeferCleanup(func(ctx context.Context) { Expect(env.Client.Delete(ctx, node)).To(Succeed()) })
 

@@ -142,8 +142,8 @@ func newBreaker(ctx context.Context, cfg Config) *SlidingWindowBreaker {
 	return b
 }
 
-// newTestBreaker creates totalNodes nodes, and a breaker with the bound tripPercentage in window (newTestBreaker of
-// NVSentinel). When initialState is set, the ConfigMap of the breaker has that state before the breaker starts.
+// newTestBreaker creates totalNodes nodes, and a breaker with the bound tripPercentage in window. With initialState,
+// the ConfigMap of the breaker has that state before the breaker starts. It ports newTestBreaker of NVSentinel.
 func newTestBreaker(ctx context.Context, totalNodes int, tripPercentage float64, window time.Duration,
 	initialState State) *SlidingWindowBreaker {
 	createNodes(ctx, totalNodes)
@@ -163,8 +163,8 @@ func newTestBreaker(ctx context.Context, totalNodes int, tripPercentage float64,
 	})
 }
 
-// newStandingBoundBreaker creates one node, cordonedNodes Incidents whose quarantine holds, and a breaker whose only
-// bounds are the standing bounds (newStandingBoundBreaker of NVSentinel), so that only they can trip it.
+// newStandingBoundBreaker creates one node, cordonedNodes Incidents whose quarantine holds, and a breaker with only the
+// cordoned bounds, so only they can trip it. It ports newStandingBoundBreaker of NVSentinel.
 func newStandingBoundBreaker(ctx context.Context, maxCordonedNodes int, maxCordonedPercentage float64,
 	cordonedNodes int) *SlidingWindowBreaker {
 	createNodes(ctx, 1)
@@ -177,8 +177,7 @@ func newStandingBoundBreaker(ctx context.Context, maxCordonedNodes int, maxCordo
 	})
 }
 
-// newNoNodeBreaker creates a breaker in a cluster with no node (newNoGPUNodeBreaker of NVSentinel, whose breaker counts
-// only the nodes with its GPU label).
+// newNoNodeBreaker creates a breaker in a cluster with no node. It ports newNoGPUNodeBreaker of NVSentinel.
 func newNoNodeBreaker(ctx context.Context, k8sClient *Client) *SlidingWindowBreaker {
 	return newBreaker(ctx, Config{
 		Window:         time.Minute,

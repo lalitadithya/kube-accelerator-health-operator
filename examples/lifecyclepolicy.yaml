@@ -1,28 +1,17 @@
-# The LifecyclePolicy of the design document, with the default configuration
-# of the lifecycle-manager and of the preflight of NVSentinel. The comments
-# name the NVSentinel settings that each part replaces. There is no
-# cluster-wide configuration: each rule says all that it does, and a node or a
-# pod that no rule matches gets nothing.
+# The LifecyclePolicy of the design document, with the default configuration of the lifecycle-manager and of the preflight of NVSentinel. A node or a pod that no rule matches gets no test.
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
 kind: LifecyclePolicy
 metadata:
   name: gpu-nodes
 spec:
   rules:
-  # newNodeValidation of the lifecycle-manager: the GPU nodes that join the
-  # cluster cordoned run dcgm-diag-test, in batches of 10 minutes
-  # (batchPeriodSeconds: 600). Its criteria gpu-present and cordoned are the
-  # match. The trigger NewNode replaces its criterion recently-joined and its
-  # condition NewNodeValidationRequested. The schedulingGate of the
-  # lifecycle-manager (cordon.remove: true) uncordons the nodes that pass.
+  # Run dcgm-diag-test in batches of 10 minutes on the new GPU nodes, which join the cluster cordoned, and uncordon the nodes that pass. It ports newNodeValidation of the lifecycle-manager.
   - name: new-nodes
     trigger: NewNode
     match:
       all:
       - kind: Node
-        expression: >-
-          'nvidia.com/gpu.present' in node.metadata.labels &&
-          node.metadata.labels['nvidia.com/gpu.present'] == 'true'
+        expression: "'nvidia.com/gpu.present' in node.metadata.labels && node.metadata.labels['nvidia.com/gpu.present'] == 'true'"
       - kind: Node
         expression: has(node.spec.unschedulable) && node.spec.unschedulable
     tests:
@@ -30,48 +19,30 @@ spec:
     batchPeriod: 10m
     schedulingGate:
       cordon: true
-    # readinessCriteria of the lifecycle-manager: the node has GPUs, from the
-    # device plugin or from the GPU DRA driver. Its criterion
-    # not-under-quarantine reads the quarantine annotation of NVSentinel, which
-    # this pipeline does not set.
+    # A test starts only on a node with GPUs, from the device plugin or from the GPU DRA driver.
     readinessCriteria:
     - name: gpu-allocatable
-      expression: >-
-        (has(node.status.allocatable) && 'nvidia.com/gpu' in node.status.allocatable &&
-        quantity(node.status.allocatable['nvidia.com/gpu']) > 0) ||
-        resourceSlices.exists(s, s.spec.driver == 'gpu.nvidia.com' && has(s.spec.devices) &&
-        size(s.spec.devices) > 0)
-  # The rule of the design document: the idle GPU nodes run collective-test
-  # once on each rack each day, with a low priority, so that workloads can
-  # preempt it.
+      expression: "(has(node.status.allocatable) && 'nvidia.com/gpu' in node.status.allocatable && quantity(node.status.allocatable['nvidia.com/gpu']) > 0) || resourceSlices.exists(s, s.spec.driver == 'gpu.nvidia.com' && has(s.spec.devices) && size(s.spec.devices) > 0)"
+  # Run collective-test once a day on each rack of idle GPU nodes, with a low priority, so that workloads can preempt it.
   - name: idle-racks
     priority: 100
     trigger: Periodic
     match:
       all:
       - kind: Node
-        expression: >-
-          'nvidia.com/gpu.present' in node.metadata.labels &&
-          node.metadata.labels['nvidia.com/gpu.present'] == 'true'
+        expression: "'nvidia.com/gpu.present' in node.metadata.labels && node.metadata.labels['nvidia.com/gpu.present'] == 'true'"
     tests:
     - name: collective-test
     groupBy: example.com/rack
     interval: 24h
-  # The preflight of NVSentinel: the pods that request GPUs (gpuResourceNames)
-  # in the namespaces that enable preflight (here the namespaces team-*, in
-  # place of the namespaceSelector nvsentinel.nvidia.com/preflight: enabled)
-  # run its three checks before they start. Their gangs are those of native
-  # Kubernetes (gangDiscovery: {}), and their tests wait 10 minutes for the
-  # pods of the gang (gangCoordination.timeout).
+  # Run the three checks of the preflight of NVSentinel before the GPU pods of the namespaces team-* start. The tests wait 10 minutes for the pods of the gang.
   - name: gpu-workloads
     trigger: Preflight
     match:
       all:
       - kind: Pod
         namespace: team-*
-        expression: >-
-          pod.spec.containers.exists(c, has(c.resources.limits) &&
-          'nvidia.com/gpu' in c.resources.limits)
+        expression: "pod.spec.containers.exists(c, has(c.resources.limits) && 'nvidia.com/gpu' in c.resources.limits)"
     tests:
     - name: preflight-dcgm-diag
     - name: preflight-nccl-loopback
@@ -79,8 +50,7 @@ spec:
     gangDiscovery:
       type: Kubernetes
       timeout: 10m
-  # A PreflightConfig in the namespace team-a: its workloads use the gangs of
-  # Volcano. Its priority is higher than the priority of gpu-workloads.
+  # A PreflightConfig of NVSentinel in the namespace team-a, whose workloads use the gangs of Volcano. Its priority is higher than the priority of gpu-workloads.
   - name: team-a-volcano
     priority: 10
     trigger: Preflight
@@ -88,9 +58,7 @@ spec:
       all:
       - kind: Pod
         namespace: team-a
-        expression: >-
-          pod.spec.containers.exists(c, has(c.resources.limits) &&
-          'nvidia.com/gpu' in c.resources.limits)
+        expression: "pod.spec.containers.exists(c, has(c.resources.limits) && 'nvidia.com/gpu' in c.resources.limits)"
     tests:
     - name: preflight-dcgm-diag
     - name: preflight-nccl-loopback
@@ -106,18 +74,14 @@ spec:
         version: v1beta1
         resource: podgroups
       minCountExpr: podGroup.spec.minMember
-  # The postflight of the design document: when a training workload that opts
-  # in fails, its hardware runs collective-test after the workload released it.
-  # The gangs of OSMO with the KAI scheduler find the nodes of the workload.
+  # Run collective-test on the hardware of a failed training workload that opts in, after the workload releases it. The gangs of OSMO with the KAI scheduler give the nodes of the workload.
   - name: failed-training
     trigger: Postflight
     match:
       all:
       - kind: Pod
         namespace: training-*
-        expression: >-
-          'example.com/postflight' in pod.metadata.labels &&
-          pod.metadata.labels['example.com/postflight'] == 'true'
+        expression: "'example.com/postflight' in pod.metadata.labels && pod.metadata.labels['example.com/postflight'] == 'true'"
     tests:
     - name: collective-test
     gangDiscovery:

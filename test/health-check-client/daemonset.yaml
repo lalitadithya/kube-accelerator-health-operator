@@ -1,7 +1,7 @@
 # The health check client of the development environment: a DaemonSet on the
 # worker nodes that reports the health-check-client/incident annotation of its
-# node to the router. It reads its own Node, so it can get, list and watch
-# Nodes.
+# node to the router. It reads its own Node, so its ClusterRole gives get,
+# list and watch on the Nodes.
 apiVersion: v1
 kind: ServiceAccount
 metadata:

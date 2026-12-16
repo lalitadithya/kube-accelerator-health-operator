@@ -11,8 +11,7 @@ import (
 
 var _ = Describe("The remediation controller", func() {
 	// NVSentinel: fault-remediation/pkg/reconciler/reconciler_e2e_test.go: TestFullReconcilerWithMockedMongoDB_E2E/CompleteFlow_WithEventLoop
-	// The store lists each Incident when the controller starts, and a change of a RemediationRequest queues the
-	// Incident that controls it, where fault-remediation reads a change stream and polls its maintenance CRs.
+	// fault-remediation reads a change stream and polls its maintenance CRs instead.
 	It("remediates a drained node as the Incident and its RemediationRequest change", func(ctx SpecContext) {
 		policies, _ := loadPolicies(ctx, remediateRule("all", matchAll()))
 		name := drainedNode(ctx, rebootFailure)

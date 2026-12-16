@@ -13,8 +13,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 )
 
-// The specs of the records of the stages in the status of an Incident. The NodeHealth objects of NVSentinel hold a
-// section for each stage too.
+// The specs of the records of the stages in the status of an Incident.
 
 // createIncident creates an Incident with an open failure, and deletes it when the spec ends.
 func createIncident(ctx context.Context, name string) *v1alpha1.Incident {
@@ -48,9 +47,8 @@ var _ = Describe("The Kubernetes store", func() {
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_view_changed_test.go: TestNodeStoreLoop_CancelLosesToAnotherSection_RecordsAfterTheRequeue
 	It("records the cancel of a quarantine over a record of another stage that came after the read of the pass",
 		func(ctx context.Context) {
-			// The record of fault-quarantine conflicts with a write of node-drainer after its view, and the requeue
-			// records it. The record of a stage is a server-side apply of its own section, with no resourceVersion: it
-			// does not conflict with the record of another stage, and both stay.
+			// The record of a stage is a server-side apply of its own section, with no resourceVersion. Thus it does
+			// not conflict with the record of another stage, and both stay.
 			store := NewKubernetesStore(nil, env.Client)
 			read := createIncident(ctx, "view-changed")
 			Expect(store.RecordQuarantine(ctx, read, &v1alpha1.QuarantineStatus{Cordoned: true},
@@ -76,13 +74,11 @@ var _ = Describe("The Kubernetes store", func() {
 		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_NoEvidence_NeverReleases/object deleted and a new object written
-	// BUG: RecordQuarantine (and each record of a stage) says that the apply carries the UID of the Incident, so that it
-	// fails with a conflict on another object with the same name (kubernetes.go:75, datastore.go:36). The API server
-	// does not check the UID of a server-side apply of the status subresource: the record of a pass for a deleted
-	// Incident lands in the new Incident with its name. Needed: a UID precondition that the API server checks, such as
-	// a read of the Incident before the apply, or a JSON patch with a test of /metadata/uid.
+	// BUG: RecordQuarantine says that the UID of its apply makes it fail on another object with the same name. The API
+	// server does not check the UID of a server-side apply of the status. Thus the record for a deleted Incident goes
+	// to the new Incident with its name. Needed: a UID check that the API server does, such as a JSON patch with a
+	// test of /metadata/uid.
 	PIt("does not record a stage of an Incident in another Incident that has its name", func(ctx context.Context) {
-		// The entries of a deleted NodeHealth object are no evidence of a release in fault-quarantine.
 		store := NewKubernetesStore(nil, env.Client)
 		earlier := createIncident(ctx, "written-again")
 		Expect(env.Client.Delete(ctx, earlier)).To(Succeed())

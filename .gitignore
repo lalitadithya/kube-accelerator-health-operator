@@ -32,3 +32,6 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# The code-climate report of golangci-lint
+code-quality-report.json

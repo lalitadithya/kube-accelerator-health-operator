@@ -1,12 +1,9 @@
 package controller
 
-// This file is the validation session of a node, which decides the release of a node that its quarantine handed off
-// to a validation. In NVSentinel, the lifecycle-manager keeps the session in an annotation of the Node: each
-// ValidationRequest of the node enters it when it starts, leaves it when it succeeds or is deleted, and stays in it as
-// failed when it fails, until it is deleted or a later request with the same tests succeeds
-// (releaseNodeFromSession and removeSessionEntry of validationrequest_nodes.go). The lifecycle-manager lifts the
-// scheduling gate of the node when its session becomes empty. Here the ValidationRequests are the session: the
-// quarantine stage reads the requests that target the node, and releases the node when none is unfinished or failed.
+// This file reads the validation session of a node, which decides the release of the node after its validation. In
+// NVSentinel, the lifecycle-manager keeps the session in an annotation of the Node (validationrequest_nodes.go). Here
+// the ValidationRequests that target the node are the session. A request leaves the session when it succeeds, or when
+// someone deletes it. A failed request stays until a later request with the same tests succeeds.
 
 import (
 	"cmp"
@@ -23,24 +20,42 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// session is the validation session of a node: a ValidationRequest that keeps the node from its release.
+// session is the validation session of a node: the ValidationRequests that keep the node from its release.
 type session struct {
-	// unfinished is a request of the node that has not finished.
+	// unfinished is the oldest request of the node that has not finished.
 	unfinished string
-	// failed is a request of the node that failed, and that no later request with the same tests superseded.
+	// failed is the oldest request of the node that failed, and that no later request with the same tests superseded.
 	failed string
 }
 
-// validationSession returns the validation session of node. It reads the ValidationRequests that target the node from
-// the cache. own is the ValidationRequest of the revalidation of the Incident, which the cache can lag: a request that
-// the cache does not have is read from the API server. The requests from before the Node was created are of an earlier
-// Node with its name, so they are not in the session, as the annotations of a deleted Node go with it.
+// validationSession returns the validation session of node. own is the ValidationRequest of the revalidation of the
+// Incident.
 func (r *Reconciler) validationSession(ctx context.Context, node *v1.Node, own string) (session, error) {
+	requests, err := r.sessionRequests(ctx, node, own)
+	if err != nil {
+		return session{}, err
+	}
+
+	var s session
+
+	for i := range requests {
+		s.add(&requests[i], requests)
+	}
+
+	return s, nil
+}
+
+// sessionRequests returns the ValidationRequests of the validation session of node, from the oldest to the newest. It
+// reads the requests that target the node from the cache. The cache can lag for own, so it reads own from the API
+// server when the cache does not have it. A request from before the creation of the Node is of an earlier Node with
+// the name, so it is not in the session.
+func (r *Reconciler) sessionRequests(ctx context.Context, node *v1.Node, own string) ([]v1alpha1.ValidationRequest,
+	error) {
 	list := &v1alpha1.ValidationRequestList{}
 
 	err := r.validations.List(ctx, list, client.MatchingFields{stage.ValidationRequestNodeField: node.Name})
 	if err != nil {
-		return session{}, fmt.Errorf("failed to list the ValidationRequests of node %s: %w", node.Name, err)
+		return nil, fmt.Errorf("failed to list the ValidationRequests of node %s: %w", node.Name, err)
 	}
 
 	requests := list.Items
@@ -55,7 +70,7 @@ func (r *Reconciler) validationSession(ctx context.Context, node *v1.Node, own s
 				requests = append(requests, *vr)
 			}
 		case !apierrors.IsNotFound(err):
-			return session{}, fmt.Errorf("failed to read ValidationRequest %s: %w", own, err)
+			return nil, fmt.Errorf("failed to read ValidationRequest %s: %w", own, err)
 		}
 	}
 
@@ -67,29 +82,29 @@ func (r *Reconciler) validationSession(ctx context.Context, node *v1.Node, own s
 		return cmp.Or(a.CreationTimestamp.Compare(b.CreationTimestamp.Time), cmp.Compare(a.Name, b.Name))
 	})
 
-	var s session
-
-	for i := range requests {
-		vr := &requests[i]
-
-		switch vr.Status.Phase {
-		case v1alpha1.ValidationPhaseSucceeded:
-		case v1alpha1.ValidationPhaseFailed:
-			if s.failed == "" && !superseded(vr, requests) {
-				s.failed = vr.Name
-			}
-		default:
-			if s.unfinished == "" {
-				s.unfinished = vr.Name
-			}
-		}
-	}
-
-	return s, nil
+	return requests, nil
 }
 
-// superseded reports whether a request of requests that succeeded after the failed request failed has the same tests
-// (sameTests of the lifecycle-manager): the success removes the failed request from the session.
+// add enters the request vr in the session. requests are all the requests of the session, which superseded checks.
+func (s *session) add(vr *v1alpha1.ValidationRequest, requests []v1alpha1.ValidationRequest) {
+	switch vr.Status.Phase {
+	case v1alpha1.ValidationPhaseSucceeded:
+	case v1alpha1.ValidationPhaseFailed:
+		if s.failed == "" && !superseded(vr, requests) {
+			s.failed = vr.Name
+		}
+	case v1alpha1.ValidationPhasePending, v1alpha1.ValidationPhaseRunning:
+		fallthrough
+	default:
+		// A request with no phase has not started yet, so it is unfinished too.
+		if s.unfinished == "" {
+			s.unfinished = vr.Name
+		}
+	}
+}
+
+// superseded reports whether another request of requests has the same tests as failed, and succeeded when failed
+// ended or later. Such a success removes failed from the session.
 func superseded(failed *v1alpha1.ValidationRequest, requests []v1alpha1.ValidationRequest) bool {
 	return slices.ContainsFunc(requests, func(vr v1alpha1.ValidationRequest) bool {
 		return vr.Name != failed.Name && vr.Status.Phase == v1alpha1.ValidationPhaseSucceeded &&
@@ -97,8 +112,8 @@ func superseded(failed *v1alpha1.ValidationRequest, requests []v1alpha1.Validati
 	})
 }
 
-// completedAfter reports whether a completed at the time of b or later. A request with no completion time completed at
-// its creation.
+// completedAfter reports whether a completed at the time of b or later, in whole seconds. A request with no completion
+// time completed at its creation.
 func completedAfter(a, b *v1alpha1.ValidationRequest) bool {
 	completion := func(vr *v1alpha1.ValidationRequest) int64 {
 		if vr.Status.CompletionTime != nil {
@@ -111,7 +126,7 @@ func completedAfter(a, b *v1alpha1.ValidationRequest) bool {
 	return completion(a) >= completion(b)
 }
 
-// sameTests reports whether a and b name the same tests, in any order.
+// sameTests reports whether a and b name the same tests, in any order. It ports sameTests of the lifecycle-manager.
 func sameTests(a, b []string) bool {
 	sortedA := slices.Sorted(slices.Values(a))
 	sortedB := slices.Sorted(slices.Values(b))

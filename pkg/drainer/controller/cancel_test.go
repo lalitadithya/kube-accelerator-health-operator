@@ -29,8 +29,8 @@ func addFailure(ctx context.Context, name string, failure v1alpha1.IncidentEntry
 	})
 }
 
-// drainToSuccess runs the passes of a drain of the node until it ends: the decision, the eviction of the pods, the
-// end of the pods by the kubelet, and the record of the end.
+// drainToSuccess runs the passes of a drain until it ends: the decision, the evictions, the end of the pods, and the
+// record of the end.
 func drainToSuccess(ctx context.Context, r *Reconciler, node, namespace string, pods ...string) {
 	mustPass(ctx, r, node)
 	mustPass(ctx, r, node)
@@ -79,13 +79,13 @@ var _ = Describe("A drain that runs", func() {
 			Expect(evicted(ctx, namespace, "app")).To(BeFalse(), "a cancelled drain moves no other pod")
 		},
 		// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_UnQuarantinedEventCancelsOngoingDrain
-		// The UnQuarantined event of NVSentinel comes when the faults of the node are resolved.
+		// The UnQuarantined event of NVSentinel comes when the faults of the node clear.
 		Entry("when the failures of the node are resolved", func(ctx context.Context, node *corev1.Node) {
 			resolveAll(ctx, node.Name)
 		}, "the failures of the node are resolved"),
 		// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_ReleaseOfARunningDrain_NeverDrainsTheReleasedNode
-		// The update of the Node at the release queues no pass of the drainer: the Node watch queues only a new
-		// Node. The record of the release in the Incident queues the pass that cancels.
+		// The Node watch queues only a new Node. The record of the release in the Incident queues the pass that
+		// cancels.
 		Entry("when the quarantine is released", func(ctx context.Context, node *corev1.Node) {
 			node.Spec.Unschedulable = false
 			Expect(env.Client.Update(ctx, node)).To(Succeed())
@@ -97,8 +97,8 @@ var _ = Describe("A drain that runs", func() {
 		}, "someone else ended the quarantine of the node"),
 		// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_AllowCompletionDeletedNode_CancelsAndEndsTheWait
 		// NVSentinel: node-drainer/pkg/evaluator/custom_drain_test.go: TestEvaluateEventWithDatabase_NodeMissingFromCache_CancelsOnlyADeletedNode/deleted
-		// The quarantine stage records NodeDeleted after the deletion of the Node. The gauge of the wait of
-		// NVSentinel has no counterpart.
+		// The quarantine stage records NodeDeleted after the deletion of the Node. The wait gauge of NVSentinel has
+		// no counterpart.
 		Entry("when the Node of the quarantine is deleted", func(ctx context.Context, node *corev1.Node) {
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
 			endQuarantine(ctx, node.Name, v1alpha1.ReasonNodeDeleted)
@@ -150,8 +150,8 @@ var _ = Describe("A drain that runs", func() {
 	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_SessionEndsBeforeTheCancelCheck_NeverForceDeletes
-	// The pass reads the Incident before the release, and the cancel check of the timeout eviction reads it again
-	// from the store after the release.
+	// The pass reads the Incident before the release. The cancel check of the timeout eviction reads it again after
+	// the release.
 	It("does not force-delete a pod when the quarantine ends after the read of the pass", func(ctx SpecContext) {
 		ruleSet := v1alpha1.RuleSetName(createPolicy(ctx, drainRule(timeoutPolicy(nil, time.Hour))), "drain")
 		node := createNode(ctx, nil)
@@ -225,13 +225,10 @@ var _ = Describe("A drain that ended", func() {
 			func(ctx context.Context, node string) { addReason(ctx, node, "XidError") }),
 	)
 
-	// BUG: drainNode ends a drain for good: a drain that Succeeded is never decided again for the same Incident. A
-	// partial drain moves only the pods of its devices, so the pods of a GPU that fails after the end of a partial
-	// drain, or of the whole node for a failure of the node, are never moved, and the remediation stage, which needs
-	// the drain to cover the failure (evaluator.InsideDrain), never remediates it. NVSentinel drains such a fault
-	// (TestJoinTarget: a whole-node fault never joins a scoped record; IsNodeDrained: a recorded partial drain does
-	// not cover another entity). The fix: drainNode decides again when the open failures need more than a drain that
-	// Succeeded moved, as widenedDrain does for a drain that runs.
+	// BUG: drainNode never decides a Succeeded drain again. After a partial drain ends, a failure of another GPU or of
+	// the node moves no pod. The drain does not cover the failure (evaluator.InsideDrain), so the remediation stage
+	// never remediates it. NVSentinel drains such a fault. The fix: drainNode decides again when the open failures
+	// need more than the Succeeded drain, as widenedDrain does.
 	DescribeTable("of a GPU drains the pods of a later failure that it did not cover",
 		func(ctx SpecContext, later func(ctx context.Context, node string), pod string) {
 			evictPolicy(ctx)
@@ -267,13 +264,10 @@ var _ = Describe("A drain that ended", func() {
 	)
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_SessionEnds_DeletesCustomDrainsThenResets/new session drains a pod that started after the uncordon
-	// BUG: after the release of the quarantine, a new failure quarantines the same Incident again (quarantine.go: "A
-	// failure after the release starts the quarantine again, on an Incident that keeps the drain"), but drainNode
-	// ends at the Drained condition Succeeded of the earlier quarantine: it never drains the node again, and the pods
-	// that started on the node after the uncordon stay. NVSentinel drains the node again in a new session (ADR-067
-	// safety rule "Records from an earlier quarantine session"). The fix: a drain that ended before the quarantine
-	// started again is decided again, for example when the condition Drained is older than the last transition of
-	// the condition Quarantined to True.
+	// BUG: a new failure after the release quarantines the same Incident again, but drainNode stops at the Drained
+	// condition Succeeded of the earlier quarantine. So the pods that started on the node after the uncordon stay.
+	// NVSentinel drains the node again in a new session (ADR-067). The fix: drainNode decides again when the
+	// condition Drained is older than the last transition of the condition Quarantined to True.
 	PIt("drains the node again when a later failure quarantines it after the release", func(ctx SpecContext) {
 		evictPolicy(ctx)
 		node := createNode(ctx, nil)
@@ -303,12 +297,9 @@ var _ = Describe("A drain that ended", func() {
 	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/stop_integration_test.go: TestReconciler_StopRule_MatchDoesNotDrain/later event drains after the node stops matching
-	// BUG: drainNode ends a drain for good when it is Stopped, so a later failure of the node is never decided again,
-	// also after the node stopped matching the stop rule set. NVSentinel evaluates the stop rule sets for each fault,
-	// so a later fault drains the node once it no longer matches. The remediation stage decides again a remediation
-	// that no rule set stopped when the failures change (decideAgain), but the drainer has no counterpart. The fix:
-	// decide a Stopped drain again when the failures of the Incident change, as decideAgain of the remediation stage
-	// does with the observed generation of the condition.
+	// BUG: drainNode never decides a Stopped drain again, also after the node no longer matches the stop rule set.
+	// NVSentinel evaluates the stop rule sets for each fault, so a later fault drains the node. The fix: decide a
+	// Stopped drain again when the failures of the Incident change, as decideAgain of the remediation stage does.
 	PIt("that a stop rule set stopped is decided again for a later failure after the node stops matching",
 		func(ctx SpecContext) {
 			createPolicy(ctx, v1alpha1.DrainRule{Name: "stop", Priority: 10, Match: nodeMatch(

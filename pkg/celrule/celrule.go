@@ -3,9 +3,9 @@
 //
 // An Incident rule reads "incident", which holds every field of one failure of an
 // Incident under its JSON name. A Node rule reads "node", the Node as unstructured
-// data. A passIf expression reads "status", the result of a test. It is the celrule
-// package of NVSentinel, with the failure of an Incident in place of the
-// HealthEvent, so a rule works the same in every stage that evaluates it.
+// data. A passIf expression reads "status", the result of a test. The package
+// ports the celrule package of NVSentinel, with the failure of an Incident in
+// place of the HealthEvent. A rule works the same in every stage that uses it.
 package celrule
 
 import (
@@ -23,23 +23,26 @@ import (
 )
 
 const (
-	// IncidentVar is the CEL variable the Incident rules are evaluated against.
+	// IncidentVar is the CEL variable that an Incident rule reads.
 	IncidentVar = "incident"
-	// NodeVar is the CEL variable the Node rules are evaluated against.
+	// NodeVar is the CEL variable that a Node rule reads.
 	NodeVar = "node"
-	// ResultVar is the CEL variable the passIf expressions of the ValidationTests are evaluated against: the
-	// result of a test, with its errorCode, its metrics and its message.
+	// ResultVar is the CEL variable that the passIf expression of a ValidationTest reads: the result of a test, with
+	// its errorCode, its metrics and its message.
 	ResultVar = "status"
 )
 
 // EvaluationError reports that the expression itself failed for the input: the input
-// did not convert, evaluation failed, or the result was not a boolean. Evaluating the
-// same input again gives the same error.
+// did not convert, the evaluation failed, or the result was not a boolean. The same
+// input gives the same error again.
 type EvaluationError struct {
 	err error
 }
 
+// Error returns the message of the cause.
 func (e *EvaluationError) Error() string { return e.err.Error() }
+
+// Unwrap returns the cause, for errors.Is and errors.As.
 func (e *EvaluationError) Unwrap() error { return e.err }
 
 // IsEvaluationError reports whether err is, or wraps, an EvaluationError.
@@ -49,11 +52,13 @@ func IsEvaluationError(err error) bool {
 	return errors.As(err, &evalErr)
 }
 
+// IncidentRule is a compiled Incident rule.
 type IncidentRule struct {
 	expression string
 	program    cel.Program
 }
 
+// NodeRule is a compiled Node rule.
 type NodeRule struct {
 	expression string
 	program    cel.Program
@@ -74,7 +79,7 @@ func NewIncidentRule(expression string) (*IncidentRule, error) {
 	}, nil
 }
 
-// Evaluate evaluates the CEL expression against the provided failure of an Incident.
+// Evaluate evaluates the rule against entry, one failure of an Incident.
 func (ir *IncidentRule) Evaluate(entry *v1alpha1.IncidentEntry) (bool, error) {
 	obj, err := RoundTrip(entry)
 	if err != nil {
@@ -101,7 +106,7 @@ func NewNodeRule(expression string) (*NodeRule, error) {
 	}, nil
 }
 
-// Evaluate evaluates the CEL expression against the metadata and spec of node.
+// Evaluate evaluates the rule against the metadata and the spec of node.
 func (nm *NodeRule) Evaluate(node *corev1.Node) (bool, error) {
 	klog.V(5).InfoS("Evaluating NodeRuleEvaluator for node", "node", node.Name)
 
@@ -137,7 +142,7 @@ func NewResultRule(expression string) (*ResultRule, error) {
 	}, nil
 }
 
-// Evaluate evaluates the CEL expression against the result of a test: a map with the keys errorCode, metrics and
+// Evaluate evaluates the expression against result, the result of a test: a map with the keys errorCode, metrics and
 // message.
 func (rr *ResultRule) Evaluate(result map[string]any) (bool, error) {
 	return evaluate(rr.program, map[string]any{
@@ -159,9 +164,9 @@ func NodeToUnstructured(node *corev1.Node) (map[string]any, error) {
 	}, nil
 }
 
-// NodeFieldPaths returns the paths of the node a Node rule reads, parsed in the
-// environment the rule compiles in. isComplete is false when the expression uses
-// the node in a way no set of paths describes.
+// NodeFieldPaths returns the paths of the node that a Node rule reads. It parses
+// the rule in the environment where the rule compiles. isComplete is false when
+// the expression uses the node in a way that no set of paths describes.
 func NodeFieldPaths(expression string) (fieldPaths [][]string, isComplete bool, err error) {
 	env, err := newEnv(NodeVar)
 	if err != nil {
@@ -178,14 +183,15 @@ func NodeFieldPaths(expression string) (fieldPaths [][]string, isComplete bool, 
 	return fieldPaths, isComplete, nil
 }
 
-// CheckBooleanExpression reports whether expression compiles to a boolean in the
-// same environment as a rule for variable.
+// CheckBooleanExpression returns an error when expression does not compile to a
+// boolean in the environment of a rule for variable: [IncidentVar], [NodeVar] or
+// [ResultVar].
 //
-// variable is "incident" or "node". A field read such as incident.type has
-// type dyn, because the variable is cel.AnyType, so the type checker cannot
-// prove it is a boolean. Dyn and any are accepted here. The evaluator still
-// rejects a non-boolean result when the rule runs. A type the checker knows,
-// such as a string or an int, is rejected here.
+// The variable has the type cel.AnyType, so a field read such as incident.type
+// has the type dyn. The type checker cannot prove that dyn is a boolean, so the
+// check accepts dyn and any. The evaluator still rejects a result that is not a
+// boolean when the rule runs. The check rejects a type that the type checker
+// knows, such as a string or an int.
 func CheckBooleanExpression(variable, expression string) error {
 	_, checkedAst, err := typeCheck(variable, expression)
 	if err != nil {
@@ -270,18 +276,15 @@ func evaluate(program cel.Program, activation map[string]any) (bool, error) {
 }
 
 // restorePrunedMetadataMaps puts metadata.labels and metadata.annotations back
-// as empty maps when pruning is what emptied them.
+// as empty maps when the cache pruned them to nothing. The rules read these maps
+// by key, and CEL raises "no such key: labels" for an absent map. The cache
+// prunes the maps to the keys that the rules read, and the conversion drops an
+// empty map (omitempty). Without the restore, a node with none of those keys
+// fails every rule that guards on one.
 //
-// The rules read these maps by key, and CEL raises "no such key: labels" for an
-// absent map rather than evaluating the guard as false. Both fields carry
-// omitempty, so the conversion drops whichever one is empty, and the informer
-// cache prunes them to the keys the rules read: a node holding none of those
-// keys converts with no maps at all, which fails every rule that guards on one.
-//
-// node is the source the conversion ran over, and it still tells the two cases
-// apart because pruning keeps a nil map nil. A map the node never had stays
-// absent, so a rule asking whether the node carries any labels at all reads the
-// node rather than the cache.
+// The cache keeps a nil map nil, so a map that node never had stays absent. A
+// rule that asks whether the node has labels at all then gets the answer of the
+// node, not of the cache.
 func restorePrunedMetadataMaps(unstructuredNode map[string]any, node *corev1.Node) {
 	metadata, ok := unstructuredNode["metadata"].(map[string]any)
 	if !ok {

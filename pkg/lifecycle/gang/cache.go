@@ -8,16 +8,17 @@ import (
 	"k8s.io/client-go/tools/cache"
 )
 
-// GangConfigVolumeName is the volume that the preflight webhook will add to
-// the pods of a gang, with the ConfigMap of the peers of the gang.
+// GangConfigVolumeName is the name of the volume that the preflight webhook
+// adds to the pods of a gang. The volume holds the ConfigMap of the peers of
+// the gang.
 const GangConfigVolumeName = "accelerator-health-gang-config"
 
 // TransformPod reduces the memory of the cluster-wide Pod informer, as the
 // pod cache of the preflight of NVSentinel does. A gang pod keeps only the
-// fields that the gang controller reads. Any other pod is reduced to the
-// identity fields that the informer needs to track it. The preflight of
-// NVSentinel keeps the gang fields of each pod of the namespaces that enable
-// preflight. Here the gang volume, which only the webhook adds, decides.
+// fields that the gang controller reads. Any other pod keeps only the identity
+// fields that the informer needs. The gang volume, which only the webhook
+// adds, marks a gang pod. NVSentinel uses the namespaces that enable
+// preflight in its place.
 func TransformPod() cache.TransformFunc {
 	return func(obj any) (any, error) {
 		pod, ok := obj.(*corev1.Pod)
@@ -61,8 +62,8 @@ func transformTypedPod(pod *corev1.Pod) *corev1.Pod {
 	return pod
 }
 
-// gangConfigVolumesForCache keeps the injected gang volume identity and the
-// ConfigMap name used by reconciliation.
+// gangConfigVolumesForCache keeps the name of the gang volume and the name of
+// its ConfigMap, which the gang controller reads.
 func gangConfigVolumesForCache(volumes []corev1.Volume) []corev1.Volume {
 	for _, volume := range volumes {
 		if volume.Name != GangConfigVolumeName {
@@ -82,8 +83,8 @@ func gangConfigVolumesForCache(volumes []corev1.Volume) []corev1.Volume {
 	return nil
 }
 
-// stubTypedPod reduces a pod that is not a gang pod to the minimum identity
-// fields needed by the informer to track the object.
+// stubTypedPod reduces a pod that is not a gang pod to the identity fields
+// that the informer needs.
 func stubTypedPod(pod *corev1.Pod) *corev1.Pod {
 	pod.ObjectMeta = metav1.ObjectMeta{
 		Name:            pod.Name,

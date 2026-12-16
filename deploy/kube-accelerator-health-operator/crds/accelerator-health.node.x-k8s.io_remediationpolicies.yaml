@@ -23,21 +23,21 @@ spec:
       openAPIV3Schema:
         description: |-
           RemediationPolicy decides which drained nodes the core remediates, and the
-          validation tests that a node passes before it returns to service. It holds
-          the configuration of the fault-remediation of NVSentinel, and of the
+          tests that a node passes before it returns to service. It holds the
+          configuration of fault-remediation of NVSentinel, and of the
           post-remediation validation of its fault-quarantine.
 
-          Among the rules of every RemediationPolicy, the rule with the highest
-          priority that matches decides. For equal priorities, the first rule by the
-          name of its policy and its place in the policy wins. When no rule matches,
-          the core does not remediate the node: it stays quarantined.
+          Of the rules of all the RemediationPolicies, the rule with the highest
+          priority that matches decides. For equal priorities, the first rule wins, in
+          the order of the policy names and of the rules in each policy. When no rule
+          matches, the core does not remediate the node, and the node stays
+          quarantined.
 
-          The core remediates with the recovery ladder of the Incident. It creates one
-          RemediationRequest for each attempt, one step of the ladder at a time, and
-          at most one at a time for an entity. After a failure, a refusal or a
-          timeout, it tries the next step, and when no step is left, it stops and
-          reports. The tests of every rule that matches a failure of the node, also of
-          a rule that does not decide, run after the failures are resolved.
+          The core remediates with the recovery ladder of the Incident, one request
+          at a time for an entity. It runs only the first step of the ladder yet: a
+          refusal or a failure of the RemediationRequest ends the remediation. The
+          tests of all the rules that match a failure of the node run after the
+          failures are resolved. This includes the rules that do not decide.
         properties:
           apiVersion:
             description: |-
@@ -78,10 +78,10 @@ spec:
                             properties:
                               expression:
                                 description: |-
-                                  Expression is a CEL expression that returns a bool, for example
-                                  incident.type == 'NodeFailed'. A rule that reads a missing label or
-                                  field fails, so test for it first, for example
-                                  'example.com/pool' in node.metadata.labels.
+                                  Expression is a CEL expression that returns a bool, such as
+                                  `incident.type == 'NodeFailed'`. An expression that reads a label or a
+                                  field that does not exist fails. Test for it first, such as with
+                                  `'example.com/pool' in node.metadata.labels`.
                                 maxLength: 4096
                                 minLength: 1
                                 type: string
@@ -95,9 +95,9 @@ spec:
                                 type: string
                               namespace:
                                 description: |-
-                                  Namespace is a glob of the namespaces of the pods that a Pod rule
-                                  reads, such as team-* or *. With no namespace, the rule reads the pods
-                                  of every namespace.
+                                  Namespace is a glob pattern of the namespaces of the pods that a Pod
+                                  rule reads, such as `team-*`. With no namespace, the rule reads the pods
+                                  of all the namespaces.
                                 maxLength: 253
                                 type: string
                             required:
@@ -119,10 +119,10 @@ spec:
                             properties:
                               expression:
                                 description: |-
-                                  Expression is a CEL expression that returns a bool, for example
-                                  incident.type == 'NodeFailed'. A rule that reads a missing label or
-                                  field fails, so test for it first, for example
-                                  'example.com/pool' in node.metadata.labels.
+                                  Expression is a CEL expression that returns a bool, such as
+                                  `incident.type == 'NodeFailed'`. An expression that reads a label or a
+                                  field that does not exist fails. Test for it first, such as with
+                                  `'example.com/pool' in node.metadata.labels`.
                                 maxLength: 4096
                                 minLength: 1
                                 type: string
@@ -136,9 +136,9 @@ spec:
                                 type: string
                               namespace:
                                 description: |-
-                                  Namespace is a glob of the namespaces of the pods that a Pod rule
-                                  reads, such as team-* or *. With no namespace, the rule reads the pods
-                                  of every namespace.
+                                  Namespace is a glob pattern of the namespaces of the pods that a Pod
+                                  rule reads, such as `team-*`. With no namespace, the rule reads the pods
+                                  of all the namespaces.
                                 maxLength: 253
                                 type: string
                             required:
@@ -166,7 +166,7 @@ spec:
                       additionalProperties:
                         type: string
                       description: |-
-                        Parameters are passed as they are to the remediation plugin, in the
+                        Parameters go to the remediation plugin with no change, in the
                         RemediationRequest.
                       maxProperties: 32
                       type: object
@@ -179,20 +179,20 @@ spec:
                     remediate:
                       default: true
                       description: |-
-                        Remediate is false to stop the remediation, for example to hold a node
-                        for an investigation. The core then creates no RemediationRequest, and
-                        the node stays quarantined until its Incident is resolved or an operator
-                        lifts the quarantine.
+                        Remediate is false to stop the remediation, for example to keep a node
+                        for an investigation. The core then creates no RemediationRequest. The
+                        node stays quarantined until its Incident is resolved, or until a
+                        cluster admin removes the quarantine. The default is true.
                       type: boolean
                     tests:
                       description: |-
                         Tests are the ValidationTests that the node passes before it returns to
-                        service, when the rule matches one of its failures. The quarantine
-                        keeps the tests of every rule that matches a failure of the quarantine,
-                        also of a rule that does not decide the remediation. When the failures
-                        of the node are resolved after a drain of the whole node, the core runs
-                        the tests in one ValidationRequest, with the trigger Revalidation. A
-                        node with no test gets no ValidationRequest.
+                        service, when the rule matches one of its failures. The quarantine keeps
+                        the tests of all the rules that match one of its failures, also of the
+                        rules that do not decide. When the failures are resolved after a drain
+                        of the whole node, the core runs the tests in one ValidationRequest,
+                        with the trigger Revalidation. A node with no test gets no
+                        ValidationRequest.
                       items:
                         description: ValidationTestReference names a ValidationTest.
                         properties:

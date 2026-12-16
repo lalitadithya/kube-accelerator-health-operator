@@ -21,7 +21,7 @@ import (
 const ValidationRequestNodeField = ".spec.targets.name"
 
 // IndexValidationRequestsByNode registers the index ValidationRequestNodeField with indexer. The quarantine stage reads
-// the validation session of a node with it, and the lifecycle stage the requests that share a node.
+// the validation session of a node with it. The lifecycle stage reads the requests that share a node with it.
 func IndexValidationRequestsByNode(ctx context.Context, indexer client.FieldIndexer) error {
 	if err := indexer.IndexField(ctx, &v1alpha1.ValidationRequest{}, ValidationRequestNodeField,
 		func(obj client.Object) []string {

@@ -34,17 +34,16 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          RemediationRequest is one remediation attempt on an entity. The remediation
-          stage creates one for each attempt, with one recovery action, and owns it
-          with the Incident of the entity. A remediation plugin that supports the
-          action accepts the request, performs the action, and reports the result in
-          the conditions Accepted and Succeeded. Several remediation plugins can run
-          in one cluster, and only one accepts a request. The plugin owns the status;
-          nobody changes the spec after the core creates the request.
+          RemediationRequest is one remediation attempt on an entity, with one
+          recovery action. The remediation stage creates it, and the Incident of the
+          entity owns it. A remediation plugin that supports the action accepts the
+          request, does the action, and reports the result in the conditions Accepted
+          and Succeeded. More than one plugin can run in a cluster, but only one
+          accepts a request. The plugin owns the status. Nobody can change the spec.
 
-          It replaces the maintenance custom resources of the fault-remediation of
-          NVSentinel, such as the RebootNode of janitor, which templates configure:
-          the core fills the request from the Incident and the RemediationPolicies.
+          It replaces the maintenance resources of fault-remediation of NVSentinel,
+          such as the RebootNode of janitor. The core fills it from the Incident and
+          the RemediationPolicies, with no template.
         properties:
           apiVersion:
             description: |-
@@ -68,8 +67,8 @@ spec:
             properties:
               impactSelector:
                 description: |-
-                  ImpactSelector selects the entity to remediate. The core remediates
-                  only nodes yet: the kind Node, and the name of the node.
+                  ImpactSelector selects the entity to remediate: a node, or a device of
+                  the node. The core does not remediate node groups yet.
                 properties:
                   kind:
                     description: |-
@@ -78,8 +77,8 @@ spec:
                     type: string
                   match:
                     description: |-
-                      Match identifies the entity of its kind: the PCI address of a device,
-                      the name of a node, or the label of a node group, such as rack=rack-10.
+                      Match identifies the entity of its kind. It is the ID of a device, the
+                      name of a node, or the label of a node group, such as `rack=rack-10`.
                     type: string
                 required:
                 - kind
@@ -88,14 +87,13 @@ spec:
                 additionalProperties:
                   type: string
                 description: |-
-                  Parameters are passed as they are to the remediation plugin: the
-                  parameters of the rule of the RemediationPolicies that decided the
-                  remediation.
+                  Parameters are the parameters of the rule of the RemediationPolicies
+                  that decided the remediation. They go to the plugin with no change.
                 maxProperties: 32
                 type: object
               recoveryAction:
                 description: |-
-                  RecoveryAction is the action to perform on the entity, a step of the
+                  RecoveryAction is the action to do on the entity: a step of the
                   recovery ladder of the Incident, such as REBOOT.
                 maxLength: 64
                 minLength: 1
@@ -113,8 +111,8 @@ spec:
             properties:
               conditions:
                 description: |-
-                  Conditions are Accepted and Succeeded. A request that the plugin
-                  refuses, or whose action fails, ends the remediation of the entity.
+                  Conditions are Accepted and Succeeded. When the plugin refuses the
+                  request, or the action fails, the remediation of the entity ends.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

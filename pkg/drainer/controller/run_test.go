@@ -22,7 +22,7 @@ func withGrace(seconds int64) podOption {
 	return func(pod *corev1.Pod) { pod.Spec.TerminationGracePeriodSeconds = new(seconds) }
 }
 
-// mixedPolicies are the pod policies of the pod policy scenarios of NVSentinel, for the pods of namespace: the
+// mixedPolicies returns the pod policies of the pod policy scenarios of NVSentinel, for the pods of namespace. The
 // modes AllowCompletion, Immediate and DeleteAfterTimeout are WaitForCompletion, Evict and DeleteAfterTimeout.
 func mixedPolicies(namespace string, timeout time.Duration) v1alpha1.DrainRule {
 	namespaces := []string{namespace}
@@ -40,8 +40,7 @@ func mixedPolicies(namespace string, timeout time.Duration) v1alpha1.DrainRule {
 	)
 }
 
-// restartDrainAt records the drain section of the Incident again with the start, as the drainer recorded it at that
-// time, before a restart.
+// restartDrainAt records the drain section again with the given start, as a drainer recorded it before a restart.
 func restartDrainAt(ctx context.Context, name string, start time.Time) {
 	drain := drainSection(ctx, name)
 	drain.StartTime = new(metav1.NewTime(start))
@@ -132,8 +131,8 @@ var _ = Describe("A drain that runs", func() {
 	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreDrain_HeldFaults_DrainAndRecordSucceeded/a GPU drain goes on after its fault cleared
-	// A PodDisruptionBudget refuses the evictions of the pod until the failure of its GPU is resolved, as the
-	// injected failures of NVSentinel do.
+	// A PodDisruptionBudget refuses the evictions of the pod until the failure of its GPU ends, as the injected
+	// failures of NVSentinel do.
 	It("goes on for a GPU whose failure is resolved while the failure of another GPU is open", func(ctx SpecContext) {
 		evictPolicy(ctx)
 		node := createNode(ctx, nil)
@@ -236,20 +235,18 @@ var _ = Describe("A drain that runs", func() {
 			[]v1alpha1.IncidentEntry{gpuFailure("GPU-0"), nodeFailure("node-a")}, true,
 			[]v1alpha1.EntitySelector(nil)),
 		// NVSentinel: node-drainer/pkg/evaluator/custom_drain_test.go: TestEvaluateEventWithDatabase_RecordedDecision_KeepsRecordedScope/partial drain stays partial after partialDrainEnabled turns off
-		// The drainer differs on purpose: with no partialDrainEnabled switch, a partial drain turns off when the pod
-		// device mapper no longer records the kind, and drainDevices documents that the drain then cannot find the
-		// pods of the devices: it moves the pods of the whole node.
+		// The drainer differs on purpose: it has no partialDrainEnabled switch. When the pod device mapper no longer
+		// records the kind, the drain cannot find the pods of the devices and widens to the whole node.
 		Entry("a partial drain of a kind that the pod device mapper no longer records widens to the whole node",
 			devices.Kinds{}, []v1alpha1.EntitySelector{gpu("GPU-0")}, []v1alpha1.IncidentEntry{gpuFailure("GPU-0")},
 			true, []v1alpha1.EntitySelector(nil)),
 	)
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_DecisionWriteRefused_RunningDrainsStillEnd
-	// BUG: runDrain records the widening of a partial drain before its next step, and returns when the write fails.
-	// When the API server refuses the widening, here because the drain section holds at most 64 devices, the drain of
-	// GPU-1, which has no pod left, never ends: each pass fails on the same write. NVSentinel ends the running drain
-	// and keeps only the new decision from the record (ADR-067 step 2: a failure of a decision does not stop the drains
-	// that run). The fix: runDrain runs the step of the recorded drain when the write of the widening fails.
+	// BUG: runDrain records the widened drain before the next step, and returns when the write fails. Here the API
+	// server refuses the record, because the drain section holds at most 64 devices. So the drain of GPU-1, with no
+	// pod left, never ends. NVSentinel ends the drain that runs (ADR-067 step 2). The fix: runDrain runs the step of
+	// the recorded drain when the write of the widened drain fails.
 	PIt("ends when the API server refuses its widening for a new failure", func(ctx SpecContext) {
 		evictPolicy(ctx)
 		node := createNode(ctx, nil)
@@ -545,8 +542,8 @@ var _ = Describe("A drain that runs", func() {
 
 var _ = Describe("The pod policies of a drain", func() {
 	// NVSentinel: node-drainer/pkg/reconciler/pod_policies_integration_test.go: TestProcessEventGeneric_PodPoliciesMixedModesAndRestart_PreservesDrainModes
-	// The timeout counts from the start of the drain here, not from the creation of the event: the restart replays
-	// the drain with a start 6 minutes ago. The system namespace of NVSentinel has no counterpart.
+	// The timeout counts from the start of the drain, not from the creation of the event. The restart replays the
+	// drain with a start 6 minutes ago. The system namespace of NVSentinel has no counterpart.
 	It("move each pod in the mode of its pod policy, across a restart, and leave the pods they do not select",
 		func(ctx SpecContext) {
 			workloads, unmanaged := createNamespace(ctx), createNamespace(ctx)

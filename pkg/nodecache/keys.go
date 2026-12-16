@@ -1,9 +1,10 @@
-// Package nodecache decides which node fields a cache keeps.
+// Package nodecache decides which node fields a cache keeps. It ports the
+// nodecache package of NVSentinel.
 //
-// A node carries around a hundred labels. Holding every label for every node
-// is most of the memory an informer uses on a large cluster. Rules name the
-// few keys they read, and those rules are configuration, so the keys are known
-// before the first node is cached.
+// A node has about a hundred labels. On a large cluster, the labels of the
+// nodes are most of the memory of an informer. The rules name the few keys
+// that they read, and the rules are configuration. So a component knows the
+// keys before the cache gets the first node.
 package nodecache
 
 import (
@@ -14,10 +15,10 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/celrule"
 )
 
-// Path segments the cache can prune. A path into spec is not pruned: spec is
-// small, and a Node rule keeps it whole. Status is never cached. The other
-// metadata fields are small and a Node rule keeps them whole, except
-// managedFields, which is large and kept only when a rule reads it.
+// The path segments that the cache can prune. The cache keeps spec whole for a
+// Node rule, because spec is small, and never keeps status. The other metadata
+// fields are small, and the cache keeps them whole, except managedFields.
+// managedFields is large, so the cache keeps it only when a rule reads it.
 const (
 	metadataSegment      = "metadata"
 	labelsSegment        = "labels"
@@ -28,13 +29,13 @@ const (
 	allRetained = "<all>"
 )
 
-// Keys is the set of label and annotation keys a cached node keeps, and
+// Keys is the set of label and annotation keys that a cached node keeps, and
 // whether it keeps metadata.managedFields.
 //
-// The zero value keeps every label, every annotation, and managedFields. That
-// is deliberate. A caller that has not built a set must not prune: dropping a
-// key makes a rule read the node as if the key were absent. NewPruningKeys
-// starts from nothing and keeps only what the caller adds.
+// The zero value keeps every label, every annotation, and managedFields, so a
+// caller that built no set prunes nothing. A dropped key makes a rule read the
+// node as if the key were absent. [NewPruningKeys] starts from nothing, and
+// keeps only what the caller adds.
 type Keys struct {
 	labels             map[string]struct{}
 	annotations        map[string]struct{}
@@ -47,10 +48,10 @@ type Keys struct {
 
 // RuleEffect is what one Node expression asks the cache to keep.
 //
-// KeepAllLabels is true when the expression reads labels in a way that is not
-// a fixed key, for example a prefix check or a key computed at runtime. The
-// cache then keeps every label. ReadsStatus is true when the expression reads
-// node status. The cache still drops status, so the rule sees an empty status.
+// KeepAllLabels is true when the expression reads labels without a fixed key,
+// for example with a prefix check or a key that it computes. The cache then
+// keeps every label. ReadsStatus is true when the expression reads the node
+// status. The cache still drops the status, so the rule sees an empty status.
 type RuleEffect struct {
 	Expression         string
 	ParseError         error
@@ -61,8 +62,8 @@ type RuleEffect struct {
 }
 
 // NewPruningKeys returns a set that keeps no labels, no annotations, and no
-// managedFields until the caller adds them. This is the set a component uses
-// when it builds the cache from its own keys and from Node rules.
+// managedFields until the caller adds them. A component uses this set when it
+// builds the cache from its own keys and from Node rules.
 func NewPruningKeys() Keys {
 	return Keys{
 		labels:             make(map[string]struct{}),
@@ -73,8 +74,8 @@ func NewPruningKeys() Keys {
 	}
 }
 
-// AddLabel keeps one label key. An empty key is ignored. A set that is not
-// pruning already keeps every label, so the key is not recorded.
+// AddLabel keeps one label key. It ignores an empty key. A set that does not
+// prune labels already keeps every label, so AddLabel records nothing.
 func (k *Keys) AddLabel(key string) {
 	if key == "" || !k.pruneLabels {
 		return
@@ -83,8 +84,9 @@ func (k *Keys) AddLabel(key string) {
 	k.labels[key] = struct{}{}
 }
 
-// AddAnnotation keeps one annotation key. An empty key is ignored. A set that
-// is not pruning already keeps every annotation, so the key is not recorded.
+// AddAnnotation keeps one annotation key. It ignores an empty key. A set that
+// does not prune annotations already keeps every annotation, so AddAnnotation
+// records nothing.
 func (k *Keys) AddAnnotation(key string) {
 	if key == "" || !k.pruneAnnotations {
 		return
@@ -93,12 +95,12 @@ func (k *Keys) AddAnnotation(key string) {
 	k.annotations[key] = struct{}{}
 }
 
-// AddNodeExpression records the node fields expression reads.
+// AddNodeExpression records the node fields that expression reads.
 //
 // An expression that does not parse, or that uses the node as a whole, keeps
-// all of metadata. A rule that lost its key would treat the key as absent. Any
-// expression passed here counts as a Node rule, including one that does not
-// parse, so the caller keeps the node spec and metadata.
+// all of metadata. A rule reads a lost key as absent. Each expression counts as
+// a Node rule, also one that does not parse, so the caller keeps the node spec
+// and metadata.
 func (k *Keys) AddNodeExpression(expression string) RuleEffect {
 	k.hasNodeRule = true
 
@@ -131,12 +133,12 @@ func (k *Keys) AddNodeExpression(expression string) RuleEffect {
 	return effect
 }
 
-// PruneLabels reports whether the cache drops labels that were not named.
+// PruneLabels reports whether the cache drops the labels that the set does not name.
 func (k Keys) PruneLabels() bool {
 	return k.pruneLabels
 }
 
-// PruneAnnotations reports whether the cache drops annotations that were not named.
+// PruneAnnotations reports whether the cache drops the annotations that the set does not name.
 func (k Keys) PruneAnnotations() bool {
 	return k.pruneAnnotations
 }
@@ -147,8 +149,8 @@ func (k Keys) PruneManagedFields() bool {
 	return k.pruneManagedFields
 }
 
-// HasNodeRule reports whether any Node expression was added.
-// A component that keeps spec only for Node rules uses this.
+// HasNodeRule reports whether the caller added a Node expression. A component
+// that keeps spec only for Node rules uses it.
 func (k Keys) HasNodeRule() bool {
 	return k.hasNodeRule
 }
@@ -158,8 +160,8 @@ func (k Keys) Effects() []RuleEffect {
 	return slices.Clone(k.effects)
 }
 
-// RetainLabels returns the entries of in that this set keeps, plus extra.
-// When this set is not pruning, in is returned unchanged, not copied.
+// RetainLabels returns the entries of in that this set keeps, and the entries
+// that extra names. A set that does not prune labels returns in, not a copy.
 func (k Keys) RetainLabels(in map[string]string, extra []string) map[string]string {
 	if !k.pruneLabels {
 		return in
@@ -168,8 +170,9 @@ func (k Keys) RetainLabels(in map[string]string, extra []string) map[string]stri
 	return retain(in, k.labels, extra)
 }
 
-// RetainAnnotations returns the entries of in that this set keeps, plus extra.
-// When this set is not pruning, in is returned unchanged, not copied.
+// RetainAnnotations returns the entries of in that this set keeps, and the
+// entries that extra names. A set that does not prune annotations returns in,
+// not a copy.
 func (k Keys) RetainAnnotations(in map[string]string, extra []string) map[string]string {
 	if !k.pruneAnnotations {
 		return in
@@ -178,21 +181,21 @@ func (k Keys) RetainAnnotations(in map[string]string, extra []string) map[string
 	return retain(in, k.annotations, extra)
 }
 
-// RetainedLabelNames is the label keys this set keeps, for a startup log.
-// It is "<all>" when every label is kept.
+// RetainedLabelNames returns the label keys that this set keeps, for a startup
+// log. It returns "<all>" when the set keeps every label.
 func (k Keys) RetainedLabelNames() string {
 	return retainedNames(k.labels, k.pruneLabels)
 }
 
-// RetainedAnnotationNames is the annotation keys this set keeps, for a startup log.
-// It is "<all>" when every annotation is kept.
+// RetainedAnnotationNames returns the annotation keys that this set keeps, for a
+// startup log. It returns "<all>" when the set keeps every annotation.
 func (k Keys) RetainedAnnotationNames() string {
 	return retainedNames(k.annotations, k.pruneAnnotations)
 }
 
-// retain returns the entries of in named by keys or extra.
-// A nil map stays nil, so a caller that checks for a missing map still sees none.
-// The retained keys are walked, not the map. There are far fewer keys than entries.
+// retain returns the entries of in that keys or extra name. A nil map stays
+// nil, so a caller that checks for an absent map still sees none. retain walks
+// the keys, not the map, because there are far fewer keys than entries.
 func retain(in map[string]string, keys map[string]struct{}, extra []string) map[string]string {
 	if in == nil {
 		return nil
@@ -215,8 +218,8 @@ func retain(in map[string]string, keys map[string]struct{}, extra []string) map[
 	return out
 }
 
-// addPath records one field path. Only the label and annotation maps are pruned,
-// so a path into spec is nothing this set has to name.
+// addPath records one field path. The cache prunes only the label and
+// annotation maps, so this set needs no name for a path into spec.
 func (k *Keys) addPath(path []string, effect *RuleEffect) {
 	if len(path) == 0 {
 		effect.ReadsStatus = true
@@ -233,10 +236,10 @@ func (k *Keys) addPath(path []string, effect *RuleEffect) {
 	}
 }
 
-// addMetadataPath records a path that starts at metadata.
-// The whole of metadata keeps both maps and managedFields. A path that stops
-// at a map keeps every entry of that map. A longer path names one key. Other
-// metadata fields, such as generation, need no key: a Node rule keeps them.
+// addMetadataPath records a path that starts at metadata. The whole of
+// metadata keeps both maps and managedFields. A path that stops at a map keeps
+// every entry of that map, and a longer path names one key. Other metadata
+// fields, such as generation, need no key: a Node rule keeps them.
 func (k *Keys) addMetadataPath(path []string, effect *RuleEffect) {
 	if len(path) == 1 {
 		k.keepWholeMetadata(effect)
@@ -255,7 +258,8 @@ func (k *Keys) addMetadataPath(path []string, effect *RuleEffect) {
 }
 
 // addMapKey records a path that reaches one map. A path that stops at the map
-// reads every entry, so the map is no longer pruned. A longer path names a key.
+// reads every entry, so the set no longer prunes the map. A longer path names a
+// key.
 func addMapKey(path []string, keepAll, prune *bool, addKey func(string)) {
 	if len(path) == 2 {
 		*keepAll = true

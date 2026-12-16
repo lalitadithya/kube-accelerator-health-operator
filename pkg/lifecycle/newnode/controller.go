@@ -1,8 +1,8 @@
 // Package newnode implements the new node controller of the lifecycle stage.
-// It will collect the nodes that join the cluster into batches, and create a
-// ValidationRequest for each batch, as the node-validation controller of the
-// lifecycle-manager of NVSentinel does. This scaffold only logs the Nodes that
-// join the cluster.
+// It ports the node-validation controller of the lifecycle-manager of
+// NVSentinel. The full controller puts the nodes that join the cluster into
+// batches, and creates a ValidationRequest for each batch. This scaffold only
+// logs the Nodes that join the cluster.
 package newnode
 
 import (
@@ -31,8 +31,8 @@ func NewReconciler(c client.Client) *Reconciler {
 	return &Reconciler{client: c}
 }
 
-// SetupWithManager registers the controller with mgr. Only the Nodes that the
-// watch adds after the start queue a request: the Nodes of the initial list,
+// SetupWithManager registers the controller with mgr. Only a Node that the
+// watch adds after the start queues a request. The Nodes of the initial list,
 // and the changes of the Nodes, queue nothing.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).

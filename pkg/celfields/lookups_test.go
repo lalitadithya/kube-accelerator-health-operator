@@ -101,8 +101,7 @@ var _ = Describe("LookupTargets", func() {
 		Entry("no lookup at all", `resource.status.phase != 'Running'`, []LookupTarget(nil)),
 	)
 
-	// The namespace and the name given to lookup() are read off the watched object, so they also survive the pruning of
-	// the watched object.
+	// The arguments of lookup() read the watched object, so its cache keeps those fields too.
 	// NVSentinel: commons/pkg/celfields/lookups_test.go: TestLookupTargets_LookupArguments_StillReadTheResource
 	It("keeps the reads of the watched object in the arguments of lookup()", func() {
 		compiled := compile(newTestEnv(), chainedLookupExpression)
@@ -113,9 +112,8 @@ var _ = Describe("LookupTargets", func() {
 		Expect(paths).To(Equal([][]string{{"metadata", "namespace"}, {"status", "podName"}}))
 	})
 
-	// The walk stops where the watched object is used as a whole, so a lookup() after that point is never seen, and a
-	// lookup() before it names the same GVK. The fields gathered so far, reported as all the fields of that GVK, would
-	// prune the rest from its cache entry, and the call after the stop would read them as absent.
+	// The walk stops at the use of the whole watched object, before the second lookup() of the same GVK. A cache pruned
+	// to the fields of the first call drops the fields of the second call.
 	// NVSentinel: commons/pkg/celfields/lookups_test.go: TestLookupTargets_WalkStoppedEarly_DropsThePathsGatheredSoFar
 	It("drops the paths gathered before the walk stopped", func() {
 		compiled := compile(newTestEnv(),
@@ -132,8 +130,7 @@ var _ = Describe("LookupTargets", func() {
 		Expect(targets[0].Paths).To(BeNil())
 	})
 
-	// An environment with no lookup function, such as the one of the rules, makes every call end a chain like any
-	// other, and no call roots one that the cache serves.
+	// The environment of the rules has no lookup function, so no call roots a chain that the cache serves.
 	// NVSentinel: commons/pkg/celfields/lookups_test.go: TestLookupTargets_NoLookupFunc_ReturnsNothing
 	It("returns nothing when the environment has no lookup function", func() {
 		compiled := compile(newTestEnv(), `lookup('v1', 'Pod', 'ns', 'a').spec.nodeName != ''`)

@@ -1,10 +1,8 @@
-// Package controller implements the controller of the remediation stage. It remediates the nodes of the Incidents that
-// the drain stage drained, as the RemediationPolicies say: it creates a RemediationRequest that a remediation plugin
-// performs, and records the remediation in the status of the Incident. While the failures of the node are open, it
-// keeps the tests of each rule that matches one of them. When the failures are resolved after a full drain, it
-// revalidates the node: it creates a ValidationRequest with the tests, and records the outcome. It is the
-// fault-remediation of NVSentinel, in its Kubernetes mode, for the first step of the recovery ladder of a node, with
-// the post-remediation validation of the fault-quarantine of NVSentinel.
+// Package controller implements the remediation stage. After the drain stage drained the node of an Incident, the stage
+// creates a RemediationRequest that a remediation plugin performs, as the RemediationPolicies say. When the failures of
+// the node are resolved after a full drain, it revalidates the node with a ValidationRequest. It records both in the
+// status of the Incident. It ports fault-remediation of NVSentinel in Kubernetes mode, for the first step of the
+// recovery ladder, and the post-remediation validation of fault-quarantine.
 package controller
 
 import (
@@ -33,23 +31,19 @@ type Reconciler struct {
 	requests    *requests.Client
 	validations *revalidation.Client
 	// nodes reads the Nodes from the API server. The controller keeps no Node cache, as fault-remediation does: it
-	// reads a Node only when a pass has work.
+	// reads a Node only when a pass needs one.
 	nodes client.Reader
 }
 
-// NewReconciler returns a Reconciler that reads the Incidents from store, decides the remediations with policies,
-// creates the RemediationRequests with requests and the ValidationRequests of the revalidations with validations, and
-// reads the Nodes with nodes.
+// NewReconciler returns the Reconciler of the remediation stage. nodes must read the Nodes from the API server.
 func NewReconciler(store datastore.IncidentStore, policies *evaluator.Policies, requests *requests.Client,
 	validations *revalidation.Client, nodes client.Reader) *Reconciler {
 	return &Reconciler{store: store, policies: policies, requests: requests, validations: validations, nodes: nodes}
 }
 
 // SetupWithManager registers the controller with mgr. The Incidents come from the source of the store, so the
-// controller works the same with every store. A change of a RemediationRequest, such as a condition that its plugin
-// sets, queues the Incident that controls it. So a running remediation needs no poll, where fault-remediation polls
-// the maintenance CRs, whose kinds it does not know before it reads its configuration. A change of a ValidationRequest,
-// such as its end, queues the Incident that controls it in the same way.
+// controller works the same with every store. A change of a RemediationRequest or of a ValidationRequest queues the
+// Incident that controls it. So a request in progress needs no poll, unlike the maintenance CRs of fault-remediation.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
@@ -61,7 +55,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-// Reconcile remediates the node of one Incident.
+// Reconcile runs one pass of the stage for the Incident of req.
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	return stage.ReconcileIncident(ctx, r.store, req.Name, r.remediateNode)
 }

@@ -14,11 +14,9 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 )
 
-// The breaker of NVSentinel counts the nodes with its GPU node label, and the nodes with its quarantine annotation. The
-// breaker of the prototype counts every node of the cluster, and the Incidents whose quarantine holds: the specs create
-// them in the API server, where the specs of NVSentinel set the counts of a mock client. The prototype has no metrics,
-// so the specs do not check the metrics of NVSentinel. The window of a spec is a minute when the spec does not wait for
-// it to pass, so that no cordon expires during the spec.
+// The specs create in the API server the nodes and the Incidents that a breaker counts. The prototype has no metrics.
+// A spec that does not wait for the window to pass uses a window of one minute. Thus no cordon leaves the window
+// during the spec.
 
 var _ = Describe("SlidingWindowBreaker", func() {
 	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestDoesNotTripBelowThreshold
@@ -45,8 +43,7 @@ var _ = Describe("SlidingWindowBreaker", func() {
 		expectTripped(ctx, b)
 	})
 
-	// The quarantine stage forces only TRIPPED, and an operator closes a breaker in its ConfigMap. forceState still sets
-	// both states, as ForceState of NVSentinel does.
+	// The quarantine stage forces only TRIPPED, but forceState sets both states, as ForceState of NVSentinel does.
 	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestForceStateOverridesComputation
 	It("takes a forced state over the computed one", func(ctx SpecContext) {
 		b := newTestBreaker(ctx, 10, 50, time.Minute, "")
@@ -59,8 +56,8 @@ var _ = Describe("SlidingWindowBreaker", func() {
 		expectClosed(ctx, b)
 	})
 
-	// The window is 2 seconds, where NVSentinel waits for a window of 1 second: the breaker must see the cordons once
-	// before the window passes, after a read of the nodes, which a loaded machine can slow.
+	// The window is 2 seconds, not 1 second as in NVSentinel. The breaker must see the cordons before the window
+	// passes, and a busy machine can slow the read of the nodes.
 	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestWindowExpiryResetsCounts
 	It("forgets the cordons when the window passes", func(ctx SpecContext) {
 		b := newTestBreaker(ctx, 10, 50, 2*time.Second, "")
@@ -141,8 +138,8 @@ var _ = Describe("SlidingWindowBreaker", func() {
 	)
 
 	Describe("the standing bound", func() {
-		// No cordon is added, so only the standing bound can trip the breaker. Two of the quarantines are True and one is
-		// Paused: both hold the node.
+		// With no cordon, only TripMaxCordonedNodes can trip the breaker. Two quarantines are True and one is Paused:
+		// both hold the node.
 		// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestIsTripped_StandingBoundReached_Trips
 		It("trips the breaker when it is reached", func(ctx SpecContext) {
 			createNodes(ctx, 1)
@@ -154,8 +151,8 @@ var _ = Describe("SlidingWindowBreaker", func() {
 			expectTripped(ctx, b)
 		})
 
-		// The quarantines that ended, and the nodes that something else cordoned, are not counted: the cordoned node of
-		// the spec has no Incident.
+		// The breaker does not count the quarantines that ended, or a node that something else cordoned. The cordoned
+		// node of the spec has no Incident.
 		// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestIsTripped_StandingBoundNotReached_DoesNotTrip
 		It("does not trip the breaker one below it", func(ctx SpecContext) {
 			b := newStandingBoundBreaker(ctx, 5, 0, 4)
@@ -168,7 +165,7 @@ var _ = Describe("SlidingWindowBreaker", func() {
 			expectClosed(ctx, b)
 		})
 
-		// A window bound is needed for the configuration to be valid.
+		// The configuration needs a window bound to be valid.
 		// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestIsTripped_StandingBoundDisabled_IgnoresCordonedCount
 		It("does not act on the quarantines when it is zero", func(ctx SpecContext) {
 			createNodes(ctx, 1)
@@ -179,8 +176,8 @@ var _ = Describe("SlidingWindowBreaker", func() {
 			expectClosed(ctx, b)
 		})
 
-		// A failed count is reported: read as "under the bound", it would turn off the guard when the state of the
-		// cluster is unknown. The cache of the spec cannot list the Incidents.
+		// The breaker reports a failed count. As a count under the bound, it would turn off the guard when the state of
+		// the cluster is unknown. The cache of the spec cannot list the Incidents.
 		// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestIsTripped_CordonedNodeLookupFails_ReturnsError
 		It("reports a count of the quarantines that failed", func(ctx SpecContext) {
 			createNodes(ctx, 1)
@@ -195,8 +192,7 @@ var _ = Describe("SlidingWindowBreaker", func() {
 			Expect(err).To(MatchError(ContainSubstring("cordoned node count")))
 		})
 
-		// The window bound is reached already. A failure to count the quarantines does not stop the breaker from
-		// tripping for a reason that it has.
+		// The window bound trips the breaker, and a failed count of the quarantines does not stop the trip.
 		// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestIsTripped_WindowBoundReachedAndCordonedLookupFails_StillTrips
 		It("does not keep the breaker from tripping on the window bound when the count fails", func(ctx SpecContext) {
 			createNodes(ctx, 1)
@@ -213,8 +209,8 @@ var _ = Describe("SlidingWindowBreaker", func() {
 			expectTripped(ctx, b)
 		})
 
-		// The cluster has one node, so 100% is one node, and the one quarantine reaches it. No cordon is added, so only
-		// the standing bound can trip the breaker.
+		// The cluster has one node, so 100% is one node, and the one quarantine reaches it. With no cordon, only
+		// TripMaxCordonedPercentage can trip the breaker.
 		// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestIsTripped_StandingPercentageReached_Trips
 		It("trips the breaker when its percentage is reached", func(ctx SpecContext) {
 			b := newStandingBoundBreaker(ctx, 0, 100, 1)
@@ -230,8 +226,8 @@ var _ = Describe("SlidingWindowBreaker", func() {
 		})
 	})
 
-	// NVSentinel counts the nodes with its GPU label: a cluster can have nodes and no GPU node. The prototype counts
-	// every node, so these specs run in a cluster with no node.
+	// NVSentinel counts the nodes with its GPU label. The prototype counts all the nodes, so these specs run in a
+	// cluster with no node.
 	Describe("in a cluster with no node", func() {
 		// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestIsTripped_NoGPUNodes_StaysClosed
 		It("stays CLOSED", func(ctx SpecContext) {
@@ -242,7 +238,7 @@ var _ = Describe("SlidingWindowBreaker", func() {
 			}
 		})
 
-		// Replacing the last node after its quarantine leaves a cordon in the window, and no node.
+		// The replacement of the last node after its quarantine leaves a cordon in the window, and no node.
 		// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestIsTripped_NoGPUNodesAfterCordonedNodeDeleted_StaysClosed
 		It("stays CLOSED after a cordon of a node that is deleted", func(ctx SpecContext) {
 			b := newNoNodeBreaker(ctx, newClient())
@@ -278,14 +274,9 @@ var _ = Describe("SlidingWindowBreaker", func() {
 			expectClosed(ctx, b)
 		})
 
-		// BUG: the cordon of a deleted node counts against the nodes that replace it. NVSentinel forgets the cordons of
-		// the deleted nodes when its last GPU node is deleted: its reconciler calls ForgetDeletedNodes of the breaker from
-		// the node informer (forgetDeletedNodes, fault-quarantine/pkg/reconciler/reconciler.go). The breaker of the
-		// prototype has no ForgetDeletedNodes, and the quarantine controller forgets nothing, so a node that joins within
-		// the window trips the breaker: the cordon of the deleted node is 1 of 1 node, at the threshold of 50%.
-		// isTrippedByRecentCordons (pkg/quarantine/breaker/breaker.go) already reads which nodes of the window are gone.
-		// Needed: port ForgetDeletedNodes and forgetNode to the breaker, and call it when the last node of the cluster
-		// is deleted, or forget the deleted nodes in isTrippedByRecentCordons.
+		// BUG: the cordon of a deleted node counts against the node that replaces it: 1 of 1 node, at the threshold of
+		// 50%. NVSentinel forgets the cordons of the deleted nodes when its last GPU node goes (ForgetDeletedNodes).
+		// Needed: port ForgetDeletedNodes, or forget the deleted nodes in isTrippedByRecentCordons.
 		// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestIsTripped_GPUNodesBackAfterCordonedNodeDeleted_StaysClosed
 		PIt("does not count the cordon of a deleted node against the node that replaces it", func(ctx SpecContext) {
 			b := newNoNodeBreaker(ctx, newClient())
@@ -339,13 +330,12 @@ var _ = Describe("SlidingWindowBreaker", func() {
 		// NewSlidingWindowBreaker rejects this configuration; the entry shows why.
 		// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestTripThreshold_ConfiguredBounds_ReturnsEffectiveThreshold/neither bound set yields no threshold
 		Entry("neither bound set yields no threshold", 0.0, 0, 288, 0, boundNone),
-		// Without the clamp, the threshold could not be reached, and the breaker would be off.
+		// Without the clamp, the window could not reach the threshold, and the breaker would be off.
 		// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestTripThreshold_ConfiguredBounds_ReturnsEffectiveThreshold/maxNodes above the fleet size is clamped to it
 		Entry("maxNodes above the fleet size is clamped to it", 0.0, 1000, 288, 288, boundFleetSize),
 		// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestTripThreshold_ConfiguredBounds_ReturnsEffectiveThreshold/percentage above 100 is clamped to the fleet size
 		Entry("percentage above 100 is clamped to the fleet size", 150.0, 0, 288, 288, boundFleetSize),
-		// The conversion of a percentage this large to an int is implementation-defined, so the comparison is of
-		// floats.
+		// The int conversion of a percentage this large is implementation-defined, so the comparison uses floats.
 		// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestTripThreshold_ConfiguredBounds_ReturnsEffectiveThreshold/percentage large enough to overflow int still clamps
 		Entry("percentage large enough to overflow int still clamps", 3.3e18, 0, 288, 288, boundFleetSize),
 		// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestTripThreshold_ConfiguredBounds_ReturnsEffectiveThreshold/maxNodes equal to the fleet size still binds as maxNodes
@@ -386,11 +376,11 @@ var _ = Describe("SlidingWindowBreaker", func() {
 			boundMaxCordonedNodes),
 		// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestStandingThreshold_ConfiguredBounds_ReturnsEffectiveThreshold/neither bound set yields no threshold, which disables the lookup
 		Entry("neither bound set yields no threshold, which disables the lookup", 0, 0.0, 12, 0, boundNone),
-		// Unlike tripThreshold, which clamps. In NVSentinel, the count of the quarantined nodes can exceed the count of
-		// the GPU nodes, so a clamp would trip the breaker with no cause. The prototype keeps the same resolution.
+		// Unlike tripThreshold, standingThreshold does not clamp: the count of the quarantines can be above the count of
+		// the nodes.
 		// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestStandingThreshold_ConfiguredBounds_ReturnsEffectiveThreshold/absolute bound above the fleet size is NOT clamped
 		Entry("absolute bound above the fleet size is not clamped", 1000, 0.0, 288, 1000, boundMaxCordonedNodes),
-		// The int conversion is the unsafe part, so this one is still clamped.
+		// The int conversion is not safe, so resolveThreshold still clamps this one.
 		// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestStandingThreshold_ConfiguredBounds_ReturnsEffectiveThreshold/percentage large enough to overflow int still clamps
 		Entry("percentage large enough to overflow int still clamps", 0, 3.3e18, 288, 288, boundFleetSize),
 	)
@@ -413,11 +403,11 @@ var _ = Describe("SlidingWindowBreaker", func() {
 		Entry("maxNodes only is valid", 0.0, 5, ""),
 		// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestValidateBounds_RejectsConfigsThatCannotLimit/both set is valid
 		Entry("both set is valid", 10.0, 20, ""),
-		// The threshold would be 0, and IsTripped compares with >=, so the breaker would trip with no cordon.
+		// With no bound, the breaker sets no limit.
 		// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestValidateBounds_RejectsConfigsThatCannotLimit/neither bound set is rejected
 		Entry("neither bound set is rejected", 0.0, 0,
 			"requires percentage, maxNodes, maxCordonedNodes or maxCordonedPercentage"),
-		// NaN passes every comparison, then becomes int(NaN), 0, which trips the breaker at startup with no cordon.
+		// NaN passes each comparison, and its int conversion gives 0, which trips the breaker at its start.
 		// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestValidateBounds_RejectsConfigsThatCannotLimit/NaN percentage is rejected
 		Entry("NaN percentage is rejected", math.NaN(), 0, "must be a finite number"),
 		// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestValidateBounds_RejectsConfigsThatCannotLimit/infinite percentage is rejected

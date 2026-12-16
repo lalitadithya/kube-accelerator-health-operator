@@ -18,20 +18,17 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 )
 
-// nodeClient reads the Nodes from the informer cache of the manager, and
-// patches them one update at a time for each Node. It is the Node part of the
-// FaultQuarantineClient of the fault-quarantine of NVSentinel.
+// nodeClient reads the Nodes from the informer cache of the manager, and patches each Node one update at a time. It
+// ports the Node part of the FaultQuarantineClient of fault-quarantine.
 type nodeClient struct {
 	nodes       typedcorev1.NodeInterface
 	cache       client.Reader
-	nodeLocks   sync.Map // map[string]*semaphore.Weighted, one permit per node
+	nodeLocks   sync.Map // map[string]*semaphore.Weighted, with one permit for each node
 	nodePatcher kubeclient.NodePatcher
 }
 
-// TransformNode is the transform of the Node informer. The status is the bulk
-// of the bytes of a Node, and the rules cannot read it. It is the transform of
-// the node cache of NVSentinel, which also prunes the labels and the
-// annotations of a Node to the keys that the rules read.
+// TransformNode is the transform of the Node informer. It removes the status, which holds most of the bytes of a Node,
+// and the managed fields. The rules cannot read them. It ports the transform of the node cache of NVSentinel.
 func TransformNode(obj any) (any, error) {
 	node, ok := obj.(*v1.Node)
 	if !ok {
@@ -47,14 +44,17 @@ func TransformNode(obj any) (any, error) {
 // deleted the Node and created it again with the same name.
 var ErrNodeReplaced = stderrors.New("the node was created again with the same name")
 
+// nodeUIDKey is the context key of WithNodeUID.
 type nodeUIDKey struct{}
 
-// WithNodeUID returns ctx for the updates of the Node with uid. UpdateNode then checks the UID of the Node that it
-// changes on each attempt, also on a retry after a conflict, and returns ErrNodeReplaced for another UID.
+// WithNodeUID returns ctx for the updates of the Node with uid. UpdateNode then checks the UID at each attempt, also at
+// a retry after a conflict. For another UID, it returns ErrNodeReplaced.
 func WithNodeUID(ctx context.Context, uid types.UID) context.Context {
 	return context.WithValue(ctx, nodeUIDKey{}, uid)
 }
 
+// UpdateNode patches the Node with updateFn, one update at a time for each Node. The patch starts from the Node of the
+// cache. For a ctx of WithNodeUID, UpdateNode checks the UID of the Node.
 func (c *nodeClient) UpdateNode(ctx context.Context, nodeName string, updateFn func(*v1.Node) error) error {
 	value, _ := c.nodeLocks.LoadOrStore(nodeName, semaphore.NewWeighted(1))
 	lock := value.(*semaphore.Weighted)
@@ -67,7 +67,7 @@ func (c *nodeClient) UpdateNode(ctx context.Context, nodeName string, updateFn f
 	cached, mutate := c.cachedNodeForPatch(ctx, nodeName), updateFn
 	if uid, ok := ctx.Value(nodeUIDKey{}).(types.UID); ok {
 		if cached != nil && cached.UID != uid {
-			cached = nil // the cache can still hold an earlier Node, so the patcher reads the Node from the API server
+			cached = nil // the cache can still have the earlier Node, so the patcher reads the Node from the API server
 		}
 
 		mutate = func(node *v1.Node) error {
@@ -97,17 +97,17 @@ func (c *nodeClient) UpdateNode(ctx context.Context, nodeName string, updateFn f
 	return nil
 }
 
-// GetNode returns the informer node for quarantine decisions. While the patcher cannot confirm
-// that the cache has caught up, it reads the live node and strips it as the informer does.
+// GetNode returns the Node of the cache for the decisions of a pass. When the patcher cannot confirm that the cache
+// has its last write, GetNode reads the Node from the API server. It strips that Node as the informer does.
 func (c *nodeClient) GetNode(ctx context.Context, nodeName string) (*v1.Node, error) {
 	value, found := c.nodeLocks.Load(nodeName)
 	if !found {
-		// UpdateNode installs the lock before its first write to this node.
+		// UpdateNode adds the lock before its first write to this node.
 		return c.cachedNode(ctx, nodeName)
 	}
 
-	// Another caller with a newer cache snapshot could acknowledge the pending
-	// version between this cache read and Current. Serialize both with UpdateNode.
+	// The lock keeps out UpdateNode between this read of the cache and Current. Else another caller with a newer
+	// snapshot of the cache can acknowledge the pending version between the two reads.
 	lock := value.(*semaphore.Weighted)
 	if err := lock.Acquire(ctx, 1); err != nil {
 		return nil, fmt.Errorf("wait to read node %q: %w", nodeName, err)
@@ -131,10 +131,8 @@ func (c *nodeClient) GetNode(ctx context.Context, nodeName string) (*v1.Node, er
 	return node, nil
 }
 
-// GetNodeDirect retrieves current node metadata and spec from the API server.
-//
-// The status and the managed fields are stripped, as they are on the cached
-// view, so a rule sees the same shape either way.
+// GetNodeDirect reads the Node from the API server. It strips the status and the managed fields as the informer does,
+// so a rule sees the same Node from both.
 func (c *nodeClient) GetNodeDirect(ctx context.Context, name string) (*v1.Node, error) {
 	node, err := c.nodes.Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
@@ -157,6 +155,7 @@ func (c *nodeClient) cachedNode(ctx context.Context, nodeName string) (*v1.Node,
 	return node, nil
 }
 
+// cachedNodeForPatch returns the Node of the cache, or nil when the cache does not have it.
 func (c *nodeClient) cachedNodeForPatch(ctx context.Context, nodeName string) *v1.Node {
 	node, err := c.cachedNode(ctx, nodeName)
 	if err != nil {

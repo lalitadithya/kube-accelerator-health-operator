@@ -1,7 +1,6 @@
-// Package revalidation creates the ValidationRequests of the remediation stage, which test a node after its
-// failures are resolved, and reads their state. It is the validation package of the fault-quarantine of NVSentinel,
-// which creates the ValidationRequest of a node when the quarantine session of the node ends, for the one kind of
-// request that the core fills from the Incident in place of a template.
+// Package revalidation creates the ValidationRequests that test a node after its failures are resolved, and reads
+// their state. It ports the validation package of fault-quarantine, for one kind of request that the core fills from
+// the Incident, with no template.
 package revalidation
 
 import (
@@ -34,30 +33,28 @@ const maxReportedResults = 5
 
 // Client creates the ValidationRequests of the revalidations and reads them.
 type Client struct {
-	client client.Client // the client of the manager, which reads the ValidationRequests from the cache
+	client client.Client // the client of the manager, which reads from the cache
 	reader client.Reader // reads the API server
 	scheme *runtime.Scheme
 }
 
-// NewClient returns a Client that writes and reads the ValidationRequests with c, which reads the cache of the
-// manager, and reads the API server with reader where the cache can lag.
+// NewClient returns a Client that reads and writes with c, the client of the manager. It reads the API server with
+// reader where the cache can lag.
 func NewClient(c client.Client, reader client.Reader, scheme *runtime.Scheme) *Client {
 	return &Client{client: c, reader: reader, scheme: scheme}
 }
 
-// Name returns the name of the ValidationRequest that validates the node of the Incident named incident after its
-// failures are resolved. It is the name of the RemediationRequest of the first step of the recovery ladder, as in the
-// design document: the request and its revalidation are one attempt.
+// Name returns the name of the ValidationRequest that validates the node of the Incident named incident. It is the
+// name of the RemediationRequest, as in the design document: a remediation and its revalidation are one attempt.
 func Name(incident string) string {
 	return requests.Name(incident)
 }
 
 // Create creates the ValidationRequest named name, which runs tests on the node of incident with the trigger
-// Revalidation (CreateValidationRequest of fault-quarantine). The Incident controls the request, in place of the Node in
-// fault-quarantine, so the request goes with the Incident, and its changes queue the Incident. An existing request
-// with the name that the Incident controls counts as created, as an existing ValidationRequest does in
-// fault-quarantine: a pass after a crash finds it. Another request with the name gives an error for which
-// kubeclient.IsCollision is true.
+// Revalidation. It ports CreateValidationRequest of fault-quarantine. The Incident controls the request in place of
+// the Node: the request goes with the Incident, and a change of the request queues the Incident. A request with the
+// name that the Incident controls counts as created. When another object holds the name, Create returns an error that
+// [kubeclient.IsCollision] reports.
 func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, name string,
 	tests []string) (*v1alpha1.ValidationRequest, error) {
 	request := &v1alpha1.ValidationRequest{
@@ -69,7 +66,8 @@ func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, name s
 		},
 	}
 
-	// The reference does not block the deletion of the Incident, so the controller needs no write of its finalizers.
+	// The reference does not block the deletion of the Incident, so the controller needs no permission to update the
+	// finalizers of the Incident.
 	if err := controllerutil.SetControllerReference(incident, request, c.scheme,
 		controllerutil.WithBlockOwnerDeletion(false)); err != nil {
 		return nil, fmt.Errorf("failed to set the owner of ValidationRequest %s: %w", name, err)
@@ -83,11 +81,9 @@ func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, name s
 }
 
 // State returns the state of the ValidationRequest named name, with a message for a request that did not succeed. A
-// request that does not exist, or that incident does not control, is StateNotFound. Any other read error is returned,
-// because it says nothing about the request.
-//
-// A request that succeeded but skipped the node, because the node no longer exists, tested nothing: it is
-// StateFailed.
+// request that does not exist, or that incident does not control, is StateNotFound. State returns any other read
+// error, because the error says nothing about the request. A request that succeeded but skipped the node, because the
+// node no longer exists, tested nothing: it gives StateFailed.
 func (c *Client) State(ctx context.Context, incident *v1alpha1.Incident, name string) (State, string, error) {
 	request, err := c.Get(ctx, name)
 	if err != nil {
@@ -108,13 +104,16 @@ func (c *Client) State(ctx context.Context, incident *v1alpha1.Incident, name st
 		return StateSucceeded, "", nil
 	case v1alpha1.ValidationPhaseFailed:
 		return StateFailed, failureMessage(request), nil
+	case v1alpha1.ValidationPhasePending, v1alpha1.ValidationPhaseRunning:
+		fallthrough
 	default:
+		// A request with no phase yet is in progress too.
 		return StateInProgress, "", nil
 	}
 }
 
-// Get returns the ValidationRequest named name, or nil when there is none. It reads the cache, and confirms a missing
-// request with the API server, because the cache can lag a request that the last pass created.
+// Get returns the ValidationRequest named name, or nil when there is none. It reads the cache, then the API server
+// when the cache does not have the request. The cache can lag a request that the last pass created.
 func (c *Client) Get(ctx context.Context, name string) (*v1alpha1.ValidationRequest, error) {
 	request := &v1alpha1.ValidationRequest{}
 
@@ -126,10 +125,9 @@ func (c *Client) Get(ctx context.Context, name string) (*v1alpha1.ValidationRequ
 	return request, nil
 }
 
-// Delete deletes the ValidationRequest named name when incident controls it, as the garbage collector deletes the
-// ValidationRequest of a deleted Node in NVSentinel: the request must not test a new Node with the name of the node.
-// deleted reports whether the call deleted a request, and gone whether no request of incident has the name after the
-// call. A request that another object controls is left as it is.
+// Delete deletes the ValidationRequest named name when incident controls it: the request must not test a new Node with
+// the same name. In NVSentinel, the garbage collector deletes the ValidationRequest of a deleted Node. deleted and gone
+// are as in [kubeclient.DeleteControlled].
 func (c *Client) Delete(ctx context.Context, incident *v1alpha1.Incident, name string) (deleted, gone bool,
 	err error) {
 	return kubeclient.DeleteControlled(ctx, c.client, c.reader, incident,

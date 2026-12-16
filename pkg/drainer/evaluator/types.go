@@ -1,8 +1,7 @@
 // Package evaluator decides the drain of a node and its next step, as the
-// DrainPolicies say. It is the evaluator of the node-drainer of NVSentinel,
-// for the drain by the built-in method of the whole node or of the pods of
-// failed devices, with the modes Evict, DeleteAfterTimeout and
-// WaitForCompletion.
+// DrainPolicies say. It ports the evaluator of node-drainer for the built-in
+// drain of the whole node or of the pods of the failed devices. It supports
+// the modes Evict, DeleteAfterTimeout and WaitForCompletion.
 package evaluator
 
 import (
@@ -13,27 +12,37 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ruleset"
 )
 
+// NodeDrainEvaluator decides the drain of a node with the rule sets of the DrainPolicies. It also gives the next step
+// of a drain that runs.
 type NodeDrainEvaluator struct {
 	informers *informers.Informers
 	stopRules *ruleset.Evaluator[drainRuleSet]
 	ruleSets  map[string]drainRuleSet
 }
 
+// DrainAction is the next step of a drain.
 type DrainAction int
 
+// The steps of a drain.
 const (
+	// ActionWait waits for WaitDelay.
 	ActionWait DrainAction = iota
+	// ActionEvictImmediate evicts the pods of the mode Evict.
 	ActionEvictImmediate
+	// ActionEvictWithTimeout deletes the pods of the mode DeleteAfterTimeout after their timeout.
 	ActionEvictWithTimeout
+	// ActionCheckCompletion waits until the pods of the mode WaitForCompletion end.
 	ActionCheckCompletion
+	// ActionUpdateStatus records the end of the drain: no selected pod stays.
 	ActionUpdateStatus
 )
 
+// DrainActionResult is the next step of a drain, with the pods that it acts on.
 type DrainActionResult struct {
 	Action     DrainAction
 	Namespaces []string
 	Timeout    time.Duration
-	WaitDelay  time.Duration // For ActionWait
+	WaitDelay  time.Duration // for ActionWait
 	PodFilter  informers.PodFilter
 	// Devices are the devices of a partial drain, the PartialDrainEntity of NVSentinel: the action selects only the
 	// pods that use them. nil is a drain of the whole node.
@@ -48,6 +57,7 @@ var drainActionNames = map[DrainAction]string{
 	ActionUpdateStatus:     "UpdateStatus",
 }
 
+// String returns the name of the action, for the logs.
 func (a DrainAction) String() string {
 	if name, ok := drainActionNames[a]; ok {
 		return name
@@ -56,8 +66,8 @@ func (a DrainAction) String() string {
 	return "Unknown"
 }
 
-// Decision is the drain decision of a node: the rule set that decided it, and whether it stops the drain. It is the
-// DrainDecision of NVSentinel, for the drain of the whole node by the built-in method.
+// Decision is the drain decision of a node: the rule set that decides it, and whether the drain stops. RuleSet is
+// empty when no rule set matches the node. It ports DrainDecision of NVSentinel for the built-in drain.
 type Decision struct {
 	RuleSet string
 	Stopped bool

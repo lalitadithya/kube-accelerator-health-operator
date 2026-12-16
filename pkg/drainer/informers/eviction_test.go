@@ -101,7 +101,7 @@ var _ = Describe("The actions on a pod", func() {
 			_, err = pods.UpdateStatus(ctx, created, metav1.UpdateOptions{})
 			Expect(err).NotTo(HaveOccurred())
 
-			// The deletion of a running pod waits for its grace period, as an eviction does.
+			// The deletion of a pod in the phase Running waits for its grace period, as an eviction does.
 			Expect(pods.Delete(ctx, mode, metav1.DeleteOptions{GracePeriodSeconds: new(int64(1))})).To(Succeed())
 
 			observed, err := pods.Get(ctx, mode, metav1.GetOptions{})

@@ -1,6 +1,6 @@
-# The router: the entry point of the accelerator health pipeline. Knowledge
-# plugins report incidents to it over gRPC. It runs in development mode: it
-# serves the gRPC API in plaintext.
+# The router: the entry point of the accelerator health pipeline. The
+# knowledge plugins report incidents to it over gRPC. It runs in development
+# mode, so it serves the gRPC API in plaintext.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -20,8 +20,8 @@ spec:
     spec:
       # The router writes the Incidents with the token of this service account.
       serviceAccountName: router
-      # Shutdown waits up to 20s for the requests in flight. The grace period
-      # leaves margin over that, so SIGKILL does not cut the shutdown short.
+      # The shutdown waits up to 20 seconds for the requests in flight. The
+      # grace period is longer, so that SIGKILL does not stop the shutdown.
       terminationGracePeriodSeconds: 30
       {{- with .Values.router.nodeSelector }}
       nodeSelector:

@@ -27,21 +27,22 @@ func (r drainRuleSet) Common() ruleset.RuleSet {
 	return ruleset.RuleSet{Name: r.name, Priority: int(r.rule.Priority), Match: r.rule.Match}
 }
 
-// Policies is the rule sets of the DrainPolicies. The drainer reads them once, when it starts, as the node-drainer
-// of NVSentinel reads its configuration: a change of a policy takes effect when the drainer starts again.
+// Policies holds the rule sets of the DrainPolicies. The drainer reads them once, at startup, as node-drainer reads
+// its configuration. A policy change takes effect at the next start of the drainer.
 type Policies struct {
 	ruleSets  []drainRuleSet
 	evaluator *ruleset.Evaluator[drainRuleSet]
-	// nodeExpressions are the expressions of the Node rules, which the node cache keeps the fields of.
+	// nodeExpressions are the expressions of the Node rules. The node cache keeps the fields that they read.
 	nodeExpressions []string
-	// podLabelKeys are the labels that the selectors of the pod policies read, which the pod cache keeps.
+	// podLabelKeys are the pod labels that the selectors of the pod policies read. The pod cache keeps only these
+	// labels.
 	podLabelKeys []string
 }
 
-// LoadPolicies reads the DrainPolicies with reader, which reads from the API server, and compiles their rules and
-// their pod policies, in the order of the names of the policies and of their rules. It fails when a rule does not
-// compile, or uses what the drainer does not support yet, so the drainer does not start with a policy that it cannot
-// apply.
+// LoadPolicies reads the DrainPolicies from the API server with reader, and compiles their rules and pod policies.
+// The rule sets keep the order of the policy names, and of the rules in each policy: this order breaks the ties of
+// the priorities. LoadPolicies fails when a rule does not compile, or uses a feature that the drainer does not support
+// yet. So the drainer never starts with a policy that it cannot apply.
 func LoadPolicies(ctx context.Context, reader client.Reader) (*Policies, error) {
 	list := &v1alpha1.DrainPolicyList{}
 	if err := reader.List(ctx, list); err != nil {
@@ -50,12 +51,38 @@ func LoadPolicies(ctx context.Context, reader client.Reader) (*Policies, error) 
 
 	ruleset.SortByName(list.Items)
 
+	policies, errs := compileRuleSets(list.Items)
+
+	evaluator, err := ruleset.Compile(policies.ruleSets)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("compile the rule sets: %w", err))
+	}
+
+	if err := errors.Join(errs...); err != nil {
+		return nil, fmt.Errorf("failed to initialize the DrainPolicies: %w", err)
+	}
+
+	policies.evaluator = evaluator
+
+	if len(policies.ruleSets) == 0 {
+		klog.FromContext(ctx).Info("No DrainPolicy: the drainer drains no node")
+	} else {
+		klog.FromContext(ctx).Info("Read the DrainPolicies", "ruleSets", evaluator.Names(),
+			"podLabelKeys", policies.podLabelKeys)
+	}
+
+	return policies, nil
+}
+
+// compileRuleSets compiles the rules of the policies. It collects the Node expressions and the pod labels that the
+// rules read. It returns an error for each rule that does not compile.
+func compileRuleSets(items []v1alpha1.DrainPolicy) (*Policies, []error) {
 	policies := &Policies{}
 	labelKeys := map[string]bool{}
 
 	var errs []error
 
-	for _, policy := range list.Items {
+	for _, policy := range items {
 		for _, rule := range policy.Spec.Rules {
 			ruleSet, err := compileRuleSet(policy, rule)
 			if err != nil {
@@ -78,31 +105,13 @@ func LoadPolicies(ctx context.Context, reader client.Reader) (*Policies, error) 
 		}
 	}
 
-	evaluator, err := ruleset.Compile(policies.ruleSets)
-	if err != nil {
-		errs = append(errs, fmt.Errorf("compile the rule sets: %w", err))
-	}
-
-	if err := errors.Join(errs...); err != nil {
-		return nil, fmt.Errorf("failed to initialize the DrainPolicies: %w", err)
-	}
-
-	policies.evaluator = evaluator
-
 	for key := range labelKeys {
 		policies.podLabelKeys = append(policies.podLabelKeys, key)
 	}
 
 	slices.Sort(policies.podLabelKeys)
 
-	if len(policies.ruleSets) == 0 {
-		klog.FromContext(ctx).Info("No DrainPolicy: the drainer drains no node")
-	} else {
-		klog.FromContext(ctx).Info("Read the DrainPolicies", "ruleSets", evaluator.Names(),
-			"podLabelKeys", policies.podLabelKeys)
-	}
-
-	return policies, nil
+	return policies, errs
 }
 
 // compileRuleSet compiles the pod policies of one rule.
@@ -119,12 +128,12 @@ func compileRuleSet(policy v1alpha1.DrainPolicy, rule v1alpha1.DrainRule) (drain
 	return drainRuleSet{name: v1alpha1.RuleSetName(policy.Name, rule.Name), rule: rule, podPolicies: podPolicies}, nil
 }
 
-// NodeFields is the pruning set of the node cache: the fields that the Node rules read.
+// NodeFields returns the Node fields that the Node rules read. The node cache keeps only these fields.
 func (p *Policies) NodeFields() nodecache.Keys {
 	return informers.NodeFieldsWithRules(p.nodeExpressions)
 }
 
-// PodLabelKeys are the labels that the pod cache keeps.
+// PodLabelKeys returns the pod labels that the pod cache keeps.
 func (p *Policies) PodLabelKeys() []string {
 	return slices.Clone(p.podLabelKeys)
 }

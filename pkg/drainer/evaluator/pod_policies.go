@@ -27,13 +27,14 @@ type compiledPodDrainPolicy struct {
 	mode       podMode
 }
 
-// PodPolicyMatcher is immutable after construction and can be shared by drain workers.
+// PodPolicyMatcher matches pods to the pod policies of a rule. It does not change after CompilePodDrainPolicies, so
+// drain workers can share it.
 type PodPolicyMatcher struct {
 	policies  []compiledPodDrainPolicy
 	labelKeys []string
 }
 
-// CompilePodDrainPolicies validates the policies and parses selectors once at startup.
+// CompilePodDrainPolicies validates the pod policies and parses their selectors once, at startup.
 func CompilePodDrainPolicies(policies []v1alpha1.PodPolicy) (*PodPolicyMatcher, error) {
 	matcher := &PodPolicyMatcher{}
 	keys := make(map[string]bool)
@@ -63,33 +64,17 @@ func CompilePodDrainPolicies(policies []v1alpha1.PodPolicy) (*PodPolicyMatcher, 
 	return matcher, nil
 }
 
-// compilePodDrainPolicy validates the mode and the namespace globs, parses the pod selector and collects the owner
-// kinds. No namespace matches all namespaces, and a policy with no selector selects every pod: the drain stage has
-// no system namespaces, so a policy with the mode Skip keeps them.
+// compilePodDrainPolicy validates the pod policy, and parses its selector. A policy with no selector selects every
+// pod. The drain stage excludes no system namespace: a policy with the mode Skip keeps the pods of a namespace.
 func compilePodDrainPolicy(policy v1alpha1.PodPolicy) (compiledPodDrainPolicy, error) {
-	switch policy.Mode {
-	case v1alpha1.DrainModeEvict, v1alpha1.DrainModeWaitForCompletion, v1alpha1.DrainModeDeleteAfterTimeout,
-		v1alpha1.DrainModeSkip:
-	case v1alpha1.DrainModeEvictionRequest, v1alpha1.DrainModeExternal:
-		return compiledPodDrainPolicy{}, fmt.Errorf("mode %q is not supported yet", policy.Mode)
-	default:
-		return compiledPodDrainPolicy{}, fmt.Errorf("unsupported mode %q", policy.Mode)
+	mode, err := compileMode(policy)
+	if err != nil {
+		return compiledPodDrainPolicy{}, err
 	}
 
-	mode := podMode{mode: policy.Mode}
-	if policy.Timeout != nil {
-		mode.timeout = policy.Timeout.Duration
-	}
-
-	namespaces := policy.Namespaces
-	if len(namespaces) == 0 {
-		namespaces = []string{"*"}
-	}
-
-	for _, namespace := range namespaces {
-		if _, err := filepath.Match(namespace, ""); err != nil {
-			return compiledPodDrainPolicy{}, fmt.Errorf("invalid namespace pattern: %w", err)
-		}
+	namespaces, err := compileNamespaces(policy.Namespaces)
+	if err != nil {
+		return compiledPodDrainPolicy{}, err
 	}
 
 	ownerKinds, err := compileOwnerKinds(policy.OwnerKinds)
@@ -113,8 +98,42 @@ func compilePodDrainPolicy(policy v1alpha1.PodPolicy) (compiledPodDrainPolicy, e
 	}, nil
 }
 
-// compileOwnerKinds returns the set of owner kinds, or nil when the policy does not match on owners.
-// Kinds are compared exactly, as Kubernetes stores them in owner references (e.g. "StatefulSet").
+// compileMode validates the mode of the pod policy, and returns the mode with its timeout.
+func compileMode(policy v1alpha1.PodPolicy) (podMode, error) {
+	switch policy.Mode {
+	case v1alpha1.DrainModeEvict, v1alpha1.DrainModeWaitForCompletion, v1alpha1.DrainModeDeleteAfterTimeout,
+		v1alpha1.DrainModeSkip:
+	case v1alpha1.DrainModeEvictionRequest, v1alpha1.DrainModeExternal:
+		return podMode{}, fmt.Errorf("mode %q is not supported yet", policy.Mode)
+	default:
+		return podMode{}, fmt.Errorf("unsupported mode %q", policy.Mode)
+	}
+
+	mode := podMode{mode: policy.Mode}
+	if policy.Timeout != nil {
+		mode.timeout = policy.Timeout.Duration
+	}
+
+	return mode, nil
+}
+
+// compileNamespaces validates the namespace globs of a pod policy. An empty list matches all namespaces.
+func compileNamespaces(namespaces []string) ([]string, error) {
+	if len(namespaces) == 0 {
+		namespaces = []string{"*"}
+	}
+
+	for _, namespace := range namespaces {
+		if _, err := filepath.Match(namespace, ""); err != nil {
+			return nil, fmt.Errorf("invalid namespace pattern: %w", err)
+		}
+	}
+
+	return namespaces, nil
+}
+
+// compileOwnerKinds returns the set of owner kinds, or nil when the policy does not select by owner. A kind matches
+// only the exact kind of an owner reference, such as StatefulSet.
 func compileOwnerKinds(kinds []string) (map[string]bool, error) {
 	if len(kinds) == 0 {
 		return nil, nil
@@ -133,13 +152,13 @@ func compileOwnerKinds(kinds []string) (map[string]bool, error) {
 	return ownerKinds, nil
 }
 
-// LabelKeys lists the only pod labels the informer needs to retain.
+// LabelKeys returns the pod labels that the selectors read. The pod cache keeps only these labels.
 func (m *PodPolicyMatcher) LabelKeys() []string {
 	return append([]string(nil), m.labelKeys...)
 }
 
-// Match returns the mode of the first matching policy, or false for pods outside the drain scope: the pods that no
-// policy matches, and the pods of a policy with the mode Skip.
+// Match returns the mode of the first pod policy that selects the pod. It returns false for a pod outside the drain
+// scope: no policy selects it, or the policy has the mode Skip.
 func (m *PodPolicyMatcher) Match(pod *v1.Pod) (podMode, bool) {
 	for _, policy := range m.policies {
 		if policy.matchesNamespace(pod) && policy.selector.Matches(labels.Set(pod.Labels)) && policy.matchesOwner(pod) {
@@ -161,8 +180,8 @@ func (p compiledPodDrainPolicy) matchesNamespace(pod *v1.Pod) bool {
 	return false
 }
 
-// matchesOwner reports whether the pod's controller has one of the policy's owner kinds.
-// Pods without a controller, such as bare pods, never match a policy that sets ownerKinds.
+// matchesOwner reports whether the controller of the pod has one of the owner kinds of the policy. A pod with no
+// controller never matches a policy with owner kinds.
 func (p compiledPodDrainPolicy) matchesOwner(pod *v1.Pod) bool {
 	if p.ownerKinds == nil {
 		return true

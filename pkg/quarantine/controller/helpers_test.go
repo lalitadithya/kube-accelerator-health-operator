@@ -98,9 +98,8 @@ func createPolicies(ctx context.Context, policies ...client.Object) {
 	}
 }
 
-// quarantineStage is the quarantine controller of a spec, wired as NewConfig of cmd/quarantine/app wires it, with the
-// informers of the suite as the cache of its manager. The specs call its passes, as the workqueue of the controller
-// would.
+// quarantineStage is the quarantine controller of a spec, as NewConfig of cmd/quarantine/app builds it. The informers
+// of the suite are the cache of its manager. The specs call its passes in place of the workqueue.
 type quarantineStage struct {
 	*Reconciler
 	store datastore.IncidentStore
@@ -130,8 +129,8 @@ func newStage(ctx context.Context, policies ...client.Object) *quarantineStage {
 	return startStage(ctx)
 }
 
-// pass runs one pass of the stage for the Incident of the node, as the controller does for a request of the Incident,
-// once the informers hold the objects of the API server.
+// pass runs one pass of the stage for the Incident of the node, after the informers have the objects of the API
+// server.
 func (s *quarantineStage) pass(ctx context.Context, name string) (reconcile.Result, error) {
 	GinkgoHelper()
 
@@ -215,8 +214,8 @@ func listVersions(ctx context.Context, g Gomega, reader client.Reader, list clie
 	return versions
 }
 
-// runController runs the controller with its watches in a manager, as cmd/quarantine/app does, with the policies that
-// exist, until the spec ends or it calls the returned function, which stops the manager.
+// runController runs the controller and its watches in a manager, as cmd/quarantine/app does, with the policies that
+// exist. The manager stops when the spec ends, or when the spec calls the returned function.
 func runController() (stop func()) {
 	GinkgoHelper()
 
@@ -262,8 +261,8 @@ func runController() (stop func()) {
 // notReadyTaint is the taint that the admission plugin TaintNodesByCondition of the API server adds to a new Node.
 const notReadyTaint = "node.kubernetes.io/not-ready"
 
-// createNode creates a Node with the options. It removes the taint that the API server adds to a new Node, so that the
-// Node has the taints of the options only, as a Node of a cluster has once its kubelet reports it ready.
+// createNode creates a Node with the options. It removes the taint that the API server adds to a new Node. Thus the
+// Node has only the taints of the options, as a ready Node does.
 func createNode(ctx context.Context, name string, options ...func(*corev1.Node)) *corev1.Node {
 	GinkgoHelper()
 
@@ -354,7 +353,7 @@ func deleteNode(ctx context.Context, name string) {
 	}).Should(BeTrue())
 }
 
-// taintsOf returns the taints of the Node with no time.
+// taintsOf returns the taints of the Node without TimeAdded.
 func taintsOf(node *corev1.Node) []corev1.Taint {
 	taints := make([]corev1.Taint, 0, len(node.Spec.Taints))
 	for _, taint := range node.Spec.Taints {
@@ -372,11 +371,9 @@ func openFailure(incidentType v1alpha1.IncidentType, message string) v1alpha1.In
 	return v1alpha1.IncidentEntry{Type: incidentType, Status: metav1.ConditionTrue, Message: message}
 }
 
-// The specs translate a report of a health check of NVSentinel into a failure of the Incident: the router writes a
-// fatal report of a check on a GPU as an open DeviceFailed entry, and a report that is not fatal as an open
-// DeviceDegraded entry, with the GPU as the impact and the check as its reason. A rule set of fault-quarantine that
-// matches the check name becomes a rule that matches the reason, and a rule set that also needs isFatal matches only
-// DeviceFailed entries.
+// The router writes a fatal report of a check on a GPU as an open DeviceFailed entry, and other reports as
+// DeviceDegraded entries. The GPU is the impact, and the check is its reason. Thus a rule set of fault-quarantine for a
+// check matches the reason, and isFatal matches DeviceFailed.
 
 // checkFailure is the open failure of a report of the check on the GPU.
 func checkFailure(check, gpu string, fatal bool) v1alpha1.IncidentEntry {
@@ -408,7 +405,7 @@ func checkExpression(check string) string {
 	return fmt.Sprintf("has(incident.impact) && incident.impact.exists(i, has(i.reasons) && '%s' in i.reasons)", check)
 }
 
-// resolvedFailure is the failure, resolved.
+// resolvedFailure returns the failure with the status False.
 func resolvedFailure(entry v1alpha1.IncidentEntry) v1alpha1.IncidentEntry {
 	entry.Status = metav1.ConditionFalse
 
@@ -574,9 +571,9 @@ func deleteObject(ctx context.Context, obj client.Object) {
 	Expect(client.IgnoreNotFound(env.Client.Delete(ctx, obj))).To(Succeed())
 }
 
-// frozenInformers returns informers that hold the objects of the API server as they are now, and then stop: they lag
-// behind every later change, as informers do before they deliver an event. A stopped informer still serves the
-// objects that it holds.
+// frozenInformers returns informers that have the objects of the API server as they are now, and then stop. They lag
+// behind each later change, as informers do before they deliver an event. A stopped informer still serves its
+// objects.
 func frozenInformers(ctx context.Context) cache.Cache {
 	GinkgoHelper()
 
@@ -625,8 +622,8 @@ func startStageWithNodeInformers(ctx context.Context, nodeInformers client.Reade
 }
 
 // denyUpdates makes the API server deny each update of the object, or of its subresource when subresource is not
-// empty, with a ValidatingAdmissionPolicy, as an admission webhook or an unavailable API server can. It returns a
-// function that lifts the denial. Each waits until the API server applies the change of the policy.
+// empty. A ValidatingAdmissionPolicy denies them, as an admission webhook or an unavailable API server can. It returns
+// a function that lifts the denial. Both wait until the API server applies the change of the policy.
 func denyUpdates(ctx context.Context, obj client.Object, subresource string) (allow func()) {
 	GinkgoHelper()
 
@@ -634,8 +631,8 @@ func denyUpdates(ctx context.Context, obj client.Object, subresource string) (al
 }
 
 // denyUpdatesUnless makes the API server deny each update of the object, or of its subresource, for which the CEL
-// expression is false, as denyUpdates does. probe changes a copy of the object into an update that the policy denies,
-// to check that the API server applies the policy: nil for an expression that denies every update.
+// expression is false. probe changes a copy of the object into an update that the policy denies, to check that the
+// API server applies the policy. probe is nil for an expression that denies each update.
 func denyUpdatesUnless(ctx context.Context, obj client.Object, subresource, expression string,
 	probe func(client.Object)) (allow func()) {
 	GinkgoHelper()
@@ -707,8 +704,8 @@ func denyUpdatesUnless(ctx context.Context, obj client.Object, subresource, expr
 	return func() { lift(ctx) }
 }
 
-// dryRunUpdate sends an update of the current object, or of its subresource, changed by probe when probe is not nil,
-// that the API server checks and does not store.
+// dryRunUpdate sends a dry-run update of the current object, or of its subresource. When probe is not nil, probe
+// changes the object first.
 func dryRunUpdate(ctx context.Context, obj client.Object, subresource string, probe func(client.Object)) error {
 	current, ok := obj.DeepCopyObject().(client.Object)
 	if !ok {
@@ -730,8 +727,8 @@ func dryRunUpdate(ctx context.Context, obj client.Object, subresource string, pr
 	return env.Client.Update(ctx, current, client.DryRunAll)
 }
 
-// countUpdates watches the Node or the Incident, and returns a function that returns how many times it changed since,
-// once the watch delivered its last change.
+// countUpdates watches the Node or the Incident. It returns a function that returns how many times the object changed
+// since, after the watch delivered its last change.
 func countUpdates(ctx context.Context, obj client.Object) (count func() int) {
 	GinkgoHelper()
 

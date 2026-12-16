@@ -17,8 +17,8 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 )
 
-// trigger writes an annotation of the Incident, which queues a pass of the drainer, as a write of the router or of
-// another stage does. A running drain polls only every pollInterval, and the pods queue no pass.
+// trigger writes an annotation of the Incident to queue a pass of the drainer, as a write of another stage does. A
+// drain that runs polls only every pollInterval, and the pods queue no pass.
 func trigger(ctx context.Context, name string) {
 	incident := getIncident(ctx, name)
 	patch := client.MergeFrom(incident.DeepCopy())
@@ -31,8 +31,8 @@ func trigger(ctx context.Context, name string) {
 	Expect(env.Client.Patch(ctx, incident, patch)).To(Succeed())
 }
 
-// triggerUntil queues passes of the Incident until check passes. A pass can read a pod cache that has not seen the
-// last change of a pod, so one trigger may not be enough.
+// triggerUntil queues passes of the Incident until check passes. A pass can read a pod cache that lags the last
+// change of a pod, so one trigger is not always enough.
 func triggerUntil(ctx context.Context, name string, check func(g Gomega)) {
 	Eventually(func(g Gomega) {
 		trigger(ctx, name)
@@ -67,8 +67,8 @@ var _ = Describe("The drainer in a manager", func() {
 	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_LiveNodeReadFails_NeverDecides/held faults to decide
-	// The drainer reads the Node from its cache, which cannot fail: a Node that the cache does not have stands for the
-	// failed read. The drainer decides nothing until the Node comes, and the Node watch queues the Incident then.
+	// A cache read cannot fail, so a Node that the cache does not have replaces the failed read of NVSentinel. The
+	// Node watch queues the Incident when the Node comes.
 	It("decides nothing until the Node of the Incident comes, and then drains it", func(ctx SpecContext) {
 		evictPolicy(ctx)
 		name := uniqueName("node")
@@ -146,8 +146,8 @@ var _ = Describe("The watch of the Nodes", func() {
 		}}
 	}
 
-	// The quarantine annotation of NVSentinel has no counterpart: the drainer gets the failures and the quarantine
-	// from the Incident, whose changes queue its passes. A change of a Node queues a pass only for a new Node.
+	// The quarantine annotation of NVSentinel has no counterpart: a change of the Incident queues a pass. A change of
+	// a Node queues a pass only for a new Node.
 	DescribeTable("queues the Incident of a Node only when someone created the Node again",
 		func(old, cur *corev1.Node, want bool) {
 			queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())

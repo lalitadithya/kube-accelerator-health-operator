@@ -1,8 +1,8 @@
-# The image that holds the router binary, built from the Dockerfile at the root
-# of the repository. "make dev-env" builds it and deploys the chart with Tilt.
+# The image of the router and of the controllers. "make dev-env" builds it
+# with the Dockerfile at the root of the repository, and deploys the chart.
 image:
   repository: kube-accelerator-health-operator
-  # Defaults to the appVersion of the chart.
+  # An empty tag uses the appVersion of the chart.
   tag: ""
   pullPolicy: IfNotPresent
 
@@ -11,7 +11,7 @@ router:
   # The port of the incident gRPC API, on the container and on the Service.
   port: 50051
   # The log verbosity of the router (--v). At 2 it logs each Incident that it
-  # writes, and at 4 every batch that it receives.
+  # writes, and at 4 each batch that it receives.
   logLevel: 2
   # Where the router runs: the control plane node of the development
   # environment.
@@ -38,8 +38,8 @@ quarantine:
   # endpoints.
   metricsPort: 8080
   healthPort: 8081
-  # Where the controller runs: the control plane node of the development
-  # environment.
+  # Where the quarantine controller runs: the control plane node of the
+  # development environment.
   nodeSelector:
     node-role.kubernetes.io/control-plane: ""
   tolerations:
@@ -131,10 +131,9 @@ lifecycle:
     limits:
       memory: 256Mi
 
-# The pod device mapper of NVSentinel, which the chart runs from its image, as
-# the metadata-collector chart of NVSentinel does. On each node, it writes the
-# dgxc.nvidia.com/devices annotation on each pod, with the devices that the pod
-# got from a device plugin or from a DRA driver. It needs no GPU driver.
+# The pod device mapper of NVSentinel, which needs no GPU driver. On each node,
+# it writes the devices of each pod, from a device plugin or a DRA driver, to
+# the dgxc.nvidia.com/devices annotation of the pod.
 podDeviceMapper:
   enabled: true
   image:
@@ -145,22 +144,18 @@ podDeviceMapper:
   logLevel: info
   # The port of the metrics endpoint. 0 disables it.
   metricsPort: 2112
-  # The number of failed polls in a row, one each 30 seconds, after which the
-  # mapper exits.
+  # The mapper exits after this number of failed polls in a row. It polls each
+  # 30 seconds.
   maxConsecutiveFailures: 10
   # The --root-dir of the kubelet. The mapper reads the PodResources socket of
   # the kubelet in its pod-resources directory.
   kubeletRootDir: /var/lib/kubelet
-  # The devices that the mapper records, by the kind of the device in the
-  # impact of an Incident, such as GPU: the partialRemediationEntityTypes of
-  # NVSentinel. A device plugin entry gives the resource names that pods
-  # request. A DRA entry gives the driver, its DeviceClasses, and the attribute
-  # of the device in the ResourceSlice whose value the mapper records: the ID
-  # of the device in an Incident. The drainer reads them too, to move only the
-  # pods of a failed device. The default records the simulated GPUs of the
-  # example DRA driver of Kubernetes (kubernetes-sigs/dra-example-driver), which
-  # the development environment runs. The default of NVSentinel, for NVIDIA
-  # GPUs, is:
+  # The devices that the mapper records, by the kind of the device in an
+  # Incident. The drainer also reads them, to move only the pods of a failed
+  # device. Each entry gives the resource names of a device plugin, or the
+  # driver, the DeviceClasses and the device ID attribute of a DRA driver. The
+  # default is for the example DRA driver. NVSentinel uses this value for NVIDIA
+  # GPUs:
   #
   #   GPU:
   #     devices:

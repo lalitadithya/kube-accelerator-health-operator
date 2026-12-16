@@ -30,8 +30,8 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/informers"
 )
 
-// gracefulShutdownTimeout bounds the wait for the reconciles in flight at
-// shutdown. The termination grace period of the pod leaves margin over it.
+// gracefulShutdownTimeout is the longest wait for the reconciles in flight at
+// shutdown. The termination grace period of the pod must be longer.
 const gracefulShutdownTimeout = 20 * time.Second
 
 // Config is the configuration of the drainer.
@@ -49,7 +49,8 @@ type Config struct {
 	// Informers read the pods and the nodes, and evict and delete the pods.
 	Informers *informers.Informers
 
-	// Evaluator decides the drains, with the DrainPolicies read at the start.
+	// Evaluator decides the drains with the DrainPolicies. The drainer reads
+	// them once, at the start.
 	Evaluator *evaluator.NodeDrainEvaluator
 }
 
@@ -65,13 +66,14 @@ type completedConfig struct {
 	Evaluator *evaluator.NodeDrainEvaluator
 }
 
-// CompletedConfig is a Config that Complete has filled in.
+// CompletedConfig is the Config after Complete.
 type CompletedConfig struct {
-	// Embed a private pointer that cannot be instantiated outside of this package.
+	// Only this package can create the private pointer, so a CompletedConfig
+	// comes from Complete.
 	*completedConfig
 }
 
-// Complete fills in the fields that are not set.
+// Complete fills in the fields that have no value.
 func (c *Config) Complete() (CompletedConfig, error) {
 	return CompletedConfig{&completedConfig{
 		Options: c.Options,
@@ -86,13 +88,13 @@ func (c *Config) Complete() (CompletedConfig, error) {
 	}}, nil
 }
 
-// NewConfig creates all the resources for running the drainer, but runs none
-// of them: the manager, with its client, its cache and its endpoints, the
-// store of the Incidents, and the informers and the evaluator of the drains.
-// It reads the DrainPolicies, once, and fails when one of their rules does not
-// compile, as the node-drainer of NVSentinel does with its configuration. The
-// caches keep only the fields of the pods and of the nodes that the policies
-// read, so the policies are read before the manager is created.
+// NewConfig creates the resources of the drainer, but runs none of them. They
+// are the manager, with its client, its cache and its endpoints, and the store
+// of the Incidents. They also include the informers and the evaluator of the
+// drains. It reads the DrainPolicies once. It fails when a rule does not
+// compile, as node-drainer of NVSentinel does with its configuration. The
+// policies come before the manager, because the caches keep only the fields
+// that the policies read.
 func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, error) {
 	restConfig, err := restConfig(opts.Kubeconfig)
 	if err != nil {
@@ -117,13 +119,52 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 		return nil, err
 	}
 
-	nodeFields := policies.NodeFields()
-
 	kinds, err := devices.Load(opts.DeviceConfig)
 	if err != nil {
 		return nil, err
 	}
 
+	mgr, err := newManager(restConfig, scheme, opts, policies)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := informers.SetupIndexes(ctx, mgr.GetFieldIndexer()); err != nil {
+		return nil, fmt.Errorf("failed to add the index of the pods by node: %w", err)
+	}
+
+	clientset, err := kubernetes.NewForConfig(restConfig)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create the clientset: %w", err)
+	}
+
+	// A partial drain reads the claims of the pods. The informer starts with the
+	// cache, so that the readiness check waits for it, and the first drain does
+	// not.
+	if len(kinds) > 0 {
+		if _, err := mgr.GetCache().GetInformer(ctx, &resourcev1.ResourceClaim{}); err != nil {
+			return nil, fmt.Errorf("failed to add the informer of the ResourceClaims: %w", err)
+		}
+
+		klog.FromContext(ctx).Info("Read the device kinds of the pod device mapper: a drain for the failures of "+
+			"devices moves only their pods", "kinds", kinds.Names())
+	}
+
+	podInformers := informers.NewInformers(mgr.GetCache(), clientset, kinds)
+
+	return &Config{
+		Options:   opts,
+		Manager:   mgr,
+		Store:     datastore.NewKubernetesStore(mgr.GetCache(), mgr.GetClient()),
+		Informers: podInformers,
+		Evaluator: evaluator.NewNodeDrainEvaluator(policies, podInformers),
+	}, nil
+}
+
+// newManager creates the manager and its health and readiness checks.
+func newManager(restConfig *rest.Config, scheme *runtime.Scheme, opts options.CompletedOptions,
+	policies *evaluator.Policies) (ctrl.Manager, error) {
+	nodeFields := policies.NodeFields()
 	leaderElection := opts.LeaderElection
 	shutdownTimeout := gracefulShutdownTimeout
 
@@ -150,7 +191,7 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 		LeaseDuration:              &leaderElection.LeaseDuration.Duration,
 		RenewDeadline:              &leaderElection.RenewDeadline.Duration,
 		RetryPeriod:                &leaderElection.RetryPeriod.Duration,
-		// The process exits when the manager stops, so the leader gives up
+		// The process ends when the manager stops. Thus the leader releases
 		// the lease at once, and another replica does not wait for it to
 		// expire.
 		LeaderElectionReleaseOnCancel: true,
@@ -168,38 +209,10 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 		return nil, fmt.Errorf("failed to add the readiness check: %w", err)
 	}
 
-	if err := informers.SetupIndexes(ctx, mgr.GetFieldIndexer()); err != nil {
-		return nil, fmt.Errorf("failed to add the index of the pods by node: %w", err)
-	}
-
-	clientset, err := kubernetes.NewForConfig(restConfig)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create the clientset: %w", err)
-	}
-
-	// A partial drain reads the claims of the pods. The informer starts with the cache, so that the readiness check
-	// waits for it, and the first drain does not.
-	if len(kinds) > 0 {
-		if _, err := mgr.GetCache().GetInformer(ctx, &resourcev1.ResourceClaim{}); err != nil {
-			return nil, fmt.Errorf("failed to add the informer of the ResourceClaims: %w", err)
-		}
-
-		klog.FromContext(ctx).Info("Read the device kinds of the pod device mapper: a drain for the failures of "+
-			"devices moves only their pods", "kinds", kinds.Names())
-	}
-
-	podInformers := informers.NewInformers(mgr.GetCache(), clientset, kinds)
-
-	return &Config{
-		Options:   opts,
-		Manager:   mgr,
-		Store:     datastore.NewKubernetesStore(mgr.GetCache(), mgr.GetClient()),
-		Informers: podInformers,
-		Evaluator: evaluator.NewNodeDrainEvaluator(policies, podInformers),
-	}, nil
+	return mgr, nil
 }
 
-// informersSynced is a readiness check that passes once the informers of c,
+// informersSynced is a readiness check. It passes when the informers of c,
 // such as the informer of the Incidents, hold the objects of the API server.
 func informersSynced(c cache.Cache) healthz.Checker {
 	return func(req *http.Request) error {
@@ -215,8 +228,8 @@ func informersSynced(c cache.Cache) healthz.Checker {
 }
 
 // restConfig returns the configuration of the client of the API server: the
-// in-cluster configuration, or the kubeconfig file when one is given. It never
-// falls back to the default kubeconfig of the user.
+// kubeconfig file, or the in-cluster configuration when kubeconfig is empty. It
+// never uses the default kubeconfig of the user.
 func restConfig(kubeconfig string) (*rest.Config, error) {
 	if kubeconfig == "" {
 		config, err := rest.InClusterConfig()

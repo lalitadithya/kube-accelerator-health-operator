@@ -29,8 +29,8 @@ func policy(name string, rules ...v1alpha1.RemediationRule) *v1alpha1.Remediatio
 	}
 }
 
-// withPolicies creates the policies, runs load, which reads the policies as a controller does when it starts, and
-// deletes the policies again: the controllers read them only once, and the next spec reads its own.
+// withPolicies creates the policies, and runs load, which reads the policies as a controller does when it starts. It
+// then deletes the policies, so the next spec reads its own.
 func withPolicies[T any](ctx context.Context, load func(context.Context, client.Reader) (T, error),
 	policies ...*v1alpha1.RemediationPolicy) (T, error) {
 	for _, p := range policies {

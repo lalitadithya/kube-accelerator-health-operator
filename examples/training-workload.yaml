@@ -1,4 +1,4 @@
-# The training workload of the demo: one pod in the namespace training-demo that requests all eight simulated GPUs of a node, from the example DRA driver (DeviceClass gpu.example.com).
+# The training workload of the demo: one pod in the namespace training-demo. It requests all eight simulated GPUs of a node from the example DRA driver (DeviceClass gpu.example.com).
 apiVersion: v1
 kind: Namespace
 metadata:

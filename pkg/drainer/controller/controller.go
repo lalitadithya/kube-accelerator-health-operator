@@ -1,8 +1,8 @@
 // Package controller implements the controller of the drain stage. It moves
-// the workloads off the nodes of the Incidents that the quarantine stage
-// quarantined, as the DrainPolicies say, and records each drain in the status
-// of its Incident. It is the node-drainer of NVSentinel, in its Kubernetes
-// mode, with the modes Evict, DeleteAfterTimeout and WaitForCompletion.
+// the workloads off the quarantined nodes of the Incidents, as the
+// DrainPolicies say. It records each drain in the status of its Incident. It
+// ports the node-drainer of NVSentinel in Kubernetes mode, with the modes
+// Evict, DeleteAfterTimeout and WaitForCompletion.
 package controller
 
 import (
@@ -25,9 +25,9 @@ import (
 // Name is the name of the controller in the logs and the metrics.
 const Name = "drainer"
 
-// pollInterval is the wait between two polls of a running drain. A poll reads the pods and the node from the cache.
-// A poll of an Evict step also requests the eviction of the pods that are left again. node-drainer polls with a
-// backoff from 10 seconds to two minutes instead.
+// pollInterval is the time between two polls of a drain that runs. A poll reads the pods and the node from the cache.
+// A poll of an Evict step sends the eviction requests again for the pods that stay on the node. node-drainer uses a
+// backoff from 10 seconds to 2 minutes instead.
 const pollInterval = 30 * time.Second
 
 // Reconciler reconciles the Incidents for the drain stage.
@@ -48,10 +48,9 @@ func NewReconciler(store datastore.IncidentStore, informers *informers.Informers
 	}
 }
 
-// SetupWithManager registers the controller with mgr. The Incidents come from
-// the source of the store, so the controller works the same with every store.
-// A new Node can be the node of an Incident that no pass could drain yet. The
-// pods queue nothing: a running drain polls them, as node-drainer does.
+// SetupWithManager registers the controller with mgr. The Incidents come from the source of the store, so the
+// controller works the same with every store. A new Node queues its Incident, because a pass waits until the cache
+// has the Node. The pods queue nothing: a drain that runs polls them, as node-drainer does.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(Name).

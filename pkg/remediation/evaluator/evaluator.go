@@ -16,27 +16,26 @@ import (
 // noAction is the action of a recovery step that recovers nothing, the NONE recommended action of NVSentinel.
 const noAction = "NONE"
 
-// Candidate is an open failure of the node of an Incident that a remediation can start from, with the first step of
-// the recovery ladder of an impacted entity in it, and the entity that the step acts on: the node, or a device of the
-// node for a step at the scope of a device. The remediation stage runs only the first step of a ladder yet.
+// Candidate is an open failure that a remediation can start from. Step is the first step of the recovery ladder of an
+// impacted entity, and Target is the entity that the step acts on: the node, or a device for a step at the scope of a
+// device. The stage runs only the first step of a ladder yet.
 type Candidate struct {
 	Entry  *v1alpha1.IncidentEntry
 	Step   v1alpha1.RecoveryStep
 	Target v1alpha1.EntitySelector
 }
 
-// Candidates returns the remediation candidates of incident (step 5 of the pass of fault-remediation in Kubernetes
-// mode, "Remediation candidates"): its open failures whose recovery ladder for the node, or for a device of the node,
-// starts with an action. A failure whose first step has no action, or the action NONE, is not a candidate, as a fault
-// with the recommended action NONE in NVSentinel. The NodeFailed failures come first, so that their ladder wins over
-// the ladder of a degraded node or of a device when one rule set matches both.
+// Candidates returns the candidates of incident: the open failures whose recovery ladder, on the node or on a device of
+// the node, starts with an action. It ports step 5 of the pass of fault-remediation, "Remediation candidates". A first
+// step with no action, or with NONE, gives no candidate. The NodeFailed failures come first, so their ladder wins when
+// one rule set matches several failures.
 func Candidates(incident *v1alpha1.Incident) []Candidate {
 	var candidates []Candidate
 
 	for i := range incident.Spec.Incidents {
 		entry := &incident.Spec.Incidents[i]
 		if entry.Status != metav1.ConditionTrue {
-			continue // only open failures are remediated
+			continue // the stage remediates only open failures
 		}
 
 		for _, impact := range entry.Impact {
@@ -53,10 +52,9 @@ func Candidates(incident *v1alpha1.Incident) []Candidate {
 	return candidates
 }
 
-// InsideDrain returns the candidates whose target the recorded drain moved the pods of: every candidate after a drain
-// of the whole node, and only the candidates of a drained device after a partial drain (drainCoversAction of
-// fault-remediation). An action outside a partial drain would stop pods that were not drained, such as a reboot of a
-// node whose drain moved the pods of one GPU.
+// InsideDrain returns the candidates whose target the drain moved the pods of: every candidate after a drain of the
+// whole node, else the candidates of a drained device. It ports drainCoversAction of fault-remediation. An action
+// outside a partial drain stops pods that the drain did not move, such as a reboot after the drain of one GPU.
 func InsideDrain(candidates []Candidate, drain *v1alpha1.DrainStatus) []Candidate {
 	if drain == nil || len(drain.Devices) == 0 {
 		return candidates
@@ -67,19 +65,18 @@ func InsideDrain(candidates []Candidate, drain *v1alpha1.DrainStatus) []Candidat
 	})
 }
 
-// NeedsAction reports whether an open failure of the node of incident still starts its recovery ladder with action on
-// target. A Pending remediation creates its RemediationRequest only then, as a Pending record of fault-remediation
-// needs an open fault with its action (qualifyingFault).
+// NeedsAction reports whether an open failure of incident still starts its recovery ladder with action on target. A
+// Pending remediation creates its RemediationRequest only then. It ports the action check of qualifyingFault of
+// fault-remediation.
 func NeedsAction(incident *v1alpha1.Incident, action string, target v1alpha1.EntitySelector) bool {
 	return slices.ContainsFunc(Candidates(incident), func(c Candidate) bool {
 		return c.Step.Action == action && c.Target == target
 	})
 }
 
-// firstStep returns the first step of the recovery ladder of an impact, when it has an action, with the entity that the
-// step acts on. The impact on the node is recovered on the node. The impact on a device is recovered on the device for
-// a step at the scope of a device, such as a reset, and on the node for a step at the scope of the node, such as a
-// reboot.
+// firstStep returns the first step of the recovery ladder of impact, when the step has an action, and the entity that
+// the step acts on. An impact on the node gives the node. An impact on a device gives the device for a step at the
+// scope of a device, such as a reset, else the node. An impact on another node gives nothing.
 func firstStep(impact v1alpha1.Impact, node string) (v1alpha1.RecoveryStep, v1alpha1.EntitySelector, bool) {
 	nodeTarget := v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node}
 
@@ -117,19 +114,19 @@ func failedFirst(t v1alpha1.IncidentType) int {
 type Decision struct {
 	// RuleSet is the rule set that decided, as policy/rule. It is empty when no rule set matched.
 	RuleSet string
-	// Stopped is true when the node is not remediated: the rule set stops the remediation, or no rule set matched.
+	// Stopped is true when the stage does not remediate the node: the rule set stops the remediation, or no rule set
+	// matched.
 	Stopped bool
 	// Candidate is the failure that the rule set matched, whose first recovery step is the remediation.
 	Candidate Candidate
 }
 
-// Decide decides the remediation of node from its candidates. It evaluates the rule sets for each candidate, with the
-// Node, as fault-remediation evaluates its stop rule sets for each fault with the Node (evaluateStop). An Incident rule
-// matches when it matches one of the failures, so the rule set that comes first in the order of evaluation and matches
-// a candidate decides, and the first candidate that it matches gives the action. A rule set that stops the
-// remediation, or no match, stops it. A rule set that cannot be evaluated returns an error, and nothing is decided.
+// Decide decides the remediation of node from candidates. It evaluates the rule sets for each candidate with the Node,
+// as evaluateStop of fault-remediation does for each fault. The first rule set in the order of evaluation that matches
+// a candidate decides, and the first candidate that it matches gives the action. A stop, or no match, stops the
+// remediation. When a rule set fails, Decide returns an error and no decision.
 //
-// node is the live Node that the pass read before it decides. A Node cache that lags cannot choose the remediation.
+// node must be the live Node that the pass read, so that a cache that lags cannot choose the remediation.
 func (p *Policies) Decide(ctx context.Context, candidates []Candidate, node *corev1.Node) (*Decision, error) {
 	logger := klog.FromContext(ctx)
 

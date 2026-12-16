@@ -14,23 +14,20 @@ import (
 
 const groupNameSuffix = "-group-"
 
-// nodesPerRun is the number of nodes of a run. The lifecycle controller runs each test on one node at a time: it does
-// not batch the nodes of a request, as the lifecycle-manager of NVSentinel does for a test that supports batching.
+// nodesPerRun is the number of nodes of a run. The controller runs each test on one node at a time. The
+// lifecycle-manager of NVSentinel puts several nodes in one run when the test supports batches.
 const nodesPerRun = 1
 
-/*
-buildInitialTestGroups builds one test group for each test on each target, as the lifecycle-manager of NVSentinel
-builds one test group for each node of a test that does not support batching. The groups of a test are in the order of
-the node names, and the groups of the node groups come last.
-
-A test that cannot run gives failed groups with no attempt, and a result that says why:
-  - No ValidationTest had the name when the lifecycle controller started, or the controller cannot run the test (see
-    LoadTests).
-  - The target is a node group. The lifecycle controller tests only nodes yet.
-  - The test needs more nodes in a run than nodesPerRun, and its BatchFailurePolicy is Fail. Each group then has a
-    failed attempt with the reason BatchMinimumNotMet, as in NVSentinel. With the BatchFailurePolicy Ignore, the test
-    is skipped.
-*/
+// buildInitialTestGroups builds one test group for each test on each target. The test groups of a test follow the
+// order of the node names, and the node groups come last. A test that cannot run gets failed test groups, with a
+// result that says why:
+//   - no ValidationTest had the name when the controller started, or the controller cannot run the test (see
+//     [LoadTests]);
+//   - the target is a node group: the controller tests only nodes yet;
+//   - the test needs more nodes in a run than [nodesPerRun], and its BatchFailurePolicy is Fail. Each of its test
+//     groups then has a failed attempt with the reason BatchMinimumNotMet.
+//
+// The BatchFailurePolicy Ignore skips such a test instead.
 func buildInitialTestGroups(validationRequest *v1alpha1.ValidationRequest, tests *Tests,
 	existingNodes map[string]bool) (groups []v1alpha1.TestGroupStatus, failedGroupsPresent bool, skippedTests []string) {
 	nodes := make([]string, 0, len(existingNodes))
@@ -45,56 +42,14 @@ func buildInitialTestGroups(validationRequest *v1alpha1.ValidationRequest, tests
 	now := metav1.Now()
 
 	for _, testName := range validationRequest.Spec.Tests {
-		currentTestConfig, unsupported := tests.get(testName)
+		testGroups, skipped := initialTestGroupsOfTest(validationRequest, tests, testName, nodes, nodeGroups, now)
+		if skipped {
+			skippedTests = append(skippedTests, testName)
 
-		var testGroups []v1alpha1.TestGroupStatus
-
-		switch {
-		case unsupported != "":
-			for _, n := range nodes {
-				testGroups = append(testGroups, failedInitialTestGroup(validationRequest, testName, n, []string{n},
-					unsupported))
-			}
-
-			for _, target := range nodeGroups {
-				testGroups = append(testGroups, failedInitialTestGroup(validationRequest, testName, target, nil,
-					unsupported))
-			}
-		case nodesPerRun < int(currentTestConfig.spec.MinimumNodesPerBatch):
-			if currentTestConfig.spec.BatchFailurePolicy == v1alpha1.BatchFailurePolicyIgnore {
-				skippedTests = append(skippedTests, testName)
-
-				continue
-			}
-
-			for _, n := range nodes {
-				testGroups = append(testGroups, batchMinimumNotMetForInitialTestGroup(validationRequest, testName,
-					currentTestConfig.spec, n, now))
-			}
-
-			for _, target := range nodeGroups {
-				testGroups = append(testGroups, failedInitialTestGroup(validationRequest, testName, target, nil,
-					nodeGroupsUnsupported))
-			}
-		default:
-			for _, n := range nodes {
-				testGroups = append(testGroups, v1alpha1.TestGroupStatus{
-					Target: n,
-					Tests:  []string{testName},
-					Nodes:  []string{n},
-					Phase:  v1alpha1.ValidationPhasePending,
-				})
-			}
-
-			for _, target := range nodeGroups {
-				testGroups = append(testGroups, failedInitialTestGroup(validationRequest, testName, target, nil,
-					nodeGroupsUnsupported))
-			}
+			continue
 		}
 
-		// Each test group is uniquely identified by the test and the target it covers. To prevent long names from
-		// long node names, we'll only use the test name and include the index of each group of the same test as
-		// part of each name.
+		// The name of a test group is the name of its test and an index, so a long node name does not make it long.
 		for i := range testGroups {
 			testGroups[i].Name = groupName(testGroups[i].Tests, i+1)
 
@@ -107,6 +62,60 @@ func buildInitialTestGroups(validationRequest *v1alpha1.ValidationRequest, tests
 	}
 
 	return groups, failedGroupsPresent, skippedTests
+}
+
+// initialTestGroupsOfTest builds the test groups of the test testName: one for each node, and then one for each node
+// group. It reports true when the BatchFailurePolicy Ignore skips the test.
+func initialTestGroupsOfTest(validationRequest *v1alpha1.ValidationRequest, tests *Tests, testName string,
+	nodes, nodeGroups []string, now metav1.Time) ([]v1alpha1.TestGroupStatus, bool) {
+	currentTestConfig, unsupported := tests.get(testName)
+
+	var testGroups []v1alpha1.TestGroupStatus
+
+	switch {
+	case unsupported != "":
+		for _, n := range nodes {
+			testGroups = append(testGroups, failedInitialTestGroup(validationRequest, testName, n, []string{n},
+				unsupported))
+		}
+
+		return append(testGroups, failedNodeGroupTestGroups(validationRequest, testName, nodeGroups, unsupported)...),
+			false
+	case nodesPerRun < int(currentTestConfig.spec.MinimumNodesPerBatch):
+		if currentTestConfig.spec.BatchFailurePolicy == v1alpha1.BatchFailurePolicyIgnore {
+			return nil, true
+		}
+
+		for _, n := range nodes {
+			testGroups = append(testGroups, batchMinimumNotMetForInitialTestGroup(validationRequest, testName,
+				currentTestConfig.spec, n, now))
+		}
+	default:
+		for _, n := range nodes {
+			testGroups = append(testGroups, v1alpha1.TestGroupStatus{
+				Target: n,
+				Tests:  []string{testName},
+				Nodes:  []string{n},
+				Phase:  v1alpha1.ValidationPhasePending,
+			})
+		}
+	}
+
+	return append(testGroups,
+		failedNodeGroupTestGroups(validationRequest, testName, nodeGroups, nodeGroupsUnsupported)...), false
+}
+
+// failedNodeGroupTestGroups returns a failed test group of the test testName for each node group, with message as its
+// result.
+func failedNodeGroupTestGroups(validationRequest *v1alpha1.ValidationRequest, testName string, nodeGroups []string,
+	message string) []v1alpha1.TestGroupStatus {
+	var testGroups []v1alpha1.TestGroupStatus
+
+	for _, target := range nodeGroups {
+		testGroups = append(testGroups, failedInitialTestGroup(validationRequest, testName, target, nil, message))
+	}
+
+	return testGroups
 }
 
 // nodeGroupsUnsupported is the message of the result of a test on a node group.
@@ -125,8 +134,8 @@ func nodeGroupTargets(validationRequest *v1alpha1.ValidationRequest) []string {
 	return nodeGroups
 }
 
-// failedInitialTestGroup returns the failed group of the test testName on target, which cannot run, with its result.
-// nodes is the node of a node target, and nil for a node group.
+// failedInitialTestGroup returns a failed test group of the test testName on target, with message as its result.
+// nodes holds the node of a node target, and is nil for a node group.
 func failedInitialTestGroup(validationRequest *v1alpha1.ValidationRequest, testName, target string, nodes []string,
 	message string) v1alpha1.TestGroupStatus {
 	group := v1alpha1.TestGroupStatus{
@@ -141,6 +150,8 @@ func failedInitialTestGroup(validationRequest *v1alpha1.ValidationRequest, testN
 	return group
 }
 
+// batchMinimumNotMetForInitialTestGroup returns a failed test group of the test testName on node. Its attempt failed
+// with the reason BatchMinimumNotMet.
 func batchMinimumNotMetForInitialTestGroup(validationRequest *v1alpha1.ValidationRequest, testName string,
 	testCfg v1alpha1.ValidationTestSpec, node string, now metav1.Time) v1alpha1.TestGroupStatus {
 	group := v1alpha1.TestGroupStatus{
@@ -177,6 +188,9 @@ func newTestGroupPhaseAfterAttempt(numAttempts, maxRetries int) v1alpha1.Validat
 	return v1alpha1.ValidationPhaseFailed
 }
 
+// removeDeletedNodesFromTestGroup removes the deleted nodes from g, adds them to the skipped nodes of the request, and
+// returns the next phase of g. When a test of g no longer has its batch minimum, the BatchFailurePolicy Fail fails g,
+// and Ignore skips the test.
 func removeDeletedNodesFromTestGroup(ctx context.Context, validationRequest *v1alpha1.ValidationRequest,
 	g *v1alpha1.TestGroupStatus, deletedNodes []string, tests *Tests) v1alpha1.ValidationPhase {
 	remainingNodes := removeFromSlice(g.Nodes, deletedNodes)
@@ -228,8 +242,8 @@ func removeDeletedNodesFromTestGroup(ctx context.Context, validationRequest *v1a
 		nextPhase = newTestGroupPhaseAfterAttempt(len(g.Attempts), retries)
 	}
 
-	// The group keeps its test, which names the kind of the resources of its attempts. A skipped test is in
-	// status.skipped, and a group with a skipped test succeeds, so the test does not run again.
+	// g keeps its tests, because they give the kind of its test resources. A skipped test is in status.skipped, and
+	// its test group succeeds, so the test does not run again.
 	g.Nodes = remainingNodes
 	g.Phase = nextPhase
 	validationRequest.Status.Skipped = skipped
@@ -237,8 +251,8 @@ func removeDeletedNodesFromTestGroup(ctx context.Context, validationRequest *v1a
 	return nextPhase
 }
 
-// allNodesSkipped reports whether every node that the request targets was skipped. A request that targets a node
-// group always has a node that was not skipped.
+// allNodesSkipped reports whether the request skipped every node that it targets. A request that targets a node group
+// always has a node that the request did not skip.
 func allNodesSkipped(vr *v1alpha1.ValidationRequest) bool {
 	if len(nodeGroupTargets(vr)) > 0 || vr.Status.Skipped == nil {
 		return false

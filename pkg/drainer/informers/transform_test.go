@@ -181,8 +181,7 @@ var _ = Describe("The transform of the pods", func() {
 	})
 
 	// NVSentinel: node-drainer/pkg/informers/pod_policies_test.go: TestExcludedPodTransform_PodPolicyLabels_PreservesOnlyRequiredKeys
-	// The part about a pod of a system namespace does not apply: the drainer has no system namespaces, and a pod
-	// policy with the mode Skip keeps such pods.
+	// The part about a pod of a system namespace does not apply: the drainer has no system namespaces.
 	It("keeps only the labels that the pod policies read, in a map of its own", func() {
 		pod := richPod("workload", "worker", "node-a")
 		pod.Labels = map[string]string{"drain": "immediate", "team": "training", "unrelated": "discard"}

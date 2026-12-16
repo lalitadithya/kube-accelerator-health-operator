@@ -19,10 +19,8 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/breaker"
 )
 
-// The specs of the circuit breakers of the QuarantinePolicies in the passes of the stage (the circuit breaker specs
-// of the reconciler of fault-quarantine). A breaker counts every node of the cluster, where the breaker of NVSentinel
-// counts the nodes with its GPU node label, so each spec counts the nodes that it creates. A breaker trips at the
-// first check after its limit is reached, and an operator resets it: the status CLOSED in its ConfigMap, and a
+// The specs of the circuit breakers in the passes of the stage. A breaker counts all the nodes of the cluster, so each
+// spec counts the nodes that it creates. An operator resets a breaker: the status CLOSED in its ConfigMap, and a
 // restart of the controller.
 
 const breakerName = "nodes"
@@ -153,9 +151,8 @@ var _ = Describe("The circuit breakers", func() {
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_CircuitBreakerSlidingWindow
 	It("count only the quarantines of the window", func(ctx context.Context) {
-		// fault-quarantine forces the tripped breaker CLOSED and checks that it does not trip again after the
-		// window. A breaker of the stage stays TRIPPED until a reset: the spec checks that the quarantines that leave
-		// the window no longer count.
+		// A breaker of the stage stays TRIPPED until a reset. Thus the spec checks that the quarantines that leave the
+		// window no longer count.
 		window := 2 * time.Second
 		policy := breakerPolicy(v1alpha1.CircuitBreaker{Window: &metav1.Duration{Duration: window},
 			MaxQuarantinedInWindow: nodes(intstr.FromString("50%"))}, errorRule())
@@ -201,13 +198,10 @@ var _ = Describe("The circuit breakers", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_CircuitBreakerForgetsDeletedNode
-	// BUG: a breaker counts the quarantine of a deleted node for as long as it is in the window. fault-quarantine
-	// forgets the cordons of the deleted nodes when the last GPU node is deleted (ForgetDeletedNodes, called from the
-	// last-GPU-node-deleted callback of its node informer), so that the nodes that come back start with a full
-	// budget. The breaker package has no ForgetDeletedNodes, and the controller does not call it when the last Node is
-	// deleted: the replacement of the only node, after a quarantine, trips the breaker at its first quarantine.
-	// Needed: ForgetDeletedNodes in pkg/quarantine/breaker, called by the quarantine controller when the last Node is
-	// deleted.
+	// BUG: a breaker counts the quarantine of a deleted node while the quarantine is in the window. Thus the
+	// replacement of the only node trips the breaker at its first quarantine. fault-quarantine forgets the cordons of
+	// the deleted nodes when the last GPU node goes (ForgetDeletedNodes). Needed: ForgetDeletedNodes in the breaker,
+	// which the controller calls when the last Node goes.
 	PIt("forget the quarantine of a deleted node once no node remains", func(ctx context.Context) {
 		policy := breakerPolicy(v1alpha1.CircuitBreaker{MaxQuarantinedInWindow: nodes(intstr.FromString("50%"))},
 			cordonRule("gpu-errors", matchAll()))

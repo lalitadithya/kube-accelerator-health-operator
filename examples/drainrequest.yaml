@@ -1,7 +1,4 @@
-# A DrainRequest, as the core creates it for a node whose DrainPolicy gives
-# its pods the mode External, with the status that the Slinky drainer reports
-# when the Slurm jobs have left the node. The core creates it in its own
-# namespace. kubectl apply ignores the status.
+# A DrainRequest, as the core creates it for the pods with the mode External, with the status that the Slinky drainer reports. kubectl apply ignores the status.
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
 kind: DrainRequest
 metadata:

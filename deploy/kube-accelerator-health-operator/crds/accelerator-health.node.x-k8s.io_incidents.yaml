@@ -19,20 +19,17 @@ spec:
       openAPIV3Schema:
         description: |-
           Incident is the open failures of an entity: a node or a node group. The
-          router builds it from the reports of the health checks, the analyzers and
-          the validators, and writes its spec. The stages of the pipeline report how
-          far they are in its status.
+          router writes its spec from the reports of the health checks, the analyzers
+          and the validators. The stages of the pipeline write their progress to its
+          status.
 
-          There is at most one Incident for each node or node group, and its failures
-          are aggregated at the scope of their remediation: when a node needs a
-          recovery, the device failures are dropped, and when all the nodes of a node
-          group failed, the Incident is of the node group.
+          An entity has at most one Incident. The type of a failure follows the scope
+          of its recovery. For example, a device failure whose first recovery step
+          acts on the whole node is a failure of the node. The router does not
+          support node groups yet.
 
-          An Incident is deleted when all its entities are unquarantined after it is
-          resolved, 7 days after all its entities were unquarantined by hand, or after
-          14 days with no activity. The finalizer of the quarantine stage keeps a
-          deleted Incident until its quarantine ends. Node conditions keep the health
-          of the nodes for dashboards and alerts.
+          The finalizer of the quarantine stage keeps a deleted Incident until its
+          quarantine ends. The core does not delete Incidents yet.
         properties:
           apiVersion:
             description: |-
@@ -56,38 +53,39 @@ spec:
             properties:
               incidents:
                 description: |-
-                  Incidents are the failures of the entity. Their type follows the scope
-                  of the remediation, so an Incident holds the entries of one scope:
-                  device, node or node group.
+                  Incidents are the failures of the entity. The type of a failure gives
+                  the scope of its remediation: device, node or node group.
                 items:
                   description: IncidentEntry is one failure of the entity of an Incident.
                   properties:
                     impact:
                       description: |-
-                        Impact is the impacted entities. The number of entities that can fail
-                        on a node is capped.
+                        Impact is the entities that the failure impacts. A node has a limited
+                        number of entities that can fail.
                       items:
                         description: |-
-                          Impact is one impacted entity of a failure, and the recovery that the
+                          Impact is one entity that a failure impacts, and the recovery that the
                           reporters suggest for it.
                         properties:
                           reasons:
                             description: |-
                               Reasons are the reasons of the failure that the reporters gave, in
-                              PascalCase, for example ThermalLimitReached.
+                              PascalCase, such as ThermalLimitReached.
                             items:
                               type: string
                             type: array
                           recoveryLadder:
-                            description: RecoveryLadder is the suggested recovery
-                              steps, in order of preference.
+                            description: |-
+                              RecoveryLadder is the recovery steps that the reporters suggest, the
+                              preferred step first.
                             items:
                               description: RecoveryStep is one step of a recovery
                                 ladder.
                               properties:
                                 action:
-                                  description: Action is the suggested recovery action,
-                                    for example RESET or REBOOT.
+                                  description: |-
+                                    Action is the recovery action that the reporters suggest, such as RESET
+                                    or REBOOT.
                                   type: string
                                 scope:
                                   description: |-
@@ -111,8 +109,8 @@ spec:
                                 type: string
                               match:
                                 description: |-
-                                  Match identifies the entity of its kind: the PCI address of a device,
-                                  the name of a node, or the label of a node group, such as rack=rack-10.
+                                  Match identifies the entity of its kind. It is the ID of a device, the
+                                  name of a node, or the label of a node group, such as `rack=rack-10`.
                                 type: string
                             required:
                             - kind
@@ -127,8 +125,8 @@ spec:
                       type: string
                     status:
                       description: |-
-                        Status is True while the failure is open, False when it is resolved, and
-                        Unknown when it cannot be told.
+                        Status is True while the failure is open, False after it is resolved,
+                        and Unknown when its state is not known.
                       enum:
                       - "True"
                       - "False"
@@ -151,7 +149,7 @@ spec:
                 type: array
             type: object
           status:
-            description: Status is how far the pipeline is.
+            description: Status is the progress of the pipeline.
             properties:
               conditions:
                 description: |-
@@ -220,11 +218,11 @@ spec:
                 properties:
                   devices:
                     description: |-
-                      Devices are the devices of a partial drain: the devices of the open
-                      failures, when the recovery of each of them is at the scope of a
-                      device. The drain moves only the pods that use them. Empty for a drain
-                      of the whole node. A failure that needs the whole node widens a partial
-                      drain that runs to the whole node.
+                      Devices are the devices of a partial drain. The drain is partial when
+                      the recovery of each open failure is at the scope of a device. It then
+                      moves only the pods that use these devices. Devices is empty for a
+                      drain of the whole node. A new failure that needs the whole node widens
+                      a partial drain to the whole node.
                     items:
                       description: 'EntitySelector selects an entity: a device, a
                         node or a node group.'
@@ -236,8 +234,8 @@ spec:
                           type: string
                         match:
                           description: |-
-                            Match identifies the entity of its kind: the PCI address of a device,
-                            the name of a node, or the label of a node group, such as rack=rack-10.
+                            Match identifies the entity of its kind. It is the ID of a device, the
+                            name of a node, or the label of a node group, such as `rack=rack-10`.
                           type: string
                       required:
                       - kind
@@ -253,8 +251,8 @@ spec:
                     type: string
                   startTime:
                     description: |-
-                      StartTime is when the drain started. The timeouts of the pod policies
-                      count from it.
+                      StartTime is the time when the drain started. The timeouts of the pod
+                      policies count from it.
                     format: date-time
                     type: string
                 type: object
@@ -264,8 +262,8 @@ spec:
                 properties:
                   cordonPreExisting:
                     description: |-
-                      CordonPreExisting is true when the node was cordoned before the
-                      quarantine. The end of the quarantine does not uncordon it.
+                      CordonPreExisting is true when the node had a cordon before the
+                      quarantine. The end of the quarantine does not uncordon the node.
                     type: boolean
                   cordoned:
                     description: Cordoned is true when the quarantine keeps the node
@@ -283,14 +281,15 @@ spec:
                           type: string
                         order:
                           description: |-
-                            Order is the place of that rule among the rules of the policies, which
+                            Order is the place of the rule among the rules of all the policies. It
                             settles equal priorities.
                           format: int32
                           type: integer
                         priority:
                           description: |-
-                            Priority is the priority of the rule that set the value. A later failure
-                            of the node, of a rule with a lower priority, does not change it.
+                            Priority is the priority of the rule that set the value. At a later
+                            failure of the node, a rule with a lower priority does not change the
+                            value.
                           format: int32
                           type: integer
                         value:
@@ -335,11 +334,11 @@ spec:
                     x-kubernetes-list-type: atomic
                   tests:
                     description: |-
-                      Tests are the ValidationTests of each rule of the RemediationPolicies
-                      that matched a failure of the quarantine, the first 16 in order. They
-                      stay after the failure is resolved. The node runs them after all its
-                      failures are resolved, when its drain moved the pods of the whole node.
-                      It is the validation annotation of the Node in NVSentinel.
+                      Tests are the ValidationTests of the rules of the RemediationPolicies
+                      that matched a failure of the quarantine: the first 16, in order. They
+                      stay after the failure is resolved. The node runs them when all its
+                      failures are resolved, after a drain of the whole node. They replace
+                      the validation annotation of the Node in NVSentinel.
                     items:
                       type: string
                     maxItems: 16
@@ -365,14 +364,15 @@ spec:
                       gpu-nodes/default. It is empty when no rule matched.
                     type: string
                   startTime:
-                    description: StartTime is when the RemediationRequest was created.
+                    description: StartTime is the time when the stage created the
+                      RemediationRequest.
                     format: date-time
                     type: string
                   target:
                     description: |-
-                      Target is the entity that the action acts on: the node, or a device of
-                      the node for a recovery at the scope of a device. It is inside the
-                      drain: a partial drain lets the stage remediate only its devices.
+                      Target is the entity of the action: the node, or a device of the node
+                      for a recovery at the scope of a device. It is inside the drain: after a
+                      partial drain, the stage remediates only the devices of the drain.
                     properties:
                       kind:
                         description: |-
@@ -381,8 +381,8 @@ spec:
                         type: string
                       match:
                         description: |-
-                          Match identifies the entity of its kind: the PCI address of a device,
-                          the name of a node, or the label of a node group, such as rack=rack-10.
+                          Match identifies the entity of its kind. It is the ID of a device, the
+                          name of a node, or the label of a node group, such as `rack=rack-10`.
                         type: string
                     required:
                     - kind
@@ -399,7 +399,8 @@ spec:
                       empty when the node gets no validation.
                     type: string
                   startTime:
-                    description: StartTime is when the ValidationRequest was created.
+                    description: StartTime is the time when the stage created the
+                      ValidationRequest.
                     format: date-time
                     type: string
                   tests:

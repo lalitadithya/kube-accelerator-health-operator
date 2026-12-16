@@ -39,7 +39,7 @@ var _ = Describe("The remediation of a node", func() {
 			Entry("someone else ended the quarantine", v1alpha1.ReasonCancelled),
 		)
 
-		// The gate runs before the rules: a stop rule that matches every failure records nothing either.
+		// The drain check runs before the rules, so a stop rule records nothing either.
 		DescribeTable("decides nothing before the drain succeeded",
 			func(ctx SpecContext, status metav1.ConditionStatus, reason string) {
 				policies, _ := loadPolicies(ctx, stopRule("hold", matchAll()))
@@ -60,20 +60,17 @@ var _ = Describe("The remediation of a node", func() {
 			// NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop_test.go: TestDrainOf_Views_NeedASucceededRecordOfTheSession/stopped
 			Entry("a drain that a rule stopped", metav1.ConditionFalse, v1alpha1.ReasonStopped),
 			// NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop_test.go: TestDrainOf_Views_NeedASucceededRecordOfTheSession/Failed record
-			// The drain stage of the prototype has no Failed drain: a drain that stops before its end is Cancelled.
+			// The drain stage has no Failed drain: a drain that stops early records Cancelled.
 			Entry("a drain that was cancelled", metav1.ConditionFalse, v1alpha1.ReasonCancelled),
 		)
 
 		// NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop_test.go: TestDrainOf_Views_NeedASucceededRecordOfTheSession/Succeeded record of an earlier session
-		// BUG: a drain that an earlier quarantine of the Incident recorded counts for a new quarantine. remediate.go:82
-		// reads only the reason Succeeded of Drained, and remediate.go:87 decides again after a Stopped with no rule
-		// set or a Cancelled, while quarantine.go:103-104 quarantines the node again "on an Incident that keeps the
-		// drain", and the drain stage never drains again (drain.go:89-90). So the stage asks for a reboot of a node
-		// that nobody drained since its release, against the safety rule "Remediation only after a drain" that
-		// remediateNode cites, and against drainOf of fault-remediation, which needs a drain of the current session.
-		// A fix needs the drain of the current quarantine: the drain stage drains a new quarantine again, or the
-		// remediation stage ignores a drain that started before the quarantine (for example status.drain.startTime
-		// before the last transition of Quarantined to True). The fix spans the drain and the remediation stages.
+		// BUG: the drain of an earlier quarantine of the Incident counts for a new quarantine. remediateNode needs only
+		// Drained Succeeded, and advanceRemediation decides again after a cancel, or a stop with no rule set.
+		// quarantineIncident quarantines the node again on the same Incident, and drainNode never drains again. So the
+		// stage requests a reboot of a node that nobody drained since its release, unlike drainOf of fault-remediation.
+		// A fix: ignore a drain that started before the last transition of Quarantined to True, or drain each new
+		// quarantine.
 		PIt("does not count the drain of an earlier quarantine of the Incident", func(ctx SpecContext) {
 			r, _ := remediating(ctx)
 			name := uniqueName("node")
@@ -84,7 +81,7 @@ var _ = Describe("The remediation of a node", func() {
 			pass(ctx, r, name)
 			Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonStopped))
 
-			// The failure is resolved, and the quarantine stage releases the node.
+			// The router resolves the failure, and the quarantine stage releases the node.
 			resolveAll(ctx, name)
 			pass(ctx, r, name)
 			endQuarantine(ctx, name, v1alpha1.ReasonUnquarantined)
@@ -195,8 +192,7 @@ var _ = Describe("The remediation of a node", func() {
 				Expect(remediationRequest(ctx, requests.Name(name))).To(BeNil())
 			})
 
-		// The prototype records Stopped, and decides again when the failures change, where NVSentinel retries the
-		// event with an error.
+		// NVSentinel retries such an event with an error instead.
 		DescribeTable("records Stopped, and never a request, when the partial drain does not cover the first step",
 			func(ctx SpecContext, failure v1alpha1.IncidentEntry) {
 				r, _ := remediating(ctx)
@@ -225,8 +221,8 @@ var _ = Describe("The remediation of a node", func() {
 		)
 
 		// NVSentinel: fault-remediation/pkg/reconciler/drain_scope_test.go: TestHandleRemediationEvent_PartialDrainDoesNotCoverAction_ConfigFixCreatesCR
-		// The prototype reads its policies once, and takes the scope of the action from the recovery ladder: the
-		// counterpart of the fix of the configuration is a change of the failures.
+		// A change of the failures takes the place of the fix of the configuration: the scope comes from the recovery
+		// ladder.
 		It("decides again when the failures change after a partial drain that did not cover them", func(ctx SpecContext) {
 			r, _ := remediating(ctx)
 			name := uniqueName("node")
@@ -287,8 +283,7 @@ var _ = Describe("The remediation of a node", func() {
 			Expect(remediationRequest(ctx, requests.Name(name))).To(BeNil())
 		})
 
-		// A node that no rule matches is not remediated (RemediationPolicy), where NVSentinel remediates every fault
-		// that no stop rule set matches: the prototype needs a rule that remediates.
+		// NVSentinel remediates each fault that no stop rule set matches. The prototype needs a rule that remediates.
 		DescribeTable("remediates a node that a stop rule does not match only when another rule matches it",
 			func(ctx SpecContext, withRule bool) {
 				rules := []v1alpha1.RemediationRule{withPriority(stopRule("remediation-off", remediationOff()), 10)}
@@ -383,19 +378,18 @@ var _ = Describe("The remediation of a node", func() {
 			Entry("a step at the scope of a node group",
 				v1alpha1.RecoveryStep{Scope: v1alpha1.ScopeNodeGroup, Action: reboot}, "starts with the scope NODE_GROUP"),
 			// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestPerformRemediationWithUnsupportedAction
-			// BUG: an action that a RemediationRequest cannot carry keeps the remediation Pending forever. The Incident
-			// takes a recovery action of any length (incident_types.go:242, no MaxLength), the RemediationRequest takes
-			// at most 64 characters (remediationrequest_types.go:62), and advancePending returns the Invalid error of
-			// the create on every pass (remediate.go:271-272). NVSentinel ends an action that it cannot perform with
-			// remediation-failed and no maintenance CR, as decided() does for a step at the scope of a node group. A
-			// fix: a MaxLength of 64 on RecoveryStep.Action, or decided() gives Failed for an action longer than 64.
+			// BUG: an action that a RemediationRequest cannot carry keeps the remediation Pending forever.
+			// RecoveryStep.Action has no MaxLength, RemediationRequestSpec.RecoveryAction has a MaxLength of 64, and
+			// advancePending returns the Invalid error of the create at each pass. NVSentinel fails such an action with
+			// no maintenance CR. A fix: a MaxLength of 64 on RecoveryStep.Action, or decided gives Failed for a longer
+			// action.
 			PEntry("an action longer than a RemediationRequest takes",
 				v1alpha1.RecoveryStep{Scope: v1alpha1.ScopeNode, Action: strings.Repeat("A", 65)}, ""),
 		)
 
 		// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestShouldSkipEvent/Skip CONTACT_SUPPORT action
-		// The prototype keeps no list of the supported actions: it requests the action, and a remediation plugin that
-		// does not support it refuses the request.
+		// The prototype has no list of supported actions: the remediation plugin refuses an action that it does not
+		// support.
 		It("fails the remediation when the remediation plugin refuses the action", func(ctx SpecContext) {
 			r, _ := remediating(ctx)
 			name := drainedNode(ctx, func(node string) []v1alpha1.IncidentEntry {
@@ -571,14 +565,11 @@ var _ = Describe("The remediation of a node", func() {
 			Entry("a request that no object controls", false),
 			// NVSentinel: fault-remediation/pkg/reconciler/cr_name_collision_e2e_test.go: TestReconcile_ReplayWithLegacyCRForAnotherGPU_WaitsWithoutUsingAttempts
 			// BUG: a Pending remediation adopts a request with its name that the Incident controls, whatever its target
-			// and action (remediate.go:228-236, and requests.Create through kubeclient.CreateOrAdopt, controlled.go:78).
-			// The name comes from the Incident, so a decision after a Cancelled remediation (remediate.go:87-92) finds
-			// the request of the earlier decision, follows it, and records its outcome as its own: "Remediated with
-			// COMPONENT_RESET" from a request that reset another GPU, or that rebooted the node. remediate.go:90-92 says
-			// it does so "as a maintenance CR of an earlier session does in fault-remediation", but fault-remediation
-			// names a maintenance CR per event, and reuses an existing CR only for the same target
-			// (createOrReuseMaintenanceCR, ErrMaintenanceCRTargetMismatch). A fix: adopt only a request whose
-			// impactSelector and recoveryAction are those of the decision, else wait as for a collision.
+			// and action (advancePending, and requests.Create through kubeclient.CreateOrAdopt). After a cancel, the new
+			// decision follows the request of the earlier decision, and records its outcome as its own.
+			// fault-remediation reuses a maintenance CR only for the same target (createOrReuseMaintenanceCR,
+			// ErrMaintenanceCRTargetMismatch). A fix: adopt only a request with the impactSelector and the
+			// recoveryAction of the decision, else wait as for a collision.
 			PEntry("a request of the Incident for another target", true),
 		)
 
@@ -682,16 +673,14 @@ var _ = Describe("The remediation of a node", func() {
 				endQuarantine(ctx, name, v1alpha1.ReasonNodeDeleted)
 			}, "the Node of the quarantine was deleted"),
 			// NVSentinel: fault-remediation/pkg/reconciler/nodestore_crash_test.go: TestNodeStoreRemediation_FaultClearedDuringTheNodeRead_CreatesNoRequest
-			// NVSentinel records Failed, with no fault-quarantine in the test; the prototype cancels a remediation whose
-			// failures are resolved (ConditionRemediated).
+			// NVSentinel records Failed, with no fault-quarantine in the test. The prototype cancels the remediation.
 			Entry("the failure is resolved", func(ctx context.Context, name string) {
 				resolveAll(ctx, name)
 			}, "the failures of the node are resolved"),
 		)
 
 		// NVSentinel: fault-remediation/pkg/reconciler/nodestore_never_test.go: TestNodeStoreRemediation_FaultClearsDuringPending_NeverCreatesTheRequest
-		// NVSentinel records Failed, with no fault-quarantine in the test; the prototype cancels a remediation whose
-		// failures are resolved (ConditionRemediated).
+		// NVSentinel records Failed, with no fault-quarantine in the test. The prototype cancels the remediation.
 		It("is cancelled, with no request, when every failure is resolved", func(ctx SpecContext) {
 			r, _ := remediating(ctx)
 			name := drainedNode(ctx, rebootFailure)
@@ -750,14 +739,11 @@ var _ = Describe("The remediation of a node", func() {
 		)
 
 		// NVSentinel: fault-remediation/pkg/reconciler/nodestore_stop_test.go: TestNodeStoreRemediation_StopRuleSets_StopAFaultThatTakesThePlaceOfARecord
-		// BUG: a failure that takes the place of the decided one skips the stop rules. advancePending
-		// (remediate.go:241) creates the request when any open failure starts its recovery ladder with the action on
-		// the target (evaluator.NeedsAction, evaluator.go:73), with no evaluation of the rules for that failure. The
-		// comments of advancePending and NeedsAction port qualifyingFault of fault-remediation, which runs the stop
-		// rule sets for a fault that takes the place of the record, and waits when they cannot be evaluated; and a
-		// rule with remediate false says "The core then creates no RemediationRequest". A fix: NeedsAction, or
-		// advancePending, runs the rules for a failure other than the one decided, and the remediation fails or waits
-		// when a rule stops it or cannot be evaluated.
+		// BUG: a failure that takes the place of the decided one skips the stop rules. advancePending creates the
+		// request when any open failure needs the action on the target (evaluator.NeedsAction), and runs no rule for
+		// that failure. qualifyingFault of fault-remediation runs the stop rule sets for such a fault, and waits on an
+		// evaluation error. A fix: advancePending runs the rules for the new failure, and fails or waits when a rule
+		// stops it or has an error.
 		DescribeTable("runs the stop rules for a failure that takes the place of the decided one",
 			func(ctx SpecContext, hold v1alpha1.Match) {
 				policies, _ := loadPolicies(ctx, remediateRule("remediate-79", incidentMatch("incident.message.contains('79')")),
@@ -809,8 +795,8 @@ var _ = Describe("The remediation of a node", func() {
 		})
 
 		// NVSentinel: fault-remediation/pkg/reconciler/reconciler_e2e_test.go: TestCRBasedDeduplication_Integration/FailedCR_CleansAnnotationAndAllowsRetry
-		// The stage runs only the first step of the recovery ladder yet (revalidate.go, evaluator.go): a request that
-		// failed ends the remediation, where NVSentinel creates another maintenance CR for a later event.
+		// The stage runs only the first step of the recovery ladder yet. NVSentinel creates another maintenance CR for a
+		// later event.
 		It("fails when its request fails, and requests nothing more while the failures stay open", func(ctx SpecContext) {
 			r, _ := remediating(ctx)
 			name := drainedNode(ctx, rebootFailure)
@@ -850,8 +836,7 @@ var _ = Describe("The remediation of a node", func() {
 		})
 
 		// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestCRBasedDeduplication/CRSucceeded_FutureSession_AllowsRemediation
-		// An ended remediation is final for the Incident (remediateNode; quarantine.go keeps the remediation of the
-		// earlier failures), where NVSentinel creates a maintenance CR for an event after the CR succeeded.
+		// A remediation that ended is final for the Incident. NVSentinel creates a maintenance CR for a later event.
 		It("keeps a remediation that succeeded, with no request for a later failure", func(ctx SpecContext) {
 			r, _ := remediating(ctx)
 			name := drainedNode(ctx, rebootFailure)
@@ -911,8 +896,7 @@ var _ = Describe("The remediation of a node", func() {
 		})
 
 		// NVSentinel: fault-remediation/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreRemediation_RunningReboot_BlocksAndCoversTheReset/reset faults before and after the RebootNode
-		// After the reboot, NVSentinel resets the GPU whose failure came later; the remediation of the prototype ended
-		// for the Incident.
+		// After the reboot, NVSentinel also resets the GPU of the later failure.
 		It("decides the reboot of a failed node over the reset of a GPU, and requests nothing else", func(ctx SpecContext) {
 			r, _ := remediating(ctx)
 			name := drainedNode(ctx, func(node string) []v1alpha1.IncidentEntry {
@@ -936,12 +920,11 @@ var _ = Describe("The remediation of a node", func() {
 		})
 
 		// NVSentinel: fault-remediation/pkg/crstatus/crstatus_test.go: TestGetCRState_EquivalenceGroupMarker/marker for another group
-		// BUG: the stage follows a request with its name that another object controls. advanceRunning reads the state
-		// of the request with the recorded name (remediate.go:334) through requests.GetCRState (requests.go:78), which
-		// does not check what controls the request, where revalidation.State treats a ValidationRequest that the
-		// Incident does not control as gone, and the GetCRState of fault-remediation ignores a CR that another
-		// equivalence group holds. A fix: GetCRState takes the Incident, and gives NotFound for a request that the
-		// Incident does not control.
+		// BUG: the stage follows a request with its name that another object controls. advanceRunning reads the
+		// request with requests.GetCRState, which does not check what controls the request. revalidation.State gives
+		// StateNotFound for such a request, and GetCRState of fault-remediation ignores a CR of another equivalence
+		// group. A fix: GetCRState takes the Incident, and gives NotFound for a request that the Incident does not
+		// control.
 		PIt("counts a request with its name that another object controls as gone", func(ctx SpecContext) {
 			r, _ := remediating(ctx)
 			name := drainedNode(ctx, rebootFailure)

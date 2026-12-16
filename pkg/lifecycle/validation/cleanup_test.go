@@ -39,10 +39,8 @@ func (h *harness) breakStatus(ctx context.Context, objectName string) {
 
 var _ = Describe("ValidationRequest test resource cleanup", func() {
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_cleanup_test.go: ValidationRequest provider cleanup persists completed attempts before cleanup and retries cleanup failures
-	// The status conflict is a real one: the pass runs on a request that another writer changed after the pass read
-	// it. The pass is called directly, because Reconcile ends a pass that conflicts with no error, and the event of
-	// the newer request queues the next pass. The deletion failure is a real one too: a ValidatingAdmissionPolicy
-	// denies the deletion of the test resource.
+	// The spec calls the pass directly, because Reconcile returns no error for a status conflict. Another writer makes
+	// the conflict, and a ValidatingAdmissionPolicy denies the deletion of the test resource.
 	DescribeTable("persists completed attempts before cleanup and retries cleanup failures",
 		func(ctx SpecContext, terminalRequest, statusConflict bool) {
 			tests, names := []*v1alpha1.ValidationTest{jobTest("test-a"), jobTest("test-b")}, []string{"test-a", "test-b"}
@@ -102,8 +100,7 @@ var _ = Describe("ValidationRequest test resource cleanup", func() {
 	)
 
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_cleanup_test.go: ValidationRequest provider cleanup does not retry a passed attempt when reconciling a stale ValidationRequest
-	// The pass runs on the request as the cache had it before the last status write, as an informer cache that has
-	// not seen the write yet gives it.
+	// The pass runs on the request as the cache had it before the last status write.
 	It("does not retry a passed attempt when reconciling a stale ValidationRequest", func(ctx SpecContext) {
 		h := newHarness(ctx, jobTest("basic", withRetries(1)))
 		vrName, nodeName := h.name("vr-cleanup-stale"), h.name("node-cleanup-stale")
@@ -124,7 +121,7 @@ var _ = Describe("ValidationRequest test resource cleanup", func() {
 	})
 
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_cleanup_test.go: ValidationRequest provider cleanup does not fail a terminal request whose provider is no longer configured
-	// The ValidationTest of the request is deleted, and the lifecycle controller starts again without it.
+	// The spec deletes the ValidationTest of the request, and the controller starts again without it.
 	It("does not fail a terminal request whose test is no longer loaded", func(ctx SpecContext) {
 		h := newHarness(ctx, jobTest("basic"))
 		vrName, nodeName := h.name("vr-cleanup-removed"), h.name("node-cleanup-removed")
@@ -176,14 +173,12 @@ var _ = Describe("ValidationRequest test resource cleanup", func() {
 	})
 
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_cleanup_test.go: ValidationRequest provider cleanup keeps the node claim until the provider delete of a timed-out attempt is accepted
-	// The claim of the node is what keeps another request of the node waiting.
-	// BUG: reconcileRunning (controller.go:422-425) writes the terminal phase with completeValidationRequest before it
-	// deletes the test resources of the finished attempts, and nodeHolder (controller.go:530-537) frees the node of a
-	// request in a terminal phase. So a request whose timed-out test resource cannot be deleted frees its node, and
-	// another request starts a second test on the node while the first one may still run. NVSentinel v1.36.0 calls
-	// persistAndCleanup before completeValidationRequest ("before completion", commit b0e0132d, #2439, whose other
-	// changes the prototype ported), so the request stays Running, and keeps its node, until the deletion is accepted.
-	// Needed change: in reconcileRunning, when allTerminal, call persistAndCleanup before completeValidationRequest.
+	// The claim of the node makes another request of the node wait.
+	// BUG: reconcileRunning writes the terminal phase with completeValidationRequest before it deletes the test
+	// resources of the finished attempts. nodeHolder then frees the node. So when the controller cannot delete a
+	// timed-out test resource, a second test can start on the node while the first one can still run. NVSentinel v1.36.0
+	// calls persistAndCleanup first (commit b0e0132d, #2439), so the request keeps its node until the deletion
+	// succeeds. Needed change: when allTerminal, call persistAndCleanup before completeValidationRequest.
 	PIt("keeps the node claim until the delete of the test resource of a timed-out attempt is accepted",
 		func(ctx SpecContext) {
 			h := newHarness(ctx, jobTest("basic", withTimeout(time.Second)))

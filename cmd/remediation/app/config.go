@@ -25,8 +25,8 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/revalidation"
 )
 
-// gracefulShutdownTimeout bounds the wait for the reconciles in flight at
-// shutdown. The termination grace period of the pod leaves margin over it.
+// gracefulShutdownTimeout is the longest wait for the reconciles in flight at
+// shutdown. The termination grace period of the pod must be longer.
 const gracefulShutdownTimeout = 20 * time.Second
 
 // Config is the configuration of the remediation controller.
@@ -41,8 +41,8 @@ type Config struct {
 	// status.
 	Store datastore.IncidentStore
 
-	// Policies decide the remediations, with the RemediationPolicies read at
-	// the start.
+	// Policies holds the RemediationPolicies, which decide the remediations.
+	// The controller reads them once, at the start.
 	Policies *evaluator.Policies
 
 	// Requests creates the RemediationRequests and reads their state.
@@ -67,13 +67,14 @@ type completedConfig struct {
 	Validations *revalidation.Client
 }
 
-// CompletedConfig is a Config that Complete has filled in.
+// CompletedConfig is the Config after Complete.
 type CompletedConfig struct {
-	// Embed a private pointer that cannot be instantiated outside of this package.
+	// Only this package can create the private pointer, so a CompletedConfig
+	// comes from Complete.
 	*completedConfig
 }
 
-// Complete fills in the fields that are not set.
+// Complete fills in the fields that have no value.
 func (c *Config) Complete() (CompletedConfig, error) {
 	return CompletedConfig{&completedConfig{
 		Options: c.Options,
@@ -90,14 +91,14 @@ func (c *Config) Complete() (CompletedConfig, error) {
 	}}, nil
 }
 
-// NewConfig creates all the resources for running the remediation controller,
-// but runs none of them: the manager, with its client, its cache and its
-// endpoints, the store of the Incidents, the policies, and the clients of the
-// RemediationRequests and of the ValidationRequests. It reads the
-// RemediationPolicies, once, and fails when
-// one of their rules does not compile, as the fault-remediation of NVSentinel
-// does with its configuration. The controller keeps no Node cache: it reads
-// the Nodes from the API server, as fault-remediation does.
+// NewConfig creates the resources of the remediation controller, but runs none
+// of them. They are the manager, with its client, its cache and its endpoints,
+// and the store of the Incidents. They also include the policies, and the
+// clients of the RemediationRequests and of the ValidationRequests. It reads
+// the RemediationPolicies once. It fails when a rule does not compile, as
+// fault-remediation of NVSentinel does with its configuration. The controller
+// keeps no Node cache: it reads the Nodes from the API server, as
+// fault-remediation does.
 func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, error) {
 	restConfig, err := restConfig(opts.Kubeconfig)
 	if err != nil {
@@ -131,7 +132,7 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 		LeaseDuration:              &leaderElection.LeaseDuration.Duration,
 		RenewDeadline:              &leaderElection.RenewDeadline.Duration,
 		RetryPeriod:                &leaderElection.RetryPeriod.Duration,
-		// The process exits when the manager stops, so the leader gives up
+		// The process ends when the manager stops. Thus the leader releases
 		// the lease at once, and another replica does not wait for it to
 		// expire.
 		LeaderElectionReleaseOnCancel: true,
@@ -165,7 +166,7 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 	}, nil
 }
 
-// informersSynced is a readiness check that passes once the informers of c,
+// informersSynced is a readiness check. It passes when the informers of c,
 // such as the informer of the Incidents, hold the objects of the API server.
 func informersSynced(c cache.Cache) healthz.Checker {
 	return func(req *http.Request) error {
@@ -181,8 +182,8 @@ func informersSynced(c cache.Cache) healthz.Checker {
 }
 
 // restConfig returns the configuration of the client of the API server: the
-// in-cluster configuration, or the kubeconfig file when one is given. It never
-// falls back to the default kubeconfig of the user.
+// kubeconfig file, or the in-cluster configuration when kubeconfig is empty. It
+// never uses the default kubeconfig of the user.
 func restConfig(kubeconfig string) (*rest.Config, error) {
 	if kubeconfig == "" {
 		config, err := rest.InClusterConfig()

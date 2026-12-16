@@ -9,7 +9,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 )
 
-// gpuFailure is an open failure of a GPU of a node, with the reasons that its reporter gave.
+// gpuFailure returns an open failure of a GPU of a node, with the reasons that its reporter gave.
 func gpuFailure(reasons ...string) *v1alpha1.IncidentEntry {
 	return &v1alpha1.IncidentEntry{
 		Type:   v1alpha1.IncidentTypeDeviceFailed,
@@ -54,8 +54,7 @@ var _ = Describe("NodeRule", func() {
 		Expect(matched).To(BeTrue())
 	})
 
-	// The restore of the pruned maps does not invent a map that the node never had: a rule that asks whether the node
-	// has annotations at all reads the node, not the cache.
+	// The restore of the pruned maps adds no map that the node never had.
 	// NVSentinel: commons/pkg/celrule/celrule_test.go: TestNodeRule_NodeWithNoAnnotations_ReportsThemAbsent
 	It("reports a map that the node does not have as absent", func() {
 		rule, err := NewNodeRule(`!has(node.metadata.annotations) && has(node.metadata.labels)`)
@@ -72,8 +71,6 @@ var _ = Describe("NodeRule", func() {
 			"a nil annotations map must stay absent while a populated labels map stays present")
 	})
 
-	// A node whose labels and annotations were pruned to empty maps still evaluates the rules that read those maps by
-	// key.
 	// NVSentinel: commons/pkg/celrule/celrule_test.go: TestNodeRule_EmptyMaps_EvaluateGuards
 	It("evaluates the guards of a node whose maps were pruned to empty maps", func() {
 		rule, err := NewNodeRule(
@@ -116,8 +113,7 @@ var _ = Describe("NodeFieldPaths", func() {
 })
 
 var _ = Describe("IncidentRule", func() {
-	// An Incident rule reads one failure of an Incident, where the HealthEvent rule of NVSentinel reads the event: the
-	// reasons of an impact take the place of the error codes of the event.
+	// The reasons of an impact take the place of the error codes of the HealthEvent.
 	// NVSentinel: commons/pkg/celrule/celrule_test.go: TestEvaluate
 	It("evaluates the expression against a failure", func() {
 		rule, err := NewIncidentRule(`incident.type == 'DeviceFailed' && ` +
@@ -171,8 +167,7 @@ var _ = Describe("CheckBooleanExpression", func() {
 		},
 		// NVSentinel: commons/pkg/celrule/celrule_test.go: TestCheckBooleanExpression/BooleanComparison
 		Entry("a boolean comparison", IncidentVar, `incident.type == "DeviceFailed"`, ""),
-		// A bare field read is dyn. The type checker cannot prove that it is a boolean, so the check accepts it, and the
-		// evaluation rejects a result that is not a boolean.
+		// A bare field read is dyn, so the check accepts it. The evaluation rejects a result that is not a boolean.
 		// NVSentinel: commons/pkg/celrule/celrule_test.go: TestCheckBooleanExpression/DynFieldRead
 		Entry("a dyn field read", IncidentVar, `incident.type`, ""),
 		// NVSentinel: commons/pkg/celrule/celrule_test.go: TestCheckBooleanExpression/BooleanLiteral
@@ -198,8 +193,7 @@ var _ = Describe("NewIncidentRule and NewNodeRule", func() {
 })
 
 var _ = Describe("RoundTrip", func() {
-	// RoundTrip keeps every field of the failure under its JSON name, also the zero values, and turns numbers into
-	// float64. A failure has no number, so a label of a quarantine shows the numbers.
+	// A failure has no number field, so the spec checks the numbers with an AppliedLabel.
 	// NVSentinel: commons/pkg/celrule/celrule_test.go: TestRoundTrip
 	It("converts a failure to the map that an Incident rule reads", func() {
 		entry := &v1alpha1.IncidentEntry{

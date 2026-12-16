@@ -1,9 +1,8 @@
 package kubeclient
 
-// This file reads, creates and deletes the objects that an object of the pipeline controls: the RemediationRequests
-// and the ValidationRequests of an Incident, and the test resources of a ValidationRequest. It is the maintenance CR
-// code of the fault-remediation of NVSentinel (createOrReuseMaintenanceCR and checkExistingMaintenanceCR), for every
-// kind of object.
+// This file reads, creates and deletes the objects that an object of the pipeline controls. Examples are the requests
+// of an Incident, and the test resources of a ValidationRequest. It generalizes createOrReuseMaintenanceCR and
+// checkExistingMaintenanceCR of fault-remediation to every kind of object.
 
 import (
 	"context"
@@ -17,36 +16,35 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// ErrOwnerMismatch reports that an object with the name exists, and that another object, or nobody, controls it: for
-// example the request of an earlier Incident of the node, which the garbage collector has not deleted yet. Callers
-// keep that object and wait.
+// ErrOwnerMismatch reports that an object with the name exists, and that the owner does not control it. An example is
+// the request of an earlier Incident that the garbage collector has not deleted yet. Callers keep that object and
+// wait.
 var ErrOwnerMismatch = errors.New("another object controls the existing object")
 
-// ErrUnverified reports that an object with the name exists, or existed, but could not be read to check what controls
-// it. Callers handle it like ErrOwnerMismatch.
+// ErrUnverified reports that an object with the name exists, or existed, and that CreateOrAdopt could not read it to
+// check what controls it. Callers handle it as [ErrOwnerMismatch].
 var ErrUnverified = errors.New("the existing object could not be verified")
 
-// IsCollision reports whether another object holds, or may hold, the name. Nothing was created and nothing failed, so
-// the caller waits and tries again.
+// IsCollision reports whether err says that another object holds, or can hold, the name. The call then created
+// nothing, and the caller waits and tries again.
 func IsCollision(err error) bool {
 	return errors.Is(err, ErrOwnerMismatch) || errors.Is(err, ErrUnverified)
 }
 
-// maxCreates bounds the create calls of one CreateOrAdopt. The object that holds the name can be deleted between the
-// create that reports AlreadyExists and the read that verifies it, so the create runs once more.
+// maxCreates is the maximum number of create calls in one CreateOrAdopt. Someone can delete the object that holds the
+// name between the create that reports AlreadyExists and the read, so the create runs once more.
 const maxCreates = 2
 
-// Object is an object that copies itself into another object of its type, as the generated DeepCopyInto does.
+// Object is a client.Object that copies itself into another object of its type, as the generated DeepCopyInto does.
 type Object[T any] interface {
 	client.Object
 	DeepCopyInto(T)
 }
 
-// CreateOrAdopt creates obj with c, the client of the manager. An existing object with the name of obj that owner
-// controls counts as created, and is copied into obj, as an existing maintenance CR does in fault-remediation: a pass
-// after a crash finds it. It reports whether it created obj. It reads an existing object from live, the API server,
-// because the cache can lag. An existing object that another object controls gives ErrOwnerMismatch, and one that it
-// cannot read gives ErrUnverified.
+// CreateOrAdopt creates obj with c, and reports whether it created obj. It adopts an object with the name of obj that
+// owner controls: it copies that object into obj, so a pass after a crash finds its object. It reads that object from
+// live, the API server, because the cache can lag. It returns [ErrOwnerMismatch] when another object controls the
+// name, and [ErrUnverified] when it cannot read the object.
 func CreateOrAdopt[T Object[T]](ctx context.Context, c client.Client, live client.Reader, owner client.Object,
 	obj T) (bool, error) {
 	kind := kindOf(obj)
@@ -89,9 +87,9 @@ func CreateOrAdopt[T Object[T]](ctx context.Context, c client.Client, live clien
 		obj.GetName())
 }
 
-// GetCachedOrLive reads the object named by key into obj from cache, and from live, the API server, when the cache does
-// not have it: the cache can lag an object that the last pass created, or a node that just joined the cluster. It
-// reports whether the object exists.
+// GetCachedOrLive reads the object of key into obj from cache, and from live, the API server, when cache does not have
+// it. The cache can lag an object that the last pass created, or a node that just joined the cluster. It reports
+// whether the object exists.
 func GetCachedOrLive(ctx context.Context, cache, live client.Reader, key client.ObjectKey,
 	obj client.Object) (bool, error) {
 	err := cache.Get(ctx, key, obj)
@@ -110,10 +108,9 @@ func GetCachedOrLive(ctx context.Context, cache, live client.Reader, key client.
 	return true, nil
 }
 
-// DeleteControlled deletes the object with the name of obj when owner controls it, as the garbage collector deletes
-// the requests of a deleted Node in NVSentinel. It reads the object into obj with GetCachedOrLive. deleted reports
-// whether the call deleted the object, and gone whether no object that owner controls has the name after the call. An
-// object that another object controls is left as it is.
+// DeleteControlled deletes the object with the name of obj when owner controls it, and leaves any other object as it
+// is. It reads the object into obj with [GetCachedOrLive]. deleted reports whether the call deleted the object, and
+// gone whether no object that owner controls has the name after the call.
 func DeleteControlled(ctx context.Context, c client.Client, live client.Reader, owner client.Object,
 	obj client.Object) (deleted, gone bool, err error) {
 	found, err := GetCachedOrLive(ctx, c, live, client.ObjectKeyFromObject(obj), obj)
@@ -151,8 +148,8 @@ func newObject[T client.Object](like T) T {
 	return fresh
 }
 
-// kindOf names the kind of obj in the messages: the kind that it carries, such as the kind of an unstructured object,
-// or the name of its Go type.
+// kindOf returns the kind of obj for the messages: the kind that obj carries, such as the kind of an unstructured
+// object, else the name of its Go type.
 func kindOf(obj client.Object) string {
 	if kind := obj.GetObjectKind().GroupVersionKind().Kind; kind != "" {
 		return kind

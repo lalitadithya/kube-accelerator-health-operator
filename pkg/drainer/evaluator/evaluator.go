@@ -29,13 +29,12 @@ func NewNodeDrainEvaluator(policies *Policies, informers *informers.Informers) *
 	}
 }
 
-// EvaluateFault decides the drain of a quarantined node that the drain stage has not decided yet. The rule set with
-// the highest priority that matches the node decides: a rule set with no pod policy stops the drain, as a stop rule
-// set of NVSentinel does, and a node that no rule set matches is not drained either. It writes nothing and evaluates
-// no pod, so the caller records the decision before any drain.
+// EvaluateFault decides the drain of a quarantined node with no decision. The rule set with the highest priority that
+// matches the node decides. A rule set with no pod policy stops the drain, as a stop rule set of NVSentinel does. A
+// node that no rule set matches has no drain either. EvaluateFault writes nothing and reads no pod, so the caller
+// records the decision before any drain.
 //
-// node is the Node of the cache, with the quarantine that the Incident records on top: the cache can lag the update of
-// the Node that quarantined it.
+// node is the cached Node, with the quarantine that the Incident records on top.
 func (e *NodeDrainEvaluator) EvaluateFault(ctx context.Context, node *v1.Node) (*Decision, error) {
 	logger := klog.FromContext(ctx)
 	nodeName := node.Name
@@ -62,11 +61,11 @@ func (e *NodeDrainEvaluator) EvaluateFault(ctx context.Context, node *v1.Node) (
 	return &Decision{RuleSet: winner.name}, nil
 }
 
-// EvaluateRecordedDrain returns the next step of a Running drain of the node with the recorded rule set: the next
-// eviction step for its pod policies, or ActionUpdateStatus when no selected pod is left. That check can force-delete
-// overdue pods, so call it only after the decision is recorded. A recorded rule set that the DrainPolicies no longer
-// have waits, as a recorded method that the configuration cannot run does in NVSentinel: the drain does not choose
-// another rule set. devices are the recorded devices of a partial drain, and nil a drain of the whole node.
+// EvaluateRecordedDrain returns the next step of the drain of the node with the recorded rule set and devices: an
+// eviction step of the pod policies, or ActionUpdateStatus when no selected pod stays. The evaluation can force-delete
+// overdue pods, so call it only after the status records the decision. When the DrainPolicies no longer have the
+// recorded rule set, the drain waits, as NVSentinel does for a recorded method that it cannot run. nil devices is a
+// drain of the whole node.
 func (e *NodeDrainEvaluator) EvaluateRecordedDrain(ctx context.Context, nodeName, ruleSet string,
 	devices []v1alpha1.EntitySelector) (*DrainActionResult, error) {
 	recorded, ok := e.ruleSets[ruleSet]
@@ -80,8 +79,9 @@ func (e *NodeDrainEvaluator) EvaluateRecordedDrain(ctx context.Context, nodeName
 	return e.evaluatePodPolicyActions(ctx, nodeName, recorded.podPolicies, devices)
 }
 
-// evaluatePodPolicyActions lists each namespace once to group eligible pods by mode,
-// then checks the entire selected scope again before reporting success.
+// evaluatePodPolicyActions reads each namespace once, and groups the selected pods by mode. It returns the step of
+// the first mode that has pods left. When no mode has pods left, it reads the whole drain scope again before it
+// reports the end.
 func (e *NodeDrainEvaluator) evaluatePodPolicyActions(ctx context.Context, nodeName string,
 	podPolicies *PodPolicyMatcher, devices []v1alpha1.EntitySelector) (*DrainActionResult, error) {
 	allNamespaces, err := e.informers.GetNamespacesMatchingPattern(ctx, "*", nodeName)
@@ -113,8 +113,8 @@ func (e *NodeDrainEvaluator) evaluatePodPolicyActions(ctx context.Context, nodeN
 		}, nil
 	}
 
-	// A cache update may change the selected scope after the initial observation.
-	// Refresh it before completing the drain, including after force deletion.
+	// A cache update can change the drain scope after the first read. Read the scope again before the end of the
+	// drain, also after a forced deletion.
 	selected := podModeFilter(podPolicies, nil)
 	for _, namespace := range allNamespaces {
 		pods, err := e.informers.FindEvictablePodsInNamespaceAndNode(ctx, namespace, nodeName, devices, selected)
@@ -160,7 +160,8 @@ func candidates(podsByMode map[podMode][]*v1.Pod) []candidate {
 		action: ActionCheckCompletion})
 }
 
-// listPodsByMode groups one observation of each namespace by its first matching policy.
+// listPodsByMode reads each namespace once, and groups the pods by the mode of the first pod policy that selects
+// them.
 func (e *NodeDrainEvaluator) listPodsByMode(ctx context.Context, namespaces []string, nodeName string,
 	podPolicies *PodPolicyMatcher, devices []v1alpha1.EntitySelector) (map[podMode][]*v1.Pod, error) {
 	podsByMode := make(map[podMode][]*v1.Pod)
@@ -185,7 +186,7 @@ func (e *NodeDrainEvaluator) listPodsByMode(ctx context.Context, namespaces []st
 	return podsByMode, nil
 }
 
-// podModeFilter selects pods assigned to mode; a nil mode selects the whole drain scope.
+// podModeFilter selects the pods of mode. A nil mode selects the whole drain scope.
 func podModeFilter(podPolicies *PodPolicyMatcher, mode *podMode) informers.PodFilter {
 	return func(pod *v1.Pod) bool {
 		selected, matches := podPolicies.Match(pod)

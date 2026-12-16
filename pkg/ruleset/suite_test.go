@@ -1,7 +1,6 @@
 package ruleset
 
-// The specs of this package import Ginkgo by name, as g: the package declares Entry, which a dot import of Ginkgo
-// would hide.
+// The specs import Ginkgo by name, as g, because a dot import of Ginkgo conflicts with the Entry of the package.
 
 import (
 	"fmt"
@@ -14,10 +13,10 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
-// The API server of the suite serves the CRDs of the chart. The rule sets of the stages are the rules of the
-// QuarantinePolicies, the DrainPolicies and the RemediationPolicies, and the API server checks their shape, as Validate
-// of the ruleset package of NVSentinel checks the TOML configuration at startup. Compile then checks the CEL of their
-// rules.
+// TestRuleSet runs the specs of the package on an API server with the CRDs of the chart. The rule sets of the stages
+// are the rules of the QuarantinePolicies, the DrainPolicies and the RemediationPolicies. The API server checks their
+// shape, as Validate of the ruleset package of NVSentinel checks the TOML configuration. Compile then checks the CEL of
+// their rules.
 func TestRuleSet(t *testing.T) {
 	RegisterFailHandler(g.Fail)
 	g.RunSpecs(t, "Rule Set Suite")

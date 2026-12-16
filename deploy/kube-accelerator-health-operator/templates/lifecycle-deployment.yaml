@@ -1,9 +1,10 @@
 # The lifecycle controller: the lifecycle stage of the pipeline. It runs the
-# tests of the ValidationRequests in the namespace of the release, reconciles
-# the new Nodes and the pods of the gangs, and serves the preflight webhook.
-# Its replicas elect a leader, which runs the controllers; each replica serves
-# the webhook. No MutatingWebhookConfiguration sends pods to the webhook yet,
-# and without a certificate the webhook server serves a self-signed one.
+# tests of the ValidationRequests in the namespace of the release. It
+# reconciles the new Nodes and the pods of the gangs, and serves the preflight
+# webhook. Its replicas elect a leader, which runs the controllers, and each
+# replica serves the webhook. No MutatingWebhookConfiguration sends pods to the
+# webhook yet. Without a certificate, the webhook server serves a self-signed
+# certificate.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -22,9 +23,8 @@ spec:
         {{- include "kube-accelerator-health-operator.lifecycle.selectorLabels" . | nindent 8 }}
     spec:
       serviceAccountName: lifecycle
-      # Shutdown waits up to 20s for the reconciles in flight. The grace
-      # period leaves margin over that, so SIGKILL does not cut the shutdown
-      # short.
+      # The shutdown waits up to 20 seconds for the reconciles in flight. The
+      # grace period is longer, so that SIGKILL does not stop the shutdown.
       terminationGracePeriodSeconds: 30
       {{- with .Values.lifecycle.nodeSelector }}
       nodeSelector:
@@ -57,8 +57,8 @@ spec:
             - name: webhook
               containerPort: {{ .Values.lifecycle.webhookPort }}
               protocol: TCP
-          # /readyz passes once the informers have synced and the webhook
-          # server serves.
+          # /readyz passes when the informers are in sync and the webhook
+          # server runs.
           readinessProbe:
             httpGet:
               path: /readyz

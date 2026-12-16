@@ -33,18 +33,18 @@ spec:
           ValidationRequest runs validation tests on nodes and node groups, and
           records their outcome. The core creates one when a lifecycle rule triggers,
           or to revalidate a node before it returns to service. A cluster admin can
-          also create one. Nobody changes the spec after the request is created.
+          also create one. Nobody can change the spec of a request.
 
           The core runs each test on its targets in test groups. A test group is one
           run of a test on a batch of nodes, or on the nodes of a node group. When
           the test names a plugin, the plugin prepares the environment of each group,
           and sets the conditions of the group. With fault localization, the core
-          divides a node group that fails into sub-groups, and runs the test on them,
+          divides a node group that fails into sub-groups. It runs the test on them
           until it finds the node or the group at fault.
 
-          It is the ValidationRequest of the lifecycle-manager of NVSentinel, with
-          node groups, fault localization, and the outcome of each target from the
-          design document.
+          It is the ValidationRequest of lifecycle-manager of NVSentinel, with node
+          groups, fault localization, and the outcome of each target from the design
+          document.
         properties:
           apiVersion:
             description: |-
@@ -68,10 +68,10 @@ spec:
             properties:
               localizeBy:
                 description: |-
-                  LocalizeBy are the node labels that divide a node group into
-                  sub-groups, one label for each level of nested groups. With no label,
-                  the core divides a group in halves. A plugin can also divide the groups
-                  of its kind.
+                  LocalizeBy are the node label keys that divide a node group into
+                  sub-groups, one key for each level of nested groups. With no key, the
+                  core divides a group in halves. A plugin can also divide the groups of
+                  its kind.
                 items:
                   type: string
                 maxItems: 8
@@ -85,8 +85,8 @@ spec:
               priorityClassName:
                 description: |-
                   PriorityClassName is the PriorityClass of the test pods. The core sets
-                  a low one for periodic runs, so that workloads can preempt the tests,
-                  and a plugin that runs its own workloads applies it too.
+                  a low one for periodic runs, so that workloads can preempt the tests. A
+                  plugin that runs its own workloads applies it too.
                 maxLength: 253
                 type: string
               publishIncident:
@@ -106,7 +106,7 @@ spec:
                     selector:
                       description: |-
                         Selector selects a node group: the kind NodeGroup, and the label of its
-                        nodes, such as example.com/rack=rack-10.
+                        nodes, such as `example.com/rack=rack-10`.
                       properties:
                         kind:
                           description: |-
@@ -115,8 +115,8 @@ spec:
                           type: string
                         match:
                           description: |-
-                            Match identifies the entity of its kind: the PCI address of a device,
-                            the name of a node, or the label of a node group, such as rack=rack-10.
+                            Match identifies the entity of its kind. It is the ID of a device, the
+                            name of a node, or the label of a node group, such as `rack=rack-10`.
                           type: string
                       required:
                       - kind
@@ -144,7 +144,8 @@ spec:
                 default: OnDemand
                 description: |-
                   Trigger is what caused the request. It tells the plugins how to run the
-                  tests, for example with a low priority for a periodic run.
+                  tests, for example with a low priority for a periodic run. The default
+                  is OnDemand.
                 enum:
                 - OnDemand
                 - NewNode
@@ -165,7 +166,8 @@ spec:
             description: Status is the progress and the outcome of the tests.
             properties:
               completionTime:
-                description: CompletionTime is when the request succeeded or failed.
+                description: CompletionTime is the time when the request succeeded
+                  or failed.
                 format: date-time
                 type: string
               conditions:
@@ -253,7 +255,7 @@ spec:
                       additionalProperties:
                         type: string
                       description: |-
-                        Metrics are the measurements that the test reported, which passIf
+                        Metrics are the measurements that the test reported, which `passIf`
                         reads.
                       maxProperties: 32
                       type: object
@@ -299,7 +301,7 @@ spec:
                     x-kubernetes-list-type: atomic
                 type: object
               startTime:
-                description: StartTime is when the core started the request.
+                description: StartTime is the time when the core started the request.
                 format: date-time
                 type: string
               testGroups:
@@ -311,18 +313,18 @@ spec:
                     nodes, a node group, or a sub-group of it.
                   properties:
                     attempts:
-                      description: Attempts are the attempts of the run, the last
-                        one last.
+                      description: Attempts are the attempts of the run, the latest
+                        attempt last.
                       items:
                         description: AttemptStatus is one attempt of a test group.
                         properties:
                           endTime:
-                            description: EndTime is when the attempt ended.
+                            description: EndTime is the time when the attempt ended.
                             format: date-time
                             type: string
                           failedNodes:
-                            description: FailedNodes are the nodes that made the attempt
-                              fail.
+                            description: FailedNodes are the nodes that caused the
+                              failure of the attempt.
                             items:
                               type: string
                             type: array
@@ -339,8 +341,8 @@ spec:
                             type: string
                           objectName:
                             description: |-
-                              ObjectName is the name of the resource that the core created for the
-                              attempt: a Job, a Pod, or the custom resource of a test runner.
+                              ObjectName is the name of the resource of the attempt: a Job, a Pod, or
+                              the custom resource of a test runner.
                             type: string
                           phase:
                             description: Phase is Pending, Running, Succeeded or Failed.
@@ -351,7 +353,7 @@ spec:
                             - Failed
                             type: string
                           startTime:
-                            description: StartTime is when the attempt started.
+                            description: StartTime is the time when the attempt started.
                             format: date-time
                             type: string
                         type: object
@@ -433,9 +435,9 @@ spec:
                       x-kubernetes-list-type: atomic
                     patch:
                       description: |-
-                        Patch is the strategic merge patch that the plugin sets with
-                        EnvironmentReady, for the pods of the run, such as node selection,
-                        device requests and environment variables.
+                        Patch is the strategic merge patch for the pods of the run, which the
+                        plugin sets with EnvironmentReady. It can set the node selection, the
+                        device requests and the environment variables of the pods.
                       type: object
                       x-kubernetes-preserve-unknown-fields: true
                     phase:
@@ -453,8 +455,8 @@ spec:
                       type: string
                     tests:
                       description: |-
-                        Tests are the tests of the group. A plugin can run several tests of a
-                        request in one run.
+                        Tests are the tests of the group. A plugin can run more than one test of
+                        a request in one run.
                       items:
                         type: string
                       type: array

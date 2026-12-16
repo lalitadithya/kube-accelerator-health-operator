@@ -21,9 +21,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-// The specs of NVSentinel run the NodePatcher on a fake clientset, and read its actions. These specs run it on the API
-// server of envtest, and read its requests with a requestRecorder. The names of the nodes and their resourceVersions
-// are the ones of the API server.
+// These specs run the NodePatcher on the API server of envtest, in place of the fake clientset of NVSentinel. A
+// requestRecorder records its requests.
 
 // node returns a node for the specs of the pure functions, at the resourceVersion 1.
 func node(labels, annotations map[string]string) *corev1.Node {
@@ -85,7 +84,7 @@ var _ = Describe("NodePatcher", func() {
 		})
 		Expect(err).NotTo(HaveOccurred())
 
-		// The cache has not seen the first write: it still has the node from before it.
+		// The cache does not have the first write yet.
 		stale := current
 
 		recorder.reset()
@@ -106,17 +105,14 @@ var _ = Describe("NodePatcher", func() {
 		Expect(liveNode(ctx, current.Name).Annotations).To(HaveKeyWithValue("events", "base|first|second"))
 	})
 
-	// BLOCKED: the spec needs a read of the node that fails once with 429 Too Many Requests, and the API server of
-	// envtest does not return one on demand. Only a fake clientset, or a transport that answers in place of the API
-	// server, can return it, and the rules of the tests forbid both. No change of the code is needed: Current retries
-	// the read with RetryNodePatch, as Patch retries the write in the conflict spec, and IsRetryableNodePatchError
-	// accepts 429, as its table shows. Needed: a decision to allow a transport that injects faults in the tests.
+	// BLOCKED: the spec needs a read that fails once with 429 Too Many Requests, and envtest cannot return one on
+	// demand. A fake clientset or a fault transport can, but the test rules forbid both. The code needs no change:
+	// Current retries the read with RetryNodePatch, and IsRetryableNodePatchError accepts 429. Needed: a decision to
+	// allow a fault transport in the tests.
 	// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestNodePatcher_LiveReadRetriesTransientFailure
 	PIt("retries a read of the live node that failed for a transient reason")
 
-	// A patch that carries a resourceVersion gets a conflict when the node changed after the copy that mutate saw: a
-	// cordon carries it. The fake clientset of NVSentinel returns the conflict on demand. Here another writer changes
-	// the node, and the API server returns the conflict.
+	// Another writer changes the node first, so the API server returns a conflict to the cordon.
 	// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestNodePatcher_Conflict_RefreshesLiveNodeBeforeRetry
 	It("reads the live node after a conflict, and runs mutate on it again", func(ctx SpecContext) {
 		cached := createNode(ctx, map[string]string{"cached": "true"}, nil)
@@ -147,9 +143,6 @@ var _ = Describe("NodePatcher", func() {
 		Expect(updated.Spec.Unschedulable).To(BeTrue())
 	})
 
-	// A Versioned patcher puts the resourceVersion of the node that mutate saw in a patch that changes only an
-	// annotation, so the patch never lands on a node that changed after that copy. A change of nothing still sends no
-	// patch.
 	DescribeTable("puts the resourceVersion in each patch of a Versioned patcher",
 		func(ctx SpecContext, versioned bool, mutate func(*corev1.Node) error, want string) {
 			cached := createNode(ctx, nil, nil)
@@ -177,9 +170,7 @@ var _ = Describe("NodePatcher", func() {
 		Entry("no change of a Versioned patcher", true, func(*corev1.Node) error { return nil }, ""),
 	)
 
-	// A client that shuts down fails its requests with a wrapped error of the context. Patch reports such a failure, and
-	// never mutates a node that it did not read. The specs interrupt the context of a real request: before the read of
-	// the live node, or in mutate, before the patch.
+	// Patch must report the error of the context, and never run mutate on a node that it did not read.
 	DescribeTable("reports a request that the context interrupted",
 		func(ctx SpecContext, want error, verb string) {
 			cached := createNode(ctx, map[string]string{"a": "1"}, nil)
@@ -230,22 +221,18 @@ var _ = Describe("NodePatcher", func() {
 		Entry("past its deadline, at the patch", context.DeadlineExceeded, "patch"),
 	)
 
-	// BLOCKED: the specs need a request that fails once because the connection was reset, as when the API server
-	// restarts, and the API server of envtest, which the specs of the package share, cannot do that on demand. Only a
-	// fake clientset, or a transport that fails in place of the API server, can, and the rules of the tests forbid both.
-	// No change of the code is needed: IsRetryableNodePatchError accepts a reset connection, as its table shows, and
-	// RetryNodePatch retries the read and the patch, as the conflict spec shows for the patch. Needed: a decision to
-	// allow a transport that injects faults in the tests.
+	// BLOCKED: the specs need a request that fails once with a reset connection, and envtest cannot do that on demand.
+	// A fake clientset or a fault transport can, but the test rules forbid both. The code needs no change:
+	// IsRetryableNodePatchError accepts a reset connection, and RetryNodePatch retries the read and the patch. Needed:
+	// a decision to allow a fault transport in the tests.
 	// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestNodePatcher_ConnectionReset_RetriesAndSucceeds/get
 	PIt("retries a read of the live node after the connection was reset, and succeeds")
 	// BLOCKED: as the spec above, for the patch.
 	// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestNodePatcher_ConnectionReset_RetriesAndSucceeds/patch
 	PIt("retries a patch after the connection was reset, and succeeds")
 
-	// A cordon can land and lose its response. The retry carries the old resourceVersion, gets a conflict, and then
-	// finds nothing left to write. The next Current with the cache from before the cordon still returns the cordoned
-	// node. The API server of envtest cannot lose a response, so another writer cordons the node before the first patch
-	// is sent, which gives the same conflict, and the same retry that finds the cordon applied.
+	// envtest cannot lose a response, so another writer cordons the node before the first patch. That gives the same
+	// conflict, and a retry that finds the cordon applied.
 	// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestNodePatcher_LostCordonResponse_NextCurrentReadsLiveNode
 	It("reads the live node at the next decision after a retry found its cordon applied", func(ctx SpecContext) {
 		cached := createNode(ctx, nil, nil)
@@ -281,8 +268,8 @@ var _ = Describe("NodePatcher", func() {
 	})
 
 	Describe("Current", func() {
-		// After a read of the live node, a cache at the live resourceVersion has caught up with the pending write, also
-		// when another writer moved the node past the written version.
+		// A cache at the live resourceVersion confirms the pending write, also when another writer moved the node past
+		// it.
 		DescribeTable("confirms a pending write with a read of the live node",
 			func(ctx SpecContext, cachedAt string, newerMark bool, secondGets int) {
 				live := createNode(ctx, map[string]string{"state": "live"}, nil)
@@ -408,9 +395,8 @@ var _ = Describe("NodePatcher", func() {
 	})
 })
 
-// interruptingContext returns a context of the requests of a spec, and the function that interrupts it with the error
-// want: it cancels the context, or it waits for its deadline. The read happens first, so a deadline that interrupts
-// the patch leaves the time for the read.
+// interruptingContext returns the context of the requests of a spec, and a function that interrupts it with want: it
+// cancels the context, or waits for the deadline. A deadline for the patch leaves time for the read before it.
 func interruptingContext(parent context.Context, want error, verb string) (context.Context, func()) {
 	if errors.Is(want, context.Canceled) {
 		ctx, cancel := context.WithCancel(parent)

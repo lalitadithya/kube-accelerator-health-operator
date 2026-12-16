@@ -53,8 +53,7 @@ var _ = g.Describe("Evaluate", func() {
 			[]testRuleSet{ruleSetAll("misses", 0, nodeMisses), ruleSetAny("also-misses", 0, incidentMisses)}),
 	)
 
-	// A rule set that fails before the winner could have won itself, so its error stops the decision, and the default of
-	// the stage does not apply either.
+	// The rule set that fails could have won, so the default of the stage does not apply either.
 	// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_ErrorBeforeWinner_StopsTheDecision
 	g.It("stops the decision at a rule set that fails before the winner", func() {
 		evaluator := compileRuleSets([]testRuleSet{
@@ -69,8 +68,7 @@ var _ = g.Describe("Evaluate", func() {
 		Expect(err).To(MatchError(ContainSubstring(`rule set "fails"`)))
 	})
 
-	// In one rule set, all and any give the same result whatever the order of the rules, as && and || do in CEL. A
-	// false rule decides all, and a true rule decides any, also when another rule of the list fails.
+	// A false rule decides all, and a true rule decides any, also when another rule of the list fails.
 	g.DescribeTable("gives all and any the result of && and || in CEL",
 		func(ruleSet testRuleSet, wantMatched bool, wantErrRule string) {
 			_, matched, err := compileRuleSets([]testRuleSet{ruleSet}).Evaluate(fullInput())

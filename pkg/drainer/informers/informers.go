@@ -1,10 +1,9 @@
-// Package informers reads the Pods, the Nodes and the ResourceClaims of the
-// drain stage from the informer cache of the manager, and evicts and deletes
-// pods. It is the informers package of the node-drainer of NVSentinel, on the
-// cache of controller-runtime: the transforms keep the same fields, and a field
-// index replaces the indexes of the pod informer. A partial drain, of the
-// devices of an Incident, selects only the pods that use the devices (see
-// partial.go).
+// Package informers reads the pods, the nodes and the ResourceClaims of the
+// drain stage from the cache of the manager. It also evicts and deletes pods.
+// It ports the informers package of node-drainer to the cache of
+// controller-runtime. The transforms keep the same fields, and a field index
+// replaces the indexes of the pod informer. A partial drain selects only the
+// pods that use the failed devices (see partial.go).
 package informers
 
 import (
@@ -37,10 +36,11 @@ import (
 // NodeIndex is the field index of the pods by the name of their node.
 const NodeIndex = "spec.nodeName"
 
-// notReadyTimeout is how long a pod is not ready before a drain of the whole node stops waiting for it. NVSentinel
+// notReadyTimeout is the time that a pod stays not ready before a drain of the whole node ignores it. NVSentinel
 // configures it with notReadyTimeoutMinutes, which defaults to 5.
 const notReadyTimeout = 5 * time.Minute
 
+// Informers reads the objects of the drain stage from the cache, and evicts and deletes pods.
 type Informers struct {
 	cache     client.Reader
 	clientset kubernetes.Interface
@@ -48,11 +48,11 @@ type Informers struct {
 	kinds devices.Kinds
 }
 
-// PodFilter narrows an action to pods assigned to its drain mode.
+// PodFilter selects the pods of the drain mode of an action.
 type PodFilter func(*v1.Pod) bool
 
-// NewInformers returns the Informers that read the pods, the nodes and the ResourceClaims from c, the cache of the
-// manager. It evicts and deletes the pods with clientset. kinds are the device kinds of the pod device mapper.
+// NewInformers returns the Informers on c, the cache of the manager, and on clientset. kinds are the device kinds of
+// the pod device mapper.
 func NewInformers(c client.Reader, clientset kubernetes.Interface, kinds devices.Kinds) *Informers {
 	return &Informers{
 		cache:     c,
@@ -73,8 +73,8 @@ func SetupIndexes(ctx context.Context, indexer client.FieldIndexer) error {
 	})
 }
 
-// PodTransform keeps only identity for DaemonSet pods so they stay out of the node index, and retains drain fields
-// and requested labels for other pods. podLabelKeys are the labels that the selectors of the pod policies read.
+// PodTransform keeps only the identity of a DaemonSet pod, so that the pod stays out of the node index. For another
+// pod, it keeps the fields that the drains read, and the labels in podLabelKeys.
 func PodTransform(podLabelKeys ...string) cache.TransformFunc {
 	return func(obj any) (any, error) {
 		pod, ok := obj.(*v1.Pod)
@@ -98,8 +98,8 @@ func PodTransform(podLabelKeys ...string) cache.TransformFunc {
 	}
 }
 
-// drainEligiblePodCacheObject retains only fields used by pod indexes and drain decisions.
-// Keep this contract in sync with the cached Pod reads in this package.
+// drainEligiblePodCacheObject keeps only the fields that the pod index and the drains read. Keep it in sync with the
+// reads of cached pods in this package.
 func drainEligiblePodCacheObject(pod *v1.Pod, podLabelKeys ...string) *v1.Pod {
 	var podLabels map[string]string
 
@@ -117,7 +117,7 @@ func drainEligiblePodCacheObject(pod *v1.Pod, podLabelKeys ...string) *v1.Pod {
 	for idx, owner := range pod.OwnerReferences {
 		ownerReferences[idx] = metav1.OwnerReference{Kind: owner.Kind}
 
-		// Pod drain policies match ownerKinds against the controller reference only.
+		// The pod policies match ownerKinds only against the controller reference.
 		if owner.Controller != nil {
 			ownerReferences[idx].Controller = new(*owner.Controller)
 		}
@@ -164,7 +164,7 @@ func drainEligiblePodCacheObject(pod *v1.Pod, podLabelKeys ...string) *v1.Pod {
 	}
 }
 
-// ResourceClaimTransform retains only the fields that drains read from a ResourceClaim.
+// ResourceClaimTransform keeps only the fields of a ResourceClaim that the drains read.
 func ResourceClaimTransform(obj any) (any, error) {
 	claim, ok := obj.(*resourcev1.ResourceClaim)
 	if !ok {
@@ -174,9 +174,9 @@ func ResourceClaimTransform(obj any) (any, error) {
 	return drainResourceClaimCacheObject(claim), nil
 }
 
-// drainResourceClaimCacheObject retains the identity of a claim, the DeviceClasses of its requests, and the request
-// and driver of each allocation result. Keep this contract in sync with the cached claim reads in this package
-// (claimDeviceClasses, claimDrivers and unrecordedExtendedResource). Cached claims are pruned, so never update one.
+// drainResourceClaimCacheObject keeps the identity of a claim, the DeviceClasses of its requests, and the request and
+// the driver of each allocation result. Keep it in sync with the reads of cached claims in claimDeviceClasses,
+// claimDrivers and unrecordedExtendedResource. A cached claim is not complete, so never update one.
 func drainResourceClaimCacheObject(claim *resourcev1.ResourceClaim) *resourcev1.ResourceClaim {
 	return &resourcev1.ResourceClaim{
 		TypeMeta: claim.TypeMeta,
@@ -212,8 +212,8 @@ func trimClaimRequests(requests []resourcev1.DeviceRequest) []resourcev1.DeviceR
 	return cached
 }
 
-// trimClaimAllocation keeps a nil allocation nil, because an allocated claim and a claim that is not allocated yet
-// are read differently.
+// trimClaimAllocation keeps the request and the driver of each result. It keeps a nil allocation nil, because
+// claimDrivers and unrecordedExtendedResource read a claim with no allocation in a different way.
 func trimClaimAllocation(allocation *resourcev1.AllocationResult) *resourcev1.AllocationResult {
 	if allocation == nil {
 		return nil
@@ -262,7 +262,8 @@ func trimPodReadyConditions(conditions []v1.PodCondition) []v1.PodCondition {
 	return cached
 }
 
-// NodeFieldsWithRules is the pruning set of the node cache: the fields that each Node rule expression reads.
+// NodeFieldsWithRules returns the Node fields that the Node rule expressions read. The node cache keeps only these
+// fields.
 func NodeFieldsWithRules(expressions []string) nodecache.Keys {
 	fields := nodecache.NewPruningKeys()
 
@@ -273,9 +274,8 @@ func NodeFieldsWithRules(expressions []string) nodecache.Keys {
 	return fields
 }
 
-// NodeTransform keeps the identity of the node, and the fields in nodeFields. Status is always dropped. Spec and the
-// rest of metadata are kept only when a Node rule was added, because that is when a rule can read them. With no rules
-// the cache keeps only the identity.
+// NodeTransform keeps the identity of the node and the fields in nodeFields. It always drops the status. It keeps the
+// spec and the other metadata only when a Node rule exists, because only a rule can read them.
 func NodeTransform(nodeFields nodecache.Keys) cache.TransformFunc {
 	return func(obj any) (any, error) {
 		node, ok := obj.(*v1.Node)
@@ -294,11 +294,9 @@ func NodeTransform(nodeFields nodecache.Keys) cache.TransformFunc {
 	}
 }
 
-// cachedNodeObjectMeta returns the metadata of node without labels and
-// annotations, which the caller prunes. With no Node rule it keeps only the
-// identity. With a Node rule it keeps every other metadata field, such as
-// generation and creationTimestamp, because a rule can read any of them.
-// managedFields is large, so it is kept only when a rule reads it.
+// cachedNodeObjectMeta returns the metadata of node with no labels and no annotations: the caller prunes them. With
+// no Node rule, it keeps only the identity. With a Node rule, it keeps every other metadata field, such as
+// generation, because a rule can read any of them. It keeps the large managedFields only when a rule reads it.
 func cachedNodeObjectMeta(node *v1.Node, nodeFields nodecache.Keys) metav1.ObjectMeta {
 	if !nodeFields.HasNodeRule() {
 		return identityObjectMeta(node.Name, "", node.UID, node.ResourceVersion, nil)
@@ -324,8 +322,7 @@ func cachedNodeSpec(node *v1.Node, nodeFields nodecache.Keys) v1.NodeSpec {
 	return *node.Spec.DeepCopy()
 }
 
-// cachedNodeLabels keeps the named labels, or every label when a rule reads
-// the label map as a whole.
+// cachedNodeLabels keeps the named labels, or every label when a rule reads the label map as a whole.
 func cachedNodeLabels(in map[string]string, nodeFields nodecache.Keys) map[string]string {
 	if !nodeFields.PruneLabels() {
 		return maps.Clone(in)
@@ -334,8 +331,8 @@ func cachedNodeLabels(in map[string]string, nodeFields nodecache.Keys) map[strin
 	return withoutEmpty(nodeFields.RetainLabels(in, nil), nodeFields)
 }
 
-// cachedNodeAnnotations keeps the named annotations. A rule that reads the annotation map as a whole keeps every
-// annotation.
+// cachedNodeAnnotations keeps the named annotations, or every annotation when a rule reads the annotation map as a
+// whole.
 func cachedNodeAnnotations(in map[string]string, nodeFields nodecache.Keys) map[string]string {
 	if !nodeFields.PruneAnnotations() {
 		return maps.Clone(in)
@@ -344,13 +341,9 @@ func cachedNodeAnnotations(in map[string]string, nodeFields nodecache.Keys) map[
 	return withoutEmpty(nodeFields.RetainAnnotations(in, nil), nodeFields)
 }
 
-// withoutEmpty turns a pruned map with no entries into nil when no Node rule
-// exists, which keeps the cache as it was before rules could widen it.
-//
-// With a Node rule, an empty map stays empty. celrule.NodeToUnstructured gives
-// a rule an empty map only for a non-nil source map. For a nil map, a guard such
-// as "scheduler" in node.metadata.labels fails with "no such key" instead of
-// evaluating to false.
+// withoutEmpty returns in, or nil for an empty map when no Node rule exists. With a Node rule, an empty map stays
+// empty: celrule.NodeToUnstructured gives a rule an empty map only for a non-nil map. For a nil map, a guard such as
+// `"scheduler" in node.metadata.labels` fails with "no such key", and does not give false.
 func withoutEmpty(in map[string]string, nodeFields nodecache.Keys) map[string]string {
 	if len(in) > 0 || nodeFields.HasNodeRule() {
 		return in
@@ -380,9 +373,9 @@ func isDaemonSetOwned(ownerReferences []metav1.OwnerReference) bool {
 	return false
 }
 
-// FindEvictablePodsInNamespaceAndNode returns cached pods that pass the drain eligibility and the supplied pod
-// filters. All non-nil pod filters must match. devices are the devices of a partial drain: only the pods that use one
-// of them are returned. nil is a drain of the whole node.
+// FindEvictablePodsInNamespaceAndNode returns the cached pods of the node in namespace that the drain can move, and
+// that every non-nil filter in podFilters selects. devices are the devices of a partial drain: it returns only the
+// pods that use one of them. nil devices is a drain of the whole node.
 func (i *Informers) FindEvictablePodsInNamespaceAndNode(ctx context.Context, namespace, nodeName string,
 	devices []v1alpha1.EntitySelector, podFilters ...PodFilter) ([]*v1.Pod, error) {
 	list := &v1.PodList{}
@@ -411,7 +404,7 @@ func (i *Informers) FindEvictablePodsInNamespaceAndNode(ctx context.Context, nam
 	return pods, nil
 }
 
-// matchesPodFilters accepts a pod when every non-nil filter accepts it.
+// matchesPodFilters reports whether every non-nil filter selects the pod.
 func matchesPodFilters(pod *v1.Pod, filters []PodFilter) bool {
 	for _, filter := range filters {
 		if filter != nil && !filter(pod) {
@@ -422,6 +415,8 @@ func matchesPodFilters(pod *v1.Pod, filters []PodFilter) bool {
 	return true
 }
 
+// filterEvictablePods drops the pods that the drain does not move or wait for: the DaemonSet pods, the completed
+// pods, and, in a full drain, the pods that are stuck in termination or not ready.
 func (i *Informers) filterEvictablePods(ctx context.Context, pods []*v1.Pod,
 	devices []v1alpha1.EntitySelector) []*v1.Pod {
 	logger := klog.FromContext(ctx)
@@ -432,8 +427,8 @@ func (i *Informers) filterEvictablePods(ctx context.Context, pods []*v1.Pod,
 			continue
 		}
 
-		// Completed pods hold no devices and are never evicted or waited for. Evicted pods can
-		// stay on a node by the hundred, and this runs on every scan, so keep it at debug level.
+		// A completed pod holds no device. Evicted pods can stay on a node by the hundred, and this check runs in each
+		// scan, so the log uses the debug level.
 		if pod.Status.Phase == v1.PodSucceeded || pod.Status.Phase == v1.PodFailed {
 			logger.V(5).Info("Ignoring completed pod during eviction check",
 				"pod", pod.Name,
@@ -444,9 +439,8 @@ func (i *Informers) filterEvictablePods(ctx context.Context, pods []*v1.Pod,
 			continue
 		}
 
-		// Only skip draining for pods stuck terminating or not ready if we are executing a full drain.
-		// There is no guarantee that a pod in either state does not still have a device handle that
-		// would cause the reset of the device to fail.
+		// In a partial drain, a pod that is stuck in termination or not ready can still hold a device handle. Then the
+		// reset of the device fails.
 		if len(devices) == 0 && (i.isPodStuckInTerminating(ctx, pod) || i.isPodNotReady(ctx, pod)) {
 			logger.V(2).Info("Ignoring pod in namespace on node",
 				"pod", pod.Name,
@@ -475,6 +469,7 @@ func (i *Informers) isDaemonSetPod(ctx context.Context, pod *v1.Pod) bool {
 	return false
 }
 
+// isPodStuckInTerminating reports whether the pod still exists after its deletion time and its grace period.
 func (i *Informers) isPodStuckInTerminating(ctx context.Context, pod *v1.Pod) bool {
 	if pod.DeletionTimestamp == nil {
 		return false
@@ -487,7 +482,6 @@ func (i *Informers) isPodStuckInTerminating(ctx context.Context, pod *v1.Pod) bo
 
 	timeoutThreshold := pod.DeletionTimestamp.Add(time.Duration(gracePeriod) * time.Second)
 
-	// If current time is beyond the timeout threshold, pod is considered stuck
 	if time.Now().After(timeoutThreshold) {
 		klog.FromContext(ctx).V(2).Info("Pod in namespace is stuck in terminating state",
 			"pod", pod.Name,
@@ -502,11 +496,10 @@ func (i *Informers) isPodStuckInTerminating(ctx context.Context, pod *v1.Pod) bo
 	return false
 }
 
+// isPodNotReady reports whether the condition Ready of the pod is False for longer than notReadyTimeout.
 func (i *Informers) isPodNotReady(ctx context.Context, pod *v1.Pod) bool {
-	// Check if pod has any NotReady conditions
 	for _, condition := range pod.Status.Conditions {
 		if condition.Type == v1.PodReady && condition.Status == v1.ConditionFalse {
-			// Additional check: if the pod has been in NotReady state for the configured time
 			if condition.LastTransitionTime.Add(notReadyTimeout).Before(time.Now()) {
 				klog.FromContext(ctx).V(2).Info("Pod in namespace is in NotReady state",
 					"pod", pod.Name,
@@ -522,8 +515,8 @@ func (i *Informers) isPodNotReady(ctx context.Context, pod *v1.Pod) bool {
 	return false
 }
 
-// EvictAllPodsInImmediateMode requests eviction of eligible pods within the supplied filters.
-// A nil error means the requests succeeded, not that the pods have finished terminating.
+// EvictAllPodsInImmediateMode requests the eviction of the pods that FindEvictablePodsInNamespaceAndNode returns. A
+// nil error means that the requests succeeded, not that the pods are gone.
 func (i *Informers) EvictAllPodsInImmediateMode(ctx context.Context,
 	namespace, nodeName string, devices []v1alpha1.EntitySelector, podFilters ...PodFilter) error {
 	logger := klog.FromContext(ctx)
@@ -537,7 +530,7 @@ func (i *Informers) EvictAllPodsInImmediateMode(ctx context.Context,
 		return fmt.Errorf("failed to find evictable pods in namespace %s on node %s: %w", namespace, nodeName, err)
 	}
 
-	// A pod that terminates got its eviction already. The completion check still waits for it.
+	// A pod in termination has its eviction already. The completion check still waits for it.
 	pods = slices.DeleteFunc(pods, func(pod *v1.Pod) bool { return pod.DeletionTimestamp != nil })
 	if len(pods) == 0 {
 		return nil
@@ -602,9 +595,9 @@ func (i *Informers) evictPodsInNamespaceAndNode(ctx context.Context, namespace s
 	return errors.Join(errs...)
 }
 
-// sendEvictionRequestForPod sends an eviction with the observed pod's deletion preconditions. The eviction keeps the
-// grace period of the pod. Missing pods are treated as already evicted; API conflicts are returned for a fresh
-// observation.
+// sendEvictionRequestForPod sends an eviction with the deletion preconditions of the observed pod. The eviction keeps
+// the grace period of the pod. It returns nil for a pod that is gone. It returns a conflict for a stale observation,
+// so that the next poll reads the pod again.
 func (i *Informers) sendEvictionRequestForPod(ctx context.Context, namespace string, pod *v1.Pod) error {
 	eviction := &policyv1.Eviction{
 		Name:      pod.Name,
@@ -626,7 +619,7 @@ func (i *Informers) sendEvictionRequestForPod(ctx context.Context, namespace str
 	return nil
 }
 
-// GetNode reads the node from the cache. A node missing from the cache gives a NotFound error.
+// GetNode reads the Node from the cache. It returns a NotFound error when the cache does not have the Node.
 func (i *Informers) GetNode(ctx context.Context, nodeName string) (*v1.Node, error) {
 	node := &v1.Node{}
 	if err := i.cache.Get(ctx, client.ObjectKey{Name: nodeName}, node); err != nil {
@@ -636,8 +629,8 @@ func (i *Informers) GetNode(ctx context.Context, nodeName string) (*v1.Node, err
 	return node, nil
 }
 
-// DeletePodsAfterTimeout waits for selected pods until timeout after startedAt, the start of the drain,
-// then requests force deletion. It returns an error until a later observation finds no pods.
+// DeletePodsAfterTimeout waits for the selected pods until timeout after startedAt, the start of the drain. Then it
+// force-deletes them. It returns an error until a later read finds no pod.
 func (i *Informers) DeletePodsAfterTimeout(ctx context.Context, nodeName string, namespaces []string,
 	timeout time.Duration, startedAt time.Time, devices []v1alpha1.EntitySelector, podFilters ...PodFilter) error {
 	logger := klog.FromContext(ctx)
@@ -657,7 +650,8 @@ func (i *Informers) DeletePodsAfterTimeout(ctx context.Context, nodeName string,
 	}
 
 	if len(remainingPods) == 0 {
-		// A namespace could not be checked (already logged); requeue instead of force deleting nothing.
+		// A namespace read failed, and the log has the error. Wait for the next poll, and do not force-delete an empty
+		// list.
 		return fmt.Errorf("could not check every namespace on node %s, requeuing", nodeName)
 	}
 
@@ -672,7 +666,7 @@ func (i *Informers) DeletePodsAfterTimeout(ctx context.Context, nodeName string,
 			return fmt.Errorf("failed to force delete pods on node %s: %w", nodeName, err)
 		}
 
-		// After force deleting, requeue to verify pods are gone
+		// The next poll checks that the pods are gone.
 		return fmt.Errorf("force deleted %d pods, requeuing to verify deletion on node %s", len(remainingPods), nodeName)
 	}
 
@@ -700,8 +694,8 @@ func getNodeDrainTimeout(timeout time.Duration, startedAt time.Time) time.Durati
 	return timeout - elapsed
 }
 
-// forceDeletePods requests deletion with zero grace and each observed pod's preconditions.
-// It ignores missing pods and returns other API errors, including stale-observation conflicts.
+// forceDeletePods deletes the pods with a grace period of zero and the preconditions of each observed pod. It ignores
+// a pod that is gone. It returns the other API errors, also the conflicts of a stale observation.
 func (i *Informers) forceDeletePods(ctx context.Context, pods []*v1.Pod) error {
 	logger := klog.FromContext(ctx)
 	gracePeriod := int64(0)
@@ -746,8 +740,9 @@ func (i *Informers) forceDeletePods(ctx context.Context, pods []*v1.Pod) error {
 	return errors.Join(errs...)
 }
 
-// A pod can be relabelled or replaced between cache selection and deletion.
-// Retry against a fresh observation instead of evicting a different policy's pod.
+// podDeletionPreconditions returns the deletion preconditions of the observed pod. A pod can get new labels, or a
+// replacement, after the cache read. Then the preconditions refuse the action, so the drain never acts on the pod of
+// another policy.
 func podDeletionPreconditions(pod *v1.Pod) *metav1.Preconditions {
 	preconditions := &metav1.Preconditions{}
 	if pod.UID != "" {
@@ -821,8 +816,8 @@ func (i *Informers) convertSetToSlice(namespaceSet map[string]struct{}) []string
 	return namespaceNames
 }
 
-// checkIfPodsPresentInNamespaceAndNode returns whether all selected pods are gone and
-// any remaining pods. A cache lookup error prevents reporting that all pods are gone.
+// checkIfPodsPresentInNamespaceAndNode reports whether all the selected pods are gone, and returns the pods that stay.
+// After a failed cache read, it never reports that all the pods are gone.
 func (i *Informers) checkIfPodsPresentInNamespaceAndNode(ctx context.Context, namespaces []string, nodeName string,
 	devices []v1alpha1.EntitySelector, podFilters ...PodFilter) (bool, []*v1.Pod) {
 	allEvicted := true
@@ -850,8 +845,9 @@ func (i *Informers) checkIfPodsPresentInNamespaceAndNode(ctx context.Context, na
 	return allEvicted, remainingPods
 }
 
-// CheckIfObservedPodsAreEvictedInImmediateMode checks a previously listed immediate-mode scope,
-// enforcing termination deadlines and refreshing the cache after any force deletion.
+// CheckIfObservedPodsAreEvictedInImmediateMode reports whether the observed pods of the mode Evict are gone. When a
+// pod stays longer than its grace period and timeout after its deletion, it force-deletes the observed pods. Then it
+// reads the pods again.
 func (i *Informers) CheckIfObservedPodsAreEvictedInImmediateMode(ctx context.Context,
 	namespaces []string, nodeName string, timeout time.Duration, remainingPods []*v1.Pod,
 	devices []v1alpha1.EntitySelector, podFilters ...PodFilter) bool {
@@ -882,8 +878,7 @@ func (i *Informers) CheckIfObservedPodsAreEvictedInImmediateMode(ctx context.Con
 	if shouldForceDelete {
 		logger.V(2).Info("Pods on node exceeded timeout, attempting force deletion", "node", nodeName)
 
-		// Delete using the observed UID and resource version. A relabelled or replaced
-		// pod causes an API conflict, so this snapshot cannot delete its current state.
+		// The preconditions protect a pod that changed after the read.
 		err := i.forceDeletePods(ctx, remainingPods)
 		if err != nil {
 			logger.Error(err, "Failed to force delete pods on node", "node", nodeName)

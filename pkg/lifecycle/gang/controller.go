@@ -1,9 +1,9 @@
-// Package gang implements the gang controller of the lifecycle stage. It will
-// find the gang of each pod that the preflight webhook prepared, with the gang
-// discovery of the LifecyclePolicies, and write the peers of the gang to the
-// ConfigMap of the gang, so that a test such as an all-reduce runs across the
-// pods of a workload. It is the gang controller of the preflight of
-// NVSentinel. This scaffold only logs the gang pods that it reconciles.
+// Package gang implements the gang controller of the lifecycle stage. It
+// ports the gang controller of the preflight of NVSentinel. The full
+// controller finds the gang of each pod that the preflight webhook prepared,
+// with the gang discovery of the LifecyclePolicies. It writes the peers to the
+// ConfigMap of the gang. Then a test such as an all-reduce can run across the
+// pods of a workload. This scaffold only logs the gang pods.
 package gang
 
 import (
@@ -31,8 +31,8 @@ func NewReconciler(c client.Client) *Reconciler {
 	return &Reconciler{client: c}
 }
 
-// SetupWithManager registers the controller with mgr. Only the gang pods that
-// get an IP, or a new IP, queue a request.
+// SetupWithManager registers the controller with mgr. Only a gang pod that
+// gets an IP, or a new IP, queues a request.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
@@ -41,7 +41,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-// podIPChangedPredicate returns a predicate that filters for gang pods with IP changes.
+// podIPChangedPredicate returns a predicate that selects the gang pods whose IP changes.
 func podIPChangedPredicate() predicate.Predicate {
 	return predicate.Funcs{
 		CreateFunc: func(e event.CreateEvent) bool {
@@ -50,7 +50,7 @@ func podIPChangedPredicate() predicate.Predicate {
 				return false
 			}
 
-			// Only process gang pods (injected by webhook) with an IP
+			// Queue only a gang pod that has an IP.
 			return hasGangConfigVolume(pod) && pod.Status.PodIP != ""
 		},
 		UpdateFunc: func(e event.UpdateEvent) bool {
@@ -77,7 +77,7 @@ func podIPChangedPredicate() predicate.Predicate {
 	}
 }
 
-// hasGangConfigVolume checks if the pod was injected by the webhook for gang coordination.
+// hasGangConfigVolume reports whether the webhook added the gang volume to the pod.
 func hasGangConfigVolume(pod *corev1.Pod) bool {
 	for _, vol := range pod.Spec.Volumes {
 		if vol.Name == GangConfigVolumeName {

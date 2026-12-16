@@ -1,6 +1,5 @@
-// Package evaluator decides the remediation of a node with the rule sets of the RemediationPolicies. It holds the
-// ruleSets of the configuration of the fault-remediation of NVSentinel, which stop the remediation of the faults that
-// they match, as rules of the RemediationPolicies.
+// Package evaluator decides the remediation of a node with the rules of the RemediationPolicies, in place of the stop
+// rule sets of fault-remediation. It also gives the quarantine stage the tests of the rules that match a failure.
 package evaluator
 
 import (
@@ -26,15 +25,14 @@ func (r remediationRuleSet) Common() ruleset.RuleSet {
 	return ruleset.RuleSet{Name: r.name, Priority: int(r.rule.Priority), Match: r.rule.Match}
 }
 
-// stopped reports whether the rule set stops the remediation, as a rule set with remediation.stop does in
-// fault-remediation. A rule that a policy stored with no remediate remediates, as the default of the API says.
+// stopped reports whether the rule set stops the remediation, as remediation.stop does in fault-remediation. A rule
+// with no remediate field remediates, which is the default of the API.
 func (r remediationRuleSet) stopped() bool {
 	return r.rule.Remediate != nil && !*r.rule.Remediate
 }
 
-// Policies is the rule sets of the RemediationPolicies. The remediation controller reads them once, when it starts, as
-// the fault-remediation of NVSentinel reads its configuration: a change of a policy takes effect when the controller
-// starts again.
+// Policies holds the rule sets of the RemediationPolicies. The remediation controller reads them once, when it starts,
+// as fault-remediation reads its configuration. A change of a policy takes effect at the next start.
 type Policies struct {
 	ruleSets  map[string]remediationRuleSet
 	evaluator *ruleset.Evaluator[remediationRuleSet]
@@ -42,10 +40,8 @@ type Policies struct {
 	order map[string]int
 }
 
-// LoadPolicies reads the RemediationPolicies with reader, which reads from the API server, and compiles their rules,
-// in the order of the names of the policies and of their rules. It fails when a rule does not compile, so the
-// controller does not start with a policy that it cannot apply. The quarantine controller reads the tests of the rules
-// (see LoadTests).
+// LoadPolicies reads the RemediationPolicies from the API server with reader, and compiles their rules. It fails when a
+// rule does not compile, so the controller does not start with a policy that it cannot apply.
 func LoadPolicies(ctx context.Context, reader client.Reader) (*Policies, error) {
 	ruleSets, evaluator, err := loadRuleSets(ctx, reader, func(v1alpha1.RemediationRule) bool { return true })
 	if err != nil {
@@ -71,8 +67,8 @@ func LoadPolicies(ctx context.Context, reader client.Reader) (*Policies, error) 
 	return policies, nil
 }
 
-// loadRuleSets reads the RemediationPolicies with reader, and compiles the rules for which keep is true, in the order
-// of the names of the policies and of their rules.
+// loadRuleSets reads the RemediationPolicies with reader, and compiles the rules for which keep is true. The rules come
+// in the order of the policy names, then in their order in the policy.
 func loadRuleSets(ctx context.Context, reader client.Reader, keep func(v1alpha1.RemediationRule) bool) (
 	[]remediationRuleSet, *ruleset.Evaluator[remediationRuleSet], error) {
 	list := &v1alpha1.RemediationPolicyList{}
@@ -101,8 +97,8 @@ func loadRuleSets(ctx context.Context, reader client.Reader, keep func(v1alpha1.
 	return ruleSets, evaluator, nil
 }
 
-// Parameters returns the parameters of the recorded rule set ruleSet, for its RemediationRequest. ok is false when
-// the RemediationPolicies no longer have the rule set, for example after a change of a policy and a restart.
+// Parameters returns the parameters of the recorded rule set ruleSet, for its RemediationRequest. ok is false when the
+// RemediationPolicies no longer have the rule set, for example after a change of a policy and a restart.
 func (p *Policies) Parameters(ruleSet string) (parameters map[string]string, ok bool) {
 	recorded, ok := p.ruleSets[ruleSet]
 	if !ok {

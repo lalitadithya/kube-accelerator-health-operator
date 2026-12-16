@@ -191,11 +191,10 @@ var _ = Describe("The create of a RemediationRequest", func() {
 	})
 
 	// NVSentinel: fault-remediation/pkg/remediation/remediation_test.go: TestCreateMaintenanceResource_ExistingCRWithSameName_ReusedOnlyForSameTarget/selected UUID only in an unrelated field
-	// BUG: Create reuses a request with its name that the Incident controls whatever its target and action
-	// (requests.go:170 through kubeclient.CreateOrAdopt, controlled.go:78), and remediate.go:228-236 does the same
-	// before the create. fault-remediation reuses an existing maintenance CR only for the same target, and keeps
-	// another one intact with an error that makes the caller wait. A fix: Create reports a collision for a request of
-	// another target or action.
+	// BUG: Create reuses a request with its name that the Incident controls, whatever its target and action
+	// (kubeclient.CreateOrAdopt), and advancePending does the same. fault-remediation reuses a maintenance CR only for
+	// the same target, and else makes the caller wait. A fix: Create reports a collision for a request of another
+	// target or action.
 	PIt("does not reuse the request with its name that the Incident controls for another target", func(ctx SpecContext) {
 		existing := createRequest(ctx, Name(incident.Name), incident.Name, incident)
 
@@ -239,10 +238,9 @@ var _ = Describe("The create of a RemediationRequest", func() {
 	)
 
 	// NVSentinel: fault-remediation/pkg/remediation/remediation_test.go: TestCreateMaintenanceResource_UnverifiedCollision/deleted between create and read, created on retry
-	// BLOCKED: the request that holds the name must be deleted between the create that reports AlreadyExists and the
-	// read of kubeclient.CreateOrAdopt (controlled.go:66-75). On envtest that takes a reader that deletes before it
-	// reads: a hand-written client.Reader, which the rules of the port forbid. The change needed: a seam in
-	// kubeclient.CreateOrAdopt between the create and the read, for its own tests (the kubeclient package).
+	// BLOCKED: the spec must delete the request that holds the name between the create that reports AlreadyExists and
+	// the read of kubeclient.CreateOrAdopt. On envtest, that needs a hand-written client.Reader, which the rules of the
+	// port forbid. Needed: a seam in kubeclient.CreateOrAdopt between the create and the read, for its own tests.
 	PIt("creates the request when the request that held the name is deleted before it is read", func(ctx SpecContext) {
 		createRequest(ctx, Name(incident.Name), incident.Name, nil)
 

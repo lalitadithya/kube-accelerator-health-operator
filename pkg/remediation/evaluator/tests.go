@@ -13,17 +13,16 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ruleset"
 )
 
-// Tests is the rules of the RemediationPolicies that name ValidationTests. They are the validation rule sets of the
-// fault-quarantine of NVSentinel: the quarantine controller evaluates them for each failure that joins a quarantine,
-// and keeps the tests of every rule that matches, until the validation of the node.
+// Tests holds the rules of the RemediationPolicies that name ValidationTests, in place of the validation rule sets of
+// fault-quarantine. The quarantine controller evaluates them for each failure that joins a quarantine, and keeps the
+// tests of each rule that matches.
 type Tests struct {
 	evaluator *ruleset.Evaluator[remediationRuleSet]
 }
 
-// LoadTests reads the RemediationPolicies with reader, which reads from the API server, and compiles the rules that
-// name tests, in the order of the names of the policies and of their rules. It fails when such a rule does not
-// compile, so the controller does not start with a rule that it cannot apply. The controller reads them once, when it
-// starts, as fault-quarantine reads its configuration.
+// LoadTests reads the RemediationPolicies from the API server with reader, and compiles the rules that name tests. It
+// fails when such a rule does not compile, so the controller does not start with a rule that it cannot apply. The
+// quarantine controller calls it once, when it starts, as fault-quarantine reads its configuration.
 func LoadTests(ctx context.Context, reader client.Reader) (*Tests, error) {
 	ruleSets, evaluator, err := loadRuleSets(ctx, reader, func(rule v1alpha1.RemediationRule) bool {
 		return len(rule.Tests) > 0
@@ -39,9 +38,8 @@ func LoadTests(ctx context.Context, reader client.Reader) (*Tests, error) {
 	return &Tests{evaluator: evaluator}, nil
 }
 
-// Matched returns the ValidationTests of each rule that matches the failure entry on node, each once and in order
-// (getTestsForHealthEvent of the validation package of fault-quarantine). A rule that cannot be evaluated adds no test,
-// as in fault-quarantine.
+// Matched returns the ValidationTests of each rule that matches the failure entry on node, sorted and each once. It
+// ports getTestsForHealthEvent of fault-quarantine. A rule with an evaluation error adds no test.
 func (t *Tests) Matched(ctx context.Context, entry *v1alpha1.IncidentEntry, node *corev1.Node) []string {
 	matching, err := t.evaluator.Matching(ruleset.Input{Entry: entry, Node: node})
 	if err != nil {

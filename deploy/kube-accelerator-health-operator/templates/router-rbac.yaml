@@ -1,6 +1,6 @@
 # The router writes the Incidents of the nodes with the token of its service
-# account. The cluster-scoped objects are prefixed with the namespace, so that
-# their names do not clash with those of other components.
+# account. The names of the cluster-scoped objects start with the namespace,
+# so that they do not conflict with the names of other components.
 apiVersion: v1
 kind: ServiceAccount
 metadata:

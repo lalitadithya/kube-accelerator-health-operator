@@ -1,11 +1,9 @@
 package controller
 
-// This file is the cancel of a quarantine that someone else ended: step 1 of the pass of fault-quarantine in
-// Kubernetes mode (cancelSession in nodestore_loop.go), with DetectManualChange of its node informer. When someone
-// uncordons the node, or removes a taint of the quarantine, fault-quarantine ends the session as Cancelled and removes
-// its annotations, so the taints and the rule labels that are left stay. Here the status of the Incident replaces the
-// annotations: the record of the cancel sets the condition Quarantined to False with the reason Cancelled, and removes
-// the quarantine section. The stages after the quarantine stop, because the quarantine no longer holds the node.
+// This file cancels a quarantine that someone else ended. It ports step 1 of the pass of fault-quarantine in Kubernetes
+// mode (cancelSession in nodestore_loop.go) and DetectManualChange. The record of the cancel sets the condition
+// Quarantined to False with the reason Cancelled, and removes the quarantine section. The stages after the quarantine
+// then stop, because the quarantine no longer holds the node.
 
 import (
 	"context"
@@ -20,10 +18,15 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 )
 
-// manualChange returns how someone else ended the quarantine that holds the node of the Incident: "cordon" or "taint"
-// (see quarantineLost), or "" when the Node still has the quarantine. A quarantine that the stage releases in this
-// pass is not checked: the release uncordons the node itself, and a pass can read the Incident from before the record
-// of the release.
+// The results of nodeGone.
+const (
+	nodeDeleted  = "deleted"
+	nodeReplaced = "replaced"
+)
+
+// manualChange returns how someone else ended the quarantine of the Incident, as quarantineLost does. It returns ""
+// when the quarantine does not hold. It does not check a quarantine that this pass releases: the release uncordons the
+// node itself, and the pass can read the Incident from before the record of the release.
 func (r *Reconciler) manualChange(ctx context.Context, incident *v1alpha1.Incident, node *v1.Node) (string, error) {
 	if !v1alpha1.QuarantineHolds(incident.Status.Conditions) {
 		return "", nil
@@ -43,33 +46,31 @@ func (r *Reconciler) manualChange(ctx context.Context, incident *v1alpha1.Incide
 	return quarantineLost(node, incident.Status.Quarantine), nil
 }
 
-// nodeGone returns how the Node of a quarantine that holds is gone: "deleted" when no Node has the name of the
-// Incident, and "replaced" when the Node with the name has another UID than the recorded one. It returns "" for a Node
-// that is still the Node of the quarantine, and for an Incident whose quarantine does not hold. node is nil for a
-// Node that neither the cache nor the API server has.
+// nodeGone returns how the Node of a quarantine that holds is gone: nodeDeleted when no Node has the name of the
+// Incident, or nodeReplaced when the Node has another UID than the recorded one. Else it returns "". node is nil when
+// neither the cache nor the API server has the Node.
 func nodeGone(incident *v1alpha1.Incident, node *v1.Node) string {
 	if !v1alpha1.QuarantineHolds(incident.Status.Conditions) {
 		return ""
 	}
 
 	if node == nil {
-		return "deleted"
+		return nodeDeleted
 	}
 
 	if q := incident.Status.Quarantine; q != nil && q.NodeUID != "" && q.NodeUID != node.UID {
-		return "replaced"
+		return nodeReplaced
 	}
 
 	return ""
 }
 
 // endForDeletedNode records the end of a quarantine whose Node is gone: the condition Quarantined False with the
-// reason NodeDeleted, and no quarantine section. It changes no Node: a new Node with the name is another node. The
-// other stages stop, and delete their requests, as the garbage collector deletes the requests that a Node owns in
-// NVSentinel.
+// reason NodeDeleted, and no quarantine section. It changes no Node, because a new Node with the name is another node.
+// The other stages then stop, and delete their requests.
 func (r *Reconciler) endForDeletedNode(ctx context.Context, incident *v1alpha1.Incident, gone string) error {
 	message := "The Node of the quarantine was deleted: the quarantine ends"
-	if gone == "replaced" {
+	if gone == nodeReplaced {
 		message = "Someone created a new Node with the name of the node: the quarantine ends with no change to the new Node"
 	}
 
@@ -83,10 +84,9 @@ func (r *Reconciler) endForDeletedNode(ctx context.Context, incident *v1alpha1.I
 	return nil
 }
 
-// quarantineLost applies the rule with which fault-quarantine cancels a session at an uncordon or an untaint by someone
-// else (DetectManualChange of fault-quarantine). It returns "cordon" when the quarantine of the Incident cordoned the
-// node and the Node is not cordoned. It returns "taint" when the Node lacks a taint of the quarantine, with its key and
-// its effect. Else it returns "".
+// quarantineLost reports how someone else ended the quarantine on node. It returns "cordon" when the quarantine
+// cordoned the node and the Node has no cordon. It returns "taint" when the Node lacks the key and the effect of a
+// taint of the quarantine. Else it returns "". It ports DetectManualChange of fault-quarantine.
 func quarantineLost(node *v1.Node, quarantine *v1alpha1.QuarantineStatus) string {
 	if quarantine == nil {
 		return ""
@@ -107,9 +107,9 @@ func quarantineLost(node *v1.Node, quarantine *v1alpha1.QuarantineStatus) string
 	return ""
 }
 
-// cancelQuarantine records the end of a quarantine that someone else ended (cancelSession of fault-quarantine): the
-// condition Quarantined False with the reason Cancelled, and no quarantine section. It does not change the Node: the
-// taints and the labels of the quarantine that are left stay, as fault-quarantine leaves them.
+// cancelQuarantine records the end of a quarantine that someone else ended: the condition Quarantined False with the
+// reason Cancelled, and no quarantine section. It does not change the Node, so the taints and the labels that are left
+// stay. It ports cancelSession of fault-quarantine.
 func (r *Reconciler) cancelQuarantine(ctx context.Context, incident *v1alpha1.Incident, lost string) error {
 	message := "Someone else uncordoned the node: the quarantine is cancelled"
 	if lost == "taint" {
@@ -126,10 +126,10 @@ func (r *Reconciler) cancelQuarantine(ctx context.Context, incident *v1alpha1.In
 	return nil
 }
 
-// requestsInFlight reports whether the quarantine of the Incident ended because its Node was deleted, and the
-// remediation stage has not recorded the end of its requests yet: a remediation that is Pending or InProgress, or a
-// revalidation that is InProgress. The remediation stage deletes their requests before it records their end, so a new
-// Node with the name of the node gets no action and no test of the deleted one.
+// requestsInFlight reports whether someone deleted the Node of the quarantine, and the remediation stage has not
+// recorded the end of its requests yet: a remediation that is Pending or InProgress, or a revalidation that is
+// InProgress. The remediation stage deletes the requests before it records their end. Thus a new Node with the name
+// gets no action and no test of the deleted Node.
 func requestsInFlight(incident *v1alpha1.Incident) bool {
 	conditions := incident.Status.Conditions
 	if !v1alpha1.NodeDeleted(conditions) {
@@ -144,8 +144,8 @@ func requestsInFlight(incident *v1alpha1.Incident) bool {
 	return v1alpha1.ConditionReason(conditions, v1alpha1.ConditionRevalidated) == v1alpha1.ReasonInProgress
 }
 
-// ended reports whether the quarantine of the Incident ended before its release: Quarantined is False, with the reason
-// Cancelled after someone else ended it, or NodeDeleted after its Node was deleted.
+// ended reports whether the quarantine of the Incident ended before its release: the condition Quarantined is False
+// with the reason Cancelled or NodeDeleted.
 func ended(incident *v1alpha1.Incident) bool {
 	condition := meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionQuarantined)
 
@@ -153,7 +153,7 @@ func ended(incident *v1alpha1.Incident) bool {
 		(condition.Reason == v1alpha1.ReasonCancelled || condition.Reason == v1alpha1.ReasonNodeDeleted)
 }
 
-// lostTaint reports whether newNode lacks a taint of oldNode, with its key and its effect.
+// lostTaint reports whether newNode lacks the key and the effect of a taint of oldNode.
 func lostTaint(oldNode, newNode *v1.Node) bool {
 	return slices.ContainsFunc(oldNode.Spec.Taints, func(old v1.Taint) bool {
 		return !slices.ContainsFunc(newNode.Spec.Taints, func(t v1.Taint) bool {

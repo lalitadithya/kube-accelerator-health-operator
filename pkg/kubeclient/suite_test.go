@@ -75,8 +75,8 @@ func liveNode(ctx context.Context, name string) *corev1.Node {
 	return node
 }
 
-// writeNode changes the node behind the back of the patcher under test, as another writer does, with a merge patch.
-// It returns the node that the API server stored.
+// writeNode changes the node with a merge patch, as another writer does. It returns the node that the API server
+// stored.
 func writeNode(ctx context.Context, name, patch string) *corev1.Node {
 	node, err := env.Clientset.CoreV1().Nodes().Patch(ctx, name, types.MergePatchType, []byte(patch),
 		metav1.PatchOptions{})
@@ -91,9 +91,9 @@ type recordedRequest struct {
 	body string
 }
 
-// requestRecorder records the requests of a clientset to the API server, as the fake clientset of NVSentinel records
-// its actions. It changes no request and no response: the API server of envtest answers every request. beforeGet, when
-// set, runs before a read is sent, as another caller of the patcher does in the meantime.
+// requestRecorder records the requests of a clientset to the API server, in place of the actions of the fake clientset
+// of NVSentinel. It changes no request and no response. beforeGet, when set, runs before the recorder sends a read: it
+// plays another caller of the patcher in the meantime.
 type requestRecorder struct {
 	next http.RoundTripper
 

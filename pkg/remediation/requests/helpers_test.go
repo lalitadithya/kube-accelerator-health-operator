@@ -19,8 +19,8 @@ func uniqueName(prefix string) string {
 	return prefix + "-" + utilrand.String(6)
 }
 
-// createIncident creates the Incident of the node named name, the owner of its requests, and deletes it and its
-// request after the spec: envtest runs no garbage collector.
+// createIncident creates the Incident of the node named name, the owner of its requests. It deletes the Incident and
+// its request after the spec, because envtest runs no garbage collector.
 func createIncident(ctx context.Context, name string) *v1alpha1.Incident {
 	incident := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name}}
 	Expect(env.Client.Create(ctx, incident)).To(Succeed())

@@ -24,29 +24,27 @@ const (
 	quarantineFieldOwner  = "quarantine"
 	drainFieldOwner       = "drainer"
 	remediationFieldOwner = "remediation"
-	// revalidationFieldOwner is a field manager of the remediation stage. A
-	// server-side apply removes the fields that its field manager applied
-	// before and leaves out, so the two sections of the stage, which it
-	// writes in different passes, have one field manager each.
+	// revalidationFieldOwner is the second field manager of the remediation stage. A server-side apply removes the
+	// fields that its field manager applied before and now leaves out. The stage writes its two sections in different
+	// passes, so each section has its own field manager.
 	revalidationFieldOwner = "revalidation"
 )
 
-// kubernetesStore keeps the Incidents as Incident objects. It reads them from
-// the informer cache of the manager, which the source of the store starts, and
-// writes their status to the API server.
+// kubernetesStore keeps the Incidents as Incident objects. It reads them from the informer cache of the manager, which
+// the source of the store starts, and writes their status to the API server.
 type kubernetesStore struct {
 	cache  cache.Cache
 	client client.Client
 }
 
-// NewKubernetesStore returns an IncidentStore that reads the Incident objects
-// through c, the cache of the manager of the stage, and writes them with cl.
+// NewKubernetesStore returns an IncidentStore that reads the Incident objects through c, the cache of the manager of
+// the stage, and writes them with cl.
 func NewKubernetesStore(c cache.Cache, cl client.Client) IncidentStore {
 	return &kubernetesStore{cache: c, client: cl}
 }
 
-// Source watches the Incident objects: it sends a request for each Incident
-// when the informer starts, and on each change.
+// Source watches the Incident objects: it sends a request for each Incident when the informer starts, and at each
+// change.
 func (s *kubernetesStore) Source() source.Source {
 	return source.Kind(s.cache, &v1alpha1.Incident{}, &handler.TypedEnqueueRequestForObject[*v1alpha1.Incident]{})
 }
@@ -67,14 +65,10 @@ func (s *kubernetesStore) Get(ctx context.Context, name string) (*v1alpha1.Incid
 	return incident, nil
 }
 
-// RecordQuarantine applies the quarantine section and the condition
-// Quarantined to the status subresource of the Incident, with server-side
-// apply. The apply carries no resourceVersion, so a write of the spec or of
-// the section of another stage does not conflict with it, and the conditions
-// of the other stages stay, because the conditions are a list map by type.
-// The apply carries the UID of the Incident, so it fails with a conflict on
-// another object with the same name. It retries the errors that a retry can
-// fix, as the Node patches do: the Node already has the quarantine.
+// RecordQuarantine applies the quarantine section and the condition Quarantined to the status of the Incident, with
+// server-side apply. The apply has no resourceVersion, so it does not conflict with a write of the spec or of another
+// stage. The conditions are a list map by type, so the conditions of the other stages stay. The UID in the apply makes
+// it fail on another object with the same name. applyStatus retries, because the Node already has the quarantine.
 func (s *kubernetesStore) RecordQuarantine(
 	ctx context.Context, incident *v1alpha1.Incident, quarantine *v1alpha1.QuarantineStatus,
 	condition metav1.Condition,
@@ -85,8 +79,7 @@ func (s *kubernetesStore) RecordQuarantine(
 	})
 }
 
-// RecordDrain applies the drain section and the condition Drained, as
-// RecordQuarantine does.
+// RecordDrain applies the drain section and the condition Drained, as RecordQuarantine does.
 func (s *kubernetesStore) RecordDrain(
 	ctx context.Context, incident *v1alpha1.Incident, drain *v1alpha1.DrainStatus, condition metav1.Condition,
 ) error {
@@ -96,8 +89,7 @@ func (s *kubernetesStore) RecordDrain(
 	})
 }
 
-// RecordRemediation applies the remediation section and the condition
-// Remediated, as RecordQuarantine does.
+// RecordRemediation applies the remediation section and the condition Remediated, as RecordQuarantine does.
 func (s *kubernetesStore) RecordRemediation(
 	ctx context.Context, incident *v1alpha1.Incident, remediation *v1alpha1.RemediationStatus,
 	condition metav1.Condition,
@@ -108,8 +100,7 @@ func (s *kubernetesStore) RecordRemediation(
 	})
 }
 
-// RecordRevalidation applies the revalidation section and the condition
-// Revalidated, as RecordQuarantine does.
+// RecordRevalidation applies the revalidation section and the condition Revalidated, as RecordQuarantine does.
 func (s *kubernetesStore) RecordRevalidation(
 	ctx context.Context, incident *v1alpha1.Incident, revalidation *v1alpha1.RevalidationStatus,
 	condition metav1.Condition,
@@ -120,10 +111,10 @@ func (s *kubernetesStore) RecordRevalidation(
 	})
 }
 
-// SetQuarantineFinalizer adds the finalizer of the quarantine stage to the Incident, or removes it, with a merge patch
-// of its metadata. The patch carries the resourceVersion of the Incident that Get returned, so it fails with a conflict
-// when the router or another stage wrote the Incident since: a merge patch replaces the whole list of finalizers. A
-// removal from an Incident that is gone succeeds.
+// SetQuarantineFinalizer adds the finalizer of the quarantine stage to the Incident, or removes it, with a merge patch.
+// A merge patch replaces the whole list of finalizers. Thus the patch has the resourceVersion of the Incident that Get
+// returned, and fails with a conflict after a write of another writer. A removal from an Incident that is gone
+// succeeds.
 func (s *kubernetesStore) SetQuarantineFinalizer(ctx context.Context, incident *v1alpha1.Incident, present bool) error {
 	updated := incident.DeepCopy()
 
@@ -146,7 +137,8 @@ func (s *kubernetesStore) SetQuarantineFinalizer(ctx context.Context, incident *
 	return err
 }
 
-// applyStatus applies the fields of status that one stage owns, with the field manager of the stage.
+// applyStatus applies the fields of status that one stage owns, with the field manager of the stage. It retries the
+// errors that a retry can fix, as the Node patches do.
 func (s *kubernetesStore) applyStatus(
 	ctx context.Context, incident *v1alpha1.Incident, fieldOwner string, section *v1alpha1.IncidentStatus,
 ) error {

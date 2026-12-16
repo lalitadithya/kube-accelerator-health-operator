@@ -1,7 +1,7 @@
-// Package server is the gRPC server of the router: its listener, its
-// connections and its run loop. It plays the part that
-// k8s.io/apiserver/pkg/server plays for kube-apiserver. Its run loop is the
-// one of the deployment platform connector of NVSentinel.
+// Package server holds the gRPC server of the router: its listener, its
+// connections and its run loop. It does for the router what
+// k8s.io/apiserver/pkg/server does for kube-apiserver. The run loop ports the
+// run loop of the deployment platform connector of NVSentinel.
 package server
 
 import (
@@ -13,18 +13,18 @@ import (
 	"google.golang.org/grpc"
 )
 
-// defaultStopTimeout bounds the wait for requests in flight at shutdown, so
-// one unresponsive client cannot block it. A chart sizes the termination grace
-// period of the pod from it.
+// defaultStopTimeout is the longest wait for the requests in flight at
+// shutdown, so that one client that does not respond cannot block the
+// shutdown. The termination grace period of the pod must be longer.
 const defaultStopTimeout = 20 * time.Second
 
 // Config is the configuration of a Server.
 type Config struct {
-	// SecureServing is the listener and what secures its connections. It is
-	// required.
+	// SecureServing holds the listener and the options of its connections.
+	// New returns an error when it is nil.
 	SecureServing *SecureServingInfo
 
-	// StopTimeout bounds the wait for requests in flight at shutdown.
+	// StopTimeout is the longest wait for the requests in flight at shutdown.
 	StopTimeout time.Duration
 }
 
@@ -34,12 +34,13 @@ type SecureServingInfo struct {
 	// Listener is the bound TCP listener of the gRPC server.
 	Listener net.Listener
 
-	// ServerOptions secure and tune the connections: transport credentials,
-	// keepalive and buffer sizes.
+	// ServerOptions secure and tune the connections: the transport
+	// credentials, the keepalive and the buffer sizes.
 	ServerOptions []grpc.ServerOption
 
-	// Background tasks run until shutdown begins, when their context ends; one
-	// that returns an error stops the server. The certificate watcher is one.
+	// Background holds the tasks that run until the shutdown starts. The
+	// shutdown cancels their context. A task that returns an error stops the
+	// server. The certificate watcher is such a task.
 	Background []func(ctx context.Context) error
 }
 
@@ -54,13 +55,14 @@ type completedConfig struct {
 	*Config
 }
 
-// CompletedConfig is a Config that Complete has filled in.
+// CompletedConfig is the Config after Complete.
 type CompletedConfig struct {
-	// Embed a private pointer that cannot be instantiated outside of this package.
+	// Only this package can create the private pointer, so a CompletedConfig
+	// comes from Complete.
 	*completedConfig
 }
 
-// Complete fills in the fields that are not set.
+// Complete sets the default of each field that has no value.
 func (c *Config) Complete() CompletedConfig {
 	if c.StopTimeout <= 0 {
 		c.StopTimeout = defaultStopTimeout

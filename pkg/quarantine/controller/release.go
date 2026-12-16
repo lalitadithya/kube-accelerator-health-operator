@@ -1,14 +1,9 @@
 package controller
 
-// This file is the release of the fault-quarantine of NVSentinel: step 3 of the pass of Kubernetes mode
-// (releaseClearedFaults in nodestore_loop.go), with performUncordon and prepareUncordonParams of reconciler.go, and
-// UnQuarantineNodeAndRemoveAnnotations of the FaultQuarantineClient. fault-quarantine releases a node when the faults
-// of its session clear. When an event of the session requires validation tests and completed a full drain, it hands
-// the node off instead: it creates a ValidationRequest, keeps the cordon and the taints, and the lifecycle-manager lifts
-// them when the validation session of the node becomes empty (applySchedulingGateRelease). Here the quarantine stage
-// lifts the whole quarantine itself, when the Incident is resolved and no ValidationRequest of the node is unfinished
-// or failed, as the design document says: "When it passes, the core lifts the quarantine." The status of the Incident
-// replaces the quarantine annotations, and the ValidationRequests of the node replace its validation session.
+// This file releases the quarantine of a resolved Incident. It ports step 3 of the pass of fault-quarantine in
+// Kubernetes mode (releaseClearedFaults in nodestore_loop.go), with performUncordon and prepareUncordonParams. In
+// NVSentinel, the lifecycle-manager lifts the quarantine of a node after its validation. Here the quarantine stage
+// lifts it, when no ValidationRequest of the node is unfinished or failed.
 
 import (
 	"context"
@@ -35,19 +30,14 @@ const (
 	releaseHold
 )
 
-/*
-decideRelease decides the release of the quarantine of a resolved Incident, from the revalidation of its node: the
-condition Revalidated, which the remediation stage records after the failures of the node are resolved, and the
-validation session of the node (see validations.go).
-  - A node that gets no ValidationRequest is released: no rule with tests matched its failures, or its drain was not a
-    full drain. fault-quarantine then releases the node itself.
-  - A node that got a ValidationRequest is handed off, as fault-quarantine hands it off to the lifecycle-manager: the
-    quarantine waits while a ValidationRequest of the node is unfinished, and holds while one failed and no later
-    request with the same tests succeeded, also a request that is not of the Incident. Someone can delete the failed
-    request to release the node, and the deletion of the request of the Incident skips its tests. Else the quarantine
-    is lifted.
-  - Before the decision of the remediation stage, the release waits.
-*/
+// decideRelease decides the release of the quarantine of a resolved Incident. It reads the condition Revalidated,
+// which the remediation stage records, and the validation session of the node:
+//   - A node with no ValidationRequest gets its release now.
+//   - A node with a ValidationRequest gets the step of handOff. A request that someone deletes no longer holds the
+//     node.
+//   - Before the remediation stage records Revalidated, the release waits.
+//
+// It also returns the message of the condition Quarantined.
 func (r *Reconciler) decideRelease(ctx context.Context, incident *v1alpha1.Incident, node *v1.Node) (releaseStep,
 	string, error) {
 	var own string
@@ -61,7 +51,7 @@ func (r *Reconciler) decideRelease(ctx context.Context, incident *v1alpha1.Incid
 			return releaseNow, "The failures of the node are resolved, and the node gets no validation", nil
 		}
 
-		// Someone deleted the ValidationRequest of the Incident: the node stays handed off.
+		// Someone deleted the ValidationRequest of the Incident. The validation session of the node still decides.
 		fallthrough
 	case v1alpha1.ReasonInProgress, v1alpha1.ReasonSucceeded, v1alpha1.ReasonFailed:
 		s, err := r.validationSession(ctx, node, own)
@@ -78,7 +68,7 @@ func (r *Reconciler) decideRelease(ctx context.Context, incident *v1alpha1.Incid
 	}
 }
 
-// handOff decides the release of a node that its quarantine handed off to a validation, from its validation session.
+// handOff decides the release of a node from its validation session.
 func handOff(s session) (releaseStep, string) {
 	switch {
 	case s.unfinished != "":
@@ -93,10 +83,10 @@ func handOff(s session) (releaseStep, string) {
 	}
 }
 
-// releaseResolved runs step 3 of a pass for a resolved Incident whose quarantine holds: it lifts the quarantine, or
-// records why it waits (releaseClearedFaults of fault-quarantine). As at the start of a quarantine, the Node comes first
-// and the record second, in one write. The record of a release removes the quarantine section, and sets the condition
-// Quarantined to False with the reason Unquarantined. A pass that finds no change to record writes nothing.
+// releaseResolved runs step 3 of a pass for a resolved Incident whose quarantine holds. It lifts the quarantine, or
+// records why the quarantine waits. It updates the Node first, and then records the release: the condition
+// Quarantined False with the reason Unquarantined, and no quarantine section. It ports releaseClearedFaults of
+// fault-quarantine.
 func (r *Reconciler) releaseResolved(ctx context.Context, incident *v1alpha1.Incident, node *v1.Node) error {
 	logger := klog.FromContext(ctx)
 
@@ -110,6 +100,8 @@ func (r *Reconciler) releaseResolved(ctx context.Context, incident *v1alpha1.Inc
 		return r.recordQuarantineCondition(ctx, incident, metav1.ConditionFalse, v1alpha1.ReasonPaused, message)
 	case releaseHold:
 		return r.recordQuarantineCondition(ctx, incident, metav1.ConditionTrue, v1alpha1.ReasonSucceeded, message)
+	case releaseNow:
+		// The code after the switch lifts the quarantine.
 	}
 
 	if q := incident.Status.Quarantine; q != nil {
@@ -131,8 +123,8 @@ func (r *Reconciler) releaseResolved(ctx context.Context, incident *v1alpha1.Inc
 	return nil
 }
 
-// recordQuarantineCondition records the condition Quarantined with the quarantine section as it is, when the condition
-// changes.
+// recordQuarantineCondition records the condition Quarantined, and keeps the quarantine section. It writes nothing
+// when the condition does not change.
 func (r *Reconciler) recordQuarantineCondition(ctx context.Context, incident *v1alpha1.Incident,
 	status metav1.ConditionStatus, reason, message string) error {
 	current := meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionQuarantined)
@@ -151,8 +143,8 @@ func (r *Reconciler) recordQuarantineCondition(ctx context.Context, incident *v1
 	return nil
 }
 
-// released reports whether the quarantine of the Incident was lifted: Quarantined is False, with the reason
-// Unquarantined.
+// released reports whether the stage released the quarantine of the Incident: the condition Quarantined is False with
+// the reason Unquarantined.
 func released(incident *v1alpha1.Incident) bool {
 	condition := meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionQuarantined)
 
@@ -160,11 +152,9 @@ func released(incident *v1alpha1.Incident) bool {
 		condition.Reason == v1alpha1.ReasonUnquarantined
 }
 
-// unquarantineNode removes from node what the quarantine q applied (UnQuarantineNodeAndRemoveAnnotations of the
-// FaultQuarantineClient, with the parameters of prepareUncordonParams): the taints that the node did not have before
-// the quarantine, the cordon when the node was not cordoned before, and the labels. With no hand-off, it also does what
-// the scheduling gate release of the lifecycle-manager does after a validation (applySchedulingGateRelease). node is
-// the Node of an UpdateNode mutator.
+// unquarantineNode removes from node what the quarantine q applied: its labels, and the taints and the cordon that the
+// node did not have before. node is the Node of an UpdateNode mutator. It ports UnQuarantineNodeAndRemoveAnnotations
+// of fault-quarantine.
 func unquarantineNode(ctx context.Context, node *v1.Node, q *v1alpha1.QuarantineStatus) error {
 	taintsToBeRemoved, labelsToRemove, isUnCordon := prepareUncordonParams(q)
 
@@ -181,9 +171,9 @@ func unquarantineNode(ctx context.Context, node *v1.Node, q *v1alpha1.Quarantine
 	return nil
 }
 
-// prepareUncordonParams returns what the release removes from the Node: the taints of the quarantine that were not
-// pre-existing, the keys of its labels, and whether it uncordons the node, which it does when the quarantine cordoned
-// it and the node was not cordoned before.
+// prepareUncordonParams returns what the release removes from the Node: the taints of q without PreExisting, the keys
+// of the labels of q, and whether to uncordon the node. The release uncordons a node that q cordoned and that had no
+// cordon before.
 func prepareUncordonParams(q *v1alpha1.QuarantineStatus) (taintsToBeRemoved []v1alpha1.AppliedTaint,
 	labelsToRemove []string, isUnCordon bool) {
 	for _, t := range q.Taints {

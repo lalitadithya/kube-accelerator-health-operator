@@ -16,8 +16,8 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/revalidation"
 )
 
-// expectRevalidating checks that the Incident named name runs tests in one ValidationRequest that it controls, with
-// the trigger Revalidation, and that the condition Revalidated waits for it.
+// expectRevalidating checks that the Incident named name controls one ValidationRequest of tests, with the trigger
+// Revalidation. It also checks that the condition Revalidated waits for the request.
 func expectRevalidating(ctx context.Context, name string, tests ...string) *v1alpha1.ValidationRequest {
 	incident := getIncident(ctx, name)
 
@@ -90,8 +90,7 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 	)
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestCreatedWhenEventDrained
-	// The quarantine stage keeps the tests of the rules that matched each failure, each once (pkg/quarantine); the
-	// remediation stage runs them all in one ValidationRequest.
+	// The remediation stage runs the tests of every failure in one ValidationRequest.
 	It("waits until every failure is resolved, then runs each test that the quarantine kept", func(ctx SpecContext) {
 		r, _ := remediating(ctx)
 		name := uniqueName("node")
@@ -177,7 +176,7 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 			recordDrain(ctx, name, time.Now(), metav1.ConditionFalse, v1alpha1.ReasonInProgress)
 		}),
 		// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestFullyDrainedInSession_Views_NeedASucceededWholeNodeDrain/a failed drain
-		// The drain stage of the prototype has no Failed drain: a drain that stops before its end is Cancelled.
+		// The drain stage has no Failed drain: a drain that stops early records Cancelled.
 		Entry("a drain that was cancelled", func(ctx context.Context, name string) {
 			recordDrain(ctx, name, time.Now(), metav1.ConditionFalse, v1alpha1.ReasonCancelled)
 		}),
@@ -279,13 +278,11 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestFullyDrainedInSession_Views_NeedASucceededWholeNodeDrain/a drain of an earlier session
-	// BUG: FullDrain (incident_helpers.go:101-107), which revalidate.go:77 reads, counts the drain that an earlier
-	// quarantine of the Incident recorded, so the stage tests a node that nobody drained since someone ended its
-	// quarantine. Its comment ports fault-quarantine, which validates a node "only when an event of its quarantine
-	// session completed a full drain" (fullyDrainedInSession: records of another session do not count). The root is
-	// in other stages: quarantine.go:103-104 quarantines the node again on an Incident that keeps the drain, and the
-	// drain stage never drains again (drain.go:89-90). A fix needs a drain of the current quarantine, for example
-	// FullDrain ignores a drain that started before the last transition of Quarantined to True.
+	// BUG: FullDrain counts the drain of an earlier quarantine, so the stage tests a node that nobody drained since
+	// someone ended its quarantine. fullyDrainedInSession of fault-quarantine counts only a drain of the current
+	// session. The root is in other stages: quarantineIncident quarantines the node again on the same Incident, and
+	// drainNode never drains again. A fix: FullDrain ignores a drain that started before the last transition of
+	// Quarantined to True.
 	PIt("does not count the drain of an earlier quarantine of the Incident", func(ctx SpecContext) {
 		r, _ := remediating(ctx)
 		name := uniqueName("node")
@@ -295,13 +292,13 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 		recordDrain(ctx, name, time.Now().Add(-time.Hour), metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
 		pass(ctx, r, name)
 
-		// Someone uncordons the node, and the failure is resolved: the quarantine ends with no validation.
+		// Someone uncordons the node, then the router resolves the failure: the quarantine ends with no validation.
 		endQuarantine(ctx, name, v1alpha1.ReasonCancelled, dcgmDiag)
 		resolveAll(ctx, name)
 		pass(ctx, r, name)
 		endQuarantine(ctx, name, v1alpha1.ReasonUnquarantined, dcgmDiag)
 
-		// A new failure quarantines the node again, and is resolved, with no drain since the uncordon.
+		// A new failure quarantines the node again, and the router resolves it with no drain since the uncordon.
 		setEntries(ctx, name, nodeFailure(name, "NONE"))
 		quarantine(ctx, name, dcgmDiag)
 		resolveAll(ctx, name)

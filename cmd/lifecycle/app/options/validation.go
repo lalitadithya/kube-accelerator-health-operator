@@ -12,7 +12,7 @@ import (
 	componentbasevalidation "k8s.io/component-base/config/validation"
 )
 
-// Validate checks Options and return a slice of found errs.
+// Validate checks the options and returns every error that it finds.
 func (o CompletedOptions) Validate() []error {
 	var errs []error
 

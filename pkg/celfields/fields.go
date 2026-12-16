@@ -1,9 +1,10 @@
-// Package celfields derives, from a compiled CEL expression, the field paths it
-// reads off a named object variable. Callers use the result to prune an
-// informer cache to the fields their expressions actually read.
+// Package celfields finds the field paths that a compiled CEL expression reads
+// from a named object variable. A caller uses the paths to prune an informer
+// cache to the fields that its expressions read. It ports the celfields package
+// of NVSentinel.
 //
-// The object variable is named by the caller because each component binds its
-// own: kubernetes-object-monitor binds resource, fault-quarantine binds node.
+// The caller names the object variable, because each component binds its own:
+// kubernetes-object-monitor binds resource, and fault-quarantine binds node.
 package celfields
 
 import (
@@ -16,27 +17,19 @@ import (
 )
 
 // FieldPaths returns the field paths of objectVar that compiled reads, each as
-// its own slice of segments. With objectVar "resource",
-// `resource.status.conditions.exists(c, c.type == "Ready")` yields
-// [["status", "conditions"]].
+// a slice of segments. With objectVar "resource",
+// `resource.status.conditions.exists(c, c.type == "Ready")` gives
+// [["status", "conditions"]]. A map key can contain dots, so
+// metadata.labels["nvidia.com/gpu.present"] is three segments, not five.
 //
-// Paths are segmented rather than dotted because a segment can be a map key
-// taken from a string literal, and Kubernetes map keys routinely contain dots:
-// metadata.labels["nvidia.com/gpu.present"] is three segments, not five, and
-// joining it would make the label indistinguishable from a nested field.
+// A path stands for the whole subtree under it. So it covers every element of
+// a comprehension, and every key of a computed index such as
+// metadata.labels[resource.spec.nodeName].
 //
-// A returned path stands for the entire subtree beneath it. That is what makes
-// comprehensions safe to derive fields from: recording status.conditions covers
-// every field of every element, so the per-element bindings need no handling of
-// their own. The same holds for a computed index such as
-// metadata.labels[resource.spec.nodeName], which records metadata.labels and
-// therefore retains whichever key is present at runtime.
-//
-// isComplete is false when the expression uses the object as a whole rather
-// than through a field access, as in size(resource), because no set of paths
-// describes what such an expression reads. Callers must cache the object in
-// full in that case: pruning against an incomplete field set silently changes
-// evaluation results.
+// isComplete is false when the expression uses the object as a whole, as in
+// size(resource). The caller must then cache the whole object, because a
+// cache with only some of the fields that the expression reads changes the
+// results.
 func FieldPaths(compiled *cel.Ast, objectVar string) (fieldPaths [][]string, isComplete bool) {
 	if compiled == nil || compiled.NativeRep() == nil {
 		return nil, false
@@ -50,9 +43,9 @@ func FieldPaths(compiled *cel.Ast, objectVar string) (fieldPaths [][]string, isC
 	return sortedUniquePaths(w.paths), true
 }
 
-// walkExpression walks compiled and returns the walker holding what it read.
-// lookupFunc is empty when the caller's environment has no lookup function, in
-// which case no call roots a chain the cache can serve.
+// walkExpression walks compiled, and returns the walker with what it read.
+// lookupFunc is empty when the environment of the caller has no lookup
+// function. Then no call roots a chain that the cache can serve.
 func walkExpression(compiled *cel.Ast, objectVar, lookupFunc string) *fieldWalker {
 	w := &fieldWalker{objectVar: objectVar, lookupFunc: lookupFunc, ok: true}
 	w.walk(compiled.NativeRep().Expr())
@@ -60,18 +53,17 @@ func walkExpression(compiled *cel.Ast, objectVar, lookupFunc string) *fieldWalke
 	return w
 }
 
-// sortedUniquePaths orders paths and drops the duplicates.
+// sortedUniquePaths sorts paths, and drops the duplicates.
 func sortedUniquePaths(paths [][]string) [][]string {
 	slices.SortFunc(paths, slices.Compare)
 
 	return slices.CompactFunc(paths, slices.Equal)
 }
 
-// fieldWalker collects the field paths an expression graph reads, off the
-// object variable and off the objects lookup() returns. shadowed counts the
-// enclosing comprehension bindings named after the object variable, so an
-// iteration or accumulator variable that shadows it is not mistaken for the
-// object itself.
+// fieldWalker collects the field paths that an expression reads from the
+// object variable, and from the objects that lookup() returns. shadowed counts
+// the comprehension bindings in scope that have the name of the object
+// variable. So the walker does not read such a binding as the object.
 type fieldWalker struct {
 	objectVar        string
 	lookupFunc       string
@@ -97,24 +89,23 @@ func (w *fieldWalker) walk(e ast.Expr) {
 	w.walkChildren(e)
 }
 
-// recordChain records e if it is a chain of field accesses rooted at an object
-// the cache can hold: the object variable, or a lookup() call that names its
-// apiVersion and kind with string literals. It reports whether e was one.
+// recordChain records e when it is a chain of field accesses with a root that
+// the cache can hold. That root is the object variable, or a lookup() call that
+// names its apiVersion and kind with string literals. It reports whether e was
+// such a chain.
 func (w *fieldWalker) recordChain(e ast.Expr) bool {
 	base, path, _ := w.resolveChain(e)
 
 	return w.record(base, path, e)
 }
 
-// recordMembership records `"key" in <chain>` as a read of that one key rather
-// than of the whole container, and reports whether e was such a test.
+// recordMembership records `"key" in <chain>` as a read of that one key, not of
+// the whole container. It reports whether e was such a test.
 //
-// This is sound because a map pruned to key k answers `'k' in m` exactly as the
-// unpruned map does, and a container that is not a map is never pruned. It
-// matters because an absent key raises `no such key` rather than evaluating to
-// false, so every safe read of an optional label is written behind an `in`
-// guard. Without this case the guard would retain the whole map and defeat the
-// pruning the expression was meant to allow.
+// A map pruned to the key k answers `'k' in m` as the full map does, and the
+// cache prunes only maps. An absent key raises `no such key`, so a rule reads
+// an optional label behind an `in` guard. Without this case, each guard keeps
+// the whole map in the cache.
 func (w *fieldWalker) recordMembership(e ast.Expr) bool {
 	if e.Kind() != ast.CallKind {
 		return false
@@ -127,8 +118,8 @@ func (w *fieldWalker) recordMembership(e ast.Expr) bool {
 
 	key, isLiteralKey := stringLiteral(call.Args()[0])
 	if !isLiteralKey {
-		// A computed key can name any entry, so the container is read whole.
-		// Returning false lets the ordinary chain handling record it.
+		// A computed key can name any entry, so the expression reads the whole
+		// container. On false, the walk records the container as a chain.
 		return false
 	}
 
@@ -142,9 +133,9 @@ func (w *fieldWalker) recordMembership(e ast.Expr) bool {
 	return w.record(base, path, container)
 }
 
-// record attributes path to the object the chain is rooted at. chain is the
-// expression the path was read from, whose computed index keys are read in
-// their own right. It reports whether base was an object the cache can hold.
+// record adds path to the reads of base, the root of the chain. chain is the
+// expression of the path: its computed index keys are reads too. It reports
+// whether base is an object that the cache can hold.
 func (w *fieldWalker) record(base ast.Expr, path []string, chain ast.Expr) bool {
 	switch {
 	case base == nil:
@@ -165,8 +156,8 @@ func (w *fieldWalker) record(base ast.Expr, path []string, chain ast.Expr) bool 
 	case w.isLookupCall(base):
 		w.recordLookup(base.AsCall(), path)
 		w.walkIndexKeys(chain)
-		// The arguments name the object to read, and reach the object variable
-		// or a further lookup to do so.
+		// The arguments name the object, and can read the object variable or
+		// call lookup() again.
 		w.walkCall(base.AsCall())
 
 		return true
@@ -176,16 +167,16 @@ func (w *fieldWalker) record(base ast.Expr, path []string, chain ast.Expr) bool 
 	}
 }
 
-// isObjectVar reports whether base is the object variable itself rather than a
+// isObjectVar reports whether base is the object variable, and not a
 // comprehension binding that shadows its name.
 func (w *fieldWalker) isObjectVar(base ast.Expr) bool {
 	return base.Kind() == ast.IdentKind && base.AsIdent() == w.objectVar && w.shadowed == 0
 }
 
-// recordLookup records one field path taken off the object call returned. A
-// call whose apiVersion or kind is computed is dropped: nothing can be cached
-// for a GVK that is not known until the expression runs, so such a call reads
-// through the API and needs no fields derived for it.
+// recordLookup records one field path of the object that call returns. It
+// skips a call with a computed apiVersion or kind. The GVK of such a call is
+// not known before the expression runs, so the call reads the API, not the
+// cache.
 func (w *fieldWalker) recordLookup(call ast.CallExpr, path []string) {
 	apiVersion, versionOK := stringLiteral(call.Args()[0])
 	kind, kindOK := stringLiteral(call.Args()[1])
@@ -245,10 +236,10 @@ func (w *fieldWalker) walkStructFields(fields []ast.EntryExpr) {
 	}
 }
 
-// walkComprehension walks a comprehension with its bindings scoped. The
-// iteration range and the accumulator initialiser are evaluated in the
-// enclosing scope; the loop body sees the iteration and accumulator variables,
-// and the result expression sees only the accumulator.
+// walkComprehension walks a comprehension with the scopes of its bindings. The
+// iteration range and the start value of the accumulator are in the outer
+// scope. The loop body sees the iteration and accumulator variables, and the
+// result sees only the accumulator.
 func (w *fieldWalker) walkComprehension(c ast.ComprehensionExpr) {
 	w.walk(c.IterRange())
 	w.walk(c.AccuInit())
@@ -274,9 +265,9 @@ func (w *fieldWalker) walkComprehension(c ast.ComprehensionExpr) {
 	w.popBinding(c.AccuVar())
 }
 
-// walkIndexKeys walks the key expressions of the index operations inside an
-// already recorded chain. The chain covers the values, but a computed key such
-// as metadata.labels[resource.spec.nodeName] reads the object in its own right.
+// walkIndexKeys walks the key expressions of the index operations in a
+// recorded chain. The chain covers the values, but a computed key such as
+// metadata.labels[resource.spec.nodeName] also reads the object.
 func (w *fieldWalker) walkIndexKeys(e ast.Expr) {
 	for w.ok {
 		switch e.Kind() {
@@ -298,11 +289,11 @@ func (w *fieldWalker) walkIndexKeys(e ast.Expr) {
 	}
 }
 
-// resolveChain interprets e as a chain of field accesses and returns the
-// expression the chain is rooted at, along with the field path it reads from
-// that root. base is nil when e is not a chain, so nothing roots it. An inexact
-// path is one truncated by a computed index: the subtree at path is retained
-// whole, so accesses beneath it are already covered and need not extend it.
+// resolveChain reads e as a chain of field accesses. It returns the root of the
+// chain, and the field path that the chain reads from the root. base is nil
+// when e is not a chain. exact is false when a computed index cuts the path
+// short. The cache then keeps the whole subtree at path, so the reads under it
+// need no longer path.
 func (w *fieldWalker) resolveChain(e ast.Expr) (base ast.Expr, path []string, exact bool) {
 	switch e.Kind() {
 	case ast.IdentKind:
@@ -314,8 +305,8 @@ func (w *fieldWalker) resolveChain(e ast.Expr) (base ast.Expr, path []string, ex
 			return w.resolveIndexChain(call)
 		}
 
-		// Any other call ends the chain. Only lookup() roots one the cache can
-		// serve, which the caller decides.
+		// Any other call ends the chain. The caller decides whether the call is
+		// a lookup() that the cache can serve.
 		return e, nil, true
 	case ast.ComprehensionKind, ast.ListKind, ast.LiteralKind,
 		ast.MapKind, ast.StructKind, ast.UnspecifiedExprKind:
@@ -344,19 +335,19 @@ func (w *fieldWalker) resolveIndexChain(call ast.CallExpr) (base ast.Expr, path 
 		return base, append(path, key), true
 	}
 
-	// A computed key can select any entry, so the whole subtree is retained.
+	// A computed key can select any entry, so the cache keeps the whole subtree.
 	return base, path, false
 }
 
-// pushBinding enters a comprehension binding, so that one named after the
-// object variable shadows it for as long as it is in scope.
+// pushBinding enters a comprehension binding. A binding with the name of the
+// object variable shadows the variable while the binding is in scope.
 func (w *fieldWalker) pushBinding(name string) {
 	if name == w.objectVar {
 		w.shadowed++
 	}
 }
 
-// popBinding leaves a binding pushBinding entered.
+// popBinding leaves a binding that pushBinding entered.
 func (w *fieldWalker) popBinding(name string) {
 	if name == w.objectVar {
 		w.shadowed--
@@ -368,8 +359,8 @@ func isIndexCall(call ast.CallExpr) bool {
 }
 
 // isInCall reports whether call is the membership test `<key> in <container>`.
-// The parser emits operators.In; operators.OldIn is accepted so an AST built by
-// an older parser is read the same way.
+// The parser gives operators.In. isInCall also accepts operators.OldIn, for an
+// AST from an older parser.
 func isInCall(call ast.CallExpr) bool {
 	name := call.FunctionName()
 	if name != operators.In && name != operators.OldIn {

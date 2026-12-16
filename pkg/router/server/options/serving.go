@@ -1,4 +1,4 @@
-// Package options contains the flags and options of the gRPC server of the
+// Package options holds the flags and the options of the gRPC server of the
 // router, as k8s.io/apiserver/pkg/server/options does for kube-apiserver.
 package options
 
@@ -23,9 +23,9 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/router/server"
 )
 
-// SecureServingOptions are the settings of the gRPC listener: the serving
-// flags of kube-apiserver that apply to a gRPC server, and the flags and
-// connection settings of the deployment platform connector of NVSentinel.
+// SecureServingOptions are the options of the gRPC listener. Some are the
+// flags of the secure port of kube-apiserver. The others are the connection
+// options of the deployment platform connector of NVSentinel.
 type SecureServingOptions struct {
 	// BindAddress is the IP address that the gRPC server listens on. An
 	// unspecified address (0.0.0.0 or ::) listens on all interfaces.
@@ -33,13 +33,13 @@ type SecureServingOptions struct {
 	// BindPort is the TCP port that the gRPC server listens on.
 	BindPort int
 
-	// CertFile and KeyFile are the serving certificate and its key. They are
-	// reloaded when they change, for example when cert-manager rotates them.
-	// They are required unless InsecureDevelopmentMode is set, because the
-	// token of a caller will cross the pod network.
+	// CertFile and KeyFile are the certificate of the server and its key. The
+	// server loads them again when they change, for example when cert-manager
+	// rotates them. Validate requires them when InsecureDevelopmentMode is
+	// false, because the token of a plugin crosses the pod network.
 	CertFile string
 	KeyFile  string
-	// CipherSuites and MinTLSVersion restrict the TLS handshake. They take the
+	// CipherSuites and MinTLSVersion limit the TLS handshake. They take the
 	// names that kube-apiserver takes.
 	CipherSuites  []string
 	MinTLSVersion string
@@ -47,21 +47,21 @@ type SecureServingOptions struct {
 	// development.
 	InsecureDevelopmentMode bool
 
-	// MaxConnectionAge and MaxConnectionIdle close connections, so that a
-	// rollout spreads the plugins over the new replicas. gRPC spreads the age
-	// by plus or minus 10 percent per connection, so the connections of a
-	// fleet do not expire in waves.
+	// MaxConnectionAge and MaxConnectionIdle close the connections, so that a
+	// rollout spreads the plugins over the new replicas. gRPC changes the age
+	// of each connection by up to 10 percent. Thus the connections of a fleet
+	// do not expire at the same time.
 	MaxConnectionAge  time.Duration
 	MaxConnectionIdle time.Duration
-	// ReadBufferBytes and WriteBufferBytes are the two buffers that gRPC keeps
-	// for each connection: the main lever on the memory that each connected
-	// plugin costs.
+	// ReadBufferBytes and WriteBufferBytes are the sizes, in bytes, of the two
+	// buffers that gRPC keeps for each connection. They set most of the memory
+	// that each connected plugin costs.
 	ReadBufferBytes  int
 	WriteBufferBytes int
 }
 
-// NewSecureServingOptions returns the serving options with the defaults of the
-// deployment platform connector of NVSentinel.
+// NewSecureServingOptions returns the SecureServingOptions with the defaults of
+// the deployment platform connector of NVSentinel.
 func NewSecureServingOptions() *SecureServingOptions {
 	return &SecureServingOptions{
 		BindAddress:       net.ParseIP("0.0.0.0"),
@@ -74,27 +74,28 @@ func NewSecureServingOptions() *SecureServingOptions {
 	}
 }
 
-// AddFlags adds the serving flags to fs.
+// AddFlags adds the flags of the gRPC listener to fs.
 func (s *SecureServingOptions) AddFlags(fs *pflag.FlagSet) {
 	if s == nil {
 		return
 	}
 
 	fs.IPVar(&s.BindAddress, "bind-address", s.BindAddress,
-		"The IP address on which to listen for the --secure-port port. If unspecified (0.0.0.0 or ::), "+
-			"all interfaces are used.")
+		"The IP address on which to listen for the --secure-port port. An unspecified address (0.0.0.0 or ::) "+
+			"listens on all interfaces.")
 	fs.IntVar(&s.BindPort, "secure-port", s.BindPort, "The port on which to serve the incident gRPC API.")
 	fs.StringVar(&s.CertFile, "tls-cert-file", s.CertFile,
-		"File containing the x509 certificate for TLS, reloaded when it changes. "+
-			"Required unless --tls-insecure-development-mode is set.")
+		"The file of the x509 certificate for TLS. The server loads it again when it changes. "+
+			"It is necessary unless --tls-insecure-development-mode is set.")
 	fs.StringVar(&s.KeyFile, "tls-private-key-file", s.KeyFile,
-		"File containing the x509 private key matching --tls-cert-file.")
+		"The file of the x509 private key of --tls-cert-file.")
 	fs.StringSliceVar(&s.CipherSuites, "tls-cipher-suites", s.CipherSuites,
-		"Comma-separated list of cipher suites for the server. If omitted, the default Go cipher suites will be used.\n"+
+		"Comma-separated list of cipher suites for the server. If you omit it, the server uses the default Go "+
+			"cipher suites.\n"+
 			"Preferred values: "+strings.Join(cliflag.PreferredTLSCipherNames(), ", ")+".\n"+
 			"Insecure values: "+strings.Join(cliflag.InsecureTLSCipherNames(), ", ")+".")
 	fs.StringVar(&s.MinTLSVersion, "tls-min-version", s.MinTLSVersion,
-		"Minimum TLS version supported. Possible values: "+strings.Join(cliflag.TLSPossibleVersions(), ", "))
+		"The minimum TLS version of the server. Possible values: "+strings.Join(cliflag.TLSPossibleVersions(), ", "))
 	fs.BoolVar(&s.InsecureDevelopmentMode, "tls-insecure-development-mode", s.InsecureDevelopmentMode,
 		"Serve the incident gRPC API in plaintext. Never use this outside development.")
 	fs.DurationVar(&s.MaxConnectionAge, "max-connection-age", s.MaxConnectionAge,
@@ -108,7 +109,7 @@ func (s *SecureServingOptions) AddFlags(fs *pflag.FlagSet) {
 		"Size of the write buffer that gRPC keeps for each connection.")
 }
 
-// Validate checks the serving options and returns every error that it finds.
+// Validate checks the options and returns every error that it finds.
 func (s *SecureServingOptions) Validate() []error {
 	if s == nil {
 		return nil
@@ -119,6 +120,15 @@ func (s *SecureServingOptions) Validate() []error {
 	if s.BindPort < 1 || s.BindPort > 65535 {
 		errs = append(errs, fmt.Errorf("--secure-port %v must be between 1 and 65535, inclusive", s.BindPort))
 	}
+
+	errs = append(errs, s.validateTLS()...)
+
+	return append(errs, s.validateConnections()...)
+}
+
+// validateTLS checks the TLS options.
+func (s *SecureServingOptions) validateTLS() []error {
+	var errs []error
 
 	if (s.CertFile == "") != (s.KeyFile == "") {
 		errs = append(errs, errors.New("--tls-cert-file and --tls-private-key-file must be set together"))
@@ -136,6 +146,14 @@ func (s *SecureServingOptions) Validate() []error {
 	if _, err := cliflag.TLSVersion(s.MinTLSVersion); err != nil {
 		errs = append(errs, fmt.Errorf("--tls-min-version: %w", err))
 	}
+
+	return errs
+}
+
+// validateConnections checks the lifetimes and the buffer sizes of the
+// connections.
+func (s *SecureServingOptions) validateConnections() []error {
+	var errs []error
 
 	for _, d := range []struct {
 		flag  string
@@ -165,9 +183,8 @@ func (s *SecureServingOptions) Validate() []error {
 }
 
 // ApplyTo binds the listener and fills in config: the connection lifetimes,
-// the buffers and the TLS credentials. The certificate is loaded here, so a
-// missing or invalid certificate fails the start rather than the first
-// handshake.
+// the buffers and the TLS credentials. It loads the certificate now, so that a
+// bad certificate stops the start, and not the first handshake.
 func (s *SecureServingOptions) ApplyTo(ctx context.Context, config **server.SecureServingInfo) error {
 	if s == nil {
 		return nil
@@ -206,11 +223,11 @@ func (s *SecureServingOptions) ApplyTo(ctx context.Context, config **server.Secu
 	return nil
 }
 
-// applyTLS adds the TLS credentials to info, with a certificate source that
-// reloads the certificate and the key when they change. Handshakes are served
-// from the cached pair, which survives non-atomic rotations (including
-// delete-then-write): the watcher re-reads on file events with a periodic poll
-// as fallback, and replaces the cache only once a complete pair parses.
+// applyTLS adds the TLS credentials to info. Their certificate watcher loads
+// the certificate and the key again when they change. The handshakes use the
+// last pair that parsed, so a rotation in steps, such as a delete and then a
+// write, does not stop them. The watcher reads the files again on each file
+// event, and on a periodic poll.
 func (s *SecureServingOptions) applyTLS(info *server.SecureServingInfo) error {
 	cipherSuites, err := cliflag.TLSCipherSuites(s.CipherSuites)
 	if err != nil {
@@ -233,9 +250,8 @@ func (s *SecureServingOptions) applyTLS(info *server.SecureServingInfo) error {
 		MinVersion:     minTLSVersion,
 	})))
 
-	// The watcher's event and polling loops are what pick up certificate
-	// rotations; without them the listener would serve the startup pair
-	// forever.
+	// The watcher finds the rotations of the certificate only while it runs.
+	// Without this task, the listener serves the first pair forever.
 	info.Background = append(info.Background, func(ctx context.Context) error {
 		if err := cw.Start(ctx); err != nil && ctx.Err() == nil {
 			return fmt.Errorf("certificate watcher: %w", err)
@@ -247,8 +263,9 @@ func (s *SecureServingOptions) applyTLS(info *server.SecureServingInfo) error {
 	return nil
 }
 
-// host is the host part of the listen address: empty for an unspecified
-// address, so that the server listens on every interface, IPv4 and IPv6.
+// host returns the host part of the listen address. It is empty for an
+// unspecified address, so that the server listens on all interfaces, IPv4 and
+// IPv6.
 func (s *SecureServingOptions) host() string {
 	if s.BindAddress == nil || s.BindAddress.IsUnspecified() {
 		return ""

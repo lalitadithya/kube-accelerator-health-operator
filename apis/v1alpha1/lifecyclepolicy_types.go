@@ -22,7 +22,7 @@ const (
 	// the rule matches, before the workload starts.
 	LifecycleTriggerPreflight LifecycleTrigger = "Preflight"
 	// LifecycleTriggerPostflight runs the tests on the hardware of a workload
-	// that the rule matches and that failed, after the workload released it.
+	// that the rule matches and that failed, after the workload releases it.
 	LifecycleTriggerPostflight LifecycleTrigger = "Postflight"
 )
 
@@ -32,24 +32,21 @@ const (
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // LifecyclePolicy decides when the core validates nodes outside of an
-// incident: periodically on idle nodes, on the nodes that join the cluster,
-// and before and after workloads. Each rule has a trigger, the nodes or the
-// pods that it selects, and the tests that it runs. The lifecycle controller
-// reads the LifecyclePolicies when it starts.
+// incident: periodically on idle nodes, on new nodes, and before and after
+// workloads. Each rule has a trigger, the nodes or the pods that it selects,
+// and the tests that it runs. The lifecycle controller reads the
+// LifecyclePolicies only when it starts.
 //
 // For each trigger, the rule with the highest priority that matches a node or
-// a pod decides. For equal priorities, the first rule by the name of its
-// policy and its place in the policy wins. There is no cluster-wide
-// configuration and no default: what a rule does not say does not happen.
-// When no rule matches, the trigger runs no test. A rule with no
-// gangDiscovery coordinates no gang, and a rule with no schedulingGate lifts
-// no gate.
+// a pod decides. For equal priorities, the first rule wins, in the order of
+// the policy names and of the rules in each policy. There is no cluster-wide
+// configuration and no default: a rule does only what it says. When no rule
+// matches, the trigger runs no test. A rule with no `gangDiscovery`
+// coordinates no gang, and a rule with no `schedulingGate` removes no gate.
 //
-// It holds the lifecycle rules of the design document, with the new node
-// validation, the readiness criteria and the scheduling gate of the
-// lifecycle-manager of NVSentinel, and the gang discovery and the gang
-// coordination of its preflight. The cluster-wide configuration of NVSentinel
-// and its PreflightConfigs become the rules.
+// It holds the lifecycle rules of the design document. It ports the new node
+// validation of lifecycle-manager of NVSentinel, and the gang coordination of
+// its preflight.
 type LifecyclePolicy struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -83,6 +80,13 @@ type LifecyclePolicySpec struct {
 // +kubebuilder:validation:XValidation:rule="(!has(self.readinessCriteria) && !has(self.groupBy)) || self.trigger in ['Periodic', 'NewNode']",message="readinessCriteria and groupBy apply only to the triggers Periodic and NewNode"
 // +kubebuilder:validation:XValidation:rule="!has(self.gangDiscovery) || self.trigger in ['Preflight', 'Postflight']",message="gangDiscovery applies only to the triggers Preflight and Postflight"
 // +kubebuilder:validation:XValidation:rule="!has(self.schedulingGate) || self.trigger == 'NewNode'",message="schedulingGate applies only to the trigger NewNode"
+//
+//nolint:lll // kubebuilder marker must stay on one line
+//nolint:lll // kubebuilder marker must stay on one line
+//nolint:lll // kubebuilder marker must stay on one line
+//nolint:lll // kubebuilder marker must stay on one line
+//nolint:lll // kubebuilder marker must stay on one line
+//nolint:lll // kubebuilder marker must stay on one line
 type LifecycleRule struct {
 	// Name identifies the rule in the events, the logs and the metrics.
 	// +kubebuilder:validation:MaxLength=63
@@ -95,14 +99,13 @@ type LifecycleRule struct {
 	// +optional
 	Priority int32 `json:"priority,omitempty"`
 
-	// Match selects the nodes or the pods of the rule: Node rules for the
-	// triggers Periodic and NewNode, and Pod rules for the triggers Preflight
-	// and Postflight.
+	// Match selects the nodes or the pods of the rule. It has Node rules for
+	// the triggers Periodic and NewNode, and Pod rules for the triggers
+	// Preflight and Postflight.
 	// +required
 	Match Match `json:"match"`
 
-	// Trigger is when the rule runs its tests: Periodic, NewNode, Preflight or
-	// Postflight.
+	// Trigger is when the rule runs its tests.
 	// +required
 	Trigger LifecycleTrigger `json:"trigger"`
 
@@ -115,69 +118,74 @@ type LifecycleRule struct {
 	Tests []ValidationTestReference `json:"tests"`
 
 	// ReadinessCriteria must all be true on a node before a test starts on
-	// it. A node that stops meeting them during a test fails the test. With
-	// the triggers Periodic and NewNode only.
+	// it. A node that no longer meets them during a test fails the test. They
+	// apply only to the triggers Periodic and NewNode.
 	// +kubebuilder:validation:MaxItems=16
 	// +listType=map
 	// +listMapKey=name
 	// +optional
 	ReadinessCriteria []ReadinessCriterion `json:"readinessCriteria,omitempty"`
 
-	// GroupBy is a node label that groups the nodes: the rule runs its tests
-	// once on each group, such as the nodes of a rack, rather than on each
-	// node. With the triggers Periodic and NewNode only.
+	// GroupBy is a node label key that groups the nodes. The rule then runs
+	// its tests once on each group, such as the nodes of a rack, not on each
+	// node. It applies only to the triggers Periodic and NewNode.
 	// +kubebuilder:validation:MaxLength=317
 	// +optional
 	GroupBy string `json:"groupBy,omitempty"`
 
 	// Interval is the time between two runs of the tests on a node or a
-	// group. With the trigger Periodic, which requires it.
+	// group, at least 1h. It applies only to the trigger Periodic, which
+	// requires it.
 	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1h')",message="must be at least 1h"
 	// +optional
 	Interval *metav1.Duration `json:"interval,omitempty"`
 
-	// BatchPeriod is how long the core collects the new nodes into one
-	// ValidationRequest. With the trigger NewNode. With no batchPeriod, each
-	// new node gets a ValidationRequest of its own when it matches.
+	// BatchPeriod is how long the core collects new nodes into one
+	// ValidationRequest, at most 1h. It applies only to the trigger NewNode.
+	// With no `batchPeriod`, each new node that matches gets its own
+	// ValidationRequest.
+	//nolint:lll // kubebuilder marker must stay on one line
 	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s') && duration(self) <= duration('1h')",message="must be more than 0s and at most 1h"
 	// +optional
 	BatchPeriod *metav1.Duration `json:"batchPeriod,omitempty"`
 
 	// SchedulingGate is the gate that keeps workloads off the new nodes until
-	// their tests pass: the core removes it from each node whose tests pass,
-	// and the test pods tolerate it. Another process, such as the provisioning
-	// of the nodes, applies it. With the trigger NewNode. With no
-	// schedulingGate, the core lifts nothing.
+	// their tests pass. The core removes it from each node that passes, and
+	// the test pods tolerate it. Another process, such as the node
+	// provisioner, applies it. It applies only to the trigger NewNode. With
+	// no `schedulingGate`, the core removes no gate.
 	// +optional
 	SchedulingGate *SchedulingGate `json:"schedulingGate,omitempty"`
 
 	// GangDiscovery is how the core finds the gang of a pod that the rule
-	// matches: the pods of the workload that start together, so that a test
-	// such as an all-reduce runs across them. It picks the scheduler of the
-	// workloads. With the triggers Preflight and Postflight. With no
-	// gangDiscovery, the pods of the rule are not coordinated as gangs.
+	// matches. A gang is the pods of a workload that start together, so that
+	// a test such as an all-reduce runs across them. It applies only to the
+	// triggers Preflight and Postflight. With no `gangDiscovery`, the core
+	// does not coordinate the pods as gangs.
 	// +optional
 	GangDiscovery *GangDiscovery `json:"gangDiscovery,omitempty"`
 }
 
-// SchedulingGate is the gate of the new nodes: their cordon, and taints.
+// SchedulingGate is the gate of the new nodes: a cordon, taints, or both.
 // +kubebuilder:validation:XValidation:rule="(has(self.cordon) && self.cordon) || has(self.taints)",message="set cordon, taints, or both"
+//
+//nolint:lll // kubebuilder marker must stay on one line
 type SchedulingGate struct {
-	// Cordon is true when the gate cordons the nodes: the core uncordons a
+	// Cordon is true when the gate cordons the nodes. The core uncordons a
 	// node when its tests pass.
 	// +optional
 	Cordon bool `json:"cordon,omitempty"`
 
-	// Taints are the taints of the gate: the core removes them from a node
-	// when its tests pass. A taint of the node that is not a gate, which a
-	// test must tolerate, belongs in the template of the test.
+	// Taints are the taints of the gate. The core removes them from a node
+	// when its tests pass. Put the tolerations of the other taints of the
+	// node in the template of the test.
 	// +kubebuilder:validation:MaxItems=16
 	// +listType=atomic
 	// +optional
 	Taints []GateTaint `json:"taints,omitempty"`
 }
 
-// GateTaint is a taint of a scheduling gate.
+// GateTaint is a taint of the gate of the new nodes.
 type GateTaint struct {
 	// Key is the key of the taint.
 	// +kubebuilder:validation:MinLength=1
@@ -190,8 +198,7 @@ type GateTaint struct {
 	// +optional
 	Value string `json:"value,omitempty"`
 
-	// Effect is the effect of the taint: NoSchedule, PreferNoSchedule or
-	// NoExecute.
+	// Effect is the effect of the taint.
 	// +kubebuilder:validation:Enum=NoSchedule;PreferNoSchedule;NoExecute
 	// +required
 	Effect corev1.TaintEffect `json:"effect"`
@@ -207,9 +214,9 @@ type ReadinessCriterion struct {
 	Name string `json:"name"`
 
 	// Expression is a CEL expression that returns a bool. It reads the Node,
-	// with its status, as the variable node, and the ResourceSlices of the
-	// node as the variable resourceSlices, for example
-	// resourceSlices.exists(s, s.spec.driver == 'gpu.nvidia.com').
+	// with its status, as the variable `node`. It reads the ResourceSlices of
+	// the node as the variable `resourceSlices`, such as in
+	// `resourceSlices.exists(s, s.spec.driver == 'gpu.nvidia.com')`.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=4096
 	// +required
@@ -222,36 +229,42 @@ type GangDiscoveryType string
 
 const (
 	// GangDiscoveryKubernetes is the gangs of native Kubernetes: the PodGroup
-	// API from Kubernetes 1.36, or else the Workload API of Kubernetes 1.35.
+	// API of Kubernetes 1.36 and later, or the Workload API of Kubernetes
+	// 1.35.
 	GangDiscoveryKubernetes GangDiscoveryType = "Kubernetes"
 	// GangDiscoveryPodGroup is a scheduler that keeps its gangs in a PodGroup
 	// custom resource, such as Volcano or KAI.
 	GangDiscoveryPodGroup GangDiscoveryType = "PodGroup"
 )
 
-// GangDiscovery picks the scheduler that forms the gangs of the workloads,
-// and how long the tests of a pod wait for the other pods of its gang. A
-// PodGroup scheduler needs name, podGroupGVR, minCountExpr, and annotationKeys
-// or labelKeys. Native Kubernetes takes none of them.
+// GangDiscovery gives the scheduler that forms the gangs of the workloads. It
+// also gives how long the tests of a pod wait for the other pods of the gang.
+// A PodGroup scheduler needs `name`, `podGroupGVR`, `minCountExpr`, and
+// `annotationKeys` or `labelKeys`. Native Kubernetes takes none of them.
 // +kubebuilder:validation:XValidation:rule="(self.type == 'PodGroup') == (has(self.name) && has(self.podGroupGVR) && has(self.minCountExpr))",message="a PodGroup scheduler needs name, podGroupGVR and minCountExpr, and native Kubernetes takes none of them"
 // +kubebuilder:validation:XValidation:rule="(self.type == 'PodGroup') == (has(self.annotationKeys) || has(self.labelKeys))",message="a PodGroup scheduler needs annotationKeys or labelKeys, and native Kubernetes takes none of them"
 // +kubebuilder:validation:XValidation:rule="self.type == 'PodGroup' || (!has(self.name) && !has(self.podGroupGVR) && !has(self.minCountExpr))",message="native Kubernetes takes no name, podGroupGVR or minCountExpr"
+//
+//nolint:lll // kubebuilder marker must stay on one line
+//nolint:lll // kubebuilder marker must stay on one line
+//nolint:lll // kubebuilder marker must stay on one line
 type GangDiscovery struct {
-	// Type is the scheduler that forms the gangs: Kubernetes, for the gangs of
-	// native Kubernetes, or PodGroup, for a scheduler that keeps its gangs in
-	// a PodGroup custom resource.
+	// Type is the scheduler that forms the gangs. Kubernetes is native
+	// Kubernetes. PodGroup is a scheduler that keeps its gangs in a PodGroup
+	// custom resource.
 	// +required
 	Type GangDiscoveryType `json:"type"`
 
-	// Timeout is how long the tests of a pod wait for the other pods of its
-	// gang to start. It is the gang coordination timeout of the preflight of
-	// NVSentinel.
+	// Timeout is how long the tests of a pod wait for the start of the other
+	// pods of its gang, from 1m to 1h. It is the gang coordination timeout of
+	// the preflight of NVSentinel.
+	//nolint:lll // kubebuilder marker must stay on one line
 	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1m') && duration(self) <= duration('1h')",message="must be from 1m to 1h"
 	// +required
 	Timeout metav1.Duration `json:"timeout"`
 
-	// Name is the name of the scheduling system, such as volcano. It is the
-	// prefix of the gang IDs, and names the scheduling system in the logs.
+	// Name is the name of the scheduler, such as volcano. It is the prefix of
+	// the gang IDs, and it names the scheduler in the logs.
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	// +optional
@@ -264,8 +277,8 @@ type GangDiscovery struct {
 	// +optional
 	AnnotationKeys []string `json:"annotationKeys,omitempty"`
 
-	// LabelKeys are the pod labels that name the PodGroup of the pod, which
-	// the core reads after the annotations.
+	// LabelKeys are the pod labels that name the PodGroup of the pod. The core
+	// reads them after the annotations.
 	// +kubebuilder:validation:MaxItems=8
 	// +listType=atomic
 	// +optional
@@ -275,9 +288,9 @@ type GangDiscovery struct {
 	// +optional
 	PodGroupGVR *GroupVersionResource `json:"podGroupGVR,omitempty"`
 
-	// MinCountExpr is a CEL expression that reads the PodGroup as the
-	// variable podGroup, and returns the smallest number of pods of the gang,
-	// such as podGroup.spec.minMember.
+	// MinCountExpr is a CEL expression that returns the smallest number of
+	// pods of the gang, such as `podGroup.spec.minMember`. It reads the
+	// PodGroup as the variable `podGroup`.
 	// +kubebuilder:validation:MaxLength=1024
 	// +optional
 	MinCountExpr string `json:"minCountExpr,omitempty"`

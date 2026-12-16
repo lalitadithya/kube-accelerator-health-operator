@@ -1,9 +1,9 @@
-# The drainer reads the DrainPolicies when it starts, watches the Incidents, the
-# Nodes and the Pods, evicts and deletes the Pods of the nodes that it drains,
-# and records each drain in the status of its Incident. Its replicas elect a
-# leader with a Lease in their namespace. The cluster-scoped objects are
-# prefixed with the namespace, so that their names do not clash with those of
-# other components.
+# The drainer reads the DrainPolicies when it starts. It watches the
+# Incidents, the Nodes and the Pods, and evicts and deletes the Pods of the
+# nodes that it drains. It records each drain in the status of the Incident.
+# Its replicas elect a leader with a Lease in their namespace. The names of the
+# cluster-scoped objects start with the namespace, so that they do not
+# conflict with the names of other components.
 apiVersion: v1
 kind: ServiceAccount
 metadata:

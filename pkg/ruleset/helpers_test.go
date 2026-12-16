@@ -70,7 +70,7 @@ func fullInput() Input {
 	return Input{Entry: testEntry(), Node: testNode()}
 }
 
-// testEntry is an open failure of a node.
+// testEntry returns an open failure of a node.
 func testEntry() *v1alpha1.IncidentEntry {
 	return &v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeNodeFailed, Status: metav1.ConditionTrue}
 }
@@ -117,8 +117,8 @@ func joinedErrors(err error) []error {
 	return joined.Unwrap()
 }
 
-// The policies of the specs, written as a user writes them in YAML: the Go types cannot hold some of the shapes that
-// the API server rejects, such as an empty list.
+// The specs write the policies as a user writes them in YAML. The Go types cannot hold some shapes that the API server
+// rejects, such as an empty list.
 
 // createPolicy creates a policy of kind with rules, and deletes it after the spec. It returns the error of the API
 // server.
@@ -142,8 +142,8 @@ func createPolicy(ctx context.Context, kind string, policyRules ...map[string]an
 	return policy, err
 }
 
-// policyRule is a rule of a policy with name and match, and the fields of the outcome of the stage, given as pairs of
-// a key and a value.
+// policyRule returns a rule of a policy with name and match. outcome gives the fields of the outcome of the stage, as
+// pairs of a key and a value.
 func policyRule(name string, match map[string]any, outcome ...any) map[string]any {
 	rule := map[string]any{"name": name}
 	if match != nil {

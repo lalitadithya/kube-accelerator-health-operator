@@ -9,13 +9,13 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 )
 
-// The specs of this file are the specs of the rule set evaluator of the fault-quarantine of NVSentinel, which the
-// prototype merged into this package: the quarantine stage evaluates every rule set with Matching, and applies the
-// actions of each one that matches. A rule of a rule set is a CEL rule that returns its result or an error, never
-// both, so the spec of NVSentinel with a mock rule that matches and fails at once has no port.
+// The specs of this file port the specs of the rule set evaluator of fault-quarantine. The quarantine stage evaluates
+// every rule set with [Evaluator.Matching], and applies the actions of each one that matches. A CEL rule returns its
+// result or an error, never both. So the spec of NVSentinel with a mock rule that matches and fails at once has no
+// port.
 
 var _ = g.Describe("Matching", func() {
-	// expectMatching evaluates one rule set with Matching, and checks whether it matches. wantErrRule is the rule that
+	// expectMatching evaluates one rule set with `Matching`, and checks whether it matches. wantErrRule is the rule that
 	// the error names, or empty for no error.
 	expectMatching := func(ruleSet testRuleSet, wantMatched bool, wantErrRule string) {
 		matching, err := compileRuleSets([]testRuleSet{ruleSet}).Matching(fullInput())
@@ -32,8 +32,8 @@ var _ = g.Describe("Matching", func() {
 			return
 		}
 
-		// Matching joins the errors of the rule sets that it cannot evaluate. A rule set reports the first rule of its
-		// list that fails, where the any rule set of fault-quarantine joins the errors of all its rules.
+		// `Matching` joins the errors of the rule sets that fail. A rule set reports only the first rule that fails, but
+		// the any rule set of fault-quarantine joins the errors of all its rules.
 		Expect(joinedErrors(err)).To(HaveLen(1))
 		expectEvaluationError(err, ruleSet.Name)
 		Expect(err).To(MatchError(ContainSubstring(wantErrRule + ": ")))
@@ -66,10 +66,9 @@ var _ = g.Describe("Matching", func() {
 		g.Entry("every rule fails", ruleSetAll("all", 1, incidentFails, nodeFails), false, "match.all[0]"),
 	)
 
-	// The ADR-040 of NVSentinel lets an operator keep a node out of the quarantine with a label, and the rule sets of its
-	// chart skip the nodes with that label. The prototype has no such label of its own, and the same Node rules skip the
-	// nodes with it. The node comes from the API server, as from the node informer of fault-quarantine, with the
-	// hostname label that every node has, as the test nodes of NVSentinel have its GPU label.
+	// ADR-040 of NVSentinel lets an operator keep a node out of the quarantine with a label. The rule sets of its chart
+	// skip the nodes with that label, and the same Node rules work here. The node comes from the API server, as from the
+	// node informer of fault-quarantine. It has the hostname label, as the test nodes of NVSentinel have the GPU label.
 	g.DescribeTable("evaluates a Node rule that skips the nodes with an opt-out label",
 		func(ctx context.Context, expression string, nodeLabels map[string]string, wantMatched bool) {
 			node := createNode(ctx, nodeLabels)
@@ -154,8 +153,8 @@ var _ = g.Describe("Compile, for the rule sets of the quarantine stage", func() 
 		Any: []v1alpha1.Rule{{Kind: "UnknownKind", Expression: ""}},
 	}}}
 
-	// Compile returns no evaluator when a rule set does not compile, where fault-quarantine returns the evaluators of the
-	// other rule sets with the error: the quarantine controller does not start either way.
+	// Compile returns no evaluator when a rule set does not compile. fault-quarantine returns the evaluators of the other
+	// rule sets with the error, but its controller does not start either.
 	g.DescribeTable("compiles every rule set, or fails",
 		func(ruleSets []testRuleSet, wantNames []string, wantErr error) {
 			evaluator, err := Compile(ruleSets)
@@ -181,8 +180,8 @@ var _ = g.Describe("Compile, for the rule sets of the quarantine stage", func() 
 		g.Entry("no rule set", []testRuleSet{}, []string{}, nil),
 	)
 
-	// compileRules returns no rule when one rule does not compile, where fault-quarantine returns the evaluators of the
-	// other rules with the error.
+	// compileRules returns no rule when one rule does not compile. fault-quarantine returns the evaluators of the other
+	// rules with the error.
 	g.DescribeTable("compiles the rules of a list, or fails",
 		func(listRules []v1alpha1.Rule, wantCount int, wantErr error) {
 			compiled, err := compileRules("all", listRules)

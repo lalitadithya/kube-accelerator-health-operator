@@ -1,9 +1,4 @@
-# A ValidationRequest, as a cluster admin creates it, with the status that the
-# core and the plugin gpu.example.com report. It runs collective-test of
-# validationtest.yaml on the nodes of the rack rack-10, with fault
-# localization. The rack failed, so the core divided it by sub-rack: sub-rack-a
-# passed and sub-rack-b failed. A sub-rack has two nodes, the minimum of the
-# test, so the search ended at sub-rack-b. kubectl apply ignores the status.
+# A ValidationRequest that runs collective-test with fault localization on the rack rack-10, with the status that the core and the plugin gpu.example.com report. kubectl apply ignores the status.
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
 kind: ValidationRequest
 metadata:
@@ -25,8 +20,7 @@ status:
   startTime: "2026-12-15T10:00:00Z"
   completionTime: "2026-12-15T10:41:00Z"
   testGroups:
-  # The run on the rack. The plugin prepared the interconnect domain of the
-  # rack, and released it after the test pods exited.
+  # The run on the rack. The plugin prepared the interconnect domain of the rack, and released it after the test pods exited.
   - name: collective-test-rack-10
     target: example.com/rack=rack-10
     tests:
@@ -61,9 +55,7 @@ status:
           env:
           - name: COMPUTE_DOMAIN
             value: rack-10-domain
-  # The runs of fault localization, one for each sub-rack. The plugin also
-  # prepared and released a domain for each sub-rack: the conditions and the
-  # patch of these runs are left out here.
+  # The runs of the fault localization, one for each sub-rack. This example leaves out their conditions and their patch.
   - name: collective-test-sub-rack-a
     target: example.com/rack=rack-10
     tests:

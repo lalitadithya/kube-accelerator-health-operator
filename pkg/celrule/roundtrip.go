@@ -27,9 +27,9 @@ var primitiveKinds = map[reflect.Kind]bool{
 	reflect.String:     true,
 }
 
-// recursively converts any Go value into a JSON-compatible structure
-// with all fields present. Structs become map[string]interface{}, slices become []interface{},
-// maps become map[string]interface{}. Zero-values or nil pointers appear as null in the final map
+// structToInterface converts a Go value to a JSON-compatible structure with all
+// fields present. A struct or a map becomes a map[string]any, and a slice or an
+// array becomes a []any. A nil pointer, slice, map or interface becomes nil.
 func structToInterface(v reflect.Value) any {
 	if !v.IsValid() {
 		return nil
@@ -151,9 +151,9 @@ func handleInterface(v reflect.Value) any {
 	return structToInterface(v.Elem())
 }
 
-// RoundTrip converts v to the map an Incident rule reads as "incident". Every
-// field is present, even zero values, and is keyed by its JSON tag name. All
-// numbers are float64.
+// RoundTrip converts v to the map that an Incident rule reads as "incident".
+// The map has every field, also a zero value, under its JSON name. All numbers
+// are float64.
 func RoundTrip(v any) (map[string]any, error) {
 	val := reflect.ValueOf(v)
 	obj := structToInterface(val)

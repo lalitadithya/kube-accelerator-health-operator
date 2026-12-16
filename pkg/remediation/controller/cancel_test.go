@@ -47,8 +47,7 @@ var _ = Describe("The end of the quarantine of a remediated node", func() {
 		Entry("the Node is deleted", v1alpha1.ReasonNodeDeleted, "the Node of the quarantine was deleted"),
 	)
 
-	// The stage records Cancelled and keeps its section, where fault-remediation removes the group from its
-	// annotation; neither deletes the request, so a plugin that acts on it is not stopped (cancel.go).
+	// As in fault-remediation, the stage does not delete the request, so a plugin that acts on it can finish.
 	DescribeTable("cancels a remediation in progress, and keeps its request",
 		func(ctx SpecContext, reason, why string) {
 			r, _ := remediating(ctx)
@@ -93,8 +92,7 @@ var _ = Describe("The end of the quarantine of a remediated node", func() {
 		Expect(after.Status.Quarantine).To(Equal(before.Status.Quarantine))
 	})
 
-	// An ended remediation keeps its condition and its section, where fault-remediation clears its state label
-	// at the end of the session (ConditionRemediated: only Pending and InProgress become Cancelled).
+	// A remediation that ended keeps its condition and its section. fault-remediation clears its state label instead.
 	DescribeTable("writes nothing when no remediation is in progress",
 		func(ctx SpecContext, prepare func(ctx context.Context, r *Reconciler, name string), reason string) {
 			r, _ := remediating(ctx)
@@ -140,8 +138,7 @@ var _ = Describe("The end of the quarantine of a remediated node", func() {
 	)
 
 	// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestDeletedNodeCancellationEventMarkedTerminal
-	// The garbage collector of NVSentinel deletes the maintenance CR that the deleted Node owns; the stage deletes the
-	// request that its Incident controls, so that a new Node with the name does not get its action.
+	// In NVSentinel, the garbage collector deletes the maintenance CR of the deleted Node.
 	It("deletes the request of a remediation in progress when the Node of the quarantine was deleted",
 		func(ctx SpecContext) {
 			r, _ := remediating(ctx)
@@ -164,7 +161,7 @@ var _ = Describe("The end of the quarantine of a remediated node", func() {
 		})
 })
 
-// stoppedByRule runs the pass of a stage whose rule stops the remediation of every failure: Stopped by the rule set.
+// stoppedByRule runs a pass with a rule that stops the remediation of every failure, and checks the stop.
 func stoppedByRule(ctx context.Context, _ *Reconciler, name string) {
 	policies, _ := loadPolicies(ctx, stopRule("hold", matchAll()))
 	pass(ctx, newReconciler(policies), name)

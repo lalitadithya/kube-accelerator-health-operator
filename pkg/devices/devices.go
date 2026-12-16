@@ -1,8 +1,8 @@
-// Package devices holds the device kinds of the pod device mapper of NVSentinel, and the annotation of the devices
-// of a pod that the mapper writes. A drain at the scope of a device reads them to find the pods of a failed device.
-// It is the partial_remediation.go and the pod_device_annotation.go of the data models of NVSentinel, with the kind of
-// a device in an Incident, such as GPU, in place of the entity type of a health event, such as GPU_UUID. The scope of
-// a recovery comes from the Incident, so a kind has no scoped actions.
+// Package devices holds the device kinds of the pod device mapper, and the device annotation that the mapper writes
+// on a pod. A partial drain reads them to find the pods of a failed device. It ports partial_remediation.go and
+// pod_device_annotation.go of the NVSentinel data models. The kind of a device in an Incident, such as GPU, replaces
+// the entity type of a health event, such as GPU_UUID. The Incident gives the scope of a recovery, so a kind has no
+// scoped actions.
 package devices
 
 import (
@@ -23,18 +23,18 @@ type DeviceAnnotation struct {
 	Devices map[string][]string `json:"devices"`
 }
 
-// Kinds maps the kind of a device in an Incident, such as GPU, to the ways that a pod can get a device of the kind.
-// It is the partialRemediationEntityTypes of the configuration of the pod device mapper.
+// Kinds maps the kind of a device in an Incident, such as GPU, to the entries of the kind. It is
+// partialRemediationEntityTypes in the configuration of the pod device mapper.
 type Kinds map[string]Kind
 
-// Kind lists the ways that a pod can get a device of one kind.
+// Kind lists the entries through which a pod gets a device of one kind.
 type Kind struct {
-	// Devices lists the ways a pod can get a device of the kind.
+	// Devices are the entries of the kind.
 	Devices []Device `json:"devices"`
 }
 
-// Device is one way a pod can get a device: a device-plugin entry sets ResourceNames, and a DRA entry sets Driver,
-// DeviceClasses and EntityValueAttribute.
+// Device is one entry of a kind: a device-plugin entry sets ResourceNames, and a DRA entry sets Driver, DeviceClasses
+// and EntityValueAttribute.
 type Device struct {
 	// ResourceNames are the exact resource names that pods request, such as nvidia.com/gpu.
 	ResourceNames []string `json:"resourceNames"`
@@ -49,8 +49,8 @@ type Device struct {
 	EntityValueAttribute string `json:"entityValueAttribute"`
 }
 
-// Load reads the device kinds from the JSON file at path, which the Helm chart renders from the configuration of the
-// pod device mapper, and validates them. An empty path gives no kind.
+// Load reads the device kinds from the JSON file at path, and validates them. The Helm chart renders the file from the
+// configuration of the pod device mapper. An empty path gives no kind.
 func Load(path string) (Kinds, error) {
 	if path == "" {
 		return Kinds{}, nil
@@ -99,7 +99,7 @@ func (t Kinds) Validate() error {
 	return errors.Join(errs...)
 }
 
-// Names returns the names of the kinds, in order.
+// Names returns the sorted names of the kinds.
 func (t Kinds) Names() []string {
 	return t.sortedNames()
 }

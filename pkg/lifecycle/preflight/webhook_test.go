@@ -48,8 +48,8 @@ func admissionReview(pod *corev1.Pod, uid types.UID, namespace string) []byte {
 	return body
 }
 
-// post posts body to the path of the webhook on a webhook server where Register serves it, as the lifecycle binary
-// does, and returns the HTTP response and the AdmissionReview that it holds.
+// post sends body to the path of the webhook on a webhook server where Register serves it, as in the lifecycle binary.
+// It returns the HTTP response and the AdmissionReview that the response holds.
 func post(body []byte) (*httptest.ResponseRecorder, admissionv1.AdmissionReview) {
 	GinkgoHelper()
 
@@ -159,8 +159,8 @@ func webhookRequests() float64 {
 
 var _ = Describe("The preflight webhook", func() {
 	// NVSentinel: preflight/pkg/webhook/handler_test.go: TestHandleMutate/valid non-GPU pod returns allowed without patch
-	// The API server calls the webhook for the creation of a pod, through a MutatingWebhookConfiguration, as the
-	// lifecycle binary would serve it. No MutatingWebhookConfiguration of the chart sends pods to it yet.
+	// The API server calls the webhook through a MutatingWebhookConfiguration when it creates a pod. The chart has no
+	// such MutatingWebhookConfiguration yet.
 	It("admits a pod unchanged when the API server calls it", func(ctx SpecContext) {
 		namespace := "preflight-" + utilrand.String(6)
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}
@@ -227,8 +227,8 @@ var _ = Describe("The preflight webhook", func() {
 	})
 
 	// NVSentinel: preflight/pkg/webhook/handler_test.go: TestHandleMutate/invalid body returns 400
-	// A deliberate difference: the webhook server of controller-runtime answers a body that it cannot decode with an
-	// AdmissionReview that denies the request with the code 400, and the HTTP status 200.
+	// A deliberate difference: the webhook server of controller-runtime answers a body that it cannot decode with the
+	// HTTP status 200. Its AdmissionReview denies the request with the code 400.
 	It("denies a request whose body is not an AdmissionReview with the code 400", func() {
 		rec, review := post([]byte("not-json"))
 

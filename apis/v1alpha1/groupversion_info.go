@@ -11,8 +11,8 @@ import (
 )
 
 var (
-	// GroupVersion is the group and version of the API. The group is under
-	// node.x-k8s.io, because SIG Node sponsors the project.
+	// GroupVersion is the group and the version of the API. The group is
+	// under node.x-k8s.io, because SIG Node sponsors the project.
 	GroupVersion = schema.GroupVersion{Group: "accelerator-health.node.x-k8s.io", Version: "v1alpha1"}
 
 	// SchemeBuilder adds the API types to a scheme.

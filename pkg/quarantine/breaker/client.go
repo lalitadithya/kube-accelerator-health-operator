@@ -1,9 +1,5 @@
 package breaker
 
-// This file is the client of the circuit breakers: the breaker methods of the FaultQuarantineClient of
-// fault-quarantine. A breaker counts every node of the cluster, in place of the nodes with the GPU node label, and the
-// Incidents whose quarantine holds, in place of the nodes with the quarantine annotation.
-
 import (
 	"context"
 	"fmt"
@@ -29,9 +25,9 @@ var customBackoff = wait.Backoff{
 	Jitter:   0.1,
 }
 
-// Client is what the circuit breakers read and write in the cluster (the breaker methods of the FaultQuarantineClient
-// of fault-quarantine). It counts the nodes and the quarantines from the caches of the manager, and keeps the state of
-// each breaker in its ConfigMap.
+// Client reads and writes the cluster for the circuit breakers. It counts all the nodes, and the Incidents whose
+// quarantine holds, from the caches of the manager. It keeps the state of each breaker in its ConfigMap. It ports the
+// breaker methods of the FaultQuarantineClient of fault-quarantine.
 type Client struct {
 	cache     client.Reader
 	clientset kubernetes.Interface
@@ -53,9 +49,8 @@ func (c *Client) GetTotalNodes(ctx context.Context) (int, error) {
 	return len(nodes.Items), nil
 }
 
-// GetCordonedNodes returns how many nodes the quarantine stage currently holds quarantined: the Incidents whose
-// quarantine holds, from the Incident cache. Nodes cordoned by anything else are not counted, so an unrelated drain or
-// a GPU operator upgrade does not consume the budget.
+// GetCordonedNodes returns the number of nodes in quarantine: the Incidents of the cache whose quarantine holds. It
+// does not count a cordon of someone else, such as a drain or an upgrade of a driver.
 func (c *Client) GetCordonedNodes(ctx context.Context) (int, error) {
 	incidents := &v1alpha1.IncidentList{}
 	if err := c.cache.List(ctx, incidents, client.UnsafeDisableDeepCopy); err != nil {
@@ -87,6 +82,8 @@ func (c *Client) NodeExists(ctx context.Context, name string) (bool, error) {
 	return true, nil
 }
 
+// EnsureCircuitBreakerConfigMap creates the ConfigMap of a breaker with initialStatus and the cursor RESUME, when the
+// ConfigMap does not exist.
 func (c *Client) EnsureCircuitBreakerConfigMap(ctx context.Context,
 	name, namespace string, initialStatus State) error {
 	klog.FromContext(ctx).Info("Ensuring circuit breaker config map",
@@ -103,6 +100,7 @@ func (c *Client) EnsureCircuitBreakerConfigMap(ctx context.Context,
 	if !apierrors.IsNotFound(err) {
 		klog.FromContext(ctx).Error(err, "Error getting circuit breaker config map", "name", name,
 			"namespace", namespace)
+
 		return fmt.Errorf("failed to get config map %s in namespace %s: %w", name, namespace, err)
 	}
 
@@ -125,6 +123,7 @@ func (c *Client) EnsureCircuitBreakerConfigMap(ctx context.Context,
 	return nil
 }
 
+// ReadCircuitBreakerState returns the state in the ConfigMap of a breaker, or "" for a ConfigMap with no data.
 func (c *Client) ReadCircuitBreakerState(
 	ctx context.Context, name, namespace string,
 ) (State, error) {
@@ -143,6 +142,7 @@ func (c *Client) ReadCircuitBreakerState(
 	return State(cm.Data["status"]), nil
 }
 
+// WriteCircuitBreakerState writes state to the ConfigMap of a breaker. It retries after a conflict.
 func (c *Client) WriteCircuitBreakerState(
 	ctx context.Context, name, namespace string, state State,
 ) error {
@@ -153,6 +153,7 @@ func (c *Client) WriteCircuitBreakerState(
 		if err != nil {
 			klog.FromContext(ctx).Error(err, "Error getting circuit breaker config map", "name", name,
 				"namespace", namespace)
+
 			return err
 		}
 
@@ -172,6 +173,7 @@ func (c *Client) WriteCircuitBreakerState(
 	})
 }
 
+// ReadCursorMode returns the cursor in the ConfigMap of a breaker. A ConfigMap with no cursor gives CursorModeResume.
 func (c *Client) ReadCursorMode(
 	ctx context.Context, name, namespace string,
 ) (CursorMode, error) {

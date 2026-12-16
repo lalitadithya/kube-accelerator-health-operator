@@ -46,15 +46,15 @@ func gpuKinds() devices.Kinds {
 	}}}
 }
 
-// store is the store of the Incidents of the specs: the store of the drainer, on the cache of the suite. The specs
-// record the sections of the other stages with it, as the other stages do.
+// store returns the Incident store of the drainer, on the cache of the suite. The specs also record the sections of
+// the other stages with it.
 func store() datastore.IncidentStore {
 	return datastore.NewKubernetesStore(incidentCache, env.Client)
 }
 
-// newDrainer returns a drainer that starts now, as after a restart: it reads the DrainPolicies once, and reads the
-// pods and the nodes from the API server, so each read sees the last write. kinds are the device kinds of the pod
-// device mapper.
+// newDrainer returns a drainer that starts now, as after a restart. It reads the DrainPolicies once. It reads the pods
+// and the nodes from the API server, so each read sees the last write. kinds are the device kinds of the pod device
+// mapper.
 func newDrainer(ctx context.Context, kinds devices.Kinds) *Reconciler {
 	policies, err := evaluator.LoadPolicies(ctx, env.Client)
 	Expect(err).NotTo(HaveOccurred())
@@ -145,8 +145,8 @@ func labelled(key, value string) *metav1.LabelSelector {
 	return &metav1.LabelSelector{MatchLabels: map[string]string{key: value}}
 }
 
-// createNode creates a Node with labels and the hostname label that the kubelet sets on each Node, and deletes it at
-// the end of the spec.
+// createNode creates a Node with labels and the hostname label that the kubelet sets. It deletes the Node at the end
+// of the spec.
 func createNode(ctx context.Context, labels map[string]string) *corev1.Node {
 	name := uniqueName("node")
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name,
@@ -177,7 +177,7 @@ func withLabels(labels map[string]string) podOption {
 	return func(pod *corev1.Pod) { pod.Labels = labels }
 }
 
-// onGPU gives the pod one GPU of the device plugin of NVIDIA, which the pod device mapper recorded as gpu.
+// onGPU gives the pod one GPU of the NVIDIA device plugin, and the device annotation that lists the GPU as gpu.
 func onGPU(gpu string) podOption {
 	return func(pod *corev1.Pod) {
 		pod.Annotations = map[string]string{devices.PodDeviceAnnotationName: `{"devices":{"nvidia.com/gpu":["` + gpu +
@@ -242,7 +242,7 @@ func completePod(ctx context.Context, pod *corev1.Pod) {
 	setPodStatus(ctx, pod, corev1.PodSucceeded, corev1.ConditionFalse, time.Now())
 }
 
-// endPod deletes the pod with no grace period, as the kubelet does when the containers of a deleted pod end, and
+// endPod deletes the pod with no grace period, as the kubelet does when the containers of a deleted pod end. It
 // ignores a pod that is gone.
 func endPod(ctx context.Context, namespace, name string) {
 	err := env.Clientset.CoreV1().Pods(namespace).Delete(ctx, name,
@@ -253,7 +253,7 @@ func endPod(ctx context.Context, namespace, name string) {
 }
 
 // evicted reports whether the drainer evicted or deleted the pod: it is gone, or it terminates. envtest runs no
-// kubelet, so an evicted pod of a node terminates until a spec ends it.
+// kubelet, so an evicted pod stays in termination until a spec ends it.
 func evicted(ctx context.Context, namespace, name string) bool {
 	pod := &corev1.Pod{}
 
@@ -279,10 +279,10 @@ func gone(ctx context.Context, namespace, name string) bool {
 	return false
 }
 
-// blockEvictions creates a PodDisruptionBudget of the one running and ready pod with the label key=value, and
-// returns a function that deletes it. envtest runs no disruption controller, so the spec writes the status that the
-// controller writes: no disruption is allowed. The API server then refuses each eviction of the pod with 429 at once.
-// A budget that is not observed yet is refused with a Retry-After of 10 seconds, which client-go waits for.
+// blockEvictions creates a PodDisruptionBudget for the one ready pod with the label key=value. It returns a function
+// that deletes the budget. envtest runs no disruption controller, so the spec writes the status, with
+// `disruptionsAllowed` 0. The API server then refuses each eviction of the pod at once, with 429. With no status, the
+// API server answers with a Retry-After of 10 seconds, and client-go waits.
 func blockEvictions(ctx context.Context, namespace, key, value string) func() {
 	budget := &policyv1.PodDisruptionBudget{
 		ObjectMeta: metav1.ObjectMeta{Name: uniqueName("pdb"), Namespace: namespace},
@@ -428,8 +428,8 @@ func haveDrained(status metav1.ConditionStatus, reason, message string) OmegaMat
 		HaveField("Message", ContainSubstring(message)))
 }
 
-// waitForCache waits until the cache of the store has the Incident as the API server has it, so that a check of the
-// pass that reads the store sees the same Incident as the pass.
+// waitForCache waits until the cache of the store has the Incident as the API server has it. Then a check that reads
+// the store sees the Incident of the pass.
 func waitForCache(ctx context.Context, incident *v1alpha1.Incident) {
 	Eventually(func(g Gomega) {
 		cached := &v1alpha1.Incident{}
@@ -438,8 +438,8 @@ func waitForCache(ctx context.Context, incident *v1alpha1.Incident) {
 	}).WithContext(ctx).Should(Succeed())
 }
 
-// pass runs one pass of the drainer for the Incident name, on the Incident as the API server has it, as the
-// controller does when the cache has caught up.
+// pass runs one pass of the drainer for the Incident name, on the Incident of the API server. The controller does the
+// same after the cache catches up.
 func pass(ctx context.Context, r *Reconciler, name string) (reconcile.Result, error) {
 	incident := getIncident(ctx, name)
 	waitForCache(ctx, incident)

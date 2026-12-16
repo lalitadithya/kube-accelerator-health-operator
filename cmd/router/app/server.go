@@ -1,5 +1,5 @@
-// Package app does all of the work necessary to create the router: it binds
-// together the options, the configuration and the gRPC server.
+// Package app makes the command of the router. It connects the options, the
+// configuration and the gRPC server.
 package app
 
 import (
@@ -26,41 +26,39 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/signals"
 )
 
-// NewRouterCommand creates a *cobra.Command object with default parameters
+// NewRouterCommand returns the command of the router, with the default
+// options.
 func NewRouterCommand() *cobra.Command {
 	s := options.NewServerRunOptions()
 	ctx := signals.SetupSignalContext()
 
 	cmd := &cobra.Command{
 		Use: "router",
-		Long: `The router is the entry point of the accelerator health pipeline. Knowledge
-plugins report incidents to it over gRPC, with the IncidentServiceV1 API.
+		Long: `The router is the entry point of the accelerator health pipeline. The
+knowledge plugins report incidents to it with the IncidentServiceV1 gRPC API.
 
-The router writes the incidents of each node to the Incident of the node, an
-accelerator-health.node.x-k8s.io/v1alpha1 resource named after the node. This
-prototype supports only node faults: the impact of an incident has the
-component kind node, and its identifier is the node name.`,
+The router writes the incidents of each node to the Incident with the name of
+the node. It accepts only the faults of nodes and of devices.`,
 
-		// stop printing usage when the command errors
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			verflag.PrintAndExitIfRequested()
+
 			fs := cmd.Flags()
 
-			// Activate logging as soon as possible, after that
-			// show flags with the final logging configuration.
+			// The logging configuration applies first, so that
+			// [cliflag.PrintFlags] logs the flags with the final configuration.
 			if err := logsapi.ValidateAndApply(s.Logs, s.FeatureGate); err != nil {
 				return err
 			}
+
 			cliflag.PrintFlags(fs)
 
-			// set default options
 			completedOptions, err := s.Complete(ctx)
 			if err != nil {
 				return err
 			}
 
-			// validate options
 			if errs := completedOptions.Validate(); len(errs) != 0 {
 				return utilerrors.NewAggregate(errs)
 			}
@@ -96,7 +94,7 @@ component kind node, and its identifier is the node name.`,
 
 // Run runs the router until ctx ends. It returns nil after a clean shutdown.
 func Run(ctx context.Context, opts options.CompletedOptions) error {
-	// To help debugging, immediately log version
+	// These first log lines help to find the cause of a problem.
 	klog.Infof("Version: %+v", version.Get())
 
 	klog.InfoS("Golang settings", "GOGC", os.Getenv("GOGC"), "GOMAXPROCS", os.Getenv("GOMAXPROCS"),

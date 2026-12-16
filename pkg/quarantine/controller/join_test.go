@@ -13,8 +13,8 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/breaker"
 )
 
-// The specs of the failures that join a quarantine, of the passes that have no work, and of a stage whose informers
-// lag behind its own writes (session_actions_test.go and the nodestore tests of fault-quarantine).
+// The specs of the failures that join a quarantine, of the passes with no work, and of a stage whose informers lag
+// behind its writes.
 
 var (
 	gpuFaultTaint = corev1.Taint{Key: "nvidia.com/gpu-fault", Value: "true", Effect: corev1.TaintEffectNoSchedule}
@@ -179,9 +179,8 @@ var _ = Describe("A failure that joins a quarantine", func() {
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreLoop_OpenFaultAtARelease_QuarantinesWhenALabelMatchesIt
 	It("is a failure that no rule matched, which holds the quarantine, and joins it once a rule matches it",
 		func(ctx context.Context) {
-			// fault-quarantine releases the node when the faults of its session clear, and quarantines it again once a
-			// rule matches the fault that is still open. The quarantine stage releases the node of a resolved Incident
-			// only (quarantineIncident, step 3): the open failure holds the quarantine, and joins it.
+			// The quarantine stage releases only the node of a resolved Incident. Thus the open failure holds the
+			// quarantine, and joins it when a rule matches it.
 			const poolLabel = "example.com/pool"
 
 			name := uniqueName("unmatched-open")

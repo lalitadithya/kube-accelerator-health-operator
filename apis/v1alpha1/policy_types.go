@@ -10,39 +10,41 @@ type RuleKind string
 
 const (
 	// RuleKindIncident is a rule that reads one open failure of the Incident
-	// as the variable incident: an entry of its spec.incidents with the status
-	// True, with its type, status, message and impact. The rule matches when
-	// it matches one of the open failures of the Incident.
+	// as the variable `incident`, with its type, status, message and impact.
+	// An open failure is an entry of `spec.incidents` with the status True.
+	// The rule matches when it matches one of the open failures.
 	RuleKindIncident RuleKind = "Incident"
 	// RuleKindNode is a rule that reads the Node of the Incident as the
-	// variable node, with its metadata and spec. The status of the Node is not
-	// available, so that the core keeps a small cache of the Nodes.
+	// variable `node`, with its metadata and its spec. The rule cannot read
+	// the status of the Node: this keeps the Node cache of the core small.
 	RuleKindNode RuleKind = "Node"
 	// RuleKindPod is a rule that reads the pod of a workload as the variable
-	// pod, with its metadata and spec. Only the rules of a LifecyclePolicy
-	// that run tests before and after a workload read pods.
+	// `pod`, with its metadata and its spec. Only the Preflight and the
+	// Postflight rules of a LifecyclePolicy read pods.
 	RuleKindPod RuleKind = "Pod"
 )
 
 // Rule is one condition of a policy rule, as a CEL expression.
 // +kubebuilder:validation:XValidation:rule="!has(self.__namespace__) || self.kind == 'Pod'",message="namespace applies only to Pod rules"
+//
+//nolint:lll // kubebuilder marker must stay on one line
 type Rule struct {
 	// Kind is the kind of object that the expression reads.
 	// +required
 	Kind RuleKind `json:"kind"`
 
-	// Expression is a CEL expression that returns a bool, for example
-	// incident.type == 'NodeFailed'. A rule that reads a missing label or
-	// field fails, so test for it first, for example
-	// 'example.com/pool' in node.metadata.labels.
+	// Expression is a CEL expression that returns a bool, such as
+	// `incident.type == 'NodeFailed'`. An expression that reads a label or a
+	// field that does not exist fails. Test for it first, such as with
+	// `'example.com/pool' in node.metadata.labels`.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=4096
 	// +required
 	Expression string `json:"expression"`
 
-	// Namespace is a glob of the namespaces of the pods that a Pod rule
-	// reads, such as team-* or *. With no namespace, the rule reads the pods
-	// of every namespace.
+	// Namespace is a glob pattern of the namespaces of the pods that a Pod
+	// rule reads, such as `team-*`. With no namespace, the rule reads the pods
+	// of all the namespaces.
 	// +kubebuilder:validation:MaxLength=253
 	// +optional
 	Namespace string `json:"namespace,omitempty"`

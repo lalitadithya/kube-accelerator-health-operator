@@ -1,4 +1,4 @@
-# The RemediationPolicy of the demo. A rule can read the failure (incident) and the node. The repair is the first step of the recovery ladder of the failure.
+# The RemediationPolicy of the demo. A rule can read the failure (incident) and the node, and the repair is the first step of the recovery ladder of the failure.
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
 kind: RemediationPolicy
 metadata:

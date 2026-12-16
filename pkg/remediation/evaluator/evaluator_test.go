@@ -48,7 +48,7 @@ var _ = Describe("The remediation candidates of an Incident", func() {
 			failure(v1alpha1.IncidentTypeNodeFailed, impact(onNode(), step(v1alpha1.ScopeNode, "RESTART_VM"))),
 		}, []candidate{{action: "RESTART_VM", target: onNode()}}),
 		// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestShouldSkipEvent/Process custom action with group config
-		// The prototype has no configuration of the actions: a custom action is a candidate as it is.
+		// The prototype has no configuration of the actions.
 		Entry("a custom action is a candidate as it is", []v1alpha1.IncidentEntry{
 			failure(v1alpha1.IncidentTypeNodeFailed, impact(onNode(), step(v1alpha1.ScopeNode, "REPLACE_DISK"))),
 		}, []candidate{{action: "REPLACE_DISK", target: onNode()}}),
@@ -210,7 +210,7 @@ var _ = Describe("The decision of the rules of the RemediationPolicies", func() 
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestCreatedWhenEventDrained
-	// The quarantine stage keeps the tests of each failure; the remediation stage runs them after the failures.
+	// The quarantine stage keeps these tests for each failure.
 	It("give the tests of every rule that matches a failure, each once, in order", func(ctx SpecContext) {
 		name := uniqueName("policy")
 		tests := loadTests(ctx, policy(name,

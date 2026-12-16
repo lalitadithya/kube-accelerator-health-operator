@@ -9,7 +9,7 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// The specs of this package test pure functions, so the suite starts no API server.
+// TestCELFields runs the specs of the package. They test pure functions, so the suite starts no API server.
 func TestCELFields(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "CEL Fields Suite")

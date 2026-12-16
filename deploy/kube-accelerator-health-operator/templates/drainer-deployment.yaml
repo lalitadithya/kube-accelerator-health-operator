@@ -18,9 +18,8 @@ spec:
         {{- include "kube-accelerator-health-operator.drainer.selectorLabels" . | nindent 8 }}
     spec:
       serviceAccountName: drainer
-      # Shutdown waits up to 20s for the reconciles in flight. The grace
-      # period leaves margin over that, so SIGKILL does not cut the shutdown
-      # short.
+      # The shutdown waits up to 20 seconds for the reconciles in flight. The
+      # grace period is longer, so that SIGKILL does not stop the shutdown.
       terminationGracePeriodSeconds: 30
       {{- with .Values.drainer.nodeSelector }}
       nodeSelector:
@@ -53,7 +52,7 @@ spec:
             - name: health
               containerPort: {{ .Values.drainer.healthPort }}
               protocol: TCP
-          # /readyz passes once the informers have synced.
+          # /readyz passes when the informers are in sync.
           readinessProbe:
             httpGet:
               path: /readyz

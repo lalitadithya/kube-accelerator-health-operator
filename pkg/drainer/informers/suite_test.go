@@ -57,7 +57,7 @@ func createNamespace(ctx context.Context) string {
 	return namespace.Name
 }
 
-// forceDelete deletes the pod with no grace period, as the kubelet does when the containers ended, and ignores a pod
+// forceDelete deletes the pod with no grace period, as the kubelet does after the containers end. It ignores a pod
 // that is gone.
 func forceDelete(ctx context.Context, namespace, name string) {
 	err := env.Clientset.CoreV1().Pods(namespace).Delete(ctx, name,

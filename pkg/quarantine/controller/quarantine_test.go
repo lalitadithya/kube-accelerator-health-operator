@@ -12,9 +12,9 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 )
 
-// The specs of the start and the growth of a quarantine: step 2 of the pass of fault-quarantine. The quarantine
-// annotations of the Node of NVSentinel are the quarantine section of the status of the Incident here, and the status
-// of a health event (Quarantined, AlreadyQuarantined, UnQuarantined) is the condition Quarantined.
+// The specs of the start and the growth of a quarantine: step 2 of the pass. The quarantine section of the Incident
+// takes the place of the quarantine annotations of NVSentinel. The condition Quarantined takes the place of the status
+// of a health event.
 
 const (
 	xidTaintKey   = "nvidia.com/gpu-xid-error"
@@ -42,7 +42,7 @@ func (s *quarantineStage) recordNoValidation(ctx context.Context, name string) {
 	s.recordRevalidation(ctx, name, v1alpha1.ReasonStopped, "")
 }
 
-// expectReleased checks that the quarantine of the Incident was lifted.
+// expectReleased checks that the stage released the quarantine of the Incident.
 func expectReleased(ctx context.Context, name string) {
 	GinkgoHelper()
 
@@ -290,9 +290,8 @@ var _ = Describe("The quarantine of a node", func() {
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_MultipleRulesetsWithPriorities
 	It("applies the taint and the cordon of the rule with the higher priority when two rules set the same taint key",
 		func(ctx context.Context) {
-			// The effect NoExecute of the low-priority taint of NVSentinel is not allowed in a QuarantinePolicy:
-			// only the drain stage moves the pods of a node. The two taints have other effects here, as in
-			// NVSentinel.
+			// A QuarantinePolicy does not allow the effect NoExecute of the NVSentinel spec, because only the drain
+			// stage moves the pods of a node. The two taints here have other effects.
 			name := uniqueName("taint-priority")
 			lowTaint := corev1.Taint{Key: "nvidia.com/gpu-error", Value: "low", Effect: corev1.TaintEffectPreferNoSchedule}
 			highTaint := corev1.Taint{Key: "nvidia.com/gpu-error", Value: "high", Effect: corev1.TaintEffectNoSchedule}
@@ -574,8 +573,8 @@ var _ = Describe("The quarantine of a node", func() {
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/rule_label_error_test.go: TestApplyRuleActionsForEvent_EvaluationError_ContinuesToNextEvaluator
 	It("applies the actions of the other rules when a rule cannot be evaluated", func(ctx context.Context) {
-		// fault-quarantine returns the evaluation error with the labels. The quarantine stage logs it and the pass
-		// succeeds: a rule that cannot be evaluated does not match, and a retry cannot fix it (matchActions).
+		// A rule that fails to evaluate does not match, and a retry cannot fix it. Thus the stage logs the error, and
+		// the pass succeeds (matchActions).
 		name, policy := uniqueName("broken-rule"), uniqueName("gpu")
 		broken := cordonRule("broken", incidentMatch("incident.impact[3].selector.kind == 'GPU'"))
 		s := newStage(ctx, quarantinePolicy(policy,

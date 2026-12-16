@@ -32,13 +32,14 @@ type completedConfig struct {
 	Client client.Client
 }
 
-// CompletedConfig is a Config that Complete has filled in.
+// CompletedConfig is the Config after Complete.
 type CompletedConfig struct {
-	// Embed a private pointer that cannot be instantiated outside of this package.
+	// Only this package can create the private pointer, so a CompletedConfig
+	// comes from Complete.
 	*completedConfig
 }
 
-// Complete fills in the fields that are not set.
+// Complete fills in the fields that have no value.
 func (c *Config) Complete() (CompletedConfig, error) {
 	return CompletedConfig{&completedConfig{
 		Options: c.Options,
@@ -49,9 +50,9 @@ func (c *Config) Complete() (CompletedConfig, error) {
 	}}, nil
 }
 
-// NewConfig creates all the resources for running the router, but runs none
-// of them. It binds the listener, loads the TLS certificate, and creates the
-// client of the API server.
+// NewConfig creates the resources of the router, but runs none of them. It
+// binds the listener, loads the TLS certificate, and creates the client of the
+// API server.
 func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, error) {
 	c := &Config{
 		Options: opts,
@@ -85,8 +86,8 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 }
 
 // restConfig returns the configuration of the client of the API server: the
-// in-cluster configuration, or the kubeconfig file when one is given. It never
-// falls back to the default kubeconfig of the user.
+// kubeconfig file, or the in-cluster configuration when kubeconfig is empty. It
+// never uses the default kubeconfig of the user.
 func restConfig(kubeconfig string) (*rest.Config, error) {
 	if kubeconfig == "" {
 		config, err := rest.InClusterConfig()

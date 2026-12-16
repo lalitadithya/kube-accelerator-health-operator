@@ -5,40 +5,37 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-// lookupArgs is the arity of lookup(apiVersion, kind, namespace, name).
+// lookupArgs is the number of arguments of lookup(apiVersion, kind, namespace, name).
 const lookupArgs = 4
 
-// LookupTarget is a GVK an expression reads through lookup(), with the field
-// paths it reads off the returned object.
+// LookupTarget is a GVK that an expression reads through lookup(), with the
+// field paths that it reads from the returned object.
 type LookupTarget struct {
 	APIVersion string
 	Kind       string
-	// Paths carry the meaning they do in FieldPaths: each is a slice of
-	// segments standing for the whole subtree beneath it. They are nil when
-	// Derivable is false.
+	// Paths are as in [FieldPaths]: each path is a slice of segments, and
+	// stands for the whole subtree under it. Paths is nil when Derivable is
+	// false.
 	Paths [][]string
 	// Derivable is false when the expression uses a returned object as a whole,
-	// as in size(lookup(...)), or when the walk of the expression stopped
-	// before the end, because no set of paths describes what it reads then. The
-	// GVK must be read through the API in that case, since a pruned cache entry
-	// would silently answer with fields it dropped.
+	// as in size(lookup(...)), or when the walk stopped early. No set of paths
+	// then describes the read, so the caller must read the GVK through the
+	// API. A pruned cache entry answers without the fields that it dropped.
 	Derivable bool
 }
 
-// LookupTargets returns the GVKs compiled reads through the lookupFunc call,
-// one entry per GVK however many calls name it, for the calls that give their
-// apiVersion and kind as string literals. A call that computes either is
-// absent: nothing can be cached for a GVK that is not known until the
-// expression runs.
+// LookupTargets returns the GVKs that compiled reads through calls of
+// lookupFunc, one entry for each GVK. It takes only the calls that give their
+// apiVersion and kind as string literals. The GVK of another call is not known
+// before the expression runs, so the cache cannot hold it.
 //
-// objectVar names the variable bound to the watched object, which the calls
-// reach to name what they read. An empty lookupFunc means the caller's
-// environment has no such function, and no target is returned.
+// objectVar is the variable of the watched object, which the calls can read to
+// name their object. An empty lookupFunc means that the environment of the
+// caller has no such function, and gives no target.
 //
-// No target is derivable once the walk has stopped at an expression that uses
-// the watched object as a whole. The paths gathered up to that point describe
-// the calls walked so far and no others, and a call beyond it may read further
-// fields of a GVK already gathered, which pruning to those paths would drop.
+// No target is derivable when the walk stopped at a use of the whole watched
+// object. A call after that point can read other fields of a GVK, and a cache
+// pruned to the paths found so far drops them.
 func LookupTargets(compiled *cel.Ast, objectVar, lookupFunc string) []LookupTarget {
 	if compiled == nil || compiled.NativeRep() == nil {
 		return nil
@@ -57,25 +54,24 @@ func LookupTargets(compiled *cel.Ast, objectVar, lookupFunc string) []LookupTarg
 	return targets
 }
 
-// lookupFieldPath is one field path an expression takes off the object a
-// lookup() call returned, together with the apiVersion and kind that call
-// named. An empty path means the expression used the whole object.
+// lookupFieldPath is one field path that an expression reads from the object
+// of a lookup() call, with the apiVersion and the kind of the call. An empty
+// path means that the expression used the whole object.
 type lookupFieldPath struct {
 	apiVersion string
 	kind       string
 	path       []string
 }
 
-// mergeFieldPathsByGVK turns the field paths into one target per GVK, in the
-// order the GVKs first appeared. A path that is empty leaves its GVK
-// underivable, and the paths gathered for that GVK are then of no use.
+// mergeFieldPathsByGVK merges the field paths into one target for each GVK, in
+// the order of the first use of each GVK. An empty path makes its GVK not
+// derivable, and drops the paths of that GVK.
 func mergeFieldPathsByGVK(fieldPaths []lookupFieldPath) []LookupTarget {
 	if len(fieldPaths) == 0 {
 		return nil
 	}
 
-	// lookupTargets holds one target per GVK, in the order the GVKs first
-	// appeared. positionOfGVK says where a GVK's target sits in lookupTargets.
+	// positionOfGVK gives the index of the target of each GVK in lookupTargets.
 	lookupTargets := make([]LookupTarget, 0, len(fieldPaths))
 	positionOfGVK := make(map[schema.GroupVersionKind]int, len(fieldPaths))
 

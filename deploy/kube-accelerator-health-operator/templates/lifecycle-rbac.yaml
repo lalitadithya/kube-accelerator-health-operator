@@ -1,10 +1,10 @@
 # The lifecycle controller watches the ValidationRequests, the Nodes and the
-# Pods, writes the status of the ValidationRequests, and reads the
+# Pods, and writes the status of the ValidationRequests. It reads the
 # ValidationTests when it starts. It runs the tests in its namespace: it
 # creates the Jobs, the Pods and the custom resources of the test runners
-# there. Its replicas elect a leader with a Lease in their namespace. The
-# cluster-scoped objects are prefixed with the namespace, so that their names
-# do not clash with those of other components.
+# there. Its replicas elect a leader with a Lease in their namespace. The names
+# of the cluster-scoped objects start with the namespace, so that they do not
+# conflict with the names of other components.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -136,11 +136,11 @@ subjects:
 # The custom resources of the Kubernetes-native test runners, such as the
 # Certifications of NVCRE. Their kinds come from the ValidationTests, so the
 # chart cannot list them. A test runner adds a ClusterRole with the label of
-# the aggregation rule, which gives get, list, watch, create and delete on its
-# custom resource. The RoleBinding below gives these rules to the lifecycle
-# controller in its namespace only. The control plane fills in the rules, so
-# the chart does not set them: a chart that sets them conflicts with the
-# control plane when it is applied again.
+# the aggregation rule. That ClusterRole gives get, list, watch, create and
+# delete on its custom resource. The RoleBinding below gives these rules to the
+# lifecycle controller in its namespace only. The control plane fills in the
+# rules, so the chart does not set them. Otherwise, each new apply of the chart
+# conflicts with the control plane.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:

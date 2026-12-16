@@ -1,9 +1,8 @@
 package controller
 
-// This file is the quarantine of the fault-quarantine of NVSentinel: step 2 of the pass of Kubernetes mode
-// (nodestore_loop.go), and the decision code that it shares with database mode (reconciler.go). The quarantine
-// annotations of the Node are gone: the status of the Incident records the quarantine, and the open failures of the
-// Incident are the faults of the session.
+// This file starts and grows the quarantine of a node. It ports step 2 of the pass of fault-quarantine in Kubernetes
+// mode (nodestore_loop.go), and the decisions of reconciler.go. The status of the Incident records the quarantine in
+// place of the quarantine annotations of the Node.
 
 import (
 	"cmp"
@@ -26,7 +25,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ruleset"
 )
 
-// keyValTaint represents a taint key-value pair used for deduplication and priority tracking
+// keyValTaint is the key and the value of a rule taint. selectRuleTaint keeps one effect for each pair.
 type keyValTaint struct {
 	Key   string
 	Value string
@@ -35,125 +34,77 @@ type keyValTaint struct {
 // selectedTaint is the effect of a taint, with the priority and the order of the rule set that set it.
 type selectedTaint struct {
 	Effect   string
-	Priority int
-	Order    int
+	Priority int32
+	Order    int32
 }
 
-// keyEffectTaint identifies a node taint the way the API server does: a node holds at most one taint per key and
+// keyEffectTaint identifies a taint of a node as the API server does: a node has at most one taint for each key and
 // effect.
 type keyEffectTaint struct {
 	Key    string
 	Effect string
 }
 
+// selectedLabel is the value of a label, with the priority and the order of the rule set that set it.
 type selectedLabel struct {
 	Value    string
-	Priority int
-	Order    int
+	Priority int32
+	Order    int32
 }
 
-// sessionActionUpdate holds the taints, the cordon and the labels of a quarantine.
-// evaluateSessionActions returns what the rule sets of a failure require, and buildSessionActionUpdate narrows it to
-// what the quarantine does not have yet.
+// sessionActionUpdate holds the taints, the cordon and the labels of a quarantine. evaluateSessionActions returns what
+// the rule sets of a failure require, and buildSessionActionUpdate keeps what the quarantine does not have yet.
 type sessionActionUpdate struct {
 	taints []v1alpha1.AppliedTaint
 	cordon bool
-	// cordonPreExisting is true when the node is already cordoned. Only buildSessionActionUpdate sets it.
+	// cordonPreExisting is true when the node already has a cordon. Only buildSessionActionUpdate sets it.
 	cordonPreExisting bool
 	// appliedLabels holds the rule labels that the rule sets select.
 	appliedLabels []v1alpha1.AppliedLabel
-	// matched are the names of the rule sets that matched. Only evaluateSessionActions sets it.
+	// matched holds the names of the rule sets that match. Only evaluateSessionActions sets it.
 	matched []string
 }
 
-// match is an open failure that a rule set matches, with the actions of the rule sets that match it, and the tests of
-// the rules of the RemediationPolicies that match it.
+// match is an open failure that a rule set matches. It holds the actions of the rule sets that match the failure, and
+// the tests of the RemediationPolicy rules that match it.
 type match struct {
 	entry   *v1alpha1.IncidentEntry
 	actions sessionActionUpdate
 	tests   []string
 }
 
-// maxTests is the most tests of a quarantine, and of a ValidationRequest.
+// maxTests is the maximum number of tests of a quarantine, and of a ValidationRequest.
 const maxTests = 16
 
 // quarantineIncident runs a pass of Kubernetes mode for one Incident. Step 1 ends the quarantine of a Node that is
-// gone, or that someone else uncordoned or untainted. Step 2 evaluates the rule sets for each open failure, and applies
-// to the Node what they require that the quarantine does not have yet. As in Kubernetes mode, the Node comes first and
-// the record second: the pass ends with one write, which records the quarantine in the status of the Incident with the
-// condition Quarantined. A failure that a rule set matches quarantines the node even when the rule sets apply nothing
-// to it, as fault-quarantine quarantines a node whose only taint it drops. A failure that no rule set matches records
-// Quarantined False with the reason Stopped. Step 3 releases the node of a resolved Incident (see release.go). The
-// stage does not delete the Incident after the release: the TTL controller of the router does. A pass that finds no
-// work to do writes nothing.
+// gone, or that someone else uncordoned or untainted. Step 2 applies to the Node the actions of the rule sets that
+// match the open failures. Step 3 releases the node of a resolved Incident. A pass writes the Incident at most once,
+// and a pass with no work writes nothing.
 //
 // The finalizer of the stage keeps the Incident until its quarantine ends. A pass adds it before the first change of
-// the Node, and removes it when no quarantine holds the node. Each is the one write of its pass.
+// the Node, and removes it when no quarantine holds the node. The TTL controller of the router deletes the Incident.
 func (r *Reconciler) quarantineIncident(ctx context.Context, incident *v1alpha1.Incident) error {
-	logger := klog.FromContext(ctx)
-	resolved := v1alpha1.IncidentResolved(&incident.Spec)
-
-	if released(incident) {
-		if resolved {
-			logger.V(4).Info("The quarantine of the node was released")
-
-			return r.dropFinalizer(ctx, incident)
-		}
-
-		// A failure after the release starts the quarantine again, on an Incident that keeps the drain, the
-		// remediation and the revalidation of the earlier failures.
-		logger.Info("A failure of the node is open after the release of its quarantine", "node", incident.Name)
+	if done, err := r.passAfterEnd(ctx, incident); done {
+		return err
 	}
 
-	if ended(incident) {
-		// Someone else ended the quarantine, or its Node is gone. The failures that are open do not quarantine the
-		// node again: the quarantine stays ended until the Incident is resolved, as a release. A failure after that
-		// quarantines the node again. After the deletion of the Node, the end waits until the remediation stage
-		// records the end of its remediation and of its revalidation: the stage deletes their requests when it reads
-		// NodeDeleted.
-		if resolved && !requestsInFlight(incident) {
-			return r.recordQuarantineCondition(ctx, incident, metav1.ConditionFalse, v1alpha1.ReasonUnquarantined,
-				"The failures of the node are resolved, after "+v1alpha1.QuarantineEnd(incident.Status.Conditions))
-		}
-
-		logger.V(4).Info("The quarantine of the node ended", "reason",
-			v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionQuarantined))
-
-		return r.dropFinalizer(ctx, incident)
-	}
-
-	node, live, err := r.nodeForPass(ctx, incident.Name)
+	node, live, err := r.nodeOfIncident(ctx, incident)
 	if err != nil {
 		return err
 	}
 
-	// Step 1: the Node of the quarantine is gone, or someone created a new Node with its name. The quarantine ends,
-	// with no change to a Node, as the annotations of the quarantine go with the Node in fault-quarantine. The cache
-	// can still hold the earlier Node after the stage read the new one, so another UID is checked on the API server.
-	if gone := nodeGone(incident, node); gone == "replaced" && !live {
-		if node, err = r.nodes.GetNodeDirect(ctx, incident.Name); err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("failed to read node %s: %w", incident.Name, err)
-		}
-
-		if apierrors.IsNotFound(err) {
-			node = nil
-		}
-
-		live = true
-	}
-
+	// Step 1 ends the quarantine of a Node that is gone, and changes no Node.
 	if gone := nodeGone(incident, node); gone != "" {
 		return r.endForDeletedNode(ctx, incident, gone)
 	}
 
-	holds := v1alpha1.QuarantineHolds(incident.Status.Conditions)
-	if node == nil || (incident.DeletionTimestamp != nil && !holds) {
-		// No Node to quarantine, or a deleted Incident with no quarantine: no quarantine starts.
+	// With no Node, or for a deleted Incident with no quarantine, no quarantine starts.
+	if node == nil || (incident.DeletionTimestamp != nil && !v1alpha1.QuarantineHolds(incident.Status.Conditions)) {
 		return r.dropFinalizer(ctx, incident)
 	}
 
-	// Step 1: an uncordon or an untaint by someone else ends the quarantine. The Node comes from nodeForPass, which
-	// does not lag a write of this stage.
+	// Step 1 also ends a quarantine that someone else uncordoned or untainted. nodeForPass returns a Node with each
+	// write of this stage, so a lag of the cache does not look like such a change.
 	lost, err := r.manualChange(ctx, incident, node)
 	if err != nil {
 		return err
@@ -163,57 +114,153 @@ func (r *Reconciler) quarantineIncident(ctx context.Context, incident *v1alpha1.
 		return r.cancelQuarantine(ctx, incident, lost)
 	}
 
+	return r.applyRuleSets(ctx, incident, node, live)
+}
+
+// passAfterEnd runs the pass of an Incident whose quarantine ended, and reports whether the pass ends there. After a
+// release, a new failure starts a new quarantine. A quarantine that ended before its release stays ended while a
+// failure is open. It becomes a release when no failure is open.
+func (r *Reconciler) passAfterEnd(ctx context.Context, incident *v1alpha1.Incident) (bool, error) {
+	logger := klog.FromContext(ctx)
+	resolved := v1alpha1.IncidentResolved(&incident.Spec)
+
+	if released(incident) {
+		if resolved {
+			logger.V(4).Info("The quarantine of the node was released")
+
+			return true, r.dropFinalizer(ctx, incident)
+		}
+
+		// A failure after the release starts a new quarantine. The Incident keeps the drain, the remediation and the
+		// revalidation of the earlier failures.
+		logger.Info("A failure of the node is open after the release of its quarantine", "node", incident.Name)
+	}
+
+	if !ended(incident) {
+		return false, nil
+	}
+
+	// After the deletion of the Node, the release waits until the remediation stage records the end of its requests.
+	if resolved && !requestsInFlight(incident) {
+		return true, r.recordQuarantineCondition(ctx, incident, metav1.ConditionFalse, v1alpha1.ReasonUnquarantined,
+			"The failures of the node are resolved, after "+v1alpha1.QuarantineEnd(incident.Status.Conditions))
+	}
+
+	logger.V(4).Info("The quarantine of the node ended", "reason",
+		v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionQuarantined))
+
+	return true, r.dropFinalizer(ctx, incident)
+}
+
+// nodeOfIncident returns the Node of the Incident, as nodeForPass does. The cache can still have the earlier Node after
+// someone created a new Node with the name. Thus it reads a Node with another UID again from the API server.
+func (r *Reconciler) nodeOfIncident(ctx context.Context, incident *v1alpha1.Incident) (*v1.Node, bool, error) {
+	node, live, err := r.nodeForPass(ctx, incident.Name)
+	if err != nil {
+		return nil, false, err
+	}
+
+	if live || nodeGone(incident, node) != nodeReplaced {
+		return node, live, nil
+	}
+
+	node, err = r.nodes.GetNodeDirect(ctx, incident.Name)
+	if apierrors.IsNotFound(err) {
+		return nil, true, nil
+	}
+
+	if err != nil {
+		return nil, true, fmt.Errorf("failed to read node %s: %w", incident.Name, err)
+	}
+
+	return node, true, nil
+}
+
+// applyRuleSets runs step 2 of a pass: it applies to the Node the actions of the rule sets that match the open
+// failures. A pass with no change goes on with endPassWithNoChange.
+func (r *Reconciler) applyRuleSets(ctx context.Context, incident *v1alpha1.Incident, node *v1.Node, live bool) error {
 	matches, err := r.matchActions(ctx, incident, node)
 	if err != nil {
 		return err
 	}
 
-	recorded := incident.Status.Quarantine
-
-	q, changed := r.applyMatches(ctx, node, recorded, matches)
-	if changed && !live {
-		// Every decision outside a Node update uses one snapshot of the Node from the API server, as the plan of a
-		// pass does. The rules read the Node from the cache in any case, so the matches stay.
-		if node, err = r.nodes.GetNodeDirect(ctx, incident.Name); apierrors.IsNotFound(err) {
-			return nil
-		} else if err != nil {
-			return fmt.Errorf("failed to read node %s: %w", incident.Name, err)
-		}
-
-		q, changed = r.applyMatches(ctx, node, recorded, matches)
+	q, node, changed, err := r.planQuarantine(ctx, incident, node, live, matches)
+	if err != nil || node == nil {
+		return err
 	}
 
 	if !changed {
-		logger.V(4).Info("No quarantine to apply", "matches", len(matches))
-
-		if !holds {
-			if controllerutil.ContainsFinalizer(incident, v1alpha1.QuarantineFinalizer) {
-				return r.dropFinalizer(ctx, incident)
-			}
-
-			return r.recordStopped(ctx, incident)
-		}
-
-		return r.releaseOrResume(ctx, incident, node)
+		return r.endPassWithNoChange(ctx, incident, node, len(matches))
 	}
 
-	// Step 2 waits while a circuit breaker is tripped. The breakers count a new quarantine, and a quarantine that gets
-	// the cordon, before the update of the Node, as fault-quarantine does (startOnNode and joinOnNode).
+	// Step 2 waits while a circuit breaker is TRIPPED.
 	if stop, err := r.breakerStops(ctx); stop {
 		return err
 	}
 
-	// The finalizer comes before the first change of the Node, so that no deleted Incident leaves its quarantine on
-	// the Node. The next pass applies the quarantine.
+	// The finalizer comes before the first change of the Node, so a deleted Incident leaves no quarantine on the Node.
+	// The next pass applies the quarantine.
 	if !controllerutil.ContainsFinalizer(incident, v1alpha1.QuarantineFinalizer) {
 		return r.addFinalizer(ctx, incident)
 	}
 
-	if recorded == nil || (q.Cordoned && !recorded.Cordoned) {
+	return r.writeQuarantine(ctx, incident, node, matches, q)
+}
+
+// planQuarantine returns the quarantine of the matches, its Node, and whether the quarantine differs from the recorded
+// one. A change of a quarantine needs a snapshot of the Node from the API server, as in fault-quarantine. Thus for a
+// Node of the cache, it reads the Node again and decides again. It returns a nil Node when the Node is gone.
+func (r *Reconciler) planQuarantine(ctx context.Context, incident *v1alpha1.Incident, node *v1.Node, live bool,
+	matches []match) (*v1alpha1.QuarantineStatus, *v1.Node, bool, error) {
+	recorded := incident.Status.Quarantine
+
+	q, changed := r.applyMatches(ctx, node, recorded, matches)
+	if !changed || live {
+		return q, node, changed, nil
+	}
+
+	// The rules read the Node from the cache in any case, so the matches stay.
+	node, err := r.nodes.GetNodeDirect(ctx, incident.Name)
+	if apierrors.IsNotFound(err) {
+		return nil, nil, false, nil
+	}
+
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("failed to read node %s: %w", incident.Name, err)
+	}
+
+	q, changed = r.applyMatches(ctx, node, recorded, matches)
+
+	return q, node, changed, nil
+}
+
+// endPassWithNoChange ends a pass whose quarantine does not change. A quarantine that holds goes on with
+// releaseOrResume. With no quarantine, the pass removes the finalizer, or records that no rule set matches.
+func (r *Reconciler) endPassWithNoChange(ctx context.Context, incident *v1alpha1.Incident, node *v1.Node,
+	matches int) error {
+	klog.FromContext(ctx).V(4).Info("No quarantine to apply", "matches", matches)
+
+	if v1alpha1.QuarantineHolds(incident.Status.Conditions) {
+		return r.releaseOrResume(ctx, incident, node)
+	}
+
+	if controllerutil.ContainsFinalizer(incident, v1alpha1.QuarantineFinalizer) {
+		return r.dropFinalizer(ctx, incident)
+	}
+
+	return r.recordStopped(ctx, incident)
+}
+
+// writeQuarantine applies the quarantine q to the Node, and then records it with the condition Quarantined True. The
+// circuit breakers count a new quarantine, and a quarantine that gets the cordon, before the Node update. It ports
+// startOnNode and joinOnNode of fault-quarantine.
+func (r *Reconciler) writeQuarantine(ctx context.Context, incident *v1alpha1.Incident, node *v1.Node, matches []match,
+	q *v1alpha1.QuarantineStatus) error {
+	if recorded := incident.Status.Quarantine; recorded == nil || (q.Cordoned && !recorded.Cordoned) {
 		r.recordCordonEvent(node.Name)
 	}
 
-	err = r.nodes.UpdateNode(WithNodeUID(ctx, node.UID), node.Name, func(n *v1.Node) error {
+	err := r.nodes.UpdateNode(WithNodeUID(ctx, node.UID), node.Name, func(n *v1.Node) error {
 		return nodequarantine.Apply(ctx, n, q)
 	})
 	if err != nil {
@@ -225,15 +272,15 @@ func (r *Reconciler) quarantineIncident(ctx context.Context, incident *v1alpha1.
 		return fmt.Errorf("failed to record the quarantine of node %s: %w", node.Name, err)
 	}
 
-	logger.V(2).Info("Quarantined node", "node", node.Name, "cordoned", q.Cordoned,
+	klog.FromContext(ctx).V(2).Info("Quarantined node", "node", node.Name, "cordoned", q.Cordoned,
 		"cordonPreExisting", q.CordonPreExisting, "taints", len(q.Taints), "labels", len(q.Labels),
 		"message", condition.Message)
 
 	return nil
 }
 
-// recordStopped records Quarantined False with the reason Stopped for an Incident with an open failure that no rule
-// set matches, and no quarantine. A later failure that a rule set matches quarantines the node.
+// recordStopped records the condition Quarantined False with the reason Stopped: no rule set matches an open failure
+// of the Incident. It writes nothing when no failure is open.
 func (r *Reconciler) recordStopped(ctx context.Context, incident *v1alpha1.Incident) error {
 	if !slices.ContainsFunc(incident.Spec.Incidents, func(entry v1alpha1.IncidentEntry) bool {
 		return entry.Status == metav1.ConditionTrue
@@ -272,7 +319,7 @@ func (r *Reconciler) dropFinalizer(ctx context.Context, incident *v1alpha1.Incid
 }
 
 // nodeForPass returns the Node from the cache. It reads a Node that the cache does not have yet, such as a new Node,
-// from the API server. live reports that read. It returns nil and no error for a Node that is gone.
+// from the API server, and then live is true. It returns a nil Node and no error when the Node is gone.
 func (r *Reconciler) nodeForPass(ctx context.Context, name string) (node *v1.Node, live bool, err error) {
 	node, err = r.nodes.GetNode(ctx, name)
 	if err == nil {
@@ -299,7 +346,7 @@ func (r *Reconciler) nodeForPass(ctx context.Context, name string) (node *v1.Nod
 
 // matchActions evaluates the rule sets for each open failure of the Incident, and returns the failures that a rule set
 // matches, with their actions. It returns an error that a retry can fix before any update, so a later pass applies
-// every action of the failure together.
+// all the actions of the failure together.
 func (r *Reconciler) matchActions(ctx context.Context, incident *v1alpha1.Incident, node *v1.Node) ([]match, error) {
 	var matches []match
 
@@ -315,8 +362,7 @@ func (r *Reconciler) matchActions(ctx context.Context, incident *v1alpha1.Incide
 		}
 
 		if len(actions.matched) > 0 {
-			// Only a failure that joins the quarantine adds tests, as an event that changes the quarantine
-			// annotation adds its tests to the validation annotation in fault-quarantine.
+			// Only a failure that joins the quarantine adds tests.
 			matches = append(matches, match{entry: entry, actions: actions, tests: r.tests.Matched(ctx, entry, node)})
 		}
 	}
@@ -324,11 +370,10 @@ func (r *Reconciler) matchActions(ctx context.Context, incident *v1alpha1.Incide
 	return matches, nil
 }
 
-// applyMatches adds the actions and the tests of the matching failures to the recorded quarantine, in the order of the
-// Incident. On a node with no quarantine, the first failure starts the quarantine, and each other failure joins it. A
-// quarantine records the UID of its Node, so a new quarantine differs from no quarantine even when its rule sets apply
-// nothing to the node. It returns the quarantine, and whether it differs from the recorded one. node can come from the
-// informer cache, so it must not be modified.
+// applyMatches adds the actions and the tests of the matches to the recorded quarantine, in the order of the Incident.
+// It returns the quarantine, and whether it differs from the recorded one. A new quarantine records the UID of its
+// Node, so it differs from no quarantine even when it applies nothing to the node. node can come from the informer
+// cache, so applyMatches does not change it.
 func (r *Reconciler) applyMatches(
 	ctx context.Context, node *v1.Node, recorded *v1alpha1.QuarantineStatus, matches []match,
 ) (*v1alpha1.QuarantineStatus, bool) {
@@ -360,10 +405,9 @@ func (r *Reconciler) applyMatches(
 	return q, !equality.Semantic.DeepEqual(before, q)
 }
 
-// mergeTests adds the tests of a failure to the tests of a quarantine, each once and in order, and keeps the first
-// maxTests (FetchValidationTestsFromQuarantineSession of fault-quarantine, which computes a unique and sorted list of
-// tests across the events of a quarantine session, and keeps the tests of the newest 10 events). A test stays after
-// its failure is resolved.
+// mergeTests adds the tests of a failure to the tests of a quarantine. It keeps each test once, sorts the tests, and
+// keeps the first maxTests. A test stays after its failure ends. It ports
+// FetchValidationTestsFromQuarantineSession of fault-quarantine.
 func mergeTests(kept, added []string) []string {
 	tests := slices.Clone(kept)
 
@@ -404,9 +448,9 @@ func quarantineMessage(matches []match, q *v1alpha1.QuarantineStatus) string {
 	return message
 }
 
-// releaseOrResume ends a pass with no quarantine to apply. While the quarantine holds, a resolved Incident goes to step
-// 3, the release. A paused release whose Incident has an open failure again resumes the quarantine: the condition
-// Quarantined is True again. Both wait while a circuit breaker is tripped, as steps 2 and 3 of fault-quarantine do.
+// releaseOrResume ends a pass with no change to a quarantine that holds. A resolved Incident goes to step 3, the
+// release. A paused release resumes the quarantine when a failure opens again: the condition Quarantined becomes True
+// again. Both wait while a circuit breaker is TRIPPED, as steps 2 and 3 of fault-quarantine do.
 func (r *Reconciler) releaseOrResume(ctx context.Context, incident *v1alpha1.Incident, node *v1.Node) error {
 	if !v1alpha1.QuarantineHolds(incident.Status.Conditions) {
 		return nil
@@ -442,9 +486,9 @@ func quarantineCondition(incident *v1alpha1.Incident, status metav1.ConditionSta
 	return v1alpha1.StageCondition(incident, v1alpha1.ConditionQuarantined, status, reason, message)
 }
 
-// selectRuleLabel keeps for the key of candidate the value of the rule set with the highest priority, and for equal
-// priorities, of the later rule set (selectRuleLabel of fault-quarantine).
-func selectRuleLabel(selected map[string]selectedLabel, candidate v1alpha1.QuarantineLabel, priority, order int) {
+// selectRuleLabel keeps for the key of candidate the value of the rule set with the highest priority. For equal
+// priorities, the later rule set wins. It ports selectRuleLabel of fault-quarantine.
+func selectRuleLabel(selected map[string]selectedLabel, candidate v1alpha1.QuarantineLabel, priority, order int32) {
 	current, exists := selected[candidate.Key]
 	if exists && (current.Priority > priority || (current.Priority == priority && current.Order > order)) {
 		return
@@ -453,9 +497,9 @@ func selectRuleLabel(selected map[string]selectedLabel, candidate v1alpha1.Quara
 	selected[candidate.Key] = selectedLabel{Value: candidate.Value, Priority: priority, Order: order}
 }
 
-// selectRuleTaint keeps for the key and the value of candidate the effect of the rule set with the highest priority,
-// and for equal priorities, of the later rule set, as for labels (updateTaintMaps of fault-quarantine).
-func selectRuleTaint(selected map[keyValTaint]selectedTaint, candidate v1.Taint, priority, order int) {
+// selectRuleTaint keeps for the key and the value of candidate the effect of the rule set with the highest priority.
+// For equal priorities, the later rule set wins. It ports updateTaintMaps of fault-quarantine.
+func selectRuleTaint(selected map[keyValTaint]selectedTaint, candidate v1.Taint, priority, order int32) {
 	keyVal := keyValTaint{Key: candidate.Key, Value: candidate.Value}
 
 	current, exists := selected[keyVal]
@@ -466,13 +510,9 @@ func selectRuleTaint(selected map[keyValTaint]selectedTaint, candidate v1.Taint,
 	selected[keyVal] = selectedTaint{Effect: string(candidate.Effect), Priority: priority, Order: order}
 }
 
-// reconcileTaintsWithNode reconciles the taints to apply with the node's current taints and returns the
-// set to apply. Both the start of a quarantine and a later failure that joins it use it so they stay in sync:
-//   - A taint already on the node with the same key, value and effect is kept and marked PreExisting, so
-//     the session-end release leaves it in place.
-//   - A taint whose key and effect are already on the node with a different value is dropped with a
-//     warning, so applyTaints does not overwrite an operator's own taint and removeTaints does not
-//     delete it at unquarantine.
+// reconcileTaintsWithNode returns the taints of desired to apply to node. A taint that the node already has gets
+// PreExisting, so the release keeps it. It drops a taint whose key and effect the node has with another value. Thus
+// the quarantine does not change or remove the taint of someone else.
 func reconcileTaintsWithNode(
 	ctx context.Context, node *v1.Node, desired []v1alpha1.AppliedTaint,
 ) []v1alpha1.AppliedTaint {
@@ -501,10 +541,10 @@ func reconcileTaintsWithNode(
 	return taints
 }
 
-// evaluateSessionActions evaluates every rule set against the failure and returns the actions of the ones that match
-// (evaluateRulesets and handleSuccessfulRuleEvaluation of fault-quarantine): the cordon of any of them, and for each
-// taint and each label, the value of the rule set with the highest priority, and for equal priorities, of the later
-// rule set. A rule set that cannot be evaluated does not match, and its error is returned.
+// evaluateSessionActions evaluates each rule set against the failure, and returns the actions of the rule sets that
+// match. The cordon of any of them applies. For each taint and each label, selectRuleTaint and selectRuleLabel keep
+// the rule set with the highest priority. A rule set that fails to evaluate does not match, and the method returns its
+// error. It ports evaluateRulesets of fault-quarantine.
 func (r *Reconciler) evaluateSessionActions(ctx context.Context, input ruleset.Input) (sessionActionUpdate, error) {
 	matching, evaluationErr := r.ruleSets.Matching(input)
 	if evaluationErr != nil {
@@ -545,8 +585,8 @@ func (r *Reconciler) evaluateSessionActions(ctx context.Context, input ruleset.I
 		required.appliedLabels = append(required.appliedLabels, v1alpha1.AppliedLabel{
 			Key:      key,
 			Value:    selected.Value,
-			Priority: int32(selected.Priority),
-			Order:    int32(selected.Order),
+			Priority: selected.Priority,
+			Order:    selected.Order,
 		})
 	}
 
@@ -556,7 +596,7 @@ func (r *Reconciler) evaluateSessionActions(ctx context.Context, input ruleset.I
 }
 
 // buildSessionActionUpdate returns the required actions that the quarantine q does not have yet. node can come from
-// the informer cache, so it must not be modified.
+// the informer cache, so the method does not change it.
 func (r *Reconciler) buildSessionActionUpdate(
 	ctx context.Context,
 	node *v1.Node,
@@ -573,10 +613,8 @@ func (r *Reconciler) buildSessionActionUpdate(
 	return update
 }
 
-// sessionTaintsToAdd returns the desired taints whose key and effect the quarantine does not have yet:
-//   - If the node already has the same taint, it is returned marked PreExisting, so the session-end release keeps it.
-//   - If the node has the same key and effect with a different value, it is skipped, so the other value is not
-//     overwritten.
+// sessionTaintsToAdd returns the taints of desired whose key and effect the quarantine q does not have yet. It checks
+// them against the node as reconcileTaintsWithNode does.
 func sessionTaintsToAdd(
 	ctx context.Context,
 	node *v1.Node,
@@ -599,13 +637,11 @@ func sessionTaintsToAdd(
 		notRecorded = append(notRecorded, t)
 	}
 
-	// Reconcile the not-yet-recorded taints with the node the same way the start of a quarantine does.
 	return reconcileTaintsWithNode(ctx, node, notRecorded)
 }
 
-// addSessionCordon adds a cordon to update when the failure's rule sets require one and the quarantine does not
-// cordon the node yet. If the node is already unschedulable, the cordon is marked pre-existing, so the session-end
-// release does not uncordon the node.
+// addSessionCordon adds a cordon to update when the rule sets require one and the quarantine q has no cordon yet. On a
+// node that is already unschedulable, the cordon gets cordonPreExisting, so the release does not uncordon the node.
 func addSessionCordon(
 	node *v1.Node,
 	requiresCordon bool,
@@ -620,8 +656,8 @@ func addSessionCordon(
 	update.cordonPreExisting = node.Spec.Unschedulable
 }
 
-// mergeAppliedTaints merges the taints of a quarantine, as the merge of the applied taints annotation does. It
-// returns them in the order of their keys and effects, so that the status of an unchanged quarantine does not change.
+// mergeAppliedTaints merges the taints of a quarantine by key and effect, and keeps PreExisting from either side. It
+// sorts the taints by key and effect, so the status of a quarantine with no change stays the same.
 func mergeAppliedTaints(existingTaints, incomingTaints []v1alpha1.AppliedTaint) []v1alpha1.AppliedTaint {
 	mergedByKey := make(map[keyEffectTaint]v1alpha1.AppliedTaint, len(existingTaints)+len(incomingTaints))
 	for _, taints := range [][]v1alpha1.AppliedTaint{existingTaints, incomingTaints} {
@@ -647,8 +683,8 @@ func mergeAppliedTaints(existingTaints, incomingTaints []v1alpha1.AppliedTaint) 
 	return mergedTaints
 }
 
-// mergeAppliedLabels merges the labels of a quarantine, as the merge of the applied labels annotation does: a label
-// keeps the value of the rule with the highest priority, and for equal priorities, of the later rule.
+// mergeAppliedLabels merges the labels of a quarantine by key. The label of the rule with the highest priority wins,
+// and for equal priorities, the label of the later rule. It sorts the labels by key.
 func mergeAppliedLabels(existingLabels, incomingLabels []v1alpha1.AppliedLabel) []v1alpha1.AppliedLabel {
 	mergedByKey := make(map[string]v1alpha1.AppliedLabel, len(existingLabels)+len(incomingLabels))
 	for _, label := range existingLabels {

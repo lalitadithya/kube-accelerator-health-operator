@@ -12,35 +12,37 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/celrule"
 )
 
-// ErrRuleKind means a rule kind is not Incident or Node.
+// ErrRuleKind means that a rule kind is not Incident or Node.
 var ErrRuleKind = errors.New("invalid rule kind")
 
-// ErrRuleExpression means a CEL expression does not compile, or does not return a boolean.
+// ErrRuleExpression means that a CEL expression does not compile, or does not return a boolean.
 var ErrRuleExpression = errors.New("invalid rule expression")
 
-// ErrMissingInput means a rule needs the failure or the Node, and the caller did not give it.
+// ErrMissingInput means that a rule needs the failure or the Node, and the caller did not give it.
 var ErrMissingInput = errors.New("missing rule input")
 
 // Input is what the rules of one decision read. An Incident rule reads Entry, one open failure
-// of the Incident, and a Node rule reads Node. The caller gets the Node: the drain stage from
-// its informer. A caller that has no Node waits before it evaluates, so a missing Node is not
-// counted as a rule set error.
+// of the Incident, and a Node rule reads Node. The caller gets the Node, for example the drain
+// stage from its informer. A caller that has no Node waits before it evaluates, so no rule set
+// error comes from a Node that is not there.
 type Input struct {
 	Entry *v1alpha1.IncidentEntry
 	Node  *corev1.Node
 }
 
-// EvaluationError reports the rule set that could not be evaluated. It stops the decision:
-// the rule set could have won, so neither a later rule set nor the default applies.
+// EvaluationError reports the rule set whose evaluation failed. It stops the decision: the
+// rule set could have won, so neither a later rule set nor the default applies.
 type EvaluationError struct {
 	RuleSet string
 	Err     error
 }
 
+// Error returns the message of Err, with the name of the rule set.
 func (e *EvaluationError) Error() string {
 	return fmt.Sprintf("rule set %q: %v", e.RuleSet, e.Err)
 }
 
+// Unwrap returns Err, for errors.Is and errors.As.
 func (e *EvaluationError) Unwrap() error { return e.Err }
 
 // Evaluator holds the rule sets of a stage, compiled and in the order of evaluation.
@@ -128,6 +130,9 @@ func compileRules(list string, rules []v1alpha1.Rule) ([]compiledRule, error) {
 			if err = celrule.CheckBooleanExpression(celrule.NodeVar, rule.Expression); err == nil {
 				out.node, err = celrule.NewNodeRule(rule.Expression)
 			}
+		case v1alpha1.RuleKindPod:
+			// Only the LifecyclePolicies have Pod rules, and they have no rule sets.
+			fallthrough
 		default:
 			return nil, fmt.Errorf("%s.kind: %w: %q", out.path, ErrRuleKind, rule.Kind)
 		}
@@ -153,13 +158,13 @@ func (e *Evaluator[T]) Names() []string {
 	return names
 }
 
-// Evaluate returns the first rule set that matches the input, in the order of Compile.
-// The rule sets after the winner are not evaluated. matched is false when no rule set
+// Evaluate returns the first rule set that matches the input, in the order of Compile. It
+// does not evaluate the rule sets after the winner. matched is false when no rule set
 // matches, and the caller then uses its default.
 //
-// A rule set that cannot be evaluated before the winner stops the decision: Evaluate returns
-// an *EvaluationError that names it, and no winner. The caller does not use the default,
-// logs the error, and tries again. The caller records the result with Observe.
+// A rule set that fails before the winner stops the decision: Evaluate returns an
+// [*EvaluationError] that names it, and no winner. The caller then does not use the default.
+// It logs the error, and tries again.
 func (e *Evaluator[T]) Evaluate(input Input) (winner T, matched bool, err error) {
 	for _, ruleSet := range e.ruleSets {
 		isMatch, matchErr := ruleSet.matches(input)
@@ -176,8 +181,8 @@ func (e *Evaluator[T]) Evaluate(input Input) (winner T, matched bool, err error)
 }
 
 // Matching returns every rule set that matches the input, in the order of Compile, as the
-// validation rule sets of fault-quarantine each add their tests for a failure. A rule set that
-// cannot be evaluated does not match, and its error is returned with the others, for the log.
+// rule set evaluator of fault-quarantine does. A rule set that fails does not match, and its
+// error joins the errors of the others, for the log.
 func (e *Evaluator[T]) Matching(input Input) ([]T, error) {
 	var (
 		matching []T
@@ -200,7 +205,7 @@ func (e *Evaluator[T]) Matching(input Input) ([]T, error) {
 }
 
 // matches evaluates the match list of the rule set. The API allows only one of all and any,
-// and requires at least one rule in it.
+// with at least one rule in it.
 func (r compiledRuleSet[T]) matches(input Input) (bool, error) {
 	if len(r.all) > 0 {
 		return evaluateAll(r.all, input)
@@ -210,7 +215,7 @@ func (r compiledRuleSet[T]) matches(input Input) (bool, error) {
 }
 
 // evaluateAll gives the result of && in CEL, so the order of the rules does not change it.
-// A rule that does not match decides the result, even when another rule fails.
+// A rule that does not match decides the result, also when another rule fails.
 func evaluateAll(rules []compiledRule, input Input) (bool, error) {
 	var firstErr error
 
@@ -234,7 +239,7 @@ func evaluateAll(rules []compiledRule, input Input) (bool, error) {
 }
 
 // evaluateAny gives the result of || in CEL, so the order of the rules does not change it.
-// A rule that matches decides the result, even when another rule fails.
+// A rule that matches decides the result, also when another rule fails.
 func evaluateAny(rules []compiledRule, input Input) (bool, error) {
 	var firstErr error
 

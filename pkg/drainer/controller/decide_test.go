@@ -72,9 +72,8 @@ var _ = Describe("The decision of a drain", func() {
 			[]v1alpha1.EntitySelector(nil), "Draining the node"),
 	)
 
-	// The devices of a drain come from the open failures of the Incident: the drainer has no partialDrainEnabled
-	// switch and no scoped actions. The kinds that the pod device mapper records turn the partial drains on, and the
-	// type of a failure, DeviceFailed or NodeFailed, gives the scope of its recovery.
+	// The drainer has no partialDrainEnabled switch and no scoped actions. The kinds of the pod device mapper turn the
+	// partial drains on, and the type of a failure gives the scope.
 	DescribeTable("come from the open failures of the Incident",
 		func(kinds devices.Kinds, failures []v1alpha1.IncidentEntry, want []v1alpha1.EntitySelector, wantFull bool) {
 			r := &Reconciler{informers: informers.NewInformers(nil, nil, kinds)}
@@ -99,15 +98,13 @@ var _ = Describe("The decision of a drain", func() {
 				Impact: []v1alpha1.Impact{gpuImpact("GPU-0")}}},
 			[]v1alpha1.EntitySelector(nil), true),
 		// NVSentinel: node-drainer/pkg/evaluator/evaluator_integration_test.go: TestDrainScopeFor_VaryingEventShapes_ReturnsEntityAndMatchingScope/unsupported entity type is not usable
-		// The drainer differs on purpose: drainDevices documents that a device of a kind that the pod device mapper
-		// does not record drains the whole node, where NVSentinel retries without a drain.
+		// The drainer differs on purpose: it drains the whole node, where NVSentinel retries with no drain.
 		Entry("a device of a kind that the pod device mapper does not record drains the whole node", gpuKinds(),
 			[]v1alpha1.IncidentEntry{{Type: v1alpha1.IncidentTypeDeviceFailed, Status: metav1.ConditionTrue,
 				Impact: []v1alpha1.Impact{{Selector: v1alpha1.EntitySelector{Kind: "NIC", Match: "eth0"}}}}},
 			[]v1alpha1.EntitySelector(nil), true),
 		// NVSentinel: node-drainer/pkg/evaluator/evaluator_integration_test.go: TestDrainScopeFor_VaryingEventShapes_ReturnsEntityAndMatchingScope/first usable entity wins when mixed
-		// The drainer differs on purpose, as above: the device of the NIC has no pods that the drain can find, so the
-		// drain moves the pods of the whole node.
+		// The drainer differs on purpose: the drain cannot find the pods of the NIC, so it drains the whole node.
 		Entry("a GPU and a device of a kind that the mapper does not record drain the whole node", gpuKinds(),
 			[]v1alpha1.IncidentEntry{{Type: v1alpha1.IncidentTypeDeviceFailed, Status: metav1.ConditionTrue,
 				Impact: []v1alpha1.Impact{
@@ -115,15 +112,15 @@ var _ = Describe("The decision of a drain", func() {
 				}}},
 			[]v1alpha1.EntitySelector(nil), true),
 		// NVSentinel: node-drainer/pkg/evaluator/evaluator_integration_test.go: TestDrainScopeFor_VaryingEventShapes_ReturnsEntityAndMatchingScope/no entities at all
-		// A failure of a device with no device gives no device: the drain of the decision moves the whole node.
+		// The decision then drains the whole node.
 		Entry("a failure of a device that names no device gives no device", gpuKinds(),
 			[]v1alpha1.IncidentEntry{{Type: v1alpha1.IncidentTypeDeviceFailed, Status: metav1.ConditionTrue}},
 			[]v1alpha1.EntitySelector(nil), false),
 	)
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_HeldFaultsThatMustNotDrain_NeverEvict/stop rule set on the state label, with failed writes
-	// The state label of NVSentinel is a label of the quarantine here. The write failures of NVSentinel need an
-	// injection of faults that the specs do not use; the stop must hold in each later pass all the same.
+	// The state label of NVSentinel is a label of the quarantine. The specs inject no write failures, but the stop must
+	// hold in each later pass.
 	It("stops the drain when a stop rule set matches, and no later pass moves a pod", func(ctx SpecContext) {
 		policy := createPolicy(ctx, v1alpha1.DrainRule{Name: "stop", Priority: 10, Match: nodeMatch(stateLabelStop)},
 			drainRule(v1alpha1.PodPolicy{Mode: v1alpha1.DrainModeEvict}))
@@ -155,8 +152,8 @@ var _ = Describe("The decision of a drain", func() {
 
 	// NVSentinel: node-drainer/pkg/evaluator/nodestore_test.go: TestEvaluateFault_Faults_DecideWithoutWriting/a stop rule set reads the live Node of the pass, not the cache
 	// NVSentinel: node-drainer/pkg/evaluator/stop_test.go: TestEvaluateEventWithDatabase_StopRule_ReadsLiveNode/label that the cache has not seen yet stops the drain
-	// The drainer reads the Node from its cache, with the quarantine that the Incident records on top: a label that
-	// the quarantine set in the update of the Node that the cache has not seen yet stops the drain.
+	// The drainer applies the quarantine section to the cached Node, so a quarantine label that the cache does not
+	// have yet stops the drain.
 	It("decides on the Node with the labels of the quarantine, which the cache can lag", func(ctx SpecContext) {
 		policy := createPolicy(ctx, v1alpha1.DrainRule{Name: "stop", Match: nodeMatch(stateLabelStop)})
 		node := createNode(ctx, map[string]string{"example.com/state": "healthy"})
@@ -172,8 +169,7 @@ var _ = Describe("The decision of a drain", func() {
 	})
 
 	// NVSentinel: node-drainer/pkg/evaluator/stop_test.go: TestEvaluateEventWithDatabase_StopRule_KeepsPartialScope
-	// The drainer differs on purpose: decideDrain records only the rule set of a stop, because no drain runs, and no
-	// stage reads the devices of a drain that did not run.
+	// The drainer differs on purpose: no drain runs, and no stage reads the devices of a stop.
 	It("records only the rule set of a stop of a partial drain", func(ctx SpecContext) {
 		policy := createPolicy(ctx, v1alpha1.DrainRule{Name: "partial-stop", Match: nodeMatch("true")})
 		node := createNode(ctx, nil)
@@ -313,12 +309,9 @@ var _ = Describe("The decision of a drain", func() {
 	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_HealthyNodes_NeverEvictOrWrite/object of an earlier Node with the same name
-	// BUG: drainNode does not compare the UID of the Node with status.quarantine.nodeUID. While the quarantine
-	// stage has not yet recorded NodeDeleted for a Node that someone created again with the same name, the drainer
-	// decides the drain of the new Node, and its next pass evicts the pods of the new Node, which no quarantine holds.
-	// NVSentinel never acts for a node whose object belongs to an earlier Node (AGENTS.md rule 8). The fix: drainNode
-	// waits, as for a Node that the cache does not have, when the UID of the Node differs from the nodeUID of the
-	// quarantine.
+	// BUG: drainNode does not compare the UID of the Node with status.quarantine.nodeUID. Before the quarantine stage
+	// records NodeDeleted, the drainer drains a new Node with the same name, which no quarantine holds. The fix:
+	// drainNode waits when the UIDs differ, as for a Node that the cache does not have.
 	PIt("is not made for a new Node with the name of the Incident", func(ctx SpecContext) {
 		evictPolicy(ctx)
 		node := createNode(ctx, nil)
@@ -338,8 +331,8 @@ var _ = Describe("The decision of a drain", func() {
 	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreDrain_WriteLosesToAnotherSection_RecordsAfterTheRequeue
-	// The drainer applies its section with server-side apply and no resourceVersion: a write of the section of
-	// another stage since the read of the pass does not refuse the decision, and both sections stay.
+	// The drainer applies its section with server-side apply and no resourceVersion, so a write of another stage does
+	// not refuse the decision.
 	It("is recorded although another stage wrote its section after the read of the pass", func(ctx SpecContext) {
 		ruleSet := evictPolicy(ctx)
 		node := createNode(ctx, nil)
@@ -363,8 +356,8 @@ var _ = Describe("The decision of a drain", func() {
 	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_RecordWriteFails_NeverEvicts
-	// The API server refuses the decision for real: the drain section holds at most 64 devices, and the Incident has
-	// 65 failed GPUs. When a failure is resolved, the decision fits, and the drainer records it, then evicts.
+	// The drain section holds at most 64 devices, so the API server refuses a decision with 65 failed GPUs. With one
+	// GPU less, the decision fits.
 	It("moves no pod while the API server refuses the decision", func(ctx SpecContext) {
 		evictPolicy(ctx)
 		node := createNode(ctx, nil)

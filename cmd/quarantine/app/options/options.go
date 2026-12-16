@@ -1,4 +1,4 @@
-// Package options contains flags and options for initializing the quarantine
+// Package options holds the flags and the options of the quarantine
 // controller.
 package options
 
@@ -15,16 +15,16 @@ import (
 	logsapi "k8s.io/component-base/logs/api/v1"
 )
 
-// Options runs a quarantine controller.
+// Options holds the options of the quarantine controller.
 type Options struct {
 	Logs *logsapi.LoggingConfiguration
 
-	// FeatureGate holds the feature gates of the controller. Only the logging
-	// gates of component-base are registered yet.
+	// FeatureGate holds the feature gates of the controller. It has only the
+	// logging gates of component-base.
 	FeatureGate featuregate.MutableVersionedFeatureGate
 
-	// Kubeconfig is the kubeconfig file of the cluster of the Incidents. Empty
-	// uses the in-cluster configuration.
+	// Kubeconfig is the kubeconfig file of the cluster of the Incidents. An
+	// empty value uses the in-cluster configuration.
 	Kubeconfig string
 	// KubeAPIQPS and KubeAPIBurst limit the requests of the controller to the
 	// API server.
@@ -42,7 +42,7 @@ type Options struct {
 	LeaderElection componentbaseconfig.LeaderElectionConfiguration
 }
 
-// NewOptions creates a new Options object with default parameters
+// NewOptions returns the Options with the default values.
 func NewOptions() *Options {
 	featureGate := featuregate.NewFeatureGate()
 	utilruntime.Must(logsapi.AddFeatureGates(featureGate))
@@ -54,7 +54,7 @@ func NewOptions() *Options {
 		KubeAPIBurst:           30,
 		MetricsBindAddress:     ":8080",
 		HealthProbeBindAddress: ":8081",
-		// The defaults of the leader election of the core components.
+		// The leader election has the defaults of the core components.
 		LeaderElection: componentbaseconfig.LeaderElectionConfiguration{
 			LeaderElect:   true,
 			LeaseDuration: metav1.Duration{Duration: 15 * time.Second},
@@ -66,14 +66,15 @@ func NewOptions() *Options {
 	}
 }
 
-// Flags returns flags for the quarantine controller by section name
+// Flags returns the flags of the quarantine controller, in named sections.
 func (o *Options) Flags() (fss cliflag.NamedFlagSets) {
 	fs := fss.FlagSet("generic")
 	o.FeatureGate.AddFlag(fs)
 	fs.StringVar(&o.Kubeconfig, "kubeconfig", o.Kubeconfig,
-		"Path to the kubeconfig file of the cluster of the Incidents. Empty uses the in-cluster configuration.")
-	fs.Float32Var(&o.KubeAPIQPS, "kube-api-qps", o.KubeAPIQPS, "QPS to use while talking with the API server.")
-	fs.IntVar(&o.KubeAPIBurst, "kube-api-burst", o.KubeAPIBurst, "Burst to use while talking with the API server.")
+		"Path to the kubeconfig file of the cluster of the Incidents. An empty value uses the in-cluster "+
+			"configuration.")
+	fs.Float32Var(&o.KubeAPIQPS, "kube-api-qps", o.KubeAPIQPS, "The QPS limit of the requests to the API server.")
+	fs.IntVar(&o.KubeAPIBurst, "kube-api-burst", o.KubeAPIBurst, "The burst limit of the requests to the API server.")
 
 	fs = fss.FlagSet("serving")
 	fs.StringVar(&o.MetricsBindAddress, "metrics-bind-address", o.MetricsBindAddress,

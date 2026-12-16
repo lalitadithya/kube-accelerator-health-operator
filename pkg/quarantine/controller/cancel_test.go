@@ -11,10 +11,8 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 )
 
-// The specs of a quarantine that someone else ends: step 1 of the pass of fault-quarantine. fault-quarantine cancels
-// the session, removes its annotations, and leaves the taints and the labels that are left on the Node. Here the
-// record of the cancel is the condition Quarantined False with the reason Cancelled, with no quarantine section, and
-// the Node keeps what is left of the quarantine.
+// The specs of a quarantine that someone else ends: step 1 of the pass. The record of the cancel is the condition
+// Quarantined False with the reason Cancelled, and no quarantine section.
 
 const (
 	uncordonedMessage = "Someone else uncordoned the node: the quarantine is cancelled"
@@ -30,7 +28,7 @@ func fullRule() v1alpha1.QuarantineRule {
 	return rule
 }
 
-// expectCancelled checks that the quarantine of the Incident was cancelled with the message.
+// expectCancelled checks that the stage cancelled the quarantine of the Incident with the message.
 func expectCancelled(ctx context.Context, name, message string) {
 	GinkgoHelper()
 
@@ -178,9 +176,8 @@ var _ = Describe("A quarantine that someone else ends", func() {
 
 	DescribeTable("does not quarantine the node again for its open failures until the Incident is resolved",
 		func(ctx context.Context, change func(*corev1.Node), message string) {
-			// fault-quarantine quarantines the node again at the next report of a fault. An Incident keeps no
-			// reports: the quarantine stays ended until the Incident is resolved (the condition Quarantined with the
-			// reason Cancelled, and quarantineIncident).
+			// fault-quarantine quarantines the node again at the next report of a fault. An Incident keeps no reports,
+			// so the quarantine stays ended until no failure is open.
 			name := uniqueName("ended")
 			s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), fullRule()))
 			createNode(ctx, name)
@@ -221,8 +218,8 @@ var _ = Describe("A quarantine that someone else ends", func() {
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/cancel_retry_test.go: TestE2E_NewFault_EndsTheEarlierSessionFirst
 	It("does not quarantine the node for a new failure until the Incident is resolved", func(ctx context.Context) {
-		// fault-quarantine starts a new session for a new fault after the cancel. The quarantine of an Incident stays
-		// ended until the Incident is resolved (the condition Quarantined with the reason Cancelled).
+		// fault-quarantine starts a new session for a new fault. The quarantine of an Incident stays ended until no
+		// failure is open.
 		name := uniqueName("new-failure")
 		s := newStage(ctx, quarantinePolicy(uniqueName("gpu"),
 			withPriority(xidRule("xid-rule", fatalCheckMatch("GpuXidError")), 10)))
@@ -284,11 +281,9 @@ var _ = Describe("A quarantine that someone else ends", func() {
 		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_ReCordonBeforeTheRecord_StillCancels
-	// BUG: the pass decides a cancel from the Node that it reads (manualChange and quarantineLost, cancel.go:27 and
-	// cancel.go:90). The watch queues a pass when the Node loses its cordon (queueChangedNode), but nothing keeps that
-	// loss: when someone cordons the node again before the pass, the quarantine goes on as if nobody had uncordoned
-	// it. fault-quarantine keeps what its informer saw in its pending cancellations, and still cancels. Needed: keep
-	// the uncordons and the untaints that the watch sees for an Incident until a pass records the cancel.
+	// BUG: the pass decides a cancel from the Node that it reads (manualChange). When someone cordons the node again
+	// before the pass, the quarantine goes on. fault-quarantine keeps the changes that its informer saw, and still
+	// cancels. Needed: keep the uncordons and the untaints that the watch sees until a pass records the cancel.
 	PIt("is cancelled when someone uncordons the node and cordons it again before the pass", func(ctx context.Context) {
 		name := uniqueName("recordon")
 		s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
@@ -309,9 +304,8 @@ var _ = Describe("A quarantine whose Node is gone", func() {
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreLoop_NodeCreatedAgainBehindTheCache_QuarantinesWhenTheCacheCatchesUp
 	It("ends when someone creates the Node again, and the open failures do not quarantine the new Node",
 		func(ctx context.Context) {
-			// fault-quarantine quarantines the new Node once the cache has it. The quarantine of the Incident ends
-			// with the reason NodeDeleted, and, as after a cancel, the failures that are open do not quarantine the
-			// node again until the Incident is resolved (the condition Quarantined with the reason NodeDeleted).
+			// fault-quarantine quarantines the new Node. Here the quarantine ends with the reason NodeDeleted, and stays
+			// ended until no failure is open, as after a cancel.
 			name := uniqueName("created-again")
 			s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
 			createNode(ctx, name)
@@ -350,7 +344,7 @@ var _ = Describe("A quarantine whose Node is gone", func() {
 		replacement := getNode(ctx, name)
 		lagging.settle(ctx, name)
 
-		// The quarantine ends with the reason NodeDeleted, and then, as the Incident is resolved, Unquarantined.
+		// The quarantine ends with the reason NodeDeleted, and then with Unquarantined, because no failure is open.
 		incident := expectQuarantined(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonUnquarantined)
 		Expect(quarantinedMessage(incident)).To(Equal(
 			"The failures of the node are resolved, after the Node of the quarantine was deleted"))
@@ -362,12 +356,10 @@ var _ = Describe("A quarantine whose Node is gone", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_NodeCreatedAgainDuringAnUpdate_NeverChangesTheNewNode/a join that changes only the annotation
-	// BUG: when a pass changes the quarantine of a Node that it read from the informers, it reads the Node again from
-	// the API server (quarantine.go:174-183), and does not check again that it is the Node of the quarantine
-	// (nodeGone). The Node that someone created again with the name gets the recorded quarantine and the actions of
-	// the failure that joins: UpdateNode checks the UID of the new Node (quarantine.go:216). The next pass records
-	// NodeDeleted "with no change to the new Node", and the new Node keeps the cordon and the taints with no record.
-	// Needed: check nodeGone on the Node of the live read, or give WithNodeUID the NodeUID of the quarantine.
+	// BUG: planQuarantine reads the Node again from the API server, and does not check nodeGone on it. Thus a Node
+	// that someone created again gets the recorded quarantine and the actions of the failure that joins. The next pass
+	// records NodeDeleted, and the new Node keeps the cordon and the taints. Needed: check nodeGone on the live Node,
+	// or give WithNodeUID the NodeUID of the quarantine.
 	PIt("leaves the Node that someone created again when a failure joins while the informers lag",
 		func(ctx context.Context) {
 			name := uniqueName("join-replaced")

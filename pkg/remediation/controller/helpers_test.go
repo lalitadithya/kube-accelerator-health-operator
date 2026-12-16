@@ -83,9 +83,8 @@ func withPriority(rule v1alpha1.RemediationRule, priority int32) v1alpha1.Remedi
 	return rule
 }
 
-// loadPolicies creates a RemediationPolicy with rules, reads the policies as the controller does when it starts, and
-// deletes the policy again: the controller reads the policies only once, and the next spec reads its own. It returns
-// the policies and the name of the policy.
+// loadPolicies creates a RemediationPolicy with rules, and reads the policies as the controller does when it starts.
+// It then deletes the policy, so the next spec reads its own. It returns the policies and the name of the policy.
 func loadPolicies(ctx context.Context, rules ...v1alpha1.RemediationRule) (*evaluator.Policies, string) {
 	name := uniqueName("policy")
 
@@ -223,8 +222,8 @@ func createNode(ctx context.Context, name string, nodeLabels map[string]string) 
 	return node
 }
 
-// createIncident creates the Incident of the node named name with the failures entries, as the router does, and
-// deletes it and its requests after the spec: envtest runs no garbage collector.
+// createIncident creates the Incident of the node named name with entries, as the router does. It deletes the Incident
+// and its requests after the spec, because envtest runs no garbage collector.
 func createIncident(ctx context.Context, name string, entries ...v1alpha1.IncidentEntry) *v1alpha1.Incident {
 	incident := &v1alpha1.Incident{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
@@ -337,8 +336,7 @@ func cachedIncident(ctx context.Context, name string) *v1alpha1.Incident {
 }
 
 // recordQuarantine records the quarantine of the Incident named name, as the quarantine stage does: the condition
-// Quarantined with status and reason, and the quarantine section with the tests that the quarantine kept. The section
-// names the Node of the quarantine, as the quarantine stage records it.
+// Quarantined with status and reason, and the quarantine section with the UID of the Node.
 func recordQuarantine(ctx context.Context, name string, quarantine *v1alpha1.QuarantineStatus,
 	status metav1.ConditionStatus, reason string) {
 	quarantine.NodeUID = types.UID("uid-of-" + name)
@@ -376,8 +374,8 @@ func drain(ctx context.Context, name string, devices ...v1alpha1.EntitySelector)
 	recordDrain(ctx, name, time.Now(), metav1.ConditionTrue, v1alpha1.ReasonSucceeded, devices...)
 }
 
-// synced waits until the cache has the live Incident named name, and the live state of its requests, as the cache
-// has them before the pass that their change queues.
+// synced waits until the cache has the live Incident named name and its live requests, as before the pass that a
+// change queues.
 func synced(ctx context.Context, name string) {
 	waitCached(ctx, &v1alpha1.Incident{}, name)
 	waitCached(ctx, &v1alpha1.RemediationRequest{}, requests.Name(name))
@@ -548,9 +546,8 @@ func remediationSucceeded(ctx context.Context, name string) {
 		requestCondition(v1alpha1.ConditionSucceeded, metav1.ConditionTrue, "Rebooted", "The node rebooted"))
 }
 
-// createRemediationRequest creates the RemediationRequest named name of the action on target, controlled by owner
-// when it is not nil, such as the request of an earlier decision or of another Incident, and deletes it after the
-// spec.
+// createRemediationRequest creates the RemediationRequest named name of action on target, and deletes it after the
+// spec. owner, when it is not nil, controls the request.
 func createRemediationRequest(ctx context.Context, name string, target v1alpha1.EntitySelector, action string,
 	owner *v1alpha1.Incident) *v1alpha1.RemediationRequest {
 	request := &v1alpha1.RemediationRequest{

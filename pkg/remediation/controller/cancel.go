@@ -1,11 +1,10 @@
 package controller
 
-// This file is the end of the remediation and of the revalidation of a node when the session of its quarantine ends
-// while they are in progress (endSession of fault-remediation in Kubernetes mode): someone else ended the quarantine,
-// the Node of the quarantine was deleted, or the quarantine stage released the node. A remediation in progress also
-// ends when the failures of the node are resolved. The stage stops, and records its condition False with the reason
-// Cancelled, so that the Incident says which operation stopped, and why. When the Node was deleted, the stage also
-// deletes its requests, as the garbage collector deletes the requests that a Node owns in NVSentinel.
+// This file cancels a remediation or a revalidation in progress when the quarantine of the node ends. A remediation in
+// progress also stops when the failures of the node are resolved. The stage records its condition False with the
+// reason Cancelled, so the Incident says what stopped and why. When someone deleted the Node, the stage also deletes
+// its requests, as the garbage collector of NVSentinel deletes the requests that a Node owns. It ports endSession of
+// fault-remediation in Kubernetes mode.
 
 import (
 	"context"
@@ -19,12 +18,10 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/revalidation"
 )
 
-// endWithQuarantine records the end of the remediation or of the revalidation that is in progress when the quarantine
-// of the node ends, with the reason Cancelled (endSession of fault-remediation). A remediation in progress and a
-// revalidation in progress are never together, because the revalidation starts after the resolution ended the
-// remediation, so the pass writes at most once. When the Node of the quarantine was deleted, the stage first deletes
-// its RemediationRequest and its ValidationRequest: a new Node with the name of the node must not get their actions or
-// their tests. The quarantine stage waits for the record of the end before it ends the quarantine.
+// endWithQuarantine cancels the remediation or the revalidation in progress when the quarantine of the node ends. The
+// two are never in progress together, because a revalidation starts after the remediation ended, so the pass writes at
+// most once. When someone deleted the Node, the stage first deletes its requests: a new Node with the same name must
+// not get their actions or their tests. The quarantine stage waits for this record (requestsInFlight).
 func (r *Reconciler) endWithQuarantine(ctx context.Context, incident *v1alpha1.Incident) error {
 	why := v1alpha1.QuarantineEnd(incident.Status.Conditions)
 
@@ -45,7 +42,7 @@ func (r *Reconciler) endWithQuarantine(ctx context.Context, incident *v1alpha1.I
 }
 
 // deletedRequests reports which requests of the Incident are gone after deleteRequests: the pass deleted them, or an
-// earlier pass did. Each pass of the same Incident then records the same message.
+// earlier pass did. So each pass of the Incident records the same message.
 type deletedRequests struct {
 	remediation, validation bool
 }
@@ -84,12 +81,10 @@ func (r *Reconciler) deleteRequests(ctx context.Context, incident *v1alpha1.Inci
 	return gone, nil
 }
 
-// cancelRemediation records the end of a remediation that is Pending or InProgress: the condition Remediated False with
-// the reason Cancelled, and the remediation section as it is. why says why it stops, and deleted whether the stage
-// deleted the RemediationRequest after the deletion of the Node. A Pending remediation creates no RemediationRequest,
-// and the stage no longer follows the RemediationRequest of a remediation in progress. The stage deletes the request
-// only after the deletion of the Node, as fault-remediation does not delete its maintenance CR, so a plugin that acts
-// on it is not stopped. It reports whether the remediation was in progress.
+// cancelRemediation records Remediated False with the reason Cancelled for a remediation that is Pending or InProgress,
+// and keeps its section. why is the cause, and deleted reports whether the stage deleted the request. The stage deletes
+// the request only for a deleted Node: as in fault-remediation, a plugin that acts on it can finish. It reports whether
+// a remediation was Pending or InProgress.
 func (r *Reconciler) cancelRemediation(ctx context.Context, incident *v1alpha1.Incident, why string,
 	deleted bool) (bool, error) {
 	remediation := incident.Status.Remediation
@@ -121,11 +116,9 @@ func (r *Reconciler) cancelRemediation(ctx context.Context, incident *v1alpha1.I
 	return true, nil
 }
 
-// cancelRevalidation records the end of a revalidation in progress: the condition Revalidated False with the reason
-// Cancelled, and the revalidation section as it is. why says why it stops, and deleted whether the stage deleted the
-// ValidationRequest after the deletion of the Node. The stage no longer follows the ValidationRequest, and deletes it
-// only after the deletion of the Node. The resolution of the failures does not cancel a revalidation: the revalidation
-// decides the release of the node.
+// cancelRevalidation records Revalidated False with the reason Cancelled for a revalidation in progress, and keeps its
+// section. why and deleted are as in cancelRemediation. The resolution of the failures never cancels a revalidation,
+// because the revalidation decides the release of the node.
 func (r *Reconciler) cancelRevalidation(ctx context.Context, incident *v1alpha1.Incident, why string,
 	deleted bool) error {
 	if v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionRevalidated) != v1alpha1.ReasonInProgress {

@@ -10,21 +10,23 @@ import (
 // with the token of the service account of the pod.
 const inClusterNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
 
-// completedOptions is a private wrapper that enforces a call of Complete() before Run can be invoked.
+// completedOptions is a private wrapper. It makes sure that Complete runs
+// before Run.
 type completedOptions struct {
 	*Options
 }
 
-// CompletedOptions is an Options that Complete has filled in.
+// CompletedOptions is the Options after Complete.
 type CompletedOptions struct {
-	// Embed a private pointer that cannot be instantiated outside of this package.
+	// Only this package can create the private pointer, so a CompletedOptions
+	// comes from Complete.
 	*completedOptions
 }
 
-// Complete sets the defaults of Options that depend on the environment. It is
-// called after the flags are parsed. In a pod, the lease of the leader
-// election and the resources of the validation tests are in the namespace of
-// the pod, unless a flag sets them.
+// Complete sets the defaults of Options that depend on the environment. It
+// runs after cobra parses the flags. In a pod, the lease of the leader election
+// is in the namespace of the pod, unless a flag sets it. The same applies to
+// the resources of the validation tests.
 func (o *Options) Complete(_ context.Context) (CompletedOptions, error) {
 	if o == nil {
 		return CompletedOptions{completedOptions: &completedOptions{}}, nil

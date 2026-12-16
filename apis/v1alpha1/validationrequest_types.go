@@ -6,7 +6,7 @@ import (
 )
 
 // EntityKindNodeGroup is the kind of a node group in an EntitySelector: its
-// match is the label of the nodes of the group, such as rack=rack-10.
+// match is the label of the nodes of the group, such as `rack=rack-10`.
 const EntityKindNodeGroup = "NodeGroup"
 
 // The conditions of a test group of a ValidationRequest, which the plugin of
@@ -18,8 +18,8 @@ const (
 	// it starts.
 	ConditionEnvironmentReady = "EnvironmentReady"
 	// ConditionEnvironmentReleased is True when the plugin released the
-	// environment, after the test pods exited. The core starts no run on an
-	// overlapping target before then.
+	// environment, after the test pods exited. Until then, the core starts no
+	// run on a target that shares nodes with it.
 	ConditionEnvironmentReleased = "EnvironmentReleased"
 )
 
@@ -41,7 +41,7 @@ const (
 	// ValidationTriggerNewNode is the validation of new nodes before they
 	// accept workloads.
 	ValidationTriggerNewNode ValidationTrigger = "NewNode"
-	// ValidationTriggerPeriodic is a run on idle nodes at the cadence of a
+	// ValidationTriggerPeriodic is a run on idle nodes at the interval of a
 	// LifecyclePolicy. Its test pods have a low priority, so that workloads
 	// can preempt them.
 	ValidationTriggerPeriodic ValidationTrigger = "Periodic"
@@ -74,9 +74,9 @@ const (
 	ValidationOutcomePassed ValidationOutcome = "Passed"
 	// ValidationOutcomeFailed is a test that failed.
 	ValidationOutcomeFailed ValidationOutcome = "Failed"
-	// ValidationOutcomeUnknown is a run that could not tell, for example when
-	// the environment was not ready in time, or the test wrote no result. It
-	// never causes a quarantine.
+	// ValidationOutcomeUnknown is a run with no clear result, for example
+	// when the environment was not ready in time, or the test wrote no
+	// result. It never causes a quarantine.
 	ValidationOutcomeUnknown ValidationOutcome = "Unknown"
 	// ValidationOutcomePreempted is a periodic run that a workload preempted.
 	// It never causes a quarantine, and the core runs it again when the
@@ -86,6 +86,8 @@ const (
 
 // ValidationFailureReason is why an attempt of a test group failed.
 // +kubebuilder:validation:Enum=TestFailed;TestTimeout;NodeReadinessViolation;NodeDeleted;BatchMinimumNotMet;EnvironmentNotUsable
+//
+//nolint:lll // kubebuilder marker must stay on one line
 type ValidationFailureReason string
 
 const (
@@ -94,10 +96,10 @@ const (
 	// ValidationFailureTestTimeout is an attempt longer than the timeout of
 	// the test.
 	ValidationFailureTestTimeout ValidationFailureReason = "TestTimeout"
-	// ValidationFailureNodeReadinessViolation is a node that stopped meeting
+	// ValidationFailureNodeReadinessViolation is a node that no longer met
 	// its readiness criteria during the attempt.
 	ValidationFailureNodeReadinessViolation ValidationFailureReason = "NodeReadinessViolation"
-	// ValidationFailureNodeDeleted is a node that was deleted during the
+	// ValidationFailureNodeDeleted is a node that someone deleted during the
 	// attempt.
 	ValidationFailureNodeDeleted ValidationFailureReason = "NodeDeleted"
 	// ValidationFailureBatchMinimumNotMet is a test that could not get the
@@ -118,18 +120,18 @@ const (
 // ValidationRequest runs validation tests on nodes and node groups, and
 // records their outcome. The core creates one when a lifecycle rule triggers,
 // or to revalidate a node before it returns to service. A cluster admin can
-// also create one. Nobody changes the spec after the request is created.
+// also create one. Nobody can change the spec of a request.
 //
 // The core runs each test on its targets in test groups. A test group is one
 // run of a test on a batch of nodes, or on the nodes of a node group. When
 // the test names a plugin, the plugin prepares the environment of each group,
 // and sets the conditions of the group. With fault localization, the core
-// divides a node group that fails into sub-groups, and runs the test on them,
+// divides a node group that fails into sub-groups. It runs the test on them
 // until it finds the node or the group at fault.
 //
-// It is the ValidationRequest of the lifecycle-manager of NVSentinel, with
-// node groups, fault localization, and the outcome of each target from the
-// design document.
+// It is the ValidationRequest of lifecycle-manager of NVSentinel, with node
+// groups, fault localization, and the outcome of each target from the design
+// document.
 type ValidationRequest struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -146,6 +148,8 @@ type ValidationRequest struct {
 // ValidationRequestSpec is the tests to run and their targets.
 // +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec is immutable"
 // +kubebuilder:validation:XValidation:rule="!has(self.localizeBy) || (has(self.localizeFaults) && self.localizeFaults)",message="localizeBy needs localizeFaults"
+//
+//nolint:lll // kubebuilder marker must stay on one line
 type ValidationRequestSpec struct {
 	// Targets are the nodes and the node groups to test.
 	// +kubebuilder:validation:MinItems=1
@@ -162,14 +166,15 @@ type ValidationRequestSpec struct {
 	Tests []string `json:"tests"`
 
 	// Trigger is what caused the request. It tells the plugins how to run the
-	// tests, for example with a low priority for a periodic run.
+	// tests, for example with a low priority for a periodic run. The default
+	// is OnDemand.
 	// +kubebuilder:default=OnDemand
 	// +optional
 	Trigger ValidationTrigger `json:"trigger,omitempty"`
 
 	// PriorityClassName is the PriorityClass of the test pods. The core sets
-	// a low one for periodic runs, so that workloads can preempt the tests,
-	// and a plugin that runs its own workloads applies it too.
+	// a low one for periodic runs, so that workloads can preempt the tests. A
+	// plugin that runs its own workloads applies it too.
 	// +kubebuilder:validation:MaxLength=253
 	// +optional
 	PriorityClassName string `json:"priorityClassName,omitempty"`
@@ -184,10 +189,10 @@ type ValidationRequestSpec struct {
 	// +optional
 	LocalizeFaults bool `json:"localizeFaults,omitempty"`
 
-	// LocalizeBy are the node labels that divide a node group into
-	// sub-groups, one label for each level of nested groups. With no label,
-	// the core divides a group in halves. A plugin can also divide the groups
-	// of its kind.
+	// LocalizeBy are the node label keys that divide a node group into
+	// sub-groups, one key for each level of nested groups. With no key, the
+	// core divides a group in halves. A plugin can also divide the groups of
+	// its kind.
 	// +kubebuilder:validation:MaxItems=8
 	// +listType=atomic
 	// +optional
@@ -197,6 +202,9 @@ type ValidationRequestSpec struct {
 // ValidationTarget is a node or a node group to test.
 // +kubebuilder:validation:XValidation:rule="has(self.name) != has(self.selector)",message="set exactly one of name and selector"
 // +kubebuilder:validation:XValidation:rule="!has(self.selector) || self.selector.kind == 'NodeGroup'",message="the selector must select a NodeGroup"
+//
+//nolint:lll // kubebuilder marker must stay on one line
+//nolint:lll // kubebuilder marker must stay on one line
 type ValidationTarget struct {
 	// Name is the name of a node.
 	// +kubebuilder:validation:MaxLength=253
@@ -204,7 +212,7 @@ type ValidationTarget struct {
 	Name string `json:"name,omitempty"`
 
 	// Selector selects a node group: the kind NodeGroup, and the label of its
-	// nodes, such as example.com/rack=rack-10.
+	// nodes, such as `example.com/rack=rack-10`.
 	// +optional
 	Selector *EntitySelector `json:"selector,omitempty"`
 }
@@ -217,11 +225,11 @@ type ValidationRequestStatus struct {
 	// +optional
 	Phase ValidationPhase `json:"phase,omitempty"`
 
-	// StartTime is when the core started the request.
+	// StartTime is the time when the core started the request.
 	// +optional
 	StartTime *metav1.Time `json:"startTime,omitempty"`
 
-	// CompletionTime is when the request succeeded or failed.
+	// CompletionTime is the time when the request succeeded or failed.
 	// +optional
 	CompletionTime *metav1.Time `json:"completionTime,omitempty"`
 
@@ -261,8 +269,8 @@ type TestGroupStatus struct {
 	// +optional
 	Target string `json:"target,omitempty"`
 
-	// Tests are the tests of the group. A plugin can run several tests of a
-	// request in one run.
+	// Tests are the tests of the group. A plugin can run more than one test of
+	// a request in one run.
 	// +listType=atomic
 	// +optional
 	Tests []string `json:"tests,omitempty"`
@@ -276,7 +284,7 @@ type TestGroupStatus struct {
 	// +optional
 	Phase ValidationPhase `json:"phase,omitempty"`
 
-	// Attempts are the attempts of the run, the last one last.
+	// Attempts are the attempts of the run, the latest attempt last.
 	// +listType=atomic
 	// +optional
 	Attempts []AttemptStatus `json:"attempts,omitempty"`
@@ -288,9 +296,9 @@ type TestGroupStatus struct {
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
-	// Patch is the strategic merge patch that the plugin sets with
-	// EnvironmentReady, for the pods of the run, such as node selection,
-	// device requests and environment variables.
+	// Patch is the strategic merge patch for the pods of the run, which the
+	// plugin sets with EnvironmentReady. It can set the node selection, the
+	// device requests and the environment variables of the pods.
 	// +kubebuilder:pruning:PreserveUnknownFields
 	// +optional
 	Patch *runtime.RawExtension `json:"patch,omitempty"`
@@ -298,8 +306,8 @@ type TestGroupStatus struct {
 
 // AttemptStatus is one attempt of a test group.
 type AttemptStatus struct {
-	// ObjectName is the name of the resource that the core created for the
-	// attempt: a Job, a Pod, or the custom resource of a test runner.
+	// ObjectName is the name of the resource of the attempt: a Job, a Pod, or
+	// the custom resource of a test runner.
 	// +optional
 	ObjectName string `json:"objectName,omitempty"`
 
@@ -311,16 +319,16 @@ type AttemptStatus struct {
 	// +optional
 	FailureReason ValidationFailureReason `json:"failureReason,omitempty"`
 
-	// FailedNodes are the nodes that made the attempt fail.
+	// FailedNodes are the nodes that caused the failure of the attempt.
 	// +listType=atomic
 	// +optional
 	FailedNodes []string `json:"failedNodes,omitempty"`
 
-	// StartTime is when the attempt started.
+	// StartTime is the time when the attempt started.
 	// +optional
 	StartTime *metav1.Time `json:"startTime,omitempty"`
 
-	// EndTime is when the attempt ended.
+	// EndTime is the time when the attempt ended.
 	// +optional
 	EndTime *metav1.Time `json:"endTime,omitempty"`
 }
@@ -343,7 +351,7 @@ type ValidationResult struct {
 	// +optional
 	ErrorCode string `json:"errorCode,omitempty"`
 
-	// Metrics are the measurements that the test reported, which passIf
+	// Metrics are the measurements that the test reported, which `passIf`
 	// reads.
 	// +kubebuilder:validation:MaxProperties=32
 	// +optional

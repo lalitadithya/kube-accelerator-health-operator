@@ -7,7 +7,7 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// The specs of this package test pure functions, so the suite starts no API server.
+// TestCELRule runs the specs of the package. They test pure functions, so the suite starts no API server.
 func TestCELRule(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "CEL Rule Suite")

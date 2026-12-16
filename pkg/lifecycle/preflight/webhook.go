@@ -1,9 +1,9 @@
-// Package preflight implements the preflight checks of the lifecycle stage: a
-// mutating admission webhook that will add the tests of the Preflight rules of
-// the LifecyclePolicies to the pods of a workload before they start, and the
-// gang volume to the pods of a gang, as the preflight of NVSentinel does. This
-// scaffold admits each pod unchanged. No MutatingWebhookConfiguration sends
-// pods to it yet.
+// Package preflight implements the preflight checks of the lifecycle stage, as
+// the preflight of NVSentinel does. The full admission webhook changes the
+// pods. It adds the tests of the Preflight rules of the LifecyclePolicies to
+// the pods of a workload before they start. It also adds the gang volume to
+// the pods of a gang. This scaffold admits each pod unchanged. No
+// MutatingWebhookConfiguration sends pods to it yet.
 package preflight
 
 import (

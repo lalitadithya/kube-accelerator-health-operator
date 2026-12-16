@@ -36,10 +36,8 @@ func byNode(incidents []*incidentv1.Incident) (map[string][]*incidentv1.Incident
 }
 
 // nodeOf returns the node of an impact. The impact of a node fault has the
-// component kind node, and its identifier is the name of the node. The impact
-// of a device fault has the scope DEVICE, the kind of the device as component
-// kind, the ID of the device as identifier, and the node that has the device as
-// node.
+// component kind node, and the node name as identifier. [deviceNodeOf] gives
+// the node of each other impact.
 func nodeOf(impact *incidentv1.Impact) (string, error) {
 	if !isNodeImpact(impact) {
 		return deviceNodeOf(impact)
@@ -63,7 +61,8 @@ func nodeOf(impact *incidentv1.Impact) (string, error) {
 }
 
 // deviceNodeOf returns the node of the impact of a device fault: the node that
-// has the device.
+// has the device. The impact has the scope DEVICE, the kind of the device as
+// component kind, and the ID of the device as identifier.
 func deviceNodeOf(impact *incidentv1.Impact) (string, error) {
 	if impact.GetScope() != incidentv1.ScopeType_DEVICE {
 		return "", fmt.Errorf("the impact has the scope %s and component kind %q, but only node and device faults "+
@@ -94,7 +93,8 @@ func deviceNodeOf(impact *incidentv1.Impact) (string, error) {
 	return node, nil
 }
 
-// isNodeImpact reports whether the impact is a node.
+// isNodeImpact reports whether the component kind of the impact is node, in
+// any letter case.
 func isNodeImpact(impact *incidentv1.Impact) bool {
 	return strings.EqualFold(impact.GetComponentKind(), ComponentKindNode)
 }
@@ -142,8 +142,8 @@ func apply(spec *v1alpha1.IncidentSpec, node string, incidents []*incidentv1.Inc
 	return !equality.Semantic.DeepEqual(before, spec)
 }
 
-// open records a fault of the node: its reason, in the entry of its type. When
-// the severity of a fault changes, its type changes, and its reason moves from
+// open records a fault of the node: its reason, in the entry of its type. A
+// change of severity changes the type of the fault. Then the reason moves from
 // the entry of the old type, so that each fault is in one entry.
 func open(spec *v1alpha1.IncidentSpec, selector v1alpha1.EntitySelector, incident *incidentv1.Incident) {
 	reason := incident.GetReason()
@@ -167,11 +167,12 @@ func open(spec *v1alpha1.IncidentSpec, selector v1alpha1.EntitySelector, inciden
 	}
 }
 
-// typeOf returns the type of the entry of a fault: a warning degrades the
-// entity, and a critical fault fails it. The type follows the scope of the
-// recovery: a node fault is of the node. A device fault is of the device, or of
-// the node when the first step of its recovery ladder acts on the whole node,
-// such as a reboot for a GPU that fell off the bus.
+// typeOf returns the type of the entry of a fault. The status `WARNING`
+// degrades the entity, and each other status fails it. The type follows the
+// scope of the recovery. A node fault is of the node. A device fault is of the
+// device, or of the node when the first step of its recovery ladder acts on
+// the full node. An example of such a step is a reboot for a GPU that fell off
+// the bus.
 func typeOf(incident *incidentv1.Incident) v1alpha1.IncidentType {
 	degraded := incident.GetStatus() == incidentv1.IncidentStatus_WARNING
 
@@ -220,10 +221,10 @@ func impactOf(entry *v1alpha1.IncidentEntry, selector v1alpha1.EntitySelector) *
 	return &entry.Impact[len(entry.Impact)-1]
 }
 
-// resolve removes reason from the impact on the selected entity in each entry
-// of spec, except the entry of type skip. An empty reason removes the whole
-// impact. An impact with no reason left is removed, and an entry with no impact
-// left is resolved: its status becomes False.
+// resolve removes reason from the impact on the selected entity, in each entry
+// of spec except the entry of type skip. An empty reason removes the full
+// impact. resolve also removes each impact with no reason left. An entry with
+// no impact left gets the status False and the message Resolved.
 func resolve(spec *v1alpha1.IncidentSpec, selector v1alpha1.EntitySelector, reason string, skip v1alpha1.IncidentType) {
 	for i := range spec.Incidents {
 		entry := &spec.Incidents[i]

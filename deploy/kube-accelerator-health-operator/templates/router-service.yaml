@@ -1,5 +1,5 @@
-# The in-cluster address of the router: knowledge plugins report incidents to
-# router.<namespace>.svc:<port>.
+# The in-cluster address of the router: the knowledge plugins report
+# incidents to router.<namespace>.svc:<port>.
 apiVersion: v1
 kind: Service
 metadata:

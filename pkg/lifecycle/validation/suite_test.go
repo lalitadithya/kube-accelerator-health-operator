@@ -26,10 +26,9 @@ func TestValidation(t *testing.T) {
 var (
 	// env is the API server of the suite.
 	env *testenv.Environment
-	// informers is the informer cache that the passes read, as the validation controller reads the cache of its
-	// manager. It holds the index of the ValidationRequests by node, which SetupWithManager registers in the
-	// lifecycle binary. It is also the cache of the test resources of the passes: each spec runs its tests in a
-	// namespace of its own.
+	// informers is the informer cache that the passes read, as the controller reads the cache of its manager. It holds
+	// the index of the requests by node, which SetupWithManager registers in the lifecycle binary. It is also the cache
+	// of the test resources: each spec has its own test namespace.
 	informers cache.Cache
 	// cached is the client of the passes: it reads the cache, and writes to the API server, as the client of the
 	// manager does.
@@ -51,8 +50,8 @@ var _ = BeforeSuite(func() {
 	env, err = testenv.Start()
 	Expect(err).NotTo(HaveOccurred())
 
-	// The CRD of the test runner of the suite, as the suite of the lifecycle-manager of NVSentinel installs the CRD of
-	// its TestJob from testdata/crds.
+	// Install the CRD of the test runner of the suite, as the suite of the lifecycle-manager installs the CRD of its
+	// TestJob from testdata/crds.
 	_, err = envtest.InstallCRDs(env.Config, envtest.CRDInstallOptions{
 		Scheme: env.Scheme,
 		CRDs:   []*apiextensionsv1.CustomResourceDefinition{testRunCRD()},

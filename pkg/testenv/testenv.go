@@ -1,10 +1,10 @@
-// Package testenv starts the Kubernetes API server of the tests of the controllers, with the CRDs of the chart, as
-// the envtest suites of the lifecycle-manager and of the janitor of NVSentinel do. The tests use this API server
-// only: never a fake client.
+// Package testenv starts the Kubernetes API server for the tests of the controllers, with the CRDs of the chart. The
+// envtest suites of the lifecycle-manager and of the janitor of NVSentinel do the same. The tests use only this API
+// server, never a fake client.
 //
-// The API server of envtest runs no other component of a cluster: no scheduler binds a pod, no kubelet runs or ends
-// one, and no garbage collector deletes the objects of a deleted owner, or removes the finalizer of a foreground
-// deletion. A test does their work itself when it needs it.
+// envtest runs no other component of a cluster. No scheduler binds a pod, and no kubelet runs or ends one. No garbage
+// collector deletes the objects of a deleted owner, or removes the finalizer of a foreground deletion. A test does
+// that work itself when it needs it.
 package testenv
 
 import (
@@ -32,8 +32,8 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 )
 
-// DefaultKubernetesVersion is the version of the API server of envtest that Start uses when KUBEBUILDER_ASSETS is not
-// set: the ENVTEST_K8S_VERSION of the Makefile.
+// DefaultKubernetesVersion is the version of the envtest API server that Start uses when KUBEBUILDER_ASSETS is empty.
+// It is the ENVTEST_K8S_VERSION of the Makefile.
 const DefaultKubernetesVersion = "1.37.0"
 
 // Environment is a running API server, with the clients of the tests.
@@ -95,9 +95,9 @@ func (e *Environment) Stop() error {
 	return e.env.Stop()
 }
 
-// ManagerOptions returns the options of a manager of the controllers under test: no metrics server, no health probes,
-// no leader election, and no check that the name of a controller is unique, so that several tests of a package can
-// each run a manager with the same controllers.
+// ManagerOptions returns the options of a manager of the controllers under test. It has no metrics server, no health
+// probes and no leader election. It also skips the check of unique controller names, so several tests of a package
+// can each run a manager with the same controllers.
 func (e *Environment) ManagerOptions() ctrl.Options {
 	return ctrl.Options{
 		Scheme:                 e.Scheme,
@@ -107,9 +107,9 @@ func (e *Environment) ManagerOptions() ctrl.Options {
 	}
 }
 
-// ForegroundDeletingClient returns a client that does what the garbage collector does after a delete with the
-// foreground propagation: it removes the finalizer of the foreground deletion, so that the object goes. The client of
-// the tests of the lifecycle-manager of NVSentinel does the same.
+// ForegroundDeletingClient returns a client that does the work of the garbage collector after a foreground delete. It
+// removes the finalizer of the foreground deletion, so the object goes. The test client of the lifecycle-manager does
+// the same.
 func (e *Environment) ForegroundDeletingClient() client.WithWatch {
 	return interceptor.NewClient(e.Client, interceptor.Funcs{
 		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {

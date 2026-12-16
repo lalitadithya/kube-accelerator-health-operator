@@ -18,8 +18,8 @@ import (
 // stopBrokenExpression fails on a node that has no pool label: the rule does not test for the key.
 const stopBrokenExpression = `node.metadata.labels["pool"] == "quarantine-only"`
 
-// directInformers returns the informers of the drains that read the pods from the API server: with no cache, each
-// read sees the last write.
+// directInformers returns informers that read the pods from the API server: with no cache, each read sees the last
+// write.
 func directInformers() *informers.Informers {
 	return informers.NewInformers(env.Client, env.Clientset, nil)
 }
@@ -79,8 +79,8 @@ var _ = Describe("The next step of a recorded drain", func() {
 	})
 
 	// NVSentinel: node-drainer/pkg/evaluator/nodestore_test.go: TestEvaluateRecordedDrain_RecordedMethods_GiveTheNextStepOfTheRecord/a recorded custom drain with custom drain off waits and counts
-	// The recorded method that the configuration cannot run is a recorded rule set that the DrainPolicies no longer
-	// have, as the comment of EvaluateRecordedDrain says. The metric of NVSentinel has no counterpart.
+	// A recorded rule set that the DrainPolicies no longer have replaces the recorded method that the configuration
+	// cannot run. The metric of NVSentinel has no counterpart.
 	It("waits when the DrainPolicies no longer have the recorded rule set", func(ctx SpecContext) {
 		_, evaluator := loadEvaluator(ctx)
 
@@ -124,8 +124,8 @@ var _ = Describe("The pod policies of a drain", func() {
 	}
 
 	// NVSentinel: node-drainer/pkg/evaluator/pod_policies_test.go: TestEvaluatePodPolicyActions_MixedModes_ListsEachNamespaceOnce
-	// The counts of the reads of the cache need informers that count them, which the drainer does not have: the
-	// specs check the action, its timeout, its namespaces and the pods that its filter selects.
+	// The specs do not count the cache reads. They check the action, its timeout, its namespaces and the pods that its
+	// filter selects.
 	DescribeTable("give the step of the first mode with a pod: Evict, then DeleteAfterTimeout, then WaitForCompletion",
 		func(ctx SpecContext, modes []string, wantAction DrainAction, wantTimeout time.Duration,
 			wantSelected []string) {
@@ -184,19 +184,18 @@ var _ = Describe("The pod policies of a drain", func() {
 	)
 
 	// NVSentinel: node-drainer/pkg/evaluator/pod_policies_test.go: TestEvaluatePodPolicyActions_CacheChangesBeforeCompletion_WaitsThenDrains/new match after snapshot
-	// BLOCKED: the spec changes the cache between the observation of the pods and the check of the whole scope in one
-	// evaluation. The evaluator reads the concrete *informers.Informers, so only a hook in the informers, or an
-	// interface for them, lets a spec change what the second read sees. That is a change of non-test code.
+	// BLOCKED: the spec must change the cache between the two reads of one evaluation. The evaluator reads the
+	// concrete `*informers.Informers`, so the spec needs a hook or an interface in non-test code.
 	PIt("waits, and does not end the drain, when a pod comes into the scope after the observation")
 
 	// NVSentinel: node-drainer/pkg/evaluator/pod_policies_test.go: TestEvaluatePodPolicyActions_CacheChangesBeforeCompletion_WaitsThenDrains/mode changes during immediate deletion
-	// BLOCKED: as above, the mode of a pod must change while CheckIfObservedPodsAreEvictedInImmediateMode
-	// force-deletes it, in the same evaluation, which needs a hook in the informers.
+	// BLOCKED: the mode of a pod must change while CheckIfObservedPodsAreEvictedInImmediateMode force-deletes it. The
+	// spec needs a hook in the informers.
 	PIt("waits, and does not end the drain, when the mode of a pod changes during its forced deletion")
 
 	// NVSentinel: node-drainer/pkg/evaluator/pod_policies_test.go: TestEvaluatePodPolicyActions_CacheReadFails_DoesNotReportSuccess
-	// The read fails for real: the cache has no index of the pods by node, which SetupIndexes adds. The evaluator
-	// reads the namespaces of the node first, so the read fails before the observation of the pods.
+	// The read fails for real: the cache has no index of the pods by node. The evaluator reads the namespaces of the
+	// node first, so that read fails.
 	It("fails, and does not end the drain, when a read of the cache fails", func(ctx SpecContext) {
 		unindexed, err := cache.New(env.Config, cache.Options{Scheme: env.Scheme})
 		Expect(err).NotTo(HaveOccurred())

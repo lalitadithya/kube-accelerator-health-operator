@@ -49,8 +49,7 @@ var _ = Describe("The DrainPolicies", func() {
 			nil),
 	)
 
-	// The checks of the TOML configuration of NVSentinel are the validation of the CRD here: the API server refuses
-	// a DrainPolicy that the drainer cannot apply.
+	// The CRD validation replaces the checks of the TOML configuration of NVSentinel.
 	DescribeTable("are refused by the API server when a rule",
 		func(ctx SpecContext, rule v1alpha1.DrainRule, want string) {
 			policy := &v1alpha1.DrainPolicy{
@@ -75,8 +74,8 @@ var _ = Describe("The DrainPolicies", func() {
 		Entry("has a name that is not a DNS label", v1alpha1.DrainRule{Name: "Bad_Name", Match: nodeMatch("true")},
 			"spec.rules[0].name"),
 		// NVSentinel: node-drainer/pkg/config/rule_sets_test.go: TestLoadTomlConfigFromString_RuleSets/ValidStopWithBadTimeout_ReturnsTimeoutError
-		// The timeout of NVSentinel is one setting, deleteAfterTimeoutMinutes. Here each pod policy with the mode
-		// DeleteAfterTimeout has its own timeout, of at least one minute.
+		// NVSentinel has one timeout, deleteAfterTimeoutMinutes. Here each pod policy with the mode DeleteAfterTimeout
+		// has its own timeout, of at least one minute.
 		Entry("has a timeout that is too short", v1alpha1.DrainRule{Name: "bounded", Match: nodeMatch("true"),
 			PodPolicies: []v1alpha1.PodPolicy{{
 				Mode: v1alpha1.DrainModeDeleteAfterTimeout, Timeout: &metav1.Duration{Duration: 30 * time.Second},

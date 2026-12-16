@@ -5,7 +5,7 @@ import (
 )
 
 // ConditionDrainComplete is the condition of a DrainRequest that the drain
-// plugin sets to True when the pods have left the node.
+// plugin sets to True after the pods leave the node.
 const ConditionDrainComplete = "DrainComplete"
 
 // +kubebuilder:object:root=true
@@ -14,16 +14,16 @@ const ConditionDrainComplete = "DrainComplete"
 // +kubebuilder:printcolumn:name="Complete",type=string,JSONPath=`.status.conditions[?(@.type=="DrainComplete")].status`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
-// DrainRequest hands the drain of a node to a drain plugin, such as the Slinky
+// DrainRequest gives the drain of a node to a drain plugin, such as the Slinky
 // drainer for the nodes of a Slurm cluster. The core creates one in its
-// namespace when a DrainPolicy gives pods of the node the mode External, and
-// waits until the plugin sets the condition DrainComplete to True. The plugin
-// owns the status; the core does not change the spec after it creates the
-// request.
+// namespace when a DrainPolicy gives the mode External to pods of the node.
+// It then waits until the plugin sets the condition DrainComplete to True. The
+// plugin owns the status. The core does not change the spec after it creates
+// the request.
 //
-// It is the DrainRequest of the custom drain of NVSentinel, which the Slinky
-// drainer implements, moved to the API group of the pipeline. The core fills
-// it from the Incident of the node, and no template configures it.
+// It is the DrainRequest of the custom drain of NVSentinel. The core fills it
+// from the Incident, with no template. The core does not support the mode
+// External yet.
 type DrainRequest struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -38,8 +38,8 @@ type DrainRequest struct {
 }
 
 // DrainRequestSpec is the drain that the core asks for, and the failure that
-// causes it, for the plugin to report, for example as the reason of a Slurm
-// drain.
+// causes it. The plugin can report the failure, such as in the reason of a
+// Slurm drain.
 type DrainRequestSpec struct {
 	// NodeName is the node to drain.
 	// +kubebuilder:validation:Required
@@ -99,7 +99,7 @@ type EntityImpacted struct {
 // DrainRequestStatus is the progress of a drain, which the plugin reports.
 type DrainRequestStatus struct {
 	// Conditions report the progress of the drain. The plugin sets
-	// DrainComplete to True when the pods have left the node.
+	// DrainComplete to True after the pods leave the node.
 	// +listType=map
 	// +listMapKey=type
 	// +optional

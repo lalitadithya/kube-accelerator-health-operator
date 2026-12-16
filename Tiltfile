@@ -1,11 +1,12 @@
-# The development environment: Tilt builds the images with their Dockerfiles,
-# and deploys the chart in deploy/, the health check client in test/, and the
-# example DRA driver of Kubernetes to the kind cluster of .ctlptl.yaml. Start it
-# with "make dev-env".
+# The development environment. Tilt builds the images with their Dockerfiles.
+# It deploys the chart in deploy/, the health check client in test/, and the
+# example DRA driver of Kubernetes to the kind cluster of .ctlptl.yaml. Start
+# it with "make dev-env".
 
 load('ext://helm_resource', 'helm_resource')
 
-# Deploy only to the cluster of .ctlptl.yaml, whatever context is current.
+# Tilt deploys only to the cluster of .ctlptl.yaml, whatever the current
+# context is.
 cluster = 'kind-accelerator-health'
 if k8s_context() != cluster:
     fail('The current Kubernetes context is %s, not %s. Run "make cluster-create" to create %s and switch to it.'
@@ -24,23 +25,22 @@ k8s_resource(new_name='namespace', objects=['%s:namespace' % namespace])
 
 # The example DRA driver of Kubernetes (kubernetes-sigs/dra-example-driver). Its
 # kubelet plugin publishes simulated GPUs on each worker node, in ResourceSlices
-# of the driver gpu.example.com, and the chart creates the DeviceClass
-# gpu.example.com that the pods of the example workload request.
+# of the driver gpu.example.com. Its chart creates the DeviceClass
+# gpu.example.com, which the pods of the example workloads request.
 helm_resource(
     'dra-example-driver',
     chart='oci://registry.k8s.io/dra-example-driver/charts/dra-example-driver',
     namespace='dra-example-driver',
     flags=[
         '--create-namespace',
-        '--version=0.5.0',  # pin: an unpinned chart floats to new releases
+        '--version=0.5.0',  # The pin keeps the chart on one release.
     ],
 )
 
-# The image of a release, with the router, the quarantine controller, the
-# drainer, the remediation controller and the lifecycle controller, built with
-# the Dockerfile at the root of the repository. Tilt pushes it to the registry
-# of the cluster, and sets it as the image of the chart. They run on the
-# control plane node.
+# The image of a release has the router, the quarantine controller, the
+# drainer, the remediation controller and the lifecycle controller. Tilt builds
+# it with the Dockerfile at the root of the repository. Tilt pushes the image to
+# the registry of the cluster, and sets it as the image of the chart.
 docker_build(
     'kube-accelerator-health-operator',
     '.',
@@ -56,10 +56,8 @@ k8s_yaml(helm(
     namespace=namespace,
 ))
 
-# The CRDs of the chart: the Incident, the policies of the quarantine, the
-# drain and the remediation stages, the DrainRequest of the drain plugins, the
-# RemediationRequest of the remediation plugins, the ValidationTest and the
-# ValidationRequest of the validation stage, and the LifecyclePolicy.
+# One Tilt resource for all the CRDs of the chart. The resources that use the
+# CRDs depend on it.
 k8s_resource(
     new_name='crds',
     objects=[
@@ -69,8 +67,10 @@ k8s_resource(
     ],
 )
 
-# The incident gRPC API of the router is forwarded to localhost:50051. The RBAC
-# of the router is deployed with it.
+# Each object of the chart must be in a Tilt resource that depends on the
+# namespace and the CRDs. Otherwise Tilt puts the object in a resource of its
+# own, with no dependency, and the apply can fail before the namespace exists.
+# Tilt forwards the incident gRPC API of the router to localhost:50051.
 k8s_resource(
     'router',
     port_forwards='50051:50051',
@@ -82,8 +82,7 @@ k8s_resource(
     resource_deps=['namespace', 'crds'],
 )
 
-# The quarantine controller reconciles the Incidents. Its RBAC is deployed with
-# it.
+# The quarantine controller, with its RBAC.
 k8s_resource(
     'quarantine',
     objects=[
@@ -96,9 +95,8 @@ k8s_resource(
     resource_deps=['namespace', 'crds'],
 )
 
-# The drainer reconciles the Incidents. Its RBAC is deployed with it. It
-# mounts the device kinds from the ConfigMap of the pod device mapper, so it
-# starts after the pod device mapper.
+# The drainer, with its RBAC. The drainer mounts the device kinds from the
+# ConfigMap of the pod device mapper, so it starts after the pod device mapper.
 k8s_resource(
     'drainer',
     objects=[
@@ -111,8 +109,7 @@ k8s_resource(
     resource_deps=['namespace', 'crds', 'pod-device-mapper'],
 )
 
-# The remediation controller reconciles the Incidents. Its RBAC is deployed
-# with it.
+# The remediation controller, with its RBAC.
 k8s_resource(
     'remediation',
     objects=[
@@ -125,10 +122,8 @@ k8s_resource(
     resource_deps=['namespace', 'crds'],
 )
 
-# The lifecycle controller runs the tests of the ValidationRequests, reconciles
-# the new Nodes and the pods of the gangs, and serves the preflight webhook. Its
-# RBAC is deployed with it: also the aggregated ClusterRole of the custom
-# resources of the test runners, and its RoleBinding in the namespace.
+# The lifecycle controller, with its RBAC. The RBAC includes the aggregated
+# ClusterRole of the custom resources of the test runners, and its RoleBinding.
 k8s_resource(
     'lifecycle',
     objects=[
@@ -143,9 +138,7 @@ k8s_resource(
     resource_deps=['namespace', 'crds'],
 )
 
-# The pod device mapper of NVSentinel: a DaemonSet on the worker nodes that
-# writes the devices of each pod to its dgxc.nvidia.com/devices annotation. Its
-# RBAC and its configuration are deployed with it.
+# The pod device mapper of NVSentinel, with its RBAC and its configuration.
 k8s_resource(
     'pod-device-mapper',
     objects=[
