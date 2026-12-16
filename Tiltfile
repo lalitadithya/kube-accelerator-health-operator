@@ -170,3 +170,52 @@ k8s_resource(
     ],
     resource_deps=['router'],
 )
+
+# The end-to-end tests of test/e2e need fake nodes. KWOK simulates the kubelet
+# of each fake node. Set E2E=1 to install KWOK and to create the fake nodes, as
+# in the development environment of NVSentinel. E2E_KWOK_NODES sets the number
+# of fake nodes. The demo does not need them.
+if os.getenv('E2E', '') == '1':
+    kwok_dir = 'test/e2e/framework/kwok'
+
+    # Helm downloads the KWOK chart from GitHub, which can take more than the
+    # default timeout of 30 seconds. NVSentinel sets the same timeout.
+    update_settings(k8s_upsert_timeout_secs=600)
+
+    # The fake nodes get an address that no container of kind uses.
+    kwok_node_ip = str(local(kwok_dir + '/node-ip.sh', quiet=True)).strip()
+    helm_resource(
+        'kwok',
+        chart='kwok',
+        namespace='kube-system',
+        flags=[
+            '--repo=https://kwok.sigs.k8s.io/charts/',
+            '--version=0.3.0',  # The pin keeps the chart on one release.
+            '--set=env[0].name=POD_IP',
+            '--set=env[0].value=' + kwok_node_ip,
+            '--set=env[1].name=HOST_IP',
+            '--set=env[1].valueFrom.fieldRef.fieldPath=status.hostIP',
+        ],
+    )
+
+    # The Stages tell KWOK how the fake nodes and their pods behave.
+    k8s_yaml(kwok_dir + '/stages.yaml')
+    k8s_resource(
+        new_name='kwok-stages',
+        objects=[
+            '%s:stage' % name
+            for name in ['node-heartbeat-with-lease', 'node-initialize', 'pod-complete', 'pod-ready', 'pod-delete']
+        ],
+        resource_deps=['kwok'],
+    )
+
+    kwok_nodes = ['kwok-node-%d' % i for i in range(int(os.getenv('E2E_KWOK_NODES', '10')))]
+    kwok_node = str(read_file(kwok_dir + '/node.yaml'))
+    for name in kwok_nodes:
+        k8s_yaml(blob(kwok_node.replace('NODE_NAME', name)))
+
+    k8s_resource(
+        new_name='kwok-nodes',
+        objects=['%s:node' % name for name in kwok_nodes],
+        resource_deps=['kwok-stages'],
+    )

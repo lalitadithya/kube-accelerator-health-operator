@@ -53,7 +53,7 @@ coverage: ## Run the tests, print the coverage of each package and the total, an
 
 # The linters are the ones of NVSentinel: its .golangci.yml, which skips the test
 # files, and the same pinned golangci-lint. go vet runs first, as in its
-# lint-test target.
+# lint-test target, also on the end-to-end tests.
 GOLANGCI_LINT_VERSION ?= v2.15.0
 GOLANGCI_LINT ?= go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 
@@ -61,6 +61,7 @@ GOLANGCI_LINT ?= go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$
 
 lint: ## Run go vet and golangci-lint with the configuration of NVSentinel
 	go vet ./...
+	go vet -tags e2e ./test/e2e/...
 	$(GOLANGCI_LINT) run --config .golangci.yml
 
 lint-fix: ## Run golangci-lint, and apply the fixes that it can make itself
@@ -90,3 +91,20 @@ tilt-down: ## Delete all that Tilt deployed
 
 tilt-ci: ## Build and deploy once, and wait until all is ready
 	tilt ci --timeout=10m
+
+# The end-to-end tests in test/e2e run against the cluster of the development
+# environment. They port the end-to-end tests of NVSentinel. They need the fake
+# nodes of KWOK, which Tilt creates with E2E=1: "make e2e-env" creates the
+# cluster and deploys all once. With "make dev-env", start Tilt with
+# "E2E=1 make tilt-up". The tests use only the kubeconfig context
+# kind-accelerator-health, and the suites run one at a time.
+E2E_TIMEOUT ?= 3h
+E2E_FLAGS ?=
+
+.PHONY: e2e-env e2e
+
+e2e-env: cluster-create ## Create the cluster, and deploy once all that the end-to-end tests need
+	E2E=1 tilt ci --timeout=15m
+
+e2e: ## Run the end-to-end tests against the cluster (E2E_FLAGS="--ginkgo.focus=<regexp>" runs some of them)
+	go test -v -tags e2e -p 1 -count 1 -timeout $(E2E_TIMEOUT) ./test/e2e/... -args --ginkgo.v $(E2E_FLAGS)

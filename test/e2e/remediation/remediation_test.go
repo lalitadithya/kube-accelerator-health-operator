@@ -1,0 +1,140 @@
+//go:build e2e
+
+package remediation
+
+import (
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
+)
+
+// NVSentinel: fault_remediation_test.go: TestNewCRsAreCreatedAfterFaultsAreRemediated
+var _ = Describe("The remediation of a failed node", Ordered, func() {
+	var (
+		node  string
+		first *v1alpha1.RemediationRequest
+	)
+
+	BeforeAll(func(ctx SpecContext) {
+		node = f.SelectNode(ctx, framework.KWOK)
+	})
+
+	// NVSentinel: fault_remediation_test.go: TestNewCRsAreCreatedAfterFaultsAreRemediated: new CR should be created on the same node after success
+	It("creates a RemediationRequest after the quarantine and the drain, and records its success", func(ctx SpecContext) {
+		f.Report(ctx, framework.NewIncident(node))
+		waitForQuarantine(ctx, node)
+		f.WaitForCondition(ctx, node, v1alpha1.ConditionDrained, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+
+		first = f.WaitForRemediationRequest(ctx, framework.RemediationRequestName(node, 1))
+		Expect(first.Spec.ImpactSelector).To(Equal(framework.NodeSelector(node)))
+		Expect(first.Spec.RecoveryAction).To(Equal(framework.DefaultAction))
+		Expect(requestUIDs(ctx, node)).To(ConsistOf(first.UID), "the Incident must control the request")
+
+		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionFalse, v1alpha1.ReasonInProgress)
+		Expect(f.CompleteRemediationRequest(ctx, first.Name, true, "The node rebooted")).To(Succeed())
+		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+
+		// The remediation section records the action, as fault-remediation records RESTART_VM on the health event.
+		expectRemediation(ctx, node, v1alpha1.RemediationStatus{
+			RuleSet: remediationRuleSet,
+			Action:  framework.DefaultAction,
+			Target:  new(framework.NodeSelector(node)),
+			Request: first.Name,
+		})
+	})
+
+	// NVSentinel: fault_remediation_test.go: TestNewCRsAreCreatedAfterFaultsAreRemediated: new CR should be created on the same node after success
+	It("releases the node with no validation after the failure ends", func(ctx SpecContext) {
+		Expect(f.ResolveNode(ctx, node)).To(Succeed())
+
+		f.WaitForCondition(ctx, node, v1alpha1.ConditionRevalidated, metav1.ConditionFalse, v1alpha1.ReasonStopped)
+		waitForRelease(ctx, node)
+	})
+
+	// NVSentinel: fault_remediation_test.go: TestNewCRsAreCreatedAfterFaultsAreRemediated: new CR should be created on the same node after success
+	// BUG: a failure after the release quarantines the node again on the same Incident. But the drain stage and the
+	// remediation stage keep their conditions of the earlier quarantine. drainNode stops at Drained Succeeded
+	// (pkg/drainer/controller/drain.go), and advanceRemediation at Remediated Succeeded
+	// (pkg/remediation/controller/remediate.go). So the new failure gets no RemediationRequest, and the node stays
+	// cordoned. fault-remediation creates a new CR for each new failure. A fix: start a new drain and a new
+	// remediation, with a new request, for each new quarantine.
+	PIt("creates a new RemediationRequest for a new failure of the node after the release", func(ctx SpecContext) {
+		f.Report(ctx, framework.NewIncident(node))
+		waitForQuarantine(ctx, node)
+
+		second := waitForNewRemediationRequest(ctx, node, first.UID)
+		Expect(second.Spec.ImpactSelector).To(Equal(framework.NodeSelector(node)))
+		Expect(second.Spec.RecoveryAction).To(Equal(framework.DefaultAction))
+
+		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionFalse, v1alpha1.ReasonInProgress)
+		Expect(f.CompleteRemediationRequest(ctx, second.Name, true, "The node rebooted")).To(Succeed())
+		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+	})
+})
+
+// NVSentinel: fault_remediation_inprogress_test.go: TestEventDuringInProgressCRIsRetriedAfterCompletion
+var _ = Describe("A failure that arrives while a RemediationRequest runs", Ordered, func() {
+	var (
+		node  string
+		first *v1alpha1.RemediationRequest
+	)
+
+	BeforeAll(func(ctx SpecContext) {
+		node = f.SelectNode(ctx, framework.KWOK)
+	})
+
+	// NVSentinel: fault_remediation_inprogress_test.go: TestEventDuringInProgressCRIsRetriedAfterCompletion: event received while CR is InProgress is remediated after the CR completes
+	It("does not change the remediation while its RemediationRequest runs", func(ctx SpecContext) {
+		// The request stays in progress until the spec completes it. NVSentinel gets this state when it scales
+		// janitor-provider to 0.
+		f.Report(ctx, framework.NewIncident(node))
+		waitForQuarantine(ctx, node)
+
+		first = f.WaitForRemediationRequest(ctx, framework.RemediationRequestName(node, 1))
+		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionFalse, v1alpha1.ReasonInProgress)
+		Expect(meta.FindStatusCondition(first.Status.Conditions, v1alpha1.ConditionSucceeded)).To(BeNil())
+
+		// The second failure is on another GPU, so that the router keeps it apart from the first failure. Its recovery
+		// is also a reboot of the node, as XID 79 with RESTART_VM.
+		second := framework.DeviceSelector(framework.GPU, "GPU-1")
+		f.Report(ctx, framework.NewIncident(node).WithDevice(second.Kind, second.Match))
+
+		Eventually(ctx, func(g Gomega) {
+			incident, err := f.GetIncident(ctx, node)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(incident.Spec.Incidents).To(ContainElement(And(
+				HaveField("Status", metav1.ConditionTrue),
+				HaveField("Impact", ContainElement(HaveField("Selector", second))))))
+		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
+
+		consistentlyRemediationRequests(ctx, node, first.UID)
+
+		condition := f.Condition(ctx, node, v1alpha1.ConditionRemediated)
+		Expect(condition).NotTo(BeNil())
+		Expect(condition.Reason).To(Equal(v1alpha1.ReasonInProgress))
+	})
+
+	// NVSentinel: fault_remediation_inprogress_test.go: TestEventDuringInProgressCRIsRetriedAfterCompletion: event received while CR is InProgress is remediated after the CR completes
+	It("records the success of the RemediationRequest", func(ctx SpecContext) {
+		Expect(f.CompleteRemediationRequest(ctx, first.Name, true, "The node rebooted")).To(Succeed())
+		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+	})
+
+	// NVSentinel: fault_remediation_inprogress_test.go: TestEventDuringInProgressCRIsRetriedAfterCompletion: event received while CR is InProgress is remediated after the CR completes
+	// BUG: the stage decides one remediation for an Incident, with one request name (requests.Name). A failure that
+	// arrives while the request runs gets no remediation after the request ends: advanceRemediation stops at
+	// Remediated Succeeded. So the node stays quarantined with an open failure that nothing repairs. fault-remediation
+	// retries such an event after the CR completes, and creates a new CR (NVSentinel issue 1536). A fix: after the end
+	// of a request, decide again for each open failure that arrived after the start of the request.
+	PIt("remediates the failure that arrived during the RemediationRequest after the request ends", func(ctx SpecContext) {
+		second := waitForNewRemediationRequest(ctx, node, first.UID)
+		Expect(second.Spec.RecoveryAction).To(Equal(framework.DefaultAction))
+
+		Expect(f.CompleteRemediationRequest(ctx, second.Name, true, "The node rebooted")).To(Succeed())
+		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+	})
+})

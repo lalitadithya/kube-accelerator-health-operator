@@ -1,0 +1,385 @@
+//go:build e2e
+
+package pipeline
+
+import (
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
+)
+
+// The fault management tests run on a KWOK node, with the policies of the Tilt environment of NVSentinel. This file
+// does not port TestDryRunMode: the prototype has no dry run.
+
+// xid80 is the reason of the second failure of TestPartialRecoveryClearsStaleRemediationFailed: XID 80 of NVSentinel.
+const xid80 = "Xid80"
+
+// NVSentinel: fault_management_test.go: TestNodeDeletedDuringDrain
+var _ = Describe("A node that someone deletes during its drain", Ordered, func() {
+	var (
+		node, namespace string
+		start           time.Time
+	)
+
+	BeforeAll(func(ctx SpecContext) {
+		f.UsePolicies(ctx, framework.Controllers, defaultPolicies()...)
+
+		node = f.SelectNode(ctx, framework.KWOK)
+		namespace = f.CreateNamespace(ctx, deleteTimeoutPrefix, nil)
+	})
+
+	// NVSentinel: fault_management_test.go: TestNodeDeletedDuringDrain: create pod in deleteAfterTimeout namespace
+	It("runs a pod of the mode DeleteAfterTimeout on the node", func(ctx SpecContext) {
+		pods := f.CreatePods(ctx, namespace, node, 1, framework.PodOptions{})
+		f.WaitForPodsRunning(ctx, namespace, pods)
+	})
+
+	// NVSentinel: fault_management_test.go: TestNodeDeletedDuringDrain: trigger drain with fatal health event
+	It("cordons the node for a failure that a reboot recovers", func(ctx SpecContext) {
+		f.Report(ctx, gpuFailure(node, gpu0, reboot))
+		waitForCordon(ctx, node, true)
+	})
+
+	// NVSentinel: fault_management_test.go: TestNodeDeletedDuringDrain: wait for draining state
+	It("starts the drain", func(ctx SpecContext) {
+		f.WaitForCondition(ctx, node, v1alpha1.ConditionDrained, metav1.ConditionFalse, v1alpha1.ReasonInProgress)
+		start = drainStart(ctx, node)
+	})
+
+	// NVSentinel: fault_management_test.go: TestNodeDeletedDuringDrain: delete node from cluster
+	It("ends the quarantine and cancels the drain when someone deletes the Node", func(ctx SpecContext) {
+		Expect(remediationRequestsOfNode(ctx, node)).To(BeEmpty())
+		Expect(f.DeleteNode(ctx, node)).To(Succeed())
+
+		f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionFalse, v1alpha1.ReasonNodeDeleted)
+
+		condition := f.WaitForCondition(ctx, node, v1alpha1.ConditionDrained, metav1.ConditionFalse,
+			v1alpha1.ReasonCancelled)
+		Expect(condition.Message).To(Equal("The drain is cancelled: the Node of the quarantine was deleted"))
+	})
+
+	// NVSentinel: fault_management_test.go: TestNodeDeletedDuringDrain: verify no RebootNode CR created after timeout
+	It("creates no RemediationRequest, also after the timeout of the drain", func(ctx SpecContext) {
+		consistentlyNoRemediationRequest(ctx, node, max(time.Until(pastTimeout(start)), 0)+framework.NeverTimeout)
+		Expect(conditionReason(ctx, node, v1alpha1.ConditionDrained)).To(Equal(v1alpha1.ReasonCancelled))
+		Expect(f.Condition(ctx, node, v1alpha1.ConditionRemediated)).To(BeNil())
+	})
+})
+
+// NVSentinel: fault_management_test.go: TestNodeRecoveryDuringDrain
+var _ = Describe("A node whose failure ends during its drain", Ordered, func() {
+	var (
+		node, namespace string
+		pods            []string
+		start           time.Time
+	)
+
+	BeforeAll(func(ctx SpecContext) {
+		f.UsePolicies(ctx, framework.Controllers, defaultPolicies()...)
+
+		node = f.SelectNode(ctx, framework.KWOK)
+		namespace = f.CreateNamespace(ctx, deleteTimeoutPrefix, nil)
+	})
+
+	// NVSentinel: fault_management_test.go: TestNodeRecoveryDuringDrain: create pods and trigger drain
+	It("drains the pods of the mode DeleteAfterTimeout for a failure", func(ctx SpecContext) {
+		pods = f.CreatePods(ctx, namespace, node, 1, framework.PodOptions{})
+		f.WaitForPodsRunning(ctx, namespace, pods)
+
+		f.Report(ctx, gpuFailure(node, gpu0, reboot))
+		f.WaitForCondition(ctx, node, v1alpha1.ConditionDrained, metav1.ConditionFalse, v1alpha1.ReasonInProgress)
+	})
+
+	// NVSentinel: fault_management_test.go: TestNodeRecoveryDuringDrain: wait for deleteAfterTimeout timer to start
+	// The drain stage writes no event WaitingBeforeForceDelete. The timeout counts from the start of the drain, which
+	// the drain section records.
+	It("records the start of the timeout", func(ctx SpecContext) {
+		start = drainStart(ctx, node)
+	})
+
+	// NVSentinel: fault_management_test.go: TestNodeRecoveryDuringDrain: send healthy event before deleteAfterTimeout expires
+	It("reports the end of the failure before the timeout", func(ctx SpecContext) {
+		Expect(time.Now()).To(BeTemporally("<", start.Add(deleteAfterTimeout)))
+
+		f.Report(ctx, gpuFailure(node, gpu0, reboot).Resolved())
+	})
+
+	// NVSentinel: fault_management_test.go: TestNodeRecoveryDuringDrain: node gets uncordoned after healthy event
+	It("releases the node", func(ctx SpecContext) {
+		waitForCordon(ctx, node, false)
+		f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionFalse,
+			v1alpha1.ReasonUnquarantined)
+	})
+
+	// NVSentinel: fault_management_test.go: TestNodeRecoveryDuringDrain: pods remain after drain abort
+	It("leaves the pods on the node", func(ctx SpecContext) {
+		f.ConsistentlyPodsExist(ctx, namespace, pods)
+	})
+
+	// NVSentinel: fault_management_test.go: TestNodeRecoveryDuringDrain: drain label cleared after recovery
+	It("cancels the drain", func(ctx SpecContext) {
+		condition := f.WaitForCondition(ctx, node, v1alpha1.ConditionDrained, metav1.ConditionFalse,
+			v1alpha1.ReasonCancelled)
+		Expect(condition.Message).To(Equal("The drain is cancelled: the failures of the node are resolved"))
+
+		Expect(f.DeletePods(ctx, namespace, pods)).To(Succeed())
+	})
+})
+
+// NVSentinel: fault_management_test.go: TestManualUncordonPropagation
+var _ = Describe("A node that someone uncordons during its drain", Ordered, func() {
+	var (
+		node, namespace string
+		pods            []string
+		start           time.Time
+	)
+
+	BeforeAll(func(ctx SpecContext) {
+		f.UsePolicies(ctx, framework.Controllers, defaultPolicies()...)
+
+		node = f.SelectNode(ctx, framework.KWOK)
+		namespace = f.CreateNamespace(ctx, deleteTimeoutPrefix, nil)
+	})
+
+	// NVSentinel: fault_management_test.go: TestManualUncordonPropagation: create pods and trigger drain
+	It("drains the pods of the mode DeleteAfterTimeout for a failure", func(ctx SpecContext) {
+		pods = f.CreatePods(ctx, namespace, node, 1, framework.PodOptions{})
+		f.WaitForPodsRunning(ctx, namespace, pods)
+
+		f.Report(ctx, gpuFailure(node, gpu0, reboot))
+		f.WaitForCondition(ctx, node, v1alpha1.ConditionDrained, metav1.ConditionFalse, v1alpha1.ReasonInProgress)
+	})
+
+	// NVSentinel: fault_management_test.go: TestManualUncordonPropagation: wait for deleteAfterTimeout timer to start
+	// The drain stage writes no event WaitingBeforeForceDelete. The drain section records the start of the timeout.
+	It("records the start of the timeout", func(ctx SpecContext) {
+		start = drainStart(ctx, node)
+	})
+
+	// NVSentinel: fault_management_test.go: TestManualUncordonPropagation: manually uncordon the node
+	It("lets the operator uncordon the node", func(ctx SpecContext) {
+		Expect(f.Cordon(ctx, node, false)).To(Succeed())
+	})
+
+	// NVSentinel: fault_management_test.go: TestManualUncordonPropagation: verify FQ detects manual uncordon and sets annotation
+	It("cancels the quarantine", func(ctx SpecContext) {
+		condition := f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionFalse,
+			v1alpha1.ReasonCancelled)
+		Expect(condition.Message).To(Equal("Someone else uncordoned the node: the quarantine is cancelled"))
+		Expect(getIncident(ctx, node).Status.Quarantine).To(BeNil())
+	})
+
+	// NVSentinel: fault_management_test.go: TestManualUncordonPropagation: verify ND stops draining (label removed)
+	It("cancels the drain", func(ctx SpecContext) {
+		condition := f.WaitForCondition(ctx, node, v1alpha1.ConditionDrained, metav1.ConditionFalse,
+			v1alpha1.ReasonCancelled)
+		Expect(condition.Message).To(Equal("The drain is cancelled: someone else ended the quarantine of the node"))
+	})
+
+	// NVSentinel: fault_management_test.go: TestManualUncordonPropagation: verify pods survive past deleteAfterTimeout deadline
+	It("never deletes the pods, also after the timeout", func(ctx SpecContext) {
+		consistentlyPodsRunning(ctx, namespace, pods, pastTimeout(start))
+	})
+
+	// NVSentinel: fault_management_test.go: TestManualUncordonPropagation: verify FR never created CR for cancelled drain
+	// The failure has a reboot as its recovery. Thus the cancel of the drain stops the remediation, and not the lack of
+	// an action.
+	It("creates no RemediationRequest", func(ctx SpecContext) {
+		consistentlyNoRemediationRequest(ctx, node, framework.NeverTimeout)
+		Expect(f.Condition(ctx, node, v1alpha1.ConditionRemediated)).To(BeNil())
+	})
+})
+
+// NVSentinel: fault_management_test.go: TestManualUncordonCancelsEveryEventOfTheSession
+// NVSentinel checks that its datastore records each event of the session as Cancelled. The prototype keeps no state
+// for each failure: one condition of the Incident cancels the quarantine of all the open failures.
+var _ = Describe("A node with two failed GPUs that someone uncordons", Ordered, func() {
+	var node, namespace string
+
+	BeforeAll(func(ctx SpecContext) {
+		f.UsePolicies(ctx, framework.Controllers, defaultPolicies()...)
+
+		node = f.SelectNode(ctx, framework.KWOK)
+		namespace = f.CreateNamespace(ctx, deleteTimeoutPrefix, nil)
+	})
+
+	// NVSentinel: fault_management_test.go: TestManualUncordonCancelsEveryEventOfTheSession: two events on different GPUs form one session
+	It("quarantines and drains the node once for the failures of two GPUs", func(ctx SpecContext) {
+		// The pod keeps the drain in progress, so the quarantine holds at the uncordon.
+		pods := f.CreatePods(ctx, namespace, node, 1, framework.PodOptions{})
+		f.WaitForPodsRunning(ctx, namespace, pods)
+
+		f.Report(ctx, gpuFailure(node, gpu0, reboot))
+		f.WaitForCondition(ctx, node, v1alpha1.ConditionDrained, metav1.ConditionFalse, v1alpha1.ReasonInProgress)
+		start := drainStart(ctx, node)
+
+		f.Report(ctx, gpuFailure(node, gpu1, reboot))
+
+		Consistently(ctx, func(g Gomega) {
+			incident, err := f.GetIncident(ctx, node)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(incident.Spec.Incidents).To(ConsistOf(openFailure(v1alpha1.IncidentTypeNodeFailed,
+				framework.DeviceSelector(framework.GPU, gpu0),
+				framework.DeviceSelector(framework.GPU, gpu1))))
+			g.Expect(v1alpha1.QuarantineHolds(incident.Status.Conditions)).To(BeTrue())
+			g.Expect(v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionDrained)).To(
+				Equal(v1alpha1.ReasonInProgress))
+			g.Expect(incident.Status.Drain.StartTime.Time).To(BeTemporally("==", start))
+		}).WithTimeout(framework.NeverTimeout).WithPolling(framework.Interval).Should(Succeed())
+	})
+
+	// NVSentinel: fault_management_test.go: TestManualUncordonCancelsEveryEventOfTheSession: manual uncordon cancels both events
+	It("cancels the quarantine of both failures when someone uncordons the node", func(ctx SpecContext) {
+		Expect(f.Cordon(ctx, node, false)).To(Succeed())
+
+		f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionFalse, v1alpha1.ReasonCancelled)
+		Expect(getIncident(ctx, node).Status.Quarantine).To(BeNil())
+
+		f.WaitForCondition(ctx, node, v1alpha1.ConditionDrained, metav1.ConditionFalse, v1alpha1.ReasonCancelled)
+
+		// Neither failure quarantines the node again while it is open.
+		Consistently(ctx, func(g Gomega) {
+			n, err := f.GetNode(ctx, node)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(n.Spec.Unschedulable).To(BeFalse())
+
+			incident, err := f.GetIncident(ctx, node)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(incident.Spec.Incidents).To(ConsistOf(openFailure(v1alpha1.IncidentTypeNodeFailed,
+				framework.DeviceSelector(framework.GPU, gpu0),
+				framework.DeviceSelector(framework.GPU, gpu1))))
+			g.Expect(v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionQuarantined)).To(
+				Equal(v1alpha1.ReasonCancelled))
+		}).WithTimeout(framework.NeverTimeout).WithPolling(framework.Interval).Should(Succeed())
+	})
+})
+
+// NVSentinel: fault_management_test.go: TestManualUncordonWithFaultRemediation
+var _ = Describe("A node that someone uncordons during its remediation", Ordered, func() {
+	var (
+		node, namespace string
+		request         string
+		pods            []string
+	)
+
+	BeforeAll(func(ctx SpecContext) {
+		f.UsePolicies(ctx, framework.Controllers, defaultPolicies()...)
+
+		node = f.SelectNode(ctx, framework.KWOK)
+		request = framework.RemediationRequestName(node, 1)
+		namespace = f.CreateNamespace(ctx, immediatePrefix, nil)
+	})
+
+	// NVSentinel: fault_management_test.go: TestManualUncordonWithFaultRemediation: create pods and trigger quarantine
+	It("cordons the node for a failure that a reboot recovers", func(ctx SpecContext) {
+		pods = f.CreatePods(ctx, namespace, node, 1, framework.PodOptions{})
+		f.WaitForPodsRunning(ctx, namespace, pods)
+
+		f.Report(ctx, gpuFailure(node, gpu0, reboot))
+		waitForCordon(ctx, node, true)
+	})
+
+	// NVSentinel: fault_management_test.go: TestManualUncordonWithFaultRemediation: verify fault remediation creates CR
+	// NVSentinel waits until janitor completes the RebootNode. The prototype has no janitor. The test accepts the
+	// RemediationRequest, as a remediation plugin that reboots the node, and does not complete it.
+	It("evicts the pods, requests the reboot of the node, and records the remediation in progress",
+		func(ctx SpecContext) {
+			f.WaitForPodsDeleted(ctx, namespace, pods)
+			f.WaitForCondition(ctx, node, v1alpha1.ConditionDrained, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+			Expect(f.WaitForRemediationRequest(ctx, request).Spec.RecoveryAction).To(Equal(reboot))
+
+			Expect(f.SetRemediationRequestConditions(ctx, request, metav1.Condition{
+				Type: v1alpha1.ConditionAccepted, Status: metav1.ConditionTrue, Reason: "Accepted",
+				Message: "Rebooting the node",
+			})).To(Succeed())
+
+			f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionFalse, v1alpha1.ReasonInProgress)
+			Expect(getIncident(ctx, node).Status.Remediation).To(HaveField("Request", request))
+		})
+
+	// NVSentinel: fault_management_test.go: TestManualUncordonWithFaultRemediation: manually uncordon the node
+	It("lets the operator uncordon the node", func(ctx SpecContext) {
+		Expect(f.Cordon(ctx, node, false)).To(Succeed())
+	})
+
+	// NVSentinel: fault_management_test.go: TestManualUncordonWithFaultRemediation: verify FR clears remediation state annotation
+	// As fault-remediation, the remediation stage does not delete the request: the plugin can finish its work.
+	It("cancels the remediation, and leaves the RemediationRequest to its plugin", func(ctx SpecContext) {
+		f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionFalse, v1alpha1.ReasonCancelled)
+
+		condition := f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionFalse,
+			v1alpha1.ReasonCancelled)
+		Expect(condition.Message).To(Equal("The remediation is cancelled: someone else ended the quarantine of the " +
+			"node. The stage no longer follows the RemediationRequest " + request))
+
+		Expect(f.Client.Get(ctx, types.NamespacedName{Name: request}, &v1alpha1.RemediationRequest{})).To(Succeed())
+	})
+})
+
+// NVSentinel: fault_management_test.go: TestPartialRecoveryClearsStaleRemediationFailed
+var _ = Describe("A node whose later failure ends while its first failure stays open", Ordered, func() {
+	var (
+		node    string
+		request string
+	)
+
+	BeforeAll(func(ctx SpecContext) {
+		f.UsePolicies(ctx, framework.Controllers, defaultPolicies()...)
+
+		node = f.SelectNode(ctx, framework.KWOK)
+		request = framework.RemediationRequestName(node, 1)
+	})
+
+	// NVSentinel: fault_management_test.go: TestPartialRecoveryClearsStaleRemediationFailed: supported failure on GPU0 remediates
+	It("remediates the failure of GPU 0 with a reboot", func(ctx SpecContext) {
+		f.Report(ctx, gpuFailure(node, gpu0, reboot))
+		waitForCordon(ctx, node, true)
+
+		f.WaitForRemediationRequest(ctx, request)
+		Expect(f.CompleteRemediationRequest(ctx, request, true, "The node rebooted")).To(Succeed())
+
+		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+	})
+
+	// NVSentinel: fault_management_test.go: TestPartialRecoveryClearsStaleRemediationFailed: unsupported failure on GPU1 drives remediation-failed
+	// NVSentinel remediates each event, so the unsupported action of GPU 1 fails the remediation. The prototype
+	// decides the remediation of an Incident once: a remediation that ended is final, and a later failure gets no
+	// RemediationRequest (see RemediationStatus).
+	It("keeps the remediation that succeeded at a later failure of GPU 1", func(ctx SpecContext) {
+		f.Report(ctx, gpuFailure(node, gpu1, contactSupport).WithReason(xid80))
+
+		Expect(getIncident(ctx, node).Spec.Incidents).To(ConsistOf(openFailure(v1alpha1.IncidentTypeNodeFailed,
+			framework.DeviceSelector(framework.GPU, gpu0),
+			framework.DeviceSelector(framework.GPU, gpu1))))
+
+		Consistently(ctx, func(g Gomega) {
+			g.Expect(conditionReason(ctx, node, v1alpha1.ConditionRemediated)).To(Equal(v1alpha1.ReasonSucceeded))
+			g.Expect(remediationRequestsOfNode(ctx, node)).To(ConsistOf(request))
+		}).WithTimeout(framework.NeverTimeout).WithPolling(framework.Interval).Should(Succeed())
+	})
+
+	// NVSentinel: fault_management_test.go: TestPartialRecoveryClearsStaleRemediationFailed: recovering GPU1 recomputes label off remediation-failed
+	It("keeps the quarantine and the remediation that succeeded after the end of the failure of GPU 1",
+		func(ctx SpecContext) {
+			f.Report(ctx, gpuFailure(node, gpu1, contactSupport).WithReason(xid80).Resolved())
+
+			Expect(getIncident(ctx, node).Spec.Incidents).To(ConsistOf(openFailure(v1alpha1.IncidentTypeNodeFailed,
+				framework.DeviceSelector(framework.GPU, gpu0))))
+
+			Consistently(ctx, func(g Gomega) {
+				n, err := f.GetNode(ctx, node)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(n.Spec.Unschedulable).To(BeTrue())
+
+				g.Expect(f.Condition(ctx, node, v1alpha1.ConditionQuarantined)).To(And(Not(BeNil()),
+					HaveField("Status", metav1.ConditionTrue)))
+				g.Expect(conditionReason(ctx, node, v1alpha1.ConditionRemediated)).To(Equal(v1alpha1.ReasonSucceeded))
+			}).WithTimeout(framework.NeverTimeout).WithPolling(framework.Interval).Should(Succeed())
+		})
+})

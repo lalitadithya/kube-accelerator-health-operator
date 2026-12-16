@@ -1,0 +1,198 @@
+package framework
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/onsi/ginkgo/v2"
+	"github.com/onsi/gomega"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
+)
+
+// The defaults of [NewIncident]: a GPU fell off the bus, and the recovery is a reboot of the node. This is the default
+// event of the tests of NVSentinel: XID 79, with the recommended action RESTART_VM.
+const (
+	DefaultAgent  = "e2e"
+	DefaultReason = "DeviceFellOffBus"
+	DefaultAction = "REBOOT"
+)
+
+// IncidentBuilder builds an incident of the IncidentServiceV1 API, as HealthEventTemplate of NVSentinel builds a
+// health event.
+type IncidentBuilder struct {
+	incident *incidentv1.Incident
+}
+
+// NewIncident returns a builder of a critical failure of the node, with [DefaultAgent], [DefaultReason], and a
+// recovery ladder with one step: [DefaultAction] on the node.
+func NewIncident(node string) *IncidentBuilder {
+	return &IncidentBuilder{incident: &incidentv1.Incident{
+		Impact: &incidentv1.Impact{
+			Scope:         incidentv1.ScopeType_NODE,
+			ComponentKind: "node",
+			Identifier:    &incidentv1.Impact_Name{Name: node},
+			Node:          node,
+		},
+		Agent:  DefaultAgent,
+		Reason: DefaultReason,
+		Status: incidentv1.IncidentStatus_CRITICAL,
+		RecoveryLadder: []*incidentv1.RecoveryStep{
+			{Scope: incidentv1.ScopeType_NODE, SuggestedAction: DefaultAction},
+		},
+	}}
+}
+
+// WithAgent sets the agent that reports the incident.
+func (b *IncidentBuilder) WithAgent(agent string) *IncidentBuilder {
+	b.incident.Agent = agent
+	return b
+}
+
+// WithReason sets the reason of the incident.
+func (b *IncidentBuilder) WithReason(reason string) *IncidentBuilder {
+	b.incident.Reason = reason
+	return b
+}
+
+// Warning makes the incident a degradation, which has the status WARNING.
+func (b *IncidentBuilder) Warning() *IncidentBuilder {
+	b.incident.Status = incidentv1.IncidentStatus_WARNING
+	return b
+}
+
+// Resolved makes the incident the end of a failure: the status RESOLVED, with no recovery ladder.
+func (b *IncidentBuilder) Resolved() *IncidentBuilder {
+	b.incident.Status = incidentv1.IncidentStatus_RESOLVED
+	b.incident.RecoveryLadder = nil
+
+	return b
+}
+
+// WithDevice makes the impact a device of the node, for example the GPU with the given UUID. The recovery ladder does
+// not change: use [IncidentBuilder.WithLadder] for a device step.
+func (b *IncidentBuilder) WithDevice(kind, id string) *IncidentBuilder {
+	b.incident.Impact.Scope = incidentv1.ScopeType_DEVICE
+	b.incident.Impact.ComponentKind = kind
+	b.incident.Impact.Identifier = &incidentv1.Impact_Id{Id: id}
+
+	return b
+}
+
+// WithLadder sets the recovery ladder. [Step] gives a step.
+func (b *IncidentBuilder) WithLadder(steps ...*incidentv1.RecoveryStep) *IncidentBuilder {
+	b.incident.RecoveryLadder = steps
+	return b
+}
+
+// WithTests sets the validation tests that the reporter suggests.
+func (b *IncidentBuilder) WithTests(tests ...string) *IncidentBuilder {
+	b.incident.ValidationTests = tests
+	return b
+}
+
+// Build returns the incident.
+func (b *IncidentBuilder) Build() *incidentv1.Incident {
+	return b.incident
+}
+
+// Step returns a step of a recovery ladder.
+func Step(scope incidentv1.ScopeType, action string) *incidentv1.RecoveryStep {
+	return &incidentv1.RecoveryStep{Scope: scope, SuggestedAction: action}
+}
+
+// Report sends the incidents to the router in one batch, and fails the spec when the router returns an error.
+func (f *Framework) Report(ctx context.Context, incidents ...*IncidentBuilder) {
+	ginkgo.GinkgoHelper()
+
+	batch := make([]*incidentv1.Incident, 0, len(incidents))
+	for _, b := range incidents {
+		batch = append(batch, b.Build())
+	}
+
+	gomega.Expect(f.Router.Report(ctx, batch...)).To(gomega.Succeed())
+}
+
+// ResolveNode reports the end of each open failure in the Incident of the node: one RESOLVED incident for each
+// impact, with no reason, so that the router removes the full impact. It does nothing when the node has no Incident.
+func (f *Framework) ResolveNode(ctx context.Context, node string) error {
+	incident, err := f.GetIncident(ctx, node)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+
+	if err != nil {
+		return err
+	}
+
+	var batch []*incidentv1.Incident
+
+	for _, entry := range incident.Spec.Incidents {
+		for _, impact := range entry.Impact {
+			b := NewIncident(node).WithReason("").Resolved()
+			if impact.Selector.Kind != v1alpha1.EntityKindNode {
+				b.WithDevice(impact.Selector.Kind, impact.Selector.Match)
+			}
+
+			batch = append(batch, b.Build())
+		}
+	}
+
+	if len(batch) == 0 {
+		return nil
+	}
+
+	return f.Router.Report(ctx, batch...)
+}
+
+// GetIncident reads the Incident of the node.
+func (f *Framework) GetIncident(ctx context.Context, node string) (*v1alpha1.Incident, error) {
+	incident := &v1alpha1.Incident{}
+	if err := f.Client.Get(ctx, types.NamespacedName{Name: node}, incident); err != nil {
+		return nil, err
+	}
+
+	return incident, nil
+}
+
+// Condition returns the condition of the given type of the Incident of the node. It returns nil when the node has no
+// Incident, or when the Incident has no such condition.
+func (f *Framework) Condition(ctx context.Context, node, conditionType string) *metav1.Condition {
+	incident, err := f.GetIncident(ctx, node)
+	if err != nil {
+		return nil
+	}
+
+	return meta.FindStatusCondition(incident.Status.Conditions, conditionType)
+}
+
+// WaitForCondition waits until the Incident of the node has the condition of the given type, with the status and the
+// reason. An empty reason matches each reason. It returns the condition.
+func (f *Framework) WaitForCondition(ctx context.Context, node, conditionType string,
+	conditionStatus metav1.ConditionStatus, reason string,
+) *metav1.Condition {
+	ginkgo.GinkgoHelper()
+
+	var found *metav1.Condition
+
+	gomega.Eventually(ctx, func() error {
+		found = f.Condition(ctx, node, conditionType)
+		if found == nil {
+			return fmt.Errorf("the Incident %s has no condition %s", node, conditionType)
+		}
+
+		if found.Status != conditionStatus || (reason != "" && found.Reason != reason) {
+			return fmt.Errorf("the condition %s of the Incident %s is %s (%s: %s), not %s (%s)", conditionType, node,
+				found.Status, found.Reason, found.Message, conditionStatus, reason)
+		}
+
+		return nil
+	}).WithTimeout(Timeout).WithPolling(Interval).Should(gomega.Succeed())
+
+	return found
+}

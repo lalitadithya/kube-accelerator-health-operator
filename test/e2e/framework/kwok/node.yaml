@@ -1,0 +1,31 @@
+# A fake node of KWOK for the end-to-end tests, as the KWOK node template of
+# NVSentinel. With E2E=1, Tilt creates the nodes kwok-node-0, kwok-node-1, and
+# so on. The tests create more nodes from it. KWOK manages each node with the
+# annotation kwok.x-k8s.io/node. The taint keeps the DaemonSets of the
+# environment off the node. The pods of the tests tolerate it.
+apiVersion: v1
+kind: Node
+metadata:
+  name: NODE_NAME
+  annotations:
+    kwok.x-k8s.io/node: fake
+    node.alpha.kubernetes.io/ttl: "0"
+  labels:
+    type: kwok
+    kubernetes.io/hostname: NODE_NAME
+    kubernetes.io/os: linux
+    kubernetes.io/arch: amd64
+spec:
+  taints:
+  - key: kwok.x-k8s.io/node
+    value: fake
+    effect: NoSchedule
+status:
+  allocatable:
+    cpu: "32"
+    memory: 256Gi
+    pods: "110"
+  capacity:
+    cpu: "32"
+    memory: 256Gi
+    pods: "110"
