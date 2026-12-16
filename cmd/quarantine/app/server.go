@@ -38,9 +38,10 @@ workloads, as the QuarantinePolicies say. It reads the QuarantinePolicies when
 it starts, and does not start when one of their rules does not compile.
 
 It quarantines only nodes yet, and records each quarantine in the status of
-its Incident. It lifts the quarantine when the Incident is resolved and the
-node passed its revalidation, or when the node had no remediation to
-revalidate.`,
+its Incident, with the tests of each rule of the RemediationPolicies that
+matches a failure of the quarantine. It lifts the quarantine when the Incident
+is resolved, and no ValidationRequest of the node is unfinished or failed, or
+the node gets no validation.`,
 
 		// stop printing usage when the command errors
 		SilenceUsage: true,
@@ -117,7 +118,7 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 		return err
 	}
 
-	if err := CreateControllers(completed); err != nil {
+	if err := CreateControllers(ctx, completed); err != nil {
 		return err
 	}
 
@@ -126,10 +127,10 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 
 // CreateControllers registers the controller of the quarantine stage with the
 // manager.
-func CreateControllers(config CompletedConfig) error {
-	reconciler := controller.NewReconciler(config.Store, config.Manager.GetCache(), config.Clientset.CoreV1().Nodes(),
-		config.Policies)
-	if err := reconciler.SetupWithManager(config.Manager); err != nil {
+func CreateControllers(ctx context.Context, config CompletedConfig) error {
+	reconciler := controller.NewReconciler(config.Store, config.Manager.GetCache(), config.Manager.GetAPIReader(),
+		config.Clientset.CoreV1().Nodes(), config.Policies)
+	if err := reconciler.SetupWithManager(ctx, config.Manager); err != nil {
 		return fmt.Errorf("failed to set up the %s controller: %w", controller.Name, err)
 	}
 

@@ -5,7 +5,7 @@ metadata:
   name: gpu-nodes
 spec:
   rules:
-  # Repair a failed node, for example with a reboot. Then test the node with dcgm-diag-test before it returns to service.
+  # Repair a failed node, for example with a reboot. After the failure is resolved, test the node with dcgm-diag-test before it returns to service.
   - name: failed-nodes
     match:
       all:
@@ -15,7 +15,7 @@ spec:
         expression: "'example.com/pool' in node.metadata.labels"
     tests:
     - name: dcgm-diag-test
-  # Repair a failed GPU, for example with a reset. The core does not test the node after the repair of a GPU.
+  # Repair a failed GPU, for example with a reset. The rule names no test, so the core does not test the node.
   - name: failed-gpus
     match:
       all:

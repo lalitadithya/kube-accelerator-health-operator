@@ -175,6 +175,30 @@ func (e *Evaluator[T]) Evaluate(input Input) (winner T, matched bool, err error)
 	return winner, false, nil
 }
 
+// Matching returns every rule set that matches the input, in the order of Compile, as the
+// validation rule sets of fault-quarantine each add their tests for a failure. A rule set that
+// cannot be evaluated does not match, and its error is returned with the others, for the log.
+func (e *Evaluator[T]) Matching(input Input) ([]T, error) {
+	var (
+		matching []T
+		errs     []error
+	)
+
+	for _, ruleSet := range e.ruleSets {
+		isMatch, matchErr := ruleSet.matches(input)
+		if matchErr != nil {
+			errs = append(errs, &EvaluationError{RuleSet: ruleSet.name, Err: matchErr})
+			continue
+		}
+
+		if isMatch {
+			matching = append(matching, ruleSet.entry)
+		}
+	}
+
+	return matching, errors.Join(errs...)
+}
+
 // matches evaluates the match list of the rule set. The API allows only one of all and any,
 // and requires at least one rule in it.
 func (r compiledRuleSet[T]) matches(input Input) (bool, error) {

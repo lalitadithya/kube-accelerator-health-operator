@@ -14,6 +14,7 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/evaluator"
+	remediationevaluator "github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/evaluator"
 )
 
 // Policies is the rule sets of the QuarantinePolicies, with their actions, and
@@ -24,6 +25,8 @@ type Policies struct {
 	ruleSetEvals []evaluator.RuleSetEvaluatorIface
 	rulesets     rulesetsConfig
 	breakers     []namedBreaker
+	// tests is the rules of the RemediationPolicies that name tests, the validation rule sets of fault-quarantine.
+	tests *remediationevaluator.Tests
 }
 
 // LoadPolicies reads the QuarantinePolicies with reader, which reads from the
@@ -32,7 +35,8 @@ type Policies struct {
 // a circuit breaker is not supported, so the controller does not start with a
 // policy that it cannot apply. It creates the circuit breakers, which count
 // the nodes and the Incidents of cache, and keep their state in ConfigMaps in
-// namespace with clientset.
+// namespace with clientset. It also reads the rules of the RemediationPolicies that name tests, for the validation
+// of the nodes after their quarantine.
 func LoadPolicies(ctx context.Context, reader, cache client.Reader, clientset kubernetes.Interface,
 	namespace string) (*Policies, error) {
 	list := &v1alpha1.QuarantinePolicyList{}
@@ -54,6 +58,11 @@ func LoadPolicies(ctx context.Context, reader, cache client.Reader, clientset ku
 		return nil, err
 	}
 
+	tests, err := remediationevaluator.LoadTests(ctx, reader)
+	if err != nil {
+		return nil, err
+	}
+
 	names := make([]string, 0, len(list.Items))
 	for _, policy := range list.Items {
 		names = append(names, policy.Name)
@@ -70,6 +79,7 @@ func LoadPolicies(ctx context.Context, reader, cache client.Reader, clientset ku
 		ruleSetEvals: ruleSetEvals,
 		rulesets:     buildRulesetsConfig(list.Items),
 		breakers:     breakers,
+		tests:        tests,
 	}, nil
 }
 

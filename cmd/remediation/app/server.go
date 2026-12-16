@@ -38,11 +38,12 @@ RemediationPolicies say: it creates a RemediationRequest, which a remediation
 plugin performs. It reads the RemediationPolicies when it starts, and does not
 start when one of their rules does not compile.
 
-It remediates only whole nodes yet, with the first step of the recovery ladder
-of the failure, and records each remediation in the status of its Incident.
-After a remediation succeeds, it revalidates the node: it creates a
-ValidationRequest with the tests of the rule that decided the remediation, and
-records the outcome in the condition Revalidated of the Incident.`,
+It remediates only nodes and their devices yet, with the first step of the
+recovery ladder of the failure, and records each remediation in the status of
+its Incident. When the failures of a node are resolved after a full drain, it
+revalidates the node: it creates a ValidationRequest with the tests of each
+rule that matched a failure, and records the outcome in the condition
+Revalidated of the Incident.`,
 
 		// stop printing usage when the command errors
 		SilenceUsage: true,

@@ -53,10 +53,16 @@ type IncidentStore interface {
 		condition metav1.Condition) error
 
 	// RecordRevalidation records the validation of the node of an Incident
-	// that Get returned, after its remediation: the revalidation section of
+	// that Get returned, after its failures: the revalidation section of
 	// its status, and the condition Revalidated, as RecordQuarantine does for
 	// the quarantine. It writes with a field manager of its own, so that it
 	// does not remove the remediation section, which the same stage writes.
 	RecordRevalidation(ctx context.Context, incident *v1alpha1.Incident, revalidation *v1alpha1.RevalidationStatus,
 		condition metav1.Condition) error
+
+	// SetQuarantineFinalizer adds the finalizer of the quarantine stage to an
+	// Incident that Get returned, or removes it, so that a deleted Incident
+	// stays until its quarantine ends. It fails with a conflict when the
+	// Incident changed after Get read it.
+	SetQuarantineFinalizer(ctx context.Context, incident *v1alpha1.Incident, present bool) error
 }

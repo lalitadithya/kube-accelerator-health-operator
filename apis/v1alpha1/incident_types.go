@@ -3,6 +3,7 @@ package v1alpha1
 import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // IncidentType is the kind of failure of an incident entry. It follows the
@@ -37,6 +38,11 @@ const (
 // EntityKindNode is the kind of a node in an EntitySelector.
 const EntityKindNode = "Node"
 
+// QuarantineFinalizer is the finalizer of the quarantine stage. It keeps an
+// Incident until its quarantine ends, so that a deleted Incident does not leave
+// a quarantine on its node with no record.
+const QuarantineFinalizer = "accelerator-health.node.x-k8s.io/quarantine"
+
 // The condition types of an Incident, one for each stage of the pipeline. The
 // condition of a stage is its state: its status and its reason. The section of
 // the stage in the status holds only the data of the stage.
@@ -46,7 +52,10 @@ const (
 	// quarantine holds the node; False with the reason Paused while the
 	// release waits for the validation of the node; False with the reason
 	// Unquarantined after the release; False with the reason Cancelled after
-	// someone else uncordoned the node or removed a taint of the quarantine.
+	// someone else uncordoned the node or removed a taint of the quarantine;
+	// False with the reason NodeDeleted after the Node of the quarantine was
+	// deleted; False with the reason Stopped when no rule of the
+	// QuarantinePolicies matches an open failure.
 	ConditionQuarantined = "Quarantined"
 	// ConditionDrained reports the drain of the workloads: False with the
 	// reason InProgress while the drain runs, True with the reason Succeeded
@@ -62,11 +71,12 @@ const (
 	// failures of the node are resolved or the quarantine ends while the
 	// remediation is Pending or InProgress.
 	ConditionRemediated = "Remediated"
-	// ConditionRevalidated reports the validation after the remediation: False
-	// with the reason InProgress while the ValidationRequest runs, True with
-	// the reason Succeeded when the node passed its tests or needs none, False
-	// with the reason Failed, or False with the reason Cancelled when the
-	// quarantine ends while the ValidationRequest runs.
+	// ConditionRevalidated reports the validation of the node after its
+	// failures are resolved: False with the reason InProgress while the
+	// ValidationRequest runs, True with the reason Succeeded when the node
+	// passed its tests, False with the reason Failed, False with the reason
+	// Stopped when the node gets no validation, or False with the reason
+	// Cancelled when the quarantine ends while the ValidationRequest runs.
 	ConditionRevalidated = "Revalidated"
 )
 
@@ -91,6 +101,13 @@ const (
 	// when the quarantine ends while the stage is in progress: the stage
 	// stops, and its message says why.
 	ReasonCancelled = "Cancelled"
+	// ReasonNodeDeleted is the reason of Quarantined after someone deleted
+	// the Node of the quarantine, or created a new Node with its name: the
+	// quarantine ends with no change to the Node, and the other stages stop
+	// and delete their requests. As after a cancel, the failures that are
+	// open then do not quarantine the node again until the Incident is
+	// resolved.
+	ReasonNodeDeleted = "NodeDeleted"
 	// ReasonPaused is the reason of a stage that waits: the incident is
 	// resolved, but the quarantine stays until the node completes validation
 	// (Quarantined), or the validation waits until the node meets the
@@ -105,11 +122,18 @@ const (
 	// ReasonFailed is the reason of a stage that failed: the remediation
 	// controller reported a failure, or the validation failed.
 	ReasonFailed = "Failed"
-	// ReasonStopped is the reason of Drained when a rule of the DrainPolicies
-	// stops the drain, or no rule matches the node, and of Remediated when a
-	// rule of the RemediationPolicies stops the remediation, or no rule
-	// matches the failures of the node: the node stays quarantined, and is
-	// not remediated.
+	// ReasonStopped is the reason of a stage that does not act. It is the
+	// reason of Quarantined when no rule of the QuarantinePolicies matches an
+	// open failure, and of Drained when a rule of the DrainPolicies stops the
+	// drain, or no rule matches the node. It is the reason of Remediated when
+	// a rule of the RemediationPolicies stops the remediation, when no rule
+	// matches, or when no open failure inside the drain starts its recovery
+	// ladder with an action: the node stays quarantined, and is not
+	// remediated. A remediation that no rule stopped is decided again when
+	// the failures of the node change. It is the reason of Revalidated when
+	// the node gets no validation: no rule with tests matched its failures,
+	// its drain was not a full drain, or someone deleted its
+	// ValidationRequest.
 	ReasonStopped = "Stopped"
 )
 
@@ -129,8 +153,9 @@ const (
 //
 // An Incident is deleted when all its entities are unquarantined after it is
 // resolved, 7 days after all its entities were unquarantined by hand, or after
-// 14 days with no activity. Node conditions keep the health of the nodes for
-// dashboards and alerts.
+// 14 days with no activity. The finalizer of the quarantine stage keeps a
+// deleted Incident until its quarantine ends. Node conditions keep the health
+// of the nodes for dashboards and alerts.
 type Incident struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -239,28 +264,30 @@ type IncidentStatus struct {
 	// +optional
 	Remediation *RemediationStatus `json:"remediation,omitempty"`
 
-	// Revalidation is the validation of the node after its remediation.
+	// Revalidation is the validation of the node after its failures are
+	// resolved.
 	// +optional
 	Revalidation *RevalidationStatus `json:"revalidation,omitempty"`
 }
 
 // RevalidationStatus is the validation of the node of an Incident after its
-// remediation succeeded: one ValidationRequest with the tests of the rule of
-// the RemediationPolicies that decided the remediation. A rule with no test
-// needs no request: the revalidation succeeds at once. The remediation stage
-// records it with the condition Revalidated, which ends the pipeline of the
-// node. It replaces the validation
-// annotation of the Node of the fault-quarantine of NVSentinel, which creates
-// the ValidationRequest of the node when its quarantine ends. The condition
-// Revalidated is the state of the revalidation. A revalidation with no
-// ValidationRequest has no section.
+// failures are resolved. When the failures are resolved after a full drain,
+// the remediation stage runs the tests that the quarantine kept in one
+// ValidationRequest. A node with no test, or with no full drain, gets no
+// validation. The quarantine stage releases the node when no
+// ValidationRequest of the node is unfinished or failed. It replaces the
+// ValidationRequest that the fault-quarantine of NVSentinel creates when the
+// quarantine of a node ends, and the validation session of the Node of its
+// lifecycle-manager. The condition Revalidated is the state of the
+// revalidation.
 type RevalidationStatus struct {
 	// Request is the name of the ValidationRequest of the revalidation. It is
-	// empty when the revalidation has no test.
+	// empty when the node gets no validation.
 	// +optional
 	Request string `json:"request,omitempty"`
 
-	// Tests are the ValidationTests of the request.
+	// Tests are the ValidationTests of the revalidation: the tests that the
+	// quarantine kept.
 	// +kubebuilder:validation:MaxItems=16
 	// +listType=atomic
 	// +optional
@@ -291,8 +318,8 @@ type RemediationStatus struct {
 	Action string `json:"action,omitempty"`
 
 	// Target is the entity that the action acts on: the node, or a device of
-	// the node for a recovery at the scope of a device. The core does not
-	// revalidate the node after the remediation of a device.
+	// the node for a recovery at the scope of a device. It is inside the
+	// drain: a partial drain lets the stage remediate only its devices.
 	// +optional
 	Target *EntitySelector `json:"target,omitempty"`
 
@@ -338,8 +365,25 @@ type DrainStatus struct {
 // Incident: a later failure of the node only adds to it, and the end of the
 // quarantine lifts only it. The stage records it at the end of each pass that
 // changes the Node, with the condition Quarantined, in one write. It holds
-// what the quarantine annotations of the Node hold in NVSentinel.
+// what the quarantine annotations of the Node hold in NVSentinel. A quarantine
+// whose rules apply nothing to the node, such as a taint whose key and effect
+// the node has with another value, holds the node all the same.
 type QuarantineStatus struct {
+	// NodeUID is the UID of the Node of the quarantine. A Node with the name
+	// of the Incident and another UID is a new node: the quarantine ends.
+	// +optional
+	NodeUID types.UID `json:"nodeUID,omitempty"`
+
+	// Tests are the ValidationTests of each rule of the RemediationPolicies
+	// that matched a failure of the quarantine, the first 16 in order. They
+	// stay after the failure is resolved. The node runs them after all its
+	// failures are resolved, when its drain moved the pods of the whole node.
+	// It is the validation annotation of the Node in NVSentinel.
+	// +kubebuilder:validation:MaxItems=16
+	// +listType=atomic
+	// +optional
+	Tests []string `json:"tests,omitempty"`
+
 	// Cordoned is true when the quarantine keeps the node cordoned.
 	// +optional
 	Cordoned bool `json:"cordoned,omitempty"`

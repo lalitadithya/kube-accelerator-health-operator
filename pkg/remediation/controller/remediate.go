@@ -10,6 +10,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -37,41 +38,51 @@ const waitRequeue = 30 * time.Second
 // lowPriority is the priority of the waits: they wait behind the passes of the nodes that need a decision.
 var lowPriority = handler.LowPriority
 
-// remediateNode runs the steps of one pass for the node of an Incident. Step 1, the session check, runs the
-// remediation only while the quarantine holds the node, also while its release waits for the revalidation of the node
-// (Paused), and only after the drain succeeded (safety rule "Remediation only after a drain"): a drain that a rule
-// stopped is never remediated. A remediation or a revalidation in progress when the quarantine ends records Cancelled,
-// and so does a remediation in progress when the failures of the node are resolved (see cancel.go). Step 2 decides the
-// remediation of a node with no decision, records it, and ends the pass: the next pass acts on it, so a crash never
-// acts on a decision that is not recorded. A remediation that was cancelled is decided again when a failure is open
-// again. Step 3 creates the RemediationRequest of a Pending remediation, and step 4 reads the request of a
-// remediation in progress. Step 5 revalidates the node of a remediation that succeeded (see revalidate.go). The
-// conditions are the states of the stages: Drained is the state of the drain, and Remediated the state of the
-// remediation, with no condition for a node with no decision. A pass writes the status at most once, at its end.
+// remediateNode runs the steps of one pass for the node of an Incident. Step 1, the session check, runs the stage
+// only while the quarantine holds the node, also while its release waits for the validation of the node (Paused). A
+// remediation or a revalidation in progress when the quarantine ends records Cancelled, and when the Node of the
+// quarantine was deleted, the stage deletes its requests (see cancel.go). The remediation runs only after the drain
+// succeeded (safety rule "Remediation only after a drain"): a drain that a rule stopped is never remediated. Step 2
+// decides the remediation of a node with no decision, records it, and ends the pass: the next pass acts on it, so a
+// crash never acts on a decision that is not recorded. A remediation that was cancelled is decided again when a failure
+// is open again, and a remediation that stopped with no rule set when the failures of the node change. Step 3 creates
+// the RemediationRequest of a Pending remediation, and step 4 reads the request of a remediation in progress. When the
+// failures of the node are resolved, a remediation in progress stops (endSession of fault-remediation), and step 5
+// validates the node (see revalidate.go). The conditions are the states of the stages: Drained is the state of the
+// drain, and Remediated the state of the remediation, with no condition for a node with no decision. A pass writes the
+// status at most once, at its end.
 func (r *Reconciler) remediateNode(ctx context.Context, incident *v1alpha1.Incident) (reconcile.Result, error) {
-	if !v1alpha1.QuarantineHolds(incident.Status.Conditions) {
-		// A remediation or a revalidation in progress stops, and records Cancelled.
-		return reconcile.Result{}, r.cancelInProgress(ctx, incident)
-	}
-
-	// The end of a running drain writes the Incident, and so queues the node.
 	conditions := incident.Status.Conditions
-	if v1alpha1.ConditionReason(conditions, v1alpha1.ConditionDrained) != v1alpha1.ReasonSucceeded {
-		return reconcile.Result{}, nil
+	if !v1alpha1.QuarantineHolds(conditions) {
+		// A remediation or a revalidation in progress stops, and records Cancelled.
+		return reconcile.Result{}, r.endWithQuarantine(ctx, incident)
 	}
 
 	remediation := incident.Status.Remediation
 	reason := v1alpha1.ConditionReason(conditions, v1alpha1.ConditionRemediated)
-	resolved := v1alpha1.IncidentResolved(&incident.Spec)
+
+	if v1alpha1.IncidentResolved(&incident.Spec) {
+		switch {
+		case reason == v1alpha1.ReasonPending, reason == v1alpha1.ReasonInProgress && remediation == nil:
+			// The failures of the node are resolved before the RemediationRequest (endSession of fault-remediation).
+			_, err := r.cancelRemediation(ctx, incident, failuresResolved, false)
+
+			return reconcile.Result{}, err
+		case reason == v1alpha1.ReasonInProgress:
+			// A request in progress is cancelled, and a request that ended keeps its outcome.
+			return reconcile.Result{}, r.advanceRunning(ctx, incident, remediation, true)
+		default:
+			return r.revalidate(ctx, incident)
+		}
+	}
+
+	// The end of a running drain writes the Incident, and so queues the node.
+	if v1alpha1.ConditionReason(conditions, v1alpha1.ConditionDrained) != v1alpha1.ReasonSucceeded {
+		return reconcile.Result{}, nil
+	}
 
 	switch {
-	case resolved && reason == v1alpha1.ReasonPending:
-		// The failures of the node are resolved before the RemediationRequest (endSession of fault-remediation): the
-		// remediation stops, and the node passes its revalidation before the quarantine stage releases it.
-		_, err := r.cancelRemediation(ctx, incident, failuresResolved)
-
-		return reconcile.Result{}, err
-	case reason == "", reason == v1alpha1.ReasonCancelled && !resolved,
+	case reason == "", reason == v1alpha1.ReasonCancelled, decideAgain(incident),
 		// The decision records the section with the condition, in one write.
 		(reason == v1alpha1.ReasonPending || reason == v1alpha1.ReasonInProgress) && remediation == nil:
 		// A remediation that was cancelled is decided again for the failures that are open again. A RemediationRequest
@@ -81,27 +92,29 @@ func (r *Reconciler) remediateNode(ctx context.Context, incident *v1alpha1.Incid
 	case reason == v1alpha1.ReasonPending:
 		return r.advancePending(ctx, incident, remediation)
 	case reason == v1alpha1.ReasonInProgress:
-		return reconcile.Result{}, r.advanceRunning(ctx, incident, remediation, resolved)
-	case reason == v1alpha1.ReasonSucceeded:
-		return r.revalidate(ctx, incident, remediation)
-	case resolved:
-		// The failures of the node resolved after a remediation that failed, that a rule stopped, or that the
-		// resolution cancelled, for example after a repair outside the pipeline: the node passes its revalidation
-		// before the quarantine stage releases it. A remediation that no rule set decided has no section.
-		if remediation == nil {
-			remediation = &v1alpha1.RemediationStatus{}
-		}
-
-		return r.revalidate(ctx, incident, remediation)
+		return reconcile.Result{}, r.advanceRunning(ctx, incident, remediation, false)
 	default:
 		return reconcile.Result{}, nil // the remediation ended
 	}
 }
 
-// decideRemediation is step 2, the remediation decision. A node with no candidate has nothing to remediate: the pass
-// records nothing, as fault-remediation records nothing for a fault with the action NONE, and a change of the
-// Incident queues the node again. The rule sets read the Node from the API server, as the stop rule sets of
-// fault-remediation do (readNodeForRuleSets). The pass records the decision in one write.
+// decideAgain reports whether a remediation that stopped with no rule set is decided again: no rule set matched, or
+// no open failure inside the drain started its recovery ladder with an action, and the failures of the node changed
+// since. fault-remediation evaluates each fault on its own, so a later fault is remediated after an earlier one that
+// nothing remediated. A rule set that stops the remediation stops it for good.
+func decideAgain(incident *v1alpha1.Incident) bool {
+	condition := meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionRemediated)
+	remediation := incident.Status.Remediation
+
+	return condition != nil && condition.Reason == v1alpha1.ReasonStopped &&
+		(remediation == nil || remediation.RuleSet == "") && condition.ObservedGeneration != incident.Generation
+}
+
+// decideRemediation is step 2, the remediation decision. The candidates are the open failures that start their
+// recovery ladder with an action, and whose target is inside the drain: a partial drain lets the stage remediate only
+// its devices, as fault-remediation creates no maintenance CR for an action that the drain does not cover. A node with
+// no candidate is not remediated: the pass records Stopped. The rule sets read the Node from the API server, as the
+// stop rule sets of fault-remediation do (readNodeForRuleSets). The pass records the decision in one write.
 func (r *Reconciler) decideRemediation(ctx context.Context, incident *v1alpha1.Incident) error {
 	logger := klog.FromContext(ctx)
 
@@ -110,7 +123,20 @@ func (r *Reconciler) decideRemediation(ctx context.Context, incident *v1alpha1.I
 		logger.V(2).Info("No open failure of the node starts its recovery ladder with an action", "node",
 			incident.Name)
 
-		return nil
+		return r.recordRemediation(ctx, incident, nil, remediatedCondition(incident, metav1.ConditionFalse,
+			v1alpha1.ReasonStopped, "No open failure of the node starts its recovery ladder with an action: it is "+
+				"not remediated"))
+	}
+
+	covered := evaluator.InsideDrain(candidates, incident.Status.Drain)
+	if len(covered) == 0 {
+		logger.Info("The drain does not cover the recovery of an open failure of the node", "node", incident.Name,
+			"devices", incident.Status.Drain.Devices)
+
+		return r.recordRemediation(ctx, incident, nil, remediatedCondition(incident, metav1.ConditionFalse,
+			v1alpha1.ReasonStopped, "The drain moved only the pods of "+drainedDevices(incident.Status.Drain)+
+				", and the first recovery step of each open failure acts outside these devices: the node is not "+
+				"remediated"))
 	}
 
 	node, err := r.readLiveNode(ctx, incident.Name)
@@ -122,7 +148,7 @@ func (r *Reconciler) decideRemediation(ctx context.Context, incident *v1alpha1.I
 		return err
 	}
 
-	decision, err := r.policies.Decide(ctx, candidates, node)
+	decision, err := r.policies.Decide(ctx, covered, node)
 	if err != nil {
 		return fmt.Errorf("failed to decide the remediation of node %s: %w", incident.Name, err)
 	}
@@ -136,6 +162,16 @@ func (r *Reconciler) decideRemediation(ctx context.Context, incident *v1alpha1.I
 		"reason", condition.Reason, "action", decision.Candidate.Step.Action)
 
 	return nil
+}
+
+// drainedDevices names the devices of a partial drain.
+func drainedDevices(drain *v1alpha1.DrainStatus) string {
+	names := make([]string, 0, len(drain.Devices))
+	for _, device := range drain.Devices {
+		names = append(names, device.Kind+" "+device.Match)
+	}
+
+	return strings.Join(names, ", ")
 }
 
 // decided returns the remediation section and the condition Remediated of a decision. A rule set that stops the
@@ -303,7 +339,7 @@ func (r *Reconciler) advanceRunning(ctx context.Context, incident *v1alpha1.Inci
 	switch state {
 	case requests.CRStateInProgress:
 		if resolved {
-			_, err := r.cancelRemediation(ctx, incident, failuresResolved)
+			_, err := r.cancelRemediation(ctx, incident, failuresResolved, false)
 
 			return err
 		}

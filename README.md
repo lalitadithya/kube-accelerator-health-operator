@@ -11,8 +11,9 @@ When a node or a GPU fails, the pipeline does these steps:
 - **Quarantine**: it cordons the node.
 - **Drain**: it evicts the pods of the node, or only the pods of the failed GPU.
 - **Repair**: it asks a remediation plugin to reboot the node or to reset the
-  GPU. After a reboot, it tests the node again.
-- **Release**: it uncordons the node when the failure ends.
+  GPU.
+- **Release**: when the failure ends, it tests a node that it fully drained.
+  Then it uncordons the node.
 
 Each step records its progress in the `Incident` resource of the node.
 
@@ -34,7 +35,7 @@ The demo has two flows:
 | Quarantine | Cordon the node | Cordon the node |
 | Drain | Evict the training pod | Evict only the pod of the failed GPU |
 | Repair | Reboot the node | Reset the GPU |
-| Test after the repair | The simulated `dcgm-diag-test` | No test |
+| Test after the failure ends | The simulated `dcgm-diag-test` | No test |
 
 The demo has no remediation plugin. You do the work of the plugin with
 `kubectl patch`.
@@ -107,18 +108,18 @@ status:
   - {type: Accepted, status: 'True', reason: Accepted, message: Rebooting the node, lastTransitionTime: $(date -u +%FT%TZ)}
   - {type: Succeeded, status: 'True', reason: Rebooted, message: The node rebooted, lastTransitionTime: $(date -u +%FT%TZ)}"
 
-# The pipeline tests the node again with the simulated dcgm-diag-test
-kubectl wait incident/accelerator-health-worker --for=condition=Revalidated --timeout=3m
-
-# Report the end of the failure. The pipeline uncordons the node, and the training pod starts again.
+# Report the end of the failure. The pipeline tests the node with the simulated dcgm-diag-test.
 kubectl annotate node accelerator-health-worker --overwrite \
   health-check-client/incident='{"reason":"DeviceFellOffBus","status":"RESOLVED"}'
+kubectl wait incident/accelerator-health-worker --for=condition=Revalidated --timeout=3m
+
+# The node passed the test. The pipeline uncordons the node, and the training pod starts again.
 kubectl -n training-demo rollout status deployment/trainer
 kubectl get incident accelerator-health-worker -o jsonpath='{range .status.conditions[*]}{.type}: {.message}{"\n"}{end}'
 ```
 
 ```text
-Quarantined: The failures of the node are resolved, and its revalidation succeeded
+Quarantined: The failures of the node are resolved, and no ValidationRequest of the node is unfinished or failed
 Drained: Drained the node with the rule set gpu-nodes/training
 Remediated: Remediated with REBOOT by the RemediationRequest accelerator-health-worker-a1
 Revalidated: The node passed dcgm-diag-test in the ValidationRequest accelerator-health-worker-a1
@@ -170,7 +171,7 @@ status:
   - {type: Accepted, status: 'True', reason: Accepted, message: Resetting the GPU, lastTransitionTime: $(date -u +%FT%TZ)}
   - {type: Succeeded, status: 'True', reason: Reset, message: The GPU reset, lastTransitionTime: $(date -u +%FT%TZ)}"
 
-# Report the end of the failure, with the same impact. The pipeline does not test the node after the reset of a GPU, so it uncordons the node.
+# Report the end of the failure, with the same impact. The policy names no test for a GPU failure, so the pipeline uncordons the node.
 kubectl annotate node accelerator-health-worker2 --overwrite \
   health-check-client/incident='{"reason":"GpuDoubleBitEccError","status":"RESOLVED","impact":'"$IMPACT"'}'
 kubectl -n inference-demo rollout status deployment/inference-server
@@ -178,10 +179,10 @@ kubectl get incident accelerator-health-worker2 -o jsonpath='{range .status.cond
 ```
 
 ```text
-Quarantined: The failures of the node are resolved, and its revalidation succeeded
+Quarantined: The failures of the node are resolved, and the node gets no validation
 Drained: Drained the pods of GPU gpu-04bf42ba-2fb4-6e4b-0211-29fef69f8b71 with the rule set gpu-nodes/inference
 Remediated: Remediated with COMPONENT_RESET by the RemediationRequest accelerator-health-worker2-a1
-Revalidated: The remediation of the device GPU gpu-04bf42ba-2fb4-6e4b-0211-29fef69f8b71 needs no revalidation
+Revalidated: No rule of the RemediationPolicies with tests matched a failure of the quarantine: the node gets no validation
 ```
 
 ### 5. Clean up
@@ -189,8 +190,8 @@ Revalidated: The remediation of the device GPU gpu-04bf42ba-2fb4-6e4b-0211-29fef
 ```bash
 # Reset the demo. Then you can do it again from step 2.
 kubectl annotate node accelerator-health-worker accelerator-health-worker2 health-check-client/incident-
-kubectl delete incident accelerator-health-worker accelerator-health-worker2 --ignore-not-found
 kubectl uncordon accelerator-health-worker accelerator-health-worker2
+kubectl delete incident accelerator-health-worker accelerator-health-worker2 --ignore-not-found
 kubectl label node accelerator-health-worker accelerator-health-worker2 example.com/pool-
 kubectl delete namespace training-demo inference-demo
 

@@ -270,6 +270,37 @@ func checkExistingRequest(ctx context.Context, existing *v1alpha1.RemediationReq
 	return nil
 }
 
+// Delete deletes the RemediationRequest named name when incident controls it, as the garbage collector deletes the
+// maintenance CR of a deleted Node in NVSentinel: a plugin must not act on a new Node with the name of the node.
+// deleted reports whether the call deleted a request, and gone whether no request of incident has the name after the
+// call. A request that another object controls is left as it is.
+func (c *Client) Delete(ctx context.Context, incident *v1alpha1.Incident, name string) (deleted, gone bool,
+	err error) {
+	request, err := c.Get(ctx, name)
+	if err != nil {
+		return false, false, err
+	}
+
+	if request == nil || request.DeletionTimestamp != nil {
+		return false, true, nil
+	}
+
+	if !Owned(request, incident) {
+		return false, false, nil
+	}
+
+	err = c.client.Delete(ctx, request, client.Preconditions{UID: &request.UID})
+	if apierrors.IsNotFound(err) {
+		return false, true, nil
+	}
+
+	if err != nil {
+		return false, false, fmt.Errorf("failed to delete RemediationRequest %s: %w", name, err)
+	}
+
+	return true, true, nil
+}
+
 // Owned reports whether incident controls request.
 func Owned(request *v1alpha1.RemediationRequest, incident *v1alpha1.Incident) bool {
 	ref := metav1.GetControllerOfNoCopy(request)

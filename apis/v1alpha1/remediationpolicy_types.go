@@ -21,9 +21,10 @@ import (
 //
 // The core remediates with the recovery ladder of the Incident. It creates one
 // RemediationRequest for each attempt, one step of the ladder at a time, and
-// at most one at a time for an entity. It revalidates the node after an
-// attempt that succeeds. After a failure, a refusal or a timeout, it tries the
-// next step, and when no step is left, it stops and reports.
+// at most one at a time for an entity. After a failure, a refusal or a
+// timeout, it tries the next step, and when no step is left, it stops and
+// reports. The tests of every rule that matches a failure of the node, also of
+// a rule that does not decide, run after the failures are resolved.
 type RemediationPolicy struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -75,10 +76,13 @@ type RemediationRule struct {
 	// +optional
 	Remediate *bool `json:"remediate,omitempty"`
 
-	// Tests are the ValidationTests that the node passes after its
-	// remediation succeeds, before it returns to service. The core runs them
-	// in one ValidationRequest, with the trigger Revalidation. With no test,
-	// the revalidation succeeds with no ValidationRequest.
+	// Tests are the ValidationTests that the node passes before it returns to
+	// service, when the rule matches one of its failures. The quarantine
+	// keeps the tests of every rule that matches a failure of the quarantine,
+	// also of a rule that does not decide the remediation. When the failures
+	// of the node are resolved after a drain of the whole node, the core runs
+	// the tests in one ValidationRequest, with the trigger Revalidation. A
+	// node with no test gets no ValidationRequest.
 	// +kubebuilder:validation:MaxItems=16
 	// +listType=map
 	// +listMapKey=name

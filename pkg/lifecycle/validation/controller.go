@@ -1,14 +1,17 @@
 // Package validation implements the validation controller of the lifecycle stage. It runs the tests of the
 // ValidationRequests on their nodes, and records the outcome of each test on each node, as the ValidationRequest
-// controller of the lifecycle-manager of NVSentinel does. It runs each test on one node at a time, from the template
-// of its ValidationTest: a Job or a Pod, which it runs itself, or the custom resource of a Kubernetes-native test
-// runner, whose controller runs the test.
+// controller of the lifecycle-manager of NVSentinel does. It runs one ValidationRequest at a time on a node, and each
+// test on one node at a time, from the template of its ValidationTest: a Job or a Pod, which it runs itself, or the
+// custom resource of a Kubernetes-native test runner, whose controller runs the test.
 package validation
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -48,6 +51,13 @@ type Reconciler struct {
 	Tests       *Tests
 	// Namespace is the namespace of the resources of the attempts.
 	Namespace string
+
+	// claims holds, for each node, the UID of the request that the controller started last on it, as the
+	// active-validation-request annotation of the Node names it in the lifecycle-manager. The cache can lag the status
+	// write that starts a request, or the write can fail after the test resources exist, so a claim keeps a second
+	// request from the node until the cache shows the first one finished.
+	claimsMu sync.Mutex
+	claims   map[string]types.UID
 }
 
 // NewReconciler returns a Reconciler that reads and writes the ValidationRequests with cl, reads the API server with
@@ -61,6 +71,7 @@ func NewReconciler(cl client.Client, apiReader client.Reader, testObjects cache.
 		Scheme:      scheme,
 		Tests:       tests,
 		Namespace:   namespace,
+		claims:      map[string]types.UID{},
 	}
 }
 
@@ -76,6 +87,7 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) err
 	controllerManager := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		For(&v1alpha1.ValidationRequest{}).
+		Watches(&v1alpha1.ValidationRequest{}, handler.EnqueueRequestsFromMapFunc(r.waitingRequests)).
 		Watches(&corev1.Node{}, handler.EnqueueRequestsFromMapFunc(r.nodeToValidationRequest),
 			builder.WithPredicates(predicate.Funcs{
 				CreateFunc:  func(event.CreateEvent) bool { return false },
@@ -120,10 +132,46 @@ func (r *Reconciler) nodeToValidationRequest(ctx context.Context, obj client.Obj
 	return requests
 }
 
+// waitingRequests queues the pending requests that share a node with a request that changed: a request that ends, or
+// that someone deletes, frees its nodes, as the removal of the active-validation-request annotation of a Node queues
+// the requests of its validation session in the lifecycle-manager.
+func (r *Reconciler) waitingRequests(ctx context.Context, obj client.Object) []reconcile.Request {
+	changed, ok := obj.(*v1alpha1.ValidationRequest)
+	if !ok {
+		return nil
+	}
+
+	var requests []reconcile.Request
+
+	for _, node := range targetNodeNames(changed) {
+		list := &v1alpha1.ValidationRequestList{}
+		if err := r.List(ctx, list, client.MatchingFields{targetNodeField: node}); err != nil {
+			klog.FromContext(ctx).Error(err, "Failed to list the ValidationRequests of a node", "node", node)
+
+			continue
+		}
+
+		for _, vr := range list.Items {
+			if vr.Name == changed.Name ||
+				(vr.Status.Phase != "" && vr.Status.Phase != v1alpha1.ValidationPhasePending) {
+				continue
+			}
+
+			request := reconcile.Request{NamespacedName: types.NamespacedName{Name: vr.Name}}
+			if !slices.Contains(requests, request) {
+				requests = append(requests, request)
+			}
+		}
+	}
+
+	return requests
+}
+
 /*
 Outside of controller start-up or a SyncPeriod, we expect the Reconcile function to be triggered by edge-based signals
 for ValidationRequest, nodes, or test resources. This is configured above in SetupWithManager:
-- ValidationRequest CREATE, UPDATE, and DELETE events will fire the reconciler.
+- ValidationRequest CREATE, UPDATE, and DELETE events will fire the reconciler, and also the reconciler of each pending
+ValidationRequest that shares a node with it.
 - Node DELETE events will fire the reconciler for each unfinished ValidationRequest that targets the node by name. This
 is the signal that drives reconciling a ValidationRequest after one of its nodes is deleted, when the test resource on
 the node does not change.
@@ -136,10 +184,10 @@ ValidationRequest phase transitions:
 1. Init -> Pending -> Succeeded/Failed
 2. Init -> Pending -> Running -> Succeeded/Failed
 
-Init and Pending run in one pass, which writes the status once, with the phase that follows Pending. The
-lifecycle-manager of NVSentinel writes Pending first, because a node can block a pending request: a node that fails
-its readiness criteria, or that runs another request. The lifecycle controller has no readiness criteria, and it does
-not keep a node to one request yet, so nothing blocks a pending request.
+Init and Pending run in one pass, which writes the status once: with the phase that follows Pending, or with Pending
+when a node blocks the request. The lifecycle-manager of NVSentinel writes Pending first, because a node can block a
+pending request: a node that fails its readiness criteria, or that runs another request. The lifecycle controller has
+no readiness criteria, so only a node that runs another request blocks a pending request.
 
 TestGroup transitions within a ValidationRequest:
 1. Without any retries: Pending -> Running -> Succeeded/Failed
@@ -171,7 +219,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	case "":
 		result, err = r.reconcileInit(ctx, &validationRequest)
 	case v1alpha1.ValidationPhasePending:
-		result, err = r.reconcilePending(ctx, &validationRequest)
+		result, err = r.reconcilePending(ctx, &validationRequest, false)
 	case v1alpha1.ValidationPhaseRunning:
 		result, err = r.reconcileRunning(ctx, &validationRequest)
 	case v1alpha1.ValidationPhaseSucceeded, v1alpha1.ValidationPhaseFailed:
@@ -202,7 +250,7 @@ func (r *Reconciler) reconcileInit(ctx context.Context,
 		"nodes", targetNodeNames(validationRequest), "nodeGroups", nodeGroupTargets(validationRequest),
 		"tests", validationRequest.Spec.Tests)
 
-	return r.reconcilePending(ctx, validationRequest)
+	return r.reconcilePending(ctx, validationRequest, true)
 }
 
 /*
@@ -215,12 +263,36 @@ test with a BatchMinimumNotMet failure and a BatchFailurePolicy of fail.
 
 What happens if a node referenced in a pending ValidationRequest is deleted?
 - The node will be skipped and removed from consideration.
+
+What keeps a ValidationRequest pending?
+- Another ValidationRequest runs on one of its nodes: a node runs one request at a time. The request waits, with no
+timeout, and the end or the deletion of the other request queues it. initializing is true for the first pass, which
+records the phase Pending of a request that waits.
 */
 func (r *Reconciler) reconcilePending(ctx context.Context,
-	validationRequest *v1alpha1.ValidationRequest) (ctrl.Result, error) {
+	validationRequest *v1alpha1.ValidationRequest, initializing bool) (ctrl.Result, error) {
 	existingNodes, deletedNodes, err := r.classifyPendingNodes(ctx, validationRequest)
 	if err != nil {
 		return ctrl.Result{}, err
+	}
+
+	holder, err := r.nodeHolder(ctx, validationRequest, existingNodes)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	if holder != "" {
+		klog.FromContext(ctx).Info("Node claimed by another validation request, waiting",
+			"activeValidationRequest", holder)
+
+		if initializing {
+			if err := r.Status().Update(ctx, validationRequest); err != nil {
+				return ctrl.Result{}, fmt.Errorf("update ValidationRequest %q status to pending: %w",
+					validationRequest.Name, err)
+			}
+		}
+
+		return ctrl.Result{}, nil
 	}
 
 	// If every node has been deleted, mark the request as successful
@@ -422,6 +494,10 @@ func (r *Reconciler) transitionValidationRequestToRunning(ctx context.Context,
 	validationRequest.Status.Phase = v1alpha1.ValidationPhaseRunning
 	validationRequest.Status.Skipped = buildSkippedStatus(validationRequest.Status.Skipped, deletedNodes, skippedTests)
 
+	// The request claims its nodes before it creates the resources of its tests, as the lifecycle-manager sets the
+	// active-validation-request annotation first.
+	r.claim(validationRequest)
+
 	if err := r.startPendingTestGroups(ctx, validationRequest); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -435,6 +511,57 @@ func (r *Reconciler) transitionValidationRequestToRunning(ctx context.Context,
 	}
 
 	return ctrl.Result{}, nil
+}
+
+// nodeHolder returns another request that runs on one of nodes, as the active-validation-request annotation of the
+// Node names it in the lifecycle-manager, or "" when the nodes are free. It reads the requests from the cache, and the
+// claims of the controller cover a request that a pass started and that the cache does not show as running.
+func (r *Reconciler) nodeHolder(ctx context.Context, validationRequest *v1alpha1.ValidationRequest,
+	nodes map[string]bool) (string, error) {
+	for _, node := range slices.Sorted(maps.Keys(nodes)) {
+		list := &v1alpha1.ValidationRequestList{}
+		if err := r.List(ctx, list, client.MatchingFields{targetNodeField: node}); err != nil {
+			return "", fmt.Errorf("list the ValidationRequests of node %q: %w", node, err)
+		}
+
+		claimed := r.claimOf(node)
+
+		for _, other := range list.Items {
+			if other.UID == validationRequest.UID || other.DeletionTimestamp != nil {
+				continue
+			}
+
+			switch other.Status.Phase {
+			case v1alpha1.ValidationPhaseRunning:
+				return other.Name, nil
+			case v1alpha1.ValidationPhaseSucceeded, v1alpha1.ValidationPhaseFailed:
+			default:
+				if other.UID == claimed {
+					return other.Name, nil
+				}
+			}
+		}
+	}
+
+	return "", nil
+}
+
+// claim records that the request runs on its nodes.
+func (r *Reconciler) claim(validationRequest *v1alpha1.ValidationRequest) {
+	r.claimsMu.Lock()
+	defer r.claimsMu.Unlock()
+
+	for _, node := range targetNodeNames(validationRequest) {
+		r.claims[node] = validationRequest.UID
+	}
+}
+
+// claimOf returns the UID of the request that the controller started last on node.
+func (r *Reconciler) claimOf(node string) types.UID {
+	r.claimsMu.Lock()
+	defer r.claimsMu.Unlock()
+
+	return r.claims[node]
 }
 
 func (r *Reconciler) reconcileTestGroups(ctx context.Context,

@@ -1,9 +1,10 @@
 // Package controller implements the controller of the remediation stage. It remediates the nodes of the Incidents that
 // the drain stage drained, as the RemediationPolicies say: it creates a RemediationRequest that a remediation plugin
-// performs, and records the remediation in the status of the Incident. After a remediation succeeds, it revalidates
-// the node: it creates a ValidationRequest with the tests of the rule that decided the remediation, and records the
-// outcome. It is the fault-remediation of NVSentinel, in its Kubernetes mode, for the first step of the recovery ladder
-// of a node, with the post-remediation validation of the fault-quarantine of NVSentinel.
+// performs, and records the remediation in the status of the Incident. While the failures of the node are open, it
+// keeps the tests of each rule that matches one of them. When the failures are resolved after a full drain, it
+// revalidates the node: it creates a ValidationRequest with the tests, and records the outcome. It is the
+// fault-remediation of NVSentinel, in its Kubernetes mode, for the first step of the recovery ladder of a node, with
+// the post-remediation validation of the fault-quarantine of NVSentinel.
 package controller
 
 import (

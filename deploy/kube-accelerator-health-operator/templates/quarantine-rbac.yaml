@@ -1,8 +1,10 @@
-# The quarantine controller reads the QuarantinePolicies when it starts,
-# watches the Incidents, quarantines their Nodes, and records each quarantine
-# in the status of its Incident. Its replicas elect a leader with a Lease in
-# their namespace. The cluster-scoped objects are prefixed with the namespace,
-# so that their names do not clash with those of other components.
+# The quarantine controller reads the QuarantinePolicies, and the tests of the
+# RemediationPolicies, when it starts, watches the Incidents, quarantines their
+# Nodes, and records each quarantine in the status of its Incident. A finalizer keeps an Incident until its
+# quarantine ends. The ValidationRequests of a node decide its release. Its
+# replicas elect a leader with a Lease in their namespace. The cluster-scoped
+# objects are prefixed with the namespace, so that their names do not clash
+# with those of other components.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -18,6 +20,7 @@ metadata:
   labels:
     {{- include "kube-accelerator-health-operator.quarantine.labels" . | nindent 4 }}
 rules:
+  # The finalizer of the quarantine is a patch of the Incident.
   - apiGroups:
       - accelerator-health.node.x-k8s.io
     resources:
@@ -26,12 +29,24 @@ rules:
       - get
       - list
       - watch
+      - patch
   - apiGroups:
       - accelerator-health.node.x-k8s.io
     resources:
       - quarantinepolicies
+      - remediationpolicies
     verbs:
       - list
+  # The ValidationRequests of the nodes, which keep a node from its release
+  # while one is unfinished or failed.
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - validationrequests
+    verbs:
+      - get
+      - list
+      - watch
   # The quarantine section of the status, with server-side apply.
   - apiGroups:
       - accelerator-health.node.x-k8s.io

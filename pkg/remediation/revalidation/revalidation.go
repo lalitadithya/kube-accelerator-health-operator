@@ -1,5 +1,5 @@
 // Package revalidation creates the ValidationRequests of the remediation stage, which test a node after its
-// remediation succeeded, and reads their state. It is the validation package of the fault-quarantine of NVSentinel,
+// failures are resolved, and reads their state. It is the validation package of the fault-quarantine of NVSentinel,
 // which creates the ValidationRequest of a node when the quarantine session of the node ends, for the one kind of
 // request that the core fills from the Incident in place of a template.
 package revalidation
@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -52,38 +51,11 @@ func NewClient(c client.Client, reader client.Reader, scheme *runtime.Scheme) *C
 	return &Client{client: c, reader: reader, scheme: scheme}
 }
 
-// Name returns the name of the ValidationRequest that revalidates the node of the Incident named incident after the
-// first step of its recovery ladder. It is the name of the RemediationRequest of the step, as in the design document:
-// the request and its revalidation are one attempt.
+// Name returns the name of the ValidationRequest that validates the node of the Incident named incident after its
+// failures are resolved. It is the name of the RemediationRequest of the first step of the recovery ladder, as in the
+// design document: the request and its revalidation are one attempt.
 func Name(incident string) string {
 	return requests.Name(incident)
-}
-
-/*
-Tests returns the tests of a revalidation: the tests of the rule set that decided the remediation, each once and in
-order. It is the aggregation of FetchValidationTestsFromQuarantineSession of fault-quarantine, which computes a unique
-list of tests across the events of a quarantine session that required validation tests, and sorts it. A remediation
-has one rule set, so its tests are the tests of the session.
-
-fault-quarantine also creates the ValidationRequest only when an event of the session completed a full drain. The
-remediation stage remediates a node only after its drain succeeded, so the revalidation needs no drain check of its
-own.
-*/
-func Tests(ruleTests []v1alpha1.ValidationTestReference) []string {
-	seenTests := make(map[string]struct{})
-
-	var tests []string
-
-	for _, test := range ruleTests {
-		if _, ok := seenTests[test.Name]; !ok {
-			seenTests[test.Name] = struct{}{}
-			tests = append(tests, test.Name)
-		}
-	}
-
-	sort.Strings(tests)
-
-	return tests
 }
 
 // Create creates the ValidationRequest named name, which runs tests on the node of incident with the trigger
@@ -180,6 +152,37 @@ func (c *Client) Get(ctx context.Context, name string) (*v1alpha1.ValidationRequ
 	}
 
 	return request, nil
+}
+
+// Delete deletes the ValidationRequest named name when incident controls it, as the garbage collector deletes the
+// ValidationRequest of a deleted Node in NVSentinel: the request must not test a new Node with the name of the node.
+// deleted reports whether the call deleted a request, and gone whether no request of incident has the name after the
+// call. A request that another object controls is left as it is.
+func (c *Client) Delete(ctx context.Context, incident *v1alpha1.Incident, name string) (deleted, gone bool,
+	err error) {
+	request, err := c.Get(ctx, name)
+	if err != nil {
+		return false, false, err
+	}
+
+	if request == nil || request.DeletionTimestamp != nil {
+		return false, true, nil
+	}
+
+	if !Owned(request, incident) {
+		return false, false, nil
+	}
+
+	err = c.client.Delete(ctx, request, client.Preconditions{UID: &request.UID})
+	if apierrors.IsNotFound(err) {
+		return false, true, nil
+	}
+
+	if err != nil {
+		return false, false, fmt.Errorf("failed to delete ValidationRequest %s: %w", name, err)
+	}
+
+	return true, true, nil
 }
 
 // failureMessage describes a ValidationRequest that failed, with the results of the tests that did not pass.

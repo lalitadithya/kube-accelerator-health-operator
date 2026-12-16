@@ -11,6 +11,7 @@ import (
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
@@ -117,6 +118,32 @@ func (s *kubernetesStore) RecordRevalidation(
 		Conditions:   []metav1.Condition{condition},
 		Revalidation: revalidation,
 	})
+}
+
+// SetQuarantineFinalizer adds the finalizer of the quarantine stage to the Incident, or removes it, with a merge patch
+// of its metadata. The patch carries the resourceVersion of the Incident that Get returned, so it fails with a conflict
+// when the router or another stage wrote the Incident since: a merge patch replaces the whole list of finalizers. A
+// removal from an Incident that is gone succeeds.
+func (s *kubernetesStore) SetQuarantineFinalizer(ctx context.Context, incident *v1alpha1.Incident, present bool) error {
+	updated := incident.DeepCopy()
+
+	var changed bool
+	if present {
+		changed = controllerutil.AddFinalizer(updated, v1alpha1.QuarantineFinalizer)
+	} else {
+		changed = controllerutil.RemoveFinalizer(updated, v1alpha1.QuarantineFinalizer)
+	}
+
+	if !changed {
+		return nil
+	}
+
+	err := s.client.Patch(ctx, updated, client.MergeFromWithOptions(incident, client.MergeFromWithOptimisticLock{}))
+	if apierrors.IsNotFound(err) && !present {
+		return nil
+	}
+
+	return err
 }
 
 // applyStatus applies the fields of status that one stage owns, with the field manager of the stage.

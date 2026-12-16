@@ -53,6 +53,20 @@ func Candidates(incident *v1alpha1.Incident) []Candidate {
 	return candidates
 }
 
+// InsideDrain returns the candidates whose target the recorded drain moved the pods of: every candidate after a drain
+// of the whole node, and only the candidates of a drained device after a partial drain (drainCoversAction of
+// fault-remediation). An action outside a partial drain would stop pods that were not drained, such as a reboot of a
+// node whose drain moved the pods of one GPU.
+func InsideDrain(candidates []Candidate, drain *v1alpha1.DrainStatus) []Candidate {
+	if drain == nil || len(drain.Devices) == 0 {
+		return candidates
+	}
+
+	return slices.DeleteFunc(slices.Clone(candidates), func(c Candidate) bool {
+		return !slices.Contains(drain.Devices, c.Target)
+	})
+}
+
 // NeedsAction reports whether an open failure of the node of incident still starts its recovery ladder with action on
 // target. A Pending remediation creates its RemediationRequest only then, as a Pending record of fault-remediation
 // needs an open fault with its action (qualifyingFault).

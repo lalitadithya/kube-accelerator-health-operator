@@ -2,7 +2,8 @@
 # watches the Incidents, the RemediationRequests and the ValidationRequests,
 # reads the Nodes, creates the RemediationRequests of the nodes that it
 # remediates and the ValidationRequests that revalidate them, and records each
-# remediation and revalidation in the status of its Incident. Its replicas elect a leader with a
+# remediation and revalidation in the status of its Incident. It deletes the
+# requests of a deleted Node. Its replicas elect a leader with a
 # Lease in their namespace. The cluster-scoped objects are prefixed with the
 # namespace, so that their names do not clash with those of other components.
 apiVersion: v1
@@ -52,6 +53,7 @@ rules:
       - list
       - watch
       - create
+      - delete
   # The ValidationRequests that revalidate the nodes, which the Incidents own.
   - apiGroups:
       - accelerator-health.node.x-k8s.io
@@ -62,6 +64,7 @@ rules:
       - list
       - watch
       - create
+      - delete
   # The Nodes, read from the API server when a pass has work.
   - apiGroups:
       - ""

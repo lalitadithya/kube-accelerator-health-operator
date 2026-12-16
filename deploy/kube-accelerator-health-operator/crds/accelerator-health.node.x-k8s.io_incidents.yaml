@@ -30,8 +30,9 @@ spec:
 
           An Incident is deleted when all its entities are unquarantined after it is
           resolved, 7 days after all its entities were unquarantined by hand, or after
-          14 days with no activity. Node conditions keep the health of the nodes for
-          dashboards and alerts.
+          14 days with no activity. The finalizer of the quarantine stage keeps a
+          deleted Incident until its quarantine ends. Node conditions keep the health
+          of the nodes for dashboards and alerts.
         properties:
           apiVersion:
             description: |-
@@ -301,6 +302,11 @@ spec:
                     maxItems: 64
                     type: array
                     x-kubernetes-list-type: atomic
+                  nodeUID:
+                    description: |-
+                      NodeUID is the UID of the Node of the quarantine. A Node with the name
+                      of the Incident and another UID is a new node: the quarantine ends.
+                    type: string
                   taints:
                     description: Taints are the taints of the quarantine.
                     items:
@@ -325,6 +331,18 @@ spec:
                       - key
                       type: object
                     maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  tests:
+                    description: |-
+                      Tests are the ValidationTests of each rule of the RemediationPolicies
+                      that matched a failure of the quarantine, the first 16 in order. They
+                      stay after the failure is resolved. The node runs them after all its
+                      failures are resolved, when its drain moved the pods of the whole node.
+                      It is the validation annotation of the Node in NVSentinel.
+                    items:
+                      type: string
+                    maxItems: 16
                     type: array
                     x-kubernetes-list-type: atomic
                 type: object
@@ -353,8 +371,8 @@ spec:
                   target:
                     description: |-
                       Target is the entity that the action acts on: the node, or a device of
-                      the node for a recovery at the scope of a device. The core does not
-                      revalidate the node after the remediation of a device.
+                      the node for a recovery at the scope of a device. It is inside the
+                      drain: a partial drain lets the stage remediate only its devices.
                     properties:
                       kind:
                         description: |-
@@ -371,20 +389,23 @@ spec:
                     type: object
                 type: object
               revalidation:
-                description: Revalidation is the validation of the node after its
-                  remediation.
+                description: |-
+                  Revalidation is the validation of the node after its failures are
+                  resolved.
                 properties:
                   request:
                     description: |-
                       Request is the name of the ValidationRequest of the revalidation. It is
-                      empty when the revalidation has no test.
+                      empty when the node gets no validation.
                     type: string
                   startTime:
                     description: StartTime is when the ValidationRequest was created.
                     format: date-time
                     type: string
                   tests:
-                    description: Tests are the ValidationTests of the request.
+                    description: |-
+                      Tests are the ValidationTests of the revalidation: the tests that the
+                      quarantine kept.
                     items:
                       type: string
                     maxItems: 16
