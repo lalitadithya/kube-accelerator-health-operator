@@ -25,7 +25,8 @@ type DrainAction int
 
 // The steps of a drain.
 const (
-	// ActionWait waits for WaitDelay.
+	// ActionWait waits for a change of the pods, or for a start of the controller. The drain stage does not wait
+	// for WaitDelay, the delay of node-drainer.
 	ActionWait DrainAction = iota
 	// ActionEvictImmediate evicts the pods of the mode Evict.
 	ActionEvictImmediate
@@ -47,6 +48,9 @@ type DrainActionResult struct {
 	// Devices are the devices of a partial drain, the PartialDrainEntity of NVSentinel: the action selects only the
 	// pods that use them. nil is a drain of the whole node.
 	Devices []v1alpha1.EntitySelector
+	// NextDeadline is the first time when a pod of the drain crosses a time limit, such as the end of its grace
+	// period. The drain then needs a pass, also when no pod changes. It is zero when no limit comes.
+	NextDeadline time.Time
 }
 
 var drainActionNames = map[DrainAction]string{

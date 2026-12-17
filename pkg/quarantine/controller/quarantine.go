@@ -1,8 +1,9 @@
 package controller
 
-// This file starts and grows the quarantine of a node. It ports step 2 of the pass of fault-quarantine in Kubernetes
-// mode (nodestore_loop.go), and the decisions of reconciler.go. The status of the Incident records the quarantine in
-// place of the quarantine annotations of the Node.
+// This file is the business logic of steps 2 and 4 of a pass: it decides the quarantine of a node, and applies it to
+// the Node. It ports step 2 of the pass of fault-quarantine in Kubernetes mode (nodestore_loop.go), and the decisions
+// of reconciler.go. The status of the Incident records the quarantine in place of the quarantine annotations of the
+// Node.
 
 import (
 	"cmp"
@@ -17,12 +18,12 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/celrule"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodequarantine"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ruleset"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // keyValTaint is the key and the value of a rule taint. selectRuleTaint keeps one effect for each pair.
@@ -71,106 +72,170 @@ type match struct {
 	actions sessionActionUpdate
 }
 
-// quarantineIncident runs a pass of Kubernetes mode for one Incident. The deletion step lifts the quarantine of a
-// deleted Incident. Step 1 applies a quarantine that holds again to a Node that lacks a part of it. Step 2 applies to
-// the Node the actions of the rule sets that match the open failures. Step 3 releases the node of a resolved Incident.
-// A pass writes the Incident at most once, and a pass with no work writes nothing.
-//
-// The finalizer of the stage keeps the Incident until its quarantine ends. A pass adds it before the first change of
-// the Node, and removes it when no quarantine holds the node. A quarantine that holds also keeps it while its Node is
-// gone, so a new Node with the name gets the quarantine. A deleted Incident gets no repair and no new quarantine.
-func (r *Reconciler) quarantineIncident(ctx context.Context, incident *v1alpha1.Incident) error {
-	if incident.DeletionTimestamp != nil {
-		return r.releaseDeleted(ctx, incident)
-	}
+// decision is the decision of step 2: the quarantine that the Node and the status of the Incident must have.
+type decision struct {
+	// node is the Node that the decision read.
+	node *v1.Node
+	// target is the record of the quarantine after the pass: the section and the condition Quarantined. A release has
+	// no section.
+	target record
+	// release lifts the quarantine from the Node.
+	release bool
+	// grows is true when the decision starts or grows the quarantine: the section of target differs from the record.
+	grows bool
+	// gated is true when the decision changes the quarantine: a start, a growth, a release, a pause, a hold or a
+	// resume. The circuit breakers stop such a decision, as in fault-quarantine. They never stop a repair.
+	gated bool
+}
 
-	if done, err := r.passAfterRelease(ctx, incident); done {
-		return err
-	}
-
+// decideQuarantine is step 2. It applies the rule sets that match the open failures to the recorded quarantine. A
+// quarantine that changes is a start or a growth. With no change, a quarantine that holds is released, paused, held or
+// resumed, and a failure that no rule set matches gives Stopped. It returns a nil decision when the Node is gone.
+func (r *Reconciler) decideQuarantine(ctx context.Context, incident *v1alpha1.Incident) (*decision, bool, error) {
 	node, live, err := r.nodeForPass(ctx, incident.Name)
-	if err != nil {
-		return err
+	if err != nil || node == nil {
+		return nil, false, err
 	}
 
-	if node == nil {
-		return r.passWithNoNode(ctx, incident)
+	if released(incident) {
+		// The Incident keeps the drain, the remediation and the revalidation of the earlier failures.
+		klog.FromContext(ctx).Info("A failure of the node is open after the release of its quarantine",
+			"node", incident.Name)
 	}
 
-	// Step 1 applies the parts of a quarantine that holds again when the Node lacks them. nodeForPass returns a Node
-	// with each write of this stage. Thus a lag of the cache does not look like a part that the Node lacks.
-	if missing := partsToRepair(incident, node); len(missing) > 0 {
-		if node, live, err = r.repairQuarantine(ctx, incident, node, missing); err != nil || node == nil {
-			return err
-		}
-	}
-
-	return r.applyRuleSets(ctx, incident, node, live)
-}
-
-// passWithNoNode ends the pass of an Incident whose Node is gone. A quarantine that holds keeps its finalizer, and
-// waits: step 1 applies it to a new Node with the name. An Incident with no quarantine needs no finalizer.
-func (r *Reconciler) passWithNoNode(ctx context.Context, incident *v1alpha1.Incident) error {
-	if v1alpha1.QuarantineHolds(incident.Status.Conditions) {
-		klog.FromContext(ctx).V(4).Info("The Node of the quarantine is gone: the quarantine waits for a Node with "+
-			"the name", "node", incident.Name)
-
-		return nil
-	}
-
-	return r.dropFinalizer(ctx, incident)
-}
-
-// passAfterRelease runs the pass of an Incident whose quarantine the stage released, and reports whether the pass ends
-// there. The quarantine ends only at its release. After the release, a new failure starts a new quarantine.
-func (r *Reconciler) passAfterRelease(ctx context.Context, incident *v1alpha1.Incident) (bool, error) {
-	if !released(incident) {
-		return false, nil
-	}
-
-	logger := klog.FromContext(ctx)
-
-	if v1alpha1.IncidentResolved(&incident.Spec) {
-		logger.V(4).Info("The quarantine of the node was released")
-
-		return true, r.dropFinalizer(ctx, incident)
-	}
-
-	// The Incident keeps the drain, the remediation and the revalidation of the earlier failures.
-	logger.Info("A failure of the node is open after the release of its quarantine", "node", incident.Name)
-
-	return false, nil
-}
-
-// applyRuleSets runs step 2 of a pass: it applies to the Node the actions of the rule sets that match the open
-// failures. A pass with no change goes on with endPassWithNoChange.
-func (r *Reconciler) applyRuleSets(ctx context.Context, incident *v1alpha1.Incident, node *v1.Node, live bool) error {
 	matches, err := r.matchActions(ctx, incident, node)
 	if err != nil {
-		return err
+		return nil, false, err
 	}
 
 	q, node, changed, err := r.planQuarantine(ctx, incident, node, live, matches)
 	if err != nil || node == nil {
-		return err
+		return nil, false, err
 	}
 
+	d := &decision{node: node, grows: true, gated: true,
+		target: record{Section: q, Condition: quarantinedCondition(incident, quarantineMessage(matches, q))}}
 	if !changed {
-		return r.endPassWithNoChange(ctx, incident, node, len(matches))
+		klog.FromContext(ctx).V(4).Info("No quarantine to apply", "matches", len(matches))
+
+		d = decideWithNoChange(incident, node)
 	}
 
-	// Step 2 waits while a circuit breaker is TRIPPED.
-	if stop, err := r.breakerStops(ctx); stop {
-		return err
+	if d == nil {
+		return nil, false, nil
 	}
 
-	// The finalizer comes before the first change of the Node, so a deleted Incident leaves no quarantine on the Node.
-	// The next pass applies the quarantine.
-	if !controllerutil.ContainsFinalizer(incident, v1alpha1.QuarantineFinalizer) {
-		return r.addFinalizer(ctx, incident)
+	return d, d.release || d.target.ChangesFrom(incident.Status.Quarantine, incident.Status.Conditions), nil
+}
+
+// decideWithNoChange decides a pass whose quarantine does not change. A resolved Incident goes to the release. A
+// paused release resumes the quarantine when a failure opens again: the condition Quarantined becomes True again.
+// Else the quarantine holds as it is, and step 4 applies again the parts that the Node lacks. With no quarantine, the
+// decision is Stopped when a failure is open, and nil when there is nothing to do.
+func decideWithNoChange(incident *v1alpha1.Incident, node *v1.Node) *decision {
+	conditions := incident.Status.Conditions
+
+	if !v1alpha1.QuarantineHolds(conditions) {
+		if !hasOpenFailure(incident) {
+			return nil
+		}
+
+		return &decision{node: node, target: record{Condition: quarantineCondition(incident, metav1.ConditionFalse,
+			v1alpha1.ReasonStopped, "No rule of the QuarantinePolicies matches an open failure of the node: it is not "+
+				"quarantined")}}
 	}
 
-	return r.writeQuarantine(ctx, incident, node, matches, q)
+	if v1alpha1.IncidentResolved(&incident.Spec) {
+		return releaseDecision(incident, node)
+	}
+
+	if meta.IsStatusConditionFalse(conditions, v1alpha1.ConditionQuarantined) {
+		return &decision{node: node, gated: true, target: record{Section: incident.Status.Quarantine,
+			Condition: quarantineCondition(incident, metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
+				"A failure of the node is open again: the quarantine holds")}}
+	}
+
+	return &decision{node: node, target: record{Section: incident.Status.Quarantine,
+		Condition: *meta.FindStatusCondition(conditions, v1alpha1.ConditionQuarantined)}}
+}
+
+// executeQuarantine is step 4. It applies the decision to the Node in one Node update, and returns the record of the
+// decision when it differs from the status. A quarantine also applies again each part that the Node lacks: the
+// status of the Incident is the source of truth. While a circuit breaker is TRIPPED, a decision that changes the
+// quarantine waits, but a quarantine that holds still gets its repair.
+func (r *Reconciler) executeQuarantine(ctx context.Context, incident *v1alpha1.Incident,
+	d *decision) (stage.Execution[record], error) {
+	if d == nil {
+		return stage.Execution[record]{}, nil
+	}
+
+	if d.gated {
+		stop, err := r.breakerStops(ctx)
+		if err != nil {
+			return stage.Execution[record]{}, err
+		}
+
+		if stop {
+			return stage.Execution[record]{}, r.repairQuarantine(ctx, incident, d)
+		}
+	}
+
+	if d.release {
+		if err := r.unquarantine(ctx, d.node, incident.Status.Quarantine); err != nil {
+			return stage.Execution[record]{}, err
+		}
+
+		klog.FromContext(ctx).Info("Unquarantined node", "node", d.node.Name, "message", d.target.Condition.Message)
+
+		return stage.Changed(d.target), nil
+	}
+
+	if err := r.applyQuarantine(ctx, incident, d); err != nil {
+		return stage.Execution[record]{}, err
+	}
+
+	if !d.target.ChangesFrom(incident.Status.Quarantine, incident.Status.Conditions) {
+		return stage.Execution[record]{}, nil
+	}
+
+	return stage.Changed(d.target), nil
+}
+
+// applyQuarantine applies the quarantine of the decision to its Node, when the Node lacks a part of it. The circuit
+// breakers count a new quarantine, and a quarantine that gets the cordon, before the Node update. It ports startOnNode
+// and joinOnNode of fault-quarantine.
+func (r *Reconciler) applyQuarantine(ctx context.Context, incident *v1alpha1.Incident, d *decision) error {
+	q, node := d.target.Section, d.node
+	if q == nil {
+		return nil
+	}
+
+	if recorded := incident.Status.Quarantine; d.grows && (recorded == nil || (q.Cordoned && !recorded.Cordoned)) {
+		r.recordCordonEvent(node.Name)
+	}
+
+	missing := missingParts(node, q)
+	if len(missing) == 0 {
+		return nil
+	}
+
+	err := r.nodes.UpdateNode(WithNodeUID(ctx, node.UID), node.Name, func(n *v1.Node) error {
+		return nodequarantine.Apply(ctx, n, q)
+	})
+	if err != nil {
+		return fmt.Errorf("failed to quarantine node %s: %w", node.Name, err)
+	}
+
+	logger := klog.FromContext(ctx)
+	if d.grows {
+		logger.V(2).Info("Quarantined node", "node", node.Name, "cordoned", q.Cordoned,
+			"cordonPreExisting", q.CordonPreExisting, "taints", len(q.Taints), "labels", len(q.Labels),
+			"message", d.target.Condition.Message)
+	} else {
+		logger.Info("Applied the quarantine again: the node lacked a part of it", "node", node.Name, "parts", missing)
+	}
+
+	return nil
 }
 
 // planQuarantine returns the quarantine of the matches, its Node, and whether the quarantine differs from the recorded
@@ -198,116 +263,6 @@ func (r *Reconciler) planQuarantine(ctx context.Context, incident *v1alpha1.Inci
 	q, changed = r.applyMatches(ctx, node, recorded, matches)
 
 	return q, node, changed, nil
-}
-
-// endPassWithNoChange ends a pass whose quarantine does not change. A quarantine that holds goes on with
-// releaseOrResume. With no quarantine, the pass removes the finalizer, or records that no rule set matches.
-func (r *Reconciler) endPassWithNoChange(ctx context.Context, incident *v1alpha1.Incident, node *v1.Node,
-	matches int) error {
-	klog.FromContext(ctx).V(4).Info("No quarantine to apply", "matches", matches)
-
-	if v1alpha1.QuarantineHolds(incident.Status.Conditions) {
-		return r.releaseOrResume(ctx, incident, node)
-	}
-
-	if controllerutil.ContainsFinalizer(incident, v1alpha1.QuarantineFinalizer) {
-		return r.dropFinalizer(ctx, incident)
-	}
-
-	return r.recordStopped(ctx, incident)
-}
-
-// writeQuarantine applies the quarantine q to the Node, and then records it with the condition Quarantined True. The
-// circuit breakers count a new quarantine, and a quarantine that gets the cordon, before the Node update. It ports
-// startOnNode and joinOnNode of fault-quarantine.
-func (r *Reconciler) writeQuarantine(ctx context.Context, incident *v1alpha1.Incident, node *v1.Node, matches []match,
-	q *v1alpha1.QuarantineStatus) error {
-	if recorded := incident.Status.Quarantine; recorded == nil || (q.Cordoned && !recorded.Cordoned) {
-		r.recordCordonEvent(node.Name)
-	}
-
-	err := r.nodes.UpdateNode(WithNodeUID(ctx, node.UID), node.Name, func(n *v1.Node) error {
-		return nodequarantine.Apply(ctx, n, q)
-	})
-	if err != nil {
-		return fmt.Errorf("failed to quarantine node %s: %w", node.Name, err)
-	}
-
-	condition := quarantinedCondition(incident, quarantineMessage(matches, q))
-	if err := r.store.RecordQuarantine(ctx, incident, q, condition); err != nil {
-		return fmt.Errorf("failed to record the quarantine of node %s: %w", node.Name, err)
-	}
-
-	klog.FromContext(ctx).V(2).Info("Quarantined node", "node", node.Name, "cordoned", q.Cordoned,
-		"cordonPreExisting", q.CordonPreExisting, "taints", len(q.Taints), "labels", len(q.Labels),
-		"message", condition.Message)
-
-	return nil
-}
-
-// recordStopped records the condition Quarantined False with the reason Stopped: no rule set matches an open failure
-// of the Incident. It writes nothing when no failure is open.
-func (r *Reconciler) recordStopped(ctx context.Context, incident *v1alpha1.Incident) error {
-	if !slices.ContainsFunc(incident.Spec.Incidents, func(entry v1alpha1.IncidentEntry) bool {
-		return entry.Status == metav1.ConditionTrue
-	}) {
-		return nil
-	}
-
-	return r.recordQuarantineCondition(ctx, incident, metav1.ConditionFalse, v1alpha1.ReasonStopped,
-		"No rule of the QuarantinePolicies matches an open failure of the node: it is not quarantined")
-}
-
-// addFinalizer adds the finalizer of the stage to the Incident, before the first change of its Node.
-func (r *Reconciler) addFinalizer(ctx context.Context, incident *v1alpha1.Incident) error {
-	if err := r.store.SetQuarantineFinalizer(ctx, incident, true); err != nil {
-		return fmt.Errorf("failed to add the finalizer to Incident %s: %w", incident.Name, err)
-	}
-
-	klog.FromContext(ctx).V(2).Info("Added the finalizer before the quarantine of the node", "node", incident.Name)
-
-	return nil
-}
-
-// dropFinalizer removes the finalizer of the stage from an Incident whose node no quarantine holds.
-func (r *Reconciler) dropFinalizer(ctx context.Context, incident *v1alpha1.Incident) error {
-	if !controllerutil.ContainsFinalizer(incident, v1alpha1.QuarantineFinalizer) {
-		return nil
-	}
-
-	if err := r.store.SetQuarantineFinalizer(ctx, incident, false); err != nil {
-		return fmt.Errorf("failed to remove the finalizer from Incident %s: %w", incident.Name, err)
-	}
-
-	klog.FromContext(ctx).V(2).Info("Removed the finalizer: no quarantine holds the node", "node", incident.Name)
-
-	return nil
-}
-
-// nodeForPass returns the Node from the cache. It reads a Node that the cache does not have yet, such as a new Node,
-// from the API server, and then live is true. It returns a nil Node and no error when the Node is gone.
-func (r *Reconciler) nodeForPass(ctx context.Context, name string) (node *v1.Node, live bool, err error) {
-	node, err = r.nodes.GetNode(ctx, name)
-	if err == nil {
-		return node, false, nil
-	}
-
-	if !apierrors.IsNotFound(err) {
-		return nil, false, fmt.Errorf("failed to read node %s from the cache: %w", name, err)
-	}
-
-	node, err = r.nodes.GetNodeDirect(ctx, name)
-	if apierrors.IsNotFound(err) {
-		klog.FromContext(ctx).V(4).Info("No node to quarantine", "node", name)
-
-		return nil, true, nil
-	}
-
-	if err != nil {
-		return nil, true, fmt.Errorf("failed to read node %s: %w", name, err)
-	}
-
-	return node, true, nil
 }
 
 // matchActions evaluates the rule sets for each open failure of the Incident, and returns the failures that a rule set
@@ -388,33 +343,6 @@ func quarantineMessage(matches []match, q *v1alpha1.QuarantineStatus) string {
 	}
 
 	return message
-}
-
-// releaseOrResume ends a pass with no change to a quarantine that holds. A resolved Incident goes to step 3, the
-// release. A paused release resumes the quarantine when a failure opens again: the condition Quarantined becomes True
-// again. Both wait while a circuit breaker is TRIPPED, as steps 2 and 3 of fault-quarantine do.
-func (r *Reconciler) releaseOrResume(ctx context.Context, incident *v1alpha1.Incident, node *v1.Node) error {
-	if !v1alpha1.QuarantineHolds(incident.Status.Conditions) {
-		return nil
-	}
-
-	resolved := v1alpha1.IncidentResolved(&incident.Spec)
-	resume := !resolved && meta.IsStatusConditionFalse(incident.Status.Conditions, v1alpha1.ConditionQuarantined)
-
-	if !resolved && !resume {
-		return nil
-	}
-
-	if stop, err := r.breakerStops(ctx); stop {
-		return err
-	}
-
-	if resolved {
-		return r.releaseResolved(ctx, incident, node)
-	}
-
-	return r.recordQuarantineCondition(ctx, incident, metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
-		"A failure of the node is open again: the quarantine holds")
 }
 
 // quarantinedCondition returns the condition Quarantined of a quarantine of the Incident.

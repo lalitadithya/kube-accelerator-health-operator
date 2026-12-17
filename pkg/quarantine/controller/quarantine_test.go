@@ -324,7 +324,8 @@ var _ = Describe("The quarantine of a node", func() {
 		Expect(quarantinedMessage(incident)).To(Equal(
 			"No rule of the QuarantinePolicies matches an open failure of the node: it is not quarantined"))
 		Expect(incident.Status.Quarantine).To(BeNil())
-		Expect(incident.Finalizers).To(BeEmpty())
+		// The format: step 1 adds the finalizer before the decision, and keeps it while a failure is open.
+		Expect(incident.Finalizers).To(ConsistOf(v1alpha1.QuarantineFinalizer))
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_PreExistingCordon

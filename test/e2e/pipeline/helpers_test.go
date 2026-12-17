@@ -20,9 +20,9 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
-// drainerPoll is the time between two polls of a drain that runs: pollInterval of pkg/drainer/controller. A drain step
-// that is due runs at the next poll.
-const drainerPoll = 30 * time.Second
+// drainerMargin is the time that a check waits after the deadline of a drain step. The drain stage requeues its pass
+// at the deadline, and the margin covers the queue of the stage and its API calls.
+const drainerMargin = 30 * time.Second
 
 // gpusPerNode is the number of GPUs that the example DRA driver publishes on each real node.
 const gpusPerNode = 8
@@ -146,9 +146,9 @@ func drainStart(ctx context.Context, node string) time.Time {
 }
 
 // pastTimeout returns a time when the DeleteAfterTimeout step of a drain that started at start is past its timeout:
-// the timeout, and one poll of the drain stage.
+// the timeout, and the margin of the drain stage.
 func pastTimeout(start time.Time) time.Time {
-	return start.Add(deleteAfterTimeout + drainerPoll + 5*time.Second)
+	return start.Add(deleteAfterTimeout + drainerMargin + 5*time.Second)
 }
 
 // consistentlyPodsRunning checks until the deadline, and for at least framework.NeverTimeout, that each pod is Running

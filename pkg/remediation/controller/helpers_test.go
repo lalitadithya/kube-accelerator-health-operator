@@ -23,8 +23,10 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/evaluator"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/requests"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // The actions of the recovery ladders of the specs.
@@ -436,6 +438,11 @@ func reconcileOnce(ctx context.Context, r *Reconciler, name string) (reconcile.R
 	return r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
 }
 
+// runPass runs the five steps of one pass of the stage on incident, which can be older than the Incident of the cache.
+func runPass(ctx context.Context, r *Reconciler, incident *v1alpha1.Incident) (reconcile.Result, error) {
+	return stage.Run(ctx, stage.Controller[*v1alpha1.Incident, record, record](r), incident)
+}
+
 // pass runs one pass of the stage for the Incident named name, which must succeed.
 func pass(ctx context.Context, r *Reconciler, name string) reconcile.Result {
 	result, err := reconcileOnce(ctx, r, name)
@@ -591,6 +598,13 @@ func startedRemediation(ctx context.Context, r *Reconciler, name string) *v1alph
 // waitRequeueResult matches the result of a pass that waits: a requeue after 30 seconds, behind the decisions.
 func waitRequeueResult() gomegatypes.GomegaMatcher {
 	return And(HaveField("RequeueAfter", 30*time.Second), HaveField("Priority", Not(BeNil())))
+}
+
+// expectCollision runs one pass for the Incident named name, which fails because another object holds the name of its
+// request. The rate limiter of the controller then runs the pass again.
+func expectCollision(ctx context.Context, r *Reconciler, name string) {
+	_, err := reconcileOnce(ctx, r, name)
+	Expect(kubeclient.IsCollision(err)).To(BeTrue(), "error: %v", err)
 }
 
 // clientOver returns a client that reads reader, a cache, and writes to the API server, as the client of a manager

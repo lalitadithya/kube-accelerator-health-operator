@@ -53,7 +53,7 @@ var _ = Describe("A drain that runs", func() {
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_loop_test.go: TestUpdateLane_Records_PutADrainThatRunsInTheSecondLane/a Succeeded record
 	// NVSentinel: node-drainer/pkg/queue/queue_test.go: TestPriorityQueue_DrainingNodesStayLowPriorityUntilCleared
 	// The state label of NVSentinel and its failed update have no counterpart: the condition Drained is the state.
-	It("evicts the pods of the node, polls behind the other nodes, and records Succeeded", func(ctx SpecContext) {
+	It("evicts the pods of the node, waits for a change of its pods, and records Succeeded", func(ctx SpecContext) {
 		ruleSet := evictPolicy(ctx)
 		node := createNode(ctx, nil)
 		namespace := createNamespace(ctx)
@@ -63,17 +63,18 @@ var _ = Describe("A drain that runs", func() {
 		r := newDrainer(ctx, nil)
 
 		before := time.Now().Add(-time.Second).Truncate(time.Second)
-		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}), "a pass that decides does not poll")
+		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}), "a pass that decides asks for no requeue")
 
 		started := drainSection(ctx, node.Name).StartTime
 		Expect(started.Time).To(BeTemporally(">=", before), "the drain starts in the pass that decides")
 
-		Expect(mustPass(ctx, r, node.Name)).To(Equal(pollResult), "a drain that runs polls in the low priority")
+		// The format: a change of a pod queues the next pass, so the pass asks for no requeue.
+		Expect(mustPass(ctx, r, node.Name)).To(Equal(waitResult), "a drain that runs waits for a change of its pods")
 		Expect(evicted(ctx, namespace, "app")).To(BeTrue())
 
 		endPod(ctx, namespace, "app")
 
-		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}), "a drain that ends stops its polls")
+		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}), "a drain that ends asks for no requeue")
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
 			"Drained the node with the rule set "+ruleSet))
 		Expect(drainSection(ctx, node.Name)).To(Equal(&v1alpha1.DrainStatus{RuleSet: ruleSet, StartTime: started}),
@@ -118,7 +119,8 @@ var _ = Describe("A drain that runs", func() {
 			spec.Incidents[0].Impact[0].Reasons = append(spec.Incidents[0].Impact[0].Reasons, "XidError")
 		})
 
-		Expect(mustPass(ctx, r, node.Name)).To(Equal(pollResult))
+		// The format: the pass asks for a requeue when the evicted pod counts as stuck (its deletion and grace), not a poll.
+		Expect(mustPass(ctx, r, node.Name)).To(deadlineResult(time.Minute))
 		Expect(drainSection(ctx, node.Name)).To(Equal(recorded), "a failure that joins keeps the drain and its start")
 
 		endPod(ctx, namespace, "gpu-0")
@@ -146,14 +148,15 @@ var _ = Describe("A drain that runs", func() {
 		r := newDrainer(ctx, gpuKinds())
 
 		mustPass(ctx, r, node.Name)
-		Expect(mustPass(ctx, r, node.Name)).To(Equal(pollResult), "a refused eviction polls again")
+		// The format: the refused eviction fails the pass, and the rate limiter retries it, in place of a 30 s poll.
+		expectRefusedEviction(ctx, r, node.Name)
 		Expect(evicted(ctx, namespace, "gpu-0")).To(BeFalse())
 
 		updateSpec(ctx, node.Name, func(spec *v1alpha1.IncidentSpec) {
 			spec.Incidents[0].Impact = []v1alpha1.Impact{gpuImpact("GPU-1")}
 		})
 
-		Expect(mustPass(ctx, r, node.Name)).To(Equal(pollResult))
+		expectRefusedEviction(ctx, r, node.Name)
 		Expect(drainSection(ctx, node.Name).Devices).To(Equal([]v1alpha1.EntitySelector{gpu("GPU-0"), gpu("GPU-1")}),
 			"a failure that ends does not narrow the drain")
 
@@ -189,7 +192,7 @@ var _ = Describe("A drain that runs", func() {
 			spec.Incidents = append(spec.Incidents, nodeFailure(node.Name))
 		})
 
-		Expect(mustPass(ctx, r, node.Name)).To(Equal(pollResult))
+		Expect(mustPass(ctx, r, node.Name)).To(Equal(waitResult))
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
 			"Draining the node with the rule set "+ruleSet))
 		Expect(drainSection(ctx, node.Name)).To(Equal(&v1alpha1.DrainStatus{RuleSet: ruleSet, StartTime: started}))
@@ -243,10 +246,10 @@ var _ = Describe("A drain that runs", func() {
 	)
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_DecisionWriteRefused_RunningDrainsStillEnd
-	// BUG: runDrain records the widened drain before the next step, and returns when the write fails. Here the API
-	// server refuses the record, because the drain section holds at most 64 devices. So the drain of GPU-1, with no
-	// pod left, never ends. NVSentinel ends the drain that runs (ADR-067 step 2). The fix: runDrain runs the step of
-	// the recorded drain when the write of the widened drain fails.
+	// BUG: decideDrain widens the drain before the next step, and the pass ends when the write of step 3 fails. Here
+	// the API server refuses the record, because the drain section holds at most 64 devices. So the drain of GPU-1,
+	// with no pod left, never ends. NVSentinel ends the drain that runs (ADR-067 step 2). The fix: runDrain runs the
+	// step of the recorded drain when the write of the widened drain fails.
 	PIt("ends when the API server refuses its widening for a new failure", func(ctx SpecContext) {
 		evictPolicy(ctx)
 		node := createNode(ctx, nil)
@@ -290,7 +293,7 @@ var _ = Describe("A drain that runs", func() {
 		mustPass(ctx, r, node.Name)
 
 		for range 3 {
-			Expect(mustPass(ctx, r, node.Name)).To(Equal(pollResult))
+			Expect(mustPass(ctx, r, node.Name)).To(Equal(waitResult))
 		}
 
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress, ""))
@@ -339,7 +342,7 @@ var _ = Describe("A drain that runs", func() {
 			Devices:   []v1alpha1.EntitySelector{gpu("GPU-123")}}, metav1.ConditionFalse, v1alpha1.ReasonInProgress)
 		r := newDrainer(ctx, gpuKinds())
 
-		Expect(mustPass(ctx, r, node.Name)).To(Equal(pollResult))
+		Expect(mustPass(ctx, r, node.Name)).To(Equal(waitResult))
 		Expect(gone(ctx, namespace, "pod-1")).To(BeTrue(), "the timeout is over, so the drain deletes the pod")
 		Expect(evicted(ctx, namespace, "pod-2")).To(BeFalse())
 
@@ -348,7 +351,7 @@ var _ = Describe("A drain that runs", func() {
 	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_ProcessEvent/Partial drain failure if GPU pod is missing device annotation
-	It("of a GPU waits, and moves no pod, while a pod with a GPU has no device annotation", func(ctx SpecContext) {
+	It("of a GPU fails, and moves no pod, while a pod with a GPU has no device annotation", func(ctx SpecContext) {
 		evictPolicy(ctx)
 		node := createNode(ctx, nil)
 		namespace := createNamespace(ctx)
@@ -363,7 +366,9 @@ var _ = Describe("A drain that runs", func() {
 		mustPass(ctx, r, node.Name)
 
 		for range 2 {
-			Expect(mustPass(ctx, r, node.Name)).To(Equal(pollResult))
+			// The format: the failed step returns its error, and the rate limiter retries it, in place of a 30 s poll.
+			_, err := pass(ctx, r, node.Name)
+			Expect(err).To(MatchError(ContainSubstring("missing device annotation")))
 		}
 
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress, ""))
@@ -415,7 +420,8 @@ var _ = Describe("A drain that runs", func() {
 				"the drain starts in the pass that decides, not when the failure was reported")
 
 			for range 2 {
-				Expect(mustPass(ctx, r, node.Name)).To(Equal(pollResult))
+				// The format: the pass asks for a requeue at the timeout of the pod, in place of a 30 s poll.
+				Expect(mustPass(ctx, r, node.Name)).To(deadlineResult(time.Hour))
 			}
 
 			Expect(evicted(ctx, namespace, "batch")).To(BeFalse(), "the pod gets the whole timeout")
@@ -463,7 +469,7 @@ var _ = Describe("A drain that runs", func() {
 			Expect(gone(ctx, namespace, "bounded")).To(BeTrue())
 			Expect(evicted(ctx, namespace, "protected")).To(BeFalse())
 
-			Expect(mustPass(ctx, r, node.Name)).To(Equal(pollResult))
+			Expect(mustPass(ctx, r, node.Name)).To(Equal(waitResult))
 			Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress, ""))
 
 			completePod(ctx, protected)
@@ -490,7 +496,7 @@ var _ = Describe("A drain that runs", func() {
 		started := drainSection(ctx, node.Name).StartTime
 
 		for range 3 {
-			Expect(mustPass(ctx, r, node.Name)).To(Equal(pollResult))
+			Expect(mustPass(ctx, r, node.Name)).To(Equal(waitResult))
 		}
 
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress, ""))
@@ -521,14 +527,15 @@ var _ = Describe("A drain that runs", func() {
 		recorded := drainSection(ctx, node.Name)
 		Expect(recorded).NotTo(BeNil(), "the record exists before the first action")
 
-		Expect(mustPass(ctx, r, node.Name)).To(Equal(pollResult))
+		// The format: the refused eviction fails the pass, and the rate limiter retries it, in place of a 30 s poll.
+		expectRefusedEviction(ctx, r, node.Name)
 		Expect(evicted(ctx, namespace, "app")).To(BeFalse())
 
 		unblock()
 
 		restarted := newDrainer(ctx, nil)
 
-		Expect(mustPass(ctx, restarted, node.Name)).To(Equal(pollResult))
+		Expect(mustPass(ctx, restarted, node.Name)).To(Equal(waitResult))
 		Expect(evicted(ctx, namespace, "app")).To(BeTrue(), "the restarted drainer acts on the stored record")
 		Expect(drainSection(ctx, node.Name)).To(Equal(recorded), "the restarted drainer starts no second drain")
 
@@ -578,7 +585,8 @@ var _ = Describe("The pod policies of a drain", func() {
 			running(workloads, "unmatched", "protected", "bounded", "other-node")
 			running(unmanaged, "outside-policy-namespace")
 
-			Expect(mustPass(ctx, r, node.Name)).To(Equal(pollResult), "the bounded pod waits for its timeout")
+			// The format: the pass asks for a requeue at the timeout of the bounded pod, in place of a 30 s poll.
+			Expect(mustPass(ctx, r, node.Name)).To(deadlineResult(5*time.Minute), "the bounded pod waits for its timeout")
 			running(workloads, "protected", "bounded")
 
 			restartDrainAt(ctx, node.Name, time.Now().Add(-6*time.Minute))
@@ -588,7 +596,7 @@ var _ = Describe("The pod policies of a drain", func() {
 			Expect(gone(ctx, workloads, "bounded")).To(BeTrue(), "only the bounded pod goes after its timeout")
 			running(workloads, "protected")
 
-			Expect(mustPass(ctx, restarted, node.Name)).To(Equal(pollResult), "the drain waits for the protected pod")
+			Expect(mustPass(ctx, restarted, node.Name)).To(Equal(waitResult), "the drain waits for the protected pod")
 			running(workloads, "unmatched")
 
 			completePod(ctx, protected)
@@ -597,6 +605,46 @@ var _ = Describe("The pod policies of a drain", func() {
 			Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded, ""))
 			running(workloads, "unmatched", "other-node")
 			running(unmanaged, "outside-policy-namespace")
+		})
+
+	It("delete the overdue pods of the mode Evict in a pass of their own, and run the next mode in the next pass",
+		func(ctx SpecContext) {
+			namespace := createNamespace(ctx)
+			ruleSet := v1alpha1.RuleSetName(createPolicy(ctx, mixedPolicies(namespace, time.Minute)), "drain")
+			node := createNode(ctx, nil)
+			immediate := createPod(ctx, namespace, "immediate", node.Name, onGPU("GPU-0"), withGrace(1),
+				withLabels(map[string]string{"role": "worker"}))
+			runPod(ctx, immediate)
+			createPod(ctx, namespace, "bounded", node.Name, onGPU("GPU-0"),
+				withLabels(map[string]string{"role": "bounded"}))
+
+			Expect(env.Clientset.CoreV1().Pods(namespace).Delete(ctx, "immediate",
+				metav1.DeleteOptions{GracePeriodSeconds: new(int64(1))})).To(Succeed())
+
+			terminating := &corev1.Pod{}
+			Expect(env.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: "immediate"}, terminating)).
+				To(Succeed())
+
+			createIncident(ctx, node.Name, gpuFailure("GPU-0"))
+			quarantine(ctx, node)
+			seedDrain(ctx, node.Name, &v1alpha1.DrainStatus{RuleSet: ruleSet,
+				StartTime: new(metav1.NewTime(time.Now().Add(-2 * time.Minute))),
+				Devices:   []v1alpha1.EntitySelector{gpu("GPU-0")}}, metav1.ConditionFalse, v1alpha1.ReasonInProgress)
+			r := newDrainer(ctx, gpuKinds())
+
+			// The deadline of the pod is its deletion, its grace period of one second, and one more second.
+			deadline := terminating.DeletionTimestamp.Add(2 * time.Second)
+			Eventually(func() bool { return time.Now().After(deadline) }).Should(BeTrue())
+
+			mustPass(ctx, r, node.Name)
+			Expect(gone(ctx, namespace, "immediate")).To(BeTrue())
+			Expect(gone(ctx, namespace, "bounded")).To(BeFalse(), "the forced deletion is the one action of the pass")
+
+			mustPass(ctx, r, node.Name)
+			Expect(gone(ctx, namespace, "bounded")).To(BeTrue(), "the next pass deletes the pods of DeleteAfterTimeout")
+
+			mustPass(ctx, r, node.Name)
+			Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded, ""))
 		})
 
 	// NVSentinel: node-drainer/pkg/reconciler/pod_policies_integration_test.go: TestProcessEventGeneric_PodPoliciesOwnerKinds_EvictsOnlySelectedOwners
@@ -640,7 +688,7 @@ var _ = Describe("The pod policies of a drain", func() {
 			r := newDrainer(ctx, nil)
 
 			mustPass(ctx, r, node.Name)
-			Expect(mustPass(ctx, r, node.Name)).To(Equal(pollResult), "the drain waits for the selected pod")
+			Expect(mustPass(ctx, r, node.Name)).To(Equal(waitResult), "the drain waits for the selected pod")
 			Expect(evicted(ctx, namespace, "selected")).To(BeFalse())
 
 			selected := &corev1.Pod{}
@@ -698,7 +746,7 @@ var _ = Describe("The pod policies of a drain", func() {
 			deadline := terminating.DeletionTimestamp.Add(2 * time.Second)
 			Eventually(func() bool { return time.Now().After(deadline) }).Should(BeTrue())
 
-			Expect(mustPass(ctx, r, node.Name)).To(Equal(pollResult), "the drain waits for the protected pod")
+			Expect(mustPass(ctx, r, node.Name)).To(Equal(waitResult), "the drain waits for the protected pod")
 			Expect(gone(ctx, namespace, "immediate")).To(BeTrue())
 
 			for _, name := range []string{"protected", "unmatched", "healthy-gpu"} {

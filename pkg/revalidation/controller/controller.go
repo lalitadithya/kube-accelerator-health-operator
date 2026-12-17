@@ -20,8 +20,13 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// Name is the name of the controller in the logs and the metrics.
+// Name is the name of the controller in the logs and the metrics, and the field manager of its writes.
 const Name = "revalidation"
+
+// record is what the stage records in the status of an Incident: the revalidation section and the condition
+// Revalidated. It is the decision of step 2 and the record of step 4. A condition with no type leaves out the
+// condition: the stage records its tests before the revalidation starts.
+type record = stage.Record[v1alpha1.RevalidationStatus]
 
 // Reconciler reconciles the Incidents for the revalidation stage.
 type Reconciler struct {
@@ -40,8 +45,8 @@ func NewReconciler(store datastore.IncidentStore, tests *evaluator.Tests, valida
 }
 
 // SetupWithManager registers the controller with mgr. The Incidents come from the source of the store, so the
-// controller works the same with every store. A change of a ValidationRequest queues the Incident that controls it. So
-// a request in progress needs no poll.
+// controller works the same with every store. Each write of the status queues the next pass. A change of a
+// ValidationRequest queues the Incident that controls it. So a request in progress needs no poll.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
@@ -51,7 +56,43 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-// Reconcile runs one pass of the stage for the Incident of req.
+// Reconcile runs one pass of the five steps of package stage on the Incident of req.
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
-	return stage.ReconcileIncident(ctx, r.store, req.Name, r.revalidateNode)
+	return stage.Reconcile(ctx, req, r.store.Get, stage.Controller[*v1alpha1.Incident, record, record](r))
+}
+
+// CheckPreconditions is step 1. The stage acts only while the quarantine holds the node. After the resolution of the
+// failures, it waits until the remediation stage ends its remediation. It cancels a revalidation in progress when the
+// quarantine ends (see cancel.go).
+func (r *Reconciler) CheckPreconditions(ctx context.Context, incident *v1alpha1.Incident) (bool, error) {
+	return r.checkPreconditions(ctx, incident)
+}
+
+// Decide is step 2. While a failure is open, it decides the tests of the node (see tests.go). After the resolution,
+// it decides whether the node gets a validation (see revalidate.go).
+func (r *Reconciler) Decide(ctx context.Context, incident *v1alpha1.Incident) (record, bool, error) {
+	if !v1alpha1.IncidentResolved(&incident.Spec) {
+		return r.decideTests(ctx, incident)
+	}
+
+	decision, changed := decideRevalidation(incident)
+
+	return decision, changed, nil
+}
+
+// PersistDecision is step 3. It records the decision. The write ends the pass, and its event queues the next pass.
+func (r *Reconciler) PersistDecision(ctx context.Context, incident *v1alpha1.Incident, decision record) (bool, error) {
+	return true, stage.Persist(ctx, incident, decision, r.store.RecordRevalidation)
+}
+
+// Execute is step 4. After the resolution of the failures, it creates the ValidationRequest of the revalidation, or
+// reads the request of a revalidation in progress.
+func (r *Reconciler) Execute(ctx context.Context, incident *v1alpha1.Incident,
+	decision record) (stage.Execution[record], error) {
+	return r.advance(ctx, incident, decision)
+}
+
+// PersistCondition is step 5. It records the revalidation with its new condition.
+func (r *Reconciler) PersistCondition(ctx context.Context, incident *v1alpha1.Incident, change record) error {
+	return stage.Persist(ctx, incident, change, r.store.RecordRevalidation)
 }

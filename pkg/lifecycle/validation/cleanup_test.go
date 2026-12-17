@@ -60,15 +60,17 @@ var _ = Describe("ValidationRequest test resource cleanup", func() {
 
 			var allowDeletion func(context.Context)
 
+			// The format: a pass records the result of the attempt, and the next pass deletes its test resource.
 			if statusConflict {
 				h.sync(ctx)
 				stale := get(ctx, vrName)
 				touch(ctx, vrName)
 
-				_, err := h.r.reconcileRunning(ctx, stale)
+				_, err := h.passOn(ctx, stale)
 				Expect(apierrors.IsConflict(err)).To(BeTrue(), "the status write of the pass conflicts: %v", err)
 			} else {
 				allowDeletion = h.denyDeletion(ctx, test, objectName)
+				Expect(h.pass(ctx, vrName)).To(Succeed())
 				Expect(h.pass(ctx, vrName)).To(MatchError(ContainSubstring("the spec denies the deletion")))
 			}
 
@@ -78,6 +80,7 @@ var _ = Describe("ValidationRequest test resource cleanup", func() {
 			vr = get(ctx, vrName)
 			if statusConflict {
 				Expect(vr.Status.TestGroups[0].Attempts[0].Phase).To(Equal(v1alpha1.ValidationPhaseRunning))
+				Expect(h.pass(ctx, vrName)).To(Succeed())
 			} else {
 				Expect(vr.Status.TestGroups[0].Attempts[0].Phase).To(Equal(v1alpha1.ValidationPhaseSucceeded))
 				allowDeletion(ctx)
@@ -112,7 +115,7 @@ var _ = Describe("ValidationRequest test resource cleanup", func() {
 		h.finishRunning(ctx, vr, passed)
 		h.passUntil(ctx, vrName, v1alpha1.ValidationPhaseSucceeded, maxPasses)
 
-		_, err := h.r.reconcileRunning(ctx, snapshot)
+		_, err := h.passOn(ctx, snapshot)
 		Expect(err).To(MatchError(ContainSubstring("is stale")))
 
 		_, exists := h.object(ctx, "basic", attemptObjectName(vrName, snapshot.Status.TestGroups[0].Name, 2))
@@ -157,6 +160,8 @@ var _ = Describe("ValidationRequest test resource cleanup", func() {
 		firstObject := lastObject(group(vr, "test-a", nodeName))
 		h.finish(ctx, "test-a", firstObject, passed)
 
+		// The format: a pass records the result, and the next pass deletes the Job and tries to start the next group.
+		Expect(h.pass(ctx, vrName)).To(Succeed())
 		Expect(h.pass(ctx, vrName)).To(MatchError(ContainSubstring("exceeded quota")))
 
 		_, exists := h.object(ctx, "test-a", firstObject)
@@ -174,11 +179,11 @@ var _ = Describe("ValidationRequest test resource cleanup", func() {
 
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_cleanup_test.go: ValidationRequest provider cleanup keeps the node claim until the provider delete of a timed-out attempt is accepted
 	// The claim of the node makes another request of the node wait.
-	// BUG: reconcileRunning writes the terminal phase with completeValidationRequest before it deletes the test
-	// resources of the finished attempts. nodeHolder then frees the node. So when the controller cannot delete a
-	// timed-out test resource, a second test can start on the node while the first one can still run. NVSentinel v1.36.0
-	// calls persistAndCleanup first (commit b0e0132d, #2439), so the request keeps its node until the deletion
-	// succeeds. Needed change: when allTerminal, call persistAndCleanup before completeValidationRequest.
+	// BUG: step 3 records the terminal phase of completeValidationRequest before step 4 deletes the test resources of
+	// the finished attempts. nodeHolder then frees the node. So when the controller cannot delete a timed-out test
+	// resource, a second test can start on the node while the first one can still run. NVSentinel v1.36.0 cleans up
+	// first (commit b0e0132d, #2439), so the request keeps its node until the deletion succeeds. Needed change: decide
+	// the terminal phase only after step 4 deleted the test resources of the finished attempts.
 	PIt("keeps the node claim until the delete of the test resource of a timed-out attempt is accepted",
 		func(ctx SpecContext) {
 			h := newHarness(ctx, jobTest("basic", withTimeout(time.Second)))
@@ -226,6 +231,8 @@ var _ = Describe("ValidationRequest test resource cleanup", func() {
 		h.finish(ctx, "basic", objectA, passed)
 
 		allowDeletion := h.denyDeletion(ctx, "basic", objectA)
+		// The format: a pass records the result of the attempt, and the next pass deletes its test resource.
+		Expect(h.pass(ctx, vrName)).To(Succeed())
 		Expect(h.pass(ctx, vrName)).To(MatchError(ContainSubstring("the spec denies the deletion")))
 		Expect(group(get(ctx, vrName), "basic", nodeA).Attempts[0].Phase).
 			To(Equal(v1alpha1.ValidationPhaseSucceeded))

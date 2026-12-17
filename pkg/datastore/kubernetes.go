@@ -2,16 +2,16 @@ package datastore
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"slices"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/client-go/util/retry"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
@@ -66,7 +66,7 @@ func (s *kubernetesStore) Get(ctx context.Context, name string) (*v1alpha1.Incid
 // RecordQuarantine applies the quarantine section and the condition Quarantined to the status of the Incident, with
 // server-side apply. The apply has no resourceVersion, so it does not conflict with a write of the spec or of another
 // stage. The conditions are a list map by type, so the conditions of the other stages stay. The UID in the apply makes
-// it fail on another object with the same name. applyStatus retries, because the Node already has the quarantine.
+// it fail on another object with the same name.
 func (s *kubernetesStore) RecordQuarantine(
 	ctx context.Context, incident *v1alpha1.Incident, quarantine *v1alpha1.QuarantineStatus,
 	condition metav1.Condition,
@@ -112,60 +112,78 @@ func (s *kubernetesStore) RecordRevalidation(
 	return s.applyStatus(ctx, incident, revalidationFieldOwner, section)
 }
 
-// SetQuarantineFinalizer adds the finalizer of the quarantine stage to the Incident, or removes it, with a merge patch.
-// A merge patch replaces the whole list of finalizers. Thus the patch has the resourceVersion of the Incident that Get
-// returned, and fails with a conflict after a write of another writer. A removal from an Incident that is gone
-// succeeds.
+// SetQuarantineFinalizer adds the finalizer of the quarantine stage to the Incident, or removes it, with a server-side
+// apply of the field manager of the stage. The finalizers are a set: the apply adds or removes only the finalizer of
+// the stage, and keeps the finalizers of the other writers. Thus it does not conflict with another write. The apply
+// has the UID of the Incident, so it never creates an Incident. A removal from an Incident that is gone succeeds. A
+// finalizer of the stage that another field manager owns needs a merge patch (see removeFinalizerOfAnotherManager).
 func (s *kubernetesStore) SetQuarantineFinalizer(ctx context.Context, incident *v1alpha1.Incident, present bool) error {
-	updated := incident.DeepCopy()
-
-	var changed bool
+	metadata := map[string]any{"name": incident.Name, "uid": string(incident.UID)}
 	if present {
-		changed = controllerutil.AddFinalizer(updated, v1alpha1.QuarantineFinalizer)
-	} else {
-		changed = controllerutil.RemoveFinalizer(updated, v1alpha1.QuarantineFinalizer)
+		metadata["finalizers"] = []any{v1alpha1.QuarantineFinalizer}
 	}
 
-	if !changed {
-		return nil
+	apply := &unstructured.Unstructured{Object: map[string]any{"metadata": metadata}}
+	apply.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("Incident"))
+
+	err := s.client.Apply(ctx, client.ApplyConfigurationFromUnstructured(apply), client.FieldOwner(quarantineFieldOwner))
+	if err != nil && !present && apierrors.IsConflict(err) {
+		// The API server refuses an apply with the UID of an Incident that is gone with a conflict.
+		if gone, getErr := s.gone(ctx, incident); gone && getErr == nil {
+			return nil
+		}
 	}
 
-	err := s.client.Patch(ctx, updated, client.MergeFromWithOptions(incident, client.MergeFromWithOptimisticLock{}))
-	if apierrors.IsNotFound(err) && !present {
-		return nil
+	if err != nil || present || !slices.Contains(apply.GetFinalizers(), v1alpha1.QuarantineFinalizer) {
+		return err
 	}
 
-	return err
+	return s.removeFinalizerOfAnotherManager(ctx, apply)
 }
 
-// applyStatus applies the fields of status that one stage owns, with the field manager of the stage. It retries the
-// errors that a retry can fix, as the Node patches do.
+// removeFinalizerOfAnotherManager removes the finalizer of the stage from applied, the Incident that the apply
+// returned, with a merge patch. It is an exception to the server-side apply. Another field manager owns the finalizer,
+// such as the merge patch of an earlier version of the stage. An apply removes only the fields of its own field
+// manager. The patch has the resourceVersion of applied, so it fails with a conflict after another write.
+func (s *kubernetesStore) removeFinalizerOfAnotherManager(ctx context.Context,
+	applied *unstructured.Unstructured) error {
+	finalizers := slices.DeleteFunc(slices.Clone(applied.GetFinalizers()), func(finalizer string) bool {
+		return finalizer == v1alpha1.QuarantineFinalizer
+	})
+
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{
+		"finalizers": finalizers, "resourceVersion": applied.GetResourceVersion(),
+	}})
+	if err != nil {
+		return fmt.Errorf("failed to build the finalizer patch of Incident %s: %w", applied.GetName(), err)
+	}
+
+	return s.client.Patch(ctx, &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: applied.GetName()}},
+		client.RawPatch(types.MergePatchType, patch), client.FieldOwner(quarantineFieldOwner))
+}
+
+// gone reports whether the Incident is gone, or the API server has another Incident with its name.
+func (s *kubernetesStore) gone(ctx context.Context, incident *v1alpha1.Incident) (bool, error) {
+	current := &v1alpha1.Incident{}
+
+	err := s.client.Get(ctx, client.ObjectKeyFromObject(incident), current)
+	if apierrors.IsNotFound(err) {
+		return true, nil
+	}
+
+	if err != nil {
+		return false, err
+	}
+
+	return current.UID != incident.UID, nil
+}
+
+// applyStatus applies the fields of status that one stage owns, with the field manager of the stage. It does not
+// retry: the controller of the stage runs the pass again after an error.
 func (s *kubernetesStore) applyStatus(
 	ctx context.Context, incident *v1alpha1.Incident, fieldOwner string, section *v1alpha1.IncidentStatus,
 ) error {
-	status, err := runtime.DefaultUnstructuredConverter.ToUnstructured(section)
-	if err != nil {
-		return fmt.Errorf("failed to convert the status of Incident %s: %w", incident.Name, err)
-	}
-
-	apply := client.ApplyConfigurationFromUnstructured(&unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": v1alpha1.GroupVersion.String(),
-		"kind":       "Incident",
-		"metadata": map[string]any{
-			"name": incident.Name,
-			"uid":  string(incident.UID),
-		},
-		"status": status,
-	}})
-
-	retryable := func(err error) bool {
-		return !apierrors.IsConflict(err) && kubeclient.IsRetryableNodePatchError(err)
-	}
-
-	err = retry.OnError(kubeclient.NodePatchBackoff(), retryable, func() error {
-		return s.client.Status().Apply(ctx, apply, client.FieldOwner(fieldOwner), client.ForceOwnership)
-	})
-	if err != nil {
+	if err := kubeclient.ApplyStatus(ctx, s.client, incident, section, fieldOwner, false); err != nil {
 		return fmt.Errorf("failed to record the status of the %s stage in Incident %s: %w", fieldOwner, incident.Name,
 			err)
 	}

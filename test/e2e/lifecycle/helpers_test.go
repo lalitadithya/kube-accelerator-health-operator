@@ -179,7 +179,8 @@ func installCRD(ctx context.Context, gvk schema.GroupVersionKind, plural string)
 func allowLifecycle(ctx context.Context, gvk schema.GroupVersionKind, plural string) {
 	GinkgoHelper()
 
-	verbs := []string{"get", "list", "watch", "create", "delete"}
+	// The format: the controller creates a test resource with a server-side apply, which needs create and patch.
+	verbs := []string{"get", "list", "watch", "create", "patch", "delete"}
 	role := &rbacv1.ClusterRole{
 		ObjectMeta: metav1.ObjectMeta{Name: "e2e-lifecycle-" + plural, Labels: map[string]string{
 			aggregateToLifecycle: "true",

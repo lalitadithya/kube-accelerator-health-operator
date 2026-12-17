@@ -33,7 +33,7 @@ rules:
     resources:
       - validationrequests/status
     verbs:
-      - update
+      - patch
   - apiGroups:
       - accelerator-health.node.x-k8s.io
     resources:
@@ -108,6 +108,7 @@ rules:
       - list
       - watch
       - create
+      - patch
       - delete
   - apiGroups:
       - ""
@@ -115,6 +116,7 @@ rules:
       - pods
     verbs:
       - create
+      - patch
       - delete
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -136,11 +138,11 @@ subjects:
 # The custom resources of the Kubernetes-native test runners, such as the
 # Certifications of NVCRE. Their kinds come from the ValidationTests, so the
 # chart cannot list them. A test runner adds a ClusterRole with the label of
-# the aggregation rule. That ClusterRole gives get, list, watch, create and
-# delete on its custom resource. The RoleBinding below gives these rules to the
-# lifecycle controller in its namespace only. The control plane fills in the
-# rules, so the chart does not set them. Otherwise, each new apply of the chart
-# conflicts with the control plane.
+# the aggregation rule. That ClusterRole gives get, list, watch, create, patch
+# and delete on its custom resource: a server-side apply that creates needs
+# create and patch. The RoleBinding below gives these rules to the lifecycle
+# controller in its namespace only. The control plane fills in the rules, so
+# the chart does not set them, and a new apply of the chart has no conflict.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:

@@ -57,11 +57,11 @@ var _ = Describe("The remediation of a failed node", Ordered, func() {
 
 	// NVSentinel: fault_remediation_test.go: TestNewCRsAreCreatedAfterFaultsAreRemediated: new CR should be created on the same node after success
 	// BUG: a failure after the release quarantines the node again on the same Incident. But the drain stage and the
-	// remediation stage keep their conditions of the earlier quarantine. drainNode stops at Drained Succeeded
-	// (pkg/drainer/controller/drain.go), and advanceRemediation at Remediated Succeeded
-	// (pkg/remediation/controller/remediate.go). So the new failure gets no RemediationRequest, and the node stays
-	// cordoned. fault-remediation creates a new CR for each new failure. A fix: start a new drain and a new
-	// remediation, with a new request, for each new quarantine.
+	// remediation stage keep their conditions of the earlier quarantine. Step 1 of the drain stage stops at Drained
+	// Succeeded (pkg/drainer/controller/cancel.go). Step 2 of the remediation stage keeps Remediated Succeeded
+	// (decideRemediation in pkg/remediation/controller/remediate.go). So the new failure gets no
+	// RemediationRequest, and the node stays cordoned. fault-remediation creates a new CR for each new failure. A fix:
+	// start a new drain and a new remediation, with a new request, for each new quarantine.
 	PIt("creates a new RemediationRequest for a new failure of the node after the release", func(ctx SpecContext) {
 		f.Report(ctx, framework.NewIncident(node))
 		waitForQuarantine(ctx, node)

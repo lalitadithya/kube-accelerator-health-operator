@@ -31,6 +31,9 @@ const (
 // maxReportedResults bounds the results that the message of a failed revalidation names.
 const maxReportedResults = 5
 
+// fieldManager is the field manager of the applies of the revalidation controller.
+const fieldManager = "revalidation"
+
 // Client creates the ValidationRequests of the revalidations and reads them.
 type Client struct {
 	client client.Client // the client of the manager, which reads from the cache
@@ -52,10 +55,10 @@ func Name(incident string) string {
 }
 
 // Create creates the ValidationRequest named name, which runs tests on the node of incident with the trigger
-// Revalidation. It ports CreateValidationRequest of fault-quarantine. The Incident controls the request in place of
-// the Node: the request goes with the Incident, and a change of the request queues the Incident. A request with the
-// name that the Incident controls counts as created. When another object holds the name, Create returns an error that
-// [kubeclient.IsCollision] reports.
+// Revalidation, with a server-side apply. It ports CreateValidationRequest of fault-quarantine. The Incident controls
+// the request in place of the Node: the request goes with the Incident, and a change of the request queues the
+// Incident. A request with the name that the Incident controls counts as created. When another object holds the name,
+// Create returns an error that [kubeclient.IsCollision] reports.
 func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, name string,
 	tests []string) (*v1alpha1.ValidationRequest, error) {
 	request := &v1alpha1.ValidationRequest{
@@ -74,7 +77,7 @@ func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, name s
 		return nil, fmt.Errorf("failed to set the owner of ValidationRequest %s: %w", name, err)
 	}
 
-	if _, err := kubeclient.CreateOrAdopt(ctx, c.client, c.reader, incident, request); err != nil {
+	if _, err := kubeclient.ApplyControlled(ctx, c.client, c.reader, incident, request, fieldManager); err != nil {
 		return nil, err
 	}
 

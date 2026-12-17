@@ -70,7 +70,8 @@ var _ = Describe("A drain that runs", func() {
 			r := newDrainer(ctx, nil)
 
 			mustPass(ctx, r, node.Name)
-			Expect(mustPass(ctx, r, node.Name)).To(Equal(pollResult))
+			// The format: the refused eviction fails the pass, and the rate limiter retries it, in place of a 30 s poll.
+			expectRefusedEviction(ctx, r, node.Name)
 
 			recorded := drainSection(ctx, node.Name)
 
@@ -130,11 +131,12 @@ var _ = Describe("A drain that runs", func() {
 		r := newDrainer(ctx, nil)
 
 		mustPass(ctx, r, node.Name)
-		Expect(mustPass(ctx, r, node.Name)).To(Equal(pollResult))
+		// The format: the refused eviction fails the pass, and the rate limiter retries it, in place of a 30 s poll.
+		expectRefusedEviction(ctx, r, node.Name)
 
 		setCordon(ctx, node.Name, false)
 
-		Expect(mustPass(ctx, r, node.Name)).To(Equal(pollResult))
+		expectRefusedEviction(ctx, r, node.Name)
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress, ""))
 
 		unblock()
@@ -191,9 +193,8 @@ var _ = Describe("A drain that runs", func() {
 	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_SessionEndsBeforeTheCancelCheck_NeverForceDeletes
-	// The pass reads the Incident before the release. The cancel check of the timeout eviction reads it again after
-	// the release.
-	It("does not force-delete a pod when the quarantine ends after the read of the pass", func(ctx SpecContext) {
+	// The pass reads the Incident before the release.
+	It("acts on the Incident of the pass when the quarantine ends after the read of the pass, and the next pass cancels", func(ctx SpecContext) {
 		ruleSet := v1alpha1.RuleSetName(createPolicy(ctx, drainRule(timeoutPolicy(nil, time.Hour))), "drain")
 		node := createNode(ctx, nil)
 		namespace := createNamespace(ctx)
@@ -210,15 +211,15 @@ var _ = Describe("A drain that runs", func() {
 		endQuarantine(ctx, node.Name, v1alpha1.ReasonUnquarantined)
 		waitForCache(ctx, getIncident(ctx, node.Name))
 
-		Expect(r.drainNode(ctx, stale)).To(Equal(pollResult))
-		Expect(evicted(ctx, namespace, "batch")).To(BeFalse(), "the drainer must not force-delete after the release")
+		// The format: only step 1 checks the session, so the pass deletes the pod with the Incident that it read.
+		Expect(runPass(ctx, r, stale)).To(Equal(waitResult))
+		Expect(gone(ctx, namespace, "batch")).To(BeTrue(), "the timeout of the pod is over")
 
 		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonCancelled, ""))
-		Expect(evicted(ctx, namespace, "batch")).To(BeFalse())
 	})
 
-	It("moves no pod and stops its polls when someone deletes the Incident, and is cancelled when the quarantine ends",
+	It("moves no pod and stops its retries when someone deletes the Incident, and is cancelled when the quarantine ends",
 		func(ctx SpecContext) {
 			evictPolicy(ctx)
 			node := createNode(ctx, nil)
@@ -231,13 +232,14 @@ var _ = Describe("A drain that runs", func() {
 			r := newDrainer(ctx, nil)
 
 			mustPass(ctx, r, node.Name)
-			Expect(mustPass(ctx, r, node.Name)).To(Equal(pollResult))
+			// The format: the refused eviction fails the pass, and the rate limiter retries it, in place of a 30 s poll.
+			expectRefusedEviction(ctx, r, node.Name)
 			unblock()
 
 			markDeleted(ctx, node.Name)
 			recorded := getIncident(ctx, node.Name).ResourceVersion
 
-			Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}), "no poll for a deleted Incident")
+			Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}), "no retry for a deleted Incident")
 			Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(recorded))
 			Expect(evicted(ctx, namespace, "app")).To(BeFalse(), "no eviction for a deleted Incident")
 
@@ -250,7 +252,7 @@ var _ = Describe("A drain that runs", func() {
 			Expect(evicted(ctx, namespace, "app")).To(BeFalse())
 		})
 
-	It("does not force-delete a pod when someone deletes the Incident after the read of the pass", func(ctx SpecContext) {
+	It("acts on the Incident of the pass when someone deletes the Incident after the read of the pass", func(ctx SpecContext) {
 		ruleSet := v1alpha1.RuleSetName(createPolicy(ctx, drainRule(timeoutPolicy(nil, time.Hour))), "drain")
 		node := createNode(ctx, nil)
 		namespace := createNamespace(ctx)
@@ -266,12 +268,14 @@ var _ = Describe("A drain that runs", func() {
 
 		markDeleted(ctx, node.Name)
 		waitForCache(ctx, getIncident(ctx, node.Name))
+		recorded := getIncident(ctx, node.Name).ResourceVersion
 
-		Expect(r.drainNode(ctx, stale)).To(Equal(pollResult))
-		Expect(evicted(ctx, namespace, "batch")).To(BeFalse(), "the drainer must not force-delete after the deletion")
+		// The format: only step 1 checks the deletion, so the pass deletes the pod with the Incident that it read.
+		Expect(runPass(ctx, r, stale)).To(Equal(waitResult))
+		Expect(gone(ctx, namespace, "batch")).To(BeTrue(), "the timeout of the pod is over")
 
 		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
-		Expect(evicted(ctx, namespace, "batch")).To(BeFalse())
+		Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(recorded), "a deleted Incident gets no record")
 	})
 })
 
@@ -322,9 +326,9 @@ var _ = Describe("A drain that ended", func() {
 			func(ctx context.Context, node string) { addReason(ctx, node, "XidError") }),
 	)
 
-	// BUG: drainNode never decides a Succeeded drain again. After a partial drain ends, a failure of another GPU or of
-	// the node moves no pod. The drain does not cover the failure (evaluator.InsideDrain), so the remediation stage
-	// never remediates it. NVSentinel drains such a fault. The fix: drainNode decides again when the open failures
+	// BUG: checkPreconditions never decides a Succeeded drain again. After a partial drain ends, a failure of another
+	// GPU or of the node moves no pod. The drain does not cover the failure (evaluator.InsideDrain), so the remediation
+	// stage never remediates it. NVSentinel drains such a fault. The fix: the pass decides again when the open failures
 	// need more than the Succeeded drain, as widenedDrain does.
 	DescribeTable("of a GPU drains the pods of a later failure that it did not cover",
 		func(ctx SpecContext, later func(ctx context.Context, node string), pod string) {
@@ -361,9 +365,9 @@ var _ = Describe("A drain that ended", func() {
 	)
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_SessionEnds_DeletesCustomDrainsThenResets/new session drains a pod that started after the uncordon
-	// BUG: a new failure after the release quarantines the same Incident again, but drainNode stops at the Drained
-	// condition Succeeded of the earlier quarantine. So the pods that started on the node after the uncordon stay.
-	// NVSentinel drains the node again in a new session (ADR-067). The fix: drainNode decides again when the
+	// BUG: a new failure after the release quarantines the same Incident again, but checkPreconditions stops at the
+	// Drained condition Succeeded of the earlier quarantine. So the pods that started on the node after the uncordon
+	// stay. NVSentinel drains the node again in a new session (ADR-067). The fix: the pass decides again when the
 	// condition Drained is older than the last transition of the condition Quarantined to True.
 	PIt("drains the node again when a later failure quarantines it after the release", func(ctx SpecContext) {
 		evictPolicy(ctx)
@@ -394,7 +398,8 @@ var _ = Describe("A drain that ended", func() {
 	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/stop_integration_test.go: TestReconciler_StopRule_MatchDoesNotDrain/later event drains after the node stops matching
-	// BUG: drainNode never decides a Stopped drain again, also after the node no longer matches the stop rule set.
+	// BUG: checkPreconditions never decides a Stopped drain again, also after the node no longer matches the stop rule
+	// set.
 	// NVSentinel evaluates the stop rule sets for each fault, so a later fault drains the node. The fix: decide a
 	// Stopped drain again when the failures of the Incident change, as decideAgain of the remediation stage does.
 	PIt("that a stop rule set stopped is decided again for a later failure after the node stops matching",

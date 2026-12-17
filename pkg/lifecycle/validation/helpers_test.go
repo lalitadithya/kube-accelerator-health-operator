@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // maxPasses bounds the passes of a spec that runs a request to its end, as maxReconcileIterations does in the suite of
@@ -342,9 +343,12 @@ func (h *harness) passUntil(ctx context.Context, name string, phase v1alpha1.Val
 	GinkgoHelper()
 
 	for range maxN {
+		before := get(ctx, name).ResourceVersion
+
 		Expect(h.pass(ctx, name)).To(Succeed())
 
-		if vr := get(ctx, name); vr.Status.Phase == phase {
+		// The format: a pass takes one action, so passUntil waits for a pass that writes no more in the phase.
+		if vr := get(ctx, name); vr.Status.Phase == phase && vr.ResourceVersion == before {
 			return vr
 		}
 	}
@@ -354,9 +358,28 @@ func (h *harness) passUntil(ctx context.Context, name string, phase v1alpha1.Val
 	return nil
 }
 
+// passOn runs the five steps of one pass on vr, a request that can be older than the request of the cache.
+func (h *harness) passOn(ctx context.Context, vr *v1alpha1.ValidationRequest) (reconcile.Result, error) {
+	GinkgoHelper()
+
+	return stage.Run(ctx, stage.Controller[*v1alpha1.ValidationRequest, decision, record](h.r), vr)
+}
+
+// hasRunningAttempt reports whether a test group of vr runs an attempt with a test resource.
+func hasRunningAttempt(vr *v1alpha1.ValidationRequest) bool {
+	for _, g := range vr.Status.TestGroups {
+		if g.Phase == v1alpha1.ValidationPhaseRunning && len(g.Attempts) > 0 &&
+			g.Attempts[len(g.Attempts)-1].ObjectName != "" {
+			return true
+		}
+	}
+
+	return false
+}
+
 // run runs passes until the request name ends, and returns it with the times of its status cleared, as
-// runValidationRequestTest does in NVSentinel. After each pass of a running request, run calls the next hook. The last
-// hook repeats.
+// runValidationRequestTest does in NVSentinel. After each pass of a request with a running attempt, run calls the next
+// hook. The last hook repeats.
 func (h *harness) run(ctx context.Context, name string,
 	hooks ...func(context.Context, *v1alpha1.ValidationRequest)) *v1alpha1.ValidationRequest {
 	GinkgoHelper()
@@ -377,7 +400,8 @@ func (h *harness) run(ctx context.Context, name string,
 
 			return vr
 		case v1alpha1.ValidationPhaseRunning:
-			if len(hooks) > 0 {
+			// The format: the record of the phase Running comes one pass before the start of the attempts.
+			if len(hooks) > 0 && hasRunningAttempt(vr) {
 				hooks[min(hook, len(hooks)-1)](ctx, vr)
 				hook++
 			}

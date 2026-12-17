@@ -384,6 +384,32 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 		expectFullQuarantine(ctx, name)
 	})
 
+	It("keeps at the release a cordon that the node had before the quarantine, also after an uncordon and a repair",
+		func(ctx context.Context) {
+			// The release removes only what the record says that the stage added. A cordon of the stage goes, as in
+			// the specs above.
+			name := uniqueName("pre-existing-repaired")
+			s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
+			createNode(ctx, name, cordoned)
+			failure := checkFailure("GpuXidError", "gpu-0", true)
+			createIncident(ctx, name, failure)
+			s.settle(ctx, name)
+			Expect(getIncident(ctx, name).Status.Quarantine.CordonPreExisting).To(BeTrue())
+
+			updateNode(ctx, name, uncordon)
+			s.settle(ctx, name)
+			Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue(), "the repair cordons the node again")
+
+			setFailures(ctx, name, resolvedFailure(failure))
+			s.recordNoValidation(ctx, name)
+			s.settle(ctx, name)
+
+			node := getNode(ctx, name)
+			Expect(node.Spec.Unschedulable).To(BeTrue())
+			Expect(node.Spec.Taints).To(BeEmpty())
+			expectReleased(ctx, name)
+		})
+
 	It("does not apply the quarantine again in the pass that releases it", func(ctx context.Context) {
 		name := uniqueName("release-uncordoned")
 		s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))

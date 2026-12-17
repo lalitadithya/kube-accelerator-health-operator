@@ -22,9 +22,10 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 )
 
-// createTestGroupObject creates the test resource of an attempt of group from the template of its test. The request
-// controls the test resource: the garbage collector deletes it with the request, and its changes queue the request. A
-// pass after a failed status write adopts the test resource that has the same name.
+// createTestGroupObject creates the test resource of an attempt of group from the template of its test. The create is
+// a server-side apply of the field manager of the controller. The request controls the test resource: the garbage
+// collector deletes it with the request, and its changes queue the request. A pass after a failed status write adopts
+// the test resource that has the same name.
 func (r *Reconciler) createTestGroupObject(ctx context.Context, vr *v1alpha1.ValidationRequest,
 	group *v1alpha1.TestGroupStatus, testCfg *test, objectName string) error {
 	u, err := r.renderTestGroupObject(vr, group, testCfg, objectName)
@@ -37,15 +38,17 @@ func (r *Reconciler) createTestGroupObject(ctx context.Context, vr *v1alpha1.Val
 		return fmt.Errorf("set owner reference: %w", err)
 	}
 
-	// A request that someone deleted and created again can find a test resource of the old request. CreateOrAdopt
+	// A request that someone deleted and created again can find a test resource of the old request. ApplyControlled
 	// returns an error for it, because its state is not the state of this attempt.
-	if _, err := kubeclient.CreateOrAdopt(ctx, r.Client, r.APIReader, vr, u); err != nil {
+	if _, err := kubeclient.ApplyControlled(ctx, r.Client, r.APIReader, vr, u, Name); err != nil {
 		return err
 	}
 
 	return nil
 }
 
+// deleteTestGroupObject deletes the test resource of a finished attempt, in the foreground. A deletion is an API
+// action, not a change of fields, so it has no server-side apply.
 func (r *Reconciler) deleteTestGroupObject(ctx context.Context, testCfg *test, objectName string) error {
 	u := &unstructured.Unstructured{}
 	u.SetGroupVersionKind(testCfg.gvk)

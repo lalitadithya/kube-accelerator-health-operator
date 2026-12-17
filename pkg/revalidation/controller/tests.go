@@ -1,8 +1,9 @@
 package controller
 
-// This file keeps the tests of a node while the quarantine holds it. It ports the validation part of the quarantine of
-// fault-quarantine: getTestsForHealthEvent and FetchValidationTestsFromQuarantineSession. The revalidation section
-// keeps the tests, in place of the validation annotation of the Node.
+// This file is the business logic of step 2 while a failure is open: it decides the tests of a node while the
+// quarantine holds it. It ports the validation part of the quarantine of fault-quarantine: getTestsForHealthEvent and
+// FetchValidationTestsFromQuarantineSession. The revalidation section keeps the tests, in place of the validation
+// annotation of the Node.
 
 import (
 	"context"
@@ -21,23 +22,30 @@ import (
 // maxTests is the maximum number of tests of a revalidation, and of a ValidationRequest.
 const maxTests = 16
 
-// recordTests adds to the revalidation section the tests of each rule of the RemediationPolicies that matches an open
-// failure of the Incident and its Node. A test stays after its failure ends. The pass writes the section only when the
-// tests change. The stage adds tests only before the revalidation starts, or after the end of a quarantine cancelled
-// it: the tests of a revalidation that started are the tests of its ValidationRequest.
-func (r *Reconciler) recordTests(ctx context.Context, incident *v1alpha1.Incident) error {
+// decideTests adds to the revalidation section the tests of each rule of the RemediationPolicies that matches an open
+// failure of the Incident and its Node. A test stays after its failure ends. The decision changes only when the tests
+// change. The stage adds tests only before the revalidation starts, or after the end of a quarantine cancelled it: the
+// tests of a revalidation that started are the tests of its ValidationRequest.
+func (r *Reconciler) decideTests(ctx context.Context, incident *v1alpha1.Incident) (record, bool, error) {
+	recorded := record{Section: incident.Status.Revalidation}
+
 	condition := meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionRevalidated)
+	if condition != nil {
+		// A revalidation that did not start has no condition, so the record leaves out the condition.
+		recorded.Condition = *condition
+	}
+
 	if (condition != nil && condition.Reason != v1alpha1.ReasonCancelled) || r.tests.Empty() {
-		return nil
+		return recorded, false, nil
 	}
 
 	node, err := nodecache.ReadForRules(ctx, r.nodes, incident.Name)
 	if apierrors.IsNotFound(err) {
-		return nil // the Node of the quarantine is gone, and the rules cannot read it
+		return recorded, false, nil // the Node of the quarantine is gone, and the rules cannot read it
 	}
 
 	if err != nil {
-		return err
+		return recorded, false, err
 	}
 
 	current := &v1alpha1.RevalidationStatus{}
@@ -47,25 +55,15 @@ func (r *Reconciler) recordTests(ctx context.Context, incident *v1alpha1.Inciden
 
 	tests := r.addOpenFailureTests(ctx, incident, node, current.Tests)
 	if slices.Equal(tests, current.Tests) {
-		return nil
+		return recorded, false, nil
 	}
 
 	revalidation := current.DeepCopy()
 	revalidation.Tests = tests
 
-	// A revalidation that did not start has no condition, so the record keeps out the condition.
-	var kept metav1.Condition
-	if condition != nil {
-		kept = *condition
-	}
+	klog.FromContext(ctx).V(2).Info("Decided the tests of the node", "node", incident.Name, "tests", tests)
 
-	if err := r.store.RecordRevalidation(ctx, incident, revalidation, kept); err != nil {
-		return err
-	}
-
-	klog.FromContext(ctx).V(2).Info("Recorded the tests of the node", "node", incident.Name, "tests", tests)
-
-	return nil
+	return record{Section: revalidation, Condition: recorded.Condition}, true, nil
 }
 
 // addOpenFailureTests adds to kept the tests of each rule that matches an open failure of the Incident on node.

@@ -105,10 +105,8 @@ var _ = Describe("NodePatcher", func() {
 		Expect(liveNode(ctx, current.Name).Annotations).To(HaveKeyWithValue("events", "base|first|second"))
 	})
 
-	// BLOCKED: the spec needs a read that fails once with 429 Too Many Requests, and envtest cannot return one on
-	// demand. A fake clientset or a fault transport can, but the test rules forbid both. The code needs no change:
-	// Current retries the read with RetryNodePatch, and IsRetryableNodePatchError accepts 429. Needed: a decision to
-	// allow a fault transport in the tests.
+	// DROPPED: the format sends one request in each call. A pass returns the error of a failed read, and the rate
+	// limiter of its controller runs the pass again.
 	// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestNodePatcher_LiveReadRetriesTransientFailure
 	PIt("retries a read of the live node that failed for a transient reason")
 
@@ -124,18 +122,25 @@ var _ = Describe("NodePatcher", func() {
 			seen    []map[string]string
 		)
 
-		changed, err := patcher.Patch(ctx, nodes, cached.Name, cached, func(node *corev1.Node) error {
+		mutate := func(node *corev1.Node) error {
 			seen = append(seen, maps.Clone(node.Labels))
 			node.Labels["desired"] = "true"
 			node.Spec.Unschedulable = true
 
 			return nil
-		})
+		}
+
+		// The format: the conflict fails the patch, and the next Patch reads the live node and runs mutate on it.
+		changed, err := patcher.Patch(ctx, nodes, cached.Name, cached, mutate)
+		Expect(apierrors.IsConflict(err)).To(BeTrue(), "error: %v", err)
+		Expect(changed).To(BeFalse())
+
+		changed, err = patcher.Patch(ctx, nodes, cached.Name, cached, mutate)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(changed).To(BeTrue())
 		Expect(recorder.verbs()).To(Equal([]string{"patch", "get", "patch"}))
 		Expect(seen).To(HaveLen(2))
-		Expect(seen[1]).To(HaveKeyWithValue("concurrent", "preserved"), "the retry runs mutate on the live node")
+		Expect(seen[1]).To(HaveKeyWithValue("concurrent", "preserved"), "the next patch runs mutate on the live node")
 
 		updated := liveNode(ctx, cached.Name)
 		Expect(updated.Labels).To(HaveKeyWithValue("concurrent", "preserved"))
@@ -221,20 +226,18 @@ var _ = Describe("NodePatcher", func() {
 		Entry("past its deadline, at the patch", context.DeadlineExceeded, "patch"),
 	)
 
-	// BLOCKED: the specs need a request that fails once with a reset connection, and envtest cannot do that on demand.
-	// A fake clientset or a fault transport can, but the test rules forbid both. The code needs no change:
-	// IsRetryableNodePatchError accepts a reset connection, and RetryNodePatch retries the read and the patch. Needed:
-	// a decision to allow a fault transport in the tests.
+	// DROPPED: the format sends one request in each call. A pass returns the error of a request that lost its
+	// connection, and the rate limiter of its controller runs the pass again.
 	// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestNodePatcher_ConnectionReset_RetriesAndSucceeds/get
 	PIt("retries a read of the live node after the connection was reset, and succeeds")
-	// BLOCKED: as the spec above, for the patch.
+	// DROPPED: as the spec above, for the patch.
 	// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestNodePatcher_ConnectionReset_RetriesAndSucceeds/patch
 	PIt("retries a patch after the connection was reset, and succeeds")
 
 	// envtest cannot lose a response, so another writer cordons the node before the first patch. That gives the same
-	// conflict, and a retry that finds the cordon applied.
+	// conflict, and a live read that finds the cordon applied.
 	// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestNodePatcher_LostCordonResponse_NextCurrentReadsLiveNode
-	It("reads the live node at the next decision after a retry found its cordon applied", func(ctx SpecContext) {
+	It("reads the live node at the next decision after a conflict with its cordon", func(ctx SpecContext) {
 		cached := createNode(ctx, nil, nil)
 		nodes, recorder := recordedNodes()
 
@@ -253,9 +256,10 @@ var _ = Describe("NodePatcher", func() {
 
 			return nil
 		})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(changed).To(BeFalse(), "the retry found the cordon already applied")
-		Expect(attempts).To(Equal(2))
+		// The format: the conflict fails the patch with no second attempt, and the next decision reads the cordon.
+		Expect(apierrors.IsConflict(err)).To(BeTrue(), "error: %v", err)
+		Expect(changed).To(BeFalse())
+		Expect(attempts).To(Equal(1))
 		Expect(recorder.patches()).To(HaveLen(1))
 		Expect(recorder.patches()[0]).To(ContainSubstring(`"resourceVersion":"`+cached.ResourceVersion+`"`),
 			"a cordon must carry the resourceVersion it was computed from")
@@ -265,6 +269,56 @@ var _ = Describe("NodePatcher", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(current.Spec.Unschedulable).To(BeTrue(), "the decision after a lost response must see the cordon")
 		Expect(recorder.verbs()).To(Equal([]string{"get"}))
+	})
+
+	DescribeTable("sends one patch for each call, and reads the live node at the next call after a patch that can land",
+		func(ctx SpecContext, mutate func(*corev1.Node), wantErr func(error) bool, readsLive bool) {
+			cached := createNode(ctx, nil, nil)
+			if readsLive {
+				writeNode(ctx, cached.Name, `{"metadata":{"annotations":{"moved":"on"}}}`)
+			}
+
+			nodes, recorder := recordedNodes()
+			patcher := NodePatcher{FieldManager: "quarantine"}
+
+			_, err := patcher.Patch(ctx, nodes, cached.Name, cached, func(node *corev1.Node) error {
+				mutate(node)
+
+				return nil
+			})
+			Expect(wantErr(err)).To(BeTrue(), "error: %v", err)
+			Expect(recorder.verbs()).To(Equal([]string{"patch"}), "a failed patch is not sent again")
+
+			recorder.reset()
+			_, err = patcher.Current(ctx, nodes, cached.Name, cached)
+			Expect(err).NotTo(HaveOccurred())
+
+			if readsLive {
+				Expect(recorder.verbs()).To(Equal([]string{"get"}))
+			} else {
+				Expect(recorder.verbs()).To(BeEmpty(), "a refused patch did not land, so the cache is current")
+			}
+		},
+		Entry("a cordon that conflicts with a newer node", func(node *corev1.Node) { node.Spec.Unschedulable = true },
+			apierrors.IsConflict, true),
+		Entry("a taint that the API server refuses", func(node *corev1.Node) {
+			node.Spec.Taints = []corev1.Taint{{Key: "bad", Effect: "SomeInvalidEffect"}}
+		}, apierrors.IsInvalid, false),
+	)
+
+	It("patches with its field manager", func(ctx SpecContext) {
+		cached := createNode(ctx, nil, nil)
+		nodes, recorder := recordedNodes()
+		patcher := NodePatcher{FieldManager: "quarantine"}
+
+		_, err := patcher.Patch(ctx, nodes, cached.Name, cached, func(node *corev1.Node) error {
+			node.Spec.Unschedulable = true
+
+			return nil
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(recorder.queries()).To(ConsistOf(ContainSubstring("fieldManager=quarantine")))
 	})
 
 	Describe("Current", func() {
@@ -434,7 +488,7 @@ var _ = Describe("IsRetryableNodePatchError", func() {
 
 	DescribeTable("retries the transient failures only",
 		func(err error, want bool) {
-			// Patch wraps the error of the client before the retry loop sees it.
+			// Patch wraps the error of the client before it checks the error.
 			Expect(IsRetryableNodePatchError(fmt.Errorf("patch node %q: %w", "node-1", err))).To(Equal(want))
 		},
 		// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestIsRetryableNodePatchError_RetriesTransientFailuresOnly/conflict

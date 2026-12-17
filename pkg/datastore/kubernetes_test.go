@@ -2,12 +2,15 @@ package datastore
 
 import (
 	"context"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
@@ -119,3 +122,132 @@ var _ = Describe("The Kubernetes store", func() {
 		Expect(getIncident(ctx, earlier.Name).Status.Conditions).To(BeEmpty())
 	})
 })
+
+var _ = Describe("The writes of the Kubernetes store", func() {
+	// The format of the controllers: a write has no retry loop. It returns its error at once, and the rate limiter of
+	// the controller runs the pass again.
+	It("returns a failed record at once, and the next record of the stage goes on", func(ctx context.Context) {
+		store := NewKubernetesStore(nil, env.Client)
+		incident := createIncident(ctx, "refused-record")
+		allow := denyStatusUpdates(ctx, incident.Name)
+
+		condition := v1alpha1.StageCondition(incident, v1alpha1.ConditionDrained, metav1.ConditionFalse,
+			v1alpha1.ReasonInProgress, "Draining")
+		err := store.RecordDrain(ctx, incident, &v1alpha1.DrainStatus{RuleSet: "drain/all"}, condition)
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "error: %v", err)
+
+		allow(ctx)
+		Expect(store.RecordDrain(ctx, incident, &v1alpha1.DrainStatus{RuleSet: "drain/all"}, condition)).To(Succeed())
+		Expect(getIncident(ctx, incident.Name).Status.Drain).To(Equal(&v1alpha1.DrainStatus{RuleSet: "drain/all"}))
+	})
+
+	It("adds and removes the finalizer of the quarantine stage with an apply, and keeps the finalizers of others",
+		func(ctx context.Context) {
+			store := NewKubernetesStore(nil, env.Client)
+			incident := createIncident(ctx, "finalizers")
+			incident.Finalizers = []string{"example.com/other"}
+			Expect(env.Client.Update(ctx, incident)).To(Succeed())
+			DeferCleanup(removeFinalizers, incident.Name)
+
+			Expect(store.SetQuarantineFinalizer(ctx, incident, true)).To(Succeed())
+			Expect(getIncident(ctx, incident.Name).Finalizers).To(ConsistOf("example.com/other",
+				v1alpha1.QuarantineFinalizer))
+
+			// The read of the pass can be older than the write of another writer: the apply needs no resourceVersion.
+			Expect(store.SetQuarantineFinalizer(ctx, incident, false)).To(Succeed())
+			Expect(getIncident(ctx, incident.Name).Finalizers).To(ConsistOf("example.com/other"))
+		})
+
+	It("removes the finalizer of the stage that another field manager added, as an earlier version did",
+		func(ctx context.Context) {
+			store := NewKubernetesStore(nil, env.Client)
+			incident := createIncident(ctx, "finalizer-patched")
+			incident.Finalizers = []string{"example.com/other", v1alpha1.QuarantineFinalizer}
+			Expect(env.Client.Update(ctx, incident)).To(Succeed())
+			DeferCleanup(removeFinalizers, incident.Name)
+
+			Expect(store.SetQuarantineFinalizer(ctx, incident, false)).To(Succeed())
+			Expect(getIncident(ctx, incident.Name).Finalizers).To(ConsistOf("example.com/other"))
+		})
+
+	It("never creates an Incident when it removes the finalizer of an Incident that is gone", func(ctx context.Context) {
+		store := NewKubernetesStore(nil, env.Client)
+		incident := createIncident(ctx, "finalizer-gone")
+		Expect(env.Client.Delete(ctx, incident)).To(Succeed())
+		Eventually(func() bool {
+			return apierrors.IsNotFound(env.Client.Get(ctx, client.ObjectKeyFromObject(incident), &v1alpha1.Incident{}))
+		}).Should(BeTrue())
+
+		Expect(store.SetQuarantineFinalizer(ctx, incident, false)).To(Succeed())
+		Expect(apierrors.IsNotFound(env.Client.Get(ctx, client.ObjectKeyFromObject(incident),
+			&v1alpha1.Incident{}))).To(BeTrue())
+	})
+})
+
+// removeFinalizers removes every finalizer of the Incident, so the cleanup of the spec can delete it.
+func removeFinalizers(ctx context.Context, name string) {
+	Expect(client.IgnoreNotFound(env.Client.Patch(ctx, &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name}},
+		client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))))).To(Succeed())
+}
+
+// denyStatusUpdates makes the API server deny each write of the status of the Incident name, with a
+// ValidatingAdmissionPolicy. It returns a function that lifts the denial. Both wait until the API server applies the
+// change of the policy.
+func denyStatusUpdates(ctx context.Context, name string) (allow func(context.Context)) {
+	GinkgoHelper()
+
+	policy := &admissionregistrationv1.ValidatingAdmissionPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "deny-" + name},
+		Spec: admissionregistrationv1.ValidatingAdmissionPolicySpec{
+			FailurePolicy: new(admissionregistrationv1.Fail),
+			MatchConstraints: &admissionregistrationv1.MatchResources{
+				ResourceRules: []admissionregistrationv1.NamedRuleWithOperations{{
+					ResourceNames: []string{name},
+					RuleWithOperations: admissionregistrationv1.RuleWithOperations{
+						Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Update},
+						Rule: admissionregistrationv1.Rule{
+							APIGroups:   []string{v1alpha1.GroupVersion.Group},
+							APIVersions: []string{"*"},
+							Resources:   []string{"incidents/status"},
+						},
+					},
+				}},
+			},
+			Validations: []admissionregistrationv1.Validation{{Expression: "false", Message: "denied by the spec",
+				Reason: new(metav1.StatusReasonForbidden)}},
+		},
+	}
+	binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "deny-" + name},
+		Spec: admissionregistrationv1.ValidatingAdmissionPolicyBindingSpec{PolicyName: policy.Name,
+			ValidationActions: []admissionregistrationv1.ValidationAction{admissionregistrationv1.Deny}},
+	}
+
+	Expect(env.Client.Create(ctx, policy)).To(Succeed())
+	Expect(env.Client.Create(ctx, binding)).To(Succeed())
+
+	probe := func(ctx context.Context) error {
+		incident := getIncident(ctx, name)
+		incident.Status.Conditions = append(incident.Status.Conditions, metav1.Condition{Type: "Probe",
+			Status: metav1.ConditionTrue, Reason: "Probe", LastTransitionTime: metav1.Now()})
+
+		return env.Client.Status().Update(ctx, incident, client.DryRunAll)
+	}
+	Eventually(probe).WithContext(ctx).WithTimeout(10 * time.Second).Should(Satisfy(apierrors.IsForbidden))
+
+	allowed := false
+	allow = func(ctx context.Context) {
+		if allowed {
+			return
+		}
+
+		allowed = true
+
+		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, binding))).To(Succeed())
+		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, policy))).To(Succeed())
+		Eventually(probe).WithContext(ctx).WithTimeout(10 * time.Second).Should(Succeed())
+	}
+	DeferCleanup(allow)
+
+	return allow
+}

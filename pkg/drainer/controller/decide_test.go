@@ -41,7 +41,7 @@ var _ = Describe("The decision of a drain", func() {
 		Expect(drain.StartTime.Time).To(BeTemporally(">=", before.Truncate(time.Second)))
 		Expect(evicted(ctx, namespace, "app")).To(BeFalse(), "the pass that decides moves no pod")
 
-		Expect(mustPass(ctx, r, node.Name)).To(Equal(pollResult))
+		Expect(mustPass(ctx, r, node.Name)).To(Equal(waitResult))
 		Expect(evicted(ctx, namespace, "app")).To(BeTrue(), "the next pass acts on the recorded decision")
 	})
 
@@ -330,7 +330,7 @@ var _ = Describe("The decision of a drain", func() {
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
 			"Draining the node with the rule set "+ruleSet))
 
-		Expect(mustPass(ctx, r, node.Name)).To(Equal(pollResult))
+		Expect(mustPass(ctx, r, node.Name)).To(Equal(waitResult))
 		Expect(evicted(ctx, namespace, "app")).To(BeTrue())
 	})
 
@@ -388,7 +388,7 @@ var _ = Describe("The decision of a drain", func() {
 			v1alpha1.StageCondition(stale, v1alpha1.ConditionRemediated, metav1.ConditionFalse,
 				v1alpha1.ReasonPending, "set by the spec"))).To(Succeed())
 
-		Expect(r.drainNode(ctx, stale)).To(Equal(reconcile.Result{}))
+		Expect(runPass(ctx, r, stale)).To(Equal(reconcile.Result{}))
 
 		incident := getIncident(ctx, node.Name)
 		Expect(incident.Status.Drain.RuleSet).To(Equal(ruleSet))
@@ -451,7 +451,7 @@ var _ = Describe("The decision of a drain", func() {
 		node.Labels["hold"] = "yes"
 		Expect(env.Client.Update(ctx, node)).To(Succeed())
 
-		Expect(mustPass(ctx, r, node.Name)).To(Equal(pollResult))
+		Expect(mustPass(ctx, r, node.Name)).To(Equal(waitResult))
 		Expect(evicted(ctx, namespace, "app")).To(BeTrue())
 		Expect(drainSection(ctx, node.Name).RuleSet).To(Equal(v1alpha1.RuleSetName(policy, "drain")))
 	})

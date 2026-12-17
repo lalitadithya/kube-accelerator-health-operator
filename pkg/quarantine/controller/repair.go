@@ -1,8 +1,8 @@
 package controller
 
-// This file applies a quarantine that holds again when the Node lacks a part of it: step 1 of a pass. The status of the
-// Incident is the source of truth, and the stage keeps the Node in line with it, as a level-triggered controller does.
-// Step 1 of fault-quarantine cancels the quarantine instead (cancelSession in nodestore_loop.go).
+// This file applies a quarantine that holds again when the Node lacks a part of it: the repair. The status of the
+// Incident is the source of truth, and step 4 keeps the Node in line with it, as a level-triggered controller does.
+// Step 1 of the pass of fault-quarantine cancels the quarantine instead (cancelSession in nodestore_loop.go).
 
 import (
 	"context"
@@ -10,60 +10,24 @@ import (
 	"slices"
 
 	v1 "k8s.io/api/core/v1"
-	"k8s.io/klog/v2"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodequarantine"
 )
 
-// partsToRepair returns the parts of the recorded quarantine of the Incident that node lacks, while the quarantine
-// holds (see missingParts). It returns nothing for a quarantine that this pass releases: the release changes the Node
-// itself, and the pass can read the Incident from before the record of the release. A deleted Incident gets no repair:
-// the deletion step comes first.
-func partsToRepair(incident *v1alpha1.Incident, node *v1.Node) []string {
+// repairQuarantine applies the recorded quarantine of the Incident again to the Node of the decision d, while a
+// circuit breaker stops d. The record does not change, so the step writes no status. A quarantine that d releases gets
+// no repair: the release changes the Node itself.
+//
+// The circuit breakers do not stop a repair, and a repair is not a cordon event of their window. The breakers stop the
+// decisions that change a quarantine: the start, the growth, the release, the pause, the hold and the resume. A repair
+// restores a quarantine that holds.
+func (r *Reconciler) repairQuarantine(ctx context.Context, incident *v1alpha1.Incident, d *decision) error {
 	q := incident.Status.Quarantine
-	if q == nil || !v1alpha1.QuarantineHolds(incident.Status.Conditions) {
+	if q == nil || d.release || !v1alpha1.QuarantineHolds(incident.Status.Conditions) {
 		return nil
 	}
 
-	if v1alpha1.IncidentResolved(&incident.Spec) {
-		if step, _ := decideRelease(incident); step == releaseNow {
-			return nil
-		}
-	}
-
-	return missingParts(node, q)
-}
-
-// repairQuarantine applies the recorded quarantine of the Incident again to node. `missing` names the parts that node
-// lacks, for the log. The record does not change, so the step writes no status. It returns the Node as the repair
-// wrote it, for the rest of the pass, or a nil Node when the pass ends.
-//
-// The circuit breakers do not stop a repair, and a repair is not a cordon event of their window. The breakers stop the
-// steps that change a quarantine: the start, the growth, the release and the resume. A repair restores a quarantine
-// that holds.
-func (r *Reconciler) repairQuarantine(ctx context.Context, incident *v1alpha1.Incident, node *v1.Node,
-	missing []string) (*v1.Node, bool, error) {
-	// The finalizer comes before the change of the Node, as for a new quarantine. The next pass repairs.
-	if !controllerutil.ContainsFinalizer(incident, v1alpha1.QuarantineFinalizer) {
-		return nil, false, r.addFinalizer(ctx, incident)
-	}
-
-	q := incident.Status.Quarantine
-
-	err := r.nodes.UpdateNode(WithNodeUID(ctx, node.UID), node.Name, func(n *v1.Node) error {
-		return nodequarantine.Apply(ctx, n, q)
-	})
-	if err != nil {
-		return nil, false, fmt.Errorf("failed to apply the quarantine again to node %s: %w", node.Name, err)
-	}
-
-	klog.FromContext(ctx).Info("Applied the quarantine again: the node lacked a part of it", "node", node.Name,
-		"parts", missing)
-
-	// The Node client reads its own writes, also when the cache does not have them yet.
-	return r.nodeForPass(ctx, node.Name)
+	return r.applyQuarantine(ctx, incident, &decision{node: d.node, target: record{Section: q}})
 }
 
 // missingParts returns the parts of the quarantine q that node lacks: the cordon of a quarantine that cordons the

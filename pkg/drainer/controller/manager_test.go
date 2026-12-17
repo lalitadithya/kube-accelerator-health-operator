@@ -17,8 +17,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 )
 
-// trigger writes an annotation of the Incident to queue a pass of the drainer, as a write of another stage does. A
-// drain that runs polls only every pollInterval, and the pods queue no pass.
+// trigger writes an annotation of the Incident to queue a pass of the drainer, as a write of another stage does.
 func trigger(ctx context.Context, name string) {
 	incident := getIncident(ctx, name)
 	patch := client.MergeFrom(incident.DeepCopy())
@@ -97,6 +96,76 @@ var _ = Describe("The drainer in a manager", func() {
 			g.Expect(evicted(ctx, namespace, "app")).To(BeTrue())
 		}).WithContext(ctx).Should(Succeed(), "the drainer must decide and drain when the Node comes")
 	})
+
+	It("records the end of a drain when the last pod of the node goes, with no other write of the Incident",
+		func(ctx SpecContext) {
+			ruleSet := evictPolicy(ctx)
+			node := createNode(ctx, nil)
+			namespace := createNamespace(ctx)
+			createPod(ctx, namespace, "app", node.Name)
+			createIncident(ctx, node.Name, nodeFailure(node.Name))
+
+			startManager(ctx, nil)
+			quarantine(ctx, node)
+
+			Eventually(func() bool { return evicted(ctx, namespace, "app") }).WithContext(ctx).Should(BeTrue())
+
+			endPod(ctx, namespace, "app")
+
+			Eventually(func(g Gomega) {
+				g.Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
+					"Drained the node with the rule set "+ruleSet))
+			}).WithContext(ctx).WithTimeout(10*time.Second).Should(Succeed(), "the watch of the pods queues the pass")
+		})
+
+	It("deletes the pods of DeleteAfterTimeout at their timeout, with no change of a pod or of the Incident",
+		func(ctx SpecContext) {
+			// The shortest timeout of a pod policy is one minute, so the drain started 55 seconds ago.
+			ruleSet := v1alpha1.RuleSetName(createPolicy(ctx, drainRule(timeoutPolicy(nil, time.Minute))), "drain")
+			node := createNode(ctx, nil)
+			namespace := createNamespace(ctx)
+			createPod(ctx, namespace, "batch", node.Name)
+			createIncident(ctx, node.Name, nodeFailure(node.Name))
+			quarantine(ctx, node)
+			seedDrain(ctx, node.Name, &v1alpha1.DrainStatus{RuleSet: ruleSet,
+				StartTime: new(metav1.NewTime(time.Now().Add(-55 * time.Second)))},
+				metav1.ConditionFalse, v1alpha1.ReasonInProgress)
+
+			startManager(ctx, nil)
+
+			Consistently(func() bool { return gone(ctx, namespace, "batch") }).WithContext(ctx).
+				WithTimeout(time.Second).Should(BeFalse(), "the pod waits for its timeout")
+
+			Eventually(func(g Gomega) {
+				g.Expect(gone(ctx, namespace, "batch")).To(BeTrue())
+				g.Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded, ""))
+			}).WithContext(ctx).WithTimeout(20*time.Second).Should(Succeed(), "the requeue at the timeout deletes the pod")
+		})
+
+	It("runs the pass of a refused eviction again after its error, and evicts the pod when the budget allows it",
+		func(ctx SpecContext) {
+			evictPolicy(ctx)
+			node := createNode(ctx, nil)
+			namespace := createNamespace(ctx)
+			pod := createPod(ctx, namespace, "app", node.Name, withLabels(map[string]string{"app": "app"}))
+			runPod(ctx, pod)
+			unblock := blockEvictions(ctx, namespace, "app", "app")
+			createIncident(ctx, node.Name, nodeFailure(node.Name))
+
+			startManager(ctx, nil)
+			quarantine(ctx, node)
+
+			Eventually(func(g Gomega) {
+				g.Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress, ""))
+			}).WithContext(ctx).Should(Succeed())
+			Consistently(func() bool { return evicted(ctx, namespace, "app") }).WithContext(ctx).
+				WithTimeout(time.Second).Should(BeFalse(), "the budget refuses the eviction")
+
+			unblock()
+
+			Eventually(func() bool { return evicted(ctx, namespace, "app") }).WithContext(ctx).
+				WithTimeout(20*time.Second).Should(BeTrue(), "the rate limiter runs the failed pass again")
+		})
 
 	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_MultipleNodesRequeue
 	It("drains several nodes independently", func(ctx SpecContext) {

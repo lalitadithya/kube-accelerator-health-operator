@@ -20,8 +20,12 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// Name is the name of the controller in the logs and the metrics.
+// Name is the name of the controller in the logs and the metrics, and the field manager of its writes.
 const Name = "remediation"
+
+// record is what the stage records in the status of an Incident: the remediation section and the condition
+// Remediated. It is the decision of step 2 and the record of step 4.
+type record = stage.Record[v1alpha1.RemediationStatus]
 
 // Reconciler reconciles the Incidents for the remediation stage.
 type Reconciler struct {
@@ -40,8 +44,9 @@ func NewReconciler(store datastore.IncidentStore, policies *evaluator.Policies, 
 }
 
 // SetupWithManager registers the controller with mgr. The Incidents come from the source of the store, so the
-// controller works the same with every store. A change of a RemediationRequest queues the Incident that controls it.
-// So a request in progress needs no poll, unlike the maintenance CRs of fault-remediation.
+// controller works the same with every store. Each write of the status queues the next pass. A change of a
+// RemediationRequest queues the Incident that controls it. So a request in progress needs no poll, unlike the
+// maintenance CRs of fault-remediation.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
@@ -51,7 +56,36 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-// Reconcile runs one pass of the stage for the Incident of req.
+// Reconcile runs one pass of the five steps of package stage on the Incident of req.
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
-	return stage.ReconcileIncident(ctx, r.store, req.Name, r.remediateNode)
+	return stage.Reconcile(ctx, req, r.store.Get, stage.Controller[*v1alpha1.Incident, record, record](r))
+}
+
+// CheckPreconditions is step 1. The stage acts only while the quarantine holds the node, after a drain that
+// succeeded. It cancels a remediation in progress when the quarantine ends, or when the failures are resolved (see
+// cancel.go).
+func (r *Reconciler) CheckPreconditions(ctx context.Context, incident *v1alpha1.Incident) (bool, error) {
+	return r.checkPreconditions(ctx, incident)
+}
+
+// Decide is step 2. It returns the recorded remediation, or decides a new one from the RemediationPolicies.
+func (r *Reconciler) Decide(ctx context.Context, incident *v1alpha1.Incident) (record, bool, error) {
+	return r.decideRemediation(ctx, incident)
+}
+
+// PersistDecision is step 3. It records the decision. The write ends the pass, and its event queues the next pass.
+func (r *Reconciler) PersistDecision(ctx context.Context, incident *v1alpha1.Incident, decision record) (bool, error) {
+	return true, stage.Persist(ctx, incident, decision, r.store.RecordRemediation)
+}
+
+// Execute is step 4. It creates the RemediationRequest of a Pending remediation, or reads the request of a
+// remediation in progress.
+func (r *Reconciler) Execute(ctx context.Context, incident *v1alpha1.Incident,
+	decision record) (stage.Execution[record], error) {
+	return r.advance(ctx, incident, decision)
+}
+
+// PersistCondition is step 5. It records the remediation with its new condition.
+func (r *Reconciler) PersistCondition(ctx context.Context, incident *v1alpha1.Incident, change record) error {
+	return stage.Persist(ctx, incident, change, r.store.RecordRemediation)
 }

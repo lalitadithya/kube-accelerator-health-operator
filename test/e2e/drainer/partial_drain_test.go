@@ -55,7 +55,11 @@ var _ = Describe("A partial drain", Ordered, func() {
 	It("evicts only the pod of the failed GPU", func(ctx SpecContext) {
 		f.Report(ctx, gpuFailure(node, failedGPU, gpuReason))
 
-		f.WaitForCondition(ctx, node, v1alpha1.ConditionDrained, metav1.ConditionFalse, v1alpha1.ReasonInProgress)
+		// The format: a pod watch, not a 30 s poll, ends the drain, so the drain can end before a poll of the spec.
+		Eventually(ctx, func(g Gomega) {
+			g.Expect(f.Condition(ctx, node, v1alpha1.ConditionDrained)).To(HaveField("Reason",
+				BeElementOf(v1alpha1.ReasonInProgress, v1alpha1.ReasonSucceeded)))
+		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
 		Expect(drainOf(ctx, node).Devices).To(ConsistOf(framework.DeviceSelector(framework.GPU, failedGPU)))
 
 		f.WaitForPodsDeleted(ctx, namespace, []string{failedPod})

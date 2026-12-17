@@ -231,7 +231,7 @@ var _ = Describe("A pass whose write fails", func() {
 			// The pass gets the Incident from the informers before they deliver the failure that opens again.
 			lagging := getIncident(ctx, name)
 			setFailures(ctx, name, failure)
-			Expect(s.quarantineIncident(ctx, lagging)).To(Succeed())
+			Expect(s.runPass(ctx, lagging)).To(Succeed())
 
 			Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
 		})

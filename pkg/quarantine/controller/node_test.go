@@ -272,12 +272,17 @@ var _ = Describe("The Node client of the stage", func() {
 
 			calls := 0
 			ownTaint := corev1.Taint{Key: "fq", Value: "quarantined", Effect: corev1.TaintEffectNoSchedule}
-			Expect(newNodeClient(lagging).UpdateNode(ctx, name, func(node *corev1.Node) error {
+			c := newNodeClient(lagging)
+			addOwnTaint := func(node *corev1.Node) error {
 				calls++
 				node.Spec.Taints = append(node.Spec.Taints, ownTaint)
 
 				return nil
-			})).To(Succeed())
+			}
+
+			// The format: the conflict fails the update, and the next update starts from the live Node.
+			Expect(apierrors.IsConflict(c.UpdateNode(ctx, name, addOwnTaint))).To(BeTrue())
+			Expect(c.UpdateNode(ctx, name, addOwnTaint)).To(Succeed())
 
 			Expect(calls).To(Equal(2))
 			Expect(taintsOf(getNode(ctx, name))).To(ConsistOf(otherTaint, ownTaint))

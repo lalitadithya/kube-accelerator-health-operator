@@ -30,6 +30,9 @@ const (
 	CRStateRefused    CRState = "Refused"
 )
 
+// fieldManager is the field manager of the applies of the remediation controller.
+const fieldManager = "remediation"
+
 // Client creates the RemediationRequests and reads them.
 type Client struct {
 	client client.Client // the client of the manager, which reads from the cache
@@ -117,11 +120,11 @@ func findConditionStatus(conditions []metav1.Condition, completeConditionType st
 	return "", nil
 }
 
-// Create creates the RemediationRequest named name of action on target, with the parameters of the rule set. It ports
-// createMaintenanceCR and createOrReuseMaintenanceCR of fault-remediation. The Incident controls the request: the
-// request goes with the Incident, and a change of the request queues the Incident. A request with the name that the
-// Incident controls counts as created, with its creation time. When another object holds the name, Create returns an
-// error that [kubeclient.IsCollision] reports.
+// Create creates the RemediationRequest named name of action on target, with the parameters of the rule set, with a
+// server-side apply. It ports createMaintenanceCR and createOrReuseMaintenanceCR of fault-remediation. The Incident
+// controls the request: the request goes with the Incident, and a change of the request queues the Incident. A request
+// with the name that the Incident controls counts as created, with its creation time. When another object holds the
+// name, Create returns an error that [kubeclient.IsCollision] reports.
 func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, name string, target v1alpha1.EntitySelector,
 	action string, parameters map[string]string) (*v1alpha1.RemediationRequest, error) {
 	logger := klog.FromContext(ctx)
@@ -144,7 +147,7 @@ func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, name s
 		return nil, fmt.Errorf("failed to set the owner of RemediationRequest %s: %w", name, err)
 	}
 
-	created, err := kubeclient.CreateOrAdopt(ctx, c.client, c.reader, incident, request)
+	created, err := kubeclient.ApplyControlled(ctx, c.client, c.reader, incident, request, fieldManager)
 	if err != nil {
 		return nil, err
 	}

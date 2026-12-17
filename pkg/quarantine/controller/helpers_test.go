@@ -139,6 +139,14 @@ func (s *quarantineStage) pass(ctx context.Context, name string) (reconcile.Resu
 	return s.Reconcile(ctx, stage.IncidentRequest(name))
 }
 
+// runPass runs the five steps of one pass of the stage on incident, which can be older than the Incident of the
+// informers.
+func (s *quarantineStage) runPass(ctx context.Context, incident *v1alpha1.Incident) error {
+	_, err := stage.Run(ctx, stage.Controller[*v1alpha1.Incident, *decision, record](s.Reconciler), incident)
+
+	return err
+}
+
 // mustPass runs one pass that succeeds.
 func (s *quarantineStage) mustPass(ctx context.Context, name string) {
 	GinkgoHelper()

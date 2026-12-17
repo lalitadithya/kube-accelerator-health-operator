@@ -3,27 +3,23 @@ package breaker
 import (
 	"context"
 	"fmt"
-	"time"
+	"slices"
 
 	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/wait"
+	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/util/retry"
 	"k8s.io/klog/v2"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 )
 
-// customBackoff is the backoff of the retries of a ConfigMap update after a conflict, as in fault-quarantine.
-var customBackoff = wait.Backoff{
-	Steps:    10,
-	Duration: 10 * time.Millisecond,
-	Factor:   1.5,
-	Jitter:   0.1,
-}
+// fieldManager is the field manager of the applies of the ConfigMaps: the name of the quarantine controller.
+const fieldManager = "quarantine"
 
 // Client reads and writes the cluster for the circuit breakers. It counts all the nodes, and the Incidents whose
 // quarantine holds, from the caches of the manager. It keeps the state of each breaker in its ConfigMap. It ports the
@@ -84,7 +80,8 @@ func (c *Client) NodeExists(ctx context.Context, name string) (bool, error) {
 
 // EnsureCircuitBreakerConfigMap creates the ConfigMap of a breaker with initialStatus and the cursor RESUME, when the
 // ConfigMap does not exist. A ConfigMap that it creates gets owner, when owner is not nil. A ConfigMap that exists
-// keeps its owners.
+// keeps its owners and its state. The create is a server-side apply of the field manager of the quarantine controller.
+// The apply does not force, so it fails on a ConfigMap that someone else creates after the read.
 func (c *Client) EnsureCircuitBreakerConfigMap(ctx context.Context,
 	name, namespace string, initialStatus State, owner *metav1.OwnerReference) error {
 	klog.FromContext(ctx).Info("Ensuring circuit breaker config map",
@@ -105,19 +102,9 @@ func (c *Client) EnsureCircuitBreakerConfigMap(ctx context.Context,
 		return fmt.Errorf("failed to get config map %s in namespace %s: %w", name, namespace, err)
 	}
 
-	cm := &v1.ConfigMap{
-		Name: name, Namespace: namespace,
-		Data: map[string]string{
-			"status": string(initialStatus),
-			"cursor": string(CursorModeResume),
-		},
-	}
+	cm := stateConfigMap(name, namespace, initialStatus, owner)
 
-	if owner != nil {
-		cm.OwnerReferences = []metav1.OwnerReference{*owner}
-	}
-
-	_, err = cmClient.Create(ctx, cm, metav1.CreateOptions{})
+	_, err = cmClient.Apply(ctx, cm, metav1.ApplyOptions{FieldManager: fieldManager})
 	if err != nil {
 		klog.FromContext(ctx).Error(err, "Error creating circuit breaker config map",
 			"name", name, "namespace", namespace)
@@ -126,6 +113,29 @@ func (c *Client) EnsureCircuitBreakerConfigMap(ctx context.Context,
 	}
 
 	return nil
+}
+
+// stateConfigMap returns the apply of the fields of the ConfigMap of a breaker that the quarantine controller owns:
+// the state, the cursor RESUME, and the reference to owner when owner is not nil. Each apply carries all of them,
+// because an apply removes a field that its field manager owns and leaves out.
+func stateConfigMap(name, namespace string, state State,
+	owner *metav1.OwnerReference) *corev1ac.ConfigMapApplyConfiguration {
+	cm := corev1ac.ConfigMap(name, namespace).WithData(map[string]string{
+		"status": string(state),
+		"cursor": string(CursorModeResume),
+	})
+
+	if owner != nil {
+		cm.WithOwnerReferences(metav1ac.OwnerReference().
+			WithAPIVersion(owner.APIVersion).
+			WithKind(owner.Kind).
+			WithName(owner.Name).
+			WithUID(owner.UID).
+			WithController(ptr.Deref(owner.Controller, false)).
+			WithBlockOwnerDeletion(ptr.Deref(owner.BlockOwnerDeletion, false)))
+	}
+
+	return cm
 }
 
 // ReadCircuitBreakerState returns the state in the ConfigMap of a breaker, or "" for a ConfigMap with no data.
@@ -147,35 +157,40 @@ func (c *Client) ReadCircuitBreakerState(
 	return State(cm.Data["status"]), nil
 }
 
-// WriteCircuitBreakerState writes state to the ConfigMap of a breaker. It retries after a conflict.
+// WriteCircuitBreakerState writes state to the ConfigMap of a breaker with a server-side apply. The apply forces the
+// ownership of the state, so an operator who reset the state does not make it conflict. It does not retry: the pass
+// returns the error, and the next write goes on.
+//
+// The read before the apply gives the UID of the ConfigMap. The apply carries the UID, so it never creates a
+// ConfigMap that the garbage collector deleted: it returns NotFound for a ConfigMap that is gone. The apply keeps the
+// reference to owner only when the ConfigMap has it, so a ConfigMap of an earlier start keeps no owner.
 func (c *Client) WriteCircuitBreakerState(
-	ctx context.Context, name, namespace string, state State,
+	ctx context.Context, name, namespace string, state State, owner *metav1.OwnerReference,
 ) error {
 	cmClient := c.clientset.CoreV1().ConfigMaps(namespace)
 
-	return retry.OnError(customBackoff, apierrors.IsConflict, func() error {
-		cm, err := cmClient.Get(ctx, name, metav1.GetOptions{})
-		if err != nil {
-			klog.FromContext(ctx).Error(err, "Error getting circuit breaker config map", "name", name,
-				"namespace", namespace)
-
-			return err
-		}
-
-		if cm.Data == nil {
-			cm.Data = map[string]string{}
-		}
-
-		cm.Data["status"] = string(state)
-
-		_, err = cmClient.Update(ctx, cm, metav1.UpdateOptions{})
-		if err != nil {
-			klog.FromContext(ctx).Error(err, "Error updating circuit breaker config map", "name", name,
-				"namespace", namespace)
-		}
+	current, err := cmClient.Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		klog.FromContext(ctx).Error(err, "Error getting circuit breaker config map", "name", name,
+			"namespace", namespace)
 
 		return err
-	})
+	}
+
+	if owner != nil && !slices.ContainsFunc(current.OwnerReferences, func(ref metav1.OwnerReference) bool {
+		return ref.UID == owner.UID
+	}) {
+		owner = nil
+	}
+
+	_, err = cmClient.Apply(ctx, stateConfigMap(name, namespace, state, owner).WithUID(current.UID),
+		metav1.ApplyOptions{FieldManager: fieldManager, Force: true})
+	if err != nil {
+		klog.FromContext(ctx).Error(err, "Error updating circuit breaker config map", "name", name,
+			"namespace", namespace)
+	}
+
+	return err
 }
 
 // ReadCursorMode returns the cursor in the ConfigMap of a breaker. A ConfigMap with no cursor gives CursorModeResume.

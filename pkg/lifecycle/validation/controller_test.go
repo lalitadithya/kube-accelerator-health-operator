@@ -648,6 +648,8 @@ var _ = Describe("ValidationRequest controller", func() {
 			Expect(vr.Status.TestGroups[0].Attempts).To(HaveLen(1))
 			Expect(vr.Status.TestGroups[0].Attempts[0].Phase).To(Equal(v1alpha1.ValidationPhaseFailed))
 
+			// The format: the pass after the record of the failed attempt deletes its test resource.
+			h.passes(ctx, vrName, 1)
 			_, exists := h.object(ctx, "basic", firstObjectName)
 			Expect(exists).To(BeFalse())
 
@@ -664,8 +666,7 @@ var _ = Describe("ValidationRequest controller", func() {
 			h.createNodes(ctx, nodeName)
 			h.createRequest(ctx, vrName, []string{nodeName}, "basic")
 
-			h.passUntil(ctx, vrName, v1alpha1.ValidationPhaseRunning, 5)
-
+			// The format: the passes that start the attempt can take longer than its timeout, so the loop runs them all.
 			Eventually(func(g Gomega) {
 				g.Expect(h.pass(ctx, vrName)).To(Succeed())
 				g.Expect(get(ctx, vrName).Status.Phase).To(Equal(v1alpha1.ValidationPhaseFailed))
@@ -877,6 +878,36 @@ var _ = Describe("ValidationRequest controller", func() {
 		})
 	})
 
+	Context("status writes", func() {
+		It("applies the status with its field manager, and keeps the conditions of a test group that the plugin sets",
+			func(ctx SpecContext) {
+				h := newHarness(ctx, jobTest("basic"))
+				vrName, nodeName := h.name("vr"), h.name("node")
+				h.createNodes(ctx, nodeName)
+				h.createRequest(ctx, vrName, []string{nodeName}, "basic")
+
+				vr := h.passUntil(ctx, vrName, v1alpha1.ValidationPhaseRunning, 5)
+
+				// The plugin of the test reports that it prepared the environment of the test group.
+				vr.Status.TestGroups[0].Conditions = []metav1.Condition{{
+					Type: v1alpha1.ConditionEnvironmentReady, Status: metav1.ConditionTrue, Reason: "Prepared",
+					Message: "set by the plugin", LastTransitionTime: metav1.Now(),
+				}}
+				Expect(env.Client.Status().Update(ctx, vr)).To(Succeed())
+
+				h.finishRunning(ctx, vr, passed)
+				vr = h.passUntil(ctx, vrName, v1alpha1.ValidationPhaseSucceeded, 5)
+
+				Expect(vr.Status.TestGroups[0].Phase).To(Equal(v1alpha1.ValidationPhaseSucceeded))
+				Expect(vr.Status.TestGroups[0].Conditions).To(ConsistOf(
+					HaveField("Type", v1alpha1.ConditionEnvironmentReady)))
+				Expect(vr.ManagedFields).To(ContainElement(And(
+					HaveField("Manager", Name),
+					HaveField("Operation", metav1.ManagedFieldsOperationApply),
+					HaveField("Subresource", "status"))))
+			})
+	})
+
 	Context("test resources", func() {
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller scheduling gate renders all template context fields into the provider resource
 		// The controller has no Go templates. It creates the template of the test runner as it is, with the nodes at
@@ -937,6 +968,8 @@ var _ = Describe("ValidationRequest controller", func() {
 			Eventually(func(g Gomega) {
 				vr := get(ctx, vrName)
 				g.Expect(vr.Status.Phase).To(Equal(v1alpha1.ValidationPhaseRunning))
+				// The format: the record of the phase Running comes one pass before the start of the attempt.
+				g.Expect(hasRunningAttempt(vr)).To(BeTrue())
 				h.finishRunning(ctx, vr, passed)
 			}).Should(Succeed())
 
@@ -994,6 +1027,8 @@ var _ = Describe("ValidationRequest controller", func() {
 				Eventually(func(g Gomega) {
 					vr := get(ctx, vrB)
 					g.Expect(vr.Status.Phase).To(Equal(v1alpha1.ValidationPhaseRunning))
+					// The format: the record of the phase Running comes one pass before the start of the attempt.
+					g.Expect(hasRunningAttempt(vr)).To(BeTrue())
 					h.finishRunning(ctx, vr, passed)
 				}).Should(Succeed())
 				Eventually(func() v1alpha1.ValidationPhase { return get(ctx, vrB).Status.Phase }).
@@ -1027,8 +1062,8 @@ var _ = Describe("ValidationRequest controller", func() {
 			h.startController(ctx)
 			h.createRequest(ctx, vrName, []string{nodeName}, "basic")
 
-			Eventually(func() v1alpha1.ValidationPhase { return get(ctx, vrName).Status.Phase }).
-				Should(Equal(v1alpha1.ValidationPhaseRunning))
+			// The format: the record of the phase Running comes one pass before the start of the attempt.
+			Eventually(func() bool { return hasRunningAttempt(get(ctx, vrName)) }).Should(BeTrue())
 
 			deleteNode(ctx, nodeName)
 

@@ -334,7 +334,7 @@ func (b *SlidingWindowBreaker) forceState(ctx context.Context, s State) error {
 	b.mu.Unlock()
 
 	err := b.cfg.K8sClient.WriteCircuitBreakerState(
-		ctx, b.cfg.ConfigMapName, b.cfg.ConfigMapNamespace, s)
+		ctx, b.cfg.ConfigMapName, b.cfg.ConfigMapNamespace, s, b.cfg.Owner)
 	if apierrors.IsNotFound(err) {
 		klog.FromContext(ctx).Info("The ConfigMap of the circuit breaker is gone: the breaker keeps the state until "+
 			"the controller restarts", "configMap", b.cfg.ConfigMapName, "state", s)

@@ -9,10 +9,13 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/revalidation/requests"
 )
 
@@ -324,9 +327,10 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 		Expect(err).NotTo(HaveOccurred())
 		r.store = datastore.NewKubernetesStore(unstarted, cached)
 
-		_, err = r.revalidateNode(ctx, getIncident(ctx, name))
+		// The format: the pass reads the Incident once, in stage.Reconcile, and a failed read fails the pass.
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
 
-		Expect(err).To(MatchError(ContainSubstring("failed to read the Incident " + name + " again")))
+		Expect(err).To(MatchError(ContainSubstring("the cache is not started")))
 		Expect(revalidatedOf(ctx, name)).To(BeNil())
 		Expect(validationRequestsOf(ctx, name)).To(BeEmpty())
 	})
@@ -391,7 +395,9 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 				Tests: []string{dcgmDiag}, Trigger: v1alpha1.ValidationTriggerRevalidation},
 		})).To(Succeed())
 
-		Expect(pass(ctx, r, name)).To(And(HaveField("RequeueAfter", waitRequeue), HaveField("Priority", Not(BeNil()))))
+		// The format: the collision fails the pass, and the rate limiter retries it, in place of a 30 s requeue.
+		_, err := reconcileOnce(ctx, r, name)
+		Expect(kubeclient.IsCollision(err)).To(BeTrue(), "error: %v", err)
 		Expect(revalidatedOf(ctx, name)).To(Equal(running))
 		Expect(metav1.IsControlledBy(validationRequest(ctx, request.Name), getIncident(ctx, name))).To(BeFalse())
 	})
@@ -399,8 +405,8 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestFullyDrainedInSession_Views_NeedASucceededWholeNodeDrain/a drain of an earlier session
 	// BUG: FullDrain counts the drain of an earlier quarantine, so the stage tests a node that nobody drained since
 	// someone ended its quarantine. fullyDrainedInSession of fault-quarantine counts only a drain of the current
-	// session. The root is in other stages: quarantineIncident quarantines the node again on the same Incident, and
-	// drainNode never drains again. A fix: FullDrain ignores a drain that started before the last transition of
+	// session. The root is in other stages: the quarantine stage quarantines the node again on the same Incident, and
+	// the drain stage never drains again. A fix: FullDrain ignores a drain that started before the last transition of
 	// Quarantined to True.
 	// NOTE: a quarantine now ends only at its release, after a revalidation that ended. Thus this case does not occur.
 	PIt("does not count the drain of an earlier quarantine of the Incident", func(ctx SpecContext) {

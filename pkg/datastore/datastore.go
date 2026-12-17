@@ -46,7 +46,7 @@ type IncidentStore interface {
 		condition metav1.Condition) error
 
 	// SetQuarantineFinalizer adds the finalizer of the quarantine stage to an Incident that Get returned, or removes
-	// it. Thus a deleted Incident stays until its quarantine ends. It fails with a conflict when the Incident changed
-	// after Get read it.
+	// it. Thus a deleted Incident stays until its quarantine ends. It changes no other finalizer, so it does not
+	// conflict with another write.
 	SetQuarantineFinalizer(ctx context.Context, incident *v1alpha1.Incident, present bool) error
 }

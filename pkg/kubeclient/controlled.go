@@ -2,7 +2,8 @@ package kubeclient
 
 // This file reads and creates the objects that an object of the pipeline controls. Examples are the requests of an
 // Incident, and the test resources of a ValidationRequest. It generalizes createOrReuseMaintenanceCR and
-// checkExistingMaintenanceCR of fault-remediation to every kind of object.
+// checkExistingMaintenanceCR of fault-remediation to every kind of object, with server-side apply in place of the
+// create.
 
 import (
 	"context"
@@ -12,8 +13,11 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 )
 
 // ErrOwnerMismatch reports that an object with the name exists, and that the owner does not control it. An example is
@@ -21,8 +25,8 @@ import (
 // wait.
 var ErrOwnerMismatch = errors.New("another object controls the existing object")
 
-// ErrUnverified reports that an object with the name exists, or existed, and that CreateOrAdopt could not read it to
-// check what controls it. Callers handle it as [ErrOwnerMismatch].
+// ErrUnverified reports that ApplyControlled could not read the object with the name to check what controls it.
+// Callers handle it as [ErrOwnerMismatch].
 var ErrUnverified = errors.New("the existing object could not be verified")
 
 // IsCollision reports whether err says that another object holds, or can hold, the name. The call then created
@@ -31,48 +35,27 @@ func IsCollision(err error) bool {
 	return errors.Is(err, ErrOwnerMismatch) || errors.Is(err, ErrUnverified)
 }
 
-// maxCreates is the maximum number of create calls in one CreateOrAdopt. Someone can delete the object that holds the
-// name between the create that reports AlreadyExists and the read, so the create runs once more.
-const maxCreates = 2
-
 // Object is a client.Object that copies itself into another object of its type, as the generated DeepCopyInto does.
 type Object[T any] interface {
 	client.Object
 	DeepCopyInto(T)
 }
 
-// CreateOrAdopt creates obj with c, and reports whether it created obj. It adopts an object with the name of obj that
-// owner controls: it copies that object into obj, so a pass after a crash finds its object. It reads that object from
-// live, the API server, because the cache can lag. It returns [ErrOwnerMismatch] when another object controls the
-// name, and [ErrUnverified] when it cannot read the object.
-func CreateOrAdopt[T Object[T]](ctx context.Context, c client.Client, live client.Reader, owner client.Object,
-	obj T) (bool, error) {
+// ApplyControlled creates obj with a server-side apply of the field manager fieldOwner, and reports whether it created
+// obj. obj must carry the controller reference of owner. It adopts an object with the name of obj that owner
+// controls: it copies that object into obj with no write, so a pass after a crash finds its object.
+//
+// It never applies over an object that another object controls: it reads the name from live, the API server, first,
+// because the cache can lag. It returns [ErrOwnerMismatch] when another object controls the name, and
+// [ErrUnverified] when it cannot read the object. The apply does not force: it fails on an object that another writer
+// creates after the read.
+func ApplyControlled[T Object[T]](ctx context.Context, c client.Client, live client.Reader, owner client.Object,
+	obj T, fieldOwner string) (bool, error) {
 	kind := kindOf(obj)
+	existing := newObject(obj)
 
-	for range maxCreates {
-		err := c.Create(ctx, obj)
-		if err == nil {
-			return true, nil
-		}
-
-		if !apierrors.IsAlreadyExists(err) {
-			return false, fmt.Errorf("failed to create %s %s: %w", kind, obj.GetName(), err)
-		}
-
-		existing := newObject(obj)
-
-		err = live.Get(ctx, client.ObjectKeyFromObject(obj), existing)
-		if apierrors.IsNotFound(err) {
-			klog.FromContext(ctx).V(2).Info("The existing object was deleted after the create found it, creating it "+
-				"again", "kind", kind, "name", obj.GetName())
-
-			continue
-		}
-
-		if err != nil {
-			return false, fmt.Errorf("%w: reading %s %s: %w", ErrUnverified, kind, obj.GetName(), err)
-		}
-
+	err := live.Get(ctx, client.ObjectKeyFromObject(obj), existing)
+	if err == nil {
 		if !metav1.IsControlledBy(existing, owner) {
 			return false, fmt.Errorf("%w: %s %s is not controlled by %s %s", ErrOwnerMismatch, kind, obj.GetName(),
 				kindOf(owner), owner.GetName())
@@ -83,8 +66,48 @@ func CreateOrAdopt[T Object[T]](ctx context.Context, c client.Client, live clien
 		return false, nil
 	}
 
-	return false, fmt.Errorf("%w: %s %s was deleted again before it could be read", ErrUnverified, kind,
-		obj.GetName())
+	if !apierrors.IsNotFound(err) {
+		return false, fmt.Errorf("%w: reading %s %s: %w", ErrUnverified, kind, obj.GetName(), err)
+	}
+
+	apply, err := applyConfiguration(c, obj)
+	if err != nil {
+		return false, err
+	}
+
+	if err := c.Apply(ctx, client.ApplyConfigurationFromUnstructured(apply),
+		client.FieldOwner(fieldOwner)); err != nil {
+		return false, fmt.Errorf("failed to create %s %s: %w", kind, obj.GetName(), err)
+	}
+
+	klog.FromContext(ctx).V(4).Info("Applied the object", "kind", kind, "name", obj.GetName())
+
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(apply.Object, obj); err != nil {
+		return true, fmt.Errorf("failed to read the %s %s that the apply created: %w", kind, obj.GetName(), err)
+	}
+
+	return true, nil
+}
+
+// applyConfiguration returns obj as the configuration of an apply that creates it: its kind, and its fields with no
+// creation time and no status.
+func applyConfiguration(c client.Client, obj client.Object) (*unstructured.Unstructured, error) {
+	gvk, err := apiutil.GVKForObject(obj, c.Scheme())
+	if err != nil {
+		return nil, fmt.Errorf("failed to find the kind of %s: %w", obj.GetName(), err)
+	}
+
+	content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
+	if err != nil {
+		return nil, fmt.Errorf("failed to convert %s %s: %w", gvk.Kind, obj.GetName(), err)
+	}
+
+	apply := &unstructured.Unstructured{Object: content}
+	apply.SetGroupVersionKind(gvk)
+	unstructured.RemoveNestedField(apply.Object, "metadata", "creationTimestamp")
+	unstructured.RemoveNestedField(apply.Object, "status")
+
+	return apply, nil
 }
 
 // GetCachedOrLive reads the object of key into obj from cache, and from live, the API server, when cache does not have

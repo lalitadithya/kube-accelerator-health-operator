@@ -8,8 +8,11 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 )
@@ -442,6 +445,52 @@ var _ = Describe("SlidingWindowBreaker", func() {
 		Expect(Config{TripMaxCordonedPercentage: math.Inf(1)}.validateBounds()).To(
 			MatchError(ContainSubstring("maxCordonedPercentage must be a finite number")))
 	})
+})
+
+var _ = Describe("The Client of the breakers", func() {
+	// configMapOf reads the ConfigMap named name.
+	configMapOf := func(ctx context.Context, name string) *corev1.ConfigMap {
+		cm := &corev1.ConfigMap{}
+		Expect(env.Client.Get(ctx, client.ObjectKey{Namespace: configMapNamespace, Name: name}, cm)).To(Succeed())
+
+		return cm
+	}
+
+	It("writes the state with an apply, which keeps the fields of other writers and needs no retry after their writes",
+		func(ctx SpecContext) {
+			name := uniqueName("circuit-breaker")
+			deleteConfigMapAfterSpec(name)
+			c := newClient()
+			Expect(c.EnsureCircuitBreakerConfigMap(ctx, name, configMapNamespace, StateClosed, nil)).To(Succeed())
+
+			// An operator writes the ConfigMap between two writes of the state: an update with a new resourceVersion.
+			cm := configMapOf(ctx, name)
+			cm.Data["note"] = "set by an operator"
+			Expect(env.Client.Update(ctx, cm)).To(Succeed())
+
+			Expect(c.WriteCircuitBreakerState(ctx, name, configMapNamespace, StateTripped, nil)).To(Succeed())
+
+			cm = configMapOf(ctx, name)
+			Expect(cm.Data).To(HaveKeyWithValue("status", string(StateTripped)))
+			Expect(cm.Data).To(HaveKeyWithValue("cursor", string(CursorModeResume)))
+			Expect(cm.Data).To(HaveKeyWithValue("note", "set by an operator"))
+		})
+
+	It("returns the error of a write to a ConfigMap that is gone, creates nothing, and the next write goes on",
+		func(ctx SpecContext) {
+			name := uniqueName("circuit-breaker")
+			deleteConfigMapAfterSpec(name)
+			c := newClient()
+
+			err := c.WriteCircuitBreakerState(ctx, name, configMapNamespace, StateTripped, nil)
+			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "error: %v", err)
+			Expect(apierrors.IsNotFound(env.Client.Get(ctx, client.ObjectKey{Namespace: configMapNamespace,
+				Name: name}, &corev1.ConfigMap{}))).To(BeTrue(), "the write creates no ConfigMap")
+
+			Expect(c.EnsureCircuitBreakerConfigMap(ctx, name, configMapNamespace, StateClosed, nil)).To(Succeed())
+			Expect(c.WriteCircuitBreakerState(ctx, name, configMapNamespace, StateTripped, nil)).To(Succeed())
+			Expect(configMapOf(ctx, name).Data).To(HaveKeyWithValue("status", string(StateTripped)))
+		})
 })
 
 // cordonNode cordons the node name, as a drain of an operator or an upgrade of a driver does.

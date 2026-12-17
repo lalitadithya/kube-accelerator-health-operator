@@ -85,10 +85,11 @@ func writeNode(ctx context.Context, name, patch string) *corev1.Node {
 	return node
 }
 
-// recordedRequest is one request of a clientset to the API server: its verb, and its body.
+// recordedRequest is one request of a clientset to the API server: its verb, its query, and its body.
 type recordedRequest struct {
-	verb string
-	body string
+	verb  string
+	query string
+	body  string
 }
 
 // requestRecorder records the requests of a clientset to the API server, in place of the actions of the fake clientset
@@ -103,7 +104,7 @@ type requestRecorder struct {
 }
 
 func (r *requestRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
-	request := recordedRequest{verb: strings.ToLower(req.Method)}
+	request := recordedRequest{verb: strings.ToLower(req.Method), query: req.URL.RawQuery}
 
 	if req.GetBody != nil {
 		body, err := req.GetBody()
@@ -158,6 +159,22 @@ func (r *requestRecorder) patches() []string {
 	}
 
 	return patches
+}
+
+// queries returns the queries of the patches since the last reset.
+func (r *requestRecorder) queries() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	var queries []string
+
+	for _, request := range r.requests {
+		if request.verb == "patch" {
+			queries = append(queries, request.query)
+		}
+	}
+
+	return queries
 }
 
 func (r *requestRecorder) reset() {

@@ -597,7 +597,7 @@ func (i *Informers) evictPodsInNamespaceAndNode(ctx context.Context, namespace s
 
 // sendEvictionRequestForPod sends an eviction with the deletion preconditions of the observed pod. The eviction keeps
 // the grace period of the pod. It returns nil for a pod that is gone. It returns a conflict for a stale observation,
-// so that the next poll reads the pod again.
+// so that the next pass reads the pod again.
 func (i *Informers) sendEvictionRequestForPod(ctx context.Context, namespace string, pod *v1.Pod) error {
 	eviction := &policyv1.Eviction{
 		Name:      pod.Name,
@@ -630,7 +630,8 @@ func (i *Informers) GetNode(ctx context.Context, nodeName string) (*v1.Node, err
 }
 
 // DeletePodsAfterTimeout waits for the selected pods until timeout after startedAt, the start of the drain. Then it
-// force-deletes them. It returns an error until a later read finds no pod.
+// force-deletes them. It does not wait in the call: before the timeout, it returns nil, and the caller asks for a
+// requeue at the timeout. It returns an error only for a read or a deletion that failed.
 func (i *Informers) DeletePodsAfterTimeout(ctx context.Context, nodeName string, namespaces []string,
 	timeout time.Duration, startedAt time.Time, devices []v1alpha1.EntitySelector, podFilters ...PodFilter) error {
 	logger := klog.FromContext(ctx)
@@ -650,9 +651,8 @@ func (i *Informers) DeletePodsAfterTimeout(ctx context.Context, nodeName string,
 	}
 
 	if len(remainingPods) == 0 {
-		// A namespace read failed, and the log has the error. Wait for the next poll, and do not force-delete an empty
-		// list.
-		return fmt.Errorf("could not check every namespace on node %s, requeuing", nodeName)
+		// A namespace read failed, and the log has the error. Do not force-delete an empty list.
+		return fmt.Errorf("could not check every namespace on node %s", nodeName)
 	}
 
 	if timeoutReached {
@@ -666,8 +666,10 @@ func (i *Informers) DeletePodsAfterTimeout(ctx context.Context, nodeName string,
 			return fmt.Errorf("failed to force delete pods on node %s: %w", nodeName, err)
 		}
 
-		// The next poll checks that the pods are gone.
-		return fmt.Errorf("force deleted %d pods, requeuing to verify deletion on node %s", len(remainingPods), nodeName)
+		// The deletions of the pods queue the next pass, which checks that the pods are gone.
+		logger.V(2).Info("Force deleted pods on node", "node", nodeName, "count", len(remainingPods))
+
+		return nil
 	}
 
 	podNames := make([]string, 0, len(remainingPods))
@@ -684,8 +686,7 @@ func (i *Informers) DeletePodsAfterTimeout(ctx context.Context, nodeName string,
 		"timeout", drainTimeout,
 		"forceDeleteAt", deleteDateTimeUTC)
 
-	return fmt.Errorf("waiting for %d pods to complete or timeout (%v remaining) on node %s",
-		len(remainingPods), drainTimeout, nodeName)
+	return nil
 }
 
 func getNodeDrainTimeout(timeout time.Duration, startedAt time.Time) time.Duration {

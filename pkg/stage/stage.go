@@ -1,6 +1,27 @@
-// Package stage holds the code that the controllers of the pipeline share. It has the reconcile of an Incident, the
-// watch handlers of the Nodes, and the index of the ValidationRequests by node. It also has the name of the requests of
-// an Incident, and the check of an Incident before the create of a request.
+// Package stage holds the code that the controllers of the pipeline share. Each controller runs its passes in one
+// format: the five steps of [Controller], in the same order, with the same names. Thus the controllers look alike, and
+// code from NVSentinel goes into the business logic of a step with few changes.
+//
+// The five steps of a pass:
+//
+//  1. Check the preconditions: read the status of the object, and stop when the pass cannot start. For example, the
+//     drain starts only while the quarantine holds the node. Only this step handles a cancellation or a finalizer.
+//  2. Make the decision: evaluate the policy in the business logic. Return the decision of the status when it has
+//     one.
+//  3. Persist the decision: record a changed decision with server-side apply. The write ends the pass, and its event
+//     queues the next pass. A controller that needs a fast response, such as the quarantine, skips this step.
+//  4. Execute the decision: act on it in the business logic, and return the change of the conditions.
+//  5. Persist the condition: record the change with server-side apply. Skip the write when nothing changed.
+//
+// A pass takes one action at most: one write of a decision, or one execution with the write of its condition. No step
+// waits: a pass returns its error, and the rate limiter of the controller runs it again. A pass that waits for a
+// change ends, and a watch queues the next pass. Only a deadline, such as a timeout, uses a requeue.
+//
+// Each change is a server-side apply with the field manager of the controller. The comments at the place name each
+// exception, such as the taints of a Node, an atomic list, and the evictions of the drain.
+//
+// The package also has the watch handlers of the Nodes, and the index of the ValidationRequests by node. It also has
+// the name of the requests of an Incident.
 package stage
 
 import (
@@ -13,13 +34,11 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/util/workqueue"
-	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
 )
 
 // firstAttempt is the name suffix of the requests of the first step of a recovery ladder, as in the design document.
@@ -66,29 +85,6 @@ func NodeReplaced(e event.UpdateEvent) bool {
 	return e.ObjectOld.GetUID() != e.ObjectNew.GetUID()
 }
 
-// ReconcileIncident reads the Incident named name from store, and runs the pass of a stage on it. An Incident that is
-// gone needs no pass.
-func ReconcileIncident(ctx context.Context, store datastore.IncidentStore, name string,
-	pass func(context.Context, *v1alpha1.Incident) (reconcile.Result, error)) (reconcile.Result, error) {
-	logger := klog.FromContext(ctx)
-
-	incident, err := store.Get(ctx, name)
-	if err != nil {
-		return reconcile.Result{}, err
-	}
-
-	// The logger of the request already names the Incident.
-	if incident == nil {
-		logger.V(4).Info("No Incident")
-
-		return reconcile.Result{}, nil
-	}
-
-	logger.V(4).Info("Reconciling Incident", "generation", incident.Generation, "entries", len(incident.Spec.Incidents))
-
-	return pass(ctx, incident)
-}
-
 // RequestName returns the name of the requests of the first step of the recovery ladder of the Incident named
 // incident: its RemediationRequest and its ValidationRequest. The design document gives both the same name, because a
 // remediation and its revalidation are one attempt. The name comes from the Incident only, so each pass finds the
@@ -109,48 +105,4 @@ func boundName(name string, limit int) string {
 	prefix := strings.TrimRight(name[:limit-len(suffix)-1], "-_.")
 
 	return prefix + "-" + suffix
-}
-
-// RecheckBeforeCreate reads the Incident again from store before the create of a request of the kind kind, as
-// recheckBeforeCreate of fault-remediation. It returns false when the quarantine or the failures changed during the
-// pass: the change queues the node, and the next pass checks again. The pass does not read the Node: the quarantine
-// stage applies the quarantine again when someone else removes a part of it.
-//
-// It also returns false for an Incident with a deletion timestamp: the controllers of Kubernetes take no new action for
-// an object that someone deletes. This covers the first create of a request, and the create of a request that is gone.
-// Else the garbage collector deletes the requests of the Incident, and the stages create them again.
-func RecheckBeforeCreate(ctx context.Context, store datastore.IncidentStore, incident *v1alpha1.Incident,
-	kind string) (bool, error) {
-	logger := klog.FromContext(ctx)
-
-	cur, err := store.Get(ctx, incident.Name)
-	if err != nil {
-		return false, fmt.Errorf("failed to read the Incident %s again: %w", incident.Name, err)
-	}
-
-	// The API server sets the deletion timestamp with a new generation. A pass that reads the Incident after that sees
-	// no change of the generation.
-	if incident.DeletionTimestamp != nil || (cur != nil && cur.DeletionTimestamp != nil) {
-		logger.V(2).Info("The Incident is being deleted; the stage creates no "+kind, "node", incident.Name)
-
-		return false, nil
-	}
-
-	if incidentChanged(incident, cur) {
-		logger.V(2).Info("The quarantine or the failures of the node changed during the pass; it waits with no "+
-			kind, "node", incident.Name)
-
-		return false, nil
-	}
-
-	return true, nil
-}
-
-// incidentChanged reports whether cur, the Incident that the cache of the store has now, differs from incident, the
-// Incident of the pass. A change is an Incident that is gone or is another object, another generation, or a quarantine
-// that no longer holds the node. The read of cur sees what the cache got during the pass, such as a failure that
-// cleared. It ports viewChangedSince of fault-remediation.
-func incidentChanged(incident, cur *v1alpha1.Incident) bool {
-	return cur == nil || cur.UID != incident.UID || cur.Generation != incident.Generation ||
-		!v1alpha1.QuarantineHolds(cur.Status.Conditions)
 }

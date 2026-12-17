@@ -4,7 +4,7 @@ package controller
 // fault-quarantine in Kubernetes mode (releaseClearedFaults in nodestore_loop.go), with performUncordon and
 // prepareUncordonParams. In NVSentinel, the lifecycle-manager lifts the quarantine of a node after its validation. Here
 // the quarantine stage lifts it, when the condition Revalidated of the revalidation stage allows it. The stage reads no
-// ValidationRequest.
+// ValidationRequest. Step 2 decides the release (decideRelease), and step 4 lifts it from the Node (unquarantine).
 
 import (
 	"context"
@@ -18,7 +18,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 )
 
-// releaseStep is what step 3 does with the quarantine of a resolved Incident.
+// releaseStep is what the release does with the quarantine of a resolved Incident.
 type releaseStep int
 
 const (
@@ -37,7 +37,7 @@ const incidentDeleted = "The Incident is deleted: the stage lifted the quarantin
 // decideRelease decides the release of the quarantine of a resolved Incident from the condition Revalidated, which the
 // revalidation stage records:
 //   - Succeeded or Stopped: the release comes now.
-//   - Failed: the quarantine holds the node until someone deletes the Incident. Step 1 applies the quarantine again
+//   - Failed: the quarantine holds the node until someone deletes the Incident. Step 4 applies the quarantine again
 //     when someone else removes a part of it.
 //   - No condition yet, InProgress or Cancelled: the release waits.
 //
@@ -74,86 +74,40 @@ func decideRelease(incident *v1alpha1.Incident) (releaseStep, string) {
 	}
 }
 
-// releaseResolved runs step 3 of a pass for a resolved Incident whose quarantine holds. It lifts the quarantine with
-// release, or records why the quarantine waits. It ports releaseClearedFaults of fault-quarantine.
-func (r *Reconciler) releaseResolved(ctx context.Context, incident *v1alpha1.Incident, node *v1.Node) error {
+// releaseDecision returns the decision for a resolved Incident whose quarantine holds, on node. The release lifts the
+// quarantine. A pause or a hold keeps the quarantine, and records why. The circuit breakers stop each of them, as
+// releaseClearedFaults of fault-quarantine does.
+func releaseDecision(incident *v1alpha1.Incident, node *v1.Node) *decision {
 	step, message := decideRelease(incident)
 
 	switch step {
 	case releasePause:
-		return r.recordQuarantineCondition(ctx, incident, metav1.ConditionFalse, v1alpha1.ReasonPaused, message)
+		return &decision{node: node, gated: true, target: record{Section: incident.Status.Quarantine,
+			Condition: quarantineCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonPaused, message)}}
 	case releaseHold:
-		return r.recordQuarantineCondition(ctx, incident, metav1.ConditionTrue, v1alpha1.ReasonSucceeded, message)
+		return &decision{node: node, gated: true, target: record{Section: incident.Status.Quarantine,
+			Condition: quarantineCondition(incident, metav1.ConditionTrue, v1alpha1.ReasonSucceeded, message)}}
 	case releaseNow:
 		// The code after the switch lifts the quarantine.
 	}
 
-	return r.release(ctx, incident, node, message)
+	return &decision{node: node, gated: true, release: true, target: record{
+		Condition: quarantineCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonUnquarantined, message)}}
 }
 
-// releaseDeleted is the deletion step of a pass. It lifts the quarantine of a deleted Incident with release, whatever
-// the failures and the condition Revalidated say. The record of the release comes before the removal of the
-// finalizer, so the other stages see the end of the quarantine and stop. The next pass removes the finalizer. With no
-// quarantine that holds, or with no Node, the step removes the finalizer at once.
-//
-// The circuit breakers do not stop the deletion step, and it counts nothing for them, as for a repair. The deletion is
-// an action on the Incident, the source of truth, and the step applies it to the Node.
-func (r *Reconciler) releaseDeleted(ctx context.Context, incident *v1alpha1.Incident) error {
-	if !v1alpha1.QuarantineHolds(incident.Status.Conditions) {
-		return r.dropFinalizer(ctx, incident)
-	}
-
-	node, _, err := r.nodeForPass(ctx, incident.Name)
-	if err != nil {
-		return err
-	}
-
-	if node == nil {
-		return r.dropFinalizer(ctx, incident)
-	}
-
-	return r.release(ctx, incident, node, incidentDeleted)
-}
-
-// release lifts the quarantine of the Incident from node, and keeps the cordon and the taints that the node had before
-// the quarantine. It updates the Node first, and then records the release: the condition Quarantined False with the
-// reason Unquarantined and message, and no quarantine section.
-func (r *Reconciler) release(ctx context.Context, incident *v1alpha1.Incident, node *v1.Node, message string) error {
-	if q := incident.Status.Quarantine; q != nil {
-		err := r.nodes.UpdateNode(WithNodeUID(ctx, node.UID), node.Name, func(n *v1.Node) error {
-			return unquarantineNode(ctx, n, q)
-		})
-		if err != nil {
-			return fmt.Errorf("failed to release node %s: %w", node.Name, err)
-		}
-	}
-
-	condition := quarantineCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonUnquarantined, message)
-	if err := r.store.RecordQuarantine(ctx, incident, nil, condition); err != nil {
-		return fmt.Errorf("failed to record the release of node %s: %w", node.Name, err)
-	}
-
-	klog.FromContext(ctx).Info("Unquarantined node", "node", node.Name, "message", message)
-
-	return nil
-}
-
-// recordQuarantineCondition records the condition Quarantined, and keeps the quarantine section. It writes nothing
-// when the condition does not change.
-func (r *Reconciler) recordQuarantineCondition(ctx context.Context, incident *v1alpha1.Incident,
-	status metav1.ConditionStatus, reason, message string) error {
-	current := meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionQuarantined)
-	if current != nil && current.Status == status && current.Reason == reason && current.Message == message {
+// unquarantine lifts the quarantine q from node, and keeps the cordon and the taints that the node had before the
+// quarantine. A nil q lifts nothing.
+func (r *Reconciler) unquarantine(ctx context.Context, node *v1.Node, q *v1alpha1.QuarantineStatus) error {
+	if q == nil {
 		return nil
 	}
 
-	condition := quarantineCondition(incident, status, reason, message)
-	if err := r.store.RecordQuarantine(ctx, incident, incident.Status.Quarantine, condition); err != nil {
-		return fmt.Errorf("failed to record the quarantine of node %s: %w", incident.Name, err)
+	err := r.nodes.UpdateNode(WithNodeUID(ctx, node.UID), node.Name, func(n *v1.Node) error {
+		return unquarantineNode(ctx, n, q)
+	})
+	if err != nil {
+		return fmt.Errorf("failed to release node %s: %w", node.Name, err)
 	}
-
-	klog.FromContext(ctx).V(2).Info("Recorded the quarantine", "node", incident.Name, "status", status,
-		"reason", reason, "message", message)
 
 	return nil
 }

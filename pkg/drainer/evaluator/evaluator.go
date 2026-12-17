@@ -81,7 +81,10 @@ func (e *NodeDrainEvaluator) EvaluateRecordedDrain(ctx context.Context, nodeName
 
 // evaluatePodPolicyActions reads each namespace once, and groups the selected pods by mode. It returns the step of
 // the first mode that has pods left. When no mode has pods left, it reads the whole drain scope again before it
-// reports the end.
+// reports the end. Each step has the next time limit of the pods of the drain.
+//
+// The forced deletion of the overdue pods of the mode Evict is the one action of its pass: the step is then a wait.
+// The deletions of the pods queue the next pass, which goes on with the next mode.
 func (e *NodeDrainEvaluator) evaluatePodPolicyActions(ctx context.Context, nodeName string,
 	podPolicies *PodPolicyMatcher, devices []v1alpha1.EntitySelector) (*DrainActionResult, error) {
 	allNamespaces, err := e.informers.GetNamespacesMatchingPattern(ctx, "*", nodeName)
@@ -94,6 +97,9 @@ func (e *NodeDrainEvaluator) evaluatePodPolicyActions(ctx context.Context, nodeN
 		return nil, err
 	}
 
+	now := time.Now()
+	deadline := nextDeadline(podsByMode, len(devices) == 0, now)
+
 	for _, candidate := range candidates(podsByMode) {
 		pods := podsByMode[candidate.mode]
 		if len(pods) == 0 {
@@ -101,20 +107,19 @@ func (e *NodeDrainEvaluator) evaluatePodPolicyActions(ctx context.Context, nodeN
 		}
 
 		filter := podModeFilter(podPolicies, &candidate.mode)
-		if candidate.mode.mode == v1alpha1.DrainModeEvict &&
-			e.informers.CheckIfObservedPodsAreEvictedInImmediateMode(ctx, allNamespaces, nodeName,
-				candidate.mode.timeout, pods, devices, filter) {
-			continue
+		if deleted, err := e.deleteOverdueEvictions(ctx, allNamespaces, nodeName, candidate.mode, pods, devices,
+			filter, now); deleted {
+			return waitAfterDeletion(deadline, err)
 		}
 
 		return &DrainActionResult{
 			Action: candidate.action, Namespaces: allNamespaces, Timeout: candidate.mode.timeout, PodFilter: filter,
-			Devices: devices,
+			Devices: devices, NextDeadline: deadline,
 		}, nil
 	}
 
 	// A cache update can change the drain scope after the first read. Read the scope again before the end of the
-	// drain, also after a forced deletion.
+	// drain. The update that changed the scope queues the next pass.
 	selected := podModeFilter(podPolicies, nil)
 	for _, namespace := range allNamespaces {
 		pods, err := e.informers.FindEvictablePodsInNamespaceAndNode(ctx, namespace, nodeName, devices, selected)
@@ -123,11 +128,55 @@ func (e *NodeDrainEvaluator) evaluatePodPolicyActions(ctx context.Context, nodeN
 		}
 
 		if len(pods) > 0 {
-			return &DrainActionResult{Action: ActionWait, WaitDelay: time.Second}, nil
+			return &DrainActionResult{Action: ActionWait, WaitDelay: time.Second, NextDeadline: deadline}, nil
 		}
 	}
 
 	return &DrainActionResult{Action: ActionUpdateStatus}, nil
+}
+
+// deleteOverdueEvictions force-deletes the pods of the mode Evict when one of them stays longer than its grace period
+// and timeout after its deletion, with CheckIfObservedPodsAreEvictedInImmediateMode. It reports whether it deleted
+// them. It returns an error when the deletion leaves pods of the mode.
+func (e *NodeDrainEvaluator) deleteOverdueEvictions(ctx context.Context, namespaces []string, nodeName string,
+	mode podMode, pods []*v1.Pod, devices []v1alpha1.EntitySelector, filter informers.PodFilter,
+	now time.Time) (bool, error) {
+	if mode.mode != v1alpha1.DrainModeEvict || !informers.EvictionOverdue(pods, mode.timeout, now) {
+		return false, nil
+	}
+
+	if !e.informers.CheckIfObservedPodsAreEvictedInImmediateMode(ctx, namespaces, nodeName, mode.timeout, pods,
+		devices, filter) {
+		return true, fmt.Errorf("the forced deletion left pods of the mode Evict on node %s", nodeName)
+	}
+
+	return true, nil
+}
+
+// waitAfterDeletion returns the step after a forced deletion: a wait, because the deletion is the one action of the
+// pass. The deletions of the pods queue the next pass.
+func waitAfterDeletion(deadline time.Time, err error) (*DrainActionResult, error) {
+	if err != nil {
+		return nil, err
+	}
+
+	return &DrainActionResult{Action: ActionWait, NextDeadline: deadline}, nil
+}
+
+// nextDeadline returns the first time after now when a pod of podsByMode crosses a time limit of the drain. It returns
+// the zero time when no limit comes. fullDrain is true for a drain of the whole node.
+func nextDeadline(podsByMode map[podMode][]*v1.Pod, fullDrain bool, now time.Time) time.Time {
+	var next time.Time
+
+	for _, pods := range podsByMode {
+		for _, pod := range pods {
+			if limit, ok := informers.NextTimeLimit(pod, fullDrain, now); ok && (next.IsZero() || limit.Before(next)) {
+				next = limit
+			}
+		}
+	}
+
+	return next
 }
 
 // candidate is the mode of a group of pods, with its action.

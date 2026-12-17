@@ -52,6 +52,7 @@ rules:
       - list
       - watch
       - create
+      - patch
   # The Nodes, read from the API server when a pass evaluates the rules of the
   # tests.
   - apiGroups:

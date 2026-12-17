@@ -87,7 +87,7 @@ rules:
     verbs:
       - get
       - create
-      - update
+      - patch
   # The leader election, and its events.
   - apiGroups:
       - coordination.k8s.io

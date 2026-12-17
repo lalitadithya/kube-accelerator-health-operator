@@ -9,6 +9,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	gomegatypes "github.com/onsi/gomega/types"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	resourcev1 "k8s.io/api/resource/v1"
@@ -28,6 +29,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/informers"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // names counts the objects that the specs create, so each object has a name of its own.
@@ -454,13 +456,19 @@ func waitForCache(ctx context.Context, incident *v1alpha1.Incident) {
 	}).WithContext(ctx).Should(Succeed())
 }
 
+// runPass runs the five steps of one pass of the drainer on incident, which can be older than the Incident of the
+// cache.
+func runPass(ctx context.Context, r *Reconciler, incident *v1alpha1.Incident) (reconcile.Result, error) {
+	return stage.Run(ctx, stage.Controller[*v1alpha1.Incident, record, record](r), incident)
+}
+
 // pass runs one pass of the drainer for the Incident name, on the Incident of the API server. The controller does the
 // same after the cache catches up.
 func pass(ctx context.Context, r *Reconciler, name string) (reconcile.Result, error) {
 	incident := getIncident(ctx, name)
 	waitForCache(ctx, incident)
 
-	return r.drainNode(ctx, incident)
+	return runPass(ctx, r, incident)
 }
 
 // mustPass runs one pass that must not fail.
@@ -471,6 +479,22 @@ func mustPass(ctx context.Context, r *Reconciler, name string) reconcile.Result 
 	return result
 }
 
-// pollResult is the result of a pass of a drain that runs: the next poll comes after pollInterval, behind the passes
-// of the nodes that need a decision.
-var pollResult = reconcile.Result{RequeueAfter: pollInterval, Priority: new(-100)}
+// waitResult is the result of a pass of a drain that runs and waits for its pods with no time limit.
+// The format: a change of a pod queues the next pass, in place of a poll every 30 s in the low priority.
+var waitResult = reconcile.Result{}
+
+// deadlineResult matches the result of a pass of a drain that runs and waits for a time limit in about limit: the time
+// when a deleted pod counts as stuck, or the timeout of DeleteAfterTimeout. No change of a pod marks such a limit.
+func deadlineResult(limit time.Duration) gomegatypes.GomegaMatcher {
+	return And(HaveField("RequeueAfter", BeNumerically("~", limit, 5*time.Second)), HaveField("Priority", BeNil()))
+}
+
+// expectRefusedEviction runs one pass of a drain whose eviction the API server refuses with 429, as for a
+// PodDisruptionBudget. The pass fails, and the rate limiter of the controller runs it again.
+func expectRefusedEviction(ctx context.Context, r *Reconciler, name string) {
+	GinkgoHelper()
+
+	_, err := pass(ctx, r, name)
+	Expect(err).To(MatchError(ContainSubstring("failed immediate eviction")))
+	Expect(apierrors.IsTooManyRequests(err)).To(BeTrue(), "error: %v", err)
+}

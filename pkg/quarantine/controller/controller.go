@@ -5,33 +5,27 @@ package controller
 
 import (
 	"context"
-	"errors"
-	"slices"
-	"time"
 
 	v1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
-	"k8s.io/client-go/util/workqueue"
-	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ruleset"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// Name is the name of the controller in the logs and the metrics.
+// Name is the name of the controller in the logs and the metrics, and the field manager of its writes.
 const Name = "quarantine"
 
-// viewChangedRequeue is the delay before the next pass, after another writer changed the Incident or replaced the Node
-// during a pass.
-const viewChangedRequeue = time.Second
+// record is what the stage records in the status of an Incident: the quarantine section and the condition
+// Quarantined. It is the record of step 4.
+type record = stage.Record[v1alpha1.QuarantineStatus]
 
 // Reconciler reconciles the Incidents for the quarantine stage.
 type Reconciler struct {
@@ -48,17 +42,17 @@ func NewReconciler(store datastore.IncidentStore, reader client.Reader, nodes ty
 	policies *Policies) *Reconciler {
 	return &Reconciler{
 		store:    store,
-		nodes:    &nodeClient{nodes: nodes, cache: reader},
+		nodes:    &nodeClient{nodes: nodes, cache: reader, nodePatcher: kubeclient.NodePatcher{FieldManager: Name}},
 		ruleSets: policies.ruleSets,
 		breakers: policies.breakers,
 	}
 }
 
 // SetupWithManager registers the controller with mgr. The Incidents come from the source of the store, so the
-// controller works the same with each store. A new Node can need a quarantine. A Node that lost a part of a quarantine
+// controller works the same with each store. Each write of the status queues the next pass, and so does the condition
+// Revalidated, which allows the release. A new Node can need a quarantine. A Node that lost a part of a quarantine
 // needs a repair. A deleted Node lets a deleted Incident go. These Node events queue the Incident of the node. The
-// condition Revalidated is in the Incident, so the source of the store also queues the release. The controller reads
-// the QuarantinePolicies only when it starts.
+// controller reads the QuarantinePolicies only when it starts.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
@@ -71,63 +65,40 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-// Reconcile quarantines the node of one Incident.
+// Reconcile runs one pass of the five steps of package stage on the Incident of req.
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
-	return stage.ReconcileIncident(ctx, r.store, req.Name, r.pass)
+	return stage.Reconcile(ctx, req, r.store.Get, stage.Controller[*v1alpha1.Incident, *decision, record](r))
 }
 
-// pass runs a pass for the Incident. When another writer changed the Incident or the Node during the pass, the pass
-// runs again soon.
-func (r *Reconciler) pass(ctx context.Context, incident *v1alpha1.Incident) (reconcile.Result, error) {
-	err := r.quarantineIncident(ctx, incident)
-	if apierrors.IsConflict(err) || errors.Is(err, ErrNodeReplaced) {
-		klog.FromContext(ctx).V(4).Info("The Incident or the Node changed during the pass", "error", err)
-
-		return reconcile.Result{RequeueAfter: viewChangedRequeue}, nil
-	}
-
-	return reconcile.Result{}, err
+// CheckPreconditions is step 1. It lifts the quarantine of a deleted Incident, and handles the finalizer of the stage:
+// the finalizer comes before the first change of the Node, and goes when no quarantine holds the node (see
+// preconditions.go). The pass goes on while the Node exists and the stage can act on it.
+func (r *Reconciler) CheckPreconditions(ctx context.Context, incident *v1alpha1.Incident) (bool, error) {
+	return r.checkPreconditions(ctx, incident)
 }
 
-// queueDeletedNode queues the Incident of a deleted Node: a deleted Incident with no Node needs no finalizer.
-func queueDeletedNode(
-	_ context.Context, e event.DeleteEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request],
-) {
-	q.Add(stage.IncidentRequest(e.Object.GetName()))
+// Decide is step 2. It evaluates the QuarantinePolicies for the open failures, and decides the quarantine: a start, a
+// growth, a release, a pause, a hold, a resume, Stopped, or the recorded quarantine.
+func (r *Reconciler) Decide(ctx context.Context, incident *v1alpha1.Incident) (*decision, bool, error) {
+	return r.decideQuarantine(ctx, incident)
 }
 
-// queueChangedNode queues the Incident of a Node that lost a part of a quarantine: its cordon, a taint or the value of
-// a taint, or a label or the value of a label. The pass applies such a part again. It also queues the Incident of a
-// Node that someone created again with the same name: a relist delivers it as an update.
-func queueChangedNode(
-	_ context.Context, e event.UpdateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request],
-) {
-	oldNode, oldOK := e.ObjectOld.(*v1.Node)
-	newNode, newOK := e.ObjectNew.(*v1.Node)
-
-	if !oldOK || !newOK || stage.NodeReplaced(e) ||
-		(oldNode.Spec.Unschedulable && !newNode.Spec.Unschedulable) ||
-		lostTaint(oldNode, newNode) || lostLabel(oldNode, newNode) {
-		q.Add(stage.IncidentRequest(e.ObjectNew.GetName()))
-	}
+// PersistDecision is step 3. The quarantine skips it for a fast response: step 4 applies the decision to the Node in
+// the same pass, and step 5 records the decision with its condition. Thus a failed node gets no new workloads one pass
+// earlier. The record of a quarantine comes after its Node update, so a record never names a quarantine that the
+// Node does not have.
+func (r *Reconciler) PersistDecision(context.Context, *v1alpha1.Incident, *decision) (bool, error) {
+	return false, nil
 }
 
-// lostTaint reports whether newNode lacks a taint of oldNode with its key, its effect and its value.
-func lostTaint(oldNode, newNode *v1.Node) bool {
-	return slices.ContainsFunc(oldNode.Spec.Taints, func(old v1.Taint) bool {
-		return !slices.ContainsFunc(newNode.Spec.Taints, func(t v1.Taint) bool {
-			return t.Key == old.Key && t.Effect == old.Effect && t.Value == old.Value
-		})
-	})
+// Execute is step 4. It applies the decision to the Node in one Node update: the quarantine, which also applies again a
+// part that the Node lacks, or the release. The circuit breakers stop a decision that changes a quarantine.
+func (r *Reconciler) Execute(ctx context.Context, incident *v1alpha1.Incident,
+	d *decision) (stage.Execution[record], error) {
+	return r.executeQuarantine(ctx, incident, d)
 }
 
-// lostLabel reports whether newNode lacks a label of oldNode, or has it with another value.
-func lostLabel(oldNode, newNode *v1.Node) bool {
-	for key, value := range oldNode.Labels {
-		if newValue, found := newNode.Labels[key]; !found || newValue != value {
-			return true
-		}
-	}
-
-	return false
+// PersistCondition is step 5. It records the quarantine with its new condition.
+func (r *Reconciler) PersistCondition(ctx context.Context, incident *v1alpha1.Incident, change record) error {
+	return stage.Persist(ctx, incident, change, r.store.RecordQuarantine)
 }

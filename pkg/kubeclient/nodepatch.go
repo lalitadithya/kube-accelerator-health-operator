@@ -1,6 +1,7 @@
 package kubeclient
 
-// This file ports commons/pkg/kubeclient/nodepatch.go of NVSentinel.
+// This file ports commons/pkg/kubeclient/nodepatch.go of NVSentinel, with one request for each call: a pass returns
+// the error, and the rate limiter of its controller runs the pass again.
 
 import (
 	"bytes"
@@ -9,7 +10,6 @@ import (
 	"fmt"
 	"reflect"
 	"sync"
-	"time"
 
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -17,13 +17,16 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	utilnet "k8s.io/apimachinery/pkg/util/net"
 	"k8s.io/apimachinery/pkg/util/strategicpatch"
-	"k8s.io/apimachinery/pkg/util/wait"
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
-	"k8s.io/client-go/util/retry"
 )
 
-// NodePatcher writes changes to Nodes as merge patches. It retries a patch after a conflict or a transient failure.
-// It reads a Node from the API server when the cache does not show its last write yet. The zero value is ready to use.
+// unconfirmedVersion is the pending version of a Node after a write that failed, but that can have landed. No cache
+// has it, so the next Current reads the Node from the API server.
+const unconfirmedVersion = ""
+
+// NodePatcher writes changes to Nodes as merge patches. It sends one request for each call, and returns the error of a
+// failed request. It reads a Node from the API server when the cache does not show its last write yet. The zero value
+// is ready to use.
 type NodePatcher struct {
 	pendingVersions sync.Map // node name to the resourceVersion that the cache must reach
 
@@ -31,10 +34,14 @@ type NodePatcher struct {
 	// annotations only. Such a patch gets a conflict when the Node changed after that copy, or when someone deleted and
 	// created the Node again. Set Versioned before the first Patch.
 	Versioned bool
+
+	// FieldManager is the field manager of the patches: the name of the controller. Set it before the first Patch.
+	FieldManager string
 }
 
 // Patch runs mutate on a copy of the Node that Current returns, and writes only the difference as a merge patch. It
-// reports whether it wrote a change. After a conflict, Patch reads the Node from the API server and runs mutate again.
+// reports whether it wrote a change. It does not try again. After a conflict, or a failure that a retry can fix, the
+// next Current reads the Node from the API server. The next call then runs mutate on that Node.
 func (p *NodePatcher) Patch(
 	ctx context.Context,
 	nodes typedcorev1.NodeInterface,
@@ -47,60 +54,39 @@ func (p *NodePatcher) Patch(
 		return false, err
 	}
 
-	changed := false
+	desired := current.DeepCopy()
 
-	err = RetryNodePatch(func() error {
-		desired := current.DeepCopy()
-
-		if err := mutate(desired); err != nil {
-			return fmt.Errorf("mutate node %q: %w", nodeName, err)
-		}
-
-		patch, err := p.mergePatch(current, desired)
-		if err != nil {
-			return fmt.Errorf("build merge patch for node %q: %w", nodeName, err)
-		}
-
-		if patch == nil {
-			return nil
-		}
-
-		updated, err := nodes.Patch(ctx, nodeName, types.MergePatchType, patch, metav1.PatchOptions{})
-		if err == nil {
-			p.pendingVersions.Store(nodeName, updated.ResourceVersion)
-
-			changed = true
-
-			return nil
-		}
-
-		if errors.IsConflict(err) {
-			patchErr := err
-
-			refreshed, err := nodes.Get(ctx, nodeName, metav1.GetOptions{})
-			if err != nil {
-				return fmt.Errorf("refresh node %q after patch conflict: %w", nodeName, err)
-			}
-
-			current = refreshed
-			// An earlier attempt can land and lose its response. When the retry has nothing to write, only this read
-			// confirms the version of the Node.
-			p.pendingVersions.Store(nodeName, refreshed.ResourceVersion)
-
-			return fmt.Errorf("patch node %q: %w", nodeName, patchErr)
-		}
-
-		return fmt.Errorf("patch node %q: %w", nodeName, err)
-	})
-	if err != nil {
-		return false, err
+	if err := mutate(desired); err != nil {
+		return false, fmt.Errorf("mutate node %q: %w", nodeName, err)
 	}
 
-	return changed, nil
+	patch, err := p.mergePatch(current, desired)
+	if err != nil {
+		return false, fmt.Errorf("build merge patch for node %q: %w", nodeName, err)
+	}
+
+	if patch == nil {
+		return false, nil
+	}
+
+	updated, err := nodes.Patch(ctx, nodeName, types.MergePatchType, patch,
+		metav1.PatchOptions{FieldManager: p.FieldManager})
+	if err != nil {
+		// A conflict says that current is stale. A request that lost its connection can land and lose its response.
+		if IsRetryableNodePatchError(err) {
+			p.pendingVersions.Store(nodeName, unconfirmedVersion)
+		}
+
+		return false, fmt.Errorf("patch node %q: %w", nodeName, err)
+	}
+
+	p.pendingVersions.Store(nodeName, updated.ResourceVersion)
+
+	return true, nil
 }
 
-// Current returns cached, unless the patcher needs to confirm that the cache shows its last patch, or its read after a
-// conflict. Then, and for a nil cached, it reads the Node from the API server.
+// Current returns cached, unless the patcher needs to confirm that the cache shows its last patch, or a failed patch
+// that can have landed. Then, and for a nil cached, it reads the Node from the API server, once.
 //
 // Use Current to decide from a Node that the patcher can have just written: the informer shows a write some time after
 // it returns. Callers that share a patcher must serialize, for one node, the read of the cache and the call of Current
@@ -111,20 +97,7 @@ func (p *NodePatcher) Current(
 	nodeName string,
 	cached *v1.Node,
 ) (*v1.Node, error) {
-	var current *v1.Node
-
-	err := RetryNodePatch(func() error {
-		var err error
-
-		current, err = p.currentNode(ctx, nodes, nodeName, cached)
-
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	return current, nil
+	return p.currentNode(ctx, nodes, nodeName, cached)
 }
 
 func (p *NodePatcher) currentNode(
@@ -199,45 +172,13 @@ func cacheAtVersion(cached *v1.Node, version string) bool {
 	return cached != nil && version != "" && cached.ResourceVersion == version
 }
 
-// RetryNodePatch runs fn until it succeeds, fails for a reason that is not retryable, or uses all the steps of the
-// backoff.
-//
-// [retry.OnError] returns the last retryable error in place of the error of a cancelled or expired context, and that
-// error can be nil. RetryNodePatch then returns the error of fn, so that a cancelled attempt does not look like a
-// completed write.
-func RetryNodePatch(fn func() error) error {
-	var lastErr error
-
-	err := retry.OnError(NodePatchBackoff(), IsRetryableNodePatchError, func() error {
-		lastErr = fn()
-
-		return lastErr
-	})
-
-	if err == nil && lastErr != nil {
-		return lastErr
-	}
-
-	return err
-}
-
-// NodePatchBackoff returns the backoff of [RetryNodePatch].
-func NodePatchBackoff() wait.Backoff {
-	return wait.Backoff{
-		Steps:    10,
-		Duration: 20 * time.Millisecond,
-		Factor:   2,
-		Jitter:   0.1,
-	}
-}
-
 // IsRetryableNodePatchError reports whether a Node read or patch that failed with err can succeed at another attempt.
 // That includes a request that lost its connection, for example when the API server restarts or a load balancer drops
-// it.
+// it. Such a patch can land anyway.
 //
-// client-go retries such a request only for a read, because a write can land anyway. A Node patch can run again: a
-// merge patch that lands twice has the effect of one. A change of taints or of the cordon carries the resourceVersion
-// of the Node that mutate saw. So the retry of a landed write gets a conflict, and Patch reads the Node again.
+// A Node patch can run again: a merge patch that lands twice has the effect of one. A change of taints or of the cordon
+// carries the resourceVersion of the Node that mutate saw. So the next patch after a landed write gets a conflict, or
+// finds the write in the live Node that Current reads.
 func IsRetryableNodePatchError(err error) bool {
 	return errors.IsConflict(err) ||
 		errors.IsServerTimeout(err) ||

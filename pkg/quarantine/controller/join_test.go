@@ -6,6 +6,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
@@ -282,6 +283,28 @@ var _ = Describe("A stage whose informers lag", func() {
 
 		Expect(getNode(ctx, name).Spec.Unschedulable).To(BeFalse())
 		expectReleased(ctx, name)
+	})
+
+	It("fails the pass whose Node update conflicts, and quarantines the node in the next pass", func(ctx context.Context) {
+		// The format: a pass sends each request once. The rate limiter of the controller runs the pass again.
+		name := uniqueName("conflict")
+		createPolicies(ctx, quarantinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
+		createNode(ctx, name)
+		s := startStageWithNodeInformers(ctx, frozenInformers(ctx))
+		updateNode(ctx, name, withLabels(map[string]string{"example.com/pool": "a"}))
+		createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", true))
+		s.mustPass(ctx, name) // the finalizer comes first
+
+		_, err := s.pass(ctx, name)
+		Expect(apierrors.IsConflict(err)).To(BeTrue(), "error: %v", err)
+		Expect(getNode(ctx, name).Spec.Unschedulable).To(BeFalse())
+
+		s.mustPass(ctx, name)
+
+		node := getNode(ctx, name)
+		Expect(node.Spec.Unschedulable).To(BeTrue())
+		Expect(taintsOf(node)).To(ConsistOf(xidTaint))
+		expectQuarantined(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
 	})
 
 	Context("after a release that its informers do not have", func() {

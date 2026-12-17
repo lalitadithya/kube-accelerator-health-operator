@@ -431,6 +431,8 @@ var _ = Describe("The circuit breakers", func() {
 					Namespace: breakerNamespace, Name: ConfigMapName(policy.Name, breakerName)}}, "")
 			}
 
+			// The format: step 1 adds the finalizer in a pass of its own, before the pass that checks the breakers.
+			s.mustPass(ctx, names[1])
 			_, err := s.pass(ctx, names[1])
 
 			Expect(err).To(MatchError(ContainSubstring("circuit breaker")))
