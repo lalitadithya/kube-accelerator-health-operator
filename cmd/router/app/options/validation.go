@@ -33,7 +33,44 @@ func (s CompletedOptions) Validate() []error {
 		errs = append(errs, fmt.Errorf("--incident-ttl must be at least %s, got %s", minIncidentTTL, s.IncidentTTL))
 	}
 
+	errs = append(errs, s.validateHistory()...)
+
 	return append(errs, s.validateLeaderElection()...)
+}
+
+// validateHistory checks the flags of the history, also when the history is
+// off.
+func (s CompletedOptions) validateHistory() []error {
+	var errs []error
+
+	history := s.History
+
+	if history.QPS <= 0 {
+		errs = append(errs, fmt.Errorf("--history-qps must be positive, got %v", history.QPS))
+	}
+
+	if history.Burst <= 0 {
+		errs = append(errs, fmt.Errorf("--history-burst must be positive, got %d", history.Burst))
+	}
+
+	if history.Workers <= 0 {
+		errs = append(errs, fmt.Errorf("--history-workers must be positive, got %d", history.Workers))
+	}
+
+	if history.QueueSize <= 0 || history.QueueSize < history.Workers {
+		errs = append(errs, fmt.Errorf("--history-queue-size must be positive and at least --history-workers (%d), "+
+			"so that each worker has a place in the queue, got %d", history.Workers, history.QueueSize))
+	}
+
+	if history.Timeout <= 0 {
+		errs = append(errs, fmt.Errorf("--history-timeout must be positive, got %s", history.Timeout))
+	}
+
+	if history.CacheSize <= 0 {
+		errs = append(errs, fmt.Errorf("--history-cache-size must be positive, got %d", history.CacheSize))
+	}
+
+	return errs
 }
 
 // validateLeaderElection checks the leader election as the core components do.

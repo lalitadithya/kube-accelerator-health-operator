@@ -72,7 +72,8 @@ k8s_resource(
 # namespace and the CRDs. Otherwise Tilt puts the object in a resource of its
 # own, with no dependency, and the apply can fail before the namespace exists.
 # Tilt forwards the incident gRPC API of one replica of the router to
-# localhost:50051.
+# localhost:50051. The router sends the history to the library, but it does
+# not wait for the library.
 k8s_resource(
     'router',
     port_forwards='50051:50051',
@@ -80,6 +81,7 @@ k8s_resource(
         'router:serviceaccount',
         '%s-router:clusterrole' % namespace,
         '%s-router:clusterrolebinding' % namespace,
+        '%s-router-library-writer:clusterrolebinding' % namespace,
         'router:role',
         'router:rolebinding',
     ],

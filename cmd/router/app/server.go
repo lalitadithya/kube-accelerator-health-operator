@@ -50,7 +50,12 @@ the node condition controller. The TTL controller deletes an Incident when its
 Node is gone or replaced, when its failures are resolved and no quarantine
 holds its node, or when it is older than --incident-ttl. The node condition
 controller applies each type of failure of an Incident to a condition of its
-Node, such as NodeFailed. Each replica serves the gRPC API.`,
+Node, such as NodeFailed. Each replica serves the gRPC API.
+
+After the write of the Incident of a node, each replica sends the incidents of
+the node to the library, as IncidentReports: the history of the incidents.
+The send is best effort, so it never changes the reply. Turn it off with
+--history-enabled=false.`,
 
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -146,7 +151,7 @@ func CreateServer(config CompletedConfig) (*server.Server, error) {
 		return nil, err
 	}
 
-	incidentv1.RegisterIncidentServiceV1Server(s, service.NewIncidentService(config.Client))
+	incidentv1.RegisterIncidentServiceV1Server(s, service.NewIncidentService(config.Client, config.History))
 
 	return s, nil
 }

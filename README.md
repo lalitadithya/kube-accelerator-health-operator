@@ -184,7 +184,24 @@ kubectl get incidents
 No resources found
 ```
 
-### 5. Clean up
+### 5. Check the history
+
+```bash
+# The router deleted the Incidents, but the library keeps the history of both failures: each report of a failure and of its end.
+kubectl get incidentreports
+```
+
+```text
+NAME      NODE                         AGENT                 REASON                 STATUS     AGE
+26928c4   accelerator-health-worker    health-check-client   DeviceFellOffBus       CRITICAL   9m
+9548a1e   accelerator-health-worker    health-check-client   DeviceFellOffBus       RESOLVED   7m
+9eda296   accelerator-health-worker2   health-check-client   GpuDoubleBitEccError   RESOLVED   1m
+eb38c58   accelerator-health-worker2   health-check-client   GpuDoubleBitEccError   CRITICAL   3m
+```
+
+The name of a report is a short hash of its body. A report that a health check sends again has the same name, so the library keeps it once.
+
+### 6. Clean up
 
 ```bash
 # Reset the demo. The deletion of an Incident ends the quarantine of its node, and deletes the requests of the Incident. Then you can do it again from step 2.
@@ -208,5 +225,6 @@ make dev-env-clean
   API for the history of the incidents. The library serves it as an aggregated
   API, so `kubectl get incidentreports` works. It keeps the reports in memory.
   The name of a report is a short hash of its spec, so a heartbeat writes
-  nothing.
+  nothing. The router sends each incident that it accepts to the library, best
+  effort.
 - The [`Makefile`](Makefile) has the targets of the development environment.

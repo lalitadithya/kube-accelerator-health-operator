@@ -32,6 +32,12 @@ type Config struct {
 	// do.
 	Background []func(ctx context.Context) error
 
+	// Sinks holds the tasks that the services feed, such as the sender of the
+	// history. They start with the server. Their context ends after the
+	// server stops, so they get the work of the last requests. A task that
+	// returns an error stops the server.
+	Sinks []func(ctx context.Context) error
+
 	// StopTimeout is the longest wait for the requests in flight at shutdown.
 	StopTimeout time.Duration
 }
@@ -91,6 +97,7 @@ func (c completedConfig) New() (*Server, error) {
 		grpcServer:    grpc.NewServer(c.SecureServing.ServerOptions...),
 		secureServing: c.SecureServing,
 		background:    append(slices.Clone(c.SecureServing.Background), c.Background...),
+		sinks:         slices.Clone(c.Sinks),
 		stopTimeout:   c.StopTimeout,
 	}, nil
 }

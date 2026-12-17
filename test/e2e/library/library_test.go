@@ -182,8 +182,8 @@ var _ = Describe("The library, through the kube-apiserver", func() {
 			Expect(list.Items).To(ConsistOf(HaveField("Name", created.Name), HaveField("Name", second.Name)))
 		})
 
-	// The chart has a ClusterRole for the writers, and no binding to it: a later version of the router writes the
-	// reports. The kube-apiserver authorizes the request, and the library authorizes it again.
+	// The chart has a ClusterRole for the writers, and binds it only to the service account of the router. The
+	// kube-apiserver authorizes the request, and the library authorizes it again.
 	It("lets a user that the writer ClusterRole of the chart binds create a report", func(ctx SpecContext) {
 		binding := &rbacv1.ClusterRoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: writerUser},

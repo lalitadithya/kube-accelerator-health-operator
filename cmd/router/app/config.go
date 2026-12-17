@@ -18,6 +18,7 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/router/app/options"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/router/history"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/router/nodeconditions"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/router/server"
 )
@@ -39,6 +40,10 @@ type Config struct {
 	// Manager runs the controllers and the leader election. Only the replica
 	// that leads runs the controllers.
 	Manager ctrl.Manager
+
+	// History sends the incidents to the library, with a client of its own.
+	// It is nil when the history is off.
+	History *history.Sender
 }
 
 type completedConfig struct {
@@ -49,6 +54,8 @@ type completedConfig struct {
 	Client client.Client
 
 	Manager ctrl.Manager
+
+	History *history.Sender
 }
 
 // CompletedConfig is the Config after Complete.
@@ -68,6 +75,8 @@ func (c *Config) Complete() (CompletedConfig, error) {
 		Client: c.Client,
 
 		Manager: c.Manager,
+
+		History: c.History,
 	}}, nil
 }
 
@@ -76,7 +85,9 @@ func (c *Config) Complete() (CompletedConfig, error) {
 // API server. It also creates the manager of the controllers, with its cache
 // and its leader election. The manager runs with the gRPC server: an
 // error of either stops the router. The manager serves no metrics and no
-// health endpoints. The probes of the router check the gRPC port.
+// health endpoints. The probes of the router check the gRPC port. With the
+// history on, it creates the sender of the history, which stops after the
+// gRPC server.
 func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, error) {
 	c := &Config{
 		Options: opts,
@@ -111,6 +122,17 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 	}
 
 	c.Server.Background = append(c.Server.Background, c.Manager.Start)
+
+	if opts.HistoryEnabled {
+		// The user agent tells the requests of the history in the audit log.
+		historyConfig := rest.AddUserAgent(rest.CopyConfig(restConfig), "router-history")
+
+		if c.History, err = history.NewSender(historyConfig, opts.History); err != nil {
+			return nil, err
+		}
+
+		c.Server.Sinks = append(c.Server.Sinks, c.History.Run)
+	}
 
 	return c, nil
 }

@@ -17,7 +17,10 @@ type Server struct {
 	grpcServer    *grpc.Server
 	secureServing *SecureServingInfo
 	// background holds the tasks of SecureServing and of the Config.
-	background  []func(ctx context.Context) error
+	background []func(ctx context.Context) error
+	// sinks holds the tasks that the services feed. They stop after the
+	// server.
+	sinks       []func(ctx context.Context) error
 	stopTimeout time.Duration
 }
 
@@ -39,8 +42,9 @@ func (s *Server) PrepareRun() preparedServer {
 	return preparedServer{s}
 }
 
-// Run serves until ctx ends or the server fails. Then it shuts down in order.
-// It returns nil after a clean shutdown.
+// Run serves until ctx ends or the server fails. Then it shuts down in order:
+// the background tasks, the server, and then the sinks. It returns nil after a
+// clean shutdown.
 // NVSentinel: platform-connectors/pkg/bootstrap/run.go: serve
 func (s preparedServer) Run(ctx context.Context) error {
 	logger := klog.FromContext(ctx)
@@ -52,6 +56,16 @@ func (s preparedServer) Run(ctx context.Context) error {
 
 	for _, task := range s.background {
 		g.Go(func() error { return task(backgroundCtx) })
+	}
+
+	// The requests feed the sinks, so the context of the sinks ends after the
+	// server stops, not with ctx. The audit backend of kube-apiserver also
+	// stops after the requests in flight.
+	sinksCtx, stopSinks := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopSinks()
+
+	for _, task := range s.sinks {
+		g.Go(func() error { return task(sinksCtx) })
 	}
 
 	g.Go(func() error {
@@ -71,9 +85,11 @@ func (s preparedServer) Run(ctx context.Context) error {
 		<-gCtx.Done()
 		logger.Info("Shutting down", "cause", context.Cause(gCtx))
 
-		// The background tasks end before the server stops.
+		// The background tasks end before the server stops, and the sinks
+		// after it.
 		stopBackground()
 		s.shutdown(ctx)
+		stopSinks()
 
 		return nil
 	})

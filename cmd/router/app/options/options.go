@@ -4,6 +4,7 @@ package options
 import (
 	"time"
 
+	"github.com/spf13/pflag"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/tools/leaderelection/resourcelock"
@@ -13,6 +14,7 @@ import (
 	"k8s.io/component-base/featuregate"
 	logsapi "k8s.io/component-base/logs/api/v1"
 
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/router/history"
 	serveroptions "github.com/lalitadithya/kube-accelerator-health-operator/pkg/router/server/options"
 )
 
@@ -41,6 +43,12 @@ type ServerRunOptions struct {
 	// LeaderElection lets one replica at a time run the TTL controller and the
 	// node condition controller. Each replica serves the gRPC API.
 	LeaderElection componentbaseconfig.LeaderElectionConfiguration
+
+	// HistoryEnabled turns on the history: each replica sends the incidents
+	// that it accepts to the library, as IncidentReports.
+	HistoryEnabled bool
+	// History holds the options of the sender of the history.
+	History history.Options
 }
 
 // NewServerRunOptions returns the ServerRunOptions with the default values.
@@ -67,6 +75,19 @@ func NewServerRunOptions() *ServerRunOptions {
 			ResourceLock:  resourcelock.LeasesResourceLock,
 			ResourceName:  "router",
 		},
+		HistoryEnabled: true,
+		History: history.Options{
+			// The history sends only the reports that the cache does not
+			// have, so it needs fewer requests than the Incidents.
+			QPS:       10,
+			Burst:     20,
+			QueueSize: 1000,
+			Workers:   4,
+			// The timeout of a send of the gRPC sink of NVSentinel.
+			// NVSentinel: platform-connectors/pkg/connectors/grpcsink/grpc_sink_connector.go: defaultRPCTimeout
+			Timeout:   10 * time.Second,
+			CacheSize: 4096,
+		},
 	}
 }
 
@@ -88,7 +109,32 @@ func (s *ServerRunOptions) Flags() (fss cliflag.NamedFlagSets) {
 			"It must be at least one minute.")
 
 	componentbaseoptions.BindLeaderElectionFlags(&s.LeaderElection, fss.FlagSet("leader election"))
+	s.addHistoryFlags(fss.FlagSet("history"))
 	logsapi.AddFlags(s.Logs, fss.FlagSet("logs"))
 
 	return fss
+}
+
+// addHistoryFlags adds the flags of the history to fs.
+func (s *ServerRunOptions) addHistoryFlags(fs *pflag.FlagSet) {
+	fs.BoolVar(&s.HistoryEnabled, "history-enabled", s.HistoryEnabled,
+		"Send each incident that the router accepts to the library, as an IncidentReport, after the write of the "+
+			"Incident of its node. The send is best effort: it never delays or changes the reply of the router.")
+	fs.Float32Var(&s.History.QPS, "history-qps", s.History.QPS,
+		"The QPS limit of the requests of the history to the API server. The history has its own client, so it "+
+			"does not use the limit of the writes of the Incidents.")
+	fs.IntVar(&s.History.Burst, "history-burst", s.History.Burst,
+		"The burst limit of the requests of the history to the API server.")
+	fs.IntVar(&s.History.QueueSize, "history-queue-size", s.History.QueueSize,
+		"The number of reports that wait for a send in each replica. The workers share the queue equally, and the "+
+			"router drops a report that finds the queue of its worker full. It must be at least --history-workers.")
+	fs.IntVar(&s.History.Workers, "history-workers", s.History.Workers,
+		"The number of workers that send the reports. Each worker sends one report at a time, and each node has "+
+			"one worker, so the library gets the reports of a node in order.")
+	fs.DurationVar(&s.History.Timeout, "history-timeout", s.History.Timeout,
+		"The longest time of one send of a report, with the wait for the QPS limit. The router does not try a "+
+			"failed send again.")
+	fs.IntVar(&s.History.CacheSize, "history-cache-size", s.History.CacheSize,
+		"The number of hashes of reports that the library has, which each replica keeps for 10 minutes. The router "+
+			"sends no report with a hash in the cache.")
 }

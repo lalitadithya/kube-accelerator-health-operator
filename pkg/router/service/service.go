@@ -1,7 +1,8 @@
 // Package service holds the gRPC services of the router. The incident service
 // ports the request handler of the deployment platform connector of
 // NVSentinel. It writes the incidents of a batch to the Incidents of their
-// nodes, and replies after the writes.
+// nodes, and replies after the writes. It also queues the incidents for the
+// history in the library.
 package service
 
 import (
@@ -24,6 +25,7 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/router/history"
 )
 
 // The errors of a write for a node whose Incident the router cannot write. The reply is Unavailable, and the plugin
@@ -50,12 +52,17 @@ type IncidentService struct {
 	incidentv1.UnimplementedIncidentServiceV1Server
 
 	client client.Client
+
+	// history sends the incidents to the library. It is nil when the history
+	// is off.
+	history *history.Sender
 }
 
 // NewIncidentService returns an IncidentService that writes the Incidents
-// with c.
-func NewIncidentService(c client.Client) *IncidentService {
-	return &IncidentService{client: c}
+// with c, and queues the incidents for the history h. A nil h sends no
+// history.
+func NewIncidentService(c client.Client, h *history.Sender) *IncidentService {
+	return &IncidentService{client: c, history: h}
 }
 
 // Report writes the incidents of one batch to the Incidents of their nodes,
@@ -63,6 +70,12 @@ func NewIncidentService(c client.Client) *IncidentService {
 // devices. Any other incident makes the reply InvalidArgument for the full
 // batch. When a write fails, the reply is Unavailable, and the plugin sends the
 // batch again. A second write of an incident does not change the Incident.
+//
+// After the write of the Incident of a node, also a write that changes
+// nothing, Report queues the incidents of the node for the history. The queue
+// never blocks, so the history does not change the reply or its time. The
+// incidents of a node with a failed write go to the history when the plugin
+// sends the batch again.
 // NVSentinel: platform-connectors/pkg/server/platform_connector_server.go: PlatformConnectorServer.handle
 // NVSentinel: platform-connectors/pkg/server/platform_connector_server.go: batchFailure
 func (s *IncidentService) Report(ctx context.Context, incidents *incidentv1.Incidents) (*emptypb.Empty, error) {
@@ -85,6 +98,10 @@ func (s *IncidentService) Report(ctx context.Context, incidents *incidentv1.Inci
 			logger.Error(err, "Batch not acknowledged", "node", node)
 
 			return nil, status.Errorf(codes.Unavailable, "failed to write the Incident of node %s: %v", node, err)
+		}
+
+		if s.history != nil {
+			s.history.Enqueue(ctx, node, nodes[node])
 		}
 	}
 

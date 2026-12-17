@@ -40,7 +40,8 @@ starts. Its logs:
 
 The library serves the history of the incidents as IncidentReports, in the
 aggregated API group library.accelerator-health.node.x-k8s.io. It keeps them in
-memory:
+memory.{{ if .Values.router.history.enabled }} The router sends each incident
+that it accepts to the library.{{ end }} To list them:
 
   kubectl get incidentreports
 

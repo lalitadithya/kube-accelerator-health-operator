@@ -6,13 +6,17 @@ import (
 
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/anypb"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	libraryv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/apis/library/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/library/convert"
 )
 
 // The defaults of [NewIncident]: a GPU fell off the bus, and the recovery is a reboot of the node. This is the default
@@ -98,9 +102,42 @@ func (b *IncidentBuilder) WithTests(tests ...string) *IncidentBuilder {
 	return b
 }
 
+// WithMeasurement adds a measurement to the incident: the message, as a google.protobuf.Any. The router sends the
+// measurements to the library, and the name of an IncidentReport includes them.
+func (b *IncidentBuilder) WithMeasurement(key string, message proto.Message) *IncidentBuilder {
+	ginkgo.GinkgoHelper()
+
+	value, err := anypb.New(message)
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+
+	if b.incident.Measurements == nil {
+		b.incident.Measurements = map[string]*anypb.Any{}
+	}
+
+	b.incident.Measurements[key] = value
+
+	return b
+}
+
 // Step returns a step of a recovery ladder.
 func Step(scope incidentv1.ScopeType, action string) *incidentv1.RecoveryStep {
 	return &incidentv1.RecoveryStep{Scope: scope, SuggestedAction: action}
+}
+
+// ReportName returns the name that the library gives to the IncidentReport of the incident, after the router converts
+// the incident: the first characters of the hash of the spec of the report.
+func ReportName(b *IncidentBuilder) (string, error) {
+	spec, err := convert.IncidentReportSpec(b.incident)
+	if err != nil {
+		return "", err
+	}
+
+	hash, err := libraryv1alpha1.Hash(&spec)
+	if err != nil {
+		return "", err
+	}
+
+	return hash[:libraryv1alpha1.NameLength], nil
 }
 
 // Report sends the incidents to the router in one batch, and fails the spec when the router returns an error.

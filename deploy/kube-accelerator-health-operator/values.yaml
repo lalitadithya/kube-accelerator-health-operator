@@ -19,8 +19,30 @@ router:
   # quarantine holds the node. The minimum is 1m.
   incidentTTL: 336h
   # The log verbosity of the router (--v). At 2 it logs each Incident that it
-  # writes or deletes, and at 4 each batch that it receives.
+  # writes or deletes, and each minute a summary of the history. At 4 it logs
+  # each batch that it receives, and each send of the history.
   logLevel: 2
+  # The history: after the write of the Incident of a node, each replica sends
+  # the incidents of the node to the library, as IncidentReports. The send is
+  # best effort. It never changes the reply of the router, and the router does
+  # not try a failed send again.
+  history:
+    enabled: true
+    # The limits of the requests of the history to the API server. The history
+    # has its own client, so it does not use the limits of the Incidents.
+    qps: 10
+    burst: 20
+    # The number of reports that wait for a send in each replica. The router
+    # drops a report that finds the queue full.
+    queueSize: 1000
+    # The number of workers that send the reports. Each node has one worker,
+    # so the library gets the reports of a node in order.
+    workers: 4
+    # The longest time of one send.
+    timeout: 10s
+    # The number of hashes of sent reports that each replica keeps for 10
+    # minutes. The router does not send a report with a hash in the cache.
+    cacheSize: 4096
   # Where the router runs: the control plane node of the development
   # environment.
   nodeSelector:
