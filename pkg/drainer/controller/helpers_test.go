@@ -398,7 +398,7 @@ func recordQuarantine(ctx context.Context, name string, q *v1alpha1.QuarantineSt
 
 // quarantine records the quarantine of the node of the Incident: the quarantine stage cordoned the node.
 func quarantine(ctx context.Context, node *corev1.Node) {
-	recordQuarantine(ctx, node.Name, &v1alpha1.QuarantineStatus{NodeUID: node.UID, Cordoned: true},
+	recordQuarantine(ctx, node.Name, &v1alpha1.QuarantineStatus{Cordoned: true},
 		metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
 }
 

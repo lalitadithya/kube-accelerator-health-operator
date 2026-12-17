@@ -63,7 +63,7 @@ var _ = Describe("The quarantine of a node", func() {
 			rule := withPriority(xidRule("gpu-xid-critical-errors", fatalCheckMatch("GpuXidError")), 10)
 			rule.Label = &v1alpha1.QuarantineLabel{Key: faultLabelKey, Value: "active"}
 			s := newStage(ctx, quarantinePolicy(policy, rule))
-			node := createNode(ctx, name, withLabels(map[string]string{faultLabelKey: "previous"}))
+			createNode(ctx, name, withLabels(map[string]string{faultLabelKey: "previous"}))
 			failure := checkFailure("GpuXidError", "gpu-0", true)
 			createIncident(ctx, name, failure)
 
@@ -79,7 +79,6 @@ var _ = Describe("The quarantine of a node", func() {
 				"/gpu-xid-critical-errors"))
 			Expect(incident.Finalizers).To(ContainElement(v1alpha1.QuarantineFinalizer))
 			Expect(incident.Status.Quarantine).To(Equal(&v1alpha1.QuarantineStatus{
-				NodeUID:  node.UID,
 				Cordoned: true,
 				Taints:   []v1alpha1.AppliedTaint{{Key: xidTaintKey, Value: "true", Effect: corev1.TaintEffectNoSchedule}},
 				Labels:   []v1alpha1.AppliedLabel{{Key: faultLabelKey, Value: "active", Priority: 10}},
@@ -571,6 +570,34 @@ var _ = Describe("The quarantine of a node", func() {
 			Expect(taintsOf(getNode(ctx, name))).To(ConsistOf(operatorTaint))
 			expectReleased(ctx, name)
 		})
+
+	// The rule taint is the only action, and the node has its key and its effect with another value. The quarantine
+	// holds the node with an empty section, and the release removes the section.
+	It("holds the node with an empty quarantine when the rules apply nothing to the node", func(ctx context.Context) {
+		name, policy := uniqueName("nothing-applied"), uniqueName("gpu")
+		operatorTaint := corev1.Taint{Key: xidTaintKey, Value: "owned-by-operator", Effect: corev1.TaintEffectNoSchedule}
+		s := newStage(ctx, quarantinePolicy(policy,
+			taintRule("taint-only-rule", checkMatch("GpuXidError"), xidTaintKey, "true", corev1.TaintEffectNoSchedule)))
+		createNode(ctx, name, withTaints(operatorTaint))
+		failure := checkFailure("GpuXidError", "gpu-0", true)
+		createIncident(ctx, name, failure)
+
+		s.settle(ctx, name)
+
+		incident := expectQuarantined(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+		Expect(quarantinedMessage(incident)).To(Equal("Quarantined by the rules " + policy +
+			"/taint-only-rule, with no change to the node"))
+		Expect(incident.Status.Quarantine).To(Equal(&v1alpha1.QuarantineStatus{}))
+		Expect(incident.Finalizers).To(ContainElement(v1alpha1.QuarantineFinalizer))
+		Expect(taintsOf(getNode(ctx, name))).To(ConsistOf(operatorTaint))
+
+		setFailures(ctx, name, resolvedFailure(failure))
+		s.recordNoValidation(ctx, name)
+		s.settle(ctx, name)
+
+		expectReleased(ctx, name)
+		Expect(taintsOf(getNode(ctx, name))).To(ConsistOf(operatorTaint))
+	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/rule_label_error_test.go: TestApplyRuleActionsForEvent_EvaluationError_ContinuesToNextEvaluator
 	It("applies the actions of the other rules when a rule cannot be evaluated", func(ctx context.Context) {

@@ -14,10 +14,6 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 )
 
-// reasonNodeDeleted is the reason of the condition Quarantined at the end of a quarantine for a deleted Node. The
-// quarantine stage no longer ends a quarantine for a deleted Node, and the pending specs of that end keep the reason.
-const reasonNodeDeleted = "NodeDeleted"
-
 // setCordon sets the cordon of the Node, as the quarantine stage or an operator does.
 func setCordon(ctx context.Context, name string, cordoned bool) {
 	node := &corev1.Node{}
@@ -107,15 +103,6 @@ var _ = Describe("A drain that runs", func() {
 			node.Spec.Unschedulable = false
 			Expect(env.Client.Update(ctx, node)).To(Succeed())
 			endQuarantine(ctx, node.Name, v1alpha1.ReasonUnquarantined)
-		}),
-		// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_AllowCompletionDeletedNode_CancelsAndEndsTheWait
-		// NVSentinel: node-drainer/pkg/evaluator/custom_drain_test.go: TestEvaluateEventWithDatabase_NodeMissingFromCache_CancelsOnlyADeletedNode/deleted
-		// DROPPED: the quarantine no longer ends when its Node is deleted; the TTL controller will handle a deleted Node.
-		// The quarantine stage records NodeDeleted after the deletion of the Node. The wait gauge of NVSentinel has
-		// no counterpart.
-		PEntry("when the Node of the quarantine is deleted", func(ctx context.Context, node *corev1.Node) {
-			Expect(env.Client.Delete(ctx, node)).To(Succeed())
-			endQuarantine(ctx, node.Name, reasonNodeDeleted)
 		}),
 	)
 
@@ -439,7 +426,8 @@ var _ = Describe("A drain that ended", func() {
 	// BUG: a new failure after the release quarantines the same Incident again, but checkPreconditions stops at the
 	// Drained condition Succeeded of the earlier quarantine. So the pods that started on the node after the uncordon
 	// stay. NVSentinel drains the node again in a new session (ADR-067). The fix: the pass decides again when the
-	// condition Drained is older than the last transition of the condition Quarantined to True.
+	// condition Drained is older than the last transition of the condition Quarantined to True. The TTL controller of
+	// the router deletes a released Incident, so the bug needs a failure before that delete.
 	PIt("drains the node again when a later failure quarantines it after the release", func(ctx SpecContext) {
 		evictPolicy(ctx)
 		node := createNode(ctx, nil)

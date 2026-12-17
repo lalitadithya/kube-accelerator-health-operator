@@ -258,7 +258,7 @@ func (r *Reconciler) applyQuarantine(ctx context.Context, incident *v1alpha1.Inc
 		return nil
 	}
 
-	err := r.nodes.UpdateNode(WithNodeUID(ctx, node.UID), node.Name, func(n *v1.Node) error {
+	err := r.nodes.UpdateNode(ctx, node.Name, func(n *v1.Node) error {
 		return nodequarantine.Apply(ctx, n, q)
 	})
 	if err != nil {
@@ -334,9 +334,9 @@ func (r *Reconciler) matchActions(ctx context.Context, incident *v1alpha1.Incide
 }
 
 // applyMatches adds the actions of the matches to the recorded quarantine, in the order of the Incident.
-// It returns the quarantine, and whether it differs from the recorded one. A new quarantine records the UID of its
-// Node, so it differs from no quarantine even when it applies nothing to the node. node can come from the informer
-// cache, so applyMatches does not change it.
+// It returns the quarantine, and whether it differs from the recorded one. With no recorded quarantine, a match starts
+// a quarantine, also when the quarantine applies nothing to the node. node can come from the informer cache, so
+// applyMatches does not change it.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.applyMatches
 func (r *Reconciler) applyMatches(
 	ctx context.Context, node *v1.Node, recorded *v1alpha1.QuarantineStatus, matches []match,
@@ -360,11 +360,7 @@ func (r *Reconciler) applyMatches(
 		}
 	}
 
-	if q.NodeUID == "" && (recorded != nil || len(matches) > 0) {
-		q.NodeUID = node.UID
-	}
-
-	return q, !equality.Semantic.DeepEqual(before, q)
+	return q, (recorded == nil && len(matches) > 0) || !equality.Semantic.DeepEqual(before, q)
 }
 
 // quarantineMessage names the rule sets that match, and says when the quarantine q applies nothing to the node.

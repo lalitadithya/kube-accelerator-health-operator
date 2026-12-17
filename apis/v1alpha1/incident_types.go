@@ -136,8 +136,10 @@ const (
 //
 // When someone deletes an Incident, the quarantine stage lifts its quarantine
 // from the Node, and then removes its finalizer. The garbage collector then
-// deletes the requests of the Incident. The core does not delete Incidents
-// yet.
+// deletes the requests of the Incident. The TTL controller of the router
+// deletes an Incident whose Node is gone or replaced. It also deletes a
+// resolved Incident whose node no quarantine holds, and an Incident that is
+// older than the TTL.
 type Incident struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -152,11 +154,23 @@ type Incident struct {
 }
 
 // IncidentSpec is the open failures of the entity of an Incident.
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.nodeUID) || has(self.nodeUID) && self.nodeUID == oldSelf.nodeUID",message="nodeUID is immutable"
+//
+//nolint:lll // kubebuilder marker must stay on one line
 type IncidentSpec struct {
 	// Incidents are the failures of the entity. The type of a failure gives
 	// the scope of its remediation: device, node or node group.
 	// +optional
 	Incidents []IncidentEntry `json:"incidents,omitempty"`
+
+	// NodeUID is the UID of the Node when the router created the Incident.
+	// The router sets it, and it does not change after that. A new Node with
+	// the name of the Incident has another UID: the TTL controller of the
+	// router then deletes the Incident, because it belongs to the earlier
+	// Node. An Incident of an earlier version of the router has no NodeUID
+	// until the next write of the router.
+	// +optional
+	NodeUID types.UID `json:"nodeUID,omitempty"`
 }
 
 // IncidentEntry is one failure of the entity of an Incident.
@@ -375,16 +389,10 @@ type DrainStatus struct {
 // Quarantined, after each pass that changes the quarantine. While the
 // quarantine holds, the stage applies it again when someone else removes a
 // part of it from the Node. It replaces the quarantine annotations of the
-// Node in NVSentinel. A quarantine holds the node also when it applies
-// nothing, for example for a taint that the node has with another value.
+// Node in NVSentinel. A quarantine that applies nothing, for example for a
+// taint that the node has with another value, holds the node with an empty
+// section.
 type QuarantineStatus struct {
-	// NodeUID is the UID of the Node when the quarantine started. A new
-	// quarantine records it, so that a quarantine that applies nothing to the
-	// node differs from no quarantine. A new Node with the name of the
-	// Incident gets the same quarantine.
-	// +optional
-	NodeUID types.UID `json:"nodeUID,omitempty"`
-
 	// Cordoned is true when the quarantine keeps the node cordoned.
 	// +optional
 	Cordoned bool `json:"cordoned,omitempty"`

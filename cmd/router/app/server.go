@@ -1,5 +1,6 @@
 // Package app makes the command of the router. It connects the options, the
-// configuration and the gRPC server.
+// configuration, the gRPC server and the controller-runtime manager of the TTL
+// controller.
 package app
 
 import (
@@ -17,12 +18,14 @@ import (
 	"k8s.io/component-base/version"
 	"k8s.io/component-base/version/verflag"
 	"k8s.io/klog/v2"
+	"k8s.io/utils/clock"
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/router/app/options"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/router/server"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/router/service"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/router/ttl"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/signals"
 )
 
@@ -38,7 +41,13 @@ func NewRouterCommand() *cobra.Command {
 knowledge plugins report incidents to it with the IncidentServiceV1 gRPC API.
 
 The router writes the incidents of each node to the Incident with the name of
-the node. It accepts only the faults of nodes and of devices.`,
+the node. It accepts only the faults of nodes and of devices, and only for a
+Node that exists.
+
+The replicas of the router elect a leader, which runs the TTL controller. The
+TTL controller deletes an Incident when its Node is gone or replaced, when its
+failures are resolved and no quarantine holds its node, or when it is older
+than --incident-ttl. Each replica serves the gRPC API.`,
 
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -100,8 +109,8 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 	klog.InfoS("Golang settings", "GOGC", os.Getenv("GOGC"), "GOMAXPROCS", os.Getenv("GOMAXPROCS"),
 		"GOTRACEBACK", os.Getenv("GOTRACEBACK"))
 
-	// The certificate watcher and the client of controller-runtime log through
-	// this logger.
+	// The certificate watcher, the client and the manager of controller-runtime
+	// log through this logger.
 	ctrllog.SetLogger(klog.NewKlogr())
 
 	config, err := NewConfig(ctx, opts)
@@ -119,6 +128,10 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 		return err
 	}
 
+	if err := CreateControllers(completed); err != nil {
+		return err
+	}
+
 	return s.PrepareRun().Run(ctx)
 }
 
@@ -133,4 +146,19 @@ func CreateServer(config CompletedConfig) (*server.Server, error) {
 	incidentv1.RegisterIncidentServiceV1Server(s, service.NewIncidentService(config.Client))
 
 	return s, nil
+}
+
+// CreateControllers registers the TTL controller with the manager. The
+// controller reads the cache of the manager, and confirms each delete with a
+// read from the API server.
+func CreateControllers(config CompletedConfig) error {
+	mgr := config.Manager
+
+	reconciler := ttl.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), config.Options.IncidentTTL,
+		clock.RealClock{})
+	if err := reconciler.SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("failed to set up the %s controller: %w", ttl.Name, err)
+	}
+
+	return nil
 }

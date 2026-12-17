@@ -129,7 +129,7 @@ var _ = Describe("The decision of a drain", func() {
 		namespace := createNamespace(ctx)
 		createPod(ctx, namespace, "app", node.Name)
 		createIncident(ctx, node.Name, nodeFailure(node.Name))
-		recordQuarantine(ctx, node.Name, &v1alpha1.QuarantineStatus{NodeUID: node.UID, Cordoned: true,
+		recordQuarantine(ctx, node.Name, &v1alpha1.QuarantineStatus{Cordoned: true,
 			Labels: []v1alpha1.AppliedLabel{{Key: "example.com/state", Value: "quarantined"}}},
 			metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
 		r := newDrainer(ctx, nil)
@@ -162,7 +162,7 @@ var _ = Describe("The decision of a drain", func() {
 		policy := createPolicy(ctx, v1alpha1.DrainRule{Name: "stop", Match: nodeMatch(stateLabelStop)})
 		node := createNode(ctx, map[string]string{"example.com/state": "healthy"})
 		createIncident(ctx, node.Name, nodeFailure(node.Name))
-		recordQuarantine(ctx, node.Name, &v1alpha1.QuarantineStatus{NodeUID: node.UID,
+		recordQuarantine(ctx, node.Name, &v1alpha1.QuarantineStatus{
 			Labels: []v1alpha1.AppliedLabel{{Key: "example.com/state", Value: "quarantined"}}},
 			metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
 		r := newDrainer(ctx, nil)
@@ -285,7 +285,7 @@ var _ = Describe("The decision of a drain", func() {
 			namespace := createNamespace(ctx)
 			createPod(ctx, namespace, "app", node.Name)
 			createIncident(ctx, node.Name, nodeFailure(node.Name))
-			recordQuarantine(ctx, node.Name, &v1alpha1.QuarantineStatus{NodeUID: node.UID, Cordoned: true},
+			recordQuarantine(ctx, node.Name, &v1alpha1.QuarantineStatus{Cordoned: true},
 				status, reason)
 			r := newDrainer(ctx, nil)
 
@@ -357,27 +357,6 @@ var _ = Describe("The decision of a drain", func() {
 		})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result).To(Equal(reconcile.Result{}))
-		Expect(evicted(ctx, namespace, "app")).To(BeFalse())
-	})
-
-	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_HealthyNodes_NeverEvictOrWrite/object of an earlier Node with the same name
-	// DROPPED: the quarantine no longer ends when its Node is deleted; the TTL controller will handle a deleted Node.
-	// The quarantine stage applies the quarantine to a new Node with the name, so the drainer drains it.
-	PIt("is not made for a new Node with the name of the Incident", func(ctx SpecContext) {
-		evictPolicy(ctx)
-		node := createNode(ctx, nil)
-		namespace := createNamespace(ctx)
-		createPod(ctx, namespace, "app", node.Name)
-		createIncident(ctx, node.Name, nodeFailure(node.Name))
-		recordQuarantine(ctx, node.Name, &v1alpha1.QuarantineStatus{NodeUID: "uid-of-the-earlier-node",
-			Cordoned: true}, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
-		r := newDrainer(ctx, nil)
-
-		for range 2 {
-			Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
-		}
-
-		Expect(drainedOf(ctx, node.Name)).To(BeNil())
 		Expect(evicted(ctx, namespace, "app")).To(BeFalse())
 	})
 

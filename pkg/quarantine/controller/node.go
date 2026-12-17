@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	stderrors "errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -11,7 +10,6 @@ import (
 	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/util/workqueue"
 	"k8s.io/klog/v2"
@@ -54,25 +52,9 @@ func TransformNode(obj any) (any, error) {
 	return node, nil
 }
 
-// ErrNodeReplaced is the error of UpdateNode for a Node that has another UID than the one of WithNodeUID: someone
-// deleted the Node and created it again with the same name.
-// NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: ErrNodeReplaced
-var ErrNodeReplaced = stderrors.New("the node was created again with the same name")
-
-// nodeUIDKey is the context key of WithNodeUID.
-// NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: nodeUIDKey
-type nodeUIDKey struct{}
-
-// WithNodeUID returns ctx for the updates of the Node with uid. UpdateNode then checks the UID of the Node that it
-// patches. For another UID, it returns ErrNodeReplaced.
-// NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: WithNodeUID
-func WithNodeUID(ctx context.Context, uid types.UID) context.Context {
-	return context.WithValue(ctx, nodeUIDKey{}, uid)
-}
-
 // UpdateNode patches the Node with updateFn, one update at a time for each Node. The patch starts from the Node of the
-// cache, or from the live Node while the cache lags a write of the stage. For a ctx of WithNodeUID, UpdateNode checks
-// the UID of the Node. It sends one patch: a conflict returns the error, and the next pass reads the live Node.
+// cache, or from the live Node while the cache lags a write of the stage. It sends one patch: a conflict returns the
+// error, and the next pass reads the live Node.
 // NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.UpdateNode
 func (c *nodeClient) UpdateNode(ctx context.Context, nodeName string, updateFn func(*v1.Node) error) error {
 	value, _ := c.nodeLocks.LoadOrStore(nodeName, semaphore.NewWeighted(1))
@@ -83,27 +65,12 @@ func (c *nodeClient) UpdateNode(ctx context.Context, nodeName string, updateFn f
 	}
 	defer lock.Release(1)
 
-	cached, mutate := c.cachedNodeForPatch(ctx, nodeName), updateFn
-	if uid, ok := ctx.Value(nodeUIDKey{}).(types.UID); ok {
-		if cached != nil && cached.UID != uid {
-			cached = nil // the cache can still have the earlier Node, so the patcher reads the Node from the API server
-		}
-
-		mutate = func(node *v1.Node) error {
-			if node.UID != uid {
-				return fmt.Errorf("node %s has the UID %s, not %s: %w", nodeName, node.UID, uid, ErrNodeReplaced)
-			}
-
-			return updateFn(node)
-		}
-	}
-
 	changed, err := c.nodePatcher.Patch(
 		ctx,
 		c.nodes,
 		nodeName,
-		cached,
-		mutate,
+		c.cachedNodeForPatch(ctx, nodeName),
+		updateFn,
 	)
 	if err != nil {
 		return err
@@ -224,8 +191,9 @@ func queueDeletedNode(
 }
 
 // queueChangedNode queues the Incident of a Node that lost a part of a quarantine: its cordon, a taint or the value of
-// a taint, or a label or the value of a label. The pass applies such a part again. It also queues the Incident of a
-// Node that someone created again with the same name: a relist delivers it as an update.
+// a taint, or a label or the value of a label. The pass applies such a part again. A Node that someone created again
+// with the same name needs no pass of its own: the TTL controller of the router deletes the Incident of the earlier
+// Node.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: nodeChangeQueuesPass
 // NVSentinel: fault-quarantine/pkg/informer/node_informer.go: NodeInformer.detectAndHandleManualUncordon
 func queueChangedNode(
@@ -234,8 +202,7 @@ func queueChangedNode(
 	oldNode, oldOK := e.ObjectOld.(*v1.Node)
 	newNode, newOK := e.ObjectNew.(*v1.Node)
 
-	if !oldOK || !newOK || stage.NodeReplaced(e) ||
-		(oldNode.Spec.Unschedulable && !newNode.Spec.Unschedulable) ||
+	if !oldOK || !newOK || (oldNode.Spec.Unschedulable && !newNode.Spec.Unschedulable) ||
 		lostTaint(oldNode, newNode) || lostLabel(oldNode, newNode) {
 		q.Add(stage.IncidentRequest(e.ObjectNew.GetName()))
 	}

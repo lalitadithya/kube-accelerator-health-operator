@@ -71,7 +71,8 @@ k8s_resource(
 # Each object of the chart must be in a Tilt resource that depends on the
 # namespace and the CRDs. Otherwise Tilt puts the object in a resource of its
 # own, with no dependency, and the apply can fail before the namespace exists.
-# Tilt forwards the incident gRPC API of the router to localhost:50051.
+# Tilt forwards the incident gRPC API of one replica of the router to
+# localhost:50051.
 k8s_resource(
     'router',
     port_forwards='50051:50051',
@@ -79,6 +80,8 @@ k8s_resource(
         'router:serviceaccount',
         '%s-router:clusterrole' % namespace,
         '%s-router:clusterrolebinding' % namespace,
+        'router:role',
+        'router:rolebinding',
     ],
     resource_deps=['namespace', 'crds'],
 )

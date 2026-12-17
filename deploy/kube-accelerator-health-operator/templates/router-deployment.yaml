@@ -1,6 +1,8 @@
 # The router: the entry point of the accelerator health pipeline. The
 # knowledge plugins report incidents to it over gRPC. It runs in development
-# mode, so it serves the gRPC API in plaintext.
+# mode, so it serves the gRPC API in plaintext. Each replica serves the gRPC
+# API. The replicas elect a leader, which runs the TTL controller of the
+# Incidents.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -18,10 +20,12 @@ spec:
       labels:
         {{- include "kube-accelerator-health-operator.router.selectorLabels" . | nindent 8 }}
     spec:
-      # The router writes the Incidents with the token of this service account.
+      # The router writes and deletes the Incidents with the token of this
+      # service account.
       serviceAccountName: router
-      # The shutdown waits up to 20 seconds for the requests in flight. The
-      # grace period is longer, so that SIGKILL does not stop the shutdown.
+      # The shutdown waits up to 20 seconds for the requests and the reconciles
+      # in flight. The grace period is longer, so that SIGKILL does not stop
+      # the shutdown.
       terminationGracePeriodSeconds: 30
       {{- with .Values.router.nodeSelector }}
       nodeSelector:
@@ -40,6 +44,8 @@ spec:
           args:
             - --tls-insecure-development-mode
             - --secure-port={{ .Values.router.port }}
+            - --incident-ttl={{ .Values.router.incidentTTL }}
+            - --leader-elect-resource-namespace={{ .Release.Namespace }}
             - --v={{ .Values.router.logLevel }}
           ports:
             - name: grpc

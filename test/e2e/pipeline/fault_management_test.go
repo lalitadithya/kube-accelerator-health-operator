@@ -7,6 +7,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -20,13 +21,10 @@ import (
 // xid80 is the reason of the second failure of TestPartialRecoveryClearsStaleRemediationFailed: XID 80 of NVSentinel.
 const xid80 = "Xid80"
 
-// reasonNodeDeleted is the reason of the condition Quarantined at the end of a quarantine for a deleted Node. The
-// quarantine stage no longer ends a quarantine for a deleted Node, and the pending specs of that end keep the reason.
-const reasonNodeDeleted = "NodeDeleted"
-
 // NVSentinel: fault_management_test.go: TestNodeDeletedDuringDrain
-// DROPPED: the quarantine no longer ends when its Node is deleted; the TTL controller will handle a deleted Node.
-var _ = PDescribe("A node that someone deletes during its drain", Ordered, func() {
+// The TTL controller of the router deletes the Incident of a Node that does not exist. The quarantine stage then
+// removes its finalizer, so every stage stops. The cleanup of the spec creates the KWOK node again.
+var _ = Describe("A node that someone deletes during its drain", Ordered, func() {
 	var (
 		node, namespace string
 		start           time.Time
@@ -58,29 +56,33 @@ var _ = PDescribe("A node that someone deletes during its drain", Ordered, func(
 	})
 
 	// NVSentinel: fault_management_test.go: TestNodeDeletedDuringDrain: delete node from cluster
-	// The drain stage records no cancel: the drain stops, and keeps its condition.
-	It("ends the quarantine and stops the drain when someone deletes the Node", func(ctx SpecContext) {
+	// NVSentinel cancels the drain. Here the TTL controller of the router deletes the Incident, so the drain stops.
+	It("deletes the Incident when someone deletes the Node", func(ctx SpecContext) {
 		Expect(remediationRequestsOfNode(ctx, node)).To(BeEmpty())
 		Expect(f.DeleteNode(ctx, node)).To(Succeed())
 
-		f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionFalse, reasonNodeDeleted)
-		Expect(conditionReason(ctx, node, v1alpha1.ConditionDrained)).To(Equal(v1alpha1.ReasonInProgress))
+		Expect(f.WaitForGone(ctx, &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node}})).To(Succeed())
 	})
 
 	// NVSentinel: fault_management_test.go: TestNodeDeletedDuringDrain: verify no RebootNode CR created after timeout
-	It("creates no RemediationRequest, also after the timeout of the drain", func(ctx SpecContext) {
+	It("creates no RemediationRequest and no Incident, also after the timeout of the drain", func(ctx SpecContext) {
 		consistentlyNoRemediationRequest(ctx, node, max(time.Until(pastTimeout(start)), 0)+framework.NeverTimeout)
-		Expect(conditionReason(ctx, node, v1alpha1.ConditionDrained)).To(Equal(v1alpha1.ReasonInProgress))
-		Expect(f.Condition(ctx, node, v1alpha1.ConditionRemediated)).To(BeNil())
+
+		_, err := f.GetIncident(ctx, node)
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the node %s has an Incident: %v", node, err)
 	})
 })
 
 // NVSentinel: fault_management_test.go: TestNodeRecoveryDuringDrain
+// After the release, the TTL controller of the router deletes the Incident. The specs after the release read the last
+// version of the Incident from the record of its states.
 var _ = Describe("A node whose failure ends during its drain", Ordered, func() {
 	var (
 		node, namespace string
 		pods            []string
 		start           time.Time
+		states          *framework.StateRecorder
+		released        *v1alpha1.Incident
 	)
 
 	BeforeAll(func(ctx SpecContext) {
@@ -88,6 +90,9 @@ var _ = Describe("A node whose failure ends during its drain", Ordered, func() {
 
 		node = f.SelectNode(ctx, framework.KWOK)
 		namespace = f.CreateNamespace(ctx, deleteTimeoutPrefix, nil)
+
+		// The record must last until the last spec, so BeforeAll starts it.
+		states = f.RecordStates(ctx, node)
 	})
 
 	// NVSentinel: fault_management_test.go: TestNodeRecoveryDuringDrain: create pods and trigger drain
@@ -114,10 +119,12 @@ var _ = Describe("A node whose failure ends during its drain", Ordered, func() {
 	})
 
 	// NVSentinel: fault_management_test.go: TestNodeRecoveryDuringDrain: node gets uncordoned after healthy event
-	It("releases the node", func(ctx SpecContext) {
+	It("releases the node, and deletes the Incident", func(ctx SpecContext) {
 		waitForCordon(ctx, node, false)
-		f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionFalse,
-			v1alpha1.ReasonUnquarantined)
+
+		released = states.WaitForDeletion(ctx)
+		Expect(v1alpha1.ConditionReason(released.Status.Conditions, v1alpha1.ConditionQuarantined)).To(
+			Equal(v1alpha1.ReasonUnquarantined))
 	})
 
 	// NVSentinel: fault_management_test.go: TestNodeRecoveryDuringDrain: pods remain after drain abort
@@ -126,9 +133,11 @@ var _ = Describe("A node whose failure ends during its drain", Ordered, func() {
 	})
 
 	// NVSentinel: fault_management_test.go: TestNodeRecoveryDuringDrain: drain label cleared after recovery
-	// The drain stage records no cancel, so it clears nothing: the drain stops, and keeps its condition.
+	// The drain stage records no cancel, so it clears nothing: the drain stops, and keeps its condition until the
+	// Incident goes.
 	It("stops the drain, and keeps its condition", func(ctx SpecContext) {
-		Expect(conditionReason(ctx, node, v1alpha1.ConditionDrained)).To(Equal(v1alpha1.ReasonInProgress))
+		Expect(v1alpha1.ConditionReason(released.Status.Conditions, v1alpha1.ConditionDrained)).To(
+			Equal(v1alpha1.ReasonInProgress))
 
 		Expect(f.DeletePods(ctx, namespace, pods)).To(Succeed())
 	})

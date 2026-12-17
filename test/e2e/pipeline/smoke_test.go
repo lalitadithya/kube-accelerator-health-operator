@@ -4,12 +4,12 @@ package pipeline
 
 import (
 	"context"
-	"slices"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
@@ -63,34 +63,38 @@ func expectDrainWaitsThenDeletePods(ctx context.Context, node, namespace string,
 
 // expectReleased checks the end of the quarantine of the node: no cordon and no taint. It replaces the labels
 // uncordon-by, uncordon-reason and uncordon-timestamp of NVSentinel: the condition Quarantined records the release,
-// its message and its time.
-func expectReleased(ctx context.Context, node, message string) {
+// its message and its time. After the release, the TTL controller of the router deletes the Incident. So the check
+// reads released: the last version of the Incident in the record of its states.
+func expectReleased(ctx context.Context, node string, released *v1alpha1.Incident, message string) {
 	GinkgoHelper()
 
 	waitForCordon(ctx, node, false)
 
-	condition := f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionFalse,
-		v1alpha1.ReasonUnquarantined)
+	condition := meta.FindStatusCondition(released.Status.Conditions, v1alpha1.ConditionQuarantined)
+	Expect(condition).NotTo(BeNil(), "the Incident %s has no condition Quarantined", node)
+	Expect(condition.Status).To(Equal(metav1.ConditionFalse))
+	Expect(condition.Reason).To(Equal(v1alpha1.ReasonUnquarantined))
 	Expect(condition.Message).To(Equal(message))
 	Expect(condition.LastTransitionTime.IsZero()).To(BeFalse())
-	Expect(getIncident(ctx, node).Status.Quarantine).To(BeNil())
+	Expect(released.Status.Quarantine).To(BeNil())
 
 	n, err := f.GetNode(ctx, node)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(n.Spec.Taints).NotTo(ContainElement(HaveField("Key", aggregatedNodeHealthTaint.Key)))
 }
 
-// expectResolved checks that the router recorded the end of each failure of the node. It replaces the node condition
-// GpuXidError of platform-connector, which becomes healthy.
-func expectResolved(ctx context.Context, node string) {
-	GinkgoHelper()
-
-	incident := getIncident(ctx, node)
-	Expect(incident.Spec.Incidents).NotTo(BeEmpty())
-	Expect(v1alpha1.IncidentResolved(&incident.Spec)).To(BeTrue(), "the failures of the node %s are open", node)
+// expectResolved checks that the router recorded the end of each failure of the Incident. It replaces the node
+// condition GpuXidError of platform-connector, which becomes healthy.
+func expectResolved(g Gomega, incident *v1alpha1.Incident) {
+	g.Expect(incident).NotTo(BeNil(), "no Incident")
+	g.Expect(incident.Spec.Incidents).NotTo(BeEmpty())
+	g.Expect(v1alpha1.IncidentResolved(&incident.Spec)).To(BeTrue(), "the failures of the node %s are open",
+		incident.Name)
 }
 
 // NVSentinel: smoke_test.go: TestFatalHealthEvent
+// After the release, the TTL controller of the router deletes the Incident, and the garbage collector deletes its
+// requests. The specs after the release read the last version of the Incident from the record of its states.
 var _ = Describe("A fatal failure of a GPU of a real node", Ordered, func() {
 	var (
 		node       string
@@ -98,6 +102,7 @@ var _ = Describe("A fatal failure of a GPU of a real node", Ordered, func() {
 		pods       []string
 		states     *framework.StateRecorder
 		validation string
+		released   *v1alpha1.Incident
 	)
 
 	BeforeAll(func(ctx SpecContext) {
@@ -163,11 +168,17 @@ var _ = Describe("A fatal failure of a GPU of a real node", Ordered, func() {
 	})
 
 	// NVSentinel: smoke_test.go: TestFatalHealthEvent: Node condition becomes healthy
+	// The TTL controller of the router can delete the Incident soon after the end of the failure. So the specs read the
+	// Incident from the record of its states until the release.
 	It("records the end of the failure in the Incident", func(ctx SpecContext) {
-		expectResolved(ctx, node)
+		Eventually(ctx, func(g Gomega) {
+			expectResolved(g, states.Last())
+		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
 	})
 
 	// NVSentinel: smoke_test.go: TestFatalHealthEvent: ValidationRequest is created for the node
+	// The garbage collector deletes the ValidationRequest with the Incident, a few seconds after its test passes. So
+	// the spec looks for the request at a short interval.
 	It("creates the ValidationRequest of the node with the test of the reboot", func(ctx SpecContext) {
 		var requests []v1alpha1.ValidationRequest
 
@@ -176,39 +187,38 @@ var _ = Describe("A fatal failure of a GPU of a real node", Ordered, func() {
 			requests, err = f.ValidationRequestsOfNode(ctx, node)
 
 			return requests, err
-		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(HaveLen(1))
+		}).WithTimeout(framework.Timeout).WithPolling(100 * time.Millisecond).Should(HaveLen(1))
 
 		request := requests[0]
 		validation = request.Name
 		Expect(request.Spec.Tests).To(Equal([]string{dcgmDiagTest}))
 		Expect(request.Spec.Trigger).To(Equal(v1alpha1.ValidationTriggerRevalidation))
-		Expect(metav1.IsControlledBy(&request, getIncident(ctx, node))).To(BeTrue())
+		Expect(metav1.IsControlledBy(&request, states.Last())).To(BeTrue())
 
 		Eventually(ctx, func() *v1alpha1.RevalidationStatus {
-			return getIncident(ctx, node).Status.Revalidation
+			return states.Last().Status.Revalidation
 		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(And(Not(BeNil()),
 			HaveField("Request", validation), HaveField("Tests", Equal([]string{dcgmDiagTest}))))
 	})
 
 	// NVSentinel: smoke_test.go: TestFatalHealthEvent: ValidationRequest reaches Succeeded
+	// The release comes at once after the success, and the garbage collector deletes the ValidationRequest with the
+	// Incident. So the spec reads the success in the condition Revalidated of the last version of the Incident.
 	It("passes the test on the node", func(ctx SpecContext) {
-		Eventually(ctx, func() (v1alpha1.ValidationPhase, error) {
-			request := &v1alpha1.ValidationRequest{}
-			err := f.Client.Get(ctx, types.NamespacedName{Name: validation}, request)
+		released = states.WaitForDeletion(ctx)
 
-			return request.Status.Phase, err
-		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(
-			Equal(v1alpha1.ValidationPhaseSucceeded))
-
-		f.WaitForCondition(ctx, node, v1alpha1.ConditionRevalidated, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+		condition := meta.FindStatusCondition(released.Status.Conditions, v1alpha1.ConditionRevalidated)
+		Expect(condition).To(And(Not(BeNil()), HaveField("Status", metav1.ConditionTrue),
+			HaveField("Reason", v1alpha1.ReasonSucceeded)))
+		Expect(condition.Message).To(ContainSubstring(validation))
 	})
 
 	// NVSentinel: smoke_test.go: TestFatalHealthEvent: Node is uncordoned
 	// In NVSentinel, the lifecycle-manager uncordons the node after the validation. Here the quarantine stage releases
 	// the node after the revalidation stage records the success of its ValidationRequest (see release.go of the
-	// quarantine stage).
+	// quarantine stage). Then the TTL controller of the router deletes the Incident.
 	It("releases the node after the test", func(ctx SpecContext) {
-		expectReleased(ctx, node, "The failures of the node are resolved, and the node passed its validation")
+		expectReleased(ctx, node, released, "The failures of the node are resolved, and the node passed its validation")
 	})
 
 	// NVSentinel: smoke_test.go: TestFatalHealthEvent: Observed NVSentinel expected state label changes
@@ -226,6 +236,7 @@ var _ = Describe("A fatal failure of a GPU of a real node with an action that no
 	var (
 		node, namespace string
 		pods            []string
+		states          *framework.StateRecorder
 	)
 
 	BeforeAll(func(ctx SpecContext) {
@@ -236,6 +247,10 @@ var _ = Describe("A fatal failure of a GPU of a real node with an action that no
 		namespace = f.CreateNamespace(ctx, allowCompletionPrefix, nil)
 		pods = f.CreateGPUPods(ctx, namespace, node, gpusPerNode, framework.PodOptions{})
 		f.WaitForPodsRunning(ctx, namespace, pods)
+
+		// The release comes at once after the end of the failure, and then the TTL controller of the router deletes
+		// the Incident. The record keeps the last version of the Incident.
+		states = f.RecordStates(ctx, node)
 	})
 
 	// NVSentinel: smoke_test.go: TestFatalUnsupportedHealthEvent: Can send fatal health event
@@ -278,38 +293,32 @@ var _ = Describe("A fatal failure of a GPU of a real node with an action that no
 	})
 
 	// NVSentinel: smoke_test.go: TestFatalUnsupportedHealthEvent: Node is uncordoned
-	It("releases the node with no test", func(ctx SpecContext) {
-		expectReleased(ctx, node, "The failures of the node are resolved, and the node gets no validation")
-		expectResolved(ctx, node)
+	It("releases the node with no test, and deletes the Incident", func(ctx SpecContext) {
+		released := states.WaitForDeletion(ctx)
+		expectReleased(ctx, node, released, "The failures of the node are resolved, and the node gets no validation")
+		expectResolved(Default, released)
 
-		Expect(conditionReason(ctx, node, v1alpha1.ConditionRevalidated)).To(Equal(v1alpha1.ReasonStopped))
+		Expect(v1alpha1.ConditionReason(released.Status.Conditions, v1alpha1.ConditionRevalidated)).To(
+			Equal(v1alpha1.ReasonStopped))
 		Expect(f.ValidationRequestsOfNode(ctx, node)).To(BeEmpty())
 	})
 })
 
 // NVSentinel: smoke_test.go: TestFatalUnsupportedHealthEvent
 // NVSentinel runs its smoke tests one after the other on one real node. So TestFatalUnsupportedHealthEvent is a
-// second session of the node of TestFatalHealthEvent. The prototype deletes no Incident, so a second failure of a node
-// joins the Incident of the first failure. The cleanup of the framework deletes the Incident, so the specs above start
-// with no Incident. This spec runs both failures on one Incident.
+// second session of the node of TestFatalHealthEvent. After the release, the TTL controller of the router deletes the
+// Incident, and the garbage collector deletes its requests. So a second failure of the node gets a new Incident, and
+// each stage acts again, as NVSentinel does in a new session. The requests of the new Incident have the names of the
+// earlier requests, <node>-a1.
 var _ = Describe("A real node that fails again after its release", func() {
-	// BUG: a failure after the release quarantines the node again, but no other stage acts again. Step 1 of the drain
-	// stage stops at the condition Drained Succeeded of the first quarantine (pkg/drainer/controller/preconditions.go),
-	// so the new pod stays. Step 2 of the remediation stage keeps Remediated Succeeded
-	// (pkg/remediation/controller/remediate.go), and step 1 of the revalidation stage stops at Revalidated Succeeded
-	// (pkg/revalidation/controller/preconditions.go). The quarantine stage then releases the node with the condition
-	// Revalidated of the first failure.
-	//
-	// NVSentinel drains, remediates and validates each session (ADR-067). The pending unit specs "drains the node again
-	// when a later failure quarantines it after the release" (pkg/drainer/controller/preconditions_test.go) and "does not
-	// count the drain of an earlier quarantine of the Incident" (pkg/remediation/controller/remediate_test.go) have the
-	// same cause. A fix: a stage decides again when its condition is older than the last change of Quarantined to True. A
-	// new request then needs a new name, because stage.RequestName gives each request of the Incident the name <node>-a1.
-	PIt("drains, remediates and validates the node again for a second failure", func(ctx SpecContext) {
+	It("drains, remediates and validates the node again for a second failure", func(ctx SpecContext) {
 		f.UsePolicies(ctx, framework.Controllers, smokePolicies()...)
 
 		node := f.SelectNode(ctx, framework.Real)
 		namespace := f.CreateNamespace(ctx, immediatePrefix, nil)
+		states := f.RecordStates(ctx, node)
+		name := framework.RemediationRequestName(node, 1)
+		passed := "The failures of the node are resolved, and the node passed its validation"
 
 		By("the first failure: the pipeline drains, remediates, validates and releases the node")
 
@@ -319,55 +328,42 @@ var _ = Describe("A real node that fails again after its release", func() {
 		f.Report(ctx, gpuFailure(node, gpu0, reboot))
 		f.WaitForPodsDeleted(ctx, namespace, pods)
 
-		first := framework.RemediationRequestName(node, 1)
-		f.WaitForRemediationRequest(ctx, first)
-		Expect(f.CompleteRemediationRequest(ctx, first, true, "The node rebooted")).To(Succeed())
+		first := f.WaitForRemediationRequest(ctx, name)
+		Expect(f.CompleteRemediationRequest(ctx, name, true, "The node rebooted")).To(Succeed())
 
 		f.Report(ctx, gpuFailure(node, gpu0, reboot).Resolved())
-		expectReleased(ctx, node, "The failures of the node are resolved, and the node passed its validation")
+		earlier := states.WaitForDeletion(ctx)
+		expectReleased(ctx, node, earlier, passed)
 
-		By("the second failure: the pipeline acts again, also on a pod that started after the release")
+		By("the TTL controller deleted the Incident, and the garbage collector deletes its requests")
+
+		Expect(f.WaitForGone(ctx, &v1alpha1.RemediationRequest{ObjectMeta: metav1.ObjectMeta{Name: name}})).
+			To(Succeed())
+		Expect(f.WaitForGone(ctx, &v1alpha1.ValidationRequest{ObjectMeta: metav1.ObjectMeta{Name: name}})).
+			To(Succeed())
+
+		By("the second failure: a new Incident, and the pipeline acts again, also on a pod that started after the " +
+			"release")
 
 		pods = f.CreatePods(ctx, namespace, node, 1, framework.PodOptions{})
 		f.WaitForPodsRunning(ctx, namespace, pods)
 
 		f.Report(ctx, gpuFailure(node, gpu1, reboot))
 		expectCordonedByRule(ctx, node)
+		Expect(getIncident(ctx, node).UID).NotTo(Equal(earlier.UID))
 		f.WaitForPodsDeleted(ctx, namespace, pods)
 
-		var second string
-
-		Eventually(ctx, func() ([]string, error) {
-			names, err := remediationRequestsOfNode(ctx, node)
-			names = slices.DeleteFunc(names, func(name string) bool { return name == first })
-			if len(names) == 1 {
-				second = names[0]
-			}
-
-			return names, err
-		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(HaveLen(1))
-
-		Expect(f.CompleteRemediationRequest(ctx, second, true, "The node rebooted")).To(Succeed())
-		Eventually(ctx, func() *v1alpha1.RemediationStatus {
-			return getIncident(ctx, node).Status.Remediation
-		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(HaveField("Request", second))
+		second := f.WaitForRemediationRequest(ctx, name)
+		Expect(second.UID).NotTo(Equal(first.UID))
+		Expect(f.CompleteRemediationRequest(ctx, name, true, "The node rebooted")).To(Succeed())
 		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
 
 		f.Report(ctx, gpuFailure(node, gpu1, reboot).Resolved())
 
-		Eventually(ctx, func() ([]v1alpha1.ValidationPhase, error) {
-			requests, err := f.ValidationRequestsOfNode(ctx, node)
-
-			phases := make([]v1alpha1.ValidationPhase, 0, len(requests))
-			for _, request := range requests {
-				phases = append(phases, request.Status.Phase)
-			}
-
-			return phases, err
-		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Equal([]v1alpha1.ValidationPhase{
-			v1alpha1.ValidationPhaseSucceeded, v1alpha1.ValidationPhaseSucceeded,
-		}))
-
-		expectReleased(ctx, node, "The failures of the node are resolved, and the node passed its validation")
+		released := states.WaitForDeletion(ctx)
+		Expect(released.UID).NotTo(Equal(earlier.UID))
+		Expect(v1alpha1.ConditionReason(released.Status.Conditions, v1alpha1.ConditionRevalidated)).To(
+			Equal(v1alpha1.ReasonSucceeded))
+		expectReleased(ctx, node, released, passed)
 	})
 })

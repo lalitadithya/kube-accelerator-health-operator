@@ -30,8 +30,10 @@ spec:
 
           When someone deletes an Incident, the quarantine stage lifts its quarantine
           from the Node, and then removes its finalizer. The garbage collector then
-          deletes the requests of the Incident. The core does not delete Incidents
-          yet.
+          deletes the requests of the Incident. The TTL controller of the router
+          deletes an Incident whose Node is gone or replaced. It also deletes a
+          resolved Incident whose node no quarantine holds, and an Incident that is
+          older than the TTL.
         properties:
           apiVersion:
             description: |-
@@ -149,7 +151,20 @@ spec:
                   - type
                   type: object
                 type: array
+              nodeUID:
+                description: |-
+                  NodeUID is the UID of the Node when the router created the Incident.
+                  The router sets it, and it does not change after that. A new Node with
+                  the name of the Incident has another UID: the TTL controller of the
+                  router then deletes the Incident, because it belongs to the earlier
+                  Node. An Incident of an earlier version of the router has no NodeUID
+                  until the next write of the router.
+                type: string
             type: object
+            x-kubernetes-validations:
+            - message: nodeUID is immutable
+              rule: '!has(oldSelf.nodeUID) || has(self.nodeUID) && self.nodeUID ==
+                oldSelf.nodeUID'
           status:
             description: Status is the progress of the pipeline.
             properties:
@@ -309,13 +324,6 @@ spec:
                     maxItems: 64
                     type: array
                     x-kubernetes-list-type: atomic
-                  nodeUID:
-                    description: |-
-                      NodeUID is the UID of the Node when the quarantine started. A new
-                      quarantine records it, so that a quarantine that applies nothing to the
-                      node differs from no quarantine. A new Node with the name of the
-                      Incident gets the same quarantine.
-                    type: string
                   taints:
                     description: Taints are the taints of the quarantine.
                     items:

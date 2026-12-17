@@ -43,7 +43,9 @@ type RouterClient struct {
 }
 
 // Report sends the incidents in one batch. When the router is not available, for example after a restart of its pod,
-// Report connects to a new pod and sends the batch again. The router applies a batch again with no change.
+// Report connects to a new pod and sends the batch again. The router applies a batch again with no change. The router
+// also replies Unavailable for a Node that does not exist, and for an Incident of an earlier Node with the same name.
+// Then the second batch fails too, and Report returns its error.
 // NVSentinel: tests/helpers/platform_connector_deployment.go: SendBatchToPlatformConnector
 func (r *RouterClient) Report(ctx context.Context, incidents ...*incidentv1.Incident) error {
 	batch := &incidentv1.Incidents{Version: 1, Incidents: incidents}

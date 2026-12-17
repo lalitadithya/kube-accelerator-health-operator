@@ -60,15 +60,16 @@ var _ = Describe("Quarantine of a node that is already cordoned", Ordered, func(
 
 	// NVSentinel: fault_quarantine_test.go: TestPreCordonedNodeHandling: FQ clears its taints on healthy event
 	It("removes its taint after the failure ends, and keeps the cordon that was on the node before", func(ctx SpecContext) {
+		// The TTL controller of the router deletes the Incident after the release. The record keeps its last version.
+		states := f.RecordStates(ctx, node)
+
 		Expect(f.ResolveNode(ctx, node)).To(Succeed())
 
 		// The release updates the Node before it records the condition.
-		f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionFalse,
-			v1alpha1.ReasonUnquarantined)
-
-		incident, err := f.GetIncident(ctx, node)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(incident.Status.Quarantine).To(BeNil())
+		released := states.WaitForDeletion(ctx)
+		Expect(v1alpha1.ConditionReason(released.Status.Conditions, v1alpha1.ConditionQuarantined)).To(
+			Equal(v1alpha1.ReasonUnquarantined))
+		Expect(released.Status.Quarantine).To(BeNil())
 
 		n, err := f.GetNode(ctx, node)
 		Expect(err).NotTo(HaveOccurred())

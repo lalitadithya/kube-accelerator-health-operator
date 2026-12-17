@@ -16,7 +16,9 @@ import (
 type Server struct {
 	grpcServer    *grpc.Server
 	secureServing *SecureServingInfo
-	stopTimeout   time.Duration
+	// background holds the tasks of SecureServing and of the Config.
+	background  []func(ctx context.Context) error
+	stopTimeout time.Duration
 }
 
 // RegisterService implements [grpc.ServiceRegistrar], so that the services of
@@ -48,7 +50,7 @@ func (s preparedServer) Run(ctx context.Context) error {
 	backgroundCtx, stopBackground := context.WithCancel(gCtx)
 	defer stopBackground()
 
-	for _, task := range s.secureServing.Background {
+	for _, task := range s.background {
 		g.Go(func() error { return task(backgroundCtx) })
 	}
 

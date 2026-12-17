@@ -5,7 +5,6 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
@@ -13,36 +12,6 @@ import (
 )
 
 var _ = Describe("The end of the quarantine of a remediated node", func() {
-	// fault-remediation cancels the remediation. Here the stage stops with no record: the decision keeps its section
-	// and no condition Remediated.
-	DescribeTable("stops a Pending remediation with no record, and creates no request",
-		func(ctx SpecContext, reason string) {
-			r, _ := remediating(ctx)
-			name := drainedNode(ctx, rebootFailure)
-			decideOnce(ctx, r, name)
-			decision := getIncident(ctx, name).Status.Remediation
-
-			if reason == reasonNodeDeleted {
-				Expect(env.Client.Delete(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
-			}
-
-			endQuarantine(ctx, name, reason)
-			ended := getIncident(ctx, name).ResourceVersion
-
-			pass(ctx, r, name)
-			pass(ctx, r, name)
-
-			incident := getIncident(ctx, name)
-			Expect(incident.ResourceVersion).To(Equal(ended), "the stage records nothing")
-			Expect(conditionOf(incident, v1alpha1.ConditionRemediated)).To(BeNil())
-			Expect(incident.Status.Remediation).To(Equal(decision), "the section stays")
-			Expect(remediationRequest(ctx, stage.RequestName(name))).To(BeNil())
-		},
-		// NVSentinel: fault-remediation/pkg/reconciler/stop_e2e_test.go: TestStopRule_CancellationKeepsStopNotRemediated/action-node-deleted
-		// DROPPED: the quarantine no longer ends when its Node is deleted; the TTL controller will handle a deleted Node.
-		PEntry("the Node is deleted", reasonNodeDeleted),
-	)
-
 	// NVSentinel: fault-remediation/pkg/reconciler/stop_e2e_test.go: TestStopRule_CancellationKeepsStopNotRemediated/action
 	// fault-remediation cancels the remediation. Here the quarantine stage cordons the node again, and the condition
 	// Quarantined stays True, so the remediation goes on.
@@ -132,10 +101,6 @@ var _ = Describe("The end of the quarantine of a remediated node", func() {
 			prepare(ctx, r, name)
 			kept := requestsOf(ctx, name)
 
-			if reason == reasonNodeDeleted {
-				Expect(env.Client.Delete(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
-			}
-
 			endQuarantine(ctx, name, reason)
 			ended := getIncident(ctx, name)
 
@@ -164,31 +129,7 @@ var _ = Describe("The end of the quarantine of a remediated node", func() {
 		Entry("a remediation that a rule stopped", stoppedByRule, v1alpha1.ReasonUnquarantined),
 		// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestHandleCancellationEvent_StateLabelOwnership_ClearsOnlyFaultRemediationLabels/state label absent
 		Entry("no remediation", func(context.Context, *Reconciler, string) {}, v1alpha1.ReasonUnquarantined),
-		// NVSentinel: fault-remediation/pkg/reconciler/stop_e2e_test.go: TestStopRule_CancellationKeepsStopNotRemediated/stopped-node-deleted
-		// DROPPED: the quarantine no longer ends when its Node is deleted; the TTL controller will handle a deleted Node.
-		PEntry("a remediation that a rule stopped, on a Node that is deleted", stoppedByRule, reasonNodeDeleted),
 	)
-
-	// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestDeletedNodeCancellationEventMarkedTerminal
-	// DROPPED: the quarantine no longer ends when its Node is deleted; the TTL controller will handle a deleted Node.
-	// In NVSentinel, the garbage collector deletes the maintenance CR of the deleted Node. The stage records nothing.
-	PIt("deletes the request of a remediation in progress when the Node of the quarantine was deleted",
-		func(ctx SpecContext) {
-			r, _ := remediating(ctx)
-			name := drainedNode(ctx, rebootFailure)
-			request := startedRemediation(ctx, r, name)
-			running := remediatedOf(ctx, name)
-			Expect(env.Client.Delete(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
-			endQuarantine(ctx, name, reasonNodeDeleted)
-			ended := getIncident(ctx, name).ResourceVersion
-
-			pass(ctx, r, name)
-			pass(ctx, r, name)
-
-			Expect(remediationRequest(ctx, request.Name)).To(BeNil())
-			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(ended))
-			Expect(remediatedOf(ctx, name)).To(Equal(running))
-		})
 })
 
 // stoppedByRule runs two passes with a rule that stops the remediation of every failure, and checks the stop. The

@@ -255,10 +255,9 @@ func getIncident(ctx context.Context, name string) *v1alpha1.Incident {
 // do.
 
 // recordQuarantine records the quarantine of the Incident named name, as the quarantine stage does: the condition
-// Quarantined with status and reason, and the quarantine section with the UID of the Node.
+// Quarantined with status and reason, and the quarantine section.
 func recordQuarantine(ctx context.Context, name string, quarantine *v1alpha1.QuarantineStatus,
 	status metav1.ConditionStatus, reason string) {
-	quarantine.NodeUID = types.UID("uid-of-" + name)
 	incident := getIncident(ctx, name)
 	Expect(stages.RecordQuarantine(ctx, incident, quarantine, v1alpha1.StageCondition(incident,
 		v1alpha1.ConditionQuarantined, status, reason, "set by the spec"))).To(Succeed())
@@ -276,15 +275,11 @@ func pauseQuarantine(ctx context.Context, name string) {
 		v1alpha1.ReasonPaused)
 }
 
-// endQuarantine records the end of the quarantine with reason. The quarantine stage ends a quarantine only at its
-// release, with Unquarantined. The pending specs of the end for a deleted Node give reasonNodeDeleted.
+// endQuarantine records the end of the quarantine with reason, and no quarantine section. The quarantine stage ends a
+// quarantine only at its release, with Unquarantined, and the release removes the section.
 func endQuarantine(ctx context.Context, name, reason string) {
-	recordQuarantine(ctx, name, &v1alpha1.QuarantineStatus{}, metav1.ConditionFalse, reason)
+	recordQuarantine(ctx, name, nil, metav1.ConditionFalse, reason)
 }
-
-// reasonNodeDeleted is the reason of the condition Quarantined at the end of a quarantine for a deleted Node. The
-// quarantine stage no longer ends a quarantine for a deleted Node, and the pending specs of that end keep the reason.
-const reasonNodeDeleted = "NodeDeleted"
 
 // uncordon uncordons the Node named name, as an operator does after the quarantine stage cordoned it. The specs record
 // the quarantine with no Node update, so it cordons the Node first. The quarantine stage cordons the node again and

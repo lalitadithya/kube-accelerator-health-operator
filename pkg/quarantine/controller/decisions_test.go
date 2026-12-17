@@ -239,8 +239,6 @@ var _ = Describe("The decisions of a pass", func() {
 		Entry("the same Node that lost its cordon", func(node *corev1.Node) { node.Spec.Unschedulable = false }, true),
 		// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestNodeChangeQueuesPass_UIDOrQuarantineAnnotationChanges_QueuesThePass/same Node, quarantine annotation added
 		Entry("the same Node that lost a taint", func(node *corev1.Node) { node.Spec.Taints = nil }, true),
-		// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestNodeChangeQueuesPass_UIDOrQuarantineAnnotationChanges_QueuesThePass/Node created again
-		Entry("a Node created again with the same name", func(node *corev1.Node) { node.UID = "uid-2" }, true),
 		Entry("the same Node with another value of a taint", func(node *corev1.Node) {
 			node.Spec.Taints[0].Value = "false"
 		}, true),

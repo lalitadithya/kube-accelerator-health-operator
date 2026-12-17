@@ -21,8 +21,8 @@ import (
 //
 // The finalizer comes in a pass of its own, before any change of the Node, when a failure is open or a quarantine
 // holds. So the deletion of the Incident leaves no quarantine on the Node. The finalizer goes when no quarantine holds,
-// and no failure is open or the Node is gone. A quarantine that holds keeps its finalizer while its Node is gone, so a
-// new Node with the name gets the quarantine.
+// and no failure is open or the Node is gone. A quarantine that holds keeps its finalizer while its Node is gone. The
+// TTL controller of the router then deletes the Incident, and the pass of the deletion removes the finalizer.
 func (r *Reconciler) checkPreconditions(ctx context.Context, incident *v1alpha1.Incident) (proceed, finalizer bool,
 	err error) {
 	finalizer = controllerutil.ContainsFinalizer(incident, v1alpha1.QuarantineFinalizer)
@@ -40,7 +40,7 @@ func (r *Reconciler) checkPreconditions(ctx context.Context, incident *v1alpha1.
 	switch {
 	case node == nil && holds:
 		klog.FromContext(ctx).V(2).Info("Skipped the pass: a prerequisite is not met", "node", incident.Name, "why",
-			"the Node of the quarantine is gone: the quarantine waits for a Node with the name")
+			"the Node of the quarantine is gone: the TTL controller of the router deletes the Incident")
 
 		return false, finalizer, nil
 	case node == nil, !holds && !hasOpenFailure(incident):

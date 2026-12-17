@@ -8,11 +8,7 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/event"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 )
@@ -205,47 +201,4 @@ var _ = Describe("The drainer in a manager", func() {
 			g.Expect(drainedOf(ctx, nodes[0].Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded, ""))
 		})
 	})
-})
-
-var _ = Describe("The watch of the Nodes", func() {
-	// changedNode returns a Node of node-1 with a UID, a resourceVersion, labels and annotations.
-	changedNode := func(uid, resourceVersion string, labels, annotations map[string]string) *corev1.Node {
-		return &corev1.Node{ObjectMeta: metav1.ObjectMeta{
-			Name: "node-1", UID: types.UID(uid), ResourceVersion: resourceVersion, Labels: labels,
-			Annotations: annotations,
-		}}
-	}
-
-	// The quarantine annotation of NVSentinel has no counterpart: a change of the Incident queues a pass. A change of
-	// a Node queues a pass only for a new Node.
-	DescribeTable("queues the Incident of a Node only when someone created the Node again",
-		func(old, cur *corev1.Node, want bool) {
-			queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
-			DeferCleanup(queue.ShutDown)
-
-			queueReplacedNode(GinkgoT().Context(), event.UpdateEvent{ObjectOld: old, ObjectNew: cur}, queue)
-
-			if !want {
-				Expect(queue.Len()).To(BeZero())
-
-				return
-			}
-
-			Expect(queue.Len()).To(Equal(1))
-
-			request, _ := queue.Get()
-			Expect(request).To(Equal(reconcile.Request{NamespacedName: types.NamespacedName{Name: "node-1"}}))
-		},
-		// NVSentinel: node-drainer/pkg/reconciler/nodestore_loop_test.go: TestNodeChangeQueuesPass_NodeChanges_QueueOnlyANewUIDOrNewFaults/a heartbeat
-		Entry("a heartbeat", changedNode("uid-1", "1", nil, nil), changedNode("uid-1", "2", nil, nil), false),
-		// NVSentinel: node-drainer/pkg/reconciler/nodestore_loop_test.go: TestNodeChangeQueuesPass_NodeChanges_QueueOnlyANewUIDOrNewFaults/another annotation changes
-		Entry("an annotation changes", changedNode("uid-1", "1", nil, map[string]string{"other": "a"}),
-			changedNode("uid-1", "2", nil, map[string]string{"other": "b"}), false),
-		// NVSentinel: node-drainer/pkg/reconciler/nodestore_loop_test.go: TestNodeChangeQueuesPass_NodeChanges_QueueOnlyANewUIDOrNewFaults/a label changes
-		Entry("a label changes", changedNode("uid-1", "1", map[string]string{"drain": "a"}, nil),
-			changedNode("uid-1", "2", map[string]string{"drain": "b"}, nil), false),
-		// NVSentinel: node-drainer/pkg/reconciler/nodestore_loop_test.go: TestNodeChangeQueuesPass_NodeChanges_QueueOnlyANewUIDOrNewFaults/the Node is created again
-		Entry("the Node is created again", changedNode("uid-1", "1", nil, nil), changedNode("uid-2", "2", nil, nil),
-			true),
-	)
 })

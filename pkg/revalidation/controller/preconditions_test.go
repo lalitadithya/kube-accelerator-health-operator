@@ -5,7 +5,6 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
@@ -145,38 +144,12 @@ var _ = Describe("The end of the quarantine of a node in revalidation", func() {
 		Expect(revalidatedOf(ctx, name)).To(beCondition(metav1.ConditionTrue, v1alpha1.ReasonSucceeded))
 	})
 
-	// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestDeletedNodeCancellationEventMarkedTerminal
-	// DROPPED: the quarantine no longer ends when its Node is deleted; the TTL controller will handle a deleted Node.
-	// In NVSentinel, the garbage collector deletes the ValidationRequest of the deleted Node. The stage records nothing.
-	PIt("deletes the request of a revalidation in progress when the Node of the quarantine was deleted",
-		func(ctx SpecContext) {
-			r := revalidating(ctx)
-			name := drainedNode(ctx, rebootFailure, dcgmDiag)
-			resolveAll(ctx, name)
-			request := startedRevalidation(ctx, r, name)
-			running := revalidatedOf(ctx, name)
-			Expect(env.Client.Delete(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
-			endQuarantine(ctx, name, reasonNodeDeleted)
-			ended := getIncident(ctx, name).ResourceVersion
-
-			pass(ctx, r, name)
-			pass(ctx, r, name)
-
-			Expect(validationRequest(ctx, request.Name)).To(BeNil())
-			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(ended))
-			Expect(revalidatedOf(ctx, name)).To(Equal(running))
-		})
-
 	// A revalidation that ended keeps its condition and its section.
 	DescribeTable("writes nothing when no revalidation is in progress",
 		func(ctx SpecContext, prepare func(ctx context.Context, r *Reconciler, name string), reason string) {
 			r := revalidating(ctx)
 			name := drainedNode(ctx, rebootFailure, dcgmDiag)
 			prepare(ctx, r, name)
-
-			if reason == reasonNodeDeleted {
-				Expect(env.Client.Delete(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
-			}
 
 			endQuarantine(ctx, name, reason)
 			ended := getIncident(ctx, name)
@@ -197,9 +170,5 @@ var _ = Describe("The end of the quarantine of a node in revalidation", func() {
 		// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestHandleCancellationEvent_StateLabelOwnership_ClearsOnlyFaultRemediationLabels/state label absent
 		// The quarantine ends only at its release, so the entry records the release in place of a cancel.
 		Entry("no revalidation", func(context.Context, *Reconciler, string) {}, v1alpha1.ReasonUnquarantined),
-		// NVSentinel: fault-remediation/pkg/reconciler/stop_e2e_test.go: TestStopRule_CancellationKeepsStopNotRemediated/stopped-node-deleted
-		// DROPPED: the quarantine no longer ends when its Node is deleted; the TTL controller will handle a deleted Node.
-		PEntry("no revalidation, on a Node that is deleted", func(context.Context, *Reconciler, string) {},
-			reasonNodeDeleted),
 	)
 })

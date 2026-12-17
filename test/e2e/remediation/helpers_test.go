@@ -124,17 +124,23 @@ func waitForQuarantine(ctx context.Context, node string) {
 	Expect(condition.Message).To(ContainSubstring(quarantineRuleSet))
 }
 
-// waitForRelease waits until the quarantine releases the node: the condition Quarantined is False with the reason
-// Unquarantined. The release removes the cordon and the taint before it records the condition.
-func waitForRelease(ctx context.Context, node string) {
+// waitForRelease waits until the TTL controller of the router deletes the Incident of the node after the release. It
+// returns the last version of the Incident from states. The quarantine released the node: the condition
+// Quarantined is False with the reason Unquarantined. The release removes the cordon and the taint before it records
+// the condition.
+func waitForRelease(ctx context.Context, node string, states *framework.StateRecorder) *v1alpha1.Incident {
 	GinkgoHelper()
 
-	f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionFalse, v1alpha1.ReasonUnquarantined)
+	released := states.WaitForDeletion(ctx)
+	Expect(v1alpha1.ConditionReason(released.Status.Conditions, v1alpha1.ConditionQuarantined)).To(
+		Equal(v1alpha1.ReasonUnquarantined))
 
 	n, err := f.GetNode(ctx, node)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(n.Spec.Unschedulable).To(BeFalse(), "the release did not uncordon the node %s", node)
 	Expect(n.Spec.Taints).NotTo(ContainElement(HaveField("Key", basicMatchTaint.Key)))
+
+	return released
 }
 
 // expectRemediation checks the remediation section of the Incident of the node: the rule set, the action, the target

@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
 	"time"
 
 	"google.golang.org/grpc"
@@ -25,6 +26,11 @@ type Config struct {
 	// SecureServing holds the listener and the options of its connections.
 	// New returns an error when it is nil.
 	SecureServing *SecureServingInfo
+
+	// Background holds the tasks of the router that run with the server,
+	// such as the controller manager. They run as the tasks of SecureServing
+	// do.
+	Background []func(ctx context.Context) error
 
 	// StopTimeout is the longest wait for the requests in flight at shutdown.
 	StopTimeout time.Duration
@@ -84,6 +90,7 @@ func (c completedConfig) New() (*Server, error) {
 	return &Server{
 		grpcServer:    grpc.NewServer(c.SecureServing.ServerOptions...),
 		secureServing: c.SecureServing,
+		background:    append(slices.Clone(c.SecureServing.Background), c.Background...),
 		stopTimeout:   c.StopTimeout,
 	}, nil
 }

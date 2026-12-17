@@ -13,12 +13,8 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 )
 
-// The specs of a quarantine that someone else changes on the Node: step 1 of the pass applies the recorded quarantine
+// The specs of a quarantine that someone else changes on the Node: step 4 of the pass applies the recorded quarantine
 // again, and records nothing. Then the specs of a quarantine whose Node is gone.
-
-// reasonNodeDeleted is the reason of the condition Quarantined at the end of a quarantine for a deleted Node. The stage
-// no longer ends a quarantine for a deleted Node, and the pending specs of that end keep the reason.
-const reasonNodeDeleted = "NodeDeleted"
 
 // fullRule is the rule of the specs that cordons, taints and labels the node of a GpuXidError failure.
 func fullRule() v1alpha1.QuarantineRule {
@@ -434,6 +430,8 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 
 var _ = Describe("A quarantine whose Node is gone", func() {
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreLoop_NodeCreatedAgainBehindTheCache_QuarantinesWhenTheCacheCatchesUp
+	// The spec runs the quarantine stage alone. In the pipeline, the TTL controller of the router deletes the Incident
+	// of a Node that is gone or replaced.
 	It("waits with its finalizer while the Node is gone, and applies itself to a new Node with the name",
 		func(ctx context.Context) {
 			name := uniqueName("node-again")
@@ -477,86 +475,4 @@ var _ = Describe("A quarantine whose Node is gone", func() {
 		Expect(apierrors.IsNotFound(env.Client.Get(ctx, client.ObjectKey{Name: name}, &v1alpha1.Incident{}))).
 			To(BeTrue(), "one pass removes the finalizer, with no record")
 	})
-
-	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreLoop_NodeCreatedAgainBehindTheCache_QuarantinesWhenTheCacheCatchesUp
-	// DROPPED: the quarantine no longer ends when its Node is deleted; the TTL controller will handle a deleted Node.
-	PIt("ends when someone creates the Node again, and the open failures do not quarantine the new Node",
-		func(ctx context.Context) {
-			// fault-quarantine quarantines the new Node. Here the quarantine ends with the reason NodeDeleted, and stays
-			// ended until no failure is open.
-			name := uniqueName("created-again")
-			s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
-			createNode(ctx, name)
-			createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", true))
-			s.settle(ctx, name)
-
-			deleteNode(ctx, name)
-			createNode(ctx, name)
-			s.settle(ctx, name)
-
-			incident := expectQuarantined(ctx, name, metav1.ConditionFalse, reasonNodeDeleted)
-			Expect(quarantinedMessage(incident)).To(Equal(
-				"Someone created a new Node with the name of the node: the quarantine ends with no change to the new Node"))
-			Expect(incident.Status.Quarantine).To(BeNil())
-			Expect(incident.Finalizers).To(BeEmpty())
-			node := getNode(ctx, name)
-			Expect(node.Spec.Unschedulable).To(BeFalse())
-			Expect(node.Spec.Taints).To(BeEmpty())
-		})
-
-	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_NodeCreatedAgainDuringAnUpdate_NeverChangesTheNewNode/the release
-	// DROPPED: the quarantine no longer ends when its Node is deleted; the TTL controller will handle a deleted Node.
-	PIt("leaves the Node that someone created again during the release with its own cordon", func(ctx context.Context) {
-		name := uniqueName("release-replaced")
-		s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
-		createNode(ctx, name)
-		failure := checkFailure("GpuXidError", "gpu-0", true)
-		createIncident(ctx, name, failure)
-		s.settle(ctx, name)
-		setFailures(ctx, name, resolvedFailure(failure))
-		s.recordNoValidation(ctx, name)
-
-		// The informers of the stage still hold the earlier Node when the release reads it.
-		lagging := startStageWithNodeInformers(ctx, frozenInformers(ctx))
-		deleteNode(ctx, name)
-		createNode(ctx, name, cordoned)
-		replacement := getNode(ctx, name)
-		lagging.settle(ctx, name)
-
-		// The quarantine ends with the reason NodeDeleted, and then with Unquarantined, because no failure is open.
-		incident := expectQuarantined(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonUnquarantined)
-		Expect(quarantinedMessage(incident)).To(Equal(
-			"The failures of the node are resolved, after the Node of the quarantine was deleted"))
-		Expect(incident.Status.Quarantine).To(BeNil())
-		node := getNode(ctx, name)
-		Expect(node.UID).To(Equal(replacement.UID))
-		Expect(node.Spec.Unschedulable).To(BeTrue())
-		Expect(node.ResourceVersion).To(Equal(replacement.ResourceVersion))
-	})
-
-	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_NodeCreatedAgainDuringAnUpdate_NeverChangesTheNewNode/a join that changes only the annotation
-	// DROPPED: the quarantine no longer ends when its Node is deleted; the TTL controller will handle a deleted Node.
-	PIt("leaves the Node that someone created again when a failure joins while the informers lag",
-		func(ctx context.Context) {
-			name := uniqueName("join-replaced")
-			nicTaint := corev1.Taint{Key: "nvidia.com/nic-fault", Value: "true", Effect: corev1.TaintEffectNoSchedule}
-			s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError")),
-				v1alpha1.QuarantineRule{Name: "nic-fault", Match: checkMatch("NicFault"), Taint: &nicTaint}))
-			createNode(ctx, name)
-			xid := checkFailure("GpuXidError", "gpu-0", true)
-			createIncident(ctx, name, xid)
-			s.settle(ctx, name)
-
-			lagging := startStageWithNodeInformers(ctx, frozenInformers(ctx))
-			deleteNode(ctx, name)
-			replacement := createNode(ctx, name)
-			setFailures(ctx, name, xid, checkFailure("NicFault", "gpu-1", true))
-			lagging.settle(ctx, name)
-
-			node := getNode(ctx, name)
-			Expect(node.UID).To(Equal(replacement.UID))
-			Expect(node.Spec.Unschedulable).To(BeFalse())
-			Expect(node.Spec.Taints).To(BeEmpty())
-			expectQuarantined(ctx, name, metav1.ConditionFalse, reasonNodeDeleted)
-		})
 })

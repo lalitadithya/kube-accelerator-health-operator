@@ -108,12 +108,18 @@ func Step(scope incidentv1.ScopeType, action string) *incidentv1.RecoveryStep {
 func (f *Framework) Report(ctx context.Context, incidents ...*IncidentBuilder) {
 	ginkgo.GinkgoHelper()
 
+	gomega.Expect(f.TryReport(ctx, incidents...)).To(gomega.Succeed())
+}
+
+// TryReport sends the incidents to the router in one batch, and returns the error of the router. For example, the
+// router refuses a failure of a Node that does not exist with Unavailable.
+func (f *Framework) TryReport(ctx context.Context, incidents ...*IncidentBuilder) error {
 	batch := make([]*incidentv1.Incident, 0, len(incidents))
 	for _, b := range incidents {
 		batch = append(batch, b.incident)
 	}
 
-	gomega.Expect(f.Router.Report(ctx, batch...)).To(gomega.Succeed())
+	return f.Router.Report(ctx, batch...)
 }
 
 // ResolveNode reports the end of each open failure in the Incident of the node: one RESOLVED incident for each

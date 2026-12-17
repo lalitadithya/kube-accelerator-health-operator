@@ -90,11 +90,15 @@ var _ = Describe("A quarantine that someone else changes on the node", Ordered, 
 		Expect(incident.Status.Quarantine).To(Equal(recorded))
 	})
 
-	It("lifts the whole quarantine after the failure ends", func(ctx SpecContext) {
+	It("lifts the whole quarantine after the failure ends, and the Incident goes", func(ctx SpecContext) {
+		// The TTL controller of the router deletes the Incident after the release. The record keeps its last version.
+		states := f.RecordStates(ctx, node)
+
 		f.Report(ctx, framework.NewIncident(node).Resolved())
 
-		f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionFalse,
-			v1alpha1.ReasonUnquarantined)
+		released := states.WaitForDeletion(ctx)
+		Expect(v1alpha1.ConditionReason(released.Status.Conditions, v1alpha1.ConditionQuarantined)).To(
+			Equal(v1alpha1.ReasonUnquarantined))
 
 		n, err := f.GetNode(ctx, node)
 		Expect(err).NotTo(HaveOccurred())

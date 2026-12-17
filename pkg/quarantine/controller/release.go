@@ -106,7 +106,7 @@ func (r *Reconciler) unquarantine(ctx context.Context, node *v1.Node, q *v1alpha
 		return nil
 	}
 
-	err := r.nodes.UpdateNode(WithNodeUID(ctx, node.UID), node.Name, func(n *v1.Node) error {
+	err := r.nodes.UpdateNode(ctx, node.Name, func(n *v1.Node) error {
 		return unquarantineNode(ctx, n, q)
 	})
 	if err != nil {

@@ -1,6 +1,9 @@
 # The router writes the Incidents of the nodes with the token of its service
-# account. The names of the cluster-scoped objects start with the namespace,
-# so that they do not conflict with the names of other components.
+# account, and reads the UID of each Node before a write. Its TTL controller
+# watches the Incidents and the metadata of the Nodes, and deletes the
+# Incidents. Its replicas elect a leader with a Lease in their namespace. The
+# names of the cluster-scoped objects start with the namespace, so that they
+# do not conflict with the names of other components.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -22,8 +25,21 @@ rules:
       - incidents
     verbs:
       - get
+      - list
+      - watch
       - create
       - update
+      - delete
+  # The UID of a Node, read before each write of an Incident. The TTL
+  # controller watches the metadata of the Nodes.
+  - apiGroups:
+      - ""
+    resources:
+      - nodes
+    verbs:
+      - get
+      - list
+      - watch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -35,6 +51,48 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: {{ .Release.Namespace }}-router
+subjects:
+  - kind: ServiceAccount
+    name: router
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: router
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.router.labels" . | nindent 4 }}
+rules:
+  # The leader election, and its events.
+  - apiGroups:
+      - coordination.k8s.io
+    resources:
+      - leases
+    verbs:
+      - get
+      - create
+      - update
+  - apiGroups:
+      - ""
+      - events.k8s.io
+    resources:
+      - events
+    verbs:
+      - create
+      - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: router
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.router.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: router
 subjects:
   - kind: ServiceAccount
     name: router

@@ -35,9 +35,6 @@ var _ = Describe("The remediation of a node", func() {
 			},
 			// NVSentinel: fault-remediation/pkg/reconciler/nodestore_never_test.go: TestNodeStoreRemediation_UndrainedOrHealthy_NeverCreatesARequest/a released quarantine
 			Entry("the quarantine stage released the node", v1alpha1.ReasonUnquarantined),
-			// NVSentinel: fault-remediation/pkg/reconciler/nodestore_never_test.go: TestNodeStoreRemediation_UndrainedOrHealthy_NeverCreatesARequest/the object of an earlier Node
-			// DROPPED: the quarantine no longer ends when its Node is deleted; the TTL controller will handle a deleted Node.
-			PEntry("the Node of the quarantine was replaced", reasonNodeDeleted),
 		)
 
 		// NVSentinel: fault-remediation/pkg/reconciler/reconciler_e2e_test.go: TestReconcile_AlreadyDrainedEventWithStaleStateLabel_RemediatesOnlyActiveUnhealthyEvent/quarantine ended before the first attempt
@@ -80,8 +77,8 @@ var _ = Describe("The remediation of a node", func() {
 		// only Drained Succeeded, and decide decides again only after a stop with no rule set. The quarantine
 		// stage quarantines the node again on the same Incident, and the drain stage never drains again. So the stage
 		// requests a reboot of a node that nobody drained since its release, unlike drainOf of fault-remediation. A
-		// fix: ignore a drain that started before the last transition of Quarantined to True, or drain each new
-		// quarantine.
+		// fix: ignore a drain that started before the last transition of Quarantined to True. The TTL controller
+		// deletes a released Incident, so the bug needs a failure before that delete.
 		PIt("does not count the drain of an earlier quarantine of the Incident", func(ctx SpecContext) {
 			r, _ := remediating(ctx)
 			name := uniqueName("node")
@@ -734,13 +731,6 @@ var _ = Describe("The remediation of a node", func() {
 				Expect(getIncident(ctx, name).ResourceVersion).To(Equal(running.ResourceVersion), "no write")
 				Expect(remediationRequest(ctx, stage.RequestName(name))).NotTo(BeNil())
 			},
-			// NVSentinel: fault-remediation/pkg/reconciler/nodestore_crash_test.go: TestNodeStoreRemediation_NodeReplacedDuringThePass_NeverActsOnTheNewNode
-			// DROPPED: the quarantine no longer ends when its Node is deleted; the TTL controller will handle a deleted Node.
-			PEntry("a new Node replaces the Node", func(ctx context.Context, name string) {
-				Expect(env.Client.Delete(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
-				Expect(env.Client.Create(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
-				endQuarantine(ctx, name, reasonNodeDeleted)
-			}),
 			// NVSentinel: fault-remediation/pkg/reconciler/nodestore_crash_test.go: TestNodeStoreRemediation_FaultClearedDuringTheNodeRead_CreatesNoRequest
 			// NVSentinel records Failed, with no fault-quarantine in the test. The prototype follows the request that the
 			// pass created, until it ends.

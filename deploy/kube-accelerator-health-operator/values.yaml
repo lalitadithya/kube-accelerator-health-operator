@@ -7,11 +7,18 @@ image:
   pullPolicy: IfNotPresent
 
 router:
-  replicas: 1
+  # Each replica serves the incident gRPC API. The replicas elect a leader,
+  # which runs the TTL controller of the Incidents.
+  replicas: 2
   # The port of the incident gRPC API, on the container and on the Service.
   port: 50051
+  # The TTL controller deletes an Incident at this age, whatever its status
+  # says. It also deletes an Incident at once when its Node is gone or
+  # replaced. It does the same when the failures are resolved and no
+  # quarantine holds the node. The minimum is 1m.
+  incidentTTL: 336h
   # The log verbosity of the router (--v). At 2 it logs each Incident that it
-  # writes, and at 4 each batch that it receives.
+  # writes or deletes, and at 4 each batch that it receives.
   logLevel: 2
   # Where the router runs: the control plane node of the development
   # environment.

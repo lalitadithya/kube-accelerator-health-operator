@@ -13,14 +13,20 @@ import (
 )
 
 // NVSentinel: fault_remediation_test.go: TestNewCRsAreCreatedAfterFaultsAreRemediated
+// After the release, the TTL controller of the router deletes the Incident, and the garbage collector deletes its
+// RemediationRequest. A new failure gets a new Incident, and the stages act again.
 var _ = Describe("The remediation of a failed node", Ordered, func() {
 	var (
-		node  string
-		first *v1alpha1.RemediationRequest
+		node   string
+		first  *v1alpha1.RemediationRequest
+		states *framework.StateRecorder
 	)
 
 	BeforeAll(func(ctx SpecContext) {
 		node = f.SelectNode(ctx, framework.KWOK)
+
+		// The record must last until the last spec, so BeforeAll starts it.
+		states = f.RecordStates(ctx, node)
 	})
 
 	// NVSentinel: fault_remediation_test.go: TestNewCRsAreCreatedAfterFaultsAreRemediated: new CR should be created on the same node after success
@@ -48,25 +54,23 @@ var _ = Describe("The remediation of a failed node", Ordered, func() {
 	})
 
 	// NVSentinel: fault_remediation_test.go: TestNewCRsAreCreatedAfterFaultsAreRemediated: new CR should be created on the same node after success
-	It("releases the node with no validation after the failure ends", func(ctx SpecContext) {
+	It("releases the node with no validation after the failure ends, and deletes the Incident", func(ctx SpecContext) {
 		Expect(f.ResolveNode(ctx, node)).To(Succeed())
 
-		f.WaitForCondition(ctx, node, v1alpha1.ConditionRevalidated, metav1.ConditionFalse, v1alpha1.ReasonStopped)
-		waitForRelease(ctx, node)
+		released := waitForRelease(ctx, node, states)
+		Expect(v1alpha1.ConditionReason(released.Status.Conditions, v1alpha1.ConditionRevalidated)).To(
+			Equal(v1alpha1.ReasonStopped))
 	})
 
 	// NVSentinel: fault_remediation_test.go: TestNewCRsAreCreatedAfterFaultsAreRemediated: new CR should be created on the same node after success
-	// BUG: a failure after the release quarantines the node again on the same Incident. But the drain stage and the
-	// remediation stage keep their conditions of the earlier quarantine. Step 1 of the drain stage stops at Drained
-	// Succeeded (pkg/drainer/controller/preconditions.go). Step 2 of the remediation stage keeps Remediated Succeeded
-	// (decide in pkg/remediation/controller/remediate.go). So the new failure gets no RemediationRequest, and the node
-	// stays cordoned. fault-remediation creates a new CR for each new failure. A fix: start a new drain and a new
-	// remediation, with a new request, for each new quarantine.
-	PIt("creates a new RemediationRequest for a new failure of the node after the release", func(ctx SpecContext) {
+	// The new request has the name of the first request: the stage creates it after the garbage collector deletes the
+	// first request with the first Incident.
+	It("creates a new RemediationRequest for a new failure of the node after the release", func(ctx SpecContext) {
 		f.Report(ctx, framework.NewIncident(node))
 		waitForQuarantine(ctx, node)
 
 		second := waitForNewRemediationRequest(ctx, node, first.UID)
+		Expect(second.Name).To(Equal(first.Name))
 		Expect(second.Spec.ImpactSelector).To(Equal(framework.NodeSelector(node)))
 		Expect(second.Spec.RecoveryAction).To(Equal(framework.DefaultAction))
 

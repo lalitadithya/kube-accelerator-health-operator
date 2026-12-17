@@ -136,24 +136,22 @@ var _ = Describe("The drain modes", Ordered, func() {
 	})
 
 	// NVSentinel: node_drainer_test.go: TestNodeDrainerEvictionModes: drainer resumes work after restart
-	// BUG: ResetNodeAndTriggerDrain of NVSentinel resolves the failures, and reports a new failure after the release.
-	// The quarantine stage quarantines the Incident again. But step 1 of the drain stage (checkPreconditions in
-	// pkg/drainer/controller/preconditions.go) stops at the condition Drained Succeeded of the earlier quarantine. So
-	// the new pods stay on the cordoned node, and the remediation stage can create a RemediationRequest while they run.
-	// NVSentinel drains the node again in a new session. The fix: the drain
-	// stage decides again when the condition Drained is older than the last transition of Quarantined to True.
-	// The unit spec "drains the node again when a later failure quarantines it after the release" of
-	// pkg/drainer/controller/preconditions_test.go is pending for the same bug.
-	PIt("drains the node again for a failure after the release of its quarantine", func(ctx SpecContext) {
+	// ResetNodeAndTriggerDrain of NVSentinel resolves the failures, and reports a new failure after the release.
+	// NVSentinel drains the node again in a new session. Here the TTL controller of the router deletes the Incident
+	// after the release. So the new failure gets a new Incident, and the drain stage drains the node again.
+	It("drains the node again for a failure after the release of its quarantine", func(ctx SpecContext) {
+		earlier, err := f.GetIncident(ctx, node)
+		Expect(err).NotTo(HaveOccurred())
+
 		Expect(f.ResolveNode(ctx, node)).To(Succeed())
-		f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionFalse,
-			v1alpha1.ReasonUnquarantined)
+		Expect(f.WaitForGone(ctx, &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node}})).To(Succeed())
 
 		pods := f.CreatePods(ctx, immediate, node, 1, framework.PodOptions{})
 		f.WaitForPodsRunning(ctx, immediate, pods)
 
 		f.Report(ctx, framework.NewIncident(node))
 		f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+		Expect(f.GetIncident(ctx, node)).To(HaveField("UID", Not(Equal(earlier.UID))))
 
 		f.WaitForPodsDeleted(ctx, immediate, pods)
 		f.WaitForCondition(ctx, node, v1alpha1.ConditionDrained, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
@@ -161,8 +159,7 @@ var _ = Describe("The drain modes", Ordered, func() {
 
 	// NVSentinel: node_drainer_test.go: TestNodeDrainerEvictionModes: drainer resumes work after restart
 	It("continues a drain after a restart of the drainer", func(ctx SpecContext) {
-		// The drainer does not drain a resolved Incident again (see the pending spec). So the spec starts a new
-		// Incident: the cleanup of the node deletes the Incident.
+		// The spec starts with a new Incident: the cleanup of the node deletes the Incident of the spec above.
 		Expect(f.CleanupNode(ctx, node)).To(Succeed())
 		Expect(f.SetNodeLabels(ctx, node, map[string]string{drainLabel: "true"})).To(Succeed())
 

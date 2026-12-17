@@ -78,6 +78,25 @@ var _ = Describe("The Kubernetes store", func() {
 				HaveField("Reason", v1alpha1.ReasonInProgress))
 		})
 
+	// A quarantine whose rules apply nothing to the node holds the node with an empty section. The section must stay,
+	// so the next pass sees a quarantine, and not a node with no quarantine.
+	It("keeps an empty quarantine section, and removes it at the release", func(ctx context.Context) {
+		store := NewKubernetesStore(nil, env.Client)
+		incident := createIncident(ctx, "empty-quarantine")
+
+		Expect(store.RecordQuarantine(ctx, incident, &v1alpha1.QuarantineStatus{},
+			v1alpha1.StageCondition(incident, v1alpha1.ConditionQuarantined, metav1.ConditionTrue,
+				v1alpha1.ReasonSucceeded, "Quarantined, with no change to the node"))).To(Succeed())
+
+		incident = getIncident(ctx, incident.Name)
+		Expect(incident.Status.Quarantine).To(Equal(&v1alpha1.QuarantineStatus{}))
+
+		Expect(store.RecordQuarantine(ctx, incident, nil, v1alpha1.StageCondition(incident,
+			v1alpha1.ConditionQuarantined, metav1.ConditionFalse, v1alpha1.ReasonUnquarantined, "Released"))).
+			To(Succeed())
+		Expect(getIncident(ctx, incident.Name).Status.Quarantine).To(BeNil())
+	})
+
 	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestMergeQuarantineValidationHealthEventAnnotation_Concatenates
 	It("records the tests of a revalidation with no condition, and then with the condition of the stage",
 		func(ctx context.Context) {

@@ -89,13 +89,6 @@ func QueueNewNode(_ context.Context, e event.CreateEvent, q workqueue.TypedRateL
 	}
 }
 
-// NodeReplaced reports whether the update e is of a Node that someone created again with the same name. A relist
-// delivers such a Node as an update.
-// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: nodeChangeQueuesPass
-func NodeReplaced(e event.UpdateEvent) bool {
-	return e.ObjectOld.GetUID() != e.ObjectNew.GetUID()
-}
-
 // RequestName returns the name of the requests of the first step of the recovery ladder of the Incident named
 // incident: its RemediationRequest and its ValidationRequest. The design document gives both the same name, because a
 // remediation and its revalidation are one attempt. The name comes from the Incident only, so each pass finds the

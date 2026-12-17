@@ -57,7 +57,6 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		WatchesRawSource(r.store.Source()).
 		Watches(&v1.Node{}, handler.Funcs{
 			CreateFunc: stage.QueueNewNode,
-			UpdateFunc: queueReplacedNode,
 		}).
 		Watches(&v1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.drainOfPod)).
 		Complete(r)

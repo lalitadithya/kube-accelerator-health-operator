@@ -60,13 +60,21 @@ func PipelineState(incident *v1alpha1.Incident) string {
 	}
 }
 
-// StateRecorder records each change of the [PipelineState] of the Incident of a node, from a watch. It only records
-// the states: [InOrder] checks their order.
+// StateRecorder records each change of the [PipelineState] of the Incident of a node, from a watch: [InOrder] checks
+// their order. It also keeps the last version of the Incident, and the last version of each deleted Incident. The TTL
+// controller of the router deletes the Incident after the release of the node, so a check after the release reads the
+// last version. A new Incident of the node after a deletion adds its states to the same record.
 // NVSentinel: tests/helpers/kube.go: labelWatcherState
 type StateRecorder struct {
 	mu     sync.Mutex
 	states []string
-	stop   context.CancelFunc
+	// last is the last version of the Incident that the watch delivered.
+	last *v1alpha1.Incident
+	// deleted is the last version of each deleted Incident, in order, and waited is the number of these versions that
+	// WaitForDeletion returned.
+	deleted []*v1alpha1.Incident
+	waited  int
+	stop    context.CancelFunc
 }
 
 // RecordStates starts a [StateRecorder] for the Incident of the node. DeferCleanup stops it after the spec, or after
@@ -109,8 +117,13 @@ func (f *Framework) RecordStates(ctx context.Context, node string) *StateRecorde
 
 		for event := range w.ResultChan() {
 			incident, ok := event.Object.(*v1alpha1.Incident)
-			if ok && (event.Type == watch.Added || event.Type == watch.Modified) {
+
+			switch {
+			case !ok:
+			case event.Type == watch.Added || event.Type == watch.Modified:
 				r.add(incident)
+			case event.Type == watch.Deleted:
+				r.markDeleted(incident)
 			}
 		}
 	}()
@@ -131,16 +144,61 @@ func (r *StateRecorder) Stop() {
 	r.stop()
 }
 
-// add records the state of the Incident when it is not the last recorded state.
+// Last returns the last version of the Incident that the watch delivered, or nil before the first version.
+func (r *StateRecorder) Last() *v1alpha1.Incident {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.last.DeepCopy()
+}
+
+// WaitForDeletion waits for the next deletion of the Incident that the watch delivers, and returns the last version of
+// the Incident. That version has each condition that a stage recorded. Each call returns the next deletion, so a spec
+// with a second Incident of the node gets the deletion of each Incident in order.
+func (r *StateRecorder) WaitForDeletion(ctx context.Context) *v1alpha1.Incident {
+	ginkgo.GinkgoHelper()
+
+	var deleted *v1alpha1.Incident
+
+	gomega.Eventually(ctx, func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+
+		if r.waited == len(r.deleted) {
+			return false
+		}
+
+		deleted = r.deleted[r.waited]
+		r.waited++
+
+		return true
+	}).WithTimeout(Timeout).WithPolling(Interval).Should(gomega.BeTrue(), "the Incident is not deleted")
+
+	return deleted.DeepCopy()
+}
+
+// add records the state of the Incident when it is not the last recorded state, and keeps the Incident as the last
+// version.
 func (r *StateRecorder) add(incident *v1alpha1.Incident) {
 	state := PipelineState(incident)
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	r.last = incident.DeepCopy()
+
 	if state != "" && (len(r.states) == 0 || r.states[len(r.states)-1] != state) {
 		r.states = append(r.states, state)
 	}
+}
+
+// markDeleted records the last version of a deleted Incident.
+func (r *StateRecorder) markDeleted(incident *v1alpha1.Incident) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.last = incident.DeepCopy()
+	r.deleted = append(r.deleted, incident.DeepCopy())
 }
 
 // InOrder returns an error when the expected states are not in the observed states in the same order. Other states

@@ -15,7 +15,10 @@ When a node or a GPU fails, the pipeline does these steps:
 - **Release**: when the failure ends, it tests a node that it fully drained.
   Then it uncordons the node.
 
-Each step records its progress in the `Incident` resource of the node.
+Each step records its progress in the `Incident` resource of the node. The
+router writes the `Incident` from the reports of the health checks, and runs
+two replicas. One replica deletes the `Incident` of a released, deleted or
+replaced node, and each `Incident` after 14 days.
 
 ## Demo
 
@@ -113,16 +116,13 @@ kubectl annotate node accelerator-health-worker --overwrite \
   health-check-client/incident='{"reason":"DeviceFellOffBus","status":"RESOLVED"}'
 kubectl wait incident/accelerator-health-worker --for=condition=Revalidated --timeout=3m
 
-# The node passed the test. The pipeline uncordons the node, and the training pod starts again.
+# The node passed the test. The pipeline uncordons the node, and the training pod starts again. Then the router deletes the Incident.
 kubectl -n training-demo rollout status deployment/trainer
-kubectl get incident accelerator-health-worker -o jsonpath='{range .status.conditions[*]}{.type}: {.message}{"\n"}{end}'
+kubectl get incidents
 ```
 
 ```text
-Quarantined: The failures of the node are resolved, and the node passed its validation
-Drained: Drained the node with the rule set gpu-nodes/training
-Remediated: Remediated with REBOOT by the RemediationRequest accelerator-health-worker-a1
-Revalidated: The node passed dcgm-diag-test in the ValidationRequest accelerator-health-worker-a1
+No resources found
 ```
 
 ### 4. Simulate a GPU failure
@@ -171,18 +171,15 @@ status:
   - {type: Accepted, status: 'True', reason: Accepted, message: Resetting the GPU, lastTransitionTime: $(date -u +%FT%TZ)}
   - {type: Succeeded, status: 'True', reason: Reset, message: The GPU reset, lastTransitionTime: $(date -u +%FT%TZ)}"
 
-# Report the end of the failure, with the same impact. The policy names no test for a GPU failure, so the pipeline uncordons the node.
+# Report the end of the failure, with the same impact. The policy names no test for a GPU failure, so the pipeline uncordons the node. Then the router deletes the Incident.
 kubectl annotate node accelerator-health-worker2 --overwrite \
   health-check-client/incident='{"reason":"GpuDoubleBitEccError","status":"RESOLVED","impact":'"$IMPACT"'}'
 kubectl -n inference-demo rollout status deployment/inference-server
-kubectl get incident accelerator-health-worker2 -o jsonpath='{range .status.conditions[*]}{.type}: {.message}{"\n"}{end}'
+kubectl get incidents
 ```
 
 ```text
-Quarantined: The failures of the node are resolved, and the node gets no validation
-Drained: Drained the pods of GPU gpu-04bf42ba-2fb4-6e4b-0211-29fef69f8b71 with the rule set gpu-nodes/inference
-Remediated: Remediated with COMPONENT_RESET by the RemediationRequest accelerator-health-worker2-a1
-Revalidated: No rule of the RemediationPolicies with tests matched a failure of the quarantine: the node gets no validation
+No resources found
 ```
 
 ### 5. Clean up
