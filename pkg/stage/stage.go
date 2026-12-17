@@ -5,7 +5,8 @@
 // The five steps of a pass, and the unexported method of each controller for each step:
 //
 //  1. checkPreconditions: read the status of the object, and stop when the pass cannot start. For example, the drain
-//     starts only while the quarantine holds the node. Only this step handles a cancellation or a finalizer.
+//     starts only while the quarantine holds the node. A pass that does not meet a prerequisite logs it and ends: the
+//     stage records no cancel. Only this step handles a finalizer: it decides a change, and Reconcile writes it.
 //  2. decide: evaluate the policy in the business logic, and return the decision: the section of the stage in the
 //     status, such as the drain section. Return the recorded section when the stage has a decision. The decision has no
 //     condition.
@@ -16,8 +17,9 @@
 //     type means that there is nothing to record.
 //  5. persistCondition: record a condition whose status, reason or message changed, with server-side apply.
 //
-// Steps 1 and 2 change nothing in the cluster, apart from the finalizer and the record of a cancellation in step 1.
-// Each other change, such as a Node update, a request or an eviction, is a decision of step 2 that step 4 executes.
+// Steps 1 and 2 change nothing in the cluster. Only the persist methods that Reconcile calls write the object of the
+// pass: persistDecision, persistCondition, and persistFinalizer of the quarantine. Each other change, such as a Node
+// update, a request or an eviction, is a decision of step 2 that step 4 executes.
 //
 // The Reconcile method of each controller reads the object, and calls the five methods in the same block of code. The
 // block checks whether the decision or the condition changed. Each controller has its own copy of the block, with no
@@ -55,10 +57,6 @@ import (
 // firstAttempt is the name suffix of the requests of the first step of a recovery ladder, as in the design document.
 // The stages run only the first step yet.
 const firstAttempt = "a1"
-
-// QuarantineEnded is the cause in the message of a stage that stops because the quarantine of its node ended. The
-// quarantine ends only when the quarantine stage releases the node.
-const QuarantineEnded = "the quarantine of the node ended"
 
 // ValidationRequestNodeField indexes the ValidationRequests by the names of the nodes that they target.
 const ValidationRequestNodeField = ".spec.targets.name"

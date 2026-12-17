@@ -248,8 +248,7 @@ spec:
                   observedGeneration:
                     description: |-
                       ObservedGeneration is the generation of the Incident when the stage
-                      decided the drain. After a cancel, the stage decides again only for a
-                      cancel that is newer than the decision.
+                      decided the drain.
                     format: int64
                     type: integer
                   ruleSet:
@@ -355,9 +354,8 @@ spec:
                   observedGeneration:
                     description: |-
                       ObservedGeneration is the generation of the Incident when the stage
-                      decided the remediation. After a cancel, the stage decides again only
-                      for a cancel that is newer than the decision. After a stop with no rule
-                      set, it decides again only for a newer generation of the Incident.
+                      decided the remediation. After a stop with no rule set, the stage
+                      decides again only for a newer generation of the Incident.
                     format: int64
                     type: integer
                   request:
@@ -404,8 +402,7 @@ spec:
                   observedGeneration:
                     description: |-
                       ObservedGeneration is the generation of the Incident when the stage
-                      decided the validation. After a cancel, the stage decides again only
-                      for a cancel that is newer than the decision.
+                      decided the validation.
                     format: int64
                     type: integer
                   request:

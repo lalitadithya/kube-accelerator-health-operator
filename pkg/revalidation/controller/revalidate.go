@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 
@@ -20,19 +19,15 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// decideRevalidation is step 2 after the failures are resolved. A decided ValidationRequest keeps its section, until a
-// cancel that is newer than the decision. A node with no test, or with no full drain, gets no validation: the decision
-// has no request, and step 4 gives Stopped. Then the quarantine stage releases the node. Else the decision is the
-// request with the tests that the stage kept, its name and the time of the decision.
+// decideRevalidation is step 2 after the failures are resolved. A decided ValidationRequest keeps its section. A node
+// with no test, or with no full drain, gets no validation: the decision has no request, and step 4 gives Stopped. Then
+// the quarantine stage releases the node. Else the decision is the request with the tests that the stage kept, its
+// name and the time of the decision.
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.triggerValidationOnUnquarantine
 // NVSentinel: fault-quarantine/pkg/validation/validation.go: ValidationClient.FetchValidationTestsFromQuarantineSession
 func decideRevalidation(incident *v1alpha1.Incident) *v1alpha1.RevalidationStatus {
 	current := incident.Status.Revalidation
-	condition := meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionRevalidated)
-
-	cancelled := condition != nil && condition.Reason == v1alpha1.ReasonCancelled
-	if current != nil && current.Request != "" &&
-		(!cancelled || current.ObservedGeneration >= condition.ObservedGeneration) {
+	if current != nil && current.Request != "" {
 		return current
 	}
 
@@ -68,7 +63,7 @@ func (r *Reconciler) execute(ctx context.Context, incident *v1alpha1.Incident,
 	case v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionRevalidated) == v1alpha1.ReasonInProgress:
 		return r.advanceRevalidation(ctx, incident, decision)
 	default:
-		// The decision is new: the stage has no condition, or a cancel that is older than the decision.
+		// The decision is new: the stage has no condition.
 		return r.createValidationRequestIfRequested(ctx, incident, decision)
 	}
 }

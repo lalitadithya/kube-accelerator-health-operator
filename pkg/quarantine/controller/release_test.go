@@ -504,9 +504,11 @@ var _ = Describe("The deletion of an Incident", func() {
 		incident, node := getIncident(ctx, name), getNode(ctx, name)
 
 		// The format: steps 1 and 2 change nothing in the cluster. The release is a decision that step 4 executes.
-		proceed, err := s.checkPreconditions(ctx, incident)
+		proceed, finalizer, err := s.checkPreconditions(ctx, incident)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(proceed).To(BeTrue(), "a deleted Incident whose quarantine holds on its Node goes on to step 2")
+		Expect(finalizer).To(BeTrue(), "the finalizer stays until the release is recorded")
+		Expect(getIncident(ctx, name).ResourceVersion).To(Equal(incident.ResourceVersion), "step 1 writes nothing")
 
 		decision, err := s.decide(ctx, incident)
 		Expect(err).NotTo(HaveOccurred())

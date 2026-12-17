@@ -14,7 +14,6 @@ import (
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 
@@ -24,10 +23,9 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// decide is step 2. It returns the recorded drain, unless the drain needs a new decision from the DrainPolicies: a node
-// with no drain section, or a drain that a cancel newer than its decision ended. A partial drain in progress that the
-// open failures outgrow gives the widened drain. The decision is the drain section only: step 4 gives the condition
-// Drained.
+// decide is step 2. It returns the recorded drain, unless the drain needs a decision from the DrainPolicies: a node
+// with no drain section. A partial drain in progress that the open failures outgrow gives the widened drain. The
+// decision is the drain section only: step 4 gives the condition Drained.
 //
 // A pass that decides ends after the record, and the next pass acts on the decision. So a crash never acts on a
 // decision that the status does not have. Unlike node-drainer, it decides one drain for the Incident, not one for each
@@ -35,16 +33,11 @@ import (
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.decideFaults
 func (r *Reconciler) decide(ctx context.Context, incident *v1alpha1.Incident) (*v1alpha1.DrainStatus, error) {
 	drain := incident.Status.Drain
-	condition := meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionDrained)
 
-	// The generations order a cancel and a decision. A decision after the cancel has a generation that is not older
-	// than the cancel, so the stage decides again only once.
 	switch {
-	case drain == nil,
-		condition != nil && condition.Reason == v1alpha1.ReasonCancelled &&
-			drain.ObservedGeneration < condition.ObservedGeneration:
+	case drain == nil:
 		return r.decideNewDrain(ctx, incident)
-	case condition == nil || condition.Reason != v1alpha1.ReasonInProgress:
+	case v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionDrained) != v1alpha1.ReasonInProgress:
 		return drain, nil // a decision that step 4 did not start yet
 	}
 

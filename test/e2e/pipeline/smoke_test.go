@@ -294,17 +294,17 @@ var _ = Describe("A fatal failure of a GPU of a real node with an action that no
 // with no Incident. This spec runs both failures on one Incident.
 var _ = Describe("A real node that fails again after its release", func() {
 	// BUG: a failure after the release quarantines the node again, but no other stage acts again. Step 1 of the drain
-	// stage stops at the condition Drained Succeeded of the first quarantine (pkg/drainer/controller/cancel.go), so
-	// the new pod stays. Step 2 of the remediation stage keeps Remediated Succeeded
+	// stage stops at the condition Drained Succeeded of the first quarantine (pkg/drainer/controller/preconditions.go),
+	// so the new pod stays. Step 2 of the remediation stage keeps Remediated Succeeded
 	// (pkg/remediation/controller/remediate.go), and step 1 of the revalidation stage stops at Revalidated Succeeded
-	// (pkg/revalidation/controller/cancel.go). The quarantine stage then releases the node with the condition
+	// (pkg/revalidation/controller/preconditions.go). The quarantine stage then releases the node with the condition
 	// Revalidated of the first failure.
 	//
-	// NVSentinel drains, remediates and validates each session (ADR-067). The pending unit specs at
-	// pkg/drainer/controller/cancel_test.go:372 and pkg/remediation/controller/remediate_test.go:85 have the same
-	// cause. A fix: a stage decides again when its condition is older than the last change of Quarantined to True. A
-	// new request then needs a new name, because stage.RequestName gives each request of the Incident the name
-	// <node>-a1.
+	// NVSentinel drains, remediates and validates each session (ADR-067). The pending unit specs "drains the node again
+	// when a later failure quarantines it after the release" (pkg/drainer/controller/preconditions_test.go) and "does not
+	// count the drain of an earlier quarantine of the Incident" (pkg/remediation/controller/remediate_test.go) have the
+	// same cause. A fix: a stage decides again when its condition is older than the last change of Quarantined to True. A
+	// new request then needs a new name, because stage.RequestName gives each request of the Incident the name <node>-a1.
 	PIt("drains, remediates and validates the node again for a second failure", func(ctx SpecContext) {
 		f.UsePolicies(ctx, framework.Controllers, smokePolicies()...)
 

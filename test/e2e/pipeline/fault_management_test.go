@@ -58,21 +58,19 @@ var _ = PDescribe("A node that someone deletes during its drain", Ordered, func(
 	})
 
 	// NVSentinel: fault_management_test.go: TestNodeDeletedDuringDrain: delete node from cluster
-	It("ends the quarantine and cancels the drain when someone deletes the Node", func(ctx SpecContext) {
+	// The drain stage records no cancel: the drain stops, and keeps its condition.
+	It("ends the quarantine and stops the drain when someone deletes the Node", func(ctx SpecContext) {
 		Expect(remediationRequestsOfNode(ctx, node)).To(BeEmpty())
 		Expect(f.DeleteNode(ctx, node)).To(Succeed())
 
 		f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionFalse, reasonNodeDeleted)
-
-		condition := f.WaitForCondition(ctx, node, v1alpha1.ConditionDrained, metav1.ConditionFalse,
-			v1alpha1.ReasonCancelled)
-		Expect(condition.Message).To(Equal("The drain is cancelled: the Node of the quarantine was deleted"))
+		Expect(conditionReason(ctx, node, v1alpha1.ConditionDrained)).To(Equal(v1alpha1.ReasonInProgress))
 	})
 
 	// NVSentinel: fault_management_test.go: TestNodeDeletedDuringDrain: verify no RebootNode CR created after timeout
 	It("creates no RemediationRequest, also after the timeout of the drain", func(ctx SpecContext) {
 		consistentlyNoRemediationRequest(ctx, node, max(time.Until(pastTimeout(start)), 0)+framework.NeverTimeout)
-		Expect(conditionReason(ctx, node, v1alpha1.ConditionDrained)).To(Equal(v1alpha1.ReasonCancelled))
+		Expect(conditionReason(ctx, node, v1alpha1.ConditionDrained)).To(Equal(v1alpha1.ReasonInProgress))
 		Expect(f.Condition(ctx, node, v1alpha1.ConditionRemediated)).To(BeNil())
 	})
 })
@@ -128,10 +126,9 @@ var _ = Describe("A node whose failure ends during its drain", Ordered, func() {
 	})
 
 	// NVSentinel: fault_management_test.go: TestNodeRecoveryDuringDrain: drain label cleared after recovery
-	It("cancels the drain", func(ctx SpecContext) {
-		condition := f.WaitForCondition(ctx, node, v1alpha1.ConditionDrained, metav1.ConditionFalse,
-			v1alpha1.ReasonCancelled)
-		Expect(condition.Message).To(Equal("The drain is cancelled: the failures of the node are resolved"))
+	// The drain stage records no cancel, so it clears nothing: the drain stops, and keeps its condition.
+	It("stops the drain, and keeps its condition", func(ctx SpecContext) {
+		Expect(conditionReason(ctx, node, v1alpha1.ConditionDrained)).To(Equal(v1alpha1.ReasonInProgress))
 
 		Expect(f.DeletePods(ctx, namespace, pods)).To(Succeed())
 	})

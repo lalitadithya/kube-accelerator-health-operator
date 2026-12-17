@@ -38,7 +38,7 @@ const incidentDeleted = "The Incident is deleted: the stage lifted the quarantin
 //   - Succeeded or Stopped: the release comes now.
 //   - Failed: the quarantine holds the node until someone deletes the Incident. Step 4 applies the quarantine again
 //     when someone else removes a part of it.
-//   - No condition yet, InProgress or Cancelled: the release waits.
+//   - No condition yet, or InProgress: the release waits.
 //
 // It also returns the message of the condition Quarantined. The message names the ValidationRequest of the
 // revalidation section, when the section has one.

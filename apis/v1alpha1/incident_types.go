@@ -59,20 +59,21 @@ const (
 	ConditionQuarantined = "Quarantined"
 	// ConditionDrained reports the drain of the workloads. It is False with
 	// the reason InProgress while the drain runs, and True with the reason
-	// Succeeded after the drain. It can also be False with the reason Stopped
-	// or Cancelled.
+	// Succeeded after the drain. It can also be False with the reason
+	// Stopped. A drain that a prerequisite stops, such as the end of the
+	// quarantine, keeps its condition.
 	ConditionDrained = "Drained"
-	// ConditionRemediated reports the remediation. It is False with the
-	// reason Pending before the stage creates the RemediationRequest, and
-	// with the reason InProgress while the request runs. It is True with the
-	// reason Succeeded after the request. It can also be False with the
-	// reason Failed, Stopped or Cancelled.
+	// ConditionRemediated reports the remediation. A decided remediation has
+	// no condition until the stage creates its RemediationRequest. It is
+	// False with the reason InProgress while the request runs, and True with
+	// the reason Succeeded after the request. It can also be False with the
+	// reason Failed or Stopped.
 	ConditionRemediated = "Remediated"
 	// ConditionRevalidated reports the validation of the node after its
 	// failures are resolved. It is False with the reason InProgress while the
 	// ValidationRequest runs, and True with the reason Succeeded when the
-	// node passes its tests. It can also be False with the reason Failed,
-	// Stopped or Cancelled.
+	// node passes its tests. It can also be False with the reason Failed or
+	// Stopped.
 	ConditionRevalidated = "Revalidated"
 )
 
@@ -85,14 +86,10 @@ const (
 	// ReasonInProgress is the reason of a stage that runs: the drain moves
 	// the pods, or the RemediationRequest or the ValidationRequest runs.
 	ReasonInProgress = "InProgress"
-	// ReasonPending is the reason of Remediated when the stage decided the
-	// remediation, and creates its RemediationRequest next.
+	// ReasonPending is the reason of Remediated in an earlier format, when
+	// the stage decided the remediation and created its RemediationRequest
+	// next. The stages read it as a decision with no request yet.
 	ReasonPending = "Pending"
-	// ReasonCancelled is the reason of a stage that stops before it
-	// completes. Drained and Remediated stop when the failures of the node
-	// are resolved. Drained, Remediated and Revalidated stop when the
-	// quarantine ends. The message of the condition gives the cause.
-	ReasonCancelled = "Cancelled"
 	// ReasonPaused is the reason of Quarantined when the Incident is resolved,
 	// but the quarantine stays until the validation of the node ends. The
 	// condition Revalidated of the revalidation stage tells the end.
@@ -287,8 +284,7 @@ type RevalidationStatus struct {
 	StartTime *metav1.Time `json:"startTime,omitempty"`
 
 	// ObservedGeneration is the generation of the Incident when the stage
-	// decided the validation. After a cancel, the stage decides again only
-	// for a cancel that is newer than the decision.
+	// decided the validation.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 }
@@ -331,9 +327,8 @@ type RemediationStatus struct {
 	StartTime *metav1.Time `json:"startTime,omitempty"`
 
 	// ObservedGeneration is the generation of the Incident when the stage
-	// decided the remediation. After a cancel, the stage decides again only
-	// for a cancel that is newer than the decision. After a stop with no rule
-	// set, it decides again only for a newer generation of the Incident.
+	// decided the remediation. After a stop with no rule set, the stage
+	// decides again only for a newer generation of the Incident.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 }
@@ -369,8 +364,7 @@ type DrainStatus struct {
 	Devices []EntitySelector `json:"devices,omitempty"`
 
 	// ObservedGeneration is the generation of the Incident when the stage
-	// decided the drain. After a cancel, the stage decides again only for a
-	// cancel that is newer than the decision.
+	// decided the drain.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 }

@@ -22,15 +22,14 @@ const maxTests = 16
 
 // decideTests adds to the revalidation section the tests of each rule of the RemediationPolicies that matches an open
 // failure of the Incident and its Node. A test stays after its failure ends. The decision changes only when the tests
-// change. The stage adds tests only before the revalidation starts, or after the end of a quarantine cancelled it: the
-// tests of a revalidation that started are the tests of its ValidationRequest.
+// change. The stage adds tests only before the revalidation starts: the tests of a revalidation that started are the
+// tests of its ValidationRequest.
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.updateValidationAnnotation
 func (r *Reconciler) decideTests(ctx context.Context, incident *v1alpha1.Incident) (*v1alpha1.RevalidationStatus,
 	error) {
 	recorded := incident.Status.Revalidation
 
-	condition := meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionRevalidated)
-	if (condition != nil && condition.Reason != v1alpha1.ReasonCancelled) || r.tests.Empty() {
+	if meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionRevalidated) != nil || r.tests.Empty() {
 		return recorded, nil
 	}
 

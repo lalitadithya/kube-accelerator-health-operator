@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
@@ -142,8 +143,12 @@ func (s *quarantineStage) pass(ctx context.Context, name string) (reconcile.Resu
 // runPass runs the steps of one pass of the stage on incident, which can be older than the Incident of the
 // informers. It is the block of Reconcile after the read of the Incident.
 func (s *quarantineStage) runPass(ctx context.Context, incident *v1alpha1.Incident) error {
-	proceed, err := s.checkPreconditions(ctx, incident)
-	if err != nil || !proceed {
+	proceed, finalizer, err := s.checkPreconditions(ctx, incident)
+	if !proceed {
+		if finalizer != controllerutil.ContainsFinalizer(incident, v1alpha1.QuarantineFinalizer) {
+			return s.persistFinalizer(ctx, incident, finalizer)
+		}
+
 		return err
 	}
 

@@ -155,13 +155,13 @@ var _ = Describe("SlidingWindowBreaker", func() {
 			expectTripped(ctx, b)
 		})
 
-		// The breaker does not count the quarantines that ended, or a node that something else cordoned. The cordoned
-		// node of the spec has no Incident.
+		// The breaker does not count a quarantine that ended or that no rule started, or a node that something else
+		// cordoned. The cordoned node of the spec has no Incident.
 		// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestIsTripped_StandingBoundNotReached_DoesNotTrip
 		It("does not trip the breaker one below it", func(ctx SpecContext) {
 			b := newStandingBoundBreaker(ctx, 5, 0, 4)
 			createIncident(ctx, metav1.ConditionFalse, v1alpha1.ReasonUnquarantined)
-			createIncident(ctx, metav1.ConditionFalse, v1alpha1.ReasonCancelled)
+			createIncident(ctx, metav1.ConditionFalse, v1alpha1.ReasonStopped)
 
 			cordoned := createNode(ctx, uniqueName("cordoned-node"))
 			Expect(cordonNode(ctx, cordoned)).To(Succeed())

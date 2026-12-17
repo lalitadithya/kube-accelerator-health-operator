@@ -138,11 +138,12 @@ var _ = Describe("The drain modes", Ordered, func() {
 	// NVSentinel: node_drainer_test.go: TestNodeDrainerEvictionModes: drainer resumes work after restart
 	// BUG: ResetNodeAndTriggerDrain of NVSentinel resolves the failures, and reports a new failure after the release.
 	// The quarantine stage quarantines the Incident again. But step 1 of the drain stage (checkPreconditions in
-	// pkg/drainer/controller/cancel.go) stops at the condition Drained Succeeded of the earlier quarantine. So the new
-	// pods stay on the cordoned node, and the remediation stage can create a RemediationRequest while they run.
+	// pkg/drainer/controller/preconditions.go) stops at the condition Drained Succeeded of the earlier quarantine. So
+	// the new pods stay on the cordoned node, and the remediation stage can create a RemediationRequest while they run.
 	// NVSentinel drains the node again in a new session. The fix: the drain
 	// stage decides again when the condition Drained is older than the last transition of Quarantined to True.
-	// pkg/drainer/controller/cancel_test.go:372 is pending for the same bug.
+	// The unit spec "drains the node again when a later failure quarantines it after the release" of
+	// pkg/drainer/controller/preconditions_test.go is pending for the same bug.
 	PIt("drains the node again for a failure after the release of its quarantine", func(ctx SpecContext) {
 		Expect(f.ResolveNode(ctx, node)).To(Succeed())
 		f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionFalse,

@@ -143,7 +143,8 @@ func (e *NodeDrainEvaluator) evaluatePodPolicyActions(ctx context.Context, nodeN
 
 // deleteOverdueEvictions force-deletes the pods of the mode Evict when one of them stays longer than its grace period
 // and timeout after its deletion, with CheckIfObservedPodsAreEvictedInImmediateMode. It reports whether it deleted
-// them. It returns an error when the deletion leaves pods of the mode.
+// them. It returns an error when the deletion leaves pods of the mode. A deletion is an API action, not a change of
+// fields, so it has no server-side apply. Only step 4 of the drain stage calls it, through EvaluateRecordedDrain.
 // NVSentinel: node-drainer/pkg/evaluator/pod_policies.go: NodeDrainEvaluator.evaluatePodPolicyActions
 func (e *NodeDrainEvaluator) deleteOverdueEvictions(ctx context.Context, namespaces []string, nodeName string,
 	mode podMode, pods []*v1.Pod, devices []v1alpha1.EntitySelector, filter informers.PodFilter,

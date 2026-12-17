@@ -190,13 +190,10 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 		// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestFullyDrainedInSession_Views_NeedASucceededWholeNodeDrain/no section of node-drainer
 		Entry("no drain", func(context.Context, string) {}),
 		// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestFullyDrainedInSession_Views_NeedASucceededWholeNodeDrain/a running drain
-		Entry("a drain that runs", func(ctx context.Context, name string) {
-			recordDrain(ctx, name, time.Now(), metav1.ConditionFalse, v1alpha1.ReasonInProgress)
-		}),
 		// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestFullyDrainedInSession_Views_NeedASucceededWholeNodeDrain/a failed drain
-		// The drain stage has no Failed drain: a drain that stops early records Cancelled.
-		Entry("a drain that was cancelled", func(ctx context.Context, name string) {
-			recordDrain(ctx, name, time.Now(), metav1.ConditionFalse, v1alpha1.ReasonCancelled)
+		// The drain stage has no Failed drain: a drain that a prerequisite stops keeps InProgress.
+		Entry("a drain that runs, or that a prerequisite stopped", func(ctx context.Context, name string) {
+			recordDrain(ctx, name, time.Now(), metav1.ConditionFalse, v1alpha1.ReasonInProgress)
 		}),
 	)
 
@@ -288,8 +285,9 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 			Expect(revalidatedOf(ctx, name)).To(BeNil())
 			Expect(validationRequestsOf(ctx, name)).To(BeEmpty())
 
-			// The remediation stage cancels the remediation of the resolved Incident.
-			recordRemediation(ctx, name, v1alpha1.ReasonCancelled)
+			// The remediation stage ends the remediation of the resolved Incident: Stopped for a decision with no request
+			// yet, or for a request that is gone.
+			recordRemediation(ctx, name, v1alpha1.ReasonStopped)
 			decideOnce(ctx, r, name)
 			pass(ctx, r, name)
 
@@ -445,8 +443,8 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 		keepTests(ctx, name, dcgmDiag)
 		pass(ctx, r, name)
 
-		// Someone uncordons the node, then the router resolves the failure: the quarantine ends with no validation.
-		endQuarantine(ctx, name, v1alpha1.ReasonCancelled)
+		// The quarantine ends with no validation, then the router resolves the failure.
+		endQuarantine(ctx, name, v1alpha1.ReasonUnquarantined)
 		resolveAll(ctx, name)
 		pass(ctx, r, name)
 		endQuarantine(ctx, name, v1alpha1.ReasonUnquarantined)

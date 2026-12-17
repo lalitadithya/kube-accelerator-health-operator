@@ -5,14 +5,17 @@ package controller
 
 import (
 	"context"
+	"fmt"
 
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
+	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -73,9 +76,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, err
 	}
 
-	// Step 1: check the preconditions.
-	proceed, err := r.checkPreconditions(ctx, incident)
-	if err != nil || !proceed {
+	// Step 1: check the preconditions. A pass that stops can change the finalizer of the stage: the pass ends with the
+	// write of the finalizer.
+	proceed, finalizer, err := r.checkPreconditions(ctx, incident)
+	if !proceed {
+		if finalizer != controllerutil.ContainsFinalizer(incident, v1alpha1.QuarantineFinalizer) {
+			return reconcile.Result{}, r.persistFinalizer(ctx, incident, finalizer)
+		}
+
 		return reconcile.Result{}, err
 	}
 
@@ -116,6 +124,24 @@ func recordChanged(incident *v1alpha1.Incident, decision *v1alpha1.QuarantineSta
 	return condition.Type != "" && (!equality.Semantic.DeepEqual(decision, incident.Status.Quarantine) ||
 		current == nil || current.Status != condition.Status || current.Reason != condition.Reason ||
 		current.Message != condition.Message)
+}
+
+// persistFinalizer writes the finalizer of the stage that step 1 decided. It adds the finalizer before the first
+// change of the Node, and removes it when no quarantine holds the node. Only the quarantine stage changes objects that
+// it did not create, so only it has a finalizer and this write.
+func (r *Reconciler) persistFinalizer(ctx context.Context, incident *v1alpha1.Incident, finalizer bool) error {
+	action, done := "add the finalizer to", "Added the finalizer before the quarantine of the node"
+	if !finalizer {
+		action, done = "remove the finalizer from", "Removed the finalizer: no quarantine holds the node"
+	}
+
+	if err := r.store.SetQuarantineFinalizer(ctx, incident, finalizer); err != nil {
+		return fmt.Errorf("failed to %s Incident %s: %w", action, incident.Name, err)
+	}
+
+	klog.FromContext(ctx).V(2).Info(done, "node", incident.Name)
+
+	return nil
 }
 
 // persistCondition is step 5. It records the decision and the condition Quarantined in one write.
