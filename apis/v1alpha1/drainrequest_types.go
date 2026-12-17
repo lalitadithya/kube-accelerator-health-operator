@@ -1,12 +1,18 @@
 package v1alpha1
 
+// NVSentinel: plugins/slinky-drainer/api/v1alpha1/types.go
+
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// NVSentinel: plugins/slinky-drainer/pkg/controller/drainrequest_controller.go: drainCompleteConditionType
+
 // ConditionDrainComplete is the condition of a DrainRequest that the drain
 // plugin sets to True after the pods leave the node.
 const ConditionDrainComplete = "DrainComplete"
+
+// NVSentinel: plugins/slinky-drainer/api/v1alpha1/types.go: DrainRequest
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
@@ -21,9 +27,8 @@ const ConditionDrainComplete = "DrainComplete"
 // plugin owns the status. The core does not change the spec after it creates
 // the request.
 //
-// It is the DrainRequest of the custom drain of NVSentinel. The core fills it
-// from the Incident, with no template. The core does not support the mode
-// External yet.
+// The core fills it from the Incident, with no template. The core does not
+// support the mode External yet.
 type DrainRequest struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -36,6 +41,8 @@ type DrainRequest struct {
 	// +optional
 	Status DrainRequestStatus `json:"status,omitempty"`
 }
+
+// NVSentinel: plugins/slinky-drainer/api/v1alpha1/types.go: DrainRequestSpec
 
 // DrainRequestSpec is the drain that the core asks for, and the failure that
 // causes it. The plugin can report the failure, such as in the reason of a
@@ -84,6 +91,8 @@ type DrainRequestSpec struct {
 	PodsToDrain map[string][]string `json:"podsToDrain,omitempty"`
 }
 
+// NVSentinel: plugins/slinky-drainer/api/v1alpha1/types.go: EntityImpacted
+
 // EntityImpacted is one entity that a failure impacts.
 type EntityImpacted struct {
 	// Type is the kind of the entity, such as GPU or Node.
@@ -96,6 +105,8 @@ type EntityImpacted struct {
 	Value string `json:"value,omitempty"`
 }
 
+// NVSentinel: plugins/slinky-drainer/api/v1alpha1/types.go: DrainRequestStatus
+
 // DrainRequestStatus is the progress of a drain, which the plugin reports.
 type DrainRequestStatus struct {
 	// Conditions report the progress of the drain. The plugin sets
@@ -105,6 +116,8 @@ type DrainRequestStatus struct {
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
+
+// NVSentinel: plugins/slinky-drainer/api/v1alpha1/types.go: DrainRequestList
 
 // +kubebuilder:object:root=true
 

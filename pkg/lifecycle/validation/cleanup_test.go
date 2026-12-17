@@ -6,7 +6,6 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -39,8 +38,8 @@ func (h *harness) breakStatus(ctx context.Context, objectName string) {
 
 var _ = Describe("ValidationRequest test resource cleanup", func() {
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_cleanup_test.go: ValidationRequest provider cleanup persists completed attempts before cleanup and retries cleanup failures
-	// The spec calls the pass directly, because Reconcile returns no error for a status conflict. Another writer makes
-	// the conflict, and a ValidatingAdmissionPolicy denies the deletion of the test resource.
+	// The spec runs a pass on a stale request. Another writer makes the conflict of its status apply, which ends the pass
+	// with no error and no write. A ValidatingAdmissionPolicy denies the deletion of the test resource.
 	DescribeTable("persists completed attempts before cleanup and retries cleanup failures",
 		func(ctx SpecContext, terminalRequest, statusConflict bool) {
 			tests, names := []*v1alpha1.ValidationTest{jobTest("test-a"), jobTest("test-b")}, []string{"test-a", "test-b"}
@@ -67,7 +66,7 @@ var _ = Describe("ValidationRequest test resource cleanup", func() {
 				touch(ctx, vrName)
 
 				_, err := h.passOn(ctx, stale)
-				Expect(apierrors.IsConflict(err)).To(BeTrue(), "the status write of the pass conflicts: %v", err)
+				Expect(err).NotTo(HaveOccurred(), "the status write of the pass conflicts, and writes nothing")
 			} else {
 				allowDeletion = h.denyDeletion(ctx, test, objectName)
 				Expect(h.pass(ctx, vrName)).To(Succeed())

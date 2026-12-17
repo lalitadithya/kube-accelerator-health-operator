@@ -1,5 +1,7 @@
 package v1alpha1
 
+// NVSentinel: lifecycle-manager/api/v1alpha1/validationrequest_types.go
+
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -53,11 +55,14 @@ const (
 	ValidationTriggerRevalidation ValidationTrigger = "Revalidation"
 )
 
+// NVSentinel: lifecycle-manager/api/v1alpha1/validationrequest_types.go: Phase
+
 // ValidationPhase is the state of a ValidationRequest, of a test group, or of
 // an attempt.
 // +kubebuilder:validation:Enum=Pending;Running;Succeeded;Failed
 type ValidationPhase string
 
+// NVSentinel: lifecycle-manager/api/v1alpha1/validationrequest_types.go: PhasePending
 const (
 	ValidationPhasePending   ValidationPhase = "Pending"
 	ValidationPhaseRunning   ValidationPhase = "Running"
@@ -84,12 +89,15 @@ const (
 	ValidationOutcomePreempted ValidationOutcome = "Preempted"
 )
 
+// NVSentinel: lifecycle-manager/api/v1alpha1/validationrequest_types.go: FailureReason
+
 // ValidationFailureReason is why an attempt of a test group failed.
 // +kubebuilder:validation:Enum=TestFailed;TestTimeout;NodeReadinessViolation;NodeDeleted;BatchMinimumNotMet;EnvironmentNotUsable
 //
 //nolint:lll // kubebuilder marker must stay on one line
 type ValidationFailureReason string
 
+// NVSentinel: lifecycle-manager/api/v1alpha1/validationrequest_types.go: FailureReasonTestFailed
 const (
 	// ValidationFailureTestFailed is a test that failed.
 	ValidationFailureTestFailed ValidationFailureReason = "TestFailed"
@@ -110,6 +118,8 @@ const (
 	ValidationFailureEnvironmentNotUsable ValidationFailureReason = "EnvironmentNotUsable"
 )
 
+// NVSentinel: lifecycle-manager/api/v1alpha1/validationrequest_types.go: ValidationRequest
+
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster,shortName=vr
@@ -129,9 +139,8 @@ const (
 // divides a node group that fails into sub-groups. It runs the test on them
 // until it finds the node or the group at fault.
 //
-// It is the ValidationRequest of lifecycle-manager of NVSentinel, with node
-// groups, fault localization, and the outcome of each target from the design
-// document.
+// It adds node groups, fault localization, and the outcome of each target from
+// the design document.
 type ValidationRequest struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -144,6 +153,8 @@ type ValidationRequest struct {
 	// +optional
 	Status ValidationRequestStatus `json:"status,omitempty"`
 }
+
+// NVSentinel: lifecycle-manager/api/v1alpha1/validationrequest_types.go: ValidationRequestSpec
 
 // ValidationRequestSpec is the tests to run and their targets.
 // +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec is immutable"
@@ -199,6 +210,8 @@ type ValidationRequestSpec struct {
 	LocalizeBy []string `json:"localizeBy,omitempty"`
 }
 
+// NVSentinel: lifecycle-manager/api/v1alpha1/validationrequest_types.go: NodeSpec
+
 // ValidationTarget is a node or a node group to test.
 // +kubebuilder:validation:XValidation:rule="has(self.name) != has(self.selector)",message="set exactly one of name and selector"
 // +kubebuilder:validation:XValidation:rule="!has(self.selector) || self.selector.kind == 'NodeGroup'",message="the selector must select a NodeGroup"
@@ -216,6 +229,8 @@ type ValidationTarget struct {
 	// +optional
 	Selector *EntitySelector `json:"selector,omitempty"`
 }
+
+// NVSentinel: lifecycle-manager/api/v1alpha1/validationrequest_types.go: ValidationRequestStatus
 
 // ValidationRequestStatus is the progress and the outcome of the tests of a
 // ValidationRequest. The core writes it, except the conditions and the patch
@@ -255,6 +270,8 @@ type ValidationRequestStatus struct {
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
+
+// NVSentinel: lifecycle-manager/api/v1alpha1/validationrequest_types.go: TestGroupStatus
 
 // TestGroupStatus is one run of tests on a group of nodes: a node, a batch of
 // nodes, a node group, or a sub-group of it.
@@ -303,6 +320,8 @@ type TestGroupStatus struct {
 	// +optional
 	Patch *runtime.RawExtension `json:"patch,omitempty"`
 }
+
+// NVSentinel: lifecycle-manager/api/v1alpha1/validationrequest_types.go: AttemptStatus
 
 // AttemptStatus is one attempt of a test group.
 type AttemptStatus struct {
@@ -362,6 +381,8 @@ type ValidationResult struct {
 	Message string `json:"message,omitempty"`
 }
 
+// NVSentinel: lifecycle-manager/api/v1alpha1/validationrequest_types.go: SkippedStatus
+
 // SkippedStatus is the nodes and the tests that the core did not run.
 type SkippedStatus struct {
 	// Nodes are the nodes that no longer exist.
@@ -375,6 +396,8 @@ type SkippedStatus struct {
 	// +optional
 	Tests []string `json:"tests,omitempty"`
 }
+
+// NVSentinel: lifecycle-manager/api/v1alpha1/validationrequest_types.go: ValidationRequestList
 
 // +kubebuilder:object:root=true
 

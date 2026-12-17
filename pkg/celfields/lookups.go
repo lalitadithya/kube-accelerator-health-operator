@@ -1,15 +1,19 @@
 package celfields
 
+// NVSentinel: commons/pkg/celfields/lookups.go
+
 import (
 	"cel.dev/cel-go/cel"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // lookupArgs is the number of arguments of lookup(apiVersion, kind, namespace, name).
+// NVSentinel: commons/pkg/celfields/lookups.go: lookupArgs
 const lookupArgs = 4
 
 // LookupTarget is a GVK that an expression reads through lookup(), with the
 // field paths that it reads from the returned object.
+// NVSentinel: commons/pkg/celfields/lookups.go: LookupTarget
 type LookupTarget struct {
 	APIVersion string
 	Kind       string
@@ -36,6 +40,7 @@ type LookupTarget struct {
 // No target is derivable when the walk stopped at a use of the whole watched
 // object. A call after that point can read other fields of a GVK, and a cache
 // pruned to the paths found so far drops them.
+// NVSentinel: commons/pkg/celfields/lookups.go: LookupTargets
 func LookupTargets(compiled *cel.Ast, objectVar, lookupFunc string) []LookupTarget {
 	if compiled == nil || compiled.NativeRep() == nil {
 		return nil
@@ -57,6 +62,7 @@ func LookupTargets(compiled *cel.Ast, objectVar, lookupFunc string) []LookupTarg
 // lookupFieldPath is one field path that an expression reads from the object
 // of a lookup() call, with the apiVersion and the kind of the call. An empty
 // path means that the expression used the whole object.
+// NVSentinel: commons/pkg/celfields/lookups.go: lookupFieldPath
 type lookupFieldPath struct {
 	apiVersion string
 	kind       string
@@ -66,6 +72,7 @@ type lookupFieldPath struct {
 // mergeFieldPathsByGVK merges the field paths into one target for each GVK, in
 // the order of the first use of each GVK. An empty path makes its GVK not
 // derivable, and drops the paths of that GVK.
+// NVSentinel: commons/pkg/celfields/lookups.go: mergeFieldPathsByGVK
 func mergeFieldPathsByGVK(fieldPaths []lookupFieldPath) []LookupTarget {
 	if len(fieldPaths) == 0 {
 		return nil

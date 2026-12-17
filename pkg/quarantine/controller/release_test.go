@@ -489,4 +489,46 @@ var _ = Describe("The deletion of an Incident", func() {
 		expectGone(ctx, name)
 		Expect(getNode(ctx, name).ResourceVersion).To(Equal(before.ResourceVersion))
 	})
+
+	It("decides the release in step 2, lifts it in step 4, records it in step 5, and removes the finalizer in the next "+
+		"pass", func(ctx context.Context) {
+		name := uniqueName("deleted-steps")
+		s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), fullRule()))
+		createNode(ctx, name)
+		createIncident(ctx, name, failure)
+		s.settle(ctx, name)
+		expectFullQuarantine(ctx, name)
+
+		deleteIncident(ctx, name)
+		syncInformers(ctx)
+		incident, node := getIncident(ctx, name), getNode(ctx, name)
+
+		// The format: steps 1 and 2 change nothing in the cluster. The release is a decision that step 4 executes.
+		proceed, err := s.checkPreconditions(ctx, incident)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(proceed).To(BeTrue(), "a deleted Incident whose quarantine holds on its Node goes on to step 2")
+
+		decision, err := s.decide(ctx, incident)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(decision).To(BeNil(), "the decision of a release has no quarantine")
+		Expect(getNode(ctx, name).ResourceVersion).To(Equal(node.ResourceVersion))
+		Expect(getIncident(ctx, name).ResourceVersion).To(Equal(incident.ResourceVersion))
+
+		condition, requeueAfter, err := s.execute(ctx, incident, decision)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(requeueAfter).To(BeZero())
+		Expect(condition).To(And(HaveField("Status", metav1.ConditionFalse),
+			HaveField("Reason", v1alpha1.ReasonUnquarantined), HaveField("Message", incidentDeleted)))
+		Expect(getNode(ctx, name).Spec.Unschedulable).To(BeFalse())
+
+		Expect(recordChanged(incident, decision, condition)).To(BeTrue())
+		Expect(s.persistCondition(ctx, incident, decision, condition)).To(Succeed())
+		recorded := expectQuarantined(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonUnquarantined)
+		Expect(recorded.Status.Quarantine).To(BeNil())
+		Expect(recorded.Finalizers).To(ContainElement(v1alpha1.QuarantineFinalizer),
+			"the record of the release comes before the removal")
+
+		s.mustPass(ctx, name)
+		expectGone(ctx, name)
+	})
 })

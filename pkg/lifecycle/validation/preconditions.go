@@ -1,9 +1,7 @@
 package validation
 
 // This file is step 1 of a pass: the preconditions of a ValidationRequest. A request starts only when no other request
-// runs on its nodes. It ports classifyPendingNodes of validationrequest_controller.go of the lifecycle-manager of
-// NVSentinel, and its check of the active request of a node. An in-memory claim takes the place of the
-// active-validation-request annotation of the node.
+// runs on its nodes. An in-memory claim takes the place of the active-validation-request annotation of the node.
 
 import (
 	"context"
@@ -21,9 +19,11 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// checkPreconditions reports whether the pass goes on to step 2. A deleted request gets no pass: the garbage collector
-// deletes its test resources. A Pending request waits, with no timeout, while another request holds one of its nodes.
-// The end or the deletion of that request queues it again.
+// checkPreconditions is step 1. It reports whether the pass goes on to step 2. A deleted request gets no pass: the
+// garbage collector deletes its test resources. A Pending request waits, with no timeout, while another request holds
+// one of its nodes. The end or the deletion of that request queues it again.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.Reconcile
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.reconcilePending
 func (r *Reconciler) checkPreconditions(ctx context.Context, validationRequest *v1alpha1.ValidationRequest) (bool,
 	error) {
 	if !validationRequest.DeletionTimestamp.IsZero() {
@@ -45,6 +45,7 @@ func (r *Reconciler) checkPreconditions(ctx context.Context, validationRequest *
 }
 
 // nodesHeld reports whether another request runs on one of nodes, the nodes of the request that exist.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_nodes.go: ValidationRequestReconciler.addToSessionAndCheckEligibility
 func (r *Reconciler) nodesHeld(ctx context.Context, validationRequest *v1alpha1.ValidationRequest,
 	nodes map[string]bool) (bool, error) {
 	holder, err := r.nodeHolder(ctx, validationRequest, nodes)
@@ -58,7 +59,9 @@ func (r *Reconciler) nodesHeld(ctx context.Context, validationRequest *v1alpha1.
 	return true, nil
 }
 
-// classifyPendingNodes splits the target nodes of the request into the nodes that exist and the deleted nodes.
+// classifyPendingNodes splits the target nodes of the request into the nodes that exist and the deleted nodes. It
+// writes no validation-session annotation, and it does not check the readiness criteria.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.classifyPendingNodes
 func (r *Reconciler) classifyPendingNodes(ctx context.Context,
 	validationRequest *v1alpha1.ValidationRequest) (existingNodes map[string]bool, deletedNodes []string, err error) {
 	nodes := validationRequest.TargetNodeNames()
@@ -126,6 +129,7 @@ func holdsNode(other *v1alpha1.ValidationRequest, claimed types.UID) bool {
 }
 
 // claim records that the request runs on its nodes.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_nodes.go: ValidationRequestReconciler.setActiveValidationRequest
 func (r *Reconciler) claim(validationRequest *v1alpha1.ValidationRequest) {
 	r.claimsMu.Lock()
 	defer r.claimsMu.Unlock()
@@ -143,7 +147,9 @@ func (r *Reconciler) claimOf(node string) types.UID {
 	return r.claims[node]
 }
 
-// fetchDeletedNodes returns the nodes of the test group g that no longer exist.
+// fetchDeletedNodes returns the nodes of the test group g that no longer exist. It does not check the readiness
+// criteria.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_nodes.go: ValidationRequestReconciler.fetchDeletedAndNotReadyNodes
 func (r *Reconciler) fetchDeletedNodes(ctx context.Context, g *v1alpha1.TestGroupStatus) ([]string, error) {
 	var deletedNodes []string
 

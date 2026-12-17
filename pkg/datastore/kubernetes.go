@@ -10,6 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -30,6 +31,7 @@ const (
 
 // kubernetesStore keeps the Incidents as Incident objects. It reads them from the informer cache of the manager, which
 // the source of the store starts, and writes their status to the API server.
+// NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore
 type kubernetesStore struct {
 	cache  cache.Cache
 	client client.Client
@@ -43,11 +45,13 @@ func NewKubernetesStore(c cache.Cache, cl client.Client) IncidentStore {
 
 // Source watches the Incident objects: it sends a request for each Incident when the informer starts, and at each
 // change.
+// NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.Watch
 func (s *kubernetesStore) Source() source.Source {
 	return source.Kind(s.cache, &v1alpha1.Incident{}, &handler.TypedEnqueueRequestForObject[*v1alpha1.Incident]{})
 }
 
 // Get reads the Incident from the cache.
+// NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.View
 func (s *kubernetesStore) Get(ctx context.Context, name string) (*v1alpha1.Incident, error) {
 	incident := &v1alpha1.Incident{}
 
@@ -67,49 +71,40 @@ func (s *kubernetesStore) Get(ctx context.Context, name string) (*v1alpha1.Incid
 // server-side apply. The apply has no resourceVersion, so it does not conflict with a write of the spec or of another
 // stage. The conditions are a list map by type, so the conditions of the other stages stay. The UID in the apply makes
 // it fail on another object with the same name.
+// NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.RecordQuarantine
 func (s *kubernetesStore) RecordQuarantine(
 	ctx context.Context, incident *v1alpha1.Incident, quarantine *v1alpha1.QuarantineStatus,
 	condition metav1.Condition,
 ) error {
-	return s.applyStatus(ctx, incident, quarantineFieldOwner, &v1alpha1.IncidentStatus{
-		Conditions: []metav1.Condition{condition},
-		Quarantine: quarantine,
-	})
+	return s.applyStatus(ctx, incident, quarantineFieldOwner, &v1alpha1.IncidentStatus{Quarantine: quarantine},
+		condition)
 }
 
 // RecordDrain applies the drain section and the condition Drained, as RecordQuarantine does.
+// NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.RecordDrain
 func (s *kubernetesStore) RecordDrain(
 	ctx context.Context, incident *v1alpha1.Incident, drain *v1alpha1.DrainStatus, condition metav1.Condition,
 ) error {
-	return s.applyStatus(ctx, incident, drainFieldOwner, &v1alpha1.IncidentStatus{
-		Conditions: []metav1.Condition{condition},
-		Drain:      drain,
-	})
+	return s.applyStatus(ctx, incident, drainFieldOwner, &v1alpha1.IncidentStatus{Drain: drain}, condition)
 }
 
 // RecordRemediation applies the remediation section and the condition Remediated, as RecordQuarantine does.
+// NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.RecordRemediation
 func (s *kubernetesStore) RecordRemediation(
 	ctx context.Context, incident *v1alpha1.Incident, remediation *v1alpha1.RemediationStatus,
 	condition metav1.Condition,
 ) error {
-	return s.applyStatus(ctx, incident, remediationFieldOwner, &v1alpha1.IncidentStatus{
-		Conditions:  []metav1.Condition{condition},
-		Remediation: remediation,
-	})
+	return s.applyStatus(ctx, incident, remediationFieldOwner, &v1alpha1.IncidentStatus{Remediation: remediation},
+		condition)
 }
 
-// RecordRevalidation applies the revalidation section and the condition Revalidated, as RecordQuarantine does. A
-// condition with no type stays out of the apply. The apply then removes a condition that the stage applied before.
+// RecordRevalidation applies the revalidation section and the condition Revalidated, as RecordQuarantine does.
 func (s *kubernetesStore) RecordRevalidation(
 	ctx context.Context, incident *v1alpha1.Incident, revalidation *v1alpha1.RevalidationStatus,
 	condition metav1.Condition,
 ) error {
-	section := &v1alpha1.IncidentStatus{Revalidation: revalidation}
-	if condition.Type != "" {
-		section.Conditions = []metav1.Condition{condition}
-	}
-
-	return s.applyStatus(ctx, incident, revalidationFieldOwner, section)
+	return s.applyStatus(ctx, incident, revalidationFieldOwner, &v1alpha1.IncidentStatus{Revalidation: revalidation},
+		condition)
 }
 
 // SetQuarantineFinalizer adds the finalizer of the quarantine stage to the Incident, or removes it, with a server-side
@@ -178,15 +173,30 @@ func (s *kubernetesStore) gone(ctx context.Context, incident *v1alpha1.Incident)
 	return current.UID != incident.UID, nil
 }
 
-// applyStatus applies the fields of status that one stage owns, with the field manager of the stage. It does not
-// retry: the controller of the stage runs the pass again after an error.
+// applyStatus applies section and condition, the fields of the status that one stage owns, with the field manager of
+// the stage, and logs the record. A condition with no type stays out of the apply: the apply then removes a condition
+// that the stage applied before. It does not retry: the controller of the stage runs the pass again after an error.
+// NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.writeSection
 func (s *kubernetesStore) applyStatus(
 	ctx context.Context, incident *v1alpha1.Incident, fieldOwner string, section *v1alpha1.IncidentStatus,
+	condition metav1.Condition,
 ) error {
+	if condition.Type != "" {
+		section.Conditions = []metav1.Condition{condition}
+	}
+
 	if err := kubeclient.ApplyStatus(ctx, s.client, incident, section, fieldOwner, false); err != nil {
 		return fmt.Errorf("failed to record the status of the %s stage in Incident %s: %w", fieldOwner, incident.Name,
 			err)
 	}
+
+	keysAndValues := []any{"node", incident.Name, "stage", fieldOwner}
+	for _, condition := range section.Conditions {
+		keysAndValues = append(keysAndValues, "condition", condition.Type, "status", condition.Status,
+			"reason", condition.Reason, "message", condition.Message)
+	}
+
+	klog.FromContext(ctx).V(2).Info("Recorded the stage", keysAndValues...)
 
 	return nil
 }

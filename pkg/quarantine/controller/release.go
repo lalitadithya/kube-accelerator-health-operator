@@ -1,10 +1,9 @@
 package controller
 
-// This file releases the quarantine of a resolved Incident, and of a deleted Incident. It ports step 3 of the pass of
-// fault-quarantine in Kubernetes mode (releaseClearedFaults in nodestore_loop.go), with performUncordon and
-// prepareUncordonParams. In NVSentinel, the lifecycle-manager lifts the quarantine of a node after its validation. Here
-// the quarantine stage lifts it, when the condition Revalidated of the revalidation stage allows it. The stage reads no
-// ValidationRequest. Step 2 decides the release (decideRelease), and step 4 lifts it from the Node (unquarantine).
+// This file releases the quarantine of a resolved Incident, and of a deleted Incident. In NVSentinel, the
+// lifecycle-manager lifts the quarantine of a node after its validation. Here the quarantine stage lifts it, when the
+// condition Revalidated of the revalidation stage allows it. The stage reads no ValidationRequest. Step 2 decides the
+// release (decideRelease), and step 4 lifts it from the Node (unquarantine).
 
 import (
 	"context"
@@ -31,7 +30,7 @@ const (
 	releaseHold
 )
 
-// incidentDeleted is the message of the condition Quarantined after the deletion step.
+// incidentDeleted is the message of the condition Quarantined after the release of a deleted Incident.
 const incidentDeleted = "The Incident is deleted: the stage lifted the quarantine"
 
 // decideRelease decides the release of the quarantine of a resolved Incident from the condition Revalidated, which the
@@ -74,29 +73,34 @@ func decideRelease(incident *v1alpha1.Incident) (releaseStep, string) {
 	}
 }
 
-// releaseDecision returns the decision for a resolved Incident whose quarantine holds, on node. The release lifts the
-// quarantine. A pause or a hold keeps the quarantine, and records why. The circuit breakers stop each of them, as
-// releaseClearedFaults of fault-quarantine does.
-func releaseDecision(incident *v1alpha1.Incident, node *v1.Node) *decision {
-	step, message := decideRelease(incident)
+// heldCondition returns the condition Quarantined of a quarantine that holds and does not change. That is the pause or
+// the hold of a resolved Incident (see decideRelease), or the resume of a pause when a failure opens again. For a
+// repair, it is the current condition. It also reports whether the circuit breakers stop the condition. They stop a
+// pause, a hold and a resume, as releaseClearedFaults of fault-quarantine does, and never a repair.
+func heldCondition(incident *v1alpha1.Incident) (metav1.Condition, bool) {
+	conditions := incident.Status.Conditions
 
-	switch step {
-	case releasePause:
-		return &decision{node: node, gated: true, target: record{Section: incident.Status.Quarantine,
-			Condition: quarantineCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonPaused, message)}}
-	case releaseHold:
-		return &decision{node: node, gated: true, target: record{Section: incident.Status.Quarantine,
-			Condition: quarantineCondition(incident, metav1.ConditionTrue, v1alpha1.ReasonSucceeded, message)}}
-	case releaseNow:
-		// The code after the switch lifts the quarantine.
+	if v1alpha1.IncidentResolved(&incident.Spec) {
+		step, message := decideRelease(incident)
+		if step == releaseHold {
+			return quarantineCondition(incident, metav1.ConditionTrue, v1alpha1.ReasonSucceeded, message), true
+		}
+
+		return quarantineCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonPaused, message), true
 	}
 
-	return &decision{node: node, gated: true, release: true, target: record{
-		Condition: quarantineCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonUnquarantined, message)}}
+	if meta.IsStatusConditionFalse(conditions, v1alpha1.ConditionQuarantined) {
+		return quarantineCondition(incident, metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
+			"A failure of the node is open again: the quarantine holds"), true
+	}
+
+	return *meta.FindStatusCondition(conditions, v1alpha1.ConditionQuarantined), false
 }
 
 // unquarantine lifts the quarantine q from node, and keeps the cordon and the taints that the node had before the
 // quarantine. A nil q lifts nothing.
+// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.releaseClearedFaults
+// NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.performUncordon
 func (r *Reconciler) unquarantine(ctx context.Context, node *v1.Node, q *v1alpha1.QuarantineStatus) error {
 	if q == nil {
 		return nil
@@ -122,8 +126,9 @@ func released(incident *v1alpha1.Incident) bool {
 }
 
 // unquarantineNode removes from node what the quarantine q applied: its labels, and the taints and the cordon that the
-// node did not have before. node is the Node of an UpdateNode mutator. It ports UnQuarantineNodeAndRemoveAnnotations
-// of fault-quarantine.
+// node did not have before. node is the Node of an UpdateNode mutator. It removes no annotation, because the status of
+// the Incident holds the record.
+// NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.UnQuarantineNodeAndRemoveAnnotations
 func unquarantineNode(ctx context.Context, node *v1.Node, q *v1alpha1.QuarantineStatus) error {
 	taintsToBeRemoved, labelsToRemove, isUnCordon := prepareUncordonParams(q)
 
@@ -143,6 +148,7 @@ func unquarantineNode(ctx context.Context, node *v1.Node, q *v1alpha1.Quarantine
 // prepareUncordonParams returns what the release removes from the Node: the taints of q without PreExisting, the keys
 // of the labels of q, and whether to uncordon the node. The release uncordons a node that q cordoned and that had no
 // cordon before.
+// NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.prepareUncordonParams
 func prepareUncordonParams(q *v1alpha1.QuarantineStatus) (taintsToBeRemoved []v1alpha1.AppliedTaint,
 	labelsToRemove []string, isUnCordon bool) {
 	for _, t := range q.Taints {
@@ -160,6 +166,7 @@ func prepareUncordonParams(q *v1alpha1.QuarantineStatus) (taintsToBeRemoved []v1
 	return taintsToBeRemoved, labelsToRemove, q.Cordoned && !q.CordonPreExisting
 }
 
+// NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.removeTaints
 func removeTaints(ctx context.Context, node *v1.Node, taints []v1alpha1.AppliedTaint, nodename string) {
 	logger := klog.FromContext(ctx)
 
@@ -195,6 +202,7 @@ func removeTaints(ctx context.Context, node *v1.Node, taints []v1alpha1.AppliedT
 	removeNodeTaints(node, taintsToActuallyRemove)
 }
 
+// NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.removeNodeTaints
 func removeNodeTaints(node *v1.Node, taintsToRemove []v1alpha1.AppliedTaint) {
 	taintsToRemoveMap := make(map[v1alpha1.AppliedTaint]bool, len(taintsToRemove))
 	for _, taint := range taintsToRemove {
@@ -212,12 +220,14 @@ func removeNodeTaints(node *v1.Node, taintsToRemove []v1alpha1.AppliedTaint) {
 	node.Spec.Taints = newTaints
 }
 
+// NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.handleUncordon
 func handleUncordon(ctx context.Context, node *v1.Node, nodename string) {
 	klog.FromContext(ctx).V(2).Info("Uncordoning node", "node", nodename)
 
 	node.Spec.Unschedulable = false
 }
 
+// NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.removeLabels
 func removeLabels(ctx context.Context, node *v1.Node, labelKeys []string, nodename string) {
 	if len(labelKeys) == 0 {
 		return

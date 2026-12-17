@@ -24,8 +24,9 @@ import (
 )
 
 // SecureServingOptions are the options of the gRPC listener. Some are the
-// flags of the secure port of kube-apiserver. The others are the connection
-// options of the deployment platform connector of NVSentinel.
+// flags of the secure port of kube-apiserver.
+// NVSentinel: platform-connectors/pkg/central/config.go: Options
+// NVSentinel: platform-connectors/pkg/central/config.go: settings
 type SecureServingOptions struct {
 	// BindAddress is the IP address that the gRPC server listens on. An
 	// unspecified address (0.0.0.0 or ::) listens on all interfaces.
@@ -96,6 +97,7 @@ func (s *SecureServingOptions) AddFlags(fs *pflag.FlagSet) {
 			"Insecure values: "+strings.Join(cliflag.InsecureTLSCipherNames(), ", ")+".")
 	fs.StringVar(&s.MinTLSVersion, "tls-min-version", s.MinTLSVersion,
 		"The minimum TLS version of the server. Possible values: "+strings.Join(cliflag.TLSPossibleVersions(), ", "))
+	// NVSentinel: platform-connectors/main.go: parseFlags
 	fs.BoolVar(&s.InsecureDevelopmentMode, "tls-insecure-development-mode", s.InsecureDevelopmentMode,
 		"Serve the incident gRPC API in plaintext. Never use this outside development.")
 	fs.DurationVar(&s.MaxConnectionAge, "max-connection-age", s.MaxConnectionAge,
@@ -134,6 +136,7 @@ func (s *SecureServingOptions) validateTLS() []error {
 		errs = append(errs, errors.New("--tls-cert-file and --tls-private-key-file must be set together"))
 	}
 
+	// NVSentinel: platform-connectors/pkg/central/role.go: New
 	if s.CertFile == "" && !s.InsecureDevelopmentMode {
 		errs = append(errs, errors.New("--tls-cert-file is required unless --tls-insecure-development-mode is set: "+
 			"the caller token crosses the pod network"))
@@ -152,6 +155,9 @@ func (s *SecureServingOptions) validateTLS() []error {
 
 // validateConnections checks the lifetimes and the buffer sizes of the
 // connections.
+// NVSentinel: platform-connectors/pkg/central/config.go: settingsFromConfig
+// NVSentinel: platform-connectors/pkg/central/config.go: positiveInt
+// NVSentinel: platform-connectors/pkg/central/config.go: positiveDuration
 func (s *SecureServingOptions) validateConnections() []error {
 	var errs []error
 
@@ -185,6 +191,8 @@ func (s *SecureServingOptions) validateConnections() []error {
 // ApplyTo binds the listener and fills in config: the connection lifetimes,
 // the buffers and the TLS credentials. It loads the certificate now, so that a
 // bad certificate stops the start, and not the first handshake.
+// NVSentinel: platform-connectors/pkg/central/role.go: role.Server
+// NVSentinel: platform-connectors/pkg/central/role.go: role.serverOptions
 func (s *SecureServingOptions) ApplyTo(ctx context.Context, config **server.SecureServingInfo) error {
 	if s == nil {
 		return nil
@@ -228,6 +236,8 @@ func (s *SecureServingOptions) ApplyTo(ctx context.Context, config **server.Secu
 // last pair that parsed, so a rotation in steps, such as a delete and then a
 // write, does not stop them. The watcher reads the files again on each file
 // event, and on a periodic poll.
+// NVSentinel: platform-connectors/pkg/central/tls.go: newCertWatcher
+// NVSentinel: platform-connectors/pkg/central/role.go: role.Server
 func (s *SecureServingOptions) applyTLS(info *server.SecureServingInfo) error {
 	cipherSuites, err := cliflag.TLSCipherSuites(s.CipherSuites)
 	if err != nil {

@@ -7,6 +7,8 @@
 // kubernetes-object-monitor binds resource, and fault-quarantine binds node.
 package celfields
 
+// NVSentinel: commons/pkg/celfields/fields.go
+
 import (
 	"slices"
 
@@ -30,6 +32,7 @@ import (
 // size(resource). The caller must then cache the whole object, because a
 // cache with only some of the fields that the expression reads changes the
 // results.
+// NVSentinel: commons/pkg/celfields/fields.go: FieldPaths
 func FieldPaths(compiled *cel.Ast, objectVar string) (fieldPaths [][]string, isComplete bool) {
 	if compiled == nil || compiled.NativeRep() == nil {
 		return nil, false
@@ -46,6 +49,7 @@ func FieldPaths(compiled *cel.Ast, objectVar string) (fieldPaths [][]string, isC
 // walkExpression walks compiled, and returns the walker with what it read.
 // lookupFunc is empty when the environment of the caller has no lookup
 // function. Then no call roots a chain that the cache can serve.
+// NVSentinel: commons/pkg/celfields/fields.go: walkExpression
 func walkExpression(compiled *cel.Ast, objectVar, lookupFunc string) *fieldWalker {
 	w := &fieldWalker{objectVar: objectVar, lookupFunc: lookupFunc, ok: true}
 	w.walk(compiled.NativeRep().Expr())
@@ -54,6 +58,7 @@ func walkExpression(compiled *cel.Ast, objectVar, lookupFunc string) *fieldWalke
 }
 
 // sortedUniquePaths sorts paths, and drops the duplicates.
+// NVSentinel: commons/pkg/celfields/fields.go: sortedUniquePaths
 func sortedUniquePaths(paths [][]string) [][]string {
 	slices.SortFunc(paths, slices.Compare)
 
@@ -64,6 +69,7 @@ func sortedUniquePaths(paths [][]string) [][]string {
 // object variable, and from the objects that lookup() returns. shadowed counts
 // the comprehension bindings in scope that have the name of the object
 // variable. So the walker does not read such a binding as the object.
+// NVSentinel: commons/pkg/celfields/fields.go: fieldWalker
 type fieldWalker struct {
 	objectVar        string
 	lookupFunc       string
@@ -73,6 +79,7 @@ type fieldWalker struct {
 	ok               bool
 }
 
+// NVSentinel: commons/pkg/celfields/fields.go: fieldWalker.walk
 func (w *fieldWalker) walk(e ast.Expr) {
 	if e == nil || !w.ok {
 		return
@@ -93,6 +100,7 @@ func (w *fieldWalker) walk(e ast.Expr) {
 // the cache can hold. That root is the object variable, or a lookup() call that
 // names its apiVersion and kind with string literals. It reports whether e was
 // such a chain.
+// NVSentinel: commons/pkg/celfields/fields.go: fieldWalker.recordChain
 func (w *fieldWalker) recordChain(e ast.Expr) bool {
 	base, path, _ := w.resolveChain(e)
 
@@ -106,6 +114,7 @@ func (w *fieldWalker) recordChain(e ast.Expr) bool {
 // cache prunes only maps. An absent key raises `no such key`, so a rule reads
 // an optional label behind an `in` guard. Without this case, each guard keeps
 // the whole map in the cache.
+// NVSentinel: commons/pkg/celfields/fields.go: fieldWalker.recordMembership
 func (w *fieldWalker) recordMembership(e ast.Expr) bool {
 	if e.Kind() != ast.CallKind {
 		return false
@@ -136,6 +145,7 @@ func (w *fieldWalker) recordMembership(e ast.Expr) bool {
 // record adds path to the reads of base, the root of the chain. chain is the
 // expression of the path: its computed index keys are reads too. It reports
 // whether base is an object that the cache can hold.
+// NVSentinel: commons/pkg/celfields/fields.go: fieldWalker.record
 func (w *fieldWalker) record(base ast.Expr, path []string, chain ast.Expr) bool {
 	switch {
 	case base == nil:
@@ -169,6 +179,7 @@ func (w *fieldWalker) record(base ast.Expr, path []string, chain ast.Expr) bool 
 
 // isObjectVar reports whether base is the object variable, and not a
 // comprehension binding that shadows its name.
+// NVSentinel: commons/pkg/celfields/fields.go: fieldWalker.isObjectVar
 func (w *fieldWalker) isObjectVar(base ast.Expr) bool {
 	return base.Kind() == ast.IdentKind && base.AsIdent() == w.objectVar && w.shadowed == 0
 }
@@ -177,6 +188,7 @@ func (w *fieldWalker) isObjectVar(base ast.Expr) bool {
 // skips a call with a computed apiVersion or kind. The GVK of such a call is
 // not known before the expression runs, so the call reads the API, not the
 // cache.
+// NVSentinel: commons/pkg/celfields/fields.go: fieldWalker.recordLookup
 func (w *fieldWalker) recordLookup(call ast.CallExpr, path []string) {
 	apiVersion, versionOK := stringLiteral(call.Args()[0])
 	kind, kindOK := stringLiteral(call.Args()[1])
@@ -192,6 +204,7 @@ func (w *fieldWalker) recordLookup(call ast.CallExpr, path []string) {
 	})
 }
 
+// NVSentinel: commons/pkg/celfields/fields.go: fieldWalker.walkChildren
 func (w *fieldWalker) walkChildren(e ast.Expr) {
 	switch e.Kind() {
 	case ast.SelectKind:
@@ -212,6 +225,7 @@ func (w *fieldWalker) walkChildren(e ast.Expr) {
 	}
 }
 
+// NVSentinel: commons/pkg/celfields/fields.go: fieldWalker.walkCall
 func (w *fieldWalker) walkCall(call ast.CallExpr) {
 	if call.IsMemberFunction() {
 		w.walk(call.Target())
@@ -222,6 +236,7 @@ func (w *fieldWalker) walkCall(call ast.CallExpr) {
 	}
 }
 
+// NVSentinel: commons/pkg/celfields/fields.go: fieldWalker.walkMapEntries
 func (w *fieldWalker) walkMapEntries(entries []ast.EntryExpr) {
 	for _, entry := range entries {
 		mapEntry := entry.AsMapEntry()
@@ -230,6 +245,7 @@ func (w *fieldWalker) walkMapEntries(entries []ast.EntryExpr) {
 	}
 }
 
+// NVSentinel: commons/pkg/celfields/fields.go: fieldWalker.walkStructFields
 func (w *fieldWalker) walkStructFields(fields []ast.EntryExpr) {
 	for _, field := range fields {
 		w.walk(field.AsStructField().Value())
@@ -240,6 +256,7 @@ func (w *fieldWalker) walkStructFields(fields []ast.EntryExpr) {
 // iteration range and the start value of the accumulator are in the outer
 // scope. The loop body sees the iteration and accumulator variables, and the
 // result sees only the accumulator.
+// NVSentinel: commons/pkg/celfields/fields.go: fieldWalker.walkComprehension
 func (w *fieldWalker) walkComprehension(c ast.ComprehensionExpr) {
 	w.walk(c.IterRange())
 	w.walk(c.AccuInit())
@@ -268,6 +285,7 @@ func (w *fieldWalker) walkComprehension(c ast.ComprehensionExpr) {
 // walkIndexKeys walks the key expressions of the index operations in a
 // recorded chain. The chain covers the values, but a computed key such as
 // metadata.labels[resource.spec.nodeName] also reads the object.
+// NVSentinel: commons/pkg/celfields/fields.go: fieldWalker.walkIndexKeys
 func (w *fieldWalker) walkIndexKeys(e ast.Expr) {
 	for w.ok {
 		switch e.Kind() {
@@ -294,6 +312,7 @@ func (w *fieldWalker) walkIndexKeys(e ast.Expr) {
 // when e is not a chain. exact is false when a computed index cuts the path
 // short. The cache then keeps the whole subtree at path, so the reads under it
 // need no longer path.
+// NVSentinel: commons/pkg/celfields/fields.go: fieldWalker.resolveChain
 func (w *fieldWalker) resolveChain(e ast.Expr) (base ast.Expr, path []string, exact bool) {
 	switch e.Kind() {
 	case ast.IdentKind:
@@ -316,6 +335,7 @@ func (w *fieldWalker) resolveChain(e ast.Expr) (base ast.Expr, path []string, ex
 	return nil, nil, false
 }
 
+// NVSentinel: commons/pkg/celfields/fields.go: fieldWalker.resolveSelectChain
 func (w *fieldWalker) resolveSelectChain(selectExpr ast.SelectExpr) (base ast.Expr, path []string, exact bool) {
 	base, path, exact = w.resolveChain(selectExpr.Operand())
 	if base == nil || !exact {
@@ -325,6 +345,7 @@ func (w *fieldWalker) resolveSelectChain(selectExpr ast.SelectExpr) (base ast.Ex
 	return base, append(path, selectExpr.FieldName()), true
 }
 
+// NVSentinel: commons/pkg/celfields/fields.go: fieldWalker.resolveIndexChain
 func (w *fieldWalker) resolveIndexChain(call ast.CallExpr) (base ast.Expr, path []string, exact bool) {
 	base, path, exact = w.resolveChain(call.Args()[0])
 	if base == nil || !exact {
@@ -341,6 +362,7 @@ func (w *fieldWalker) resolveIndexChain(call ast.CallExpr) (base ast.Expr, path 
 
 // pushBinding enters a comprehension binding. A binding with the name of the
 // object variable shadows the variable while the binding is in scope.
+// NVSentinel: commons/pkg/celfields/fields.go: fieldWalker.pushBinding
 func (w *fieldWalker) pushBinding(name string) {
 	if name == w.objectVar {
 		w.shadowed++
@@ -348,12 +370,14 @@ func (w *fieldWalker) pushBinding(name string) {
 }
 
 // popBinding leaves a binding that pushBinding entered.
+// NVSentinel: commons/pkg/celfields/fields.go: fieldWalker.popBinding
 func (w *fieldWalker) popBinding(name string) {
 	if name == w.objectVar {
 		w.shadowed--
 	}
 }
 
+// NVSentinel: commons/pkg/celfields/fields.go: isIndexCall
 func isIndexCall(call ast.CallExpr) bool {
 	return call.FunctionName() == operators.Index && !call.IsMemberFunction() && len(call.Args()) == 2
 }
@@ -361,6 +385,7 @@ func isIndexCall(call ast.CallExpr) bool {
 // isInCall reports whether call is the membership test `<key> in <container>`.
 // The parser gives operators.In. isInCall also accepts operators.OldIn, for an
 // AST from an older parser.
+// NVSentinel: commons/pkg/celfields/fields.go: isInCall
 func isInCall(call ast.CallExpr) bool {
 	name := call.FunctionName()
 	if name != operators.In && name != operators.OldIn {
@@ -370,6 +395,7 @@ func isInCall(call ast.CallExpr) bool {
 	return !call.IsMemberFunction() && len(call.Args()) == 2
 }
 
+// NVSentinel: commons/pkg/celfields/fields.go: fieldWalker.isLookupCall
 func (w *fieldWalker) isLookupCall(e ast.Expr) bool {
 	if w.lookupFunc == "" || e.Kind() != ast.CallKind {
 		return false
@@ -380,6 +406,7 @@ func (w *fieldWalker) isLookupCall(e ast.Expr) bool {
 	return call.FunctionName() == w.lookupFunc && !call.IsMemberFunction() && len(call.Args()) == lookupArgs
 }
 
+// NVSentinel: commons/pkg/celfields/fields.go: stringLiteral
 func stringLiteral(e ast.Expr) (string, bool) {
 	if e.Kind() != ast.LiteralKind {
 		return "", false

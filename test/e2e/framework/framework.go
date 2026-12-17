@@ -40,14 +40,16 @@ const (
 	// FieldOwner is the field manager of the writes of the tests.
 	FieldOwner = "e2e"
 
-	// Timeout is the longest wait for a result, as EventuallyWaitTimeout of NVSentinel.
+	// Timeout is the longest wait for a result.
+	// NVSentinel: tests/helpers/kube.go: EventuallyWaitTimeout
 	Timeout = 10 * time.Minute
 
 	// Interval is the time between two checks of a wait.
+	// NVSentinel: tests/helpers/kube.go: WaitInterval
 	Interval = 2 * time.Second
 
-	// NeverTimeout is the time that a check waits for a result that must not occur, as NeverWaitTimeout of
-	// NVSentinel.
+	// NeverTimeout is the time that a check waits for a result that must not occur.
+	// NVSentinel: tests/helpers/kube.go: NeverWaitTimeout
 	NeverTimeout = 15 * time.Second
 
 	// KWOKNodesEnv is the environment variable with the number of KWOK nodes, as in the Tiltfile. The default is
@@ -150,7 +152,7 @@ func Setup(ctx context.Context) *Framework {
 
 	f, err := New()
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	ginkgo.DeferCleanup(f.Close)
+	ginkgo.DeferCleanup(f.Router.Close)
 
 	gomega.Expect(f.Check(ctx)).To(gomega.Succeed())
 
@@ -197,11 +199,6 @@ func (f *Framework) deleteBreakerStates(ctx context.Context) error {
 	}
 
 	return nil
-}
-
-// Close stops the connection to the router.
-func (f *Framework) Close() {
-	f.Router.Close()
 }
 
 // Check returns an error when the cluster does not have what the tests need: the controllers of the chart, and KWOK.

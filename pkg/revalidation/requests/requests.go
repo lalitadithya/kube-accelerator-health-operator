@@ -15,12 +15,13 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // State is the state of a ValidationRequest of a revalidation.
+// NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRState
 type State string
 
+// NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRStateNotFound
 const (
 	StateNotFound   State = "NotFound"
 	StateInProgress State = "InProgress"
@@ -35,6 +36,7 @@ const maxReportedResults = 5
 const fieldManager = "revalidation"
 
 // Client creates the ValidationRequests of the revalidations and reads them.
+// NVSentinel: fault-quarantine/pkg/validation/validation.go: ValidationClient
 type Client struct {
 	client client.Client // the client of the manager, which reads from the cache
 	reader client.Reader // reads the API server
@@ -47,18 +49,12 @@ func NewClient(c client.Client, reader client.Reader, scheme *runtime.Scheme) *C
 	return &Client{client: c, reader: reader, scheme: scheme}
 }
 
-// Name returns the name of the ValidationRequest that validates the node of the Incident named incident. It is the
-// name of the RemediationRequest, as in the design document: a remediation and its revalidation are one attempt
-// ([stage.RequestName]).
-func Name(incident string) string {
-	return stage.RequestName(incident)
-}
-
 // Create creates the ValidationRequest named name, which runs tests on the node of incident with the trigger
-// Revalidation, with a server-side apply. It ports CreateValidationRequest of fault-quarantine. The Incident controls
-// the request in place of the Node: the request goes with the Incident, and a change of the request queues the
-// Incident. A request with the name that the Incident controls counts as created. When another object holds the name,
-// Create returns an error that [kubeclient.IsCollision] reports.
+// Revalidation, with a server-side apply. The Incident controls the request in place of the Node: the request goes
+// with the Incident, and a change of the request queues the Incident. A request with the name that the Incident
+// controls counts as created. When another object holds the name, Create returns an error that [kubeclient.IsCollision]
+// reports.
+// NVSentinel: fault-quarantine/pkg/validation/validation.go: ValidationClient.CreateValidationRequest
 func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, name string,
 	tests []string) (*v1alpha1.ValidationRequest, error) {
 	request := &v1alpha1.ValidationRequest{
@@ -88,6 +84,7 @@ func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, name s
 // request that does not exist, or that incident does not control, is StateNotFound: the revalidation stage creates it
 // again. State returns any other read error, because the error says nothing about the request. A request that
 // succeeded but skipped the node, because the node no longer exists, tested nothing: it gives StateFailed.
+// NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRStatusChecker.GetCRState
 func (c *Client) State(ctx context.Context, incident *v1alpha1.Incident, name string) (State, string, error) {
 	request, err := c.Get(ctx, name)
 	if err != nil {

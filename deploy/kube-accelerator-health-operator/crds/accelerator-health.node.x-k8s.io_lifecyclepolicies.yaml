@@ -35,9 +35,7 @@ spec:
           matches, the trigger runs no test. A rule with no `gangDiscovery`
           coordinates no gang, and a rule with no `schedulingGate` removes no gate.
 
-          It holds the lifecycle rules of the design document. It ports the new node
-          validation of lifecycle-manager of NVSentinel, and the gang coordination of
-          its preflight.
+          It holds the lifecycle rules of the design document.
         properties:
           apiVersion:
             description: |-
@@ -149,8 +147,7 @@ spec:
                         timeout:
                           description: |-
                             Timeout is how long the tests of a pod wait for the start of the other
-                            pods of its gang, from 1m to 1h. It is the gang coordination timeout of
-                            the preflight of NVSentinel.
+                            pods of its gang, from 1m to 1h.
                           type: string
                           x-kubernetes-validations:
                           - message: must be from 1m to 1h

@@ -160,6 +160,7 @@ func (f *Framework) DeleteTestPolicies(ctx context.Context) error {
 
 // RestartControllers restarts the Deployments, as kubectl rollout restart does. It waits until each rollout ends, and
 // a new pod leads: [Framework.WaitForLeader].
+// NVSentinel: tests/helpers/kube.go: RestartDeployment
 func (f *Framework) RestartControllers(ctx context.Context, names ...string) error {
 	now := time.Now().Format(time.RFC3339Nano)
 
@@ -186,10 +187,11 @@ func (f *Framework) RestartControllers(ctx context.Context, names ...string) err
 	return nil
 }
 
-// ScaleController sets the replicas of the Deployment of a controller, as ScaleDeployment of NVSentinel, and returns
+// ScaleController sets the replicas of the Deployment of a controller, and returns
 // the replicas before the change. For 0 replicas, it waits until the Deployment has no pod, so that no pass of the
 // controller runs after it returns. Else it waits until the rollout ends and a pod leads. After the change, it
 // returns the earlier replicas also with an error, so that the caller can restore them.
+// NVSentinel: tests/helpers/kube.go: ScaleDeployment
 func (f *Framework) ScaleController(ctx context.Context, name string, replicas int32) (int32, error) {
 	deployments := f.Clientset.AppsV1().Deployments(Namespace)
 
@@ -287,6 +289,7 @@ func (f *Framework) deploymentPods(ctx context.Context, name string) (metav1.Lis
 
 // WaitForRollout waits until the Deployment runs only ready pods of its latest template, as kubectl rollout status
 // does.
+// NVSentinel: tests/helpers/kube.go: WaitForDeploymentRollout
 func (f *Framework) WaitForRollout(ctx context.Context, name string) error {
 	return f.poll(ctx, Timeout, func() (bool, error) {
 		deployment, err := f.Clientset.AppsV1().Deployments(Namespace).Get(ctx, name, getOptions)
@@ -299,6 +302,7 @@ func (f *Framework) WaitForRollout(ctx context.Context, name string) error {
 }
 
 // rolledOut reports whether each replica of the Deployment is updated, available, and of the latest generation.
+// NVSentinel: tests/helpers/kube.go: checkDeploymentReplicaStatus
 func rolledOut(deployment *appsv1.Deployment) bool {
 	replicas := int32(1)
 	if deployment.Spec.Replicas != nil {

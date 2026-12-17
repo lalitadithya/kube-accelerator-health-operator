@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // uniqueName returns a name for an object of one spec: the specs share the API server.
@@ -25,7 +26,7 @@ func createIncident(ctx context.Context, name string) *v1alpha1.Incident {
 	incident := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name}}
 	Expect(env.Client.Create(ctx, incident)).To(Succeed())
 	DeferCleanup(func(ctx SpecContext) {
-		request := &v1alpha1.RemediationRequest{ObjectMeta: metav1.ObjectMeta{Name: Name(name)}}
+		request := &v1alpha1.RemediationRequest{ObjectMeta: metav1.ObjectMeta{Name: stage.RequestName(name)}}
 		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, request))).To(Succeed())
 		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, incident))).To(Succeed())
 	})

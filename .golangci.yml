@@ -68,6 +68,11 @@ linters:
       - common-false-positives
       - legacy
       - std-error-handling
+    rules:
+      # A trace line names the NVSentinel source of a port on one line, so it can be longer than the limit.
+      - linters:
+          - lll
+        source: "^\\s*// NVSentinel: "
     paths:
       - third_party$
       - builtin$

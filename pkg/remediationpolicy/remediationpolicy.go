@@ -14,18 +14,21 @@ import (
 )
 
 // RuleSet is one rule of a RemediationPolicy, with its name: the name of the policy and of the rule.
+// NVSentinel: fault-remediation/pkg/config/rule_sets.go: RemediationRuleSet
 type RuleSet struct {
 	Name string
 	Rule v1alpha1.RemediationRule
 }
 
 // Common returns the fields that every rule set has.
+// NVSentinel: commons/pkg/ruleset/ruleset.go: RuleSet.Common
 func (r RuleSet) Common() ruleset.RuleSet {
 	return ruleset.RuleSet{Name: r.Name, Priority: int(r.Rule.Priority), Match: r.Rule.Match}
 }
 
 // Load reads the RemediationPolicies with reader, and compiles the rules for which keep is true. The rules come in the
-// order of the policy names, then in their order in the policy.
+// order of the policy names, then in their order in the policy. fault-remediation reads its rule sets from a TOML file.
+// NVSentinel: fault-remediation/pkg/config/rule_sets.go: Load
 func Load(ctx context.Context, reader client.Reader, keep func(v1alpha1.RemediationRule) bool) (
 	[]RuleSet, *ruleset.Evaluator[RuleSet], error) {
 	list := &v1alpha1.RemediationPolicyList{}

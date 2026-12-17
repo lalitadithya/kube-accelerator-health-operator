@@ -18,6 +18,7 @@ import (
 )
 
 // RuleSet is the part of a rule set that is the same in every stage.
+// NVSentinel: commons/pkg/ruleset/ruleset.go: RuleSet
 type RuleSet struct {
 	Name     string
 	Priority int
@@ -25,6 +26,7 @@ type RuleSet struct {
 }
 
 // Entry is one rule set as a stage stores it. Common returns the shared fields.
+// NVSentinel: commons/pkg/ruleset/ruleset.go: Entry
 type Entry interface {
 	Common() RuleSet
 }

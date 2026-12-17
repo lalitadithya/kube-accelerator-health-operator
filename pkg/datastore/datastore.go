@@ -14,34 +14,40 @@ import (
 )
 
 // IncidentStore gives a stage of the pipeline the Incidents, and records the progress of the stage.
+// NVSentinel: store-client/pkg/datastore/nodestore.go: NodeStore
 type IncidentStore interface {
 	// Source returns the source of the reconcile requests of a stage. It sends the name of each Incident when the
 	// stage starts, and when the Incident changes or someone deletes it.
+	// NVSentinel: store-client/pkg/datastore/nodestore.go: NodeStore.Watch
 	Source() source.Source
 
 	// Get returns the Incident with the given name, or nil when there is none.
+	// NVSentinel: store-client/pkg/datastore/nodestore.go: NodeStore.View
 	Get(ctx context.Context, name string) (*v1alpha1.Incident, error)
 
 	// RecordQuarantine records the quarantine section and the condition Quarantined of an Incident that Get returned.
 	// It changes no other field, so it does not conflict with a write of the spec, or of another stage. It fails when
-	// the Incident is gone, or is another object with the same name. It ports RecordQuarantine of the NodeStore of
-	// NVSentinel.
+	// the Incident is gone, or is another object with the same name. A condition with no type leaves out the
+	// condition, and so removes the condition of the stage. Thus a stage records its section with its current
+	// condition.
+	// NVSentinel: store-client/pkg/datastore/nodestore.go: NodeStore.RecordQuarantine
 	RecordQuarantine(ctx context.Context, incident *v1alpha1.Incident, quarantine *v1alpha1.QuarantineStatus,
 		condition metav1.Condition) error
 
 	// RecordDrain records the drain section and the condition Drained of an Incident that Get returned, as
-	// RecordQuarantine does. It ports RecordDrain of the NodeStore of NVSentinel.
+	// RecordQuarantine does.
+	// NVSentinel: store-client/pkg/datastore/nodestore.go: NodeStore.RecordDrain
 	RecordDrain(ctx context.Context, incident *v1alpha1.Incident, drain *v1alpha1.DrainStatus,
 		condition metav1.Condition) error
 
 	// RecordRemediation records the remediation section and the condition Remediated of an Incident that Get
-	// returned, as RecordQuarantine does. It ports RecordRemediation of the NodeStore of NVSentinel.
+	// returned, as RecordQuarantine does.
+	// NVSentinel: store-client/pkg/datastore/nodestore.go: NodeStore.RecordRemediation
 	RecordRemediation(ctx context.Context, incident *v1alpha1.Incident, remediation *v1alpha1.RemediationStatus,
 		condition metav1.Condition) error
 
 	// RecordRevalidation records the revalidation section and the condition Revalidated of an Incident that Get
-	// returned, as RecordQuarantine does. A condition with no type leaves out the condition: the revalidation stage
-	// records its tests before the revalidation starts, when the Incident has no condition Revalidated yet.
+	// returned, as RecordQuarantine does.
 	RecordRevalidation(ctx context.Context, incident *v1alpha1.Incident, revalidation *v1alpha1.RevalidationStatus,
 		condition metav1.Condition) error
 

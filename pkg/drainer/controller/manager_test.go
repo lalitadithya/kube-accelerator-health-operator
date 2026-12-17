@@ -80,6 +80,7 @@ var _ = Describe("The drainer in a manager", func() {
 		startManager(ctx, nil)
 
 		Consistently(func(g Gomega) {
+			g.Expect(drainSection(ctx, name)).To(BeNil())
 			g.Expect(drainedOf(ctx, name)).To(BeNil())
 			g.Expect(evicted(ctx, namespace, "app")).To(BeFalse())
 		}).WithContext(ctx).WithTimeout(time.Second).Should(Succeed(), "the drainer must not decide with no Node")

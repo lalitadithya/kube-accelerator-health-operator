@@ -15,12 +15,6 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ruleset"
 )
 
-// stopped reports whether the rule set stops the remediation, as remediation.stop does in fault-remediation. A rule
-// with no remediate field remediates, which is the default of the API.
-func stopped(r remediationpolicy.RuleSet) bool {
-	return r.Rule.Remediate != nil && !*r.Rule.Remediate
-}
-
 // Policies holds the rule sets of the RemediationPolicies. The remediation controller reads them once, when it starts,
 // as fault-remediation reads its configuration. A change of a policy takes effect at the next start.
 type Policies struct {

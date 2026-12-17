@@ -1,5 +1,7 @@
 package validation
 
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go
+
 import (
 	"context"
 	"fmt"
@@ -26,6 +28,7 @@ import (
 // a server-side apply of the field manager of the controller. The request controls the test resource: the garbage
 // collector deletes it with the request, and its changes queue the request. A pass after a failed status write adopts
 // the test resource that has the same name.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.createTestGroupObject
 func (r *Reconciler) createTestGroupObject(ctx context.Context, vr *v1alpha1.ValidationRequest,
 	group *v1alpha1.TestGroupStatus, testCfg *test, objectName string) error {
 	u, err := r.renderTestGroupObject(vr, group, testCfg, objectName)
@@ -49,6 +52,7 @@ func (r *Reconciler) createTestGroupObject(ctx context.Context, vr *v1alpha1.Val
 
 // deleteTestGroupObject deletes the test resource of a finished attempt, in the foreground. A deletion is an API
 // action, not a change of fields, so it has no server-side apply.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.deleteTestGroupObject
 func (r *Reconciler) deleteTestGroupObject(ctx context.Context, testCfg *test, objectName string) error {
 	u := &unstructured.Unstructured{}
 	u.SetGroupVersionKind(testCfg.gvk)
@@ -63,6 +67,7 @@ func (r *Reconciler) deleteTestGroupObject(ctx context.Context, testCfg *test, o
 	return nil
 }
 
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.checkTestGroupObjectDeleted
 func (r *Reconciler) checkTestGroupObjectDeleted(ctx context.Context, testCfg *test,
 	objectName string) (bool, error) {
 	u := &unstructured.Unstructured{}
@@ -82,6 +87,7 @@ func (r *Reconciler) checkTestGroupObjectDeleted(ctx context.Context, testCfg *t
 // checkTestGroupObjectStatus reads the state of the test resource of an attempt. A finished test resource gives the
 // report of the attempt: its outcome, and what the test reported. A test resource that does not exist fails the
 // attempt with the outcome Unknown.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.checkTestGroupObjectStatus
 func (r *Reconciler) checkTestGroupObjectStatus(ctx context.Context, testCfg *test,
 	objectName string) (succeeded bool, failed bool, report testReport, err error) {
 	u := &unstructured.Unstructured{}
@@ -125,6 +131,7 @@ func (r *Reconciler) checkTestGroupObjectStatus(ctx context.Context, testCfg *te
 
 // runnerReport reads the outcome of a run from the success condition or the failure condition of the custom resource
 // of a test runner. It reports false while neither condition matches.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.checkTestGroupObjectStatus
 func runnerReport(testCfg *test, u *unstructured.Unstructured) (bool, testReport, error) {
 	conditions, _, err := unstructured.NestedSlice(u.Object, "status", "conditions")
 	if err != nil {
@@ -156,6 +163,7 @@ func runnerReport(testCfg *test, u *unstructured.Unstructured) (bool, testReport
 // renderTestGroupObject builds the test resource of an attempt from the template of the test of group, with its name
 // and namespace. A Job or a Pod gets the changes of the default Job template of the lifecycle-manager. The template of
 // a test runner gets the nodes of group at nodesPath, and the controller of the test runner does the rest.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.renderTestGroupObject
 func (r *Reconciler) renderTestGroupObject(vr *v1alpha1.ValidationRequest,
 	group *v1alpha1.TestGroupStatus, testCfg *test, objectName string) (*unstructured.Unstructured, error) {
 	u := testCfg.template.DeepCopy()
@@ -259,6 +267,8 @@ func renderPodSpec(spec *corev1.PodSpec, node, priorityClassName string) {
 //
 //	vr-8f3a2b-dcgm-level4-group-1-1
 //	validation-of-new-nodes-8f3a2b-multi-node-nccl-all-r-b1626722-1
+//
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: attemptObjectName
 func attemptObjectName(vrName, grpName string, attemptNumber int) string {
 	attemptSuffix := fmt.Sprintf("-%d", attemptNumber)
 	baseObjectName := fmt.Sprintf("%s-%s", vrName, grpName)
@@ -267,6 +277,8 @@ func attemptObjectName(vrName, grpName string, attemptNumber int) string {
 	return hashTruncate(baseObjectName, maxBaseObjectName) + attemptSuffix
 }
 
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: hashTruncate
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: hashTruncateTrimmed
 func hashTruncate(base string, maxBase int) string {
 	if len(base) <= maxBase {
 		return base

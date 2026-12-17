@@ -8,6 +8,7 @@ import (
 	. "github.com/onsi/gomega"
 	gomegatypes "github.com/onsi/gomega/types"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -225,7 +226,7 @@ func createIncident(ctx context.Context, name string, entries ...v1alpha1.Incide
 	Expect(env.Client.Create(ctx, incident)).To(Succeed())
 	DeferCleanup(func(ctx SpecContext) {
 		for _, obj := range []client.Object{
-			&v1alpha1.RemediationRequest{ObjectMeta: metav1.ObjectMeta{Name: requests.Name(name)}},
+			&v1alpha1.RemediationRequest{ObjectMeta: metav1.ObjectMeta{Name: stage.RequestName(name)}},
 			incident,
 		} {
 			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, obj))).To(Succeed())
@@ -401,7 +402,7 @@ func drain(ctx context.Context, name string, devices ...v1alpha1.EntitySelector)
 // change queues.
 func synced(ctx context.Context, name string) {
 	waitCached(ctx, &v1alpha1.Incident{}, name)
-	waitCached(ctx, &v1alpha1.RemediationRequest{}, requests.Name(name))
+	waitCached(ctx, &v1alpha1.RemediationRequest{}, stage.RequestName(name))
 }
 
 // waitCached waits until the cache has the live object named name of the type of like: the same resourceVersion, or
@@ -438,9 +439,35 @@ func reconcileOnce(ctx context.Context, r *Reconciler, name string) (reconcile.R
 	return r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
 }
 
-// runPass runs the five steps of one pass of the stage on incident, which can be older than the Incident of the cache.
+// runPass runs the steps of one pass of the stage on incident, which can be older than the Incident of the cache. It is
+// the block of Reconcile after the read of the Incident.
 func runPass(ctx context.Context, r *Reconciler, incident *v1alpha1.Incident) (reconcile.Result, error) {
-	return stage.Run(ctx, stage.Controller[*v1alpha1.Incident, record, record](r), incident)
+	proceed, err := r.checkPreconditions(ctx, incident)
+	if err != nil || !proceed {
+		return reconcile.Result{}, err
+	}
+
+	decision, err := r.decide(ctx, incident)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+
+	if !equality.Semantic.DeepEqual(decision, incident.Status.Remediation) {
+		return reconcile.Result{}, r.persistDecision(ctx, incident, decision)
+	}
+
+	condition, requeueAfter, err := r.execute(ctx, incident, decision)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+
+	if conditionChanged(incident, condition) {
+		if err := r.persistCondition(ctx, incident, condition); err != nil {
+			return reconcile.Result{}, err
+		}
+	}
+
+	return reconcile.Result{RequeueAfter: requeueAfter}, nil
 }
 
 // pass runs one pass of the stage for the Incident named name, which must succeed.
@@ -575,10 +602,19 @@ func rebootFailure(node string) []v1alpha1.IncidentEntry {
 	return []v1alpha1.IncidentEntry{nodeFailure(node, reboot)}
 }
 
-// decideOnce runs the pass that decides the remediation of the drained Incident named name: Pending.
+// decideOnce runs the pass that decides the remediation of the drained Incident named name. The pass records the
+// remediation section with the name of its request and the generation of the Incident. The condition Remediated stays
+// as it is: the next pass creates the request and records InProgress. The titles of the specs call such a remediation
+// Pending, as fault-remediation does.
 func decideOnce(ctx context.Context, r *Reconciler, name string) {
+	before := remediatedOf(ctx, name)
+
 	pass(ctx, r, name)
-	Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonPending))
+
+	incident := getIncident(ctx, name)
+	Expect(incident.Status.Remediation).To(And(HaveField("Request", stage.RequestName(name)),
+		HaveField("ObservedGeneration", incident.Generation)))
+	Expect(conditionOf(incident, v1alpha1.ConditionRemediated)).To(Equal(before), "the decision changes no condition")
 }
 
 // startedRemediation runs the two passes that start the remediation of the drained Incident named name: the decision,
@@ -589,7 +625,7 @@ func startedRemediation(ctx context.Context, r *Reconciler, name string) *v1alph
 	pass(ctx, r, name)
 	Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress))
 
-	request := remediationRequest(ctx, requests.Name(name))
+	request := remediationRequest(ctx, stage.RequestName(name))
 	Expect(request).NotTo(BeNil())
 
 	return request
@@ -605,10 +641,4 @@ func waitRequeueResult() gomegatypes.GomegaMatcher {
 func expectCollision(ctx context.Context, r *Reconciler, name string) {
 	_, err := reconcileOnce(ctx, r, name)
 	Expect(kubeclient.IsCollision(err)).To(BeTrue(), "error: %v", err)
-}
-
-// clientOver returns a client that reads reader, a cache, and writes to the API server, as the client of a manager
-// does.
-func clientOver(reader client.Reader) (client.Client, error) {
-	return client.New(env.Config, client.Options{Scheme: env.Scheme, Cache: &client.CacheOptions{Reader: reader}})
 }

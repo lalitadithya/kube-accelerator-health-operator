@@ -16,9 +16,11 @@ import (
 // defaultStopTimeout is the longest wait for the requests in flight at
 // shutdown, so that one client that does not respond cannot block the
 // shutdown. The termination grace period of the pod must be longer.
+// NVSentinel: platform-connectors/pkg/central/role.go: stopTimeout
 const defaultStopTimeout = 20 * time.Second
 
 // Config is the configuration of a Server.
+// NVSentinel: platform-connectors/pkg/bootstrap/run.go: Spec
 type Config struct {
 	// SecureServing holds the listener and the options of its connections.
 	// New returns an error when it is nil.
@@ -30,6 +32,7 @@ type Config struct {
 
 // SecureServingInfo is the bound listener of the gRPC server, and the options
 // that secure and tune its connections.
+// NVSentinel: platform-connectors/pkg/bootstrap/run.go: Spec
 type SecureServingInfo struct {
 	// Listener is the bound TCP listener of the gRPC server.
 	Listener net.Listener

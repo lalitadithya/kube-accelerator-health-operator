@@ -8,6 +8,7 @@ import (
 // +kubebuilder:validation:Enum=Incident;Node;Pod
 type RuleKind string
 
+// NVSentinel: commons/pkg/ruleset/ruleset.go: KindHealthEvent
 const (
 	// RuleKindIncident is a rule that reads one open failure of the Incident
 	// as the variable `incident`, with its type, status, message and impact.
@@ -23,6 +24,8 @@ const (
 	// Postflight rules of a LifecyclePolicy read pods.
 	RuleKindPod RuleKind = "Pod"
 )
+
+// NVSentinel: commons/pkg/ruleset/ruleset.go: Rule
 
 // Rule is one condition of a policy rule, as a CEL expression.
 // +kubebuilder:validation:XValidation:rule="!has(self.__namespace__) || self.kind == 'Pod'",message="namespace applies only to Pod rules"
@@ -49,6 +52,8 @@ type Rule struct {
 	// +optional
 	Namespace string `json:"namespace,omitempty"`
 }
+
+// NVSentinel: commons/pkg/ruleset/ruleset.go: Match
 
 // Match is the condition of a policy rule: all of its rules, or any of them.
 // +kubebuilder:validation:XValidation:rule="has(self.all) != has(self.any)",message="set exactly one of all and any"

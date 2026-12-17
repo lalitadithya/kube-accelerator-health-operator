@@ -1,5 +1,7 @@
 package breaker
 
+// NVSentinel: fault-quarantine/pkg/breaker/types.go
+
 import (
 	"errors"
 	"fmt"
@@ -12,17 +14,21 @@ import (
 
 // CursorMode is the cursor of a breaker, which its ConfigMap keeps. It tells fault-quarantine how to go on after a
 // reset.
+// NVSentinel: fault-quarantine/pkg/breaker/types.go: CursorMode
 type CursorMode string
 
 // The cursor modes. The quarantine stage supports only CursorModeResume.
+// NVSentinel: fault-quarantine/pkg/breaker/types.go: CursorModeResume
 const (
 	CursorModeResume CursorMode = "RESUME"
 	CursorModeCreate CursorMode = "CREATE"
 )
 
 // State is the state of a circuit breaker.
+// NVSentinel: fault-quarantine/pkg/breaker/types.go: State
 type State string
 
+// NVSentinel: fault-quarantine/pkg/breaker/types.go: StateClosed
 const (
 	// StateClosed is the state of a breaker that lets the quarantine stage go on.
 	StateClosed State = "CLOSED"
@@ -34,6 +40,7 @@ const (
 // the cordons in Window. TripMaxCordonedNodes and TripMaxCordonedPercentage are the cordoned bounds: they limit the
 // nodes in quarantine at one time. A rate under the window bounds can quarantine all the nodes over enough windows, so
 // only the cordoned bounds limit the total.
+// NVSentinel: fault-quarantine/pkg/breaker/types.go: Config
 type Config struct {
 	// Window is the time in which the breaker counts the cordons. It must be positive.
 	Window time.Duration
@@ -69,6 +76,7 @@ type Config struct {
 // validatePercentageBound rejects a percentage that resolveThreshold cannot use. NaN passes each comparison, and its
 // int conversion gives 0, so the breaker trips at its start with no cordon. resolveThreshold ignores a negative value,
 // which then has no effect. An infinite value is not a limit either.
+// NVSentinel: fault-quarantine/pkg/breaker/types.go: validatePercentageBound
 func validatePercentageBound(name string, percentage float64) error {
 	if math.IsNaN(percentage) || math.IsInf(percentage, 0) {
 		return fmt.Errorf("circuit breaker %s must be a finite number, got %v", name, percentage)
@@ -83,6 +91,7 @@ func validatePercentageBound(name string, percentage float64) error {
 
 // validateBounds rejects a configuration that cannot act as a limit: a bad percentage, a negative bound, which
 // tripThreshold ignores, or no bound at all. NewSlidingWindowBreaker calls it, so each caller gets the check.
+// NVSentinel: fault-quarantine/pkg/breaker/types.go: Config.validateBounds
 func (c Config) validateBounds() error {
 	if err := validatePercentageBound("percentage", c.TripPercentage); err != nil {
 		return err
@@ -112,6 +121,7 @@ func (c Config) validateBounds() error {
 
 // SlidingWindowBreaker is a circuit breaker of a QuarantinePolicy. It counts each cordoned node once, in a ring buffer
 // of buckets of one second. It forgets the cordons that leave the window.
+// NVSentinel: fault-quarantine/pkg/breaker/types.go: slidingWindowBreaker
 type SlidingWindowBreaker struct {
 	cfg Config
 	// mu guards the fields below.

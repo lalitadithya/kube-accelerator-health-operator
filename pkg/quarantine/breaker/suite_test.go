@@ -13,7 +13,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
@@ -239,16 +238,6 @@ func readerWithout(register func(*runtime.Scheme) error) client.Reader {
 	Expect(err).NotTo(HaveOccurred())
 
 	return reader
-}
-
-// incidentBlindReader counts the nodes, and fails to list the Incidents.
-func incidentBlindReader() client.Reader {
-	return readerWithout(clientgoscheme.AddToScheme)
-}
-
-// nodeBlindReader fails to list the nodes.
-func nodeBlindReader() client.Reader {
-	return readerWithout(v1alpha1.AddToScheme)
 }
 
 // nodeListOnlyReader counts the nodes, and fails to read one node.

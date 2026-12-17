@@ -1,7 +1,7 @@
 package controller
 
 // This file is step 1 of a pass: the preconditions of the quarantine, the deletion of the Incident, and the finalizer
-// of the stage. The finalizer keeps a deleted Incident until the stage lifts its quarantine from the Node.
+// of the stage. The finalizer keeps a deleted Incident until the stage lifts its quarantine from the Node in step 4.
 
 import (
 	"context"
@@ -15,9 +15,9 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 )
 
-// checkPreconditions reports whether the pass goes on to step 2. It is the only step that handles the deletion of the
-// Incident and the finalizer. The deletion lifts the quarantine: a deleted Incident gets no repair and no new
-// quarantine.
+// checkPreconditions is step 1. It reports whether the pass goes on to step 2. It is the only step that handles the
+// deletion of the Incident and the finalizer of the stage. The pass goes on while the Node exists and the stage can
+// act on it.
 //
 // The finalizer comes in a pass of its own, before any change of the Node, when a failure is open or a quarantine
 // holds. So the deletion of the Incident leaves no quarantine on the Node. The finalizer goes when no quarantine holds,
@@ -25,7 +25,7 @@ import (
 // new Node with the name gets the quarantine.
 func (r *Reconciler) checkPreconditions(ctx context.Context, incident *v1alpha1.Incident) (bool, error) {
 	if incident.DeletionTimestamp != nil {
-		return false, r.releaseDeleted(ctx, incident)
+		return r.checkDeleted(ctx, incident)
 	}
 
 	node, _, err := r.nodeForPass(ctx, incident.Name)
@@ -58,39 +58,27 @@ func hasOpenFailure(incident *v1alpha1.Incident) bool {
 	})
 }
 
-// releaseDeleted is the deletion step of a pass. It lifts the quarantine of a deleted Incident with release, whatever
-// the failures and the condition Revalidated say. The record of the release comes before the removal of the
-// finalizer, so the other stages see the end of the quarantine and stop. The next pass removes the finalizer. With no
-// quarantine that holds, or with no Node, the step removes the finalizer at once.
+// checkDeleted is step 1 for a deleted Incident. The deletion lifts the quarantine: a deleted Incident gets no repair
+// and no new quarantine. With no quarantine that holds, or with no Node, nothing stays to lift: the step removes the
+// finalizer, and the pass ends. Else the pass goes on to step 2, which decides the release.
 //
-// The circuit breakers do not stop the deletion step, and it counts nothing for them, as for a repair. The deletion is
-// an action on the Incident, the source of truth, and the step applies it to the Node.
-func (r *Reconciler) releaseDeleted(ctx context.Context, incident *v1alpha1.Incident) error {
+// The record of the release comes before the removal of the finalizer, so the other stages see the end of the
+// quarantine and stop. The next pass removes the finalizer.
+func (r *Reconciler) checkDeleted(ctx context.Context, incident *v1alpha1.Incident) (bool, error) {
 	if !v1alpha1.QuarantineHolds(incident.Status.Conditions) {
-		return r.dropFinalizer(ctx, incident)
+		return false, r.dropFinalizer(ctx, incident)
 	}
 
 	node, _, err := r.nodeForPass(ctx, incident.Name)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	if node == nil {
-		return r.dropFinalizer(ctx, incident)
+		return false, r.dropFinalizer(ctx, incident)
 	}
 
-	if err := r.unquarantine(ctx, node, incident.Status.Quarantine); err != nil {
-		return err
-	}
-
-	condition := quarantineCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonUnquarantined, incidentDeleted)
-	if err := r.store.RecordQuarantine(ctx, incident, nil, condition); err != nil {
-		return fmt.Errorf("failed to record the release of node %s: %w", node.Name, err)
-	}
-
-	klog.FromContext(ctx).Info("Unquarantined node", "node", node.Name, "message", incidentDeleted)
-
-	return nil
+	return true, nil
 }
 
 // addFinalizer adds the finalizer of the stage to the Incident, before the first change of its Node.

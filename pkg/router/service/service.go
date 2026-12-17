@@ -40,6 +40,8 @@ func NewIncidentService(c client.Client) *IncidentService {
 // devices. Any other incident makes the reply InvalidArgument for the full
 // batch. When a write fails, the reply is Unavailable, and the plugin sends the
 // batch again. A second write of an incident does not change the Incident.
+// NVSentinel: platform-connectors/pkg/server/platform_connector_server.go: PlatformConnectorServer.handle
+// NVSentinel: platform-connectors/pkg/server/platform_connector_server.go: batchFailure
 func (s *IncidentService) Report(ctx context.Context, incidents *incidentv1.Incidents) (*emptypb.Empty, error) {
 	logger := klog.FromContext(ctx)
 	logger.V(4).Info("Incidents received", "count", len(incidents.GetIncidents()))

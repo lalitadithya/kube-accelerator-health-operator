@@ -27,9 +27,9 @@ type Candidate struct {
 }
 
 // Candidates returns the candidates of incident: the open failures whose recovery ladder, on the node or on a device of
-// the node, starts with an action. It ports step 5 of the pass of fault-remediation, "Remediation candidates". A first
-// step with no action, or with NONE, gives no candidate. The NodeFailed failures come first, so their ladder wins when
-// one rule set matches several failures.
+// the node, starts with an action. A first step with no action, or with NONE, gives no candidate. The NodeFailed
+// failures come first, so their ladder wins when one rule set matches several failures.
+// NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.candidate
 func Candidates(incident *v1alpha1.Incident) []Candidate {
 	var candidates []Candidate
 
@@ -54,8 +54,9 @@ func Candidates(incident *v1alpha1.Incident) []Candidate {
 }
 
 // InsideDrain returns the candidates whose target the drain moved the pods of: every candidate after a drain of the
-// whole node, else the candidates of a drained device. It ports drainCoversAction of fault-remediation. An action
-// outside a partial drain stops pods that the drain did not move, such as a reboot after the drain of one GPU.
+// whole node, else the candidates of a drained device. An action outside a partial drain stops pods that the drain did
+// not move, such as a reboot after the drain of one GPU.
+// NVSentinel: fault-remediation/pkg/reconciler/drain_scope.go: drainCoversAction
 func InsideDrain(candidates []Candidate, drain *v1alpha1.DrainStatus) []Candidate {
 	if drain == nil || len(drain.Devices) == 0 {
 		return candidates
@@ -67,8 +68,9 @@ func InsideDrain(candidates []Candidate, drain *v1alpha1.DrainStatus) []Candidat
 }
 
 // NeedsAction reports whether an open failure of incident still starts its recovery ladder with action on target. A
-// Pending remediation creates its RemediationRequest only then. It ports the action check of qualifyingFault of
-// fault-remediation.
+// Pending remediation creates its RemediationRequest only then. It checks only the action and the target.
+// NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.qualifyingFault
+// NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.substituteConfig
 func NeedsAction(incident *v1alpha1.Incident, action string, target v1alpha1.EntitySelector) bool {
 	return slices.ContainsFunc(Candidates(incident), func(c Candidate) bool {
 		return c.Step.Action == action && c.Target == target
@@ -112,6 +114,7 @@ func failedFirst(t v1alpha1.IncidentType) int {
 }
 
 // Decision is the remediation that the rule sets decide for a node.
+// NVSentinel: data-models/protobufs/health_event.proto: RemediationDecision
 type Decision struct {
 	// RuleSet is the rule set that decided, as policy/rule. It is empty when no rule set matched.
 	RuleSet string
@@ -123,11 +126,12 @@ type Decision struct {
 }
 
 // Decide decides the remediation of node from candidates. It evaluates the rule sets for each candidate with the Node,
-// as evaluateStop of fault-remediation does for each fault. The first rule set in the order of evaluation that matches
-// a candidate decides, and the first candidate that it matches gives the action. A stop, or no match, stops the
+// and fault-remediation evaluates them for each fault. The first rule set in the order of evaluation that matches a
+// candidate decides, and the first candidate that it matches gives the action. A stop, or no match, stops the
 // remediation. When a rule set fails, Decide returns an error and no decision.
 //
 // node must be the live Node that the pass read, so that a cache that lags cannot choose the remediation.
+// NVSentinel: fault-remediation/pkg/reconciler/stop.go: FaultRemediationReconciler.evaluateStop
 func (p *Policies) Decide(ctx context.Context, candidates []Candidate, node *corev1.Node) (*Decision, error) {
 	logger := klog.FromContext(ctx)
 
@@ -156,7 +160,8 @@ func (p *Policies) Decide(ctx context.Context, candidates []Candidate, node *cor
 		return &Decision{Stopped: true}, nil
 	}
 
-	if stopped(winner) {
+	// A rule with no remediate field remediates, which is the default of the API.
+	if winner.Rule.Remediate != nil && !*winner.Rule.Remediate {
 		logger.V(2).Info("Stop rule set matched, remediation will not run", "node", node.Name, "ruleSet", winner.Name)
 
 		return &Decision{RuleSet: winner.Name, Stopped: true}, nil

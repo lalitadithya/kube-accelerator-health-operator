@@ -62,10 +62,10 @@ var _ = Describe("A drain that runs", func() {
 		quarantine(ctx, node)
 		r := newDrainer(ctx, nil)
 
+		generation := getIncident(ctx, node.Name).Generation
 		before := time.Now().Add(-time.Second).Truncate(time.Second)
-		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}), "a pass that decides asks for no requeue")
 
-		started := drainSection(ctx, node.Name).StartTime
+		started := startDrain(ctx, r, node.Name).StartTime
 		Expect(started.Time).To(BeTemporally(">=", before), "the drain starts in the pass that decides")
 
 		// The format: a change of a pod queues the next pass, so the pass asks for no requeue.
@@ -77,8 +77,8 @@ var _ = Describe("A drain that runs", func() {
 		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}), "a drain that ends asks for no requeue")
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
 			"Drained the node with the rule set "+ruleSet))
-		Expect(drainSection(ctx, node.Name)).To(Equal(&v1alpha1.DrainStatus{RuleSet: ruleSet, StartTime: started}),
-			"the end keeps the start of the drain")
+		Expect(drainSection(ctx, node.Name)).To(Equal(&v1alpha1.DrainStatus{RuleSet: ruleSet, StartTime: started,
+			ObservedGeneration: generation}), "the end keeps the start of the drain")
 
 		// A pod that starts after the drain stays: a pass after the end writes nothing and evicts nothing.
 		createPod(ctx, namespace, "late", node.Name)
@@ -105,12 +105,10 @@ var _ = Describe("A drain that runs", func() {
 		quarantine(ctx, node)
 		r := newDrainer(ctx, gpuKinds())
 
-		mustPass(ctx, r, node.Name)
+		recorded := startDrain(ctx, r, node.Name)
+		Expect(recorded.Devices).To(Equal([]v1alpha1.EntitySelector{gpu("GPU-0")}))
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
 			"Draining the pods of GPU GPU-0 with the rule set "+ruleSet))
-
-		recorded := drainSection(ctx, node.Name)
-		Expect(recorded.Devices).To(Equal([]v1alpha1.EntitySelector{gpu("GPU-0")}))
 
 		mustPass(ctx, r, node.Name)
 		Expect(evicted(ctx, namespace, "gpu-0")).To(BeTrue())
@@ -147,7 +145,7 @@ var _ = Describe("A drain that runs", func() {
 		quarantine(ctx, node)
 		r := newDrainer(ctx, gpuKinds())
 
-		mustPass(ctx, r, node.Name)
+		startDrain(ctx, r, node.Name)
 		// The format: the refused eviction fails the pass, and the rate limiter retries it, in place of a 30 s poll.
 		expectRefusedEviction(ctx, r, node.Name)
 		Expect(evicted(ctx, namespace, "gpu-0")).To(BeFalse())
@@ -184,24 +182,29 @@ var _ = Describe("A drain that runs", func() {
 		quarantine(ctx, node)
 		r := newDrainer(ctx, gpuKinds())
 
-		mustPass(ctx, r, node.Name)
-
-		started := drainSection(ctx, node.Name).StartTime
+		started := startDrain(ctx, r, node.Name).StartTime
 
 		updateSpec(ctx, node.Name, func(spec *v1alpha1.IncidentSpec) {
 			spec.Incidents = append(spec.Incidents, nodeFailure(node.Name))
 		})
 
-		Expect(mustPass(ctx, r, node.Name)).To(Equal(waitResult))
+		// The pass that widens the drain records the wider section with the generation of the new failure. It changes
+		// no condition. The next pass records the condition of the wider drain, with its first step.
+		generation := getIncident(ctx, node.Name).Generation
+
+		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
+		Expect(drainSection(ctx, node.Name)).To(Equal(&v1alpha1.DrainStatus{RuleSet: ruleSet, StartTime: started,
+			ObservedGeneration: generation}))
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
-			"Draining the node with the rule set "+ruleSet))
-		Expect(drainSection(ctx, node.Name)).To(Equal(&v1alpha1.DrainStatus{RuleSet: ruleSet, StartTime: started}))
+			"Draining the pods of GPU GPU-0 with the rule set "+ruleSet))
 
 		for _, name := range []string{"gpu-0", "gpu-1", "cpu"} {
 			Expect(evicted(ctx, namespace, name)).To(BeFalse(), "the pass that widens the drain moves no pod")
 		}
 
 		mustPass(ctx, r, node.Name)
+		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
+			"Draining the node with the rule set "+ruleSet))
 
 		for _, name := range []string{"gpu-0", "gpu-1", "cpu"} {
 			Expect(evicted(ctx, namespace, name)).To(BeTrue())
@@ -246,10 +249,10 @@ var _ = Describe("A drain that runs", func() {
 	)
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_DecisionWriteRefused_RunningDrainsStillEnd
-	// BUG: decideDrain widens the drain before the next step, and the pass ends when the write of step 3 fails. Here
-	// the API server refuses the record, because the drain section holds at most 64 devices. So the drain of GPU-1,
-	// with no pod left, never ends. NVSentinel ends the drain that runs (ADR-067 step 2). The fix: runDrain runs the
-	// step of the recorded drain when the write of the widened drain fails.
+	// BUG: decide widens the drain before the next step, and the pass ends when the write of step 3 fails. Here the API
+	// server refuses the record, because the drain section holds at most 64 devices. So the drain of GPU-1, with no pod
+	// left, never ends. NVSentinel ends the drain that runs (ADR-067 step 2). The fix: execute runs the step of the
+	// recorded drain when the write of the widened drain fails.
 	PIt("ends when the API server refuses its widening for a new failure", func(ctx SpecContext) {
 		evictPolicy(ctx)
 		node := createNode(ctx, nil)
@@ -259,8 +262,7 @@ var _ = Describe("A drain that runs", func() {
 		quarantine(ctx, node)
 		r := newDrainer(ctx, gpuKinds())
 
-		mustPass(ctx, r, node.Name)
-		Expect(drainSection(ctx, node.Name).Devices).To(Equal([]v1alpha1.EntitySelector{gpu("GPU-1")}))
+		Expect(startDrain(ctx, r, node.Name).Devices).To(Equal([]v1alpha1.EntitySelector{gpu("GPU-1")}))
 
 		updateSpec(ctx, node.Name, func(spec *v1alpha1.IncidentSpec) {
 			for i := 2; i <= 65; i++ {
@@ -290,7 +292,7 @@ var _ = Describe("A drain that runs", func() {
 		quarantine(ctx, node)
 		r := newDrainer(ctx, gpuKinds())
 
-		mustPass(ctx, r, node.Name)
+		startDrain(ctx, r, node.Name)
 
 		for range 3 {
 			Expect(mustPass(ctx, r, node.Name)).To(Equal(waitResult))
@@ -321,7 +323,7 @@ var _ = Describe("A drain that runs", func() {
 		quarantine(ctx, node)
 		r := newDrainer(ctx, gpuKinds())
 
-		mustPass(ctx, r, node.Name)
+		startDrain(ctx, r, node.Name)
 		mustPass(ctx, r, node.Name)
 
 		Expect(evicted(ctx, namespace, "pod-2")).To(BeTrue(), "a pod that is not ready can still hold the GPU")
@@ -363,7 +365,7 @@ var _ = Describe("A drain that runs", func() {
 		quarantine(ctx, node)
 		r := newDrainer(ctx, gpuKinds())
 
-		mustPass(ctx, r, node.Name)
+		startDrain(ctx, r, node.Name)
 
 		for range 2 {
 			// The format: the failed step returns its error, and the rate limiter retries it, in place of a 30 s poll.
@@ -386,7 +388,7 @@ var _ = Describe("A drain that runs", func() {
 		quarantine(ctx, node)
 		r := newDrainer(ctx, nil)
 
-		mustPass(ctx, r, node.Name)
+		startDrain(ctx, r, node.Name)
 		mustPass(ctx, r, node.Name)
 		Expect(evicted(ctx, namespace, "app")).To(BeTrue())
 
@@ -415,8 +417,7 @@ var _ = Describe("A drain that runs", func() {
 			r := newDrainer(ctx, nil)
 
 			before := time.Now().Add(-time.Second).Truncate(time.Second)
-			mustPass(ctx, r, node.Name)
-			Expect(drainSection(ctx, node.Name).StartTime.Time).To(BeTemporally(">=", before),
+			Expect(startDrain(ctx, r, node.Name).StartTime.Time).To(BeTemporally(">=", before),
 				"the drain starts in the pass that decides, not when the failure was reported")
 
 			for range 2 {
@@ -491,9 +492,7 @@ var _ = Describe("A drain that runs", func() {
 		quarantine(ctx, node)
 		r := newDrainer(ctx, nil)
 
-		mustPass(ctx, r, node.Name)
-
-		started := drainSection(ctx, node.Name).StartTime
+		started := startDrain(ctx, r, node.Name).StartTime
 
 		for range 3 {
 			Expect(mustPass(ctx, r, node.Name)).To(Equal(waitResult))
@@ -522,9 +521,7 @@ var _ = Describe("A drain that runs", func() {
 		quarantine(ctx, node)
 		r := newDrainer(ctx, nil)
 
-		mustPass(ctx, r, node.Name)
-
-		recorded := drainSection(ctx, node.Name)
+		recorded := startDrain(ctx, r, node.Name)
 		Expect(recorded).NotTo(BeNil(), "the record exists before the first action")
 
 		// The format: the refused eviction fails the pass, and the rate limiter retries it, in place of a 30 s poll.
@@ -570,7 +567,7 @@ var _ = Describe("The pod policies of a drain", func() {
 			quarantine(ctx, node)
 			r := newDrainer(ctx, nil)
 
-			mustPass(ctx, r, node.Name)
+			startDrain(ctx, r, node.Name)
 			mustPass(ctx, r, node.Name)
 			Expect(evicted(ctx, workloads, "immediate")).To(BeTrue())
 
@@ -660,7 +657,7 @@ var _ = Describe("The pod policies of a drain", func() {
 		quarantine(ctx, node)
 		r := newDrainer(ctx, nil)
 
-		mustPass(ctx, r, node.Name)
+		startDrain(ctx, r, node.Name)
 		mustPass(ctx, r, node.Name)
 		Expect(evicted(ctx, namespace, "stateful")).To(BeTrue())
 		Expect(evicted(ctx, namespace, "replicated")).To(BeFalse())
@@ -687,7 +684,7 @@ var _ = Describe("The pod policies of a drain", func() {
 			quarantine(ctx, node)
 			r := newDrainer(ctx, nil)
 
-			mustPass(ctx, r, node.Name)
+			startDrain(ctx, r, node.Name)
 			Expect(mustPass(ctx, r, node.Name)).To(Equal(waitResult), "the drain waits for the selected pod")
 			Expect(evicted(ctx, namespace, "selected")).To(BeFalse())
 
@@ -740,7 +737,7 @@ var _ = Describe("The pod policies of a drain", func() {
 			quarantine(ctx, node)
 			r := newDrainer(ctx, gpuKinds())
 
-			mustPass(ctx, r, node.Name)
+			startDrain(ctx, r, node.Name)
 
 			// The deadline of the pod is its deletion, its grace period of one second, and one more second.
 			deadline := terminating.DeletionTimestamp.Add(2 * time.Second)

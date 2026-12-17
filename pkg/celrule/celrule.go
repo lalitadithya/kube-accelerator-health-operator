@@ -8,6 +8,8 @@
 // place of the HealthEvent. A rule works the same in every stage that uses it.
 package celrule
 
+// NVSentinel: commons/pkg/celrule/celrule.go
+
 import (
 	"errors"
 	"fmt"
@@ -22,6 +24,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/celfields"
 )
 
+// NVSentinel: commons/pkg/celrule/celrule.go: EventVar
 const (
 	// IncidentVar is the CEL variable that an Incident rule reads.
 	IncidentVar = "incident"
@@ -35,17 +38,21 @@ const (
 // EvaluationError reports that the expression itself failed for the input: the input
 // did not convert, the evaluation failed, or the result was not a boolean. The same
 // input gives the same error again.
+// NVSentinel: commons/pkg/celrule/celrule.go: EvaluationError
 type EvaluationError struct {
 	err error
 }
 
 // Error returns the message of the cause.
+// NVSentinel: commons/pkg/celrule/celrule.go: EvaluationError.Error
 func (e *EvaluationError) Error() string { return e.err.Error() }
 
 // Unwrap returns the cause, for errors.Is and errors.As.
+// NVSentinel: commons/pkg/celrule/celrule.go: EvaluationError.Unwrap
 func (e *EvaluationError) Unwrap() error { return e.err }
 
 // IsEvaluationError reports whether err is, or wraps, an EvaluationError.
+// NVSentinel: commons/pkg/celrule/celrule.go: IsEvaluationError
 func IsEvaluationError(err error) bool {
 	var evalErr *EvaluationError
 
@@ -53,18 +60,21 @@ func IsEvaluationError(err error) bool {
 }
 
 // IncidentRule is a compiled Incident rule.
+// NVSentinel: commons/pkg/celrule/celrule.go: HealthEventRule
 type IncidentRule struct {
 	expression string
 	program    cel.Program
 }
 
 // NodeRule is a compiled Node rule.
+// NVSentinel: commons/pkg/celrule/celrule.go: NodeRule
 type NodeRule struct {
 	expression string
 	program    cel.Program
 }
 
 // NewIncidentRule compiles an Incident rule.
+// NVSentinel: commons/pkg/celrule/celrule.go: NewHealthEventRule
 func NewIncidentRule(expression string) (*IncidentRule, error) {
 	klog.V(4).InfoS("Creating IncidentRuleEvaluator", "expression", expression)
 
@@ -80,6 +90,7 @@ func NewIncidentRule(expression string) (*IncidentRule, error) {
 }
 
 // Evaluate evaluates the rule against entry, one failure of an Incident.
+// NVSentinel: commons/pkg/celrule/celrule.go: HealthEventRule.Evaluate
 func (ir *IncidentRule) Evaluate(entry *v1alpha1.IncidentEntry) (bool, error) {
 	obj, err := RoundTrip(entry)
 	if err != nil {
@@ -92,6 +103,7 @@ func (ir *IncidentRule) Evaluate(entry *v1alpha1.IncidentEntry) (bool, error) {
 }
 
 // NewNodeRule compiles a Node rule.
+// NVSentinel: commons/pkg/celrule/celrule.go: NewNodeRule
 func NewNodeRule(expression string) (*NodeRule, error) {
 	klog.V(4).InfoS("Creating NodeRuleEvaluator", "expression", expression)
 
@@ -107,6 +119,7 @@ func NewNodeRule(expression string) (*NodeRule, error) {
 }
 
 // Evaluate evaluates the rule against the metadata and the spec of node.
+// NVSentinel: commons/pkg/celrule/celrule.go: NodeRule.Evaluate
 func (nm *NodeRule) Evaluate(node *corev1.Node) (bool, error) {
 	klog.V(5).InfoS("Evaluating NodeRuleEvaluator for node", "node", node.Name)
 
@@ -151,6 +164,7 @@ func (rr *ResultRule) Evaluate(result map[string]any) (bool, error) {
 }
 
 // NodeToUnstructured converts a Node to the CEL activation of a Node rule.
+// NVSentinel: commons/pkg/celrule/celrule.go: NodeToUnstructured
 func NodeToUnstructured(node *corev1.Node) (map[string]any, error) {
 	unstructuredObj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(node)
 	if err != nil {
@@ -167,6 +181,7 @@ func NodeToUnstructured(node *corev1.Node) (map[string]any, error) {
 // NodeFieldPaths returns the paths of the node that a Node rule reads. It parses
 // the rule in the environment where the rule compiles. isComplete is false when
 // the expression uses the node in a way that no set of paths describes.
+// NVSentinel: commons/pkg/celrule/celrule.go: NodeFieldPaths
 func NodeFieldPaths(expression string) (fieldPaths [][]string, isComplete bool, err error) {
 	env, err := newEnv(NodeVar)
 	if err != nil {
@@ -192,6 +207,7 @@ func NodeFieldPaths(expression string) (fieldPaths [][]string, isComplete bool, 
 // check accepts dyn and any. The evaluator still rejects a result that is not a
 // boolean when the rule runs. The check rejects a type that the type checker
 // knows, such as a string or an int.
+// NVSentinel: commons/pkg/celrule/celrule.go: CheckBooleanExpression
 func CheckBooleanExpression(variable, expression string) error {
 	_, checkedAst, err := typeCheck(variable, expression)
 	if err != nil {
@@ -206,6 +222,7 @@ func CheckBooleanExpression(variable, expression string) error {
 	return fmt.Errorf("expression must return a boolean, got %s", outputType)
 }
 
+// NVSentinel: commons/pkg/celrule/celrule.go: newEnv
 func newEnv(variable string) (*cel.Env, error) {
 	env, err := cel.NewEnv(
 		cel.Variable(variable, cel.AnyType),
@@ -218,6 +235,7 @@ func newEnv(variable string) (*cel.Env, error) {
 	return env, nil
 }
 
+// NVSentinel: commons/pkg/celrule/celrule.go: compile
 func compile(variable, expression string) (cel.Program, error) {
 	env, checkedAst, err := typeCheck(variable, expression)
 	if err != nil {
@@ -232,6 +250,7 @@ func compile(variable, expression string) (cel.Program, error) {
 	return program, nil
 }
 
+// NVSentinel: commons/pkg/celrule/celrule.go: typeCheck
 func typeCheck(variable, expression string) (*cel.Env, *cel.Ast, error) {
 	env, err := newEnv(variable)
 	if err != nil {
@@ -251,6 +270,7 @@ func typeCheck(variable, expression string) (*cel.Env, *cel.Ast, error) {
 	return env, checkedAst, nil
 }
 
+// NVSentinel: commons/pkg/celrule/celrule.go: allowsBooleanResult
 func allowsBooleanResult(outputType *cel.Type) bool {
 	if outputType == nil {
 		return false
@@ -261,6 +281,7 @@ func allowsBooleanResult(outputType *cel.Type) bool {
 		outputType.IsExactType(cel.AnyType)
 }
 
+// NVSentinel: commons/pkg/celrule/celrule.go: evaluate
 func evaluate(program cel.Program, activation map[string]any) (bool, error) {
 	out, _, err := program.Eval(activation)
 	if err != nil {
@@ -285,6 +306,7 @@ func evaluate(program cel.Program, activation map[string]any) (bool, error) {
 // The cache keeps a nil map nil, so a map that node never had stays absent. A
 // rule that asks whether the node has labels at all then gets the answer of the
 // node, not of the cache.
+// NVSentinel: commons/pkg/celrule/celrule.go: restorePrunedMetadataMaps
 func restorePrunedMetadataMaps(unstructuredNode map[string]any, node *corev1.Node) {
 	metadata, ok := unstructuredNode["metadata"].(map[string]any)
 	if !ok {

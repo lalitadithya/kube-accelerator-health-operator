@@ -1,5 +1,7 @@
 package evaluator
 
+// NVSentinel: node-drainer/pkg/config/pod_policies.go
+
 import (
 	"fmt"
 	"path/filepath"
@@ -20,6 +22,7 @@ type podMode struct {
 	timeout time.Duration
 }
 
+// NVSentinel: node-drainer/pkg/config/pod_policies.go: compiledPodDrainPolicy
 type compiledPodDrainPolicy struct {
 	namespaces []string
 	selector   labels.Selector
@@ -29,12 +32,14 @@ type compiledPodDrainPolicy struct {
 
 // PodPolicyMatcher matches pods to the pod policies of a rule. It does not change after CompilePodDrainPolicies, so
 // drain workers can share it.
+// NVSentinel: node-drainer/pkg/config/pod_policies.go: PodPolicyMatcher
 type PodPolicyMatcher struct {
 	policies  []compiledPodDrainPolicy
 	labelKeys []string
 }
 
 // CompilePodDrainPolicies validates the pod policies and parses their selectors once, at startup.
+// NVSentinel: node-drainer/pkg/config/pod_policies.go: CompilePodDrainPolicies
 func CompilePodDrainPolicies(policies []v1alpha1.PodPolicy) (*PodPolicyMatcher, error) {
 	matcher := &PodPolicyMatcher{}
 	keys := make(map[string]bool)
@@ -66,6 +71,7 @@ func CompilePodDrainPolicies(policies []v1alpha1.PodPolicy) (*PodPolicyMatcher, 
 
 // compilePodDrainPolicy validates the pod policy, and parses its selector. A policy with no selector selects every
 // pod. The drain stage excludes no system namespace: a policy with the mode Skip keeps the pods of a namespace.
+// NVSentinel: node-drainer/pkg/config/pod_policies.go: compilePodDrainPolicy
 func compilePodDrainPolicy(policy v1alpha1.PodPolicy) (compiledPodDrainPolicy, error) {
 	mode, err := compileMode(policy)
 	if err != nil {
@@ -99,6 +105,7 @@ func compilePodDrainPolicy(policy v1alpha1.PodPolicy) (compiledPodDrainPolicy, e
 }
 
 // compileMode validates the mode of the pod policy, and returns the mode with its timeout.
+// NVSentinel: node-drainer/pkg/config/pod_policies.go: compilePodDrainPolicy
 func compileMode(policy v1alpha1.PodPolicy) (podMode, error) {
 	switch policy.Mode {
 	case v1alpha1.DrainModeEvict, v1alpha1.DrainModeWaitForCompletion, v1alpha1.DrainModeDeleteAfterTimeout,
@@ -118,6 +125,7 @@ func compileMode(policy v1alpha1.PodPolicy) (podMode, error) {
 }
 
 // compileNamespaces validates the namespace globs of a pod policy. An empty list matches all namespaces.
+// NVSentinel: node-drainer/pkg/config/pod_policies.go: compilePodDrainPolicy
 func compileNamespaces(namespaces []string) ([]string, error) {
 	if len(namespaces) == 0 {
 		namespaces = []string{"*"}
@@ -134,6 +142,7 @@ func compileNamespaces(namespaces []string) ([]string, error) {
 
 // compileOwnerKinds returns the set of owner kinds, or nil when the policy does not select by owner. A kind matches
 // only the exact kind of an owner reference, such as StatefulSet.
+// NVSentinel: node-drainer/pkg/config/pod_policies.go: compileOwnerKinds
 func compileOwnerKinds(kinds []string) (map[string]bool, error) {
 	if len(kinds) == 0 {
 		return nil, nil
@@ -153,12 +162,14 @@ func compileOwnerKinds(kinds []string) (map[string]bool, error) {
 }
 
 // LabelKeys returns the pod labels that the selectors read. The pod cache keeps only these labels.
+// NVSentinel: node-drainer/pkg/config/pod_policies.go: PodPolicyMatcher.LabelKeys
 func (m *PodPolicyMatcher) LabelKeys() []string {
 	return append([]string(nil), m.labelKeys...)
 }
 
 // Match returns the mode of the first pod policy that selects the pod. It returns false for a pod outside the drain
 // scope: no policy selects it, or the policy has the mode Skip.
+// NVSentinel: node-drainer/pkg/config/pod_policies.go: PodPolicyMatcher.Match
 func (m *PodPolicyMatcher) Match(pod *v1.Pod) (podMode, bool) {
 	for _, policy := range m.policies {
 		if policy.matchesNamespace(pod) && policy.selector.Matches(labels.Set(pod.Labels)) && policy.matchesOwner(pod) {
@@ -170,6 +181,7 @@ func (m *PodPolicyMatcher) Match(pod *v1.Pod) (podMode, bool) {
 }
 
 // matchesNamespace reports whether one of the namespace globs of the policy matches the namespace of the pod.
+// NVSentinel: node-drainer/pkg/config/pod_policies.go: PodPolicyMatcher.Match
 func (p compiledPodDrainPolicy) matchesNamespace(pod *v1.Pod) bool {
 	for _, namespace := range p.namespaces {
 		if matches, _ := filepath.Match(namespace, pod.Namespace); matches {
@@ -182,6 +194,7 @@ func (p compiledPodDrainPolicy) matchesNamespace(pod *v1.Pod) bool {
 
 // matchesOwner reports whether the controller of the pod has one of the owner kinds of the policy. A pod with no
 // controller never matches a policy with owner kinds.
+// NVSentinel: node-drainer/pkg/config/pod_policies.go: compiledPodDrainPolicy.matchesOwner
 func (p compiledPodDrainPolicy) matchesOwner(pod *v1.Pod) bool {
 	if p.ownerKinds == nil {
 		return true

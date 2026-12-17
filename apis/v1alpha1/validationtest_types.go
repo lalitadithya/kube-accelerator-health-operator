@@ -5,11 +5,14 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
+// NVSentinel: lifecycle-manager/api/v1alpha1/validationconfiguration_types.go: BatchFailurePolicy
+
 // BatchFailurePolicy is what the core does with a test that cannot get the
 // minimum number of nodes of a batch.
 // +kubebuilder:validation:Enum=Fail;Ignore
 type BatchFailurePolicy string
 
+// NVSentinel: lifecycle-manager/api/v1alpha1/validationconfiguration_types.go: BatchFailurePolicyFail
 const (
 	// BatchFailurePolicyFail fails the ValidationRequest.
 	BatchFailurePolicyFail BatchFailurePolicy = "Fail"
@@ -42,8 +45,8 @@ const (
 //     the environment of a template, such as the interconnect domain of a
 //     node group.
 //
-// It ports a test and its test provider of the ValidationConfiguration of
-// lifecycle-manager of NVSentinel.
+// It holds one test and its test provider, in place of entries of the
+// ValidationConfiguration of NVSentinel.
 type ValidationTest struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -52,6 +55,9 @@ type ValidationTest struct {
 	// +required
 	Spec ValidationTestSpec `json:"spec"`
 }
+
+// NVSentinel: lifecycle-manager/api/v1alpha1/validationconfiguration_types.go: TestConfig
+// NVSentinel: lifecycle-manager/api/v1alpha1/validationconfiguration_types.go: ProviderConfig
 
 // ValidationTestSpec is an active test.
 // +kubebuilder:validation:XValidation:rule="has(self.template) || has(self.plugin)",message="set template, plugin, or both"
@@ -165,6 +171,8 @@ type ValidationTestSpec struct {
 	// +optional
 	Retries int32 `json:"retries,omitempty"`
 }
+
+// NVSentinel: lifecycle-manager/api/v1alpha1/validationconfiguration_types.go: ConditionMatch
 
 // ConditionMatch is a condition of a resource, with the status that it must
 // have.

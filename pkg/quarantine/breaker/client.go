@@ -22,8 +22,9 @@ import (
 const fieldManager = "quarantine"
 
 // Client reads and writes the cluster for the circuit breakers. It counts all the nodes, and the Incidents whose
-// quarantine holds, from the caches of the manager. It keeps the state of each breaker in its ConfigMap. It ports the
-// breaker methods of the FaultQuarantineClient of fault-quarantine.
+// quarantine holds, from the caches of the manager. It keeps the state of each breaker in its ConfigMap. It has only
+// the breaker methods.
+// NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient
 type Client struct {
 	cache     client.Reader
 	clientset kubernetes.Interface
@@ -36,6 +37,7 @@ func NewClient(cache client.Reader, clientset kubernetes.Interface) *Client {
 }
 
 // GetTotalNodes returns the number of nodes of the cluster, from the node cache.
+// NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.GetTotalNodes
 func (c *Client) GetTotalNodes(ctx context.Context) (int, error) {
 	nodes := &v1.NodeList{}
 	if err := c.cache.List(ctx, nodes, client.UnsafeDisableDeepCopy); err != nil {
@@ -47,6 +49,7 @@ func (c *Client) GetTotalNodes(ctx context.Context) (int, error) {
 
 // GetCordonedNodes returns the number of nodes in quarantine: the Incidents of the cache whose quarantine holds. It
 // does not count a cordon of someone else, such as a drain or an upgrade of a driver.
+// NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.GetCordonedNodes
 func (c *Client) GetCordonedNodes(ctx context.Context) (int, error) {
 	incidents := &v1alpha1.IncidentList{}
 	if err := c.cache.List(ctx, incidents, client.UnsafeDisableDeepCopy); err != nil {
@@ -65,6 +68,7 @@ func (c *Client) GetCordonedNodes(ctx context.Context) (int, error) {
 }
 
 // NodeExists reports whether the node is in the node cache.
+// NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.NodeExists
 func (c *Client) NodeExists(ctx context.Context, name string) (bool, error) {
 	err := c.cache.Get(ctx, client.ObjectKey{Name: name}, &v1.Node{})
 	if apierrors.IsNotFound(err) {
@@ -82,6 +86,7 @@ func (c *Client) NodeExists(ctx context.Context, name string) (bool, error) {
 // ConfigMap does not exist. A ConfigMap that it creates gets owner, when owner is not nil. A ConfigMap that exists
 // keeps its owners and its state. The create is a server-side apply of the field manager of the quarantine controller.
 // The apply does not force, so it fails on a ConfigMap that someone else creates after the read.
+// NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.EnsureCircuitBreakerConfigMap
 func (c *Client) EnsureCircuitBreakerConfigMap(ctx context.Context,
 	name, namespace string, initialStatus State, owner *metav1.OwnerReference) error {
 	klog.FromContext(ctx).Info("Ensuring circuit breaker config map",
@@ -139,6 +144,7 @@ func stateConfigMap(name, namespace string, state State,
 }
 
 // ReadCircuitBreakerState returns the state in the ConfigMap of a breaker, or "" for a ConfigMap with no data.
+// NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.ReadCircuitBreakerState
 func (c *Client) ReadCircuitBreakerState(
 	ctx context.Context, name, namespace string,
 ) (State, error) {
@@ -164,6 +170,7 @@ func (c *Client) ReadCircuitBreakerState(
 // The read before the apply gives the UID of the ConfigMap. The apply carries the UID, so it never creates a
 // ConfigMap that the garbage collector deleted: it returns NotFound for a ConfigMap that is gone. The apply keeps the
 // reference to owner only when the ConfigMap has it, so a ConfigMap of an earlier start keeps no owner.
+// NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.WriteCircuitBreakerState
 func (c *Client) WriteCircuitBreakerState(
 	ctx context.Context, name, namespace string, state State, owner *metav1.OwnerReference,
 ) error {
@@ -194,6 +201,7 @@ func (c *Client) WriteCircuitBreakerState(
 }
 
 // ReadCursorMode returns the cursor in the ConfigMap of a breaker. A ConfigMap with no cursor gives CursorModeResume.
+// NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.ReadCursorMode
 func (c *Client) ReadCursorMode(
 	ctx context.Context, name, namespace string,
 ) (CursorMode, error) {

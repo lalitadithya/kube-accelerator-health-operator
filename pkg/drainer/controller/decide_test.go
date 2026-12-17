@@ -30,16 +30,19 @@ var _ = Describe("The decision of a drain", func() {
 		r := newDrainer(ctx, nil)
 
 		before := time.Now().Add(-time.Second)
-		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
 
-		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
-			"Draining the node with the rule set "+ruleSet))
-
-		drain := drainSection(ctx, node.Name)
+		// The pass that decides records only the drain section. The next pass records the condition.
+		drain := decideOnce(ctx, r, node.Name)
+		Expect(drainedOf(ctx, node.Name)).To(BeNil())
 		Expect(drain.RuleSet).To(Equal(ruleSet))
 		Expect(drain.Devices).To(BeEmpty())
 		Expect(drain.StartTime.Time).To(BeTemporally(">=", before.Truncate(time.Second)))
 		Expect(evicted(ctx, namespace, "app")).To(BeFalse(), "the pass that decides moves no pod")
+
+		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
+		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
+			"Draining the node with the rule set "+ruleSet))
+		Expect(evicted(ctx, namespace, "app")).To(BeFalse(), "the pass that records InProgress moves no pod")
 
 		Expect(mustPass(ctx, r, node.Name)).To(Equal(waitResult))
 		Expect(evicted(ctx, namespace, "app")).To(BeTrue(), "the next pass acts on the recorded decision")
@@ -53,9 +56,7 @@ var _ = Describe("The decision of a drain", func() {
 			createIncident(ctx, node.Name, failure(node.Name))
 			quarantine(ctx, node)
 
-			mustPass(ctx, newDrainer(ctx, kinds), node.Name)
-
-			Expect(drainSection(ctx, node.Name).Devices).To(Equal(want))
+			Expect(startDrain(ctx, newDrainer(ctx, kinds), node.Name).Devices).To(Equal(want))
 			Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse,
 				v1alpha1.ReasonInProgress, message+" with the rule set "+ruleSet))
 		},
@@ -133,12 +134,15 @@ var _ = Describe("The decision of a drain", func() {
 			metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
 		r := newDrainer(ctx, nil)
 
-		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
-
+		// The decision of a stop is a drain section with no start. The next pass records the condition Stopped.
 		ruleSet := v1alpha1.RuleSetName(policy, "stop")
+		stop := &v1alpha1.DrainStatus{RuleSet: ruleSet, ObservedGeneration: getIncident(ctx, node.Name).Generation}
+		Expect(decideOnce(ctx, r, node.Name)).To(Equal(stop))
+
+		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonStopped,
 			"Stopped by the rule set "+ruleSet+": the node is not drained"))
-		Expect(drainSection(ctx, node.Name)).To(Equal(&v1alpha1.DrainStatus{RuleSet: ruleSet}))
+		Expect(drainSection(ctx, node.Name)).To(Equal(stop))
 
 		recorded := getIncident(ctx, node.Name).ResourceVersion
 
@@ -161,11 +165,14 @@ var _ = Describe("The decision of a drain", func() {
 		recordQuarantine(ctx, node.Name, &v1alpha1.QuarantineStatus{NodeUID: node.UID,
 			Labels: []v1alpha1.AppliedLabel{{Key: "example.com/state", Value: "quarantined"}}},
 			metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+		r := newDrainer(ctx, nil)
 
-		mustPass(ctx, newDrainer(ctx, nil), node.Name)
+		ruleSet := v1alpha1.RuleSetName(policy, "stop")
+		Expect(decideOnce(ctx, r, node.Name)).To(And(HaveField("RuleSet", ruleSet), HaveField("StartTime", BeNil())))
 
+		mustPass(ctx, r, node.Name)
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonStopped,
-			"Stopped by the rule set "+v1alpha1.RuleSetName(policy, "stop")))
+			"Stopped by the rule set "+ruleSet))
 	})
 
 	// NVSentinel: node-drainer/pkg/evaluator/stop_test.go: TestEvaluateEventWithDatabase_StopRule_KeepsPartialScope
@@ -175,13 +182,16 @@ var _ = Describe("The decision of a drain", func() {
 		node := createNode(ctx, nil)
 		createIncident(ctx, node.Name, gpuFailure("GPU-0"))
 		quarantine(ctx, node)
-
-		mustPass(ctx, newDrainer(ctx, gpuKinds()), node.Name)
+		r := newDrainer(ctx, gpuKinds())
 
 		ruleSet := v1alpha1.RuleSetName(policy, "partial-stop")
+		stop := &v1alpha1.DrainStatus{RuleSet: ruleSet, ObservedGeneration: getIncident(ctx, node.Name).Generation}
+		Expect(decideOnce(ctx, r, node.Name)).To(Equal(stop))
+
+		mustPass(ctx, r, node.Name)
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonStopped,
 			ruleSet))
-		Expect(drainSection(ctx, node.Name)).To(Equal(&v1alpha1.DrainStatus{RuleSet: ruleSet}))
+		Expect(drainSection(ctx, node.Name)).To(Equal(stop))
 	})
 
 	// NVSentinel: node-drainer/pkg/evaluator/stop_test.go: TestEvaluateEventWithDatabase_StopRule/stopped status is terminal
@@ -244,6 +254,7 @@ var _ = Describe("The decision of a drain", func() {
 			Expect(err).To(MatchError(ContainSubstring("failed to decide the drain of node " + node.Name)))
 		}
 
+		Expect(drainSection(ctx, node.Name)).To(BeNil())
 		Expect(drainedOf(ctx, node.Name)).To(BeNil())
 		Expect(evicted(ctx, namespace, "app")).To(BeFalse())
 	})
@@ -326,7 +337,7 @@ var _ = Describe("The decision of a drain", func() {
 
 		setCordon(ctx, node.Name, false)
 
-		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
+		startDrain(ctx, r, node.Name)
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
 			"Draining the node with the rule set "+ruleSet))
 
@@ -386,7 +397,7 @@ var _ = Describe("The decision of a drain", func() {
 		remediation := &v1alpha1.RemediationStatus{RuleSet: "remediation/default", Action: "REBOOT"}
 		Expect(store().RecordRemediation(ctx, getIncident(ctx, node.Name), remediation,
 			v1alpha1.StageCondition(stale, v1alpha1.ConditionRemediated, metav1.ConditionFalse,
-				v1alpha1.ReasonPending, "set by the spec"))).To(Succeed())
+				v1alpha1.ReasonInProgress, "set by the spec"))).To(Succeed())
 
 		Expect(runPass(ctx, r, stale)).To(Equal(reconcile.Result{}))
 
@@ -419,6 +430,7 @@ var _ = Describe("The decision of a drain", func() {
 			Expect(err).To(MatchError(ContainSubstring("status.drain.devices")))
 		}
 
+		Expect(drainSection(ctx, node.Name)).To(BeNil())
 		Expect(drainedOf(ctx, node.Name)).To(BeNil())
 		Expect(evicted(ctx, namespace, "app")).To(BeFalse())
 
@@ -426,8 +438,7 @@ var _ = Describe("The decision of a drain", func() {
 			spec.Incidents[0].Impact = spec.Incidents[0].Impact[:64]
 		})
 
-		mustPass(ctx, r, node.Name)
-		Expect(drainSection(ctx, node.Name).Devices).To(HaveLen(64))
+		Expect(startDrain(ctx, r, node.Name).Devices).To(HaveLen(64))
 
 		mustPass(ctx, r, node.Name)
 		Expect(evicted(ctx, namespace, "app")).To(BeTrue())
@@ -446,11 +457,13 @@ var _ = Describe("The decision of a drain", func() {
 		quarantine(ctx, node)
 		r := newDrainer(ctx, nil)
 
-		mustPass(ctx, r, node.Name)
+		decideOnce(ctx, r, node.Name)
 
 		node.Labels["hold"] = "yes"
 		Expect(env.Client.Update(ctx, node)).To(Succeed())
 
+		// The pass after the decision records InProgress, and the next pass moves the pod.
+		mustPass(ctx, r, node.Name)
 		Expect(mustPass(ctx, r, node.Name)).To(Equal(waitResult))
 		Expect(evicted(ctx, namespace, "app")).To(BeTrue())
 		Expect(drainSection(ctx, node.Name).RuleSet).To(Equal(v1alpha1.RuleSetName(policy, "drain")))

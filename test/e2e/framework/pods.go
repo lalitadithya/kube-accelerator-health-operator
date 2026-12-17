@@ -38,6 +38,7 @@ type PodOptions struct {
 // characters. A policy selects it with the pattern `<prefix>-*`. The random name keeps a namespace of an earlier run,
 // which can still terminate, out of the way. DeferCleanup deletes the namespace after the spec, or after the container
 // of an Ordered container.
+// NVSentinel: tests/helpers/kube.go: CreateNamespace
 func (f *Framework) CreateNamespace(ctx context.Context, prefix string, labels map[string]string) string {
 	ginkgo.GinkgoHelper()
 
@@ -53,6 +54,7 @@ func (f *Framework) CreateNamespace(ctx context.Context, prefix string, labels m
 
 // DeleteNamespace removes the finalizers of the pods of the namespace, deletes the namespace, and waits until it is
 // gone.
+// NVSentinel: tests/helpers/kube.go: DeleteNamespace
 func (f *Framework) DeleteNamespace(ctx context.Context, name string) error {
 	pods := &corev1.PodList{}
 	if err := f.Client.List(ctx, pods, client.InNamespace(name)); err != nil {
@@ -78,6 +80,7 @@ func (f *Framework) DeleteNamespace(ctx context.Context, name string) error {
 // CreatePods creates count pods on the node, in the namespace, and returns their names. The pods run [PauseImage],
 // and tolerate each taint: a pod of a test stays on its node after a quarantine, until the drain evicts it. As the
 // pods of busybox-pods.yaml of NVSentinel, they bind to the node with spec.nodeName, without the scheduler.
+// NVSentinel: tests/helpers/node_drainer.go: CreatePodsFromTemplate
 func (f *Framework) CreatePods(ctx context.Context, namespace, node string, count int, opts PodOptions) []string {
 	ginkgo.GinkgoHelper()
 
@@ -115,6 +118,7 @@ func (f *Framework) CreatePods(ctx context.Context, namespace, node string, coun
 }
 
 // WaitForPodsRunning waits until each pod is Running.
+// NVSentinel: tests/helpers/kube.go: WaitForPodsRunning
 func (f *Framework) WaitForPodsRunning(ctx context.Context, namespace string, names []string) {
 	ginkgo.GinkgoHelper()
 
@@ -132,6 +136,7 @@ func (f *Framework) WaitForPodsRunning(ctx context.Context, namespace string, na
 }
 
 // WaitForPodsDeleted waits until each pod is gone.
+// NVSentinel: tests/helpers/kube.go: WaitForPodsDeleted
 func (f *Framework) WaitForPodsDeleted(ctx context.Context, namespace string, names []string) {
 	ginkgo.GinkgoHelper()
 
@@ -144,7 +149,8 @@ func (f *Framework) WaitForPodsDeleted(ctx context.Context, namespace string, na
 	}
 }
 
-// ConsistentlyPodsExist checks for [NeverTimeout] that no pod is deleted, as AssertPodsNeverDeleted of NVSentinel.
+// ConsistentlyPodsExist checks for [NeverTimeout] that no pod is deleted.
+// NVSentinel: tests/helpers/kube.go: AssertPodsNeverDeleted
 func (f *Framework) ConsistentlyPodsExist(ctx context.Context, namespace string, names []string) {
 	ginkgo.GinkgoHelper()
 
@@ -175,6 +181,7 @@ func (f *Framework) GetPod(ctx context.Context, namespace, name string) (*corev1
 }
 
 // DeletePods deletes the pods, as a workload that ends. It does not wait.
+// NVSentinel: tests/helpers/kube.go: DeletePodsByNames
 func (f *Framework) DeletePods(ctx context.Context, namespace string, names []string) error {
 	for _, name := range names {
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}

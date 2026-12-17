@@ -95,6 +95,7 @@ func (c *Config) Complete() (CompletedConfig, error) {
 // compile, as node-drainer of NVSentinel does with its configuration. The
 // policies come before the manager, because the caches keep only the fields
 // that the policies read.
+// NVSentinel: node-drainer/pkg/initializer/init.go: initializeKubeComponents
 func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, error) {
 	restConfig, err := restConfig(opts.Kubeconfig)
 	if err != nil {

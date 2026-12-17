@@ -7,6 +7,9 @@ import (
 	"context"
 
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -22,10 +25,6 @@ import (
 
 // Name is the name of the controller in the logs and the metrics, and the field manager of its writes.
 const Name = "quarantine"
-
-// record is what the stage records in the status of an Incident: the quarantine section and the condition
-// Quarantined. It is the record of step 4.
-type record = stage.Record[v1alpha1.QuarantineStatus]
 
 // Reconciler reconciles the Incidents for the quarantine stage.
 type Reconciler struct {
@@ -53,6 +52,7 @@ func NewReconciler(store datastore.IncidentStore, reader client.Reader, nodes ty
 // Revalidated, which allows the release. A new Node can need a quarantine. A Node that lost a part of a quarantine
 // needs a repair. A deleted Node lets a deleted Incident go. These Node events queue the Incident of the node. The
 // controller reads the QuarantinePolicies only when it starts.
+// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.setupNodeTriggers
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
@@ -65,40 +65,61 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-// Reconcile runs one pass of the five steps of package stage on the Incident of req.
+// Reconcile runs one pass on the Incident of req, in the five steps of package stage.
+// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.reconcile
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
-	return stage.Reconcile(ctx, req, r.store.Get, stage.Controller[*v1alpha1.Incident, *decision, record](r))
+	incident, err := r.store.Get(ctx, req.Name)
+	if err != nil || incident == nil {
+		return reconcile.Result{}, err
+	}
+
+	// Step 1: check the preconditions.
+	proceed, err := r.checkPreconditions(ctx, incident)
+	if err != nil || !proceed {
+		return reconcile.Result{}, err
+	}
+
+	// Step 2: make the decision.
+	decision, err := r.decide(ctx, incident)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+
+	// Step 3: the quarantine skips it for a fast response. Step 4 applies the decision to the Node in the same pass,
+	// and step 5 records the decision with its condition. Thus a failed node gets no new workloads one pass earlier.
+	// The record of a quarantine comes after its Node update, so a record never names a quarantine that the Node does
+	// not have.
+
+	// Step 4: execute the decision.
+	condition, requeueAfter, err := r.execute(ctx, incident, decision)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+
+	// Step 5: persist the decision and the condition together, when either changed.
+	if recordChanged(incident, decision, condition) {
+		if err := r.persistCondition(ctx, incident, decision, condition); err != nil {
+			return reconcile.Result{}, err
+		}
+	}
+
+	return reconcile.Result{RequeueAfter: requeueAfter}, nil
 }
 
-// CheckPreconditions is step 1. It lifts the quarantine of a deleted Incident, and handles the finalizer of the stage:
-// the finalizer comes before the first change of the Node, and goes when no quarantine holds the node (see
-// preconditions.go). The pass goes on while the Node exists and the stage can act on it.
-func (r *Reconciler) CheckPreconditions(ctx context.Context, incident *v1alpha1.Incident) (bool, error) {
-	return r.checkPreconditions(ctx, incident)
+// recordChanged reports whether step 5 records. The condition must have a type. Then step 5 records when the decision
+// differs from the recorded quarantine, or when the status, the reason or the message of the condition changed. A
+// condition with no type records nothing, so a decision that a circuit breaker stops stays out of the status. A
+// function of its own keeps Reconcile under the complexity limit of the linter.
+func recordChanged(incident *v1alpha1.Incident, decision *v1alpha1.QuarantineStatus, condition metav1.Condition) bool {
+	current := meta.FindStatusCondition(incident.Status.Conditions, condition.Type)
+
+	return condition.Type != "" && (!equality.Semantic.DeepEqual(decision, incident.Status.Quarantine) ||
+		current == nil || current.Status != condition.Status || current.Reason != condition.Reason ||
+		current.Message != condition.Message)
 }
 
-// Decide is step 2. It evaluates the QuarantinePolicies for the open failures, and decides the quarantine: a start, a
-// growth, a release, a pause, a hold, a resume, Stopped, or the recorded quarantine.
-func (r *Reconciler) Decide(ctx context.Context, incident *v1alpha1.Incident) (*decision, bool, error) {
-	return r.decideQuarantine(ctx, incident)
-}
-
-// PersistDecision is step 3. The quarantine skips it for a fast response: step 4 applies the decision to the Node in
-// the same pass, and step 5 records the decision with its condition. Thus a failed node gets no new workloads one pass
-// earlier. The record of a quarantine comes after its Node update, so a record never names a quarantine that the
-// Node does not have.
-func (r *Reconciler) PersistDecision(context.Context, *v1alpha1.Incident, *decision) (bool, error) {
-	return false, nil
-}
-
-// Execute is step 4. It applies the decision to the Node in one Node update: the quarantine, which also applies again a
-// part that the Node lacks, or the release. The circuit breakers stop a decision that changes a quarantine.
-func (r *Reconciler) Execute(ctx context.Context, incident *v1alpha1.Incident,
-	d *decision) (stage.Execution[record], error) {
-	return r.executeQuarantine(ctx, incident, d)
-}
-
-// PersistCondition is step 5. It records the quarantine with its new condition.
-func (r *Reconciler) PersistCondition(ctx context.Context, incident *v1alpha1.Incident, change record) error {
-	return stage.Persist(ctx, incident, change, r.store.RecordQuarantine)
+// persistCondition is step 5. It records the decision and the condition Quarantined in one write.
+func (r *Reconciler) persistCondition(ctx context.Context, incident *v1alpha1.Incident,
+	decision *v1alpha1.QuarantineStatus, condition metav1.Condition) error {
+	return r.store.RecordQuarantine(ctx, incident, decision, condition)
 }

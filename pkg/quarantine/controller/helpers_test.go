@@ -139,12 +139,25 @@ func (s *quarantineStage) pass(ctx context.Context, name string) (reconcile.Resu
 	return s.Reconcile(ctx, stage.IncidentRequest(name))
 }
 
-// runPass runs the five steps of one pass of the stage on incident, which can be older than the Incident of the
-// informers.
+// runPass runs the steps of one pass of the stage on incident, which can be older than the Incident of the
+// informers. It is the block of Reconcile after the read of the Incident.
 func (s *quarantineStage) runPass(ctx context.Context, incident *v1alpha1.Incident) error {
-	_, err := stage.Run(ctx, stage.Controller[*v1alpha1.Incident, *decision, record](s.Reconciler), incident)
+	proceed, err := s.checkPreconditions(ctx, incident)
+	if err != nil || !proceed {
+		return err
+	}
 
-	return err
+	decision, err := s.decide(ctx, incident)
+	if err != nil {
+		return err
+	}
+
+	condition, _, err := s.execute(ctx, incident, decision)
+	if err != nil || !recordChanged(incident, decision, condition) {
+		return err
+	}
+
+	return s.persistCondition(ctx, incident, decision, condition)
 }
 
 // mustPass runs one pass that succeeds.
@@ -372,11 +385,6 @@ func taintsOf(node *corev1.Node) []corev1.Taint {
 
 // Incidents.
 
-// openFailure is an open failure of the type, as the router writes it.
-func openFailure(incidentType v1alpha1.IncidentType, message string) v1alpha1.IncidentEntry {
-	return v1alpha1.IncidentEntry{Type: incidentType, Status: metav1.ConditionTrue, Message: message}
-}
-
 // The router writes a fatal report of a check on a GPU as an open DeviceFailed entry, and other reports as
 // DeviceDegraded entries. The GPU is the impact, and the check is its reason. Thus a rule set of fault-quarantine for a
 // check matches the reason, and isFatal matches DeviceFailed.
@@ -388,13 +396,8 @@ func checkFailure(check, gpu string, fatal bool) v1alpha1.IncidentEntry {
 		incidentType = v1alpha1.IncidentTypeDeviceFailed
 	}
 
-	entry := openFailure(incidentType, check+" on "+gpu)
-	entry.Impact = []v1alpha1.Impact{{
-		Selector: v1alpha1.EntitySelector{Kind: "GPU", Match: gpu},
-		Reasons:  []string{check},
-	}}
-
-	return entry
+	return v1alpha1.IncidentEntry{Type: incidentType, Status: metav1.ConditionTrue, Message: check + " on " + gpu,
+		Impact: []v1alpha1.Impact{{Selector: v1alpha1.EntitySelector{Kind: "GPU", Match: gpu}, Reasons: []string{check}}}}
 }
 
 // checkMatch matches the failures of the check.

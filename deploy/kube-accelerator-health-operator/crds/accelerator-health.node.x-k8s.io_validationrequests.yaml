@@ -42,9 +42,8 @@ spec:
           divides a node group that fails into sub-groups. It runs the test on them
           until it finds the node or the group at fault.
 
-          It is the ValidationRequest of lifecycle-manager of NVSentinel, with node
-          groups, fault localization, and the outcome of each target from the design
-          document.
+          It adds node groups, fault localization, and the outcome of each target from
+          the design document.
         properties:
           apiVersion:
             description: |-

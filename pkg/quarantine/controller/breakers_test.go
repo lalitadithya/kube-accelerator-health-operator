@@ -8,6 +8,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/util/retry"
@@ -268,6 +269,38 @@ var _ = Describe("The circuit breakers", func() {
 		expectQuarantined(ctx, waiting, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
 		Expect(getNode(ctx, waiting).Spec.Unschedulable).To(BeTrue())
 	})
+
+	It("stop the growth of a quarantine while tripped: the Node keeps its quarantine, and the status does not change",
+		func(ctx context.Context) {
+			const extraLabel = "example.com/extra-failure"
+
+			policy := breakerPolicy(v1alpha1.CircuitBreaker{MaxQuarantinedInWindow: nodes(intstr.FromInt32(2))},
+				errorRule(), labelRule("extra", checkMatch("Extra"), extraLabel, "true"))
+			s := newStage(ctx, policy)
+			names := failingNodes(ctx, "growth-tripped", 3)
+			for _, name := range names {
+				s.settle(ctx, name)
+			}
+
+			expectNotQuarantined(ctx, names[2])
+			Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateTripped)))
+
+			grown := names[0]
+			quarantined := getIncident(ctx, grown)
+			setFailures(ctx, grown, checkFailure("TestCheck", "gpu-0", true), checkFailure("Extra", "gpu-1", true))
+			s.settle(ctx, grown)
+
+			// The format: the repair applies only the recorded quarantine, never the growth that the breaker stops.
+			incident := getIncident(ctx, grown)
+			Expect(incident.Status.Quarantine).To(Equal(quarantined.Status.Quarantine))
+			Expect(meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionQuarantined)).To(Equal(
+				meta.FindStatusCondition(quarantined.Status.Conditions, v1alpha1.ConditionQuarantined)))
+
+			node := getNode(ctx, grown)
+			Expect(node.Spec.Unschedulable).To(BeTrue())
+			Expect(node.Labels).NotTo(HaveKey(extraLabel))
+			Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateTripped)))
+		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_NewRuleMatchesManyNodes_BreakerStopsAtTheThreshold
 	It("stop at their limit the quarantines of a new rule that matches the failures of many nodes after a restart",

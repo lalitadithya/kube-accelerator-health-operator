@@ -55,7 +55,8 @@ func DeviceSelector(kind, id string) v1alpha1.EntitySelector {
 // CreateGPUPods creates count pods on the real node, each with one GPU of the example DRA driver, and returns their
 // names. Each pod gets its own ResourceClaim, from a ResourceClaimTemplate that CreateGPUPods creates in the namespace.
 // The scheduler must allocate the claim of a pod. Thus a pod selects the node by its hostname label, and does not
-// bind with spec.nodeName. The pods replace busybox-pod-with-devices.yaml and NewGPUPodSpec of NVSentinel.
+// bind with spec.nodeName. The pods replace busybox-pod-with-devices.yaml of NVSentinel.
+// NVSentinel: tests/helpers/kube.go: NewGPUPodSpec
 func (f *Framework) CreateGPUPods(ctx context.Context, namespace, node string, count int, opts PodOptions) []string {
 	ginkgo.GinkgoHelper()
 

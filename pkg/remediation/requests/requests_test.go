@@ -17,6 +17,7 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // blindToRequests returns a started cache that never has a RemediationRequest, as a reader that lags each of them, and
@@ -50,16 +51,16 @@ func blindToRequests() cache.Cache {
 var _ = Describe("The name of a RemediationRequest", func() {
 	// NVSentinel: fault-remediation/pkg/remediation/remediation_test.go: TestRequestName_LongNodeName_BoundsTheName
 	It("is the name of the Incident with the attempt, bounded to a valid object name", func() {
-		Expect(Name("node-1")).To(Equal("node-1-a1"))
+		Expect(stage.RequestName("node-1")).To(Equal("node-1-a1"))
 
 		long := strings.Repeat("n", validation.DNS1123SubdomainMaxLength)
-		bounded := Name(long)
+		bounded := stage.RequestName(long)
 
 		Expect(len(bounded)).To(BeNumerically("<=", validation.DNS1123SubdomainMaxLength))
 		Expect(validation.IsDNS1123Subdomain(bounded)).To(BeEmpty())
 		Expect(bounded).To(HavePrefix(long[:200]))
-		Expect(Name(long)).To(Equal(bounded), "the name is deterministic, so each pass finds the request")
-		Expect(Name(long[:len(long)-1]+"m")).NotTo(Equal(bounded), "another long name gets another request")
+		Expect(stage.RequestName(long)).To(Equal(bounded), "the name is deterministic, so each pass finds the request")
+		Expect(stage.RequestName(long[:len(long)-1]+"m")).NotTo(Equal(bounded), "another long name gets another request")
 	})
 })
 
@@ -71,7 +72,7 @@ var _ = Describe("The state of a RemediationRequest", func() {
 
 	BeforeEach(func(ctx SpecContext) {
 		incident = createIncident(ctx, uniqueName("node"))
-		name = Name(incident.Name)
+		name = stage.RequestName(incident.Name)
 	})
 
 	// NVSentinel: fault-remediation/pkg/crstatus/crstatus_test.go: TestGetCRState_GetError/not found allows create
@@ -154,12 +155,12 @@ var _ = Describe("The create of a RemediationRequest", func() {
 	DescribeTable("creates the request of the action on the target, which the Incident controls",
 		func(ctx SpecContext, target func(node string) v1alpha1.EntitySelector, action string,
 			parameters map[string]string) {
-			request, err := newClient().Create(ctx, incident, Name(incident.Name), target(incident.Name), action,
+			request, err := newClient().Create(ctx, incident, stage.RequestName(incident.Name), target(incident.Name), action,
 				parameters)
 			Expect(err).NotTo(HaveOccurred())
 
 			created := &v1alpha1.RemediationRequest{}
-			Expect(env.Client.Get(ctx, client.ObjectKey{Name: Name(incident.Name)}, created)).To(Succeed())
+			Expect(env.Client.Get(ctx, client.ObjectKey{Name: stage.RequestName(incident.Name)}, created)).To(Succeed())
 			Expect(created.Spec).To(Equal(v1alpha1.RemediationRequestSpec{
 				ImpactSelector: target(incident.Name),
 				RecoveryAction: action,
@@ -181,10 +182,10 @@ var _ = Describe("The create of a RemediationRequest", func() {
 
 	// NVSentinel: fault-remediation/pkg/remediation/remediation_test.go: TestCreateMaintenanceResource_ExistingCRWithSameName_ReusedOnlyForSameTarget/exact match
 	It("reuses the request of the target with its name that the Incident controls", func(ctx SpecContext) {
-		existing := createRequest(ctx, Name(incident.Name), incident.Name, incident)
+		existing := createRequest(ctx, stage.RequestName(incident.Name), incident.Name, incident)
 
-		request, err := newClient().Create(ctx, incident, Name(incident.Name), nodeSelector(incident.Name), "REBOOT",
-			nil)
+		request, err := newClient().Create(ctx, incident, stage.RequestName(incident.Name), nodeSelector(incident.Name),
+			"REBOOT", nil)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(request.UID).To(Equal(existing.UID))
 		Expect(request.CreationTimestamp).To(Equal(existing.CreationTimestamp))
@@ -196,9 +197,9 @@ var _ = Describe("The create of a RemediationRequest", func() {
 	// the same target, and else makes the caller wait. A fix: Create reports a collision for a request of another
 	// target or action.
 	PIt("does not reuse the request with its name that the Incident controls for another target", func(ctx SpecContext) {
-		existing := createRequest(ctx, Name(incident.Name), incident.Name, incident)
+		existing := createRequest(ctx, stage.RequestName(incident.Name), incident.Name, incident)
 
-		_, err := newClient().Create(ctx, incident, Name(incident.Name),
+		_, err := newClient().Create(ctx, incident, stage.RequestName(incident.Name),
 			v1alpha1.EntitySelector{Kind: "GPU", Match: "GPU-a"}, "COMPONENT_RESET", nil)
 		Expect(kubeclient.IsCollision(err)).To(BeTrue())
 
@@ -209,9 +210,10 @@ var _ = Describe("The create of a RemediationRequest", func() {
 
 	// NVSentinel: fault-remediation/pkg/remediation/remediation_test.go: TestCreateMaintenanceResource_ExistingCRWithSameName_ReusedOnlyForSameTarget/marker for another group
 	It("does not take the name of a request that another object controls", func(ctx SpecContext) {
-		existing := createRequest(ctx, Name(incident.Name), incident.Name, nil)
+		existing := createRequest(ctx, stage.RequestName(incident.Name), incident.Name, nil)
 
-		_, err := newClient().Create(ctx, incident, Name(incident.Name), nodeSelector(incident.Name), "REBOOT", nil)
+		_, err := newClient().Create(ctx, incident, stage.RequestName(incident.Name), nodeSelector(incident.Name),
+			"REBOOT", nil)
 		Expect(kubeclient.IsCollision(err)).To(BeTrue())
 		Expect(err).To(MatchError(kubeclient.ErrOwnerMismatch))
 
@@ -223,9 +225,9 @@ var _ = Describe("The create of a RemediationRequest", func() {
 
 	DescribeTable("reports a collision when it cannot verify the request that holds the name",
 		func(ctx SpecContext, reader func() client.Reader) {
-			createRequest(ctx, Name(incident.Name), incident.Name, incident)
+			createRequest(ctx, stage.RequestName(incident.Name), incident.Name, incident)
 
-			_, err := NewClient(env.Client, reader(), env.Scheme).Create(ctx, incident, Name(incident.Name),
+			_, err := NewClient(env.Client, reader(), env.Scheme).Create(ctx, incident, stage.RequestName(incident.Name),
 				nodeSelector(incident.Name), "REBOOT", nil)
 			Expect(kubeclient.IsCollision(err)).To(BeTrue())
 			Expect(err).To(MatchError(kubeclient.ErrUnverified))
@@ -245,19 +247,19 @@ var _ = Describe("The create of a RemediationRequest", func() {
 	// kubeclient.ApplyControlled. On envtest, that needs a hand-written client.Reader, which the rules of the port
 	// forbid. Needed: a seam in kubeclient.ApplyControlled between the read and the apply, for its own tests.
 	PIt("creates the request when the request that held the name is deleted before it is read", func(ctx SpecContext) {
-		createRequest(ctx, Name(incident.Name), incident.Name, nil)
+		createRequest(ctx, stage.RequestName(incident.Name), incident.Name, nil)
 
-		request, err := newClient().Create(ctx, incident, Name(incident.Name), nodeSelector(incident.Name), "REBOOT",
-			nil)
+		request, err := newClient().Create(ctx, incident, stage.RequestName(incident.Name), nodeSelector(incident.Name),
+			"REBOOT", nil)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(metav1.IsControlledBy(request, incident)).To(BeTrue())
 	})
 
 	// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestHandleEvent/Failed RESTART_VM action
 	It("returns another error of the create as an error that is not a collision", func(ctx SpecContext) {
-		_, err := newClient().Create(ctx, incident, Name(incident.Name), nodeSelector(incident.Name), "", nil)
+		_, err := newClient().Create(ctx, incident, stage.RequestName(incident.Name), nodeSelector(incident.Name), "", nil)
 		Expect(apierrors.IsInvalid(err)).To(BeTrue())
 		Expect(kubeclient.IsCollision(err)).To(BeFalse())
-		Expect(exists(ctx, Name(incident.Name))).To(BeFalse())
+		Expect(exists(ctx, stage.RequestName(incident.Name))).To(BeFalse())
 	})
 })

@@ -44,9 +44,7 @@ const (
 // matches, the trigger runs no test. A rule with no `gangDiscovery`
 // coordinates no gang, and a rule with no `schedulingGate` removes no gate.
 //
-// It holds the lifecycle rules of the design document. It ports the new node
-// validation of lifecycle-manager of NVSentinel, and the gang coordination of
-// its preflight.
+// It holds the lifecycle rules of the design document.
 type LifecyclePolicy struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -69,6 +67,9 @@ type LifecyclePolicySpec struct {
 	// +optional
 	Rules []LifecycleRule `json:"rules,omitempty"`
 }
+
+// NVSentinel: lifecycle-manager/api/v1alpha1/validationconfiguration_types.go: NewNodeValidationConfig
+// NVSentinel: lifecycle-manager/api/v1alpha1/validationconfiguration_types.go: ValidationConfigurationSpec
 
 // LifecycleRule runs tests on the nodes or the pods that it matches, at its
 // trigger. The rules of the triggers Periodic and NewNode match nodes, with
@@ -166,6 +167,8 @@ type LifecycleRule struct {
 	GangDiscovery *GangDiscovery `json:"gangDiscovery,omitempty"`
 }
 
+// NVSentinel: lifecycle-manager/api/v1alpha1/validationconfiguration_types.go: SchedulingGateConfig
+
 // SchedulingGate is the gate of the new nodes: a cordon, taints, or both.
 // +kubebuilder:validation:XValidation:rule="(has(self.cordon) && self.cordon) || has(self.taints)",message="set cordon, taints, or both"
 //
@@ -185,6 +188,8 @@ type SchedulingGate struct {
 	Taints []GateTaint `json:"taints,omitempty"`
 }
 
+// NVSentinel: lifecycle-manager/api/v1alpha1/validationconfiguration_types.go: TaintConfig
+
 // GateTaint is a taint of the gate of the new nodes.
 type GateTaint struct {
 	// Key is the key of the taint.
@@ -203,6 +208,8 @@ type GateTaint struct {
 	// +required
 	Effect corev1.TaintEffect `json:"effect"`
 }
+
+// NVSentinel: lifecycle-manager/api/v1alpha1/validationconfiguration_types.go: CriteriaSpec
 
 // ReadinessCriterion is a named CEL expression that a node must meet before a
 // test starts on it.
@@ -237,6 +244,9 @@ const (
 	GangDiscoveryPodGroup GangDiscoveryType = "PodGroup"
 )
 
+// NVSentinel: preflight/api/v1alpha1/preflightconfig_types.go: GangDiscoverySpec
+// NVSentinel: preflight/pkg/config/config.go: GangCoordinationConfig
+
 // GangDiscovery gives the scheduler that forms the gangs of the workloads. It
 // also gives how long the tests of a pod wait for the other pods of the gang.
 // A PodGroup scheduler needs `name`, `podGroupGVR`, `minCountExpr`, and
@@ -256,8 +266,7 @@ type GangDiscovery struct {
 	Type GangDiscoveryType `json:"type"`
 
 	// Timeout is how long the tests of a pod wait for the start of the other
-	// pods of its gang, from 1m to 1h. It is the gang coordination timeout of
-	// the preflight of NVSentinel.
+	// pods of its gang, from 1m to 1h.
 	//nolint:lll // kubebuilder marker must stay on one line
 	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1m') && duration(self) <= duration('1h')",message="must be from 1m to 1h"
 	// +required
@@ -295,6 +304,8 @@ type GangDiscovery struct {
 	// +optional
 	MinCountExpr string `json:"minCountExpr,omitempty"`
 }
+
+// NVSentinel: preflight/api/v1alpha1/preflightconfig_types.go: GroupVersionResource
 
 // GroupVersionResource is the resource of a custom resource definition.
 type GroupVersionResource struct {

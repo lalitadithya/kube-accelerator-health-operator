@@ -1,9 +1,7 @@
 package controller
 
 // This file is the business logic of step 2 while a failure is open: it decides the tests of a node while the
-// quarantine holds it. It ports the validation part of the quarantine of fault-quarantine: getTestsForHealthEvent and
-// FetchValidationTestsFromQuarantineSession. The revalidation section keeps the tests, in place of the validation
-// annotation of the Node.
+// quarantine holds it. The revalidation section keeps the tests, in place of the validation annotation of the Node.
 
 import (
 	"context"
@@ -26,36 +24,33 @@ const maxTests = 16
 // failure of the Incident and its Node. A test stays after its failure ends. The decision changes only when the tests
 // change. The stage adds tests only before the revalidation starts, or after the end of a quarantine cancelled it: the
 // tests of a revalidation that started are the tests of its ValidationRequest.
-func (r *Reconciler) decideTests(ctx context.Context, incident *v1alpha1.Incident) (record, bool, error) {
-	recorded := record{Section: incident.Status.Revalidation}
+// NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.updateValidationAnnotation
+func (r *Reconciler) decideTests(ctx context.Context, incident *v1alpha1.Incident) (*v1alpha1.RevalidationStatus,
+	error) {
+	recorded := incident.Status.Revalidation
 
 	condition := meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionRevalidated)
-	if condition != nil {
-		// A revalidation that did not start has no condition, so the record leaves out the condition.
-		recorded.Condition = *condition
-	}
-
 	if (condition != nil && condition.Reason != v1alpha1.ReasonCancelled) || r.tests.Empty() {
-		return recorded, false, nil
+		return recorded, nil
 	}
 
 	node, err := nodecache.ReadForRules(ctx, r.nodes, incident.Name)
 	if apierrors.IsNotFound(err) {
-		return recorded, false, nil // the Node of the quarantine is gone, and the rules cannot read it
+		return recorded, nil // the Node of the quarantine is gone, and the rules cannot read it
 	}
 
 	if err != nil {
-		return recorded, false, err
+		return recorded, err
 	}
 
 	current := &v1alpha1.RevalidationStatus{}
-	if incident.Status.Revalidation != nil {
-		current = incident.Status.Revalidation
+	if recorded != nil {
+		current = recorded
 	}
 
 	tests := r.addOpenFailureTests(ctx, incident, node, current.Tests)
 	if slices.Equal(tests, current.Tests) {
-		return recorded, false, nil
+		return recorded, nil
 	}
 
 	revalidation := current.DeepCopy()
@@ -63,10 +58,11 @@ func (r *Reconciler) decideTests(ctx context.Context, incident *v1alpha1.Inciden
 
 	klog.FromContext(ctx).V(2).Info("Decided the tests of the node", "node", incident.Name, "tests", tests)
 
-	return record{Section: revalidation, Condition: recorded.Condition}, true, nil
+	return revalidation, nil
 }
 
 // addOpenFailureTests adds to kept the tests of each rule that matches an open failure of the Incident on node.
+// NVSentinel: fault-quarantine/pkg/validation/validation.go: ValidationClient.UpdateQuarantineValidationAnnotation
 func (r *Reconciler) addOpenFailureTests(ctx context.Context, incident *v1alpha1.Incident, node *corev1.Node,
 	kept []string) []string {
 	tests := kept
@@ -82,7 +78,8 @@ func (r *Reconciler) addOpenFailureTests(ctx context.Context, incident *v1alpha1
 }
 
 // mergeTests adds the tests of a failure to the tests of a revalidation. It keeps each test once, sorts the tests, and
-// keeps the first maxTests. It ports FetchValidationTestsFromQuarantineSession of fault-quarantine.
+// keeps the first maxTests.
+// NVSentinel: fault-quarantine/pkg/validation/validation.go: ValidationClient.FetchValidationTestsFromQuarantineSession
 func mergeTests(kept, added []string) []string {
 	tests := slices.Clone(kept)
 

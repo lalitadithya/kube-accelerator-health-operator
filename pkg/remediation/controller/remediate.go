@@ -1,14 +1,14 @@
 package controller
 
-// This file is the business logic of steps 2 and 4 of a pass. It ports the pass of fault-remediation in Kubernetes mode
-// (nodestore_loop.go), for the first step of the recovery ladder. The remediation section and the condition Remediated
-// of the Incident replace the NodeHealth section, the state annotation and the state label of the Node. The
-// RemediationRequest replaces the maintenance CR, with no template.
+// This file is the business logic of steps 2 and 4 of a pass, for the first step of the recovery ladder. The
+// remediation section and the condition Remediated of the Incident replace the NodeHealth section, the state annotation
+// and the state label of the Node. The RemediationRequest replaces the maintenance CR, with no template.
 
 import (
 	"cmp"
 	"context"
 	"fmt"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -23,58 +23,48 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// decideRemediation is step 2. The condition Remediated is the state of the remediation: a node with no decision has
-// no condition. It returns the recorded remediation, unless the remediation needs a new decision (see decide).
-func (r *Reconciler) decideRemediation(ctx context.Context, incident *v1alpha1.Incident) (record, bool, error) {
+// decide is step 2. It returns the recorded remediation, unless the remediation needs a new decision from the
+// RemediationPolicies (see decideNewRemediation). A new decision comes with no remediation section, and after a cancel
+// that is newer than the decision. It also comes after a stop with no rule set, when the Incident has a newer
+// generation. The decision is the remediation section only: step 4 gives the condition Remediated.
+//
+// A stop with no rule set means that no rule set matched, or that no open failure inside the drain had an action. So a
+// later failure can get a remediation, as fault-remediation evaluates each fault on its own. A rule set that stops the
+// remediation stops it for good. After a cancel, the request of the earlier decision has the same name, and counts as
+// the request of the new decision.
+// NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.decideCandidates
+func (r *Reconciler) decide(ctx context.Context, incident *v1alpha1.Incident) (*v1alpha1.RemediationStatus, error) {
 	remediation := incident.Status.Remediation
-	recorded := record{Section: remediation}
-
-	if condition := meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionRemediated); condition != nil {
-		recorded.Condition = *condition
-	}
-
-	switch reason := recorded.Condition.Reason; {
-	case reason == "", reason == v1alpha1.ReasonCancelled, decideAgain(incident),
-		// The decision records the section with the condition, so a condition with no section needs a decision.
-		(reason == v1alpha1.ReasonPending || reason == v1alpha1.ReasonInProgress) && remediation == nil:
-		// After a cancel, the request of the earlier decision has the same name, and counts as the request of the new
-		// decision.
-		decision, decided, err := r.decide(ctx, incident)
-		if err != nil || !decided {
-			return recorded, false, err
-		}
-
-		return decision, true, nil
-	default:
-		return recorded, false, nil
-	}
-}
-
-// decideAgain reports whether a remediation that stopped with no rule set needs a new decision, because the failures of
-// the node changed. Such a stop means that no rule set matched, or that no open failure inside the drain had an action.
-// So a later failure can get a remediation, as fault-remediation evaluates each fault on its own. A rule set that stops
-// the remediation stops it for good.
-func decideAgain(incident *v1alpha1.Incident) bool {
 	condition := meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionRemediated)
-	remediation := incident.Status.Remediation
 
-	return condition != nil && condition.Reason == v1alpha1.ReasonStopped &&
-		(remediation == nil || remediation.RuleSet == "") && condition.ObservedGeneration != incident.Generation
+	switch {
+	case remediation == nil,
+		condition != nil && condition.Reason == v1alpha1.ReasonCancelled &&
+			remediation.ObservedGeneration < condition.ObservedGeneration,
+		condition != nil && condition.Reason == v1alpha1.ReasonStopped && remediation.RuleSet == "" &&
+			remediation.ObservedGeneration < incident.Generation:
+		return r.decideNewRemediation(ctx, incident, remediation)
+	default:
+		return remediation, nil
+	}
 }
 
-// decide decides the remediation. The candidates are the open failures whose recovery ladder starts with an action
-// inside the drain. With no candidate, the decision is Stopped. The rule sets read the live Node, as in
-// readNodeForRuleSets of fault-remediation. It decides nothing while the Node does not exist: decided is false.
-func (r *Reconciler) decide(ctx context.Context, incident *v1alpha1.Incident) (record, bool, error) {
+// decideNewRemediation decides the remediation. The candidates are the open failures whose recovery ladder starts with
+// an action inside the drain. With no candidate, the decision has no rule set, and step 4 gives Stopped. The rule sets
+// read the live Node. It decides nothing while the Node does not exist: it then returns recorded.
+// NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.decideCandidate
+// NVSentinel: fault-remediation/pkg/reconciler/stop.go: FaultRemediationReconciler.readNodeForRuleSets
+func (r *Reconciler) decideNewRemediation(ctx context.Context, incident *v1alpha1.Incident,
+	recorded *v1alpha1.RemediationStatus) (*v1alpha1.RemediationStatus, error) {
 	logger := klog.FromContext(ctx)
+	stop := &v1alpha1.RemediationStatus{ObservedGeneration: incident.Generation}
 
 	candidates := evaluator.Candidates(incident)
 	if len(candidates) == 0 {
 		logger.V(2).Info("No open failure of the node starts its recovery ladder with an action", "node",
 			incident.Name)
 
-		return record{Condition: remediatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonStopped,
-			"No open failure of the node starts its recovery ladder with an action: it is not remediated")}, true, nil
+		return stop, nil
 	}
 
 	covered := evaluator.InsideDrain(candidates, incident.Status.Drain)
@@ -82,89 +72,149 @@ func (r *Reconciler) decide(ctx context.Context, incident *v1alpha1.Incident) (r
 		logger.Info("The drain does not cover the recovery of an open failure of the node", "node", incident.Name,
 			"devices", incident.Status.Drain.Devices)
 
-		return record{Condition: remediatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonStopped,
-			"The drain moved only the pods of "+stage.DeviceNames(incident.Status.Drain.Devices)+", and the first recovery "+
-				"step of each open failure acts outside these devices: the node is not remediated")}, true, nil
+		return stop, nil
 	}
 
 	node, err := nodecache.ReadForRules(ctx, r.nodes, incident.Name)
 	if apierrors.IsNotFound(err) {
-		return record{}, false, nil
+		return recorded, nil
 	}
 
 	if err != nil {
-		return record{}, false, err
+		return recorded, err
 	}
 
 	decision, err := r.policies.Decide(ctx, covered, node)
 	if err != nil {
-		return record{}, false, fmt.Errorf("failed to decide the remediation of node %s: %w", incident.Name, err)
+		return recorded, fmt.Errorf("failed to decide the remediation of node %s: %w", incident.Name, err)
 	}
 
-	remediation, condition := decided(incident, decision)
+	remediation := decided(incident, decision)
 
 	logger.V(2).Info("Decided the remediation", "node", incident.Name, "ruleSet", decision.RuleSet,
-		"reason", condition.Reason, "action", decision.Candidate.Step.Action)
+		"stopped", decision.Stopped, "action", decision.Candidate.Step.Action, "request", remediation.Request)
 
-	return record{Section: remediation, Condition: condition}, true, nil
+	return remediation, nil
 }
 
-// decided returns the remediation section and the condition Remediated of a decision. A stop, or no match, gives
-// Stopped, with no section when no rule set matched. A first step at the scope of a node group gives Failed, as an
-// action with no remediation configuration in fault-remediation: the stage remediates only nodes and devices yet. Else
-// the remediation is Pending, with its target and the name of its RemediationRequest.
-func decided(incident *v1alpha1.Incident, decision *evaluator.Decision) (*v1alpha1.RemediationStatus,
-	metav1.Condition) {
+// decided returns the remediation section of a decision, with the generation of the Incident. A stop, or no match,
+// has only the rule set, which is empty when no rule set matched. A first step at the scope of a node group has the
+// action and no target: step 4 gives Failed, as for an action with no remediation configuration in fault-remediation.
+// The stage remediates only nodes and devices yet. Else the decision has its target, and the name of its
+// RemediationRequest, and its start is the time of the decision.
+// NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.newRecord
+func decided(incident *v1alpha1.Incident, decision *evaluator.Decision) *v1alpha1.RemediationStatus {
 	step := decision.Candidate.Step
-	remediation := &v1alpha1.RemediationStatus{RuleSet: decision.RuleSet}
+	remediation := &v1alpha1.RemediationStatus{RuleSet: decision.RuleSet, ObservedGeneration: incident.Generation}
 
 	switch {
 	case decision.Stopped:
-		if decision.RuleSet == "" {
-			remediation = nil
-		}
-
-		return remediation, remediatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonStopped,
-			stopMessage(decision))
 	case step.Scope != "" && step.Scope != v1alpha1.ScopeNode && step.Scope != v1alpha1.ScopeDevice:
 		remediation.Action = step.Action
-
-		return remediation, remediatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonFailed,
-			fmt.Sprintf("The recovery ladder of %s starts with the scope %s: only the scopes %s and %s are "+
-				"remediated yet", decision.Candidate.Entry.Type, step.Scope, v1alpha1.ScopeNode, v1alpha1.ScopeDevice))
 	default:
 		remediation.Action = step.Action
 		remediation.Target = new(decision.Candidate.Target)
-		remediation.Request = requests.Name(incident.Name)
-
-		return remediation, remediatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonPending,
-			fmt.Sprintf("Remediating %s with %s of %s %s, by the rule set %s", decision.Candidate.Entry.Type,
-				step.Action, remediation.Target.Kind, remediation.Target.Match, decision.RuleSet))
+		remediation.Request = stage.RequestName(incident.Name)
+		remediation.StartTime = new(metav1.Now())
 	}
+
+	return remediation
 }
 
-// advance is step 4. It creates the RemediationRequest of a Pending remediation, and follows the request of a
-// remediation in progress. A remediation in another state needs no action.
-func (r *Reconciler) advance(ctx context.Context, incident *v1alpha1.Incident,
-	decision record) (stage.Execution[record], error) {
-	switch decision.Condition.Reason {
-	case v1alpha1.ReasonPending:
-		return r.advancePending(ctx, incident, decision.Section)
-	case v1alpha1.ReasonInProgress:
-		return r.advanceRunning(ctx, incident, decision.Section, v1alpha1.IncidentResolved(&incident.Spec))
+// decidedNotStarted reports whether step 3 recorded a decision that step 4 did not execute yet: a remediation section
+// with no condition Remediated, or with Pending, the reason of such a decision in an earlier format. A decision with a
+// RemediationRequest is also new after a cancel that is not newer than the decision, and after a stop: a stop has no
+// request.
+func decidedNotStarted(incident *v1alpha1.Incident) bool {
+	remediation := incident.Status.Remediation
+	condition := meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionRemediated)
+
+	switch {
+	case remediation == nil:
+		return false
+	case condition == nil || condition.Reason == v1alpha1.ReasonPending:
+		return true
+	case remediation.Request == "":
+		return false
+	case condition.Reason == v1alpha1.ReasonCancelled:
+		return remediation.ObservedGeneration >= condition.ObservedGeneration
 	default:
-		return stage.Execution[record]{}, nil
+		return condition.Reason == v1alpha1.ReasonStopped
 	}
 }
 
-// advancePending creates the RemediationRequest of a Pending remediation, and returns InProgress. It ports
-// advancePending of fault-remediation. A request from before a crash or a failed write counts as created. A request
-// that another object controls holds the name: the pass fails, and the next pass tries again.
+// execute is step 4. It returns the condition Remediated of a decision with no RemediationRequest: Stopped, or Failed
+// for a first step at the scope of a node group. It creates the RemediationRequest of a decision that step 4 did not
+// execute yet, and follows the request of a remediation in progress. A remediation in another state needs no action.
+// NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.advanceRecords
+func (r *Reconciler) execute(ctx context.Context, incident *v1alpha1.Incident,
+	decision *v1alpha1.RemediationStatus) (metav1.Condition, time.Duration, error) {
+	switch {
+	case decision == nil:
+		return metav1.Condition{}, 0, nil
+	case decision.Request == "":
+		return outcome(incident, decision), 0, nil
+	case v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionRemediated) ==
+		v1alpha1.ReasonInProgress:
+		return r.advanceRunning(ctx, incident, decision, v1alpha1.IncidentResolved(&incident.Spec))
+	case decidedNotStarted(incident):
+		return r.advancePending(ctx, incident, decision)
+	default:
+		return metav1.Condition{}, 0, nil
+	}
+}
+
+// outcome returns the condition Remediated of a decision with no RemediationRequest. The decision has the rule set and
+// the action, and the Incident gives the cause of a decision with no rule set.
+// NVSentinel: fault-remediation/pkg/reconciler/stop.go: FaultRemediationReconciler.evaluateStop
+func outcome(incident *v1alpha1.Incident, decision *v1alpha1.RemediationStatus) metav1.Condition {
+	candidates := evaluator.Candidates(incident)
+	drain := incident.Status.Drain
+
+	var message string
+
+	switch {
+	case decision.RuleSet != "" && decision.Action != "":
+		return remediatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonFailed,
+			scopeMessage(candidates, decision.Action))
+	case decision.RuleSet != "":
+		message = "Stopped by the rule set " + decision.RuleSet + ": the node is not remediated"
+	case len(candidates) == 0:
+		message = "No open failure of the node starts its recovery ladder with an action: it is not remediated"
+	case len(evaluator.InsideDrain(candidates, drain)) == 0:
+		message = "The drain moved only the pods of " + stage.DeviceNames(drain.Devices) + ", and the first recovery " +
+			"step of each open failure acts outside these devices: the node is not remediated"
+	default:
+		message = "No rule set of the RemediationPolicies matches the failures of the node: it is not remediated"
+	}
+
+	return remediatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonStopped, message)
+}
+
+// scopeMessage says why the stage does not remediate action: the first step of the failure is at the scope of a node
+// group. The candidate of action gives the failure and the scope.
+func scopeMessage(candidates []evaluator.Candidate, action string) string {
+	for _, candidate := range candidates {
+		if scope := candidate.Step.Scope; candidate.Step.Action == action && scope != v1alpha1.ScopeNode &&
+			scope != v1alpha1.ScopeDevice {
+			return fmt.Sprintf("The recovery ladder of %s starts with the scope %s: only the scopes %s and %s are "+
+				"remediated yet", candidate.Entry.Type, scope, v1alpha1.ScopeNode, v1alpha1.ScopeDevice)
+		}
+	}
+
+	return fmt.Sprintf("The recovery ladder starts with %s at another scope than %s and %s: only these scopes are "+
+		"remediated yet", action, v1alpha1.ScopeNode, v1alpha1.ScopeDevice)
+}
+
+// advancePending creates the RemediationRequest of a decision that step 4 did not execute yet, and returns
+// InProgress. A request from before a crash or a failed write counts as created. A request that another object controls
+// holds the name: the pass fails, and the next pass tries again.
+// NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.advancePending
 func (r *Reconciler) advancePending(ctx context.Context, incident *v1alpha1.Incident,
-	remediation *v1alpha1.RemediationStatus) (stage.Execution[record], error) {
+	remediation *v1alpha1.RemediationStatus) (metav1.Condition, time.Duration, error) {
 	existing, err := r.requests.Get(ctx, remediation.Request)
 	if err != nil {
-		return stage.Execution[record]{}, err
+		return metav1.Condition{}, 0, err
 	}
 
 	if existing == nil {
@@ -172,29 +222,29 @@ func (r *Reconciler) advancePending(ctx context.Context, incident *v1alpha1.Inci
 	}
 
 	if !metav1.IsControlledBy(existing, incident) {
-		return stage.Execution[record]{}, fmt.Errorf("the remediation waits for the name of its RemediationRequest "+
+		return metav1.Condition{}, 0, fmt.Errorf("the remediation waits for the name of its RemediationRequest "+
 			"%s: %w", remediation.Request, kubeclient.ErrOwnerMismatch)
 	}
 
-	return stage.Changed(running(incident, remediation, existing)), nil
+	return running(incident, remediation), 0, nil
 }
 
-// createRequest creates the RemediationRequest of a remediation, and returns InProgress with the creation time of the
-// request. It ports createRequest of fault-remediation. A Pending remediation creates its first request, and a
-// remediation in progress creates its request again when the request is gone. With no open failure that still needs
-// the action (qualifyingFault), the remediation fails with no request.
+// createRequest creates the RemediationRequest of a remediation, and returns InProgress. A decided remediation creates
+// its first request, and a remediation in progress creates its request again when the request is gone. With no open
+// failure that still needs the action, the remediation fails with no request.
+// NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.createRequest
 func (r *Reconciler) createRequest(ctx context.Context, incident *v1alpha1.Incident,
-	remediation *v1alpha1.RemediationStatus) (stage.Execution[record], error) {
+	remediation *v1alpha1.RemediationStatus) (metav1.Condition, time.Duration, error) {
 	logger := klog.FromContext(ctx)
 	target := remediationTarget(incident, remediation)
 
+	// NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.advancePending
 	if !evaluator.NeedsAction(incident, remediation.Action, target) {
 		logger.Info("No open failure of the node needs the action of the remediation; it fails with no "+
 			"RemediationRequest", "node", incident.Name, "action", remediation.Action)
 
-		return stage.Changed(record{Section: remediation, Condition: remediatedCondition(incident,
-			metav1.ConditionFalse, v1alpha1.ReasonFailed, fmt.Sprintf(
-				"No open failure of the node starts its recovery ladder with %s any more", remediation.Action))}), nil
+		return remediatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonFailed, fmt.Sprintf(
+			"No open failure of the node starts its recovery ladder with %s any more", remediation.Action)), 0, nil
 	}
 
 	// The remediation waits for a recorded rule set that the RemediationPolicies no longer have: it does not choose
@@ -204,51 +254,47 @@ func (r *Reconciler) createRequest(ctx context.Context, incident *v1alpha1.Incid
 		logger.Error(nil, "Recorded rule set is not in the RemediationPolicies", "node", incident.Name,
 			"ruleSet", remediation.RuleSet)
 
-		return stage.Execution[record]{}, nil
+		return metav1.Condition{}, 0, nil
 	}
 
-	request, err := r.requests.Create(ctx, incident, remediation.Request, target, remediation.Action, parameters)
-	if err != nil {
-		return stage.Execution[record]{}, err
+	if _, err := r.requests.Create(ctx, incident, remediation.Request, target, remediation.Action,
+		parameters); err != nil {
+		return metav1.Condition{}, 0, err
 	}
 
-	return stage.Changed(running(incident, remediation, request)), nil
+	return running(incident, remediation), 0, nil
 }
 
-// running returns the record of request, which the pass created or adopted: the condition Remediated InProgress. It
-// ports recordCreated of fault-remediation.
-func running(incident *v1alpha1.Incident, remediation *v1alpha1.RemediationStatus,
-	request *v1alpha1.RemediationRequest) record {
-	section := remediation.DeepCopy()
-	section.StartTime = new(request.CreationTimestamp)
-
-	return record{Section: section, Condition: remediatedCondition(incident, metav1.ConditionFalse,
-		v1alpha1.ReasonInProgress, fmt.Sprintf("Waiting for the RemediationRequest %s to remediate the node with %s",
-			request.Name, remediation.Action))}
+// running returns the condition Remediated InProgress of the RemediationRequest that the pass created or adopted.
+// NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.recordCreated
+func running(incident *v1alpha1.Incident, remediation *v1alpha1.RemediationStatus) metav1.Condition {
+	return remediatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonInProgress, fmt.Sprintf(
+		"Waiting for the RemediationRequest %s to remediate the node with %s", remediation.Request, remediation.Action))
 }
 
-// advanceRunning reads the RemediationRequest of a remediation in progress, and returns its end. It ports
-// advanceRunning of fault-remediation. The stage waits for the next change of a request in progress. A request that
-// failed, or that its plugin refused, gives Failed. No timer ends a remediation, as in fault-remediation.
+// advanceRunning reads the RemediationRequest of a remediation in progress, and returns its end. The stage waits for
+// the next change of a request in progress. A request that failed, or that its plugin refused, gives Failed. No timer
+// ends a remediation, as in fault-remediation.
 //
 // The Incident is the source of truth. Thus while a failure is open, the stage creates a request that is gone again,
 // and fault-remediation fails the remediation instead. After the resolution, step 1 cancels a remediation whose request
 // is in progress or gone, so this step does not act on one.
+// NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.advanceRunning
 func (r *Reconciler) advanceRunning(ctx context.Context, incident *v1alpha1.Incident,
-	remediation *v1alpha1.RemediationStatus, resolved bool) (stage.Execution[record], error) {
+	remediation *v1alpha1.RemediationStatus, resolved bool) (metav1.Condition, time.Duration, error) {
 	state, condition, err := r.requests.GetCRState(ctx, remediation.Request)
 	if err != nil {
-		return stage.Execution[record]{}, err
+		return metav1.Condition{}, 0, err
 	}
 
 	var remediated metav1.Condition
 
 	switch state {
 	case requests.CRStateInProgress:
-		return stage.Execution[record]{}, nil
+		return metav1.Condition{}, 0, nil
 	case requests.CRStateNotFound:
 		if resolved {
-			return stage.Execution[record]{}, nil
+			return metav1.Condition{}, 0, nil
 		}
 
 		klog.FromContext(ctx).Info("The RemediationRequest of the remediation in progress is gone: the stage "+
@@ -266,7 +312,7 @@ func (r *Reconciler) advanceRunning(ctx context.Context, incident *v1alpha1.Inci
 	klog.FromContext(ctx).V(2).Info("The RemediationRequest of a remediation ended", "node", incident.Name,
 		"request", remediation.Request, "crState", state, "reason", remediated.Reason)
 
-	return stage.Changed(record{Section: remediation, Condition: remediated}), nil
+	return remediated, 0, nil
 }
 
 // endMessage describes a RemediationRequest that ended with no success, with the message of its plugin.
@@ -300,13 +346,4 @@ func remediationTarget(incident *v1alpha1.Incident, remediation *v1alpha1.Remedi
 func remediatedCondition(incident *v1alpha1.Incident, status metav1.ConditionStatus, reason,
 	message string) metav1.Condition {
 	return v1alpha1.StageCondition(incident, v1alpha1.ConditionRemediated, status, reason, message)
-}
-
-// stopMessage describes a decision that stops the remediation.
-func stopMessage(decision *evaluator.Decision) string {
-	if decision.RuleSet == "" {
-		return "No rule set of the RemediationPolicies matches the failures of the node: it is not remediated"
-	}
-
-	return "Stopped by the rule set " + decision.RuleSet + ": the node is not remediated"
 }

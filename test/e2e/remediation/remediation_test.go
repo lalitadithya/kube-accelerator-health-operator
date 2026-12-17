@@ -58,10 +58,10 @@ var _ = Describe("The remediation of a failed node", Ordered, func() {
 	// NVSentinel: fault_remediation_test.go: TestNewCRsAreCreatedAfterFaultsAreRemediated: new CR should be created on the same node after success
 	// BUG: a failure after the release quarantines the node again on the same Incident. But the drain stage and the
 	// remediation stage keep their conditions of the earlier quarantine. Step 1 of the drain stage stops at Drained
-	// Succeeded (pkg/drainer/controller/cancel.go). Step 2 of the remediation stage keeps Remediated Succeeded
-	// (decideRemediation in pkg/remediation/controller/remediate.go). So the new failure gets no
-	// RemediationRequest, and the node stays cordoned. fault-remediation creates a new CR for each new failure. A fix:
-	// start a new drain and a new remediation, with a new request, for each new quarantine.
+	// Succeeded (pkg/drainer/controller/cancel.go). Step 2 of the remediation stage keeps Remediated Succeeded (decide
+	// in pkg/remediation/controller/remediate.go). So the new failure gets no RemediationRequest, and the node stays
+	// cordoned. fault-remediation creates a new CR for each new failure. A fix: start a new drain and a new
+	// remediation, with a new request, for each new quarantine.
 	PIt("creates a new RemediationRequest for a new failure of the node after the release", func(ctx SpecContext) {
 		f.Report(ctx, framework.NewIncident(node))
 		waitForQuarantine(ctx, node)
@@ -125,11 +125,12 @@ var _ = Describe("A failure that arrives while a RemediationRequest runs", Order
 	})
 
 	// NVSentinel: fault_remediation_inprogress_test.go: TestEventDuringInProgressCRIsRetriedAfterCompletion: event received while CR is InProgress is remediated after the CR completes
-	// BUG: the stage decides one remediation for an Incident, with one request name (requests.Name). A failure that
-	// arrives while the request runs gets no remediation after the request ends: advanceRemediation stops at
-	// Remediated Succeeded. So the node stays quarantined with an open failure that nothing repairs. fault-remediation
-	// retries such an event after the CR completes, and creates a new CR (NVSentinel issue 1536). A fix: after the end
-	// of a request, decide again for each open failure that arrived after the start of the request.
+	// BUG: the stage decides one remediation for an Incident, with one request name (stage.RequestName). A failure that
+	// arrives while the request runs gets no remediation after the request ends: after Remediated Succeeded, step 2
+	// (decide in pkg/remediation/controller/remediate.go) keeps the recorded remediation. So the node stays quarantined
+	// with an open failure that nothing repairs. fault-remediation retries such an event after the CR completes, and
+	// creates a new CR (NVSentinel issue 1536). A fix: after the end of a request, decide again for each open failure
+	// that arrived after the start of the request.
 	PIt("remediates the failure that arrived during the RemediationRequest after the request ends", func(ctx SpecContext) {
 		second := waitForNewRemediationRequest(ctx, node, first.UID)
 		Expect(second.Spec.RecoveryAction).To(Equal(framework.DefaultAction))

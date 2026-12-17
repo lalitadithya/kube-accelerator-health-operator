@@ -9,13 +9,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/requests"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
-
-// deleteNode deletes the Node named name, as someone who removes the node from the cluster.
-func deleteNode(ctx context.Context, name string) {
-	Expect(env.Client.Delete(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
-}
 
 var _ = Describe("The end of the quarantine of a remediated node", func() {
 	DescribeTable("cancels a Pending remediation, which gets no request",
@@ -25,7 +20,7 @@ var _ = Describe("The end of the quarantine of a remediated node", func() {
 			decideOnce(ctx, r, name)
 
 			if reason == reasonNodeDeleted {
-				deleteNode(ctx, name)
+				Expect(env.Client.Delete(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
 			}
 
 			endQuarantine(ctx, name, reason)
@@ -38,7 +33,7 @@ var _ = Describe("The end of the quarantine of a remediated node", func() {
 
 			pass(ctx, r, name)
 
-			Expect(remediationRequest(ctx, requests.Name(name))).To(BeNil())
+			Expect(remediationRequest(ctx, stage.RequestName(name))).To(BeNil())
 		},
 		// NVSentinel: fault-remediation/pkg/reconciler/stop_e2e_test.go: TestStopRule_CancellationKeepsStopNotRemediated/action-node-deleted
 		// DROPPED: the quarantine no longer ends when its Node is deleted; the TTL controller will handle a deleted Node.
@@ -57,7 +52,7 @@ var _ = Describe("The end of the quarantine of a remediated node", func() {
 		pass(ctx, r, name)
 
 		Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress))
-		Expect(remediationRequest(ctx, requests.Name(name))).NotTo(BeNil())
+		Expect(remediationRequest(ctx, stage.RequestName(name))).NotTo(BeNil())
 	})
 
 	// As in fault-remediation, the stage does not delete the request, so a plugin that acts on it can finish.
@@ -81,6 +76,23 @@ var _ = Describe("The end of the quarantine of a remediated node", func() {
 		Entry("the quarantine stage releases the node", v1alpha1.ReasonUnquarantined,
 			"the quarantine of the node ended"),
 	)
+
+	// The end of the quarantine does not change the generation of the Incident. The cancel clears the generation of the
+	// decision, so decidedNotStarted does not count the cancelled remediation as a decision that did not start.
+	It("writes nothing in the pass after it cancels a remediation in progress", func(ctx SpecContext) {
+		r, _ := remediating(ctx)
+		name := drainedNode(ctx, rebootFailure)
+		request := startedRemediation(ctx, r, name)
+		endQuarantine(ctx, name, v1alpha1.ReasonUnquarantined)
+		pass(ctx, r, name)
+		cancelled := getIncident(ctx, name)
+
+		pass(ctx, r, name)
+
+		Expect(getIncident(ctx, name).ResourceVersion).To(Equal(cancelled.ResourceVersion))
+		Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonCancelled,
+			"The stage no longer follows the RemediationRequest "+request.Name))
+	})
 
 	// NVSentinel: fault-remediation/pkg/reconciler/reconciler_e2e_test.go: TestReconciler_CancelledEventCleansAnnotation
 	// fault-remediation cancels the remediation. Here the quarantine stage cordons the node again, so the stage follows
@@ -130,7 +142,7 @@ var _ = Describe("The end of the quarantine of a remediated node", func() {
 			kept := requestsOf(ctx, name)
 
 			if reason == reasonNodeDeleted {
-				deleteNode(ctx, name)
+				Expect(env.Client.Delete(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
 			}
 
 			endQuarantine(ctx, name, reason)
@@ -174,7 +186,7 @@ var _ = Describe("The end of the quarantine of a remediated node", func() {
 			r, _ := remediating(ctx)
 			name := drainedNode(ctx, rebootFailure)
 			request := startedRemediation(ctx, r, name)
-			deleteNode(ctx, name)
+			Expect(env.Client.Delete(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
 			endQuarantine(ctx, name, reasonNodeDeleted)
 
 			pass(ctx, r, name)
@@ -191,9 +203,12 @@ var _ = Describe("The end of the quarantine of a remediated node", func() {
 		})
 })
 
-// stoppedByRule runs a pass with a rule that stops the remediation of every failure, and checks the stop.
+// stoppedByRule runs two passes with a rule that stops the remediation of every failure, and checks the stop. The
+// first pass records the decision, and the second pass records the condition Stopped.
 func stoppedByRule(ctx context.Context, _ *Reconciler, name string) {
 	policies, _ := loadPolicies(ctx, stopRule("hold", matchAll()))
-	pass(ctx, newReconciler(policies), name)
+	r := newReconciler(policies)
+	pass(ctx, r, name)
+	pass(ctx, r, name)
 	Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonStopped, "Stopped by"))
 }

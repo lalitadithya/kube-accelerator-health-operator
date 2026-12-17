@@ -103,12 +103,6 @@ func deleteAfterTimeout(timeout time.Duration, namespaces ...string) v1alpha1.Po
 	return policy
 }
 
-// gpuFailure returns the failure of the GPU of framework.NewGPUIncident, with the reason. It is the XID 119 event of
-// NVSentinel with the recommended action COMPONENT_RESET and the GPU_UUID entity.
-func gpuFailure(node, gpu, reason string) *framework.IncidentBuilder {
-	return framework.NewGPUIncident(node, gpu).WithReason(reason)
-}
-
 // selectNode returns a clean node of the pool from framework.SelectNode, and adds drainLabel to the node.
 func selectNode(ctx context.Context, pool framework.Pool) string {
 	GinkgoHelper()

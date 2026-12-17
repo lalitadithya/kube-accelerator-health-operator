@@ -19,6 +19,7 @@ import (
 
 // Tests holds the rules of the RemediationPolicies that name ValidationTests. The revalidation controller evaluates
 // them for each open failure while the quarantine holds the node, and keeps the tests of each rule that matches.
+// NVSentinel: fault-quarantine/pkg/validation/validation.go: ValidationClient
 type Tests struct {
 	evaluator *ruleset.Evaluator[remediationpolicy.RuleSet]
 }
@@ -26,6 +27,7 @@ type Tests struct {
 // LoadTests reads the RemediationPolicies from the API server with reader, and compiles the rules that name tests. It
 // fails when such a rule does not compile, so the controller does not start with a rule that it cannot apply. The
 // revalidation controller calls it once, when it starts, as fault-quarantine reads its configuration.
+// NVSentinel: fault-quarantine/pkg/validation/validation.go: NewValidationClientWithDrainCheck
 func LoadTests(ctx context.Context, reader client.Reader) (*Tests, error) {
 	ruleSets, evaluator, err := remediationpolicy.Load(ctx, reader, func(rule v1alpha1.RemediationRule) bool {
 		return len(rule.Tests) > 0
@@ -49,8 +51,9 @@ func (t *Tests) Empty() bool {
 	return len(t.evaluator.Names()) == 0
 }
 
-// Matched returns the ValidationTests of each rule that matches the failure entry on node, sorted and each once. It
-// ports getTestsForHealthEvent of fault-quarantine. A rule with an evaluation error adds no test.
+// Matched returns the ValidationTests of each rule that matches the failure entry on node, sorted and each once. A rule
+// with an evaluation error adds no test.
+// NVSentinel: fault-quarantine/pkg/validation/validation.go: ValidationClient.getTestsForHealthEvent
 func (t *Tests) Matched(ctx context.Context, entry *v1alpha1.IncidentEntry, node *corev1.Node) []string {
 	matching, err := t.evaluator.Matching(ruleset.Input{Entry: entry, Node: node})
 	if err != nil {

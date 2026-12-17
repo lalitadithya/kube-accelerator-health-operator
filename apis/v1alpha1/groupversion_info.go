@@ -4,12 +4,15 @@
 // +groupName=accelerator-health.node.x-k8s.io
 package v1alpha1
 
+// NVSentinel: store-client/api/v1alpha1/groupversion_info.go
+
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
+// NVSentinel: store-client/api/v1alpha1/groupversion_info.go: GroupVersion
 var (
 	// GroupVersion is the group and the version of the API. The group is
 	// under node.x-k8s.io, because SIG Node sponsors the project.
@@ -22,6 +25,7 @@ var (
 	AddToScheme = SchemeBuilder.AddToScheme
 )
 
+// NVSentinel: store-client/api/v1alpha1/groupversion_info.go: addKnownTypes
 func addKnownTypes(scheme *runtime.Scheme) error {
 	scheme.AddKnownTypes(GroupVersion,
 		&Incident{}, &IncidentList{},

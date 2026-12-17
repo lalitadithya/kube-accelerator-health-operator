@@ -10,9 +10,7 @@ import (
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // RemediationPolicy decides which drained nodes the core remediates, and the
-// tests that a node passes before it returns to service. It holds the
-// configuration of fault-remediation of NVSentinel, and of the
-// post-remediation validation of its fault-quarantine.
+// tests that a node passes before it returns to service.
 //
 // Of the rules of all the RemediationPolicies, the rule with the highest
 // priority that matches decides. For equal priorities, the first rule wins, in
@@ -39,6 +37,9 @@ type RemediationPolicy struct {
 	Status PolicyStatus `json:"status,omitempty"`
 }
 
+// NVSentinel: fault-remediation/pkg/config/config.go: TomlConfig
+// NVSentinel: fault-quarantine/pkg/config/config.go: ValidationConfig
+
 // RemediationPolicySpec is the rules of a RemediationPolicy.
 type RemediationPolicySpec struct {
 	// Rules decide the remediation of a node.
@@ -48,6 +49,9 @@ type RemediationPolicySpec struct {
 	// +optional
 	Rules []RemediationRule `json:"rules,omitempty"`
 }
+
+// NVSentinel: fault-remediation/pkg/config/rule_sets.go: RemediationRuleSet
+// NVSentinel: fault-quarantine/pkg/config/config.go: ValidationRuleSet
 
 // RemediationRule decides the remediation of the failures that it matches.
 // +kubebuilder:validation:XValidation:rule="self.remediate || !has(self.parameters)",message="parameters need remediate: true"

@@ -23,14 +23,15 @@ const (
 	DefaultAction = "REBOOT"
 )
 
-// IncidentBuilder builds an incident of the IncidentServiceV1 API, as HealthEventTemplate of NVSentinel builds a
-// health event.
+// IncidentBuilder builds an incident of the IncidentServiceV1 API.
+// NVSentinel: tests/helpers/healthevent.go: HealthEventTemplate
 type IncidentBuilder struct {
 	incident *incidentv1.Incident
 }
 
 // NewIncident returns a builder of a critical failure of the node, with [DefaultAgent], [DefaultReason], and a
 // recovery ladder with one step: [DefaultAction] on the node.
+// NVSentinel: tests/helpers/healthevent.go: NewHealthEvent
 func NewIncident(node string) *IncidentBuilder {
 	return &IncidentBuilder{incident: &incidentv1.Incident{
 		Impact: &incidentv1.Impact{
@@ -49,6 +50,7 @@ func NewIncident(node string) *IncidentBuilder {
 }
 
 // WithAgent sets the agent that reports the incident.
+// NVSentinel: tests/helpers/healthevent.go: HealthEventTemplate.WithAgent
 func (b *IncidentBuilder) WithAgent(agent string) *IncidentBuilder {
 	b.incident.Agent = agent
 	return b
@@ -96,23 +98,19 @@ func (b *IncidentBuilder) WithTests(tests ...string) *IncidentBuilder {
 	return b
 }
 
-// Build returns the incident.
-func (b *IncidentBuilder) Build() *incidentv1.Incident {
-	return b.incident
-}
-
 // Step returns a step of a recovery ladder.
 func Step(scope incidentv1.ScopeType, action string) *incidentv1.RecoveryStep {
 	return &incidentv1.RecoveryStep{Scope: scope, SuggestedAction: action}
 }
 
 // Report sends the incidents to the router in one batch, and fails the spec when the router returns an error.
+// NVSentinel: tests/helpers/healthevent.go: SendHealthEvent
 func (f *Framework) Report(ctx context.Context, incidents ...*IncidentBuilder) {
 	ginkgo.GinkgoHelper()
 
 	batch := make([]*incidentv1.Incident, 0, len(incidents))
 	for _, b := range incidents {
-		batch = append(batch, b.Build())
+		batch = append(batch, b.incident)
 	}
 
 	gomega.Expect(f.Router.Report(ctx, batch...)).To(gomega.Succeed())
@@ -120,6 +118,7 @@ func (f *Framework) Report(ctx context.Context, incidents ...*IncidentBuilder) {
 
 // ResolveNode reports the end of each open failure in the Incident of the node: one RESOLVED incident for each
 // impact, with no reason, so that the router removes the full impact. It does nothing when the node has no Incident.
+// NVSentinel: tests/helpers/healthevent.go: SendHealthyEvent
 func (f *Framework) ResolveNode(ctx context.Context, node string) error {
 	incident, err := f.GetIncident(ctx, node)
 	if apierrors.IsNotFound(err) {
@@ -139,7 +138,7 @@ func (f *Framework) ResolveNode(ctx context.Context, node string) error {
 				b.WithDevice(impact.Selector.Kind, impact.Selector.Match)
 			}
 
-			batch = append(batch, b.Build())
+			batch = append(batch, b.incident)
 		}
 	}
 

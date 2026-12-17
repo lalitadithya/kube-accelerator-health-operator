@@ -18,7 +18,6 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/breaker"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
@@ -33,11 +32,6 @@ func withBreaker(policy *v1alpha1.QuarantinePolicy, name string, cb v1alpha1.Cir
 	policy.Spec.CircuitBreakers = []v1alpha1.CircuitBreaker{cb}
 
 	return policy
-}
-
-// breakerConfigMap returns the name of the ConfigMap that keeps the state of the breaker of the policy.
-func breakerConfigMap(policy *v1alpha1.QuarantinePolicy) string {
-	return controller.ConfigMapName(policy.Name, breakerName)
 }
 
 // useBreakerState writes the state to the ConfigMap of a breaker before the controller reads it, as NVSentinel does

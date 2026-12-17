@@ -19,7 +19,9 @@ import (
 // GPU. The router does not support the faults of node groups yet.
 const ComponentKindNode = "node"
 
-// byNode groups the incidents of a batch by the node that they impact.
+// byNode groups the incidents of a batch by the node that they impact. An
+// incident with no valid node fails the batch. NVSentinel skips such an event.
+// NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer.go: byNode
 func byNode(incidents []*incidentv1.Incident) (map[string][]*incidentv1.Incident, error) {
 	nodes := make(map[string][]*incidentv1.Incident)
 

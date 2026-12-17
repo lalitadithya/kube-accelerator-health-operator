@@ -4,6 +4,8 @@
 // cluster, not only the nodes with a GPU label.
 package breaker
 
+// NVSentinel: fault-quarantine/pkg/breaker/breaker.go
+
 import (
 	"context"
 	"fmt"
@@ -18,6 +20,7 @@ import (
 
 // NewSlidingWindowBreaker returns a circuit breaker of cfg. It creates the ConfigMap of the breaker when it does not
 // exist, and starts in the state of the ConfigMap. When it cannot read that state, the breaker starts CLOSED.
+// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: NewSlidingWindowBreaker
 func NewSlidingWindowBreaker(ctx context.Context, cfg Config) (*SlidingWindowBreaker, error) {
 	if err := cfg.validateBounds(); err != nil {
 		return nil, fmt.Errorf("validate circuit breaker bounds: %w", err)
@@ -63,6 +66,7 @@ func NewSlidingWindowBreaker(ctx context.Context, cfg Config) (*SlidingWindowBre
 
 // slideWindow moves the window forward to now, one bucket for each second, and forgets the cordons that leave the
 // window. The caller holds mu.
+// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.slideWindow
 func (b *SlidingWindowBreaker) slideWindow(now time.Time) {
 	elapsed := now.Sub(b.startTime)
 	if elapsed <= 0 {
@@ -114,6 +118,7 @@ func (b *SlidingWindowBreaker) slideWindow(now time.Time) {
 
 // AddCordonEvent records a cordon of the node in the newest bucket. A node with an earlier cordon in the window moves
 // to the newest bucket, so the window counts it once. It is safe for concurrent use.
+// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.AddCordonEvent
 func (b *SlidingWindowBreaker) AddCordonEvent(nodeName string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -140,6 +145,7 @@ func (b *SlidingWindowBreaker) AddCordonEvent(nodeName string) {
 }
 
 // sumBuckets returns the number of cordons in the window. The caller holds mu.
+// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.sumBuckets
 func (b *SlidingWindowBreaker) sumBuckets() int {
 	sum := 0
 
@@ -151,8 +157,10 @@ func (b *SlidingWindowBreaker) sumBuckets() int {
 }
 
 // Bound names the limit that gives the threshold of a breaker, for the logs.
+// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: Bound
 type Bound string
 
+// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: boundNone
 const (
 	// boundNone means that no bound is set.
 	boundNone       Bound = ""
@@ -172,6 +180,7 @@ const (
 // it. When both bounds are set, the lower one applies. With no bound, it returns boundNone. It clamps a percentage
 // above 100 to totalNodes, because the int conversion is not safe. The callers decide about an absolute bound above
 // totalNodes.
+// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: resolveThreshold
 func resolveThreshold(
 	totalNodes int, percentage float64, percentageBound Bound, maxNodes int, maxNodesBound Bound,
 ) (int, Bound) {
@@ -196,6 +205,7 @@ func resolveThreshold(
 }
 
 // tripThreshold returns the number of cordons in the window that trips the breaker, and the bound that gives it.
+// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.tripThreshold
 func (b *SlidingWindowBreaker) tripThreshold(totalNodes int) (int, Bound) {
 	threshold, bound := resolveThreshold(totalNodes, b.cfg.TripPercentage, boundPercentage,
 		b.cfg.TripMaxNodes, boundMaxNodes)
@@ -214,6 +224,7 @@ func (b *SlidingWindowBreaker) tripThreshold(totalNodes int) (int, Bound) {
 // the cordoned bounds. Unlike tripThreshold, it does not clamp the threshold to totalNodes. The Incident of a deleted
 // Node can still hold a quarantine, so the count can be above totalNodes. A clamp would then trip the breaker with no
 // cause.
+// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.standingThreshold
 func (b *SlidingWindowBreaker) standingThreshold(totalNodes int) (int, Bound) {
 	return resolveThreshold(totalNodes, b.cfg.TripMaxCordonedPercentage, boundMaxCordonedPercentage,
 		b.cfg.TripMaxCordonedNodes, boundMaxCordonedNodes)
@@ -221,6 +232,7 @@ func (b *SlidingWindowBreaker) standingThreshold(totalNodes int) (int, Bound) {
 
 // standingBoundReached reports whether the number of nodes in quarantine reached threshold, and returns that number for
 // the logs. threshold and bound come from standingThreshold. With boundNone, it reads nothing and returns -1.
+// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.standingBoundReached
 func (b *SlidingWindowBreaker) standingBoundReached(
 	ctx context.Context, threshold int, bound Bound,
 ) (int, bool, error) {
@@ -239,6 +251,7 @@ func (b *SlidingWindowBreaker) standingBoundReached(
 // IsTripped reports whether the breaker stops the quarantines. It returns true when the breaker is TRIPPED, or when a
 // bound trips it now: the cordons in the window, or the nodes in quarantine. A trip writes TRIPPED to the ConfigMap. In
 // a cluster with no node, isTrippedByRecentCordons decides.
+// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.IsTripped
 func (b *SlidingWindowBreaker) IsTripped(ctx context.Context) (bool, error) {
 	b.mu.RLock()
 
@@ -328,6 +341,7 @@ func (b *SlidingWindowBreaker) IsTripped(ctx context.Context) (bool, error) {
 //
 // A ConfigMap that is gone is not an error. The garbage collector deletes it with its QuarantinePolicy, but the
 // controller keeps the policy until it restarts. The breaker keeps the state until the restart, and the pass goes on.
+// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.ForceState
 func (b *SlidingWindowBreaker) forceState(ctx context.Context, s State) error {
 	b.mu.Lock()
 	b.state = s
@@ -353,11 +367,13 @@ func (b *SlidingWindowBreaker) forceState(ctx context.Context, s State) error {
 }
 
 // GetCursorMode returns the cursor of the ConfigMap of the breaker.
+// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.GetCursorMode
 func (b *SlidingWindowBreaker) GetCursorMode(ctx context.Context) (CursorMode, error) {
 	return b.cfg.K8sClient.ReadCursorMode(ctx, b.cfg.ConfigMapName, b.cfg.ConfigMapNamespace)
 }
 
 // getTotalNodes returns the number of nodes of the cluster, from the node cache.
+// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.getTotalNodes
 func (b *SlidingWindowBreaker) getTotalNodes(ctx context.Context) (int, error) {
 	totalNodes, err := b.cfg.K8sClient.GetTotalNodes(ctx)
 	if err != nil {
@@ -370,6 +386,7 @@ func (b *SlidingWindowBreaker) getTotalNodes(ctx context.Context) (int, error) {
 // isTrippedByRecentCordons decides the trip in a cluster with no node. It trips the breaker when a node with a cordon
 // in the window still exists. A deleted node does not trip it: the replacement of the last node leaves a cordon in the
 // window and no node. Else the breaker stays CLOSED.
+// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.isTrippedByRecentCordons
 func (b *SlidingWindowBreaker) isTrippedByRecentCordons(ctx context.Context) (bool, error) {
 	b.mu.Lock()
 	b.slideWindow(time.Now())

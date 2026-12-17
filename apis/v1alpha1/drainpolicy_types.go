@@ -10,8 +10,7 @@ import (
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // DrainPolicy decides how the workloads leave a quarantined node before the
-// core remediates it. It holds the configuration of node-drainer of
-// NVSentinel.
+// core remediates it.
 //
 // Of the rules of all the DrainPolicies, the rule with the highest priority
 // that matches the node decides its drain. For equal priorities, the first
@@ -36,6 +35,8 @@ type DrainPolicy struct {
 	Status PolicyStatus `json:"status,omitempty"`
 }
 
+// NVSentinel: node-drainer/pkg/config/config.go: TomlConfig
+
 // DrainPolicySpec is the rules of a DrainPolicy.
 type DrainPolicySpec struct {
 	// Rules decide the drain of a node.
@@ -45,6 +46,8 @@ type DrainPolicySpec struct {
 	// +optional
 	Rules []DrainRule `json:"rules,omitempty"`
 }
+
+// NVSentinel: node-drainer/pkg/config/rule_sets.go: DrainRuleSet
 
 // DrainRule decides the drain of the nodes that it matches.
 // +kubebuilder:validation:XValidation:rule="(!has(self.match.all) || self.match.all.all(r, r.kind == 'Node')) && (!has(self.match.any) || self.match.any.all(r, r.kind == 'Node'))",message="match can use only Node rules: the drain of a node is decided once"
@@ -95,6 +98,8 @@ const (
 	PodScopeDevicePods PodScope = "DevicePods"
 )
 
+// NVSentinel: node-drainer/pkg/config/pod_policies.go: PodDrainPolicy
+
 // PodPolicy decides how the pods that it selects leave the node. It selects
 // the pods that match all of its selectors. A pod policy with no selector
 // selects every pod.
@@ -137,10 +142,13 @@ type PodPolicy struct {
 	Timeout *metav1.Duration `json:"timeout,omitempty"`
 }
 
+// NVSentinel: node-drainer/pkg/config/config.go: EvictMode
+
 // DrainMode is how pods leave a node.
 // +kubebuilder:validation:Enum=Evict;EvictionRequest;WaitForCompletion;DeleteAfterTimeout;External;Skip
 type DrainMode string
 
+// NVSentinel: node-drainer/pkg/config/config.go: ModeImmediateEvict
 const (
 	// DrainModeEvict evicts the pods with the Eviction API, which respects
 	// their PodDisruptionBudgets and their grace periods. It suits stateless

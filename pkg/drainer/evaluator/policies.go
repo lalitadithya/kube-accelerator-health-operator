@@ -15,7 +15,9 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ruleset"
 )
 
-// drainRuleSet is one rule of a DrainPolicy, with its compiled pod policies.
+// drainRuleSet is one rule of a DrainPolicy, with its compiled pod policies. Its pod policies replace the drain outcome
+// of NVSentinel.
+// NVSentinel: node-drainer/pkg/config/rule_sets.go: DrainRuleSet
 type drainRuleSet struct {
 	name        string
 	rule        v1alpha1.DrainRule
@@ -23,6 +25,7 @@ type drainRuleSet struct {
 }
 
 // Common returns the fields that every rule set has.
+// NVSentinel: commons/pkg/ruleset/ruleset.go: RuleSet.Common
 func (r drainRuleSet) Common() ruleset.RuleSet {
 	return ruleset.RuleSet{Name: r.name, Priority: int(r.rule.Priority), Match: r.rule.Match}
 }
@@ -97,6 +100,8 @@ func compileRuleSets(items []v1alpha1.DrainPolicy) (*Policies, []error) {
 				labelKeys[key] = true
 			}
 
+			// NVSentinel: node-drainer/pkg/config/rule_sets.go: NodeRuleExpressions
+			// NVSentinel: node-drainer/pkg/config/rule_sets.go: rulesOfKind
 			for _, r := range slices.Concat(rule.Match.All, rule.Match.Any) {
 				if r.Kind == v1alpha1.RuleKindNode {
 					policies.nodeExpressions = append(policies.nodeExpressions, r.Expression)

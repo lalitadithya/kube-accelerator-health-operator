@@ -44,6 +44,7 @@ func NextTimeLimit(pod *v1.Pod, fullDrain bool, now time.Time) (time.Time, bool)
 
 // EvictionOverdue reports whether a pod of pods stays longer than its grace period and timeout after its deletion.
 // CheckIfObservedPodsAreEvictedInImmediateMode then deletes the pods.
+// NVSentinel: node-drainer/pkg/informers/informers.go: Informers.CheckIfObservedPodsAreEvictedInImmediateMode
 func EvictionOverdue(pods []*v1.Pod, timeout time.Duration, now time.Time) bool {
 	for _, pod := range pods {
 		if pod.DeletionTimestamp != nil && now.After(pod.DeletionTimestamp.Add(gracePeriod(pod)).Add(timeout)) {
@@ -55,6 +56,7 @@ func EvictionOverdue(pods []*v1.Pod, timeout time.Duration, now time.Time) bool 
 }
 
 // gracePeriod returns the termination grace period of the pod.
+// NVSentinel: node-drainer/pkg/informers/informers.go: Informers.CheckIfObservedPodsAreEvictedInImmediateMode
 func gracePeriod(pod *v1.Pod) time.Duration {
 	if pod.Spec.TerminationGracePeriodSeconds != nil {
 		return time.Duration(*pod.Spec.TerminationGracePeriodSeconds) * time.Second

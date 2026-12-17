@@ -33,6 +33,7 @@ func NewReconciler(c client.Client) *Reconciler {
 
 // SetupWithManager registers the controller with mgr. Only a gang pod that
 // gets an IP, or a new IP, queues a request.
+// NVSentinel: preflight/pkg/controller/gang_controller.go: GangController.SetupWithManager
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
@@ -42,6 +43,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 }
 
 // podIPChangedPredicate returns a predicate that selects the gang pods whose IP changes.
+// NVSentinel: preflight/pkg/controller/gang_controller.go: GangController.podIPChangedPredicate
 func podIPChangedPredicate() predicate.Predicate {
 	return predicate.Funcs{
 		CreateFunc: func(e event.CreateEvent) bool {
@@ -78,6 +80,7 @@ func podIPChangedPredicate() predicate.Predicate {
 }
 
 // hasGangConfigVolume reports whether the webhook added the gang volume to the pod.
+// NVSentinel: preflight/pkg/controller/gang_controller.go: hasGangConfigVolume
 func hasGangConfigVolume(pod *corev1.Pod) bool {
 	for _, vol := range pod.Spec.Volumes {
 		if vol.Name == GangConfigVolumeName {

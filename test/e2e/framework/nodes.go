@@ -124,6 +124,8 @@ func (f *Framework) DeleteNode(ctx context.Context, name string) error {
 
 // Nodes returns the names of the nodes of the pool, in name order. For the pool [Real], these are the worker nodes of
 // kind: the nodes that are not KWOK nodes and not control plane nodes.
+// NVSentinel: tests/helpers/kube.go: GetAllNodesNames
+// NVSentinel: tests/helpers/kube.go: AllRealNodeNames
 func (f *Framework) Nodes(ctx context.Context, pool Pool) ([]string, error) {
 	selector := KWOKLabel + "=" + KWOKLabelValue
 	if pool == Real {
@@ -146,9 +148,9 @@ func (f *Framework) Nodes(ctx context.Context, pool Pool) ([]string, error) {
 }
 
 // SelectNode returns a clean node of the pool: [Framework.NodeResidue] finds nothing on it. It fails the spec when no
-// node is clean, as SelectTestNodeFromUnusedPool of NVSentinel: an earlier test did not clean up its node.
-// DeferCleanup cleans the node with [Framework.CleanupNode] after the spec, or after the container of an Ordered
-// container.
+// node is clean: an earlier test did not clean up its node. DeferCleanup cleans the node with [Framework.CleanupNode]
+// after the spec, or after the container of an Ordered container.
+// NVSentinel: tests/helpers/kube.go: SelectTestNodeFromUnusedPool
 func (f *Framework) SelectNode(ctx context.Context, pool Pool) string {
 	ginkgo.GinkgoHelper()
 
@@ -156,6 +158,7 @@ func (f *Framework) SelectNode(ctx context.Context, pool Pool) string {
 }
 
 // SelectNodes returns count clean nodes of the pool, as [Framework.SelectNode] returns one.
+// NVSentinel: tests/helpers/kube.go: SelectTestNodeFromUnusedPool
 func (f *Framework) SelectNodes(ctx context.Context, pool Pool, count int) []string {
 	ginkgo.GinkgoHelper()
 
@@ -200,6 +203,7 @@ func (f *Framework) SelectNodes(ctx context.Context, pool Pool, count int) []str
 // NodeResidue describes what the earlier tests left on the node, or returns "" for a clean node. A clean node is
 // schedulable and Ready, and it has no Incident. It has no label with [TestLabelPrefix]. Its taints are only the taints
 // of KWOK and of Kubernetes.
+// NVSentinel: tests/helpers/kube.go: hasQuarantineResidue
 func (f *Framework) NodeResidue(ctx context.Context, name string) (string, error) {
 	node := &corev1.Node{}
 	if err := f.Client.Get(ctx, types.NamespacedName{Name: name}, node); err != nil {
@@ -240,11 +244,12 @@ func (f *Framework) NodeResidue(ctx context.Context, name string) (string, error
 	return strings.Join(residue, ", "), nil
 }
 
-// CleanupNode returns the node to its clean state, as TeardownQuarantineTest of NVSentinel. It deletes the Incident of
+// CleanupNode returns the node to its clean state. It deletes the Incident of
 // the node, and waits until it is gone: the quarantine stage lifts any quarantine of a deleted Incident, and then
 // removes its finalizer. The garbage collector deletes the requests of the Incident, and the cleanup deletes the
 // requests of the node that are left. At the end it uncordons the node, and removes the test labels and the taints of
 // the tests: with no Incident, nothing applies the quarantine again. A KWOK node that is gone is created again.
+// NVSentinel: tests/helpers/fault_quarantine.go: TeardownQuarantineTest
 func (f *Framework) CleanupNode(ctx context.Context, name string) error {
 	// The foreground deletion starts the deletion of the requests at once. The Incident does not wait for them.
 	incident := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name}}
@@ -307,6 +312,7 @@ func (f *Framework) UpdateNode(ctx context.Context, name string, mutate func(*co
 }
 
 // SetNodeLabels sets the labels on the node.
+// NVSentinel: tests/helpers/kube.go: SetNodeLabel
 func (f *Framework) SetNodeLabels(ctx context.Context, name string, labels map[string]string) error {
 	return f.UpdateNode(ctx, name, func(node *corev1.Node) {
 		if node.Labels == nil {
@@ -320,11 +326,13 @@ func (f *Framework) SetNodeLabels(ctx context.Context, name string, labels map[s
 }
 
 // Cordon sets spec.unschedulable of the node.
+// NVSentinel: tests/helpers/kube.go: SetNodeCordon
 func (f *Framework) Cordon(ctx context.Context, name string, cordoned bool) error {
 	return f.UpdateNode(ctx, name, func(node *corev1.Node) { node.Spec.Unschedulable = cordoned })
 }
 
 // GetNode reads the node.
+// NVSentinel: tests/helpers/kube.go: GetNodeByName
 func (f *Framework) GetNode(ctx context.Context, name string) (*corev1.Node, error) {
 	node := &corev1.Node{}
 	if err := f.Client.Get(ctx, types.NamespacedName{Name: name}, node); err != nil {

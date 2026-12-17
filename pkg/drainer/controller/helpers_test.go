@@ -13,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -29,7 +30,6 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/informers"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // names counts the objects that the specs create, so each object has a name of its own.
@@ -422,11 +422,17 @@ func markDeleted(ctx context.Context, name string) {
 	Expect(getIncident(ctx, name).DeletionTimestamp).NotTo(BeNil())
 }
 
-// seedDrain records the drain section and the condition Drained, as a drainer recorded them before a restart.
+// seedDrain records the drain section and the condition Drained, as a drainer recorded them before a restart. The
+// condition InProgress has the message of the drainer, so a step of the drain does not record the condition again.
 func seedDrain(ctx context.Context, name string, drain *v1alpha1.DrainStatus, status metav1.ConditionStatus,
 	reason string) {
+	message := "set by the spec"
+	if reason == v1alpha1.ReasonInProgress {
+		message = "Draining " + drainScope(drain) + " with the rule set " + drain.RuleSet
+	}
+
 	incident := getIncident(ctx, name)
-	condition := v1alpha1.StageCondition(incident, v1alpha1.ConditionDrained, status, reason, "set by the spec")
+	condition := v1alpha1.StageCondition(incident, v1alpha1.ConditionDrained, status, reason, message)
 	Expect(store().RecordDrain(ctx, incident, drain, condition)).To(Succeed())
 }
 
@@ -456,10 +462,35 @@ func waitForCache(ctx context.Context, incident *v1alpha1.Incident) {
 	}).WithContext(ctx).Should(Succeed())
 }
 
-// runPass runs the five steps of one pass of the drainer on incident, which can be older than the Incident of the
-// cache.
+// runPass runs the steps of one pass of the drainer on incident, which can be older than the Incident of the cache. It
+// is the block of Reconcile after the read of the Incident.
 func runPass(ctx context.Context, r *Reconciler, incident *v1alpha1.Incident) (reconcile.Result, error) {
-	return stage.Run(ctx, stage.Controller[*v1alpha1.Incident, record, record](r), incident)
+	proceed, err := r.checkPreconditions(ctx, incident)
+	if err != nil || !proceed {
+		return reconcile.Result{}, err
+	}
+
+	decision, err := r.decide(ctx, incident)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+
+	if !equality.Semantic.DeepEqual(decision, incident.Status.Drain) {
+		return reconcile.Result{}, r.persistDecision(ctx, incident, decision)
+	}
+
+	condition, requeueAfter, err := r.execute(ctx, incident, decision)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+
+	if conditionChanged(incident, condition) {
+		if err := r.persistCondition(ctx, incident, condition); err != nil {
+			return reconcile.Result{}, err
+		}
+	}
+
+	return reconcile.Result{RequeueAfter: requeueAfter}, nil
 }
 
 // pass runs one pass of the drainer for the Incident name, on the Incident of the API server. The controller does the
@@ -477,6 +508,41 @@ func mustPass(ctx context.Context, r *Reconciler, name string) reconcile.Result 
 	Expect(err).NotTo(HaveOccurred())
 
 	return result
+}
+
+// decideOnce runs the pass that decides the drain of the Incident name, and returns the decision. The pass records
+// the drain section with the generation of the Incident. It changes no condition: the next pass records the
+// condition Drained of the decision.
+func decideOnce(ctx context.Context, r *Reconciler, name string) *v1alpha1.DrainStatus {
+	GinkgoHelper()
+
+	before := getIncident(ctx, name)
+
+	Expect(mustPass(ctx, r, name)).To(Equal(reconcile.Result{}), "a pass that decides asks for no requeue")
+
+	decided := getIncident(ctx, name)
+	Expect(decided.Status.Drain).NotTo(BeNil(), "the pass records the decision")
+	Expect(decided.Status.Drain.ObservedGeneration).To(Equal(before.Generation),
+		"the decision has the generation of the Incident")
+	Expect(decided.Status.Conditions).To(Equal(before.Status.Conditions), "the pass that decides changes no condition")
+
+	return decided.Status.Drain
+}
+
+// startDrain runs the two passes that start a new drain of the Incident name, and returns the decision. The first
+// pass decides the drain and its start. The second pass records the condition InProgress, and keeps the decision.
+// Each later pass runs one step of the drain.
+func startDrain(ctx context.Context, r *Reconciler, name string) *v1alpha1.DrainStatus {
+	GinkgoHelper()
+
+	decision := decideOnce(ctx, r, name)
+	Expect(decision.StartTime).NotTo(BeNil(), "a new drain has a start")
+
+	Expect(mustPass(ctx, r, name)).To(Equal(reconcile.Result{}), "the record of InProgress asks for no requeue")
+	Expect(drainedOf(ctx, name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress, "Draining "))
+	Expect(drainSection(ctx, name)).To(Equal(decision), "the record of InProgress keeps the decision")
+
+	return decision
 }
 
 // waitResult is the result of a pass of a drain that runs and waits for its pods with no time limit.

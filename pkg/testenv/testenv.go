@@ -108,8 +108,8 @@ func (e *Environment) ManagerOptions() ctrl.Options {
 }
 
 // ForegroundDeletingClient returns a client that does the work of the garbage collector after a foreground delete. It
-// removes the finalizer of the foreground deletion, so the object goes. The test client of the lifecycle-manager does
-// the same.
+// removes the finalizer of the foreground deletion, so the object goes.
+// NVSentinel: lifecycle-manager/internal/controller/suite_test.go: BeforeSuite
 func (e *Environment) ForegroundDeletingClient() client.WithWatch {
 	return interceptor.NewClient(e.Client, interceptor.Funcs{
 		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {

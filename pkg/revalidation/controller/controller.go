@@ -8,6 +8,9 @@ package controller
 import (
 	"context"
 
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -17,16 +20,10 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/revalidation/evaluator"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/revalidation/requests"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // Name is the name of the controller in the logs and the metrics, and the field manager of its writes.
 const Name = "revalidation"
-
-// record is what the stage records in the status of an Incident: the revalidation section and the condition
-// Revalidated. It is the decision of step 2 and the record of step 4. A condition with no type leaves out the
-// condition: the stage records its tests before the revalidation starts.
-type record = stage.Record[v1alpha1.RevalidationStatus]
 
 // Reconciler reconciles the Incidents for the revalidation stage.
 type Reconciler struct {
@@ -56,43 +53,81 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-// Reconcile runs one pass of the five steps of package stage on the Incident of req.
+// Reconcile runs one pass on the Incident of req, in the five steps of package stage.
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
-	return stage.Reconcile(ctx, req, r.store.Get, stage.Controller[*v1alpha1.Incident, record, record](r))
+	incident, err := r.store.Get(ctx, req.Name)
+	if err != nil || incident == nil {
+		return reconcile.Result{}, err
+	}
+
+	// Step 1: check the preconditions.
+	proceed, err := r.checkPreconditions(ctx, incident)
+	if err != nil || !proceed {
+		return reconcile.Result{}, err
+	}
+
+	// Step 2: make the decision.
+	decision, err := r.decide(ctx, incident)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+
+	// Step 3: persist the decision when it changed. The write ends the pass, and its event queues the next pass.
+	if !equality.Semantic.DeepEqual(decision, incident.Status.Revalidation) {
+		return reconcile.Result{}, r.persistDecision(ctx, incident, decision)
+	}
+
+	// Step 4: execute the decision.
+	condition, requeueAfter, err := r.execute(ctx, incident, decision)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+
+	// Step 5: persist the condition when it changed.
+	if conditionChanged(incident, condition) {
+		if err := r.persistCondition(ctx, incident, condition); err != nil {
+			return reconcile.Result{}, err
+		}
+	}
+
+	return reconcile.Result{RequeueAfter: requeueAfter}, nil
 }
 
-// CheckPreconditions is step 1. The stage acts only while the quarantine holds the node. After the resolution of the
-// failures, it waits until the remediation stage ends its remediation. It cancels a revalidation in progress when the
-// quarantine ends (see cancel.go).
-func (r *Reconciler) CheckPreconditions(ctx context.Context, incident *v1alpha1.Incident) (bool, error) {
-	return r.checkPreconditions(ctx, incident)
+// conditionChanged reports whether condition differs from the current condition of its type: in its status, its
+// reason or its message. A condition with no type changes nothing. A function of its own keeps Reconcile under the
+// complexity limit of the linter.
+func conditionChanged(incident *v1alpha1.Incident, condition metav1.Condition) bool {
+	current := meta.FindStatusCondition(incident.Status.Conditions, condition.Type)
+
+	return condition.Type != "" && (current == nil || current.Status != condition.Status ||
+		current.Reason != condition.Reason || current.Message != condition.Message)
 }
 
-// Decide is step 2. While a failure is open, it decides the tests of the node (see tests.go). After the resolution,
-// it decides whether the node gets a validation (see revalidate.go).
-func (r *Reconciler) Decide(ctx context.Context, incident *v1alpha1.Incident) (record, bool, error) {
+// decide is step 2. While a failure is open, it decides the tests of the node (see tests.go). After the resolution,
+// it decides whether the node gets a validation (see revalidate.go). The decision is the revalidation section only:
+// step 4 gives the condition Revalidated.
+func (r *Reconciler) decide(ctx context.Context, incident *v1alpha1.Incident) (*v1alpha1.RevalidationStatus, error) {
 	if !v1alpha1.IncidentResolved(&incident.Spec) {
 		return r.decideTests(ctx, incident)
 	}
 
-	decision, changed := decideRevalidation(incident)
-
-	return decision, changed, nil
+	return decideRevalidation(incident), nil
 }
 
-// PersistDecision is step 3. It records the decision. The write ends the pass, and its event queues the next pass.
-func (r *Reconciler) PersistDecision(ctx context.Context, incident *v1alpha1.Incident, decision record) (bool, error) {
-	return true, stage.Persist(ctx, incident, decision, r.store.RecordRevalidation)
+// persistDecision is step 3. It records the decision with the current condition Revalidated: an apply that leaves out
+// the condition removes it.
+func (r *Reconciler) persistDecision(ctx context.Context, incident *v1alpha1.Incident,
+	decision *v1alpha1.RevalidationStatus) error {
+	var current metav1.Condition
+	if condition := meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionRevalidated); condition != nil {
+		current = *condition
+	}
+
+	return r.store.RecordRevalidation(ctx, incident, decision, current)
 }
 
-// Execute is step 4. After the resolution of the failures, it creates the ValidationRequest of the revalidation, or
-// reads the request of a revalidation in progress.
-func (r *Reconciler) Execute(ctx context.Context, incident *v1alpha1.Incident,
-	decision record) (stage.Execution[record], error) {
-	return r.advance(ctx, incident, decision)
-}
-
-// PersistCondition is step 5. It records the revalidation with its new condition.
-func (r *Reconciler) PersistCondition(ctx context.Context, incident *v1alpha1.Incident, change record) error {
-	return stage.Persist(ctx, incident, change, r.store.RecordRevalidation)
+// persistCondition is step 5. It records the condition with the recorded revalidation section.
+func (r *Reconciler) persistCondition(ctx context.Context, incident *v1alpha1.Incident,
+	condition metav1.Condition) error {
+	return r.store.RecordRevalidation(ctx, incident, incident.Status.Revalidation, condition)
 }

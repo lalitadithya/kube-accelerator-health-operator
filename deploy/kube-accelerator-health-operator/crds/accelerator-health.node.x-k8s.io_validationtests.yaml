@@ -47,8 +47,8 @@ spec:
               the environment of a template, such as the interconnect domain of a
               node group.
 
-          It ports a test and its test provider of the ValidationConfiguration of
-          lifecycle-manager of NVSentinel.
+          It holds one test and its test provider, in place of entries of the
+          ValidationConfiguration of NVSentinel.
         properties:
           apiVersion:
             description: |-

@@ -41,10 +41,10 @@ func addFailure(ctx context.Context, name string, failure v1alpha1.IncidentEntry
 	})
 }
 
-// drainToSuccess runs the passes of a drain until it ends: the decision, the evictions, the end of the pods, and the
-// record of the end.
+// drainToSuccess runs the passes of a drain until it ends: the decision, the record of InProgress, the evictions, the
+// end of the pods, and the record of the end.
 func drainToSuccess(ctx context.Context, r *Reconciler, node, namespace string, pods ...string) {
-	mustPass(ctx, r, node)
+	startDrain(ctx, r, node)
 	mustPass(ctx, r, node)
 
 	for _, pod := range pods {
@@ -69,7 +69,7 @@ var _ = Describe("A drain that runs", func() {
 			quarantine(ctx, node)
 			r := newDrainer(ctx, nil)
 
-			mustPass(ctx, r, node.Name)
+			startDrain(ctx, r, node.Name)
 			// The format: the refused eviction fails the pass, and the rate limiter retries it, in place of a 30 s poll.
 			expectRefusedEviction(ctx, r, node.Name)
 
@@ -80,7 +80,11 @@ var _ = Describe("A drain that runs", func() {
 			Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
 			Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonCancelled,
 				"The drain is cancelled: "+why))
-			Expect(drainSection(ctx, node.Name)).To(Equal(recorded))
+
+			// The cancel keeps the section, and clears the generation of the decision.
+			cancelled := recorded.DeepCopy()
+			cancelled.ObservedGeneration = 0
+			Expect(drainSection(ctx, node.Name)).To(Equal(cancelled))
 			Expect(recorded.RuleSet).To(Equal(ruleSet))
 
 			unblock()
@@ -130,7 +134,7 @@ var _ = Describe("A drain that runs", func() {
 		quarantine(ctx, node)
 		r := newDrainer(ctx, nil)
 
-		mustPass(ctx, r, node.Name)
+		startDrain(ctx, r, node.Name)
 		// The format: the refused eviction fails the pass, and the rate limiter retries it, in place of a 30 s poll.
 		expectRefusedEviction(ctx, r, node.Name)
 
@@ -182,15 +186,66 @@ var _ = Describe("A drain that runs", func() {
 		r := newDrainer(ctx, nil)
 
 		before := time.Now().Add(-time.Second).Truncate(time.Second)
-		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
+		Expect(startDrain(ctx, r, node.Name).StartTime.Time).To(BeTemporally(">=", before),
+			"the new drain has a start of its own")
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
 			"Draining the node"))
-		Expect(drainSection(ctx, node.Name).StartTime.Time).To(BeTemporally(">=", before),
-			"the new drain has a start of its own")
 
 		mustPass(ctx, r, node.Name)
 		Expect(evicted(ctx, namespace, "app")).To(BeTrue())
 	})
+
+	// The cancel clears the generation of the decision. So a failure that opens again gives exactly one new decision,
+	// and the passes after it keep that decision. The drain then runs again.
+	It("that was cancelled is decided once again when a failure opens again, and then runs again",
+		func(ctx SpecContext) {
+			ruleSet := evictPolicy(ctx)
+			node := createNode(ctx, nil)
+			namespace := createNamespace(ctx)
+			pod := createPod(ctx, namespace, "app", node.Name, withLabels(map[string]string{"app": "app"}))
+			runPod(ctx, pod)
+			unblock := blockEvictions(ctx, namespace, "app", "app")
+			createIncident(ctx, node.Name, nodeFailure(node.Name))
+			quarantine(ctx, node)
+			r := newDrainer(ctx, nil)
+
+			startDrain(ctx, r, node.Name)
+			expectRefusedEviction(ctx, r, node.Name)
+
+			resolveAll(ctx, node.Name)
+
+			mustPass(ctx, r, node.Name)
+			Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonCancelled,
+				"The drain is cancelled: the failures of the node are resolved"))
+			Expect(drainSection(ctx, node.Name).ObservedGeneration).To(BeZero(),
+				"the cancel clears the generation of the decision")
+
+			recorded := getIncident(ctx, node.Name).ResourceVersion
+			mustPass(ctx, r, node.Name)
+			Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(recorded),
+				"a resolved Incident gets no new decision")
+
+			unblock()
+			updateSpec(ctx, node.Name, func(spec *v1alpha1.IncidentSpec) {
+				spec.Incidents = []v1alpha1.IncidentEntry{nodeFailure(node.Name)}
+			})
+
+			// The decision pass keeps the condition Cancelled, and the next pass records InProgress.
+			decision := startDrain(ctx, r, node.Name)
+			Expect(decision.RuleSet).To(Equal(ruleSet))
+
+			recorded = getIncident(ctx, node.Name).ResourceVersion
+			mustPass(ctx, r, node.Name)
+			Expect(evicted(ctx, namespace, "app")).To(BeTrue(), "the new drain moves the pod")
+			Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(recorded),
+				"the step of the drain records no new decision")
+
+			endPod(ctx, namespace, "app")
+
+			mustPass(ctx, r, node.Name)
+			Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded, ""))
+			Expect(drainSection(ctx, node.Name)).To(Equal(decision), "the drain keeps its decision and its start")
+		})
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_SessionEndsBeforeTheCancelCheck_NeverForceDeletes
 	// The pass reads the Incident before the release.
@@ -231,7 +286,7 @@ var _ = Describe("A drain that runs", func() {
 			quarantine(ctx, node)
 			r := newDrainer(ctx, nil)
 
-			mustPass(ctx, r, node.Name)
+			startDrain(ctx, r, node.Name)
 			// The format: the refused eviction fails the pass, and the rate limiter retries it, in place of a 30 s poll.
 			expectRefusedEviction(ctx, r, node.Name)
 			unblock()
@@ -414,6 +469,7 @@ var _ = Describe("A drain that ended", func() {
 			quarantine(ctx, node)
 			r := newDrainer(ctx, nil)
 
+			decideOnce(ctx, r, node.Name)
 			mustPass(ctx, r, node.Name)
 			Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonStopped, ""))
 

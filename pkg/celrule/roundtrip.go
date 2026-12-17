@@ -1,5 +1,7 @@
 package celrule
 
+// NVSentinel: commons/pkg/celrule/roundtrip.go
+
 import (
 	"encoding/json"
 	"fmt"
@@ -7,6 +9,7 @@ import (
 	"strings"
 )
 
+// NVSentinel: commons/pkg/celrule/roundtrip.go: primitiveKinds
 var primitiveKinds = map[reflect.Kind]bool{
 	reflect.Bool:       true,
 	reflect.Int:        true,
@@ -30,6 +33,7 @@ var primitiveKinds = map[reflect.Kind]bool{
 // structToInterface converts a Go value to a JSON-compatible structure with all
 // fields present. A struct or a map becomes a map[string]any, and a slice or an
 // array becomes a []any. A nil pointer, slice, map or interface becomes nil.
+// NVSentinel: commons/pkg/celrule/roundtrip.go: structToInterface
 func structToInterface(v reflect.Value) any {
 	if !v.IsValid() {
 		return nil
@@ -44,6 +48,7 @@ func structToInterface(v reflect.Value) any {
 	return handleComplexType(v, kind)
 }
 
+// NVSentinel: commons/pkg/celrule/roundtrip.go: handleComplexType
 func handleComplexType(v reflect.Value, kind reflect.Kind) any {
 	switch kind {
 	case reflect.Pointer:
@@ -70,6 +75,7 @@ func handleComplexType(v reflect.Value, kind reflect.Kind) any {
 	}
 }
 
+// NVSentinel: commons/pkg/celrule/roundtrip.go: handlePointer
 func handlePointer(v reflect.Value) any {
 	if v.IsNil() {
 		return nil
@@ -78,6 +84,7 @@ func handlePointer(v reflect.Value) any {
 	return structToInterface(v.Elem())
 }
 
+// NVSentinel: commons/pkg/celrule/roundtrip.go: handleStruct
 func handleStruct(v reflect.Value) any {
 	result := make(map[string]any)
 	typ := v.Type()
@@ -102,6 +109,7 @@ func handleStruct(v reflect.Value) any {
 	return result
 }
 
+// NVSentinel: commons/pkg/celrule/roundtrip.go: extractJSONFieldName
 func extractJSONFieldName(jsonTag, fieldName string) string {
 	name := jsonTag
 	if idx := strings.Index(name, ","); idx != -1 {
@@ -115,6 +123,7 @@ func extractJSONFieldName(jsonTag, fieldName string) string {
 	return name
 }
 
+// NVSentinel: commons/pkg/celrule/roundtrip.go: handleSliceOrArray
 func handleSliceOrArray(v reflect.Value) any {
 	if v.Kind() == reflect.Slice && v.IsNil() {
 		return nil
@@ -129,6 +138,7 @@ func handleSliceOrArray(v reflect.Value) any {
 	return sliceResult
 }
 
+// NVSentinel: commons/pkg/celrule/roundtrip.go: handleMap
 func handleMap(v reflect.Value) any {
 	if v.IsNil() {
 		return nil
@@ -143,6 +153,7 @@ func handleMap(v reflect.Value) any {
 	return mapResult
 }
 
+// NVSentinel: commons/pkg/celrule/roundtrip.go: handleInterface
 func handleInterface(v reflect.Value) any {
 	if v.IsNil() {
 		return nil
@@ -154,6 +165,7 @@ func handleInterface(v reflect.Value) any {
 // RoundTrip converts v to the map that an Incident rule reads as "incident".
 // The map has every field, also a zero value, under its JSON name. All numbers
 // are float64.
+// NVSentinel: commons/pkg/celrule/roundtrip.go: RoundTrip
 func RoundTrip(v any) (map[string]any, error) {
 	val := reflect.ValueOf(v)
 	obj := structToInterface(val)

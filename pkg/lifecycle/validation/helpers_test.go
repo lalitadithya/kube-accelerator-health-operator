@@ -12,6 +12,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -30,7 +31,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // maxPasses bounds the passes of a spec that runs a request to its end, as maxReconcileIterations does in the suite of
@@ -358,11 +358,37 @@ func (h *harness) passUntil(ctx context.Context, name string, phase v1alpha1.Val
 	return nil
 }
 
-// passOn runs the five steps of one pass on vr, a request that can be older than the request of the cache.
+// passOn runs the steps of one pass on vr, a request that can be older than the request of the cache. It is the block
+// of Reconcile after the read of the request.
 func (h *harness) passOn(ctx context.Context, vr *v1alpha1.ValidationRequest) (reconcile.Result, error) {
 	GinkgoHelper()
 
-	return stage.Run(ctx, stage.Controller[*v1alpha1.ValidationRequest, decision, record](h.r), vr)
+	proceed, err := h.r.checkPreconditions(ctx, vr)
+	if err != nil || !proceed {
+		return reconcile.Result{}, err
+	}
+
+	decision, err := h.r.decide(ctx, vr)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+
+	if !equality.Semantic.DeepEqual(decision.request.Status, vr.Status) {
+		return reconcile.Result{}, h.r.persistDecision(ctx, vr, decision)
+	}
+
+	status, requeueAfter, err := h.r.execute(ctx, vr, decision)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+
+	if !equality.Semantic.DeepEqual(status, &vr.Status) {
+		if err := h.r.persistCondition(ctx, vr, status); err != nil {
+			return reconcile.Result{}, err
+		}
+	}
+
+	return reconcile.Result{RequeueAfter: requeueAfter}, nil
 }
 
 // hasRunningAttempt reports whether a test group of vr runs an attempt with a test resource.

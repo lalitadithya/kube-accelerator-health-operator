@@ -39,6 +39,7 @@ func (s *Server) PrepareRun() preparedServer {
 
 // Run serves until ctx ends or the server fails. Then it shuts down in order.
 // It returns nil after a clean shutdown.
+// NVSentinel: platform-connectors/pkg/bootstrap/run.go: serve
 func (s preparedServer) Run(ctx context.Context) error {
 	logger := klog.FromContext(ctx)
 
@@ -82,6 +83,7 @@ func (s preparedServer) Run(ctx context.Context) error {
 // time to finish. GracefulStop waits for each open connection, so one client
 // that does not respond can block it forever. After the timeout, Stop closes
 // all the connections. Stop and GracefulStop also close the listener.
+// NVSentinel: platform-connectors/pkg/bootstrap/run.go: shutdown
 func (s preparedServer) shutdown(ctx context.Context) {
 	done := make(chan struct{})
 

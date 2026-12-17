@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -35,10 +36,6 @@ import (
 // Name is the name of the controller in the logs and the metrics, and the field manager of its writes.
 const Name = "validation"
 
-// record is a ValidationRequest with the status that step 4 returns: the change of a pass. The controller applies only
-// the status of a record.
-type record = *v1alpha1.ValidationRequest
-
 // decision is the decision of step 2: the ValidationRequest with its decided status. err is the error of a test group
 // whose test resource step 2 could not read. The decision then keeps the recorded status. Step 4 deletes the test
 // resources of the finished attempts, and returns err.
@@ -48,6 +45,7 @@ type decision struct {
 }
 
 // Reconciler reconciles the ValidationRequests.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler
 type Reconciler struct {
 	client.Client
 	// APIReader reads the API server directly, for the reads where the cache can lag.
@@ -69,6 +67,7 @@ type Reconciler struct {
 
 // NewReconciler returns a Reconciler that reads and writes the requests with cl, and reads the API server with
 // apiReader. It runs the tests in namespace, and testObjects is the cache of the test resources in namespace.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: NewValidationRequestReconciler
 func NewReconciler(cl client.Client, apiReader client.Reader, testObjects cache.Cache, scheme *runtime.Scheme,
 	tests *Tests, namespace string) *Reconciler {
 	return &Reconciler{
@@ -84,6 +83,7 @@ func NewReconciler(cl client.Client, apiReader client.Reader, testObjects cache.
 
 // SetupWithManager registers the controller with mgr. Each write of the status queues the next pass: the watch of the
 // requests has no predicate that drops a change of the status.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.SetupWithManager
 func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) error {
 	if err := stage.IndexValidationRequestsByNode(ctx, mgr.GetFieldIndexer()); err != nil {
 		return err
@@ -113,7 +113,9 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) err
 	return controllerManager.Complete(r)
 }
 
-// nodeToValidationRequest queues the unfinished requests that target the deleted node by name.
+// nodeToValidationRequest queues the unfinished requests that target the deleted node by name. The lifecycle-manager
+// reads the requests from the validation-session annotation of the node.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.nodeToValidationRequest
 func (r *Reconciler) nodeToValidationRequest(ctx context.Context, obj client.Object) []reconcile.Request {
 	list := &v1alpha1.ValidationRequestList{}
 	if err := r.List(ctx, list, client.MatchingFields{stage.ValidationRequestNodeField: obj.GetName()}); err != nil {
@@ -169,7 +171,7 @@ func (r *Reconciler) waitingRequests(ctx context.Context, obj client.Object) []r
 	return requests
 }
 
-// Reconcile runs one pass of the five steps of package stage on the ValidationRequest of req. A change of the request,
+// Reconcile runs one pass on the ValidationRequest of req, in the five steps of package stage. A change of the request,
 // of its test resources, or of another request on its nodes queues a pass. The deletion of a Node that the request
 // names also queues a pass. The only level-based trigger is the requeue at the timeout of a running attempt. The
 // request has no timeout of its own.
@@ -180,23 +182,49 @@ func (r *Reconciler) waitingRequests(ctx context.Context, obj client.Object) []r
 //
 // The request controls its test resources, so the garbage collector deletes them with the request. The request needs
 // no finalizer.
-func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	result, err := stage.Reconcile(ctx, req, r.get,
-		stage.Controller[*v1alpha1.ValidationRequest, decision, record](r))
-
-	// A pass that read a stale request from the cache gets a conflict on its status apply, and writes nothing. The event
-	// of the newer request queues the next pass, which adopts the test resources of this pass.
-	if apierrors.IsConflict(err) {
-		klog.FromContext(ctx).V(2).Info("ValidationRequest changed during the pass; the next pass reads it",
-			"error", err)
-
-		return ctrl.Result{}, nil
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.Reconcile
+func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
+	validationRequest, err := r.get(ctx, req.Name)
+	if err != nil || validationRequest == nil {
+		return reconcile.Result{}, err
 	}
 
-	return result, err
+	// Step 1: check the preconditions.
+	proceed, err := r.checkPreconditions(ctx, validationRequest)
+	if err != nil || !proceed {
+		return reconcile.Result{}, err
+	}
+
+	// Step 2: make the decision.
+	decision, err := r.decide(ctx, validationRequest)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+
+	// Step 3: persist the decision when it changed. The write ends the pass, and its event queues the next pass.
+	if !equality.Semantic.DeepEqual(decision.request.Status, validationRequest.Status) {
+		return reconcile.Result{}, r.persistDecision(ctx, validationRequest, decision)
+	}
+
+	// Step 4: execute the decision.
+	status, requeueAfter, err := r.execute(ctx, validationRequest, decision)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+
+	// Step 5: persist the status when it changed. The status of a ValidationRequest has no condition of the controller:
+	// step 5 records the attempts that step 4 started.
+	if !equality.Semantic.DeepEqual(status, &validationRequest.Status) {
+		if err := r.persistCondition(ctx, validationRequest, status); err != nil {
+			return reconcile.Result{}, err
+		}
+	}
+
+	return reconcile.Result{RequeueAfter: requeueAfter}, nil
 }
 
 // get reads the ValidationRequest named name from the cache. It returns nil for a request that is gone.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.Reconcile
 func (r *Reconciler) get(ctx context.Context, name string) (*v1alpha1.ValidationRequest, error) {
 	validationRequest := &v1alpha1.ValidationRequest{}
 
@@ -212,56 +240,25 @@ func (r *Reconciler) get(ctx context.Context, name string) (*v1alpha1.Validation
 	return validationRequest, nil
 }
 
-// CheckPreconditions is step 1. A deleted request gets no pass. A Pending request waits while another request runs on
-// one of its nodes: the end of that request queues it again (see preconditions.go).
-func (r *Reconciler) CheckPreconditions(ctx context.Context, validationRequest *v1alpha1.ValidationRequest) (bool,
-	error) {
-	return r.checkPreconditions(ctx, validationRequest)
+// persistDecision is step 3. It applies the decided status.
+func (r *Reconciler) persistDecision(ctx context.Context, validationRequest *v1alpha1.ValidationRequest,
+	d decision) error {
+	return r.applyStatus(ctx, validationRequest, &d.request.Status)
 }
 
-// Decide is step 2. It builds the test groups of a new request, and reads the end of the running attempts from their
-// test resources. An ended request keeps its status (see decide.go).
-func (r *Reconciler) Decide(ctx context.Context, validationRequest *v1alpha1.ValidationRequest) (decision, bool,
-	error) {
-	return r.decide(ctx, validationRequest)
-}
-
-// PersistDecision is step 3. It applies the decided status. The apply ends the pass, and its event queues the next
-// pass.
-func (r *Reconciler) PersistDecision(ctx context.Context, validationRequest *v1alpha1.ValidationRequest,
-	d decision) (bool, error) {
-	if err := r.applyStatus(ctx, validationRequest, &d.request.Status); err != nil {
-		return false, err
-	}
-
-	klog.FromContext(ctx).V(2).Info("Recorded the decision", "phase", d.request.Status.Phase)
-
-	return true, nil
-}
-
-// Execute is step 4. It deletes the test resources of the finished attempts, and starts an attempt of each pending
-// test group whose node is free (see execute.go).
-func (r *Reconciler) Execute(ctx context.Context, _ *v1alpha1.ValidationRequest,
-	d decision) (stage.Execution[record], error) {
-	return r.execute(ctx, d)
-}
-
-// PersistCondition is step 5. It applies the status with the attempts that step 4 started.
-func (r *Reconciler) PersistCondition(ctx context.Context, validationRequest *v1alpha1.ValidationRequest,
-	change record) error {
-	if err := r.applyStatus(ctx, validationRequest, &change.Status); err != nil {
-		return err
-	}
-
-	klog.FromContext(ctx).V(2).Info("Recorded the attempts", "phase", change.Status.Phase)
-
-	return nil
+// persistCondition is step 5. It applies the status with the attempts that step 4 started.
+func (r *Reconciler) persistCondition(ctx context.Context, validationRequest *v1alpha1.ValidationRequest,
+	status *v1alpha1.ValidationRequestStatus) error {
+	return r.applyStatus(ctx, validationRequest, status)
 }
 
 // applyStatus applies status to validationRequest with a server-side apply of the field manager of the controller.
 // The apply has the resourceVersion of the request that the pass read. A stale read gets a conflict, so the state
 // machine never writes over a newer status. The plugin of the tests owns the conditions and the patch of each test
 // group, so the apply leaves them out and keeps them.
+//
+// A conflict ends the pass with no error and no write. The event of the newer request queues the next pass, which
+// adopts the test resources of this pass.
 func (r *Reconciler) applyStatus(ctx context.Context, validationRequest *v1alpha1.ValidationRequest,
 	status *v1alpha1.ValidationRequestStatus) error {
 	owned := status.DeepCopy()
@@ -270,9 +267,20 @@ func (r *Reconciler) applyStatus(ctx context.Context, validationRequest *v1alpha
 		owned.TestGroups[i].Patch = nil
 	}
 
-	if err := kubeclient.ApplyStatus(ctx, r.Client, validationRequest, owned, Name, true); err != nil {
+	logger := klog.FromContext(ctx)
+
+	err := kubeclient.ApplyStatus(ctx, r.Client, validationRequest, owned, Name, true)
+	if apierrors.IsConflict(err) {
+		logger.V(2).Info("ValidationRequest changed during the pass; the next pass reads it", "error", err)
+
+		return nil
+	}
+
+	if err != nil {
 		return fmt.Errorf("apply the status of ValidationRequest %q: %w", validationRequest.Name, err)
 	}
+
+	logger.V(2).Info("Recorded the status", "phase", status.Phase)
 
 	return nil
 }

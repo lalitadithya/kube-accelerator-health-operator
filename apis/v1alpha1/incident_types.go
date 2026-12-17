@@ -281,10 +281,20 @@ type RevalidationStatus struct {
 	// +optional
 	Tests []string `json:"tests,omitempty"`
 
-	// StartTime is the time when the stage created the ValidationRequest.
+	// StartTime is the time when the stage decided the validation, before it
+	// created the ValidationRequest.
 	// +optional
 	StartTime *metav1.Time `json:"startTime,omitempty"`
+
+	// ObservedGeneration is the generation of the Incident when the stage
+	// decided the validation. After a cancel, the stage decides again only
+	// for a cancel that is newer than the decision.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 }
+
+// NVSentinel: store-client/api/v1alpha1/nodehealth_types.go: RemediationRecord
+// NVSentinel: fault-remediation/pkg/annotation/annotation_interface.go: EquivalenceGroupState
 
 // RemediationStatus is the remediation of the node of a drained Incident. The
 // remediation stage decides it once, after the drain. It records the decision
@@ -315,10 +325,21 @@ type RemediationStatus struct {
 	// +optional
 	Request string `json:"request,omitempty"`
 
-	// StartTime is the time when the stage created the RemediationRequest.
+	// StartTime is the time when the stage decided the remediation, before
+	// it created the RemediationRequest.
 	// +optional
 	StartTime *metav1.Time `json:"startTime,omitempty"`
+
+	// ObservedGeneration is the generation of the Incident when the stage
+	// decided the remediation. After a cancel, the stage decides again only
+	// for a cancel that is newer than the decision. After a stop with no rule
+	// set, it decides again only for a newer generation of the Incident.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 }
+
+// NVSentinel: store-client/api/v1alpha1/nodehealth_types.go: NodeDrainerStatus
+// NVSentinel: store-client/api/v1alpha1/nodehealth_types.go: DrainRecord
 
 // DrainStatus is the drain of the node of a quarantined Incident. The drain
 // stage decides it once, when the drain starts. It records the decision
@@ -346,6 +367,12 @@ type DrainStatus struct {
 	// +listType=atomic
 	// +optional
 	Devices []EntitySelector `json:"devices,omitempty"`
+
+	// ObservedGeneration is the generation of the Incident when the stage
+	// decided the drain. After a cancel, the stage decides again only for a
+	// cancel that is newer than the decision.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 }
 
 // QuarantineStatus is what the quarantine stage applied to the node of an
@@ -386,6 +413,8 @@ type QuarantineStatus struct {
 	Labels []AppliedLabel `json:"labels,omitempty"`
 }
 
+// NVSentinel: fault-quarantine/pkg/config/config.go: Taint
+
 // AppliedTaint is a taint of a quarantine.
 type AppliedTaint struct {
 	// Key is the key of the taint.
@@ -405,6 +434,8 @@ type AppliedTaint struct {
 	// +optional
 	PreExisting bool `json:"preExisting,omitempty"`
 }
+
+// NVSentinel: fault-quarantine/pkg/config/config.go: AppliedLabel
 
 // AppliedLabel is a label of a quarantine, with the priority and the order of
 // the rule that set its value.

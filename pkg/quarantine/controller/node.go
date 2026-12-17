@@ -25,13 +25,14 @@ import (
 )
 
 // nodeClient reads the Nodes from the informer cache of the manager, and patches each Node one update at a time. It
-// ports the Node part of the FaultQuarantineClient of fault-quarantine.
+// has only the Node methods.
 //
 // Exception to the server-side apply: one merge patch with the field manager of the stage changes the cordon, the
 // taints and the labels of a quarantine. The taints are an atomic list, so an apply of the taints removes the taints of
 // the other writers. An apply of the cordon and the labels needs a second Node update for the taints. Also, an apply
 // can remove only the fields that the stage owns, and the release removes what the record holds. A patch that changes
 // the taints or the cordon has the resourceVersion of the Node that the pass read.
+// NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient
 type nodeClient struct {
 	nodes       typedcorev1.NodeInterface
 	cache       client.Reader
@@ -40,7 +41,8 @@ type nodeClient struct {
 }
 
 // TransformNode is the transform of the Node informer. It removes the status, which holds most of the bytes of a Node,
-// and the managed fields. The rules cannot read them. It ports the transform of the node cache of NVSentinel.
+// and the managed fields. The rules cannot read them. It keeps all the labels and the annotations.
+// NVSentinel: fault-quarantine/pkg/nodecache/nodecache.go: Keys.Transform
 func TransformNode(obj any) (any, error) {
 	node, ok := obj.(*v1.Node)
 	if !ok {
@@ -54,13 +56,16 @@ func TransformNode(obj any) (any, error) {
 
 // ErrNodeReplaced is the error of UpdateNode for a Node that has another UID than the one of WithNodeUID: someone
 // deleted the Node and created it again with the same name.
+// NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: ErrNodeReplaced
 var ErrNodeReplaced = stderrors.New("the node was created again with the same name")
 
 // nodeUIDKey is the context key of WithNodeUID.
+// NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: nodeUIDKey
 type nodeUIDKey struct{}
 
 // WithNodeUID returns ctx for the updates of the Node with uid. UpdateNode then checks the UID of the Node that it
 // patches. For another UID, it returns ErrNodeReplaced.
+// NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: WithNodeUID
 func WithNodeUID(ctx context.Context, uid types.UID) context.Context {
 	return context.WithValue(ctx, nodeUIDKey{}, uid)
 }
@@ -68,6 +73,7 @@ func WithNodeUID(ctx context.Context, uid types.UID) context.Context {
 // UpdateNode patches the Node with updateFn, one update at a time for each Node. The patch starts from the Node of the
 // cache, or from the live Node while the cache lags a write of the stage. For a ctx of WithNodeUID, UpdateNode checks
 // the UID of the Node. It sends one patch: a conflict returns the error, and the next pass reads the live Node.
+// NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.UpdateNode
 func (c *nodeClient) UpdateNode(ctx context.Context, nodeName string, updateFn func(*v1.Node) error) error {
 	value, _ := c.nodeLocks.LoadOrStore(nodeName, semaphore.NewWeighted(1))
 	lock := value.(*semaphore.Weighted)
@@ -112,6 +118,7 @@ func (c *nodeClient) UpdateNode(ctx context.Context, nodeName string, updateFn f
 
 // GetNode returns the Node of the cache for the decisions of a pass. When the patcher cannot confirm that the cache
 // has its last write, GetNode reads the Node from the API server. It strips that Node as the informer does.
+// NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.GetNode
 func (c *nodeClient) GetNode(ctx context.Context, nodeName string) (*v1.Node, error) {
 	value, found := c.nodeLocks.Load(nodeName)
 	if !found {
@@ -146,6 +153,7 @@ func (c *nodeClient) GetNode(ctx context.Context, nodeName string) (*v1.Node, er
 
 // GetNodeDirect reads the Node from the API server. It strips the status and the managed fields as the informer does,
 // so a rule sees the same Node from both.
+// NVSentinel: fault-quarantine/pkg/informer/node_informer.go: NodeInformer.GetNodeDirect
 func (c *nodeClient) GetNodeDirect(ctx context.Context, name string) (*v1.Node, error) {
 	node, err := c.nodes.Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
@@ -159,6 +167,7 @@ func (c *nodeClient) GetNodeDirect(ctx context.Context, name string) (*v1.Node, 
 }
 
 // cachedNode returns a copy of the Node of the informer cache.
+// NVSentinel: fault-quarantine/pkg/informer/node_informer.go: NodeInformer.GetNode
 func (c *nodeClient) cachedNode(ctx context.Context, nodeName string) (*v1.Node, error) {
 	node := &v1.Node{}
 	if err := c.cache.Get(ctx, client.ObjectKey{Name: nodeName}, node); err != nil {
@@ -169,6 +178,7 @@ func (c *nodeClient) cachedNode(ctx context.Context, nodeName string) (*v1.Node,
 }
 
 // cachedNodeForPatch returns the Node of the cache, or nil when the cache does not have it.
+// NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.cachedNodeForPatch
 func (c *nodeClient) cachedNodeForPatch(ctx context.Context, nodeName string) *v1.Node {
 	node, err := c.cachedNode(ctx, nodeName)
 	if err != nil {
@@ -180,6 +190,8 @@ func (c *nodeClient) cachedNodeForPatch(ctx context.Context, nodeName string) *v
 
 // nodeForPass returns the Node from the cache. It reads a Node that the cache does not have yet, such as a new Node,
 // from the API server, and then live is true. It returns a nil Node and no error when the Node is gone.
+// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.nodeForPass
+// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.liveNode
 func (r *Reconciler) nodeForPass(ctx context.Context, name string) (node *v1.Node, live bool, err error) {
 	node, err = r.nodes.GetNode(ctx, name)
 	if err == nil {
@@ -214,6 +226,8 @@ func queueDeletedNode(
 // queueChangedNode queues the Incident of a Node that lost a part of a quarantine: its cordon, a taint or the value of
 // a taint, or a label or the value of a label. The pass applies such a part again. It also queues the Incident of a
 // Node that someone created again with the same name: a relist delivers it as an update.
+// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: nodeChangeQueuesPass
+// NVSentinel: fault-quarantine/pkg/informer/node_informer.go: NodeInformer.detectAndHandleManualUncordon
 func queueChangedNode(
 	_ context.Context, e event.UpdateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request],
 ) {
@@ -228,6 +242,7 @@ func queueChangedNode(
 }
 
 // lostTaint reports whether newNode lacks a taint of oldNode with its key, its effect and its value.
+// NVSentinel: fault-quarantine/pkg/informer/node_informer.go: NodeInformer.detectAndHandleManualUntaint
 func lostTaint(oldNode, newNode *v1.Node) bool {
 	return slices.ContainsFunc(oldNode.Spec.Taints, func(old v1.Taint) bool {
 		return !slices.ContainsFunc(newNode.Spec.Taints, func(t v1.Taint) bool {

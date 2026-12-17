@@ -23,8 +23,7 @@ spec:
       openAPIV3Schema:
         description: |-
           QuarantinePolicy decides how the quarantine stage keeps new workloads off a
-          failed node. It also limits how many nodes the stage quarantines. It holds
-          the configuration of fault-quarantine of NVSentinel.
+          failed node. It also limits how many nodes the stage quarantines.
 
           The rules and the circuit breakers of all the QuarantinePolicies apply
           together. This lets a policy hold the rules of one team, or of one kind of
@@ -62,11 +61,10 @@ spec:
                   description: |-
                     CircuitBreaker stops the quarantines when too many nodes fail at the same
                     time. Such a failure is more likely a fault of the cluster or of a health
-                    check than of the nodes. It ports the circuit breaker of fault-quarantine of
-                    NVSentinel. It counts the quarantines of all the nodes of the cluster, from
-                    all the rules. It trips when the count reaches one of its limits. After it
-                    trips, the core does not start or end quarantines until a cluster admin
-                    resets it.
+                    check than of the nodes. It counts the quarantines of all the nodes of the
+                    cluster, from all the rules. It trips when the count reaches one of its
+                    limits. After it trips, the core does not start or end quarantines until a
+                    cluster admin resets it.
 
                     The state of the breaker is in the ConfigMap
                     `circuit-breaker-<policy>-<name>`, in the namespace of the quarantine

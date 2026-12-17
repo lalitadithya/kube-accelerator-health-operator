@@ -6,7 +6,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/revalidation/requests"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 var _ = Describe("The revalidation controller", func() {
@@ -29,12 +29,12 @@ var _ = Describe("The revalidation controller", func() {
 		pauseQuarantine(ctx, name)
 
 		Eventually(ctx, func(g Gomega) {
-			g.Expect(validationRequest(ctx, requests.Name(name))).NotTo(BeNil())
+			g.Expect(validationRequest(ctx, stage.RequestName(name))).NotTo(BeNil())
 			g.Expect(revalidatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress))
 		}).Should(Succeed())
 
 		// Only the ValidationRequest changes: its watch queues the Incident that controls it.
-		setValidationPhase(ctx, requests.Name(name), v1alpha1.ValidationPhaseSucceeded)
+		setValidationPhase(ctx, stage.RequestName(name), v1alpha1.ValidationPhaseSucceeded)
 
 		Eventually(ctx, func(g Gomega) {
 			g.Expect(revalidatedOf(ctx, name)).To(beCondition(metav1.ConditionTrue, v1alpha1.ReasonSucceeded,

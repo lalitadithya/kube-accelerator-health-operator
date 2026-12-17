@@ -245,6 +245,13 @@ spec:
                     maxItems: 64
                     type: array
                     x-kubernetes-list-type: atomic
+                  observedGeneration:
+                    description: |-
+                      ObservedGeneration is the generation of the Incident when the stage
+                      decided the drain. After a cancel, the stage decides again only for a
+                      cancel that is newer than the decision.
+                    format: int64
+                    type: integer
                   ruleSet:
                     description: |-
                       RuleSet is the rule of the DrainPolicies that decided the drain: the
@@ -345,6 +352,14 @@ spec:
                       Action is the recovery action: the first step of the recovery ladder
                       of the failure that the rule matched.
                     type: string
+                  observedGeneration:
+                    description: |-
+                      ObservedGeneration is the generation of the Incident when the stage
+                      decided the remediation. After a cancel, the stage decides again only
+                      for a cancel that is newer than the decision. After a stop with no rule
+                      set, it decides again only for a newer generation of the Incident.
+                    format: int64
+                    type: integer
                   request:
                     description: Request is the name of the RemediationRequest of
                       the remediation.
@@ -356,8 +371,9 @@ spec:
                       gpu-nodes/default. It is empty when no rule matched.
                     type: string
                   startTime:
-                    description: StartTime is the time when the stage created the
-                      RemediationRequest.
+                    description: |-
+                      StartTime is the time when the stage decided the remediation, before
+                      it created the RemediationRequest.
                     format: date-time
                     type: string
                   target:
@@ -385,14 +401,22 @@ spec:
                   Revalidation is the validation of the node after its failures are
                   resolved.
                 properties:
+                  observedGeneration:
+                    description: |-
+                      ObservedGeneration is the generation of the Incident when the stage
+                      decided the validation. After a cancel, the stage decides again only
+                      for a cancel that is newer than the decision.
+                    format: int64
+                    type: integer
                   request:
                     description: |-
                       Request is the name of the ValidationRequest of the revalidation. It is
                       empty when the node gets no validation.
                     type: string
                   startTime:
-                    description: StartTime is the time when the stage created the
-                      ValidationRequest.
+                    description: |-
+                      StartTime is the time when the stage decided the validation, before it
+                      created the ValidationRequest.
                     format: date-time
                     type: string
                   tests:

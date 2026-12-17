@@ -12,8 +12,7 @@ import (
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // QuarantinePolicy decides how the quarantine stage keeps new workloads off a
-// failed node. It also limits how many nodes the stage quarantines. It holds
-// the configuration of fault-quarantine of NVSentinel.
+// failed node. It also limits how many nodes the stage quarantines.
 //
 // The rules and the circuit breakers of all the QuarantinePolicies apply
 // together. This lets a policy hold the rules of one team, or of one kind of
@@ -37,6 +36,8 @@ type QuarantinePolicy struct {
 	Status PolicyStatus `json:"status,omitempty"`
 }
 
+// NVSentinel: fault-quarantine/pkg/config/config.go: TomlConfig
+
 // QuarantinePolicySpec is the rules and the circuit breakers of a
 // QuarantinePolicy.
 type QuarantinePolicySpec struct {
@@ -57,6 +58,8 @@ type QuarantinePolicySpec struct {
 	// +optional
 	CircuitBreakers []CircuitBreaker `json:"circuitBreakers,omitempty"`
 }
+
+// NVSentinel: fault-quarantine/pkg/config/config.go: QuarantineRuleSet
 
 // QuarantineRule quarantines the nodes that it matches.
 // +kubebuilder:validation:XValidation:rule="(has(self.cordon) && self.cordon) || has(self.taint) || has(self.label)",message="set at least one of cordon, taint and label"
@@ -105,6 +108,8 @@ type QuarantineRule struct {
 	Label *QuarantineLabel `json:"label,omitempty"`
 }
 
+// NVSentinel: fault-quarantine/pkg/config/config.go: Label
+
 // QuarantineLabel is a label of a quarantined node.
 type QuarantineLabel struct {
 	// Key is the key of the label.
@@ -121,13 +126,14 @@ type QuarantineLabel struct {
 	Value string `json:"value,omitempty"`
 }
 
+// NVSentinel: fault-quarantine/pkg/config/config.go: CircuitBreaker
+
 // CircuitBreaker stops the quarantines when too many nodes fail at the same
 // time. Such a failure is more likely a fault of the cluster or of a health
-// check than of the nodes. It ports the circuit breaker of fault-quarantine of
-// NVSentinel. It counts the quarantines of all the nodes of the cluster, from
-// all the rules. It trips when the count reaches one of its limits. After it
-// trips, the core does not start or end quarantines until a cluster admin
-// resets it.
+// check than of the nodes. It counts the quarantines of all the nodes of the
+// cluster, from all the rules. It trips when the count reaches one of its
+// limits. After it trips, the core does not start or end quarantines until a
+// cluster admin resets it.
 //
 // The state of the breaker is in the ConfigMap
 // `circuit-breaker-<policy>-<name>`, in the namespace of the quarantine

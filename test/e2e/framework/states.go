@@ -21,8 +21,8 @@ import (
 )
 
 // The states of the pipeline that a [StateRecorder] records. The first six are the values of the state label
-// dgxc.nvidia.com/nvsentinel-state of NVSentinel. StateReleased is the removal of the label at the end of the
-// quarantine.
+// dgxc.nvidia.com/nvsentinel-state. StateReleased is the removal of the label at the end of the quarantine.
+// NVSentinel: commons/pkg/statemanager/statemanager.go: QuarantinedLabelValue
 const (
 	StateQuarantined          = "quarantined"
 	StateDraining             = "draining"
@@ -60,8 +60,9 @@ func PipelineState(incident *v1alpha1.Incident) string {
 	}
 }
 
-// StateRecorder records each change of the [PipelineState] of the Incident of a node, from a watch. It ports
-// StartNodeLabelWatcher of NVSentinel, which records the changes of the state label of a node.
+// StateRecorder records each change of the [PipelineState] of the Incident of a node, from a watch. It only records
+// the states: [InOrder] checks their order.
+// NVSentinel: tests/helpers/kube.go: labelWatcherState
 type StateRecorder struct {
 	mu     sync.Mutex
 	states []string
@@ -70,6 +71,7 @@ type StateRecorder struct {
 
 // RecordStates starts a [StateRecorder] for the Incident of the node. DeferCleanup stops it after the spec, or after
 // the container of an Ordered container.
+// NVSentinel: tests/helpers/kube.go: StartNodeLabelWatcher
 func (f *Framework) RecordStates(ctx context.Context, node string) *StateRecorder {
 	ginkgo.GinkgoHelper()
 

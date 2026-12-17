@@ -17,12 +17,6 @@ import (
 // recommended action is COMPONENT_RESET, which resets the GPU.
 const gpuResetReason = "GspRpcTimeout"
 
-// gpuFailure returns the failure of the GPU of framework.NewGPUIncident, with the reason of the spec. Its recovery is
-// a reset of the GPU.
-func gpuFailure(node, gpu string) *framework.IncidentBuilder {
-	return framework.NewGPUIncident(node, gpu).WithReason(gpuResetReason)
-}
-
 // NVSentinel: gpu_reset_test.go: TestGPUReset
 var _ = Describe("The reset of a failed GPU", Ordered, func() {
 	var (
@@ -57,7 +51,7 @@ var _ = Describe("The reset of a failed GPU", Ordered, func() {
 
 	// NVSentinel: gpu_reset_test.go: TestGPUReset: Can send fatal health event
 	It("reports a failure of the GPU whose recovery is a reset of the GPU", func(ctx SpecContext) {
-		f.Report(ctx, gpuFailure(node, gpu))
+		f.Report(ctx, framework.NewGPUIncident(node, gpu).WithReason(gpuResetReason))
 	})
 
 	// NVSentinel: gpu_reset_test.go: TestGPUReset: Node is cordoned
@@ -103,7 +97,7 @@ var _ = Describe("The reset of a failed GPU", Ordered, func() {
 
 	// NVSentinel: gpu_reset_test.go: TestGPUReset: Can send healthy event
 	It("reports the end of the GPU failure", func(ctx SpecContext) {
-		f.Report(ctx, gpuFailure(node, gpu).Resolved())
+		f.Report(ctx, framework.NewGPUIncident(node, gpu).WithReason(gpuResetReason).Resolved())
 	})
 
 	// NVSentinel: gpu_reset_test.go: TestGPUReset: Node is uncordoned

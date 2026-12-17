@@ -24,6 +24,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/revalidation/evaluator"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/revalidation/requests"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // The actions of the recovery ladders of the specs.
@@ -156,11 +157,6 @@ func createNode(ctx context.Context, name string, nodeLabels map[string]string) 
 	return node
 }
 
-// deleteNode deletes the Node named name, as someone who removes the node from the cluster.
-func deleteNode(ctx context.Context, name string) {
-	Expect(env.Client.Delete(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
-}
-
 // createIncident creates the Incident of the node named name with entries, as the router does. It deletes the Incident
 // and its request after the spec, because envtest runs no garbage collector.
 func createIncident(ctx context.Context, name string, entries ...v1alpha1.IncidentEntry) *v1alpha1.Incident {
@@ -171,7 +167,7 @@ func createIncident(ctx context.Context, name string, entries ...v1alpha1.Incide
 	Expect(env.Client.Create(ctx, incident)).To(Succeed())
 	DeferCleanup(func(ctx SpecContext) {
 		for _, obj := range []client.Object{
-			&v1alpha1.ValidationRequest{ObjectMeta: metav1.ObjectMeta{Name: requests.Name(name)}},
+			&v1alpha1.ValidationRequest{ObjectMeta: metav1.ObjectMeta{Name: stage.RequestName(name)}},
 			incident,
 		} {
 			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, obj))).To(Succeed())
@@ -334,18 +330,25 @@ func drain(ctx context.Context, name string, devices ...v1alpha1.EntitySelector)
 	recordDrain(ctx, name, time.Now(), metav1.ConditionTrue, v1alpha1.ReasonSucceeded, devices...)
 }
 
-// recordRemediation records the condition Remediated of the Incident named name with reason, as the remediation stage
-// does.
+// recordRemediation records the remediation of the Incident named name, as the remediation stage does: the section of
+// its decision with the request, and the condition Remediated with reason. An empty reason records the decision only,
+// with no condition Remediated: the remediation stage did not create the request yet.
 func recordRemediation(ctx context.Context, name, reason string) {
-	status := metav1.ConditionFalse
-	if reason == v1alpha1.ReasonSucceeded {
-		status = metav1.ConditionTrue
+	incident := getIncident(ctx, name)
+
+	var remediated metav1.Condition
+
+	if reason != "" {
+		status := metav1.ConditionFalse
+		if reason == v1alpha1.ReasonSucceeded {
+			status = metav1.ConditionTrue
+		}
+
+		remediated = v1alpha1.StageCondition(incident, v1alpha1.ConditionRemediated, status, reason, "set by the spec")
 	}
 
-	incident := getIncident(ctx, name)
 	Expect(stages.RecordRemediation(ctx, incident, &v1alpha1.RemediationStatus{RuleSet: "gpu-nodes/default",
-		Action: reboot, Request: requests.Name(name)}, v1alpha1.StageCondition(incident, v1alpha1.ConditionRemediated,
-		status, reason, "set by the spec"))).To(Succeed())
+		Action: reboot, Request: stage.RequestName(name)}, remediated)).To(Succeed())
 }
 
 // keepTests records the tests in the revalidation section with no condition, as a pass of the stage does while the
@@ -380,7 +383,7 @@ func rebootFailure(node string) []v1alpha1.IncidentEntry {
 // change queues.
 func synced(ctx context.Context, name string) {
 	waitCached(ctx, &v1alpha1.Incident{}, name)
-	waitCached(ctx, &v1alpha1.ValidationRequest{}, requests.Name(name))
+	waitCached(ctx, &v1alpha1.ValidationRequest{}, stage.RequestName(name))
 }
 
 // waitCached waits until the cache has the live object named name of the type of like: the same resourceVersion, or
@@ -503,13 +506,42 @@ func setValidationPhase(ctx context.Context, name string, phase v1alpha1.Validat
 	Expect(env.Client.Status().Update(ctx, request)).To(Succeed())
 }
 
-// startedRevalidation runs the pass that creates the ValidationRequest of the resolved Incident named name, and returns
-// the request.
+// decideOnce runs the pass that decides the validation of the resolved Incident named name, and returns the decision.
+// The pass records the revalidation section: the name of the request, the kept tests, and the time and the generation
+// of the decision. It changes no condition and no ValidationRequest: the next pass creates the request.
+func decideOnce(ctx context.Context, r *Reconciler, name string) *v1alpha1.RevalidationStatus {
+	before := getIncident(ctx, name)
+	Expect(before.Status.Revalidation).NotTo(BeNil(), "the decision needs kept tests")
+
+	existing := validationRequestsOf(ctx, name)
+	start := time.Now().Truncate(time.Second) // the status keeps whole seconds
+
+	pass(ctx, r, name)
+
+	incident := getIncident(ctx, name)
+	decision := incident.Status.Revalidation
+	Expect(decision).NotTo(BeNil())
+	Expect(decision.Request).To(Equal(stage.RequestName(name)))
+	Expect(decision.Tests).To(Equal(before.Status.Revalidation.Tests))
+	Expect(decision.StartTime).NotTo(BeNil())
+	Expect(decision.StartTime.Time).To(And(BeTemporally(">=", start), BeTemporally("<=", time.Now())))
+	Expect(decision.ObservedGeneration).To(Equal(incident.Generation))
+	Expect(conditionOf(incident, v1alpha1.ConditionRevalidated)).To(Equal(conditionOf(before,
+		v1alpha1.ConditionRevalidated)), "the decision changes no condition")
+	Expect(validationRequestsOf(ctx, name)).To(Equal(existing), "the decision changes no ValidationRequest")
+
+	return decision
+}
+
+// startedRevalidation runs the two passes that start the revalidation of the resolved Incident named name: the
+// decision, and the create of its ValidationRequest. It returns the request.
 func startedRevalidation(ctx context.Context, r *Reconciler, name string) *v1alpha1.ValidationRequest {
+	decideOnce(ctx, r, name)
+
 	pass(ctx, r, name)
 	Expect(revalidatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress))
 
-	request := validationRequest(ctx, requests.Name(name))
+	request := validationRequest(ctx, stage.RequestName(name))
 	Expect(request).NotTo(BeNil())
 
 	return request

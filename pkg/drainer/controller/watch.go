@@ -18,6 +18,7 @@ import (
 
 // queueReplacedNode queues the Incident of a Node that someone created again
 // with the same name. A relist delivers such a Node as an update.
+// NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.nodeTriggers
 func queueReplacedNode(
 	_ context.Context, e event.UpdateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request],
 ) {

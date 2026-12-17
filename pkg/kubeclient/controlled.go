@@ -1,9 +1,8 @@
 package kubeclient
 
 // This file reads and creates the objects that an object of the pipeline controls. Examples are the requests of an
-// Incident, and the test resources of a ValidationRequest. It generalizes createOrReuseMaintenanceCR and
-// checkExistingMaintenanceCR of fault-remediation to every kind of object, with server-side apply in place of the
-// create.
+// Incident, and the test resources of a ValidationRequest. It works for every kind of object, and uses server-side
+// apply in place of a create.
 
 import (
 	"context"
@@ -23,14 +22,17 @@ import (
 // ErrOwnerMismatch reports that an object with the name exists, and that the owner does not control it. An example is
 // the request of an earlier Incident that the garbage collector has not deleted yet. Callers keep that object and
 // wait.
+// NVSentinel: fault-remediation/pkg/remediation/remediation.go: ErrMaintenanceCRTargetMismatch
 var ErrOwnerMismatch = errors.New("another object controls the existing object")
 
 // ErrUnverified reports that ApplyControlled could not read the object with the name to check what controls it.
 // Callers handle it as [ErrOwnerMismatch].
+// NVSentinel: fault-remediation/pkg/remediation/remediation.go: ErrMaintenanceCRUnverified
 var ErrUnverified = errors.New("the existing object could not be verified")
 
 // IsCollision reports whether err says that another object holds, or can hold, the name. The call then created
 // nothing, and the caller waits and tries again.
+// NVSentinel: fault-remediation/pkg/remediation/remediation.go: IsMaintenanceCRCollision
 func IsCollision(err error) bool {
 	return errors.Is(err, ErrOwnerMismatch) || errors.Is(err, ErrUnverified)
 }
@@ -49,6 +51,8 @@ type Object[T any] interface {
 // because the cache can lag. It returns [ErrOwnerMismatch] when another object controls the name, and
 // [ErrUnverified] when it cannot read the object. The apply does not force: it fails on an object that another writer
 // creates after the read.
+// NVSentinel: fault-remediation/pkg/remediation/remediation.go: FaultRemediationClient.createOrReuseMaintenanceCR
+// NVSentinel: fault-remediation/pkg/remediation/remediation.go: checkExistingMaintenanceCR
 func ApplyControlled[T Object[T]](ctx context.Context, c client.Client, live client.Reader, owner client.Object,
 	obj T, fieldOwner string) (bool, error) {
 	kind := kindOf(obj)

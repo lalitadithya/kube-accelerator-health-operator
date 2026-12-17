@@ -26,12 +26,6 @@ func (r quarantineRuleSet) Common() ruleset.RuleSet {
 	return ruleset.RuleSet{Name: r.name, Priority: int(r.rule.Priority), Match: r.rule.Match}
 }
 
-// mergePriority returns the priority of the rule set when its taint or its label conflicts with another rule set. A
-// priority under 0 counts as 0, as in fault-quarantine.
-func (r quarantineRuleSet) mergePriority() int32 {
-	return max(r.rule.Priority, 0)
-}
-
 // Policies holds the rule sets and the circuit breakers of the QuarantinePolicies. The controller reads them once,
 // when it starts. A change of a policy takes effect at the next start of the controller.
 type Policies struct {

@@ -12,6 +12,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
@@ -188,7 +189,7 @@ var _ = Describe("SlidingWindowBreaker", func() {
 			b := newBreaker(ctx, Config{
 				Window:               time.Minute,
 				TripMaxCordonedNodes: 3,
-				K8sClient:            NewClient(incidentBlindReader(), env.Clientset),
+				K8sClient:            NewClient(readerWithout(clientgoscheme.AddToScheme), env.Clientset),
 			})
 
 			_, err := b.IsTripped(ctx)
@@ -204,7 +205,7 @@ var _ = Describe("SlidingWindowBreaker", func() {
 				Window:               time.Minute,
 				TripMaxNodes:         1,
 				TripMaxCordonedNodes: 10,
-				K8sClient:            NewClient(incidentBlindReader(), env.Clientset),
+				K8sClient:            NewClient(readerWithout(clientgoscheme.AddToScheme), env.Clientset),
 			})
 
 			b.AddCordonEvent("some-cordoned-node")
@@ -296,7 +297,7 @@ var _ = Describe("SlidingWindowBreaker", func() {
 		// The cache of the spec cannot list the nodes.
 		// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestIsTripped_NodeCountError_ReturnsError
 		It("reports a count of the nodes that failed, and stays CLOSED", func(ctx SpecContext) {
-			b := newNoNodeBreaker(ctx, NewClient(nodeBlindReader(), env.Clientset))
+			b := newNoNodeBreaker(ctx, NewClient(readerWithout(v1alpha1.AddToScheme), env.Clientset))
 
 			tripped, err := b.IsTripped(ctx)
 			Expect(err).To(MatchError(ContainSubstring("failed to get total nodes")))

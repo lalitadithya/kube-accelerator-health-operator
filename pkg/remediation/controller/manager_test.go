@@ -6,7 +6,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/requests"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 var _ = Describe("The remediation controller", func() {
@@ -19,7 +19,7 @@ var _ = Describe("The remediation controller", func() {
 		startManager(policies)
 
 		Eventually(ctx, func(g Gomega) {
-			g.Expect(remediationRequest(ctx, requests.Name(name))).NotTo(BeNil())
+			g.Expect(remediationRequest(ctx, stage.RequestName(name))).NotTo(BeNil())
 			g.Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress))
 		}).Should(Succeed())
 
@@ -30,7 +30,7 @@ var _ = Describe("The remediation controller", func() {
 			g.Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress))
 		}).Should(Succeed())
 
-		remediationSucceeded(ctx, requests.Name(name))
+		remediationSucceeded(ctx, stage.RequestName(name))
 		Eventually(ctx, func(g Gomega) {
 			g.Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionTrue, v1alpha1.ReasonSucceeded))
 		}).Should(Succeed())

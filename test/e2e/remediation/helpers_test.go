@@ -139,6 +139,8 @@ func waitForRelease(ctx context.Context, node string) {
 
 // expectRemediation checks the remediation section of the Incident of the node: the rule set, the action, the target
 // and the request. The section replaces the remediation decision that fault-remediation records on the health event.
+// The decision also records a generation of the Incident. The start time and the generation change from run to run,
+// so the comparison leaves them out.
 func expectRemediation(ctx context.Context, node string, want v1alpha1.RemediationStatus) {
 	GinkgoHelper()
 
@@ -147,7 +149,11 @@ func expectRemediation(ctx context.Context, node string, want v1alpha1.Remediati
 	Expect(incident.Status.Remediation).NotTo(BeNil(), "the Incident %s has no remediation section", node)
 
 	got := incident.Status.Remediation.DeepCopy()
-	got.StartTime = nil
+	Expect(got.ObservedGeneration).To(BeNumerically(">", 0), "the decision records no generation")
+	Expect(got.ObservedGeneration).To(BeNumerically("<=", incident.Generation),
+		"the decision records a generation that the Incident does not have")
+
+	got.StartTime, got.ObservedGeneration = nil, 0
 	Expect(*got).To(Equal(want))
 }
 

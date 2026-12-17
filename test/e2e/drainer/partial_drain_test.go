@@ -53,7 +53,7 @@ var _ = Describe("A partial drain", Ordered, func() {
 
 	// NVSentinel: node_drainer_test.go: TestNodeDrainerPartialDrain: Execute partial drain
 	It("evicts only the pod of the failed GPU", func(ctx SpecContext) {
-		f.Report(ctx, gpuFailure(node, failedGPU, gpuReason))
+		f.Report(ctx, framework.NewGPUIncident(node, failedGPU).WithReason(gpuReason))
 
 		// The format: a pod watch, not a 30 s poll, ends the drain, so the drain can end before a poll of the spec.
 		Eventually(ctx, func(g Gomega) {
@@ -86,7 +86,7 @@ var _ = Describe("A partial drain", Ordered, func() {
 
 		// The router does not change the Incident for a report that has nothing new. So the later failure of the GPU
 		// has another reason, where NVSentinel sends the same event again.
-		f.Report(ctx, gpuFailure(node, failedGPU, laterGPUReason))
+		f.Report(ctx, framework.NewGPUIncident(node, failedGPU).WithReason(laterGPUReason))
 
 		request := f.WaitForRemediationRequest(ctx, framework.RemediationRequestName(node, 1))
 		Expect(request.Spec.ImpactSelector).To(Equal(framework.DeviceSelector(framework.GPU, failedGPU)))

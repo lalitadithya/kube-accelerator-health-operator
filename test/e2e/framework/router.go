@@ -30,7 +30,8 @@ const routerSelector = "app.kubernetes.io/component=router"
 var getOptions = metav1.GetOptions{}
 
 // RouterClient sends incidents to the incident gRPC API of the router, through a port forward to a pod of the router.
-// It does the work of the simple-health-client of NVSentinel.
+// NVSentinel: tests/helpers/platform_connector_deployment.go: PlatformConnectorConn
+// NVSentinel: tilt/simple-health-client/main.go: main
 type RouterClient struct {
 	config    *rest.Config
 	clientset kubernetes.Interface
@@ -43,6 +44,7 @@ type RouterClient struct {
 
 // Report sends the incidents in one batch. When the router is not available, for example after a restart of its pod,
 // Report connects to a new pod and sends the batch again. The router applies a batch again with no change.
+// NVSentinel: tests/helpers/platform_connector_deployment.go: SendBatchToPlatformConnector
 func (r *RouterClient) Report(ctx context.Context, incidents ...*incidentv1.Incident) error {
 	batch := &incidentv1.Incidents{Version: 1, Incidents: incidents}
 
@@ -68,6 +70,7 @@ func (r *RouterClient) Report(ctx context.Context, incidents ...*incidentv1.Inci
 }
 
 // Close stops the port forward and the connection.
+// NVSentinel: tests/helpers/platform_connector_deployment.go: PlatformConnectorConn.Close
 func (r *RouterClient) Close() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -85,6 +88,7 @@ func (r *RouterClient) Close() {
 }
 
 // connect returns the client of the open connection, or opens a new port forward and connection.
+// NVSentinel: tests/helpers/platform_connector_deployment.go: DialPlatformConnectorPod
 func (r *RouterClient) connect(ctx context.Context) (incidentv1.IncidentServiceV1Client, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -120,6 +124,8 @@ func (r *RouterClient) connect(ctx context.Context) (incidentv1.IncidentServiceV
 }
 
 // readyPod returns a ready pod of the router, and the port of its gRPC API.
+// NVSentinel: tests/helpers/platform_connector_deployment.go: GetReadyPlatformConnectorPod
+// NVSentinel: tests/helpers/node_drainer.go: podPortByName
 func (r *RouterClient) readyPod(ctx context.Context) (string, int32, error) {
 	pods, err := r.clientset.CoreV1().Pods(Namespace).List(ctx, metav1.ListOptions{LabelSelector: routerSelector})
 	if err != nil {
@@ -146,6 +152,7 @@ func (r *RouterClient) readyPod(ctx context.Context) (string, int32, error) {
 
 // forward starts a port forward from a free local port to port of the pod, and returns the local port. The forward
 // stops when stop closes. It uses WebSockets, or SPDY when the API server does not support them, as kubectl does.
+// NVSentinel: tests/helpers/kube.go: PortForwardPod
 func (r *RouterClient) forward(pod string, port int32, stop chan struct{}) (uint16, error) {
 	url := r.clientset.CoreV1().RESTClient().Post().Resource("pods").Namespace(Namespace).Name(pod).
 		SubResource("portforward").URL()
@@ -194,6 +201,7 @@ func (r *RouterClient) forward(pod string, port int32, stop chan struct{}) (uint
 }
 
 // podReady reports whether the condition Ready of the pod is True.
+// NVSentinel: tests/helpers/kube.go: IsPodReady
 func podReady(pod *corev1.Pod) bool {
 	for _, condition := range pod.Status.Conditions {
 		if condition.Type == corev1.PodReady {

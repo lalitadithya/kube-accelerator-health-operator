@@ -7,6 +7,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// NVSentinel: store-client/pkg/datastore/nodestore.go: QuarantineStatus.Holds
+
 // QuarantineHolds reports whether the quarantine of an Incident with conditions holds its node. The condition
 // Quarantined is then True, or False with the reason Paused while the release waits for the validation of the node.
 // The stages after the quarantine act only while it holds.
@@ -71,9 +73,11 @@ func ConditionReason(conditions []metav1.Condition, conditionType string) string
 	return ""
 }
 
+// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.fullyDrainedInSession
+
 // FullDrain reports whether the drain of the Incident with status moved the pods of the whole node. Then the reason of
 // Drained is Succeeded, and the drain has no device. A partial, stopped or cancelled drain is not a full drain. The
-// core validates a node only after a full drain, as fault-quarantine does.
+// core validates a node only after a full drain.
 func FullDrain(status *IncidentStatus) bool {
 	if ConditionReason(status.Conditions, ConditionDrained) != ReasonSucceeded {
 		return false

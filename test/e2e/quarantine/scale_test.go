@@ -17,6 +17,7 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/breaker"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
@@ -49,7 +50,7 @@ func scalePolicy() *v1alpha1.QuarantinePolicy {
 var _ = Describe("Quarantine circuit breaker at scale", Ordered, func() {
 	var (
 		policy    = scalePolicy()
-		configMap = breakerConfigMap(policy)
+		configMap = controller.ConfigMapName(policy.Name, breakerName)
 
 		// namespace is the namespace of the pods of the scale spec.
 		namespace string

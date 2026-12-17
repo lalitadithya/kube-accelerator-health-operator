@@ -23,8 +23,7 @@ spec:
       openAPIV3Schema:
         description: |-
           DrainPolicy decides how the workloads leave a quarantined node before the
-          core remediates it. It holds the configuration of node-drainer of
-          NVSentinel.
+          core remediates it.
 
           Of the rules of all the DrainPolicies, the rule with the highest priority
           that matches the node decides its drain. For equal priorities, the first

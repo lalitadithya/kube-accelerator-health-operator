@@ -17,10 +17,12 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/revalidation/requests"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // expectRevalidating checks that the Incident named name controls one ValidationRequest of tests, with the trigger
-// Revalidation. It also checks that the condition Revalidated waits for the request.
+// Revalidation. It also checks that the condition Revalidated waits for the request. The section keeps the decision
+// of the current generation, which comes before the request.
 func expectRevalidating(ctx context.Context, name string, tests ...string) *v1alpha1.ValidationRequest {
 	incident := getIncident(ctx, name)
 
@@ -28,7 +30,7 @@ func expectRevalidating(ctx context.Context, name string, tests ...string) *v1al
 	Expect(targeting).To(HaveLen(1))
 
 	request := &targeting[0]
-	Expect(request.Name).To(Equal(requests.Name(name)))
+	Expect(request.Name).To(Equal(stage.RequestName(name)))
 	Expect(request.Spec.Targets).To(Equal([]v1alpha1.ValidationTarget{{Name: name}}))
 	Expect(request.Spec.Tests).To(Equal(tests))
 	Expect(request.Spec.Trigger).To(Equal(v1alpha1.ValidationTriggerRevalidation))
@@ -39,7 +41,9 @@ func expectRevalidating(ctx context.Context, name string, tests ...string) *v1al
 	Expect(incident.Status.Revalidation).NotTo(BeNil())
 	Expect(incident.Status.Revalidation.Request).To(Equal(request.Name))
 	Expect(incident.Status.Revalidation.Tests).To(Equal(tests))
-	Expect(incident.Status.Revalidation.StartTime.Equal(&request.CreationTimestamp)).To(BeTrue())
+	Expect(incident.Status.Revalidation.StartTime).NotTo(BeNil())
+	Expect(incident.Status.Revalidation.StartTime.After(request.CreationTimestamp.Time)).To(BeFalse())
+	Expect(incident.Status.Revalidation.ObservedGeneration).To(Equal(incident.Generation))
 
 	return request
 }
@@ -53,6 +57,7 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 			prepare(ctx, name)
 
 			resolveAll(ctx, name)
+			decideOnce(ctx, r, name)
 			pass(ctx, r, name)
 
 			expectRevalidating(ctx, name, dcgmDiag)
@@ -113,12 +118,15 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 
 		setEntries(ctx, name, resolved(gpuFailure("GPU-0", v1alpha1.ScopeDevice, reset)),
 			gpuFailure("GPU-1", v1alpha1.ScopeDevice, reset))
+		open := getIncident(ctx, name)
 		pass(ctx, r, name)
 
+		Expect(getIncident(ctx, name).ResourceVersion).To(Equal(open.ResourceVersion), "the stage decides nothing")
 		Expect(validationRequestsOf(ctx, name)).To(BeEmpty())
 		Expect(revalidatedOf(ctx, name)).To(BeNil())
 
 		resolveAll(ctx, name)
+		decideOnce(ctx, r, name)
 		pass(ctx, r, name)
 
 		expectRevalidating(ctx, name, dcgmDiag, ncclTest)
@@ -211,8 +219,10 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 			}
 
 			resolveAll(ctx, name)
+			before := getIncident(ctx, name)
 			pass(ctx, r, name)
 
+			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(before.ResourceVersion), "the stage decides nothing")
 			Expect(revalidatedOf(ctx, name)).To(BeNil())
 			Expect(validationRequestsOf(ctx, name)).To(BeEmpty())
 		},
@@ -232,6 +242,7 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 		pass(ctx, r, name)
 
 		resolveAll(ctx, name)
+		decideOnce(ctx, r, name)
 		pass(ctx, r, name)
 
 		expectRevalidating(ctx, name, dcgmDiag)
@@ -246,12 +257,18 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 			before := revalidatedOf(ctx, name)
 
 			markDeleted(ctx, name)
+			deleted := getIncident(ctx, name)
 			pass(ctx, r, name)
 
 			Expect(validationRequestsOf(ctx, name)).To(BeEmpty())
 			Expect(revalidatedOf(ctx, name)).To(Equal(before))
+			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(deleted.ResourceVersion), "the stage decides nothing")
 		},
 		Entry("the first request", func(context.Context, *Reconciler, string) {}),
+		// Step 4 creates the request of a decision in the next pass.
+		Entry("the request of a decision", func(ctx context.Context, r *Reconciler, name string) {
+			decideOnce(ctx, r, name)
+		}),
 		Entry("a request that is gone", func(ctx context.Context, r *Reconciler, name string) {
 			Expect(env.Client.Delete(ctx, startedRevalidation(ctx, r, name))).To(Succeed())
 		}),
@@ -263,21 +280,25 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 			name := drainedNode(ctx, rebootFailure, dcgmDiag)
 			recordRemediation(ctx, name, reason)
 			resolveAll(ctx, name)
+			waiting := getIncident(ctx, name)
 
 			pass(ctx, r, name)
 
+			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(waiting.ResourceVersion), "the stage decides nothing")
 			Expect(revalidatedOf(ctx, name)).To(BeNil())
 			Expect(validationRequestsOf(ctx, name)).To(BeEmpty())
 
 			// The remediation stage cancels the remediation of the resolved Incident.
 			recordRemediation(ctx, name, v1alpha1.ReasonCancelled)
+			decideOnce(ctx, r, name)
 			pass(ctx, r, name)
 
 			expectRevalidating(ctx, name, dcgmDiag)
 		},
 		// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationWhenNoEventIsLeftInStoreFollowsTheNodeState/still draining
-		// fault-quarantine waits for a drain that runs. The stage also waits for a remediation that runs.
-		Entry("Pending", v1alpha1.ReasonPending),
+		// fault-quarantine waits for a drain that runs. The stage also waits for a remediation that runs. The remediation
+		// stage records no reason Pending: a remediation that waits for its request has a section and no condition.
+		Entry("Pending", ""),
 		// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationWhenNoEventIsLeftInStoreFollowsTheNodeState/still draining
 		Entry("InProgress", v1alpha1.ReasonInProgress),
 	)
@@ -287,9 +308,11 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 		r := revalidating(ctx)
 		name := drainedNode(ctx, rebootFailure, dcgmDiag)
 		resolveAll(ctx, name)
+		decideOnce(ctx, r, name)
 
+		// The pass after the decision creates the request, and the controller stops before step 5.
 		created, err := requests.NewClient(env.Client, env.Client, env.Scheme).Create(ctx, getIncident(ctx, name),
-			requests.Name(name), []string{dcgmDiag})
+			stage.RequestName(name), []string{dcgmDiag})
 		Expect(err).NotTo(HaveOccurred())
 
 		pass(ctx, newReconciler(r.tests), name)
@@ -302,12 +325,15 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 		r := revalidating(ctx)
 		name := drainedNode(ctx, rebootFailure, dcgmDiag)
 		resolveAll(ctx, name)
+		decideOnce(ctx, r, name)
+		decided := getIncident(ctx, name)
 		working := r.validations
 		r.validations = requests.NewClient(refusedWritesClient(), env.Client, env.Scheme)
 
 		_, err := reconcileOnce(ctx, r, name)
 
 		Expect(apierrors.IsForbidden(err)).To(BeTrue())
+		Expect(getIncident(ctx, name).ResourceVersion).To(Equal(decided.ResourceVersion))
 		Expect(revalidatedOf(ctx, name)).To(BeNil())
 		Expect(validationRequestsOf(ctx, name)).To(BeEmpty())
 
@@ -327,7 +353,7 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 		Expect(err).NotTo(HaveOccurred())
 		r.store = datastore.NewKubernetesStore(unstarted, cached)
 
-		// The format: the pass reads the Incident once, in stage.Reconcile, and a failed read fails the pass.
+		// The format: the pass reads the Incident once, in Reconcile, and a failed read fails the pass.
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
 
 		Expect(err).To(MatchError(ContainSubstring("the cache is not started")))

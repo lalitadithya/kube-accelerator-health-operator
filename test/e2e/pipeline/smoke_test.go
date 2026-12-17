@@ -303,7 +303,8 @@ var _ = Describe("A real node that fails again after its release", func() {
 	// NVSentinel drains, remediates and validates each session (ADR-067). The pending unit specs at
 	// pkg/drainer/controller/cancel_test.go:372 and pkg/remediation/controller/remediate_test.go:85 have the same
 	// cause. A fix: a stage decides again when its condition is older than the last change of Quarantined to True. A
-	// new request then needs a new name, because requests.Name gives each request of the Incident the name <node>-a1.
+	// new request then needs a new name, because stage.RequestName gives each request of the Incident the name
+	// <node>-a1.
 	PIt("drains, remediates and validates the node again for a second failure", func(ctx SpecContext) {
 		f.UsePolicies(ctx, framework.Controllers, smokePolicies()...)
 

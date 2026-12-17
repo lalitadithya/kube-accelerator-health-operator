@@ -39,8 +39,10 @@ var (
 	podGVK = corev1.SchemeGroupVersion.WithKind("Pod")
 )
 
-// test is a ValidationTest, as the controller runs it. It holds what the lifecycle-manager of NVSentinel reads from a
-// test and its test provider.
+// test is a ValidationTest, as the controller runs it. A ValidationTest has the fields of both a test and its test
+// provider of the lifecycle-manager.
+// NVSentinel: lifecycle-manager/api/v1alpha1/validationconfiguration_types.go: TestConfig
+// NVSentinel: lifecycle-manager/api/v1alpha1/validationconfiguration_types.go: ProviderConfig
 type test struct {
 	name string
 	spec v1alpha1.ValidationTestSpec
@@ -66,6 +68,7 @@ func (t *test) timeout() time.Duration {
 
 // Tests holds the ValidationTests. The controller reads them once, when it starts, as the lifecycle-manager of
 // NVSentinel reads its ValidationConfiguration. A change of a test takes effect at the next start.
+// NVSentinel: lifecycle-manager/pkg/config/config.go: Config
 type Tests struct {
 	tests map[string]*test
 }
@@ -74,6 +77,7 @@ type Tests struct {
 // expressions. It fails for a template or an expression that is not correct, so the controller does not start with a
 // test that it cannot read. A test that needs a plugin, or whose kind the API server does not serve, stays known with
 // the reason. A request that names such a test fails it.
+// NVSentinel: lifecycle-manager/pkg/config/config.go: LoadConfig
 func LoadTests(ctx context.Context, reader client.Reader, mapper meta.RESTMapper) (*Tests, error) {
 	logger := klog.FromContext(ctx)
 

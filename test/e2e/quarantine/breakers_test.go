@@ -11,6 +11,7 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/breaker"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
@@ -27,7 +28,7 @@ var _ = Describe("Quarantine circuit breaker that starts TRIPPED", Ordered, func
 	var (
 		node      string
 		policy    = trippedPolicy()
-		configMap = breakerConfigMap(policy)
+		configMap = controller.ConfigMapName(policy.Name, breakerName)
 	)
 
 	BeforeAll(func(ctx SpecContext) {

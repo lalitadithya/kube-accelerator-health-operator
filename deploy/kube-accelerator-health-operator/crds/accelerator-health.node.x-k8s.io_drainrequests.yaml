@@ -35,9 +35,8 @@ spec:
           plugin owns the status. The core does not change the spec after it creates
           the request.
 
-          It is the DrainRequest of the custom drain of NVSentinel. The core fills it
-          from the Incident, with no template. The core does not support the mode
-          External yet.
+          The core fills it from the Incident, with no template. The core does not
+          support the mode External yet.
         properties:
           apiVersion:
             description: |-

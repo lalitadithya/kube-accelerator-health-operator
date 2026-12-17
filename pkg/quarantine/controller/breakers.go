@@ -1,8 +1,8 @@
 package controller
 
-// This file connects the circuit breakers of the QuarantinePolicies to the quarantine stage. It ports the breaker code
-// of the initializer and of the reconciler of fault-quarantine. Each breaker keeps its state in a ConfigMap. To reset a
-// breaker, an operator sets the status of its ConfigMap to CLOSED, and restarts the controller.
+// This file connects the circuit breakers of the QuarantinePolicies to the quarantine stage. Each breaker keeps its
+// state in a ConfigMap. To reset a breaker, an operator sets the status of its ConfigMap to CLOSED, and restarts the
+// controller.
 
 import (
 	"context"
@@ -37,8 +37,8 @@ func ConfigMapName(policy, circuitBreaker string) string {
 }
 
 // loadCircuitBreakers creates the circuit breakers of the policies, with their ConfigMaps in namespace. It returns an
-// error for each breaker that the stage does not support, so the controller does not start. It ports
-// setupCircuitBreaker of fault-quarantine.
+// error for each breaker that the stage does not support, so the controller does not start.
+// NVSentinel: fault-quarantine/pkg/initializer/init.go: setupCircuitBreaker
 func loadCircuitBreakers(ctx context.Context, policies []v1alpha1.QuarantinePolicy, k8sClient *breaker.Client,
 	namespace string) ([]namedBreaker, error) {
 	var (
@@ -70,7 +70,8 @@ func loadCircuitBreakers(ctx context.Context, policies []v1alpha1.QuarantinePoli
 
 // initializeCircuitBreaker creates one circuit breaker. maxQuarantinedInWindow gives the bound percentage or maxNodes
 // of fault-quarantine, and maxQuarantined gives maxCordonedPercentage or maxCordonedNodes. The stage does not support
-// match, or the cursor CREATE. It ports initializeCircuitBreaker of fault-quarantine.
+// match, or the cursor CREATE.
+// NVSentinel: fault-quarantine/pkg/initializer/init.go: initializeCircuitBreaker
 func initializeCircuitBreaker(ctx context.Context, policy *v1alpha1.QuarantinePolicy, cb v1alpha1.CircuitBreaker,
 	k8sClient *breaker.Client, namespace string) (namedBreaker, error) {
 	if cb.Match != nil {
@@ -126,6 +127,7 @@ func initializeCircuitBreaker(ctx context.Context, policy *v1alpha1.QuarantinePo
 
 	// After a reset, the cursor CREATE makes fault-quarantine read the events again. The Incidents keep no events, so
 	// the stage supports only RESUME.
+	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.resetForCreate
 	mode, err := b.GetCursorMode(ctx)
 	if err != nil {
 		return namedBreaker{}, fmt.Errorf("failed to read cursor mode: %w", err)
@@ -165,9 +167,10 @@ func limit(value *intstr.IntOrString) (percentage float64, nodes int, err error)
 }
 
 // breakerStops reports whether the steps that change a quarantine must wait: the start, the growth and the release.
-// They wait while a circuit breaker is TRIPPED, and when the check of a breaker fails. The repair and the deletion step
-// do not wait. The method checks each breaker, so each breaker records its own trip. A tripped breaker gets no
-// requeue: after a reset, the controller restarts and queues each Incident. It ports breakerStops of fault-quarantine.
+// They wait while a circuit breaker is TRIPPED, and when the check of a breaker fails. The repair and the release of a
+// deleted Incident do not wait. The method checks each breaker, so each breaker records its own trip. A tripped
+// breaker gets no requeue: after a reset, the controller restarts and queues each Incident.
+// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.breakerStops
 func (r *Reconciler) breakerStops(ctx context.Context) (bool, error) {
 	var tripped []string
 
@@ -191,12 +194,4 @@ func (r *Reconciler) breakerStops(ctx context.Context) (bool, error) {
 		"configMaps", tripped)
 
 	return true, nil
-}
-
-// recordCordonEvent records the quarantine of a node in the window of each breaker. The window counts each node once.
-// It ports recordCordonEventInCircuitBreaker of fault-quarantine.
-func (r *Reconciler) recordCordonEvent(nodeName string) {
-	for _, cb := range r.breakers {
-		cb.AddCordonEvent(nodeName)
-	}
 }

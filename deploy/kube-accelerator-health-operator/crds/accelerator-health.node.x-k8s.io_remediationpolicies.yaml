@@ -23,9 +23,7 @@ spec:
       openAPIV3Schema:
         description: |-
           RemediationPolicy decides which drained nodes the core remediates, and the
-          tests that a node passes before it returns to service. It holds the
-          configuration of fault-remediation of NVSentinel, and of the
-          post-remediation validation of its fault-quarantine.
+          tests that a node passes before it returns to service.
 
           Of the rules of all the RemediationPolicies, the rule with the highest
           priority that matches decides. For equal priorities, the first rule wins, in
