@@ -204,4 +204,9 @@ make dev-env-clean
   [`examples`](examples) has an example of each resource.
 - [`proto/v1/incident.proto`](proto/v1/incident.proto) has the gRPC API that
   health checks use to report incidents.
+- [`apis/library/v1alpha1`](apis/library/v1alpha1) has the `IncidentReport`
+  API for the history of the incidents. The library serves it as an aggregated
+  API, so `kubectl get incidentreports` works. It keeps the reports in memory.
+  The name of a report is a short hash of its spec, so a heartbeat writes
+  nothing.
 - The [`Makefile`](Makefile) has the targets of the development environment.

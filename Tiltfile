@@ -38,10 +38,10 @@ helm_resource(
 )
 
 # The image of a release has the router, the quarantine controller, the
-# drainer, the remediation controller, the revalidation controller and the
-# lifecycle controller. Tilt builds it with the Dockerfile at the root of the
-# repository. Tilt pushes the image to the registry of the cluster, and sets it
-# as the image of the chart.
+# drainer, the remediation controller, the revalidation controller, the
+# lifecycle controller and the library. Tilt builds it with the Dockerfile at
+# the root of the repository. Tilt pushes the image to the registry of the
+# cluster, and sets it as the image of the chart.
 docker_build(
     'kube-accelerator-health-operator',
     '.',
@@ -151,6 +151,22 @@ k8s_resource(
         'lifecycle:rolebinding',
         '%s-lifecycle-test-runners:clusterrole' % namespace,
         'lifecycle-test-runners:rolebinding',
+    ],
+    resource_deps=['namespace', 'crds'],
+)
+
+# The library, an aggregated API server, with its Service, its APIService and
+# its RBAC. One RoleBinding is in kube-system, with the authentication
+# configuration of the cluster. Tilt groups the Service with the Deployment.
+k8s_resource(
+    'library',
+    objects=[
+        'library:serviceaccount',
+        '%s-library-auth-delegator:clusterrolebinding' % namespace,
+        '%s-library-auth-reader:rolebinding:kube-system' % namespace,
+        '%s-library-reader:clusterrole' % namespace,
+        '%s-library-writer:clusterrole' % namespace,
+        'v1alpha1.library.accelerator-health.node.x-k8s.io:apiservice',
     ],
     resource_deps=['namespace', 'crds'],
 )

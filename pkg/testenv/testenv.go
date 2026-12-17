@@ -95,6 +95,13 @@ func (e *Environment) Stop() error {
 	return e.env.Stop()
 }
 
+// AddUser adds a user with its own client certificate, in the groups, and returns the user. Its configuration connects
+// to this API server, which authorizes it with RBAC. The specs of the library, an aggregated API server, use such
+// users: the library authenticates and authorizes its clients with this API server.
+func (e *Environment) AddUser(name string, groups ...string) (*envtest.AuthenticatedUser, error) {
+	return e.env.AddUser(envtest.User{Name: name, Groups: groups}, e.Config)
+}
+
 // ManagerOptions returns the options of a manager of the controllers under test. It has no metrics server, no health
 // probes and no leader election. It also skips the check of unique controller names, so several tests of a package
 // can each run a manager with the same controllers.

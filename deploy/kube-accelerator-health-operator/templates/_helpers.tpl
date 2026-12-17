@@ -127,3 +127,19 @@ Selector labels of the pod device mapper objects.
 {{ include "kube-accelerator-health-operator.selectorLabels" . }}
 app.kubernetes.io/component: pod-device-mapper
 {{- end }}
+
+{{/*
+Labels of the library objects.
+*/}}
+{{- define "kube-accelerator-health-operator.library.labels" -}}
+{{ include "kube-accelerator-health-operator.labels" . }}
+app.kubernetes.io/component: library
+{{- end }}
+
+{{/*
+Selector labels of the library objects.
+*/}}
+{{- define "kube-accelerator-health-operator.library.selectorLabels" -}}
+{{ include "kube-accelerator-health-operator.selectorLabels" . }}
+app.kubernetes.io/component: library
+{{- end }}

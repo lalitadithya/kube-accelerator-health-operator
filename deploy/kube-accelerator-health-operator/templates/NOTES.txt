@@ -37,3 +37,13 @@ gangs, and serves the preflight webhook. It reads the ValidationTests when it
 starts. Its logs:
 
   kubectl logs --namespace {{ .Release.Namespace }} deployment/lifecycle --follow
+
+The library serves the history of the incidents as IncidentReports, in the
+aggregated API group library.accelerator-health.node.x-k8s.io. It keeps them in
+memory:
+
+  kubectl get incidentreports
+
+Its logs:
+
+  kubectl logs --namespace {{ .Release.Namespace }} deployment/library --follow
