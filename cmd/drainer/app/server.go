@@ -33,9 +33,9 @@ func NewDrainerCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "drainer",
 		Long: `The drainer is the drain stage of the accelerator health pipeline. It moves
-the workloads off the nodes that the quarantine stage quarantined, as the
-DrainPolicies say. It reads the DrainPolicies once, when it starts. It does not
-start when a rule does not compile.
+the workloads off the nodes that the quarantine stage quarantined, as the drain
+sections of the PipelinePolicies say. It reads the PipelinePolicies once, when
+it starts. It does not start when a rule does not compile.
 
 It drains with the modes Evict, DeleteAfterTimeout and WaitForCompletion, and
 records each drain in the status of the Incident. With --device-config, a drain

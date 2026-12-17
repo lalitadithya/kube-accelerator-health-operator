@@ -30,10 +30,10 @@ spec:
         description: |-
           DrainRequest gives the drain of a node to a drain plugin, such as the Slinky
           drainer for the nodes of a Slurm cluster. The core creates one in its
-          namespace when a DrainPolicy gives the mode External to pods of the node.
-          It then waits until the plugin sets the condition DrainComplete to True. The
-          plugin owns the status. The core does not change the spec after it creates
-          the request.
+          namespace when the drain section of a PipelinePolicy rule gives the mode
+          External to pods of the node. It then waits until the plugin sets the
+          condition DrainComplete to True. The plugin owns the status. The core does
+          not change the spec after it creates the request.
 
           The core fills it from the Incident, with no template. The core does not
           support the mode External yet.
@@ -108,7 +108,7 @@ spec:
                   type: array
                 description: |-
                   PodsToDrain are the pods that the plugin drains, by namespace: the pods
-                  that the DrainPolicy gives the mode External.
+                  that the drain section gives the mode External.
                 type: object
               reason:
                 description: |-

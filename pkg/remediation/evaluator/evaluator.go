@@ -1,3 +1,5 @@
+// Package evaluator decides the remediation of a node with the remediation sections of the PipelinePolicies, in place
+// of the stop rule sets of fault-remediation. It reads only the remediation sections of the rules.
 package evaluator
 
 import (
@@ -10,8 +12,7 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediationpolicy"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ruleset"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 )
 
 // noAction is the action of a recovery step that recovers nothing, the NONE recommended action of NVSentinel.
@@ -28,7 +29,7 @@ type Candidate struct {
 
 // Candidates returns the candidates of incident: the open failures whose recovery ladder, on the node or on a device of
 // the node, starts with an action. A first step with no action, or with NONE, gives no candidate. The NodeFailed
-// failures come first, so their ladder wins when one rule set matches several failures.
+// failures come first, so their ladder wins when one rule matches several failures.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.candidate
 func Candidates(incident *v1alpha1.Incident) []Candidate {
 	var candidates []Candidate
@@ -113,59 +114,58 @@ func failedFirst(t v1alpha1.IncidentType) int {
 	return 1
 }
 
-// Decision is the remediation that the rule sets decide for a node.
+// Decision is the remediation that the rules decide for a node.
 // NVSentinel: data-models/protobufs/health_event.proto: RemediationDecision
 type Decision struct {
-	// RuleSet is the rule set that decided, as policy/rule. It is empty when no rule set matched.
+	// RuleSet is the rule that decided, as policy/rule. It is empty when no rule matched.
 	RuleSet string
-	// Stopped is true when the stage does not remediate the node: the rule set stops the remediation, or no rule set
+	// Stopped is true when the stage does not remediate the node: the rule turns the remediation off, or no rule
 	// matched.
 	Stopped bool
-	// Candidate is the failure that the rule set matched, whose first recovery step is the remediation.
+	// Candidate is the failure that the rule matched, whose first recovery step is the remediation.
 	Candidate Candidate
 }
 
-// Decide decides the remediation of node from candidates. It evaluates the rule sets for each candidate with the Node,
-// and fault-remediation evaluates them for each fault. The first rule set in the order of evaluation that matches a
-// candidate decides, and the first candidate that it matches gives the action. A stop, or no match, stops the
-// remediation. When a rule set fails, Decide returns an error and no decision.
+// Decide decides the remediation of node from candidates, with the remediation sections of policies. The rules read
+// the failure of each candidate with the Node, and fault-remediation evaluates them for each fault. The rule with the
+// highest priority that matches the failure of a candidate, and that has a remediation section, decides. The first
+// candidate whose failure it matches gives the action. A section with `enabled: false`, or no match, stops the
+// remediation. When a rule fails to evaluate, it could have won: Decide returns an error and no decision.
 //
 // node must be the live Node that the pass read, so that a cache that lags cannot choose the remediation.
 // NVSentinel: fault-remediation/pkg/reconciler/stop.go: FaultRemediationReconciler.evaluateStop
-func (p *Policies) Decide(ctx context.Context, candidates []Candidate, node *corev1.Node) (*Decision, error) {
+func Decide(ctx context.Context, policies *pipelinepolicy.Policies, candidates []Candidate,
+	node *corev1.Node) (*Decision, error) {
 	logger := klog.FromContext(ctx)
 
-	var (
-		winner remediationpolicy.RuleSet
-		chosen Candidate
-		best   = -1
-	)
+	var failures []*v1alpha1.IncidentEntry
 
 	for _, candidate := range candidates {
-		matched, ok, err := p.evaluator.Evaluate(ruleset.Input{Entry: candidate.Entry, Node: node})
-		if err != nil {
-			logger.Error(err, "Rule set evaluation failed", "node", node.Name, "failure", candidate.Entry.Type)
-
-			return nil, fmt.Errorf("evaluate the rule sets for node %s: %w", node.Name, err)
-		}
-
-		if order := p.order[matched.Name]; ok && (best < 0 || order < best) {
-			winner, chosen, best = matched, candidate, order
+		if !slices.Contains(failures, candidate.Entry) {
+			failures = append(failures, candidate.Entry)
 		}
 	}
 
-	if best < 0 {
-		logger.V(2).Info("No rule set matched, remediation will not run", "node", node.Name)
+	winner, err := pipelinepolicy.Decide(policies, pipelinepolicy.Remediation, failures, node)
+	if err != nil {
+		logger.Error(err, "Rule evaluation failed", "node", node.Name)
+
+		return nil, fmt.Errorf("evaluate the rules for node %s: %w", node.Name, err)
+	}
+
+	if winner.Section == nil {
+		logger.V(2).Info("No rule matched, remediation will not run", "node", node.Name)
 
 		return &Decision{Stopped: true}, nil
 	}
 
-	// A rule with no remediate field remediates, which is the default of the API.
-	if winner.Rule.Remediate != nil && !*winner.Rule.Remediate {
-		logger.V(2).Info("Stop rule set matched, remediation will not run", "node", node.Name, "ruleSet", winner.Name)
+	if !winner.Section.Enabled {
+		logger.V(2).Info("Stop rule matched, remediation will not run", "node", node.Name, "rule", winner.Name)
 
 		return &Decision{RuleSet: winner.Name, Stopped: true}, nil
 	}
 
-	return &Decision{RuleSet: winner.Name, Candidate: chosen}, nil
+	chosen := slices.IndexFunc(candidates, func(c Candidate) bool { return c.Entry == winner.Failure })
+
+	return &Decision{RuleSet: winner.Name, Candidate: candidates[chosen]}, nil
 }

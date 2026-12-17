@@ -27,24 +27,16 @@ import (
 // NVSentinel: fault-quarantine/pkg/validation/validation.go: ValidationClient.FetchValidationTestsFromQuarantineSession
 func decideRevalidation(incident *v1alpha1.Incident) *v1alpha1.RevalidationStatus {
 	current := incident.Status.Revalidation
-	if current != nil && current.Request != "" {
+	if current == nil || current.Request != "" || len(current.Tests) == 0 || !v1alpha1.FullDrain(&incident.Status) {
 		return current
 	}
 
-	var tests []string
-	if current != nil {
-		tests = current.Tests
-	}
+	revalidation := current.DeepCopy()
+	revalidation.Request = stage.RequestName(incident.Name)
+	revalidation.StartTime = new(metav1.Now())
+	revalidation.ObservedGeneration = incident.Generation
 
-	switch {
-	case len(tests) == 0:
-		return nil
-	case !v1alpha1.FullDrain(&incident.Status):
-		return &v1alpha1.RevalidationStatus{Tests: tests}
-	}
-
-	return &v1alpha1.RevalidationStatus{Request: stage.RequestName(incident.Name), Tests: tests,
-		StartTime: new(metav1.Now()), ObservedGeneration: incident.Generation}
+	return revalidation
 }
 
 // execute is step 4. After the resolution of the failures, it creates the ValidationRequest of a new decision, and it
@@ -68,15 +60,17 @@ func (r *Reconciler) execute(ctx context.Context, incident *v1alpha1.Incident,
 	}
 }
 
-// stopMessage says why the node gets no validation: it has no test, or the drain did not move the pods of the whole
-// node.
+// stopMessage says why the node gets no validation: no rule with a revalidation section matched, the rule turns the
+// revalidation off, or the drain did not move the pods of the whole node.
 func stopMessage(incident *v1alpha1.Incident) string {
 	revalidation, drain := incident.Status.Revalidation, incident.Status.Drain
 
 	switch {
-	case revalidation == nil || len(revalidation.Tests) == 0:
-		return "No rule of the RemediationPolicies with tests matched a failure of the quarantine: the node gets no " +
-			"validation"
+	case revalidation == nil:
+		return "No rule of the PipelinePolicies with a revalidation section matched a failure of the quarantine: the " +
+			"node gets no validation"
+	case len(revalidation.Tests) == 0:
+		return "The rule " + revalidation.RuleSet + " turns the revalidation off: the node gets no validation"
 	case drain != nil && len(drain.Devices) > 0:
 		return "The drain moved only the pods of " + stage.DeviceNames(drain.Devices) + ": the node gets no validation"
 	default:

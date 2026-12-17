@@ -1,0 +1,52 @@
+# The PipelinePolicy of the demo. A rule reads the failure (incident) and the node. Each stage takes its section from the rule with the highest priority that matches.
+apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+kind: PipelinePolicy
+metadata:
+  name: gpu-nodes
+spec:
+  rules:
+  # When a node of the pool training or one of its GPUs fails: cordon the node, evict the training pods that have the label example.com/drain-mode=immediate, and repair the node. After the failure ends, test the node with dcgm-diag-test.
+  - name: training
+    match:
+      all:
+      - kind: Incident
+        expression: incident.type in ['NodeFailed', 'DeviceFailed']
+      - kind: Node
+        expression: "'example.com/pool' in node.metadata.labels && node.metadata.labels['example.com/pool'] == 'training'"
+    quarantine:
+      enabled: true
+      cordon: {}
+    drain:
+      enabled: true
+      policies:
+      - namespaces: ["training-*"]
+        podSelector:
+          matchLabels:
+            example.com/drain-mode: immediate
+        mode: Evict
+    remediation:
+      enabled: true
+    revalidation:
+      enabled: true
+      tests:
+      - name: dcgm-diag-test
+  # When a node of the pool inference or one of its GPUs fails: cordon the node, evict the inference pods, and repair the node or the GPU. For the failure of a GPU, the drain moves only the pods that use the GPU. Do not test the node after the failure ends.
+  - name: inference
+    match:
+      all:
+      - kind: Incident
+        expression: incident.type in ['NodeFailed', 'DeviceFailed']
+      - kind: Node
+        expression: "'example.com/pool' in node.metadata.labels && node.metadata.labels['example.com/pool'] == 'inference'"
+    quarantine:
+      enabled: true
+      cordon: {}
+    drain:
+      enabled: true
+      policies:
+      - namespaces: ["inference-*"]
+        mode: Evict
+    remediation:
+      enabled: true
+    revalidation:
+      enabled: false

@@ -73,6 +73,15 @@ type Match struct {
 	Any []Rule `json:"any,omitempty"`
 }
 
+// ValidationTestReference names a ValidationTest.
+type ValidationTestReference struct {
+	// Name is the name of the ValidationTest.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	// +required
+	Name string `json:"name"`
+}
+
 // PolicyStatus is the state of a policy.
 type PolicyStatus struct {
 	// Conditions report the state of the policy.

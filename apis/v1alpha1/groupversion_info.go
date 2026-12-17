@@ -29,10 +29,8 @@ var (
 func addKnownTypes(scheme *runtime.Scheme) error {
 	scheme.AddKnownTypes(GroupVersion,
 		&Incident{}, &IncidentList{},
-		&QuarantinePolicy{}, &QuarantinePolicyList{},
-		&DrainPolicy{}, &DrainPolicyList{},
+		&PipelinePolicy{}, &PipelinePolicyList{},
 		&DrainRequest{}, &DrainRequestList{},
-		&RemediationPolicy{}, &RemediationPolicyList{},
 		&LifecyclePolicy{}, &LifecyclePolicyList{},
 		&RemediationRequest{}, &RemediationRequestList{},
 		&ValidationTest{}, &ValidationTestList{},

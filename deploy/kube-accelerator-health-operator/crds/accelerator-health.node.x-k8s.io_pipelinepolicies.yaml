@@ -4,14 +4,14 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.23.0
-  name: quarantinepolicies.accelerator-health.node.x-k8s.io
+  name: pipelinepolicies.accelerator-health.node.x-k8s.io
 spec:
   group: accelerator-health.node.x-k8s.io
   names:
-    kind: QuarantinePolicy
-    listKind: QuarantinePolicyList
-    plural: quarantinepolicies
-    singular: quarantinepolicy
+    kind: PipelinePolicy
+    listKind: PipelinePolicyList
+    plural: pipelinepolicies
+    singular: pipelinepolicy
   scope: Cluster
   versions:
   - additionalPrinterColumns:
@@ -22,17 +22,21 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          QuarantinePolicy decides how the quarantine stage keeps new workloads off a
-          failed node. It also limits how many nodes the stage quarantines.
+          PipelinePolicy decides what the stages of the pipeline do with the failures
+          of a node: the quarantine, the drain, the remediation and the revalidation.
+          It also limits how many nodes the quarantine stage quarantines.
 
-          The rules and the circuit breakers of all the QuarantinePolicies apply
-          together. This lets a policy hold the rules of one team, or of one kind of
-          accelerator. The quarantine lasts until the node returns to service. The
-          core then removes the cordon, the taints and the labels that it applied, and
-          keeps those that were there before.
+          A rule has a section for each stage that it decides. For each stage, the
+          rule with the highest priority that matches and that has the section of the
+          stage decides. The `enabled` field of its section turns the stage on or off.
+          A rule with no section of a stage lets the next rule decide for that stage.
+          For equal priorities, the first rule wins, in the order of the policy names
+          and of the rules in each policy. When no rule decides, the stage does
+          nothing, and records the reason Stopped.
 
-          The quarantine controller reads the QuarantinePolicies only when it starts.
-          A change of a policy takes effect after a restart of the controller. The
+          The rules and the circuit breakers of all the PipelinePolicies apply
+          together. Each controller reads the PipelinePolicies only when it starts. A
+          change of a policy takes effect after a restart of the controllers. A
           controller does not start when a rule does not compile.
         properties:
           apiVersion:
@@ -56,7 +60,9 @@ spec:
             description: Spec is the rules and the circuit breakers.
             properties:
               circuitBreakers:
-                description: CircuitBreakers limit how many nodes the core quarantines.
+                description: |-
+                  CircuitBreakers limit how many nodes the quarantine stage quarantines.
+                  Only the quarantine stage reads them.
                 items:
                   description: |-
                     CircuitBreaker stops the quarantines when too many nodes fail at the same
@@ -235,38 +241,158 @@ spec:
                 x-kubernetes-list-type: map
               rules:
                 description: |-
-                  Rules decide the quarantine of a node. All the rules that match apply:
-                  the node gets the cordon, the taint and the label of each rule. When no
-                  rule matches, the node gets no quarantine, and the pipeline stops for
-                  its Incident.
+                  Rules decide the stages of the pipeline for the failures that they
+                  match.
                 items:
-                  description: QuarantineRule quarantines the nodes that it matches.
+                  description: |-
+                    PipelineRule decides the stages of the pipeline for the failures that it
+                    matches. It has a section for each stage that it decides.
                   properties:
-                    cordon:
-                      description: Cordon is true to mark the node unschedulable.
-                      type: boolean
-                    label:
-                      description: |-
-                        Label is a label that the quarantine adds to the node, for the
-                        workloads or the tools that select nodes by label.
+                    drain:
+                      description: Drain decides how the workloads leave the quarantined
+                        node.
                       properties:
-                        key:
-                          description: Key is the key of the label.
-                          maxLength: 317
-                          pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
-                          type: string
-                        value:
-                          description: Value is the value of the label.
-                          maxLength: 63
-                          pattern: ^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$
-                          type: string
+                        enabled:
+                          description: |-
+                            Enabled is true when the stage drains the node. It is false when the
+                            rule stops the drain. The core then does not remediate the node, and
+                            the node stays quarantined.
+                          type: boolean
+                        onlyPodRequestingDevices:
+                          description: |-
+                            OnlyPodRequestingDevices is true when a drain of the whole node moves
+                            only the pods that use an accelerator device of the node. The devices
+                            are of the kinds that the knowledge plugins declare. The other pods,
+                            such as the infrastructure services, stay on the node. When it is
+                            false, the drain moves the pods that the pod policies select. The core
+                            does not support true yet: the drain controller does not start with it.
+                          type: boolean
+                        policies:
+                          description: |-
+                            Policies decide how each pod leaves the node: the first pod policy that
+                            selects the pod decides. A pod that no pod policy selects stays on the
+                            node, and the drain does not wait for it.
+                          items:
+                            description: |-
+                              PodPolicy decides how the pods that it selects leave the node. It selects
+                              the pods that match all of its selectors. A pod policy with no selector
+                              selects every pod.
+                            properties:
+                              mode:
+                                description: Mode is how the pods leave the node.
+                                enum:
+                                - Evict
+                                - EvictionRequest
+                                - WaitForCompletion
+                                - DeleteAfterTimeout
+                                - External
+                                - Skip
+                                type: string
+                              namespaces:
+                                description: |-
+                                  Namespaces are glob patterns of the namespaces of the pods, such as
+                                  `training-*`. With no namespace, the pod policy selects all the
+                                  namespaces.
+                                items:
+                                  maxLength: 63
+                                  minLength: 1
+                                  type: string
+                                maxItems: 32
+                                type: array
+                                x-kubernetes-list-type: set
+                              ownerKinds:
+                                description: |-
+                                  OwnerKinds are the kinds of the controller of the pod, as its owner
+                                  reference names them, such as StatefulSet or Job. A pod without a
+                                  controller matches none.
+                                items:
+                                  maxLength: 63
+                                  minLength: 1
+                                  type: string
+                                maxItems: 16
+                                type: array
+                                x-kubernetes-list-type: set
+                              podSelector:
+                                description: PodSelector selects the pods by their
+                                  labels.
+                                properties:
+                                  matchExpressions:
+                                    description: matchExpressions is a list of label
+                                      selector requirements. The requirements are
+                                      ANDed.
+                                    items:
+                                      description: |-
+                                        A label selector requirement is a selector that contains values, a key, and an operator that
+                                        relates the key and values.
+                                      properties:
+                                        key:
+                                          description: key is the label key that the
+                                            selector applies to.
+                                          type: string
+                                        operator:
+                                          description: |-
+                                            operator represents a key's relationship to a set of values.
+                                            Valid operators are In, NotIn, Exists and DoesNotExist.
+                                          type: string
+                                        values:
+                                          description: |-
+                                            values is an array of string values. If the operator is In or NotIn,
+                                            the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                            the values array must be empty. This array is replaced during a strategic
+                                            merge patch.
+                                          items:
+                                            type: string
+                                          type: array
+                                          x-kubernetes-list-type: atomic
+                                      required:
+                                      - key
+                                      - operator
+                                      type: object
+                                    type: array
+                                    x-kubernetes-list-type: atomic
+                                  matchLabels:
+                                    additionalProperties:
+                                      type: string
+                                    description: |-
+                                      matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                                      map is equivalent to an element of matchExpressions, whose key field is "key", the
+                                      operator is "In", and the values array contains only "value". The requirements are ANDed.
+                                    type: object
+                                type: object
+                                x-kubernetes-map-type: atomic
+                              timeout:
+                                description: |-
+                                  Timeout is how long DeleteAfterTimeout waits before it deletes the pods
+                                  that are left, from the start of the drain. It is at least 1m.
+                                type: string
+                                x-kubernetes-validations:
+                                - message: must be at least 1m
+                                  rule: duration(self) >= duration('1m')
+                            required:
+                            - mode
+                            type: object
+                            x-kubernetes-validations:
+                            - message: set timeout with the mode DeleteAfterTimeout,
+                                and only with it
+                              rule: 'self.mode == ''DeleteAfterTimeout'' ? has(self.timeout)
+                                : !has(self.timeout)'
+                          maxItems: 32
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: atomic
                       required:
-                      - key
+                      - enabled
                       type: object
+                      x-kubernetes-validations:
+                      - message: an enabled drain sets policies, and a disabled drain
+                          sets no other field
+                        rule: 'self.enabled ? has(self.policies) : !has(self.policies)
+                          && !has(self.onlyPodRequestingDevices)'
                     match:
                       description: |-
-                        Match selects the failures that the rule quarantines. It can read the
-                        Incident and the Node.
+                        Match selects the failures of the rule. It can read the Incident and the
+                        Node. An Incident rule reads one open failure of the Incident. The rule
+                        matches when it matches one of the open failures.
                       properties:
                         all:
                           description: All matches when every rule matches.
@@ -355,69 +481,176 @@ spec:
                       - message: set exactly one of all and any
                         rule: has(self.all) != has(self.any)
                     name:
-                      description: Name identifies the rule in the events, the logs
-                        and the metrics.
+                      description: Name identifies the rule in the status, the events
+                        and the logs.
                       maxLength: 63
                       pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                       type: string
                     priority:
                       description: |-
-                        Priority settles the conflicts between the rules that match a node. For
-                        two taints with the same key and value, the rule with the highest
-                        priority sets the effect. For two labels with the same key, the rule
-                        with the highest priority sets the value. While the quarantine holds,
-                        the rule of a later failure cannot replace a label value with a lower
-                        priority. For equal priorities, the later rule wins, in the order of the
-                        policy names and of the rules in each policy.
+                        Priority orders the rules: for each stage, the rule with the highest
+                        priority that matches and that has the section of the stage wins. It
+                        also settles the conflicts between the labels of a quarantine.
                       format: int32
                       type: integer
-                    taint:
+                    quarantine:
                       description: |-
-                        Taint keeps the new pods that do not tolerate it off the node. Its
-                        effect is NoSchedule or PreferNoSchedule, not NoExecute: only the drain
-                        stage moves the pods of the node.
+                        Quarantine decides how the quarantine stage keeps new workloads off the
+                        node.
                       properties:
-                        effect:
+                        cordon:
+                          description: 'Cordon marks the node unschedulable. It is
+                            an empty object: `cordon: {}`.'
+                          type: object
+                        enabled:
                           description: |-
-                            Required. The effect of the taint on pods
-                            that do not tolerate the taint.
-                            Valid effects are NoSchedule, PreferNoSchedule and NoExecute.
-                          type: string
-                        key:
-                          description: Required. The taint key to be applied to a
-                            node.
-                          type: string
-                        timeAdded:
-                          description: TimeAdded represents the time at which the
-                            taint was added.
-                          format: date-time
-                          type: string
-                        value:
-                          description: The taint value corresponding to the taint
-                            key.
-                          type: string
+                            Enabled is true when the stage quarantines the node. It is false when
+                            the rule keeps the node out of the quarantine. The pipeline then stops
+                            for the Incident.
+                          type: boolean
+                        label:
+                          description: |-
+                            Label is a label that the quarantine adds to the node, for the
+                            workloads or the tools that select nodes by label. For two values of a
+                            key, the rule with the highest priority sets the value. While the
+                            quarantine holds, a later rule with a lower priority cannot replace the
+                            value. For equal priorities, the later rule wins, in the order of the
+                            policy names and of the rules in each policy.
+                          properties:
+                            key:
+                              description: Key is the key of the label.
+                              maxLength: 317
+                              pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
+                              type: string
+                            value:
+                              description: Value is the value of the label.
+                              maxLength: 63
+                              pattern: ^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$
+                              type: string
+                          required:
+                          - key
+                          type: object
+                        taint:
+                          description: |-
+                            Taint keeps the new pods that do not tolerate it off the node. Its
+                            effect is NoSchedule or PreferNoSchedule, not NoExecute: only the drain
+                            stage moves the pods of the node.
+                          properties:
+                            effect:
+                              description: |-
+                                Required. The effect of the taint on pods
+                                that do not tolerate the taint.
+                                Valid effects are NoSchedule, PreferNoSchedule and NoExecute.
+                              type: string
+                            key:
+                              description: Required. The taint key to be applied to
+                                a node.
+                              type: string
+                            timeAdded:
+                              description: TimeAdded represents the time at which
+                                the taint was added.
+                              format: date-time
+                              type: string
+                            value:
+                              description: The taint value corresponding to the taint
+                                key.
+                              type: string
+                          required:
+                          - effect
+                          - key
+                          type: object
+                          x-kubernetes-validations:
+                          - message: 'the effect must be NoSchedule or PreferNoSchedule:
+                              only the drain stage moves the pods of the node'
+                            rule: self.effect == 'NoSchedule' || self.effect == 'PreferNoSchedule'
+                          - message: timeAdded cannot be set
+                            rule: '!has(self.timeAdded)'
                       required:
-                      - effect
-                      - key
+                      - enabled
                       type: object
                       x-kubernetes-validations:
-                      - message: 'the effect must be NoSchedule or PreferNoSchedule:
-                          only the drain stage moves the pods of the node'
-                        rule: self.effect == 'NoSchedule' || self.effect == 'PreferNoSchedule'
-                      - message: timeAdded cannot be set
-                        rule: '!has(self.timeAdded)'
+                      - message: an enabled quarantine sets at least one of cordon,
+                          taint and label, and a disabled quarantine sets none of
+                          them
+                        rule: self.enabled == (has(self.cordon) || has(self.taint)
+                          || has(self.label))
+                    remediation:
+                      description: Remediation decides whether the core remediates
+                        the drained node.
+                      properties:
+                        enabled:
+                          description: |-
+                            Enabled is true when the stage remediates the node. It is false when
+                            the rule stops the remediation, for example to keep a node for an
+                            investigation. The core then creates no RemediationRequest. The node
+                            stays quarantined until its Incident is resolved, or until someone
+                            deletes the Incident.
+                          type: boolean
+                        parameters:
+                          additionalProperties:
+                            type: string
+                          description: |-
+                            Parameters go to the remediation plugin with no change, in the
+                            RemediationRequest.
+                          maxProperties: 32
+                          type: object
+                      required:
+                      - enabled
+                      type: object
+                      x-kubernetes-validations:
+                      - message: a disabled remediation sets no other field
+                        rule: self.enabled || !has(self.parameters)
+                    revalidation:
+                      description: |-
+                        Revalidation decides the tests that the node passes before it returns
+                        to service.
+                      properties:
+                        enabled:
+                          description: |-
+                            Enabled is true when the stage validates the node. It is false when the
+                            rule releases the node with no validation.
+                          type: boolean
+                        tests:
+                          description: |-
+                            Tests are the ValidationTests that the node passes before it returns to
+                            service.
+                          items:
+                            description: ValidationTestReference names a ValidationTest.
+                            properties:
+                              name:
+                                description: Name is the name of the ValidationTest.
+                                maxLength: 253
+                                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                type: string
+                            required:
+                            - name
+                            type: object
+                          maxItems: 16
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-map-keys:
+                          - name
+                          x-kubernetes-list-type: map
+                      required:
+                      - enabled
+                      type: object
+                      x-kubernetes-validations:
+                      - message: an enabled revalidation names at least one test,
+                          and a disabled revalidation names none
+                        rule: self.enabled == has(self.tests)
                   required:
                   - match
                   - name
                   type: object
                   x-kubernetes-validations:
-                  - message: set at least one of cordon, taint and label
-                    rule: (has(self.cordon) && self.cordon) || has(self.taint) ||
-                      has(self.label)
                   - message: match can use only Incident and Node rules
                     rule: (!has(self.match.all) || self.match.all.all(r, r.kind !=
                       'Pod')) && (!has(self.match.any) || self.match.any.all(r, r.kind
                       != 'Pod'))
+                  - message: set at least one of quarantine, drain, remediation and
+                      revalidation
+                    rule: has(self.quarantine) || has(self.drain) || has(self.remediation)
+                      || has(self.revalidation)
                 maxItems: 64
                 type: array
                 x-kubernetes-list-map-keys:

@@ -9,7 +9,7 @@ spec:
     kind: Node
     match: gpu-node-17
   recoveryAction: REBOOT
-  # The parameters of the rule of the RemediationPolicies that decided the remediation.
+  # The parameters of the remediation section of the PipelinePolicy rule that decided the remediation.
   parameters:
     force: "false"
 status:

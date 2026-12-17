@@ -8,7 +8,8 @@ image:
 
 router:
   # Each replica serves the incident gRPC API. The replicas elect a leader,
-  # which runs the TTL controller of the Incidents.
+  # which runs the TTL controller and the node condition controller of the
+  # Incidents.
   replicas: 2
   # The port of the incident gRPC API, on the container and on the Service.
   port: 50051

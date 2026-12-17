@@ -10,9 +10,9 @@
 // of Kubernetes does. NVSentinel gets rules 1 and 2 from the Node as the owner of a NodeHealth object.
 //
 // The deletion of an Incident is the exit of the one-way flow from the Incident to the cluster. The quarantine stage
-// lifts its quarantine before it removes its finalizer, and the garbage collector deletes the requests of the
-// Incident. Only this controller ends an Incident after a change of the cluster, such as a deleted or a replaced Node.
-// The stages do not make such decisions.
+// lifts its quarantine before it removes its finalizer, and so does the node condition controller with its conditions.
+// The garbage collector deletes the requests of the Incident. Only this controller ends an Incident after a change of
+// the cluster, such as a deleted or a replaced Node. The stages do not make such decisions.
 package ttl
 
 import (
@@ -104,7 +104,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 }
 
 // checkPreconditions is step 1. It reports whether the pass goes on to step 2. A deleted Incident needs no pass: it
-// waits for the finalizer of the quarantine stage. The step writes nothing.
+// waits for the finalizers of the quarantine stage and of the node condition controller. The step writes nothing.
 // NVSentinel: janitor/pkg/ttl/ttl.go: skipEarly
 func (r *Reconciler) checkPreconditions(ctx context.Context, incident *v1alpha1.Incident) bool {
 	if incident.DeletionTimestamp == nil {

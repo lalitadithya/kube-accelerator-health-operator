@@ -16,8 +16,8 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 )
 
-// testRuleSet is a rule set as a stage stores it: the fields that every stage has, and the outcome of the stage.
-// Action stands for that outcome, such as the remediation of a rule of a RemediationPolicy.
+// testRuleSet is a rule set as a caller stores it: the fields that every rule set has, and the outcome of the stage.
+// Action stands for that outcome, such as the remediation section of a rule of a PipelinePolicy.
 type testRuleSet struct {
 	RuleSet
 
@@ -47,6 +47,13 @@ func ruleSetAll(name string, priority int, expressions ...string) testRuleSet {
 
 func ruleSetAny(name string, priority int, expressions ...string) testRuleSet {
 	return testRuleSet{RuleSet: RuleSet{Name: name, Priority: priority, Match: v1alpha1.Match{Any: rules(expressions)}}}
+}
+
+// withAction gives the rule set the outcome REBOOT.
+func withAction(ruleSet testRuleSet) testRuleSet {
+	ruleSet.Action = "REBOOT"
+
+	return ruleSet
 }
 
 // rules gives each expression the kind of the variable that it reads: Incident for incident, and Node otherwise.
@@ -87,6 +94,14 @@ func compileRuleSets(ruleSets []testRuleSet) *Evaluator[testRuleSet] {
 	return evaluator
 }
 
+// first evaluates the rule sets of evaluator for one failure and its Node, as a stage does for an Incident with one
+// open failure. It accepts every rule set.
+func first(evaluator *Evaluator[testRuleSet], input Input) (testRuleSet, bool, error) {
+	winner, _, matched, err := evaluator.First([]Input{input}, nil)
+
+	return winner, matched, err
+}
+
 // names returns the names of ruleSets.
 func names(ruleSets []testRuleSet) []string {
 	out := make([]string, 0, len(ruleSets))
@@ -120,17 +135,17 @@ func joinedErrors(err error) []error {
 // The specs write the policies as a user writes them in YAML. The Go types cannot hold some shapes that the API server
 // rejects, such as an empty list.
 
-// createPolicy creates a policy of kind with rules, and deletes it after the spec. It returns the error of the API
+// createPolicy creates a PipelinePolicy with rules, and deletes it after the spec. It returns the error of the API
 // server.
-func createPolicy(ctx context.Context, kind string, policyRules ...map[string]any) (*unstructured.Unstructured, error) {
+func createPolicy(ctx context.Context, policyRules ...map[string]any) (*unstructured.Unstructured, error) {
 	ruleList := make([]any, 0, len(policyRules))
 	for _, rule := range policyRules {
 		ruleList = append(ruleList, rule)
 	}
 
 	policy := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"rules": ruleList}}}
-	policy.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind(kind))
-	policy.SetName(uniqueName(strings.ToLower(kind)))
+	policy.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("PipelinePolicy"))
+	policy.SetName(uniqueName("pipelinepolicy"))
 
 	err := env.Client.Create(ctx, policy)
 	if err == nil {
@@ -142,12 +157,16 @@ func createPolicy(ctx context.Context, kind string, policyRules ...map[string]an
 	return policy, err
 }
 
-// policyRule returns a rule of a policy with name and match. outcome gives the fields of the outcome of the stage, as
-// pairs of a key and a value.
+// policyRule returns a rule of a policy with name and match. outcome gives the sections of the stages, as pairs of a
+// key and a value. With no outcome, the rule has an enabled remediation section, so that a rule has a section.
 func policyRule(name string, match map[string]any, outcome ...any) map[string]any {
 	rule := map[string]any{"name": name}
 	if match != nil {
 		rule["match"] = match
+	}
+
+	if len(outcome) == 0 {
+		outcome = section("remediation", true)
 	}
 
 	for i := 0; i+1 < len(outcome); i += 2 {
@@ -155,6 +174,17 @@ func policyRule(name string, match map[string]any, outcome ...any) map[string]an
 	}
 
 	return rule
+}
+
+// section returns the key and the value of the section of a stage, with enabled. fields gives the other fields of the
+// section, as pairs of a key and a value.
+func section(stage string, enabled bool, fields ...any) []any {
+	value := map[string]any{"enabled": enabled}
+	for i := 0; i+1 < len(fields); i += 2 {
+		value[fields[i].(string)] = fields[i+1]
+	}
+
+	return []any{stage, value}
 }
 
 func allOf(matchRules ...map[string]any) map[string]any {
@@ -195,16 +225,16 @@ func expectInvalid(err error, messages ...string) {
 	}
 }
 
-// storedRemediationPolicy reads the RemediationPolicy that the API server stored, with its defaults.
-func storedRemediationPolicy(ctx context.Context, policy *unstructured.Unstructured) *v1alpha1.RemediationPolicy {
-	stored := &v1alpha1.RemediationPolicy{}
+// storedPolicy reads the PipelinePolicy that the API server stored.
+func storedPolicy(ctx context.Context, policy *unstructured.Unstructured) *v1alpha1.PipelinePolicy {
+	stored := &v1alpha1.PipelinePolicy{}
 	Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(policy), stored)).To(Succeed())
 
 	return stored
 }
 
-// compileRemediationRules compiles the rules of a RemediationPolicy, as the remediation stage does when it starts.
-func compileRemediationRules(policy *v1alpha1.RemediationPolicy) (*Evaluator[testRuleSet], error) {
+// compilePolicyRules compiles the rules of a PipelinePolicy, as the package pipelinepolicy does when a stage starts.
+func compilePolicyRules(policy *v1alpha1.PipelinePolicy) (*Evaluator[testRuleSet], error) {
 	ruleSets := make([]testRuleSet, 0, len(policy.Spec.Rules))
 	for _, rule := range policy.Spec.Rules {
 		ruleSets = append(ruleSets, testRuleSet{RuleSet: RuleSet{

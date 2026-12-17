@@ -20,12 +20,14 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodequarantine"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// decide is step 2. It returns the recorded drain, unless the drain needs a decision from the DrainPolicies: a node
-// with no drain section. A partial drain in progress that the open failures outgrow gives the widened drain. The
-// decision is the drain section only: step 4 gives the condition Drained.
+// decide is step 2. It returns the recorded drain, unless the drain needs a decision from the PipelinePolicies: a node
+// with no drain section. A partial drain in progress that the open failures outgrow gives the widened drain, with the
+// recorded rule: a later failure does not change the rule of a drain in progress. The decision is the drain section
+// only: step 4 gives the condition Drained.
 //
 // A pass that decides ends after the record, and the next pass acts on the decision. So a crash never acts on a
 // decision that the status does not have. Unlike node-drainer, it decides one drain for the Incident, not one for each
@@ -52,10 +54,10 @@ func (r *Reconciler) decide(ctx context.Context, incident *v1alpha1.Incident) (*
 	return drain, nil
 }
 
-// decideNewDrain decides the drain. It decides on the cached Node, with the cordon, the taints and the labels that the
-// quarantine section records. The cache can lag the Node update of the quarantine stage. The decision holds the start
-// of the drain and the generation of the Incident. A decision with no start stops the drain: no rule set matches the
-// node, or the rule set stops the drain.
+// decideNewDrain decides the drain. The rules read the open failures of the Incident and the cached Node. The cache
+// can lag the Node update of the quarantine stage. Thus the Node gets the cordon, the taints and the labels that the
+// quarantine section records. The decision holds the start of the drain and the generation of the Incident. A
+// decision with no start stops the drain: no rule with a drain section matches, or the rule turns the drain off.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.decideFault
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: joinOrStart
 func (r *Reconciler) decideNewDrain(ctx context.Context, incident *v1alpha1.Incident) (*v1alpha1.DrainStatus,
@@ -71,7 +73,7 @@ func (r *Reconciler) decideNewDrain(ctx context.Context, incident *v1alpha1.Inci
 		return nil, err
 	}
 
-	decision, err := r.evaluator.EvaluateFault(ctx, node)
+	decision, err := r.evaluator.EvaluateFault(ctx, pipelinepolicy.OpenFailures(incident), node)
 	if err != nil {
 		return nil, fmt.Errorf("failed to decide the drain of node %s: %w", incident.Name, err)
 	}
@@ -104,7 +106,7 @@ func (r *Reconciler) execute(ctx context.Context, incident *v1alpha1.Incident,
 	}
 
 	running := drainedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonInProgress,
-		"Draining "+drainScope(decision)+" with the rule set "+decision.RuleSet)
+		"Draining "+drainScope(decision)+" with the rule "+decision.RuleSet)
 
 	switch {
 	case decision.StartTime == nil:
@@ -125,7 +127,7 @@ func (r *Reconciler) execute(ctx context.Context, incident *v1alpha1.Incident,
 
 	if action.Action == evaluator.ActionUpdateStatus {
 		return drainedCondition(incident, metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
-			"Drained "+drainScope(decision)+" with the rule set "+decision.RuleSet), 0, nil
+			"Drained "+drainScope(decision)+" with the rule "+decision.RuleSet), 0, nil
 	}
 
 	timeout, err := r.runAction(ctx, action, name, decision.StartTime.Time)
@@ -154,7 +156,7 @@ func (r *Reconciler) runAction(ctx context.Context, action *evaluator.DrainActio
 	case evaluator.ActionCheckCompletion:
 		return time.Time{}, r.executeCheckCompletion(ctx, action, name)
 	case evaluator.ActionWait, evaluator.ActionUpdateStatus:
-		// The evaluation waits for a change of the pods, or for a restart with the recorded rule set.
+		// The evaluation waits for a change of the pods, or for a restart with the recorded rule.
 	}
 
 	return time.Time{}, nil
@@ -349,11 +351,12 @@ func drainedCondition(incident *v1alpha1.Incident, status metav1.ConditionStatus
 	return v1alpha1.StageCondition(incident, v1alpha1.ConditionDrained, status, reason, message)
 }
 
-// stopMessage describes a decision that stops the drain, with the rule set that decides it.
+// stopMessage describes a decision that stops the drain, with the rule that decides it.
 func stopMessage(ruleSet string) string {
 	if ruleSet == "" {
-		return "No rule set of the DrainPolicies matches the node: it is not drained"
+		return "No rule of the PipelinePolicies with a drain section matches an open failure of the node: it is not " +
+			"drained"
 	}
 
-	return "Stopped by the rule set " + ruleSet + ": the node is not drained"
+	return "The rule " + ruleSet + " turns the drain off: the node is not drained"
 }

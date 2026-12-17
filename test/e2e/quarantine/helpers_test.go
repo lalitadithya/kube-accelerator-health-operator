@@ -25,8 +25,8 @@ import (
 const breakerName = "nodes"
 
 // withBreaker gives the policy the name and the circuit breaker cb with the name breakerName.
-func withBreaker(policy *v1alpha1.QuarantinePolicy, name string, cb v1alpha1.CircuitBreaker,
-) *v1alpha1.QuarantinePolicy {
+func withBreaker(policy *v1alpha1.PipelinePolicy, name string, cb v1alpha1.CircuitBreaker,
+) *v1alpha1.PipelinePolicy {
 	cb.Name = breakerName
 	policy.Name = name
 	policy.Spec.CircuitBreakers = []v1alpha1.CircuitBreaker{cb}

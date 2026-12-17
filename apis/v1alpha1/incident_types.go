@@ -44,6 +44,11 @@ const EntityKindNode = "Node"
 // quarantine, and leaves no quarantine on the node with no record.
 const QuarantineFinalizer = "accelerator-health.node.x-k8s.io/quarantine"
 
+// NodeConditionsFinalizer is the finalizer of the node condition controller
+// of the router. It keeps a deleted Incident until the controller removes the
+// conditions of the Incident from the Node, or until the Node is gone.
+const NodeConditionsFinalizer = "accelerator-health.node.x-k8s.io/node-conditions"
+
 // An Incident has one condition type for each stage of the pipeline. The
 // condition of a stage is its state: its status and its reason. The section
 // of the stage in the status holds only the data of the stage.
@@ -104,19 +109,16 @@ const (
 	// plugin refused the RemediationRequest or reported a failure, the
 	// remediation cannot act on its target, or the validation failed.
 	ReasonFailed = "Failed"
-	// ReasonStopped is the reason of a stage that does not act:
+	// ReasonStopped is the reason of a stage that does not act. No rule of
+	// the PipelinePolicies with the section of the stage matches, or the
+	// section of the rule that decides has `enabled: false`. The message
+	// names that rule. Also:
 	//
-	//   - Quarantined: no rule of the QuarantinePolicies matches an open
-	//     failure.
-	//   - Drained: a rule of the DrainPolicies stops the drain, or no rule
-	//     matches the node.
-	//   - Remediated: a rule of the RemediationPolicies stops the remediation,
-	//     or no rule matches. It is also the reason when no open failure in
-	//     the drain has a recovery ladder that starts with an action. The node
-	//     stays quarantined. When no rule stopped the remediation, the stage
-	//     decides again after a change of the failures of the node.
-	//   - Revalidated: the node gets no validation. No rule with tests matched
-	//     its failures, or its drain was not a full drain.
+	//   - Remediated: no open failure in the drain has a recovery ladder that
+	//     starts with an action. The node stays quarantined. When no rule
+	//     stopped the remediation, the stage decides again after a change of
+	//     the failures of the node.
+	//   - Revalidated: the drain of the node was not a full drain.
 	ReasonStopped = "Stopped"
 )
 
@@ -127,7 +129,8 @@ const (
 // Incident is the open failures of an entity: a node or a node group. The
 // router writes its spec from the reports of the health checks, the analyzers
 // and the validators. The stages of the pipeline write their progress to its
-// status.
+// status. The router also applies each type of failure to a condition of the
+// Node with the same type, such as NodeFailed.
 //
 // An entity has at most one Incident. The type of a failure follows the scope
 // of its recovery. For example, a device failure whose first recovery step
@@ -135,7 +138,8 @@ const (
 // support node groups yet.
 //
 // When someone deletes an Incident, the quarantine stage lifts its quarantine
-// from the Node, and then removes its finalizer. The garbage collector then
+// from the Node. The router removes the conditions of the Incident from the
+// Node. Each then removes its finalizer. The garbage collector then
 // deletes the requests of the Incident. The TTL controller of the router
 // deletes an Incident whose Node is gone or replaced. It also deletes a
 // resolved Incident whose node no quarantine holds, and an Incident that is
@@ -269,24 +273,31 @@ type IncidentStatus struct {
 
 // RevalidationStatus is the validation of the node of an Incident after its
 // failures are resolved. While the quarantine holds the node, the
-// revalidation stage keeps the tests of the failures. After a drain of the
-// whole node, it runs the tests in one ValidationRequest. A node with no test,
-// or with no drain of the whole node, gets no validation. The quarantine stage
-// releases the node when the condition Revalidated is Succeeded or Stopped.
-// It replaces the ValidationRequest that fault-quarantine of NVSentinel
-// creates at the end of a quarantine. The condition Revalidated is the state
-// of the revalidation.
+// revalidation stage keeps the decision of a rule of the PipelinePolicies.
+// After a drain of the whole node, it runs the tests in one
+// ValidationRequest. A node with no test, or with no drain of the whole node,
+// gets no validation. The quarantine stage releases the node when the
+// condition Revalidated is Succeeded or Stopped. It replaces the
+// ValidationRequest of fault-quarantine of NVSentinel at the end of a
+// quarantine. The condition Revalidated is its state.
 type RevalidationStatus struct {
 	// Request is the name of the ValidationRequest of the revalidation. It is
 	// empty when the node gets no validation.
 	// +optional
 	Request string `json:"request,omitempty"`
 
-	// Tests are the ValidationTests of the revalidation: the tests of each
-	// rule of the RemediationPolicies that matched an open failure while the
-	// quarantine held the node, the first 16 in order. A test stays after its
-	// failure is resolved. They replace the validation annotation of the Node
-	// in NVSentinel.
+	// RuleSet is the rule of the PipelinePolicies whose revalidation section
+	// decided the tests: the name of the policy and of the rule, such as
+	// gpu-nodes/default. It is the rule with the highest priority that
+	// matched an open failure while the quarantine held the node. Its
+	// decision stays after its failures are resolved.
+	// +optional
+	RuleSet string `json:"ruleSet,omitempty"`
+
+	// Tests are the ValidationTests of the revalidation: the tests of the
+	// revalidation section of the rule. They are empty when the section has
+	// `enabled: false`. They replace the validation annotation of the Node in
+	// NVSentinel.
 	// +kubebuilder:validation:MaxItems=16
 	// +listType=atomic
 	// +optional
@@ -314,9 +325,9 @@ type RevalidationStatus struct {
 // and the remediation state annotation of NVSentinel. The condition Remediated
 // is the state of the remediation.
 type RemediationStatus struct {
-	// RuleSet is the rule of the RemediationPolicies that decided the
-	// remediation: the name of the policy and of the rule, such as
-	// gpu-nodes/default. It is empty when no rule matched.
+	// RuleSet is the rule of the PipelinePolicies whose remediation section
+	// decided the remediation: the name of the policy and of the rule, such
+	// as gpu-nodes/default. It is empty when no rule matched.
 	// +optional
 	RuleSet string `json:"ruleSet,omitempty"`
 
@@ -352,13 +363,14 @@ type RemediationStatus struct {
 
 // DrainStatus is the drain of the node of a quarantined Incident. The drain
 // stage decides it once, when the drain starts. It records the decision
-// before it moves a pod. A change of the labels of the node during the drain
-// then does not change the decision. It replaces the node-drainer status of
-// NVSentinel. The condition Drained is the state of the drain.
+// before it moves a pod. A change of the labels of the node or of the
+// failures during the drain then does not change the rule of the decision. It
+// replaces the node-drainer status of NVSentinel. The condition Drained is the
+// state of the drain.
 type DrainStatus struct {
-	// RuleSet is the rule of the DrainPolicies that decided the drain: the
-	// name of the policy and of the rule, such as gpu-nodes/default. It is
-	// empty when no rule matched the node.
+	// RuleSet is the rule of the PipelinePolicies whose drain section decided
+	// the drain: the name of the policy and of the rule, such as
+	// gpu-nodes/default. It is empty when no rule matched.
 	// +optional
 	RuleSet string `json:"ruleSet,omitempty"`
 

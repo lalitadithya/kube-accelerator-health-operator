@@ -1,8 +1,8 @@
 // Package controller implements the remediation stage. After the drain stage drained the node of an Incident, the stage
-// creates a RemediationRequest that a remediation plugin performs, as the RemediationPolicies say. It records the
-// remediation in the status of the Incident. It only remediates: the revalidation stage validates the node after the
-// failures are resolved. It ports fault-remediation of NVSentinel in Kubernetes mode, for the first step of the
-// recovery ladder.
+// creates a RemediationRequest that a remediation plugin performs. The remediation sections of the PipelinePolicies
+// decide it. It records the remediation in the status of the Incident. It only remediates: the revalidation stage
+// validates the node after the failures are resolved. It ports fault-remediation of NVSentinel in Kubernetes mode, for
+// the first step of the recovery ladder.
 package controller
 
 import (
@@ -18,7 +18,7 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/evaluator"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/requests"
 )
 
@@ -29,18 +29,27 @@ const Name = "remediation"
 // NVSentinel: fault-remediation/pkg/reconciler/reconciler.go: FaultRemediationReconciler
 type Reconciler struct {
 	store    datastore.IncidentStore
-	policies *evaluator.Policies
-	requests *requests.Client
+	policies *pipelinepolicy.Policies
+	// parameters are the parameters of the remediation section of each rule, by the name of the rule. The
+	// RemediationRequest of a recorded decision gets them.
+	parameters map[string]map[string]string
+	requests   *requests.Client
 	// nodes reads the Nodes from the API server. The controller keeps no Node cache, as fault-remediation does: it
 	// reads a Node only when a pass needs one.
 	nodes client.Reader
 }
 
-// NewReconciler returns the Reconciler of the remediation stage. nodes must read the Nodes from the API server.
+// NewReconciler returns the Reconciler of the remediation stage. It decides with the remediation sections of policies.
+// nodes must read the Nodes from the API server.
 // NVSentinel: fault-remediation/pkg/reconciler/reconciler.go: NewFaultRemediationReconciler
-func NewReconciler(store datastore.IncidentStore, policies *evaluator.Policies, requests *requests.Client,
+func NewReconciler(store datastore.IncidentStore, policies *pipelinepolicy.Policies, requests *requests.Client,
 	nodes client.Reader) *Reconciler {
-	return &Reconciler{store: store, policies: policies, requests: requests, nodes: nodes}
+	parameters := map[string]map[string]string{}
+	for _, rule := range pipelinepolicy.Rules(policies, pipelinepolicy.Remediation) {
+		parameters[rule.Name] = rule.Section.Parameters
+	}
+
+	return &Reconciler{store: store, policies: policies, parameters: parameters, requests: requests, nodes: nodes}
 }
 
 // SetupWithManager registers the controller with mgr. The Incidents come from the source of the store, so the

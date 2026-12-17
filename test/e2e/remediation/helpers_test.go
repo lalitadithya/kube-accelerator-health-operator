@@ -12,7 +12,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
@@ -22,15 +21,15 @@ import (
 // policyName is the name of each policy of the suite.
 const policyName = "e2e-remediation"
 
-// The rule sets of the policies of the suite, as policy/rule. The status of an Incident names the rule set that
-// decided each stage.
+// The rules of the policy of the suite, as policy/rule. The status of an Incident names the rule that decided each
+// stage.
 var (
 	quarantineRuleSet  = v1alpha1.RuleSetName(policyName, "basic-match-rule")
 	drainRuleSet       = v1alpha1.RuleSetName(policyName, "all-nodes")
 	remediationRuleSet = v1alpha1.RuleSetName(policyName, "default")
 )
 
-// workloadPrefix starts the name of each namespace of the workloads of the specs. The DrainPolicy of the suite evicts
+// workloadPrefix starts the name of each namespace of the workloads of the specs. The drain rule of the suite evicts
 // only the pods of these namespaces.
 const workloadPrefix = "e2e-remediation-"
 
@@ -38,61 +37,60 @@ const workloadPrefix = "e2e-remediation-"
 var basicMatchTaint = corev1.Taint{Key: "AggregatedNodeHealth", Value: "False", Effect: corev1.TaintEffectNoSchedule}
 
 // pipelineControllers are the controllers that read the policies of the suite. The revalidation controller reads the
-// RemediationPolicy, and records the end of the validation that the release of the quarantine waits for.
+// PipelinePolicy too, and records the end of the validation that the release of the quarantine waits for.
 var pipelineControllers = []string{framework.Quarantine, framework.Drainer, framework.Remediation,
 	framework.Revalidation}
 
-// pipelinePolicies returns the policies of the suite. The QuarantinePolicy cordons and taints a node for each failure
-// of a node or of a device, as `basic-matching-configmap.yaml` of NVSentinel. The DrainPolicy evicts the pods of the
-// workloads of the specs, as `nd-all-modes.yaml`. The RemediationPolicy remediates the same failures, as the
+// pipelinePolicies returns the policy of the suite. Each of its rules has the section of one stage, so each stage
+// keeps the rule name of the earlier policies. The quarantine rule cordons and taints a node for each failure of a
+// node or of a device, as `basic-matching-configmap.yaml` of NVSentinel. The drain rule evicts the pods of the
+// workloads of the specs, as `nd-all-modes.yaml`. The remediation rule remediates the same failures, as the
 // configuration of fault-remediation that Tilt deploys.
 func pipelinePolicies() []client.Object {
 	failed := v1alpha1.Rule{Kind: v1alpha1.RuleKindIncident, Expression: "incident.type in ['NodeFailed', 'DeviceFailed']"}
 
-	return []client.Object{
-		&v1alpha1.QuarantinePolicy{
-			ObjectMeta: metav1.ObjectMeta{Name: policyName},
-			Spec: v1alpha1.QuarantinePolicySpec{Rules: []v1alpha1.QuarantineRule{{
-				Name:   "basic-match-rule",
-				Match:  v1alpha1.Match{All: []v1alpha1.Rule{failed}},
-				Cordon: true,
-				Taint:  &basicMatchTaint,
-			}}},
-		},
-		&v1alpha1.DrainPolicy{
-			ObjectMeta: metav1.ObjectMeta{Name: policyName},
-			Spec: v1alpha1.DrainPolicySpec{Rules: []v1alpha1.DrainRule{{
+	return []client.Object{&v1alpha1.PipelinePolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: policyName},
+		Spec: v1alpha1.PipelinePolicySpec{Rules: []v1alpha1.PipelineRule{
+			{
+				Name:  "basic-match-rule",
+				Match: v1alpha1.Match{All: []v1alpha1.Rule{failed}},
+				Quarantine: &v1alpha1.QuarantineSection{
+					Enabled: true,
+					Cordon:  &v1alpha1.Cordon{},
+					Taint:   &basicMatchTaint,
+				},
+			},
+			{
 				Name:  "all-nodes",
 				Match: v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindNode, Expression: "true"}}},
-				PodPolicies: []v1alpha1.PodPolicy{{
+				Drain: &v1alpha1.DrainSection{Enabled: true, Policies: []v1alpha1.PodPolicy{{
 					Namespaces: []string{workloadPrefix + "*"},
 					Mode:       v1alpha1.DrainModeEvict,
-				}},
-			}}},
-		},
-		&v1alpha1.RemediationPolicy{
-			ObjectMeta: metav1.ObjectMeta{Name: policyName},
-			Spec: v1alpha1.RemediationPolicySpec{Rules: []v1alpha1.RemediationRule{{
-				Name:  "default",
-				Match: v1alpha1.Match{All: []v1alpha1.Rule{failed}},
-			}}},
-		},
-	}
+				}}},
+			},
+			{
+				Name:        "default",
+				Match:       v1alpha1.Match{All: []v1alpha1.Rule{failed}},
+				Remediation: &v1alpha1.RemediationSection{Enabled: true},
+			},
+		}},
+	}}
 }
 
 // stopLabel is the node label that the stop rule of [stopPolicy] matches, as the label
 // e2e.nvsentinel.nvidia.com/remediation-stop of `fr-stop-rule-set.toml` of NVSentinel.
 const stopLabel = framework.TestLabelPrefix + "remediation-stop"
 
-// stopRuleSet is the rule set of [stopPolicy].
+// stopRuleSet is the name of the rule of [stopPolicy].
 var stopRuleSet = v1alpha1.RuleSetName(policyName+"-stop", "remediation-stop")
 
-// stopPolicy returns the RemediationPolicy of `fr-stop-rule-set.toml` of NVSentinel. Its rule stops the remediation of
-// each node with [stopLabel]. Its priority is higher than the priority of the default rule of the suite.
-func stopPolicy() *v1alpha1.RemediationPolicy {
-	return &v1alpha1.RemediationPolicy{
+// stopPolicy returns the PipelinePolicy of `fr-stop-rule-set.toml` of NVSentinel. Its rule turns the remediation off
+// for each node with [stopLabel]. Its priority is higher than the priority of the default rule of the suite.
+func stopPolicy() *v1alpha1.PipelinePolicy {
+	return &v1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: policyName + "-stop"},
-		Spec: v1alpha1.RemediationPolicySpec{Rules: []v1alpha1.RemediationRule{{
+		Spec: v1alpha1.PipelinePolicySpec{Rules: []v1alpha1.PipelineRule{{
 			Name:     "remediation-stop",
 			Priority: 100,
 			Match: v1alpha1.Match{All: []v1alpha1.Rule{{
@@ -100,7 +98,7 @@ func stopPolicy() *v1alpha1.RemediationPolicy {
 				Expression: fmt.Sprintf("%q in node.metadata.labels && node.metadata.labels[%q] == 'true'",
 					stopLabel, stopLabel),
 			}}},
-			Remediate: ptr.To(false),
+			Remediation: &v1alpha1.RemediationSection{Enabled: false},
 		}}},
 	}
 }

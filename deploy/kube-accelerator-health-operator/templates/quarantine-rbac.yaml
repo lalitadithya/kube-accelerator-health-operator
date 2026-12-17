@@ -1,4 +1,4 @@
-# The quarantine controller reads the QuarantinePolicies when it starts. It
+# The quarantine controller reads the PipelinePolicies when it starts. It
 # watches the Incidents, quarantines their Nodes, and records each quarantine
 # in the status of the Incident. The condition Revalidated of the Incident
 # decides the release. A finalizer keeps a deleted Incident until the
@@ -34,7 +34,7 @@ rules:
   - apiGroups:
       - accelerator-health.node.x-k8s.io
     resources:
-      - quarantinepolicies
+      - pipelinepolicies
     verbs:
       - list
   # The quarantine section of the status, with server-side apply.
@@ -79,7 +79,7 @@ metadata:
     {{- include "kube-accelerator-health-operator.quarantine.labels" . | nindent 4 }}
 rules:
   # The state of the circuit breakers, in one ConfigMap for each breaker, as
-  # in fault-quarantine. The QuarantinePolicy of a breaker owns its ConfigMap.
+  # in fault-quarantine. The PipelinePolicy of a breaker owns its ConfigMap.
   - apiGroups:
       - ""
     resources:

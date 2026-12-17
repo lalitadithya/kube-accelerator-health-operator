@@ -66,7 +66,7 @@ var _ = Describe("The remediation candidates of an Incident", func() {
 				impact(gpu(second), step(v1alpha1.ScopeDevice, "COMPONENT_RESET"))))
 			drain := &v1alpha1.DrainStatus{Devices: []v1alpha1.EntitySelector{gpu("GPU-a"), gpu("GPU-b")}}
 
-			decision, err := policies.Decide(ctx, InsideDrain(Candidates(incident), drain), liveNode(nil))
+			decision, err := Decide(ctx, policies, InsideDrain(Candidates(incident), drain), liveNode(nil))
 
 			Expect(err).NotTo(HaveOccurred())
 			Expect(decision.Stopped).To(BeFalse())
@@ -137,25 +137,58 @@ var _ = Describe("The remediation candidates of an Incident", func() {
 	)
 })
 
-var _ = Describe("The decision of the rules of the RemediationPolicies", func() {
+var _ = Describe("The decision of the remediation sections of the PipelinePolicies", func() {
 	// NVSentinel: fault-remediation/pkg/reconciler/nodestore_stop_test.go: TestStopCandidate_Records_KeepTheirDecision/no record
-	It("stops the remediation of a failure that a stop rule matches, and names the rule", func(ctx SpecContext) {
+	It("stops the remediation of a failure that a rule with enabled false matches, and names the rule",
+		func(ctx SpecContext) {
+			name := uniqueName("policy")
+			policies := loadPolicies(ctx, policy(name,
+				stop("hold", 0, incidentMatch("incident.type == 'NodeFailed'")),
+				rule("all", 0, incidentMatch("true"))))
+
+			decision, err := Decide(ctx, policies, Candidates(incidentOf(rebootOfTheNode())), liveNode(nil))
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(decision).To(Equal(&Decision{RuleSet: v1alpha1.RuleSetName(name, "hold"), Stopped: true}))
+		})
+
+	// A rule with no remediation section is a disabled rule set of NVSentinel for this stage: the next rule decides.
+	// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_Winner/DisabledRuleSet_IsSkipped
+	It("goes on to the next rule after a rule with no remediation section", func(ctx SpecContext) {
 		name := uniqueName("policy")
 		policies := loadPolicies(ctx, policy(name,
-			stop("hold", 0, incidentMatch("incident.type == 'NodeFailed'")),
+			noRemediation("validate-only", 100, incidentMatch("true")),
 			rule("all", 0, incidentMatch("true"))))
+		incident := incidentOf(rebootOfTheNode())
 
-		decision, err := policies.Decide(ctx, Candidates(incidentOf(rebootOfTheNode())), liveNode(nil))
+		decision, err := Decide(ctx, policies, Candidates(incident), liveNode(nil))
 
 		Expect(err).NotTo(HaveOccurred())
-		Expect(decision).To(Equal(&Decision{RuleSet: v1alpha1.RuleSetName(name, "hold"), Stopped: true}))
+		Expect(decision.RuleSet).To(Equal(v1alpha1.RuleSetName(name, "all")))
+		Expect(decision.Stopped).To(BeFalse())
+		Expect(decision.Candidate.Step.Action).To(Equal("REBOOT"))
+	})
+
+	// One rule decides for all the candidates, and the failure that it matches gives the action.
+	It("takes the action of the first candidate whose failure the rule matches", func(ctx SpecContext) {
+		name := uniqueName("policy")
+		policies := loadPolicies(ctx, policy(name, rule("gpus", 0, incidentMatch("incident.type == 'DeviceFailed'"))))
+		incident := incidentOf(rebootOfTheNode(),
+			failure(v1alpha1.IncidentTypeDeviceFailed, impact(gpu("GPU-1"), step(v1alpha1.ScopeDevice, "COMPONENT_RESET"))))
+
+		decision, err := Decide(ctx, policies, Candidates(incident), liveNode(nil))
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(decision.RuleSet).To(Equal(v1alpha1.RuleSetName(name, "gpus")))
+		Expect(decision.Candidate.Step.Action).To(Equal("COMPONENT_RESET"))
+		Expect(decision.Candidate.Target).To(Equal(gpu("GPU-1")))
 	})
 
 	DescribeTable("reads policies with no rule, which remediate nothing",
-		func(ctx SpecContext, policies []*v1alpha1.RemediationPolicy) {
+		func(ctx SpecContext, policies []*v1alpha1.PipelinePolicy) {
 			loaded := loadPolicies(ctx, policies...)
 
-			decision, err := loaded.Decide(ctx, Candidates(incidentOf(rebootOfTheNode())), liveNode(nil))
+			decision, err := Decide(ctx, loaded, Candidates(incidentOf(rebootOfTheNode())), liveNode(nil))
 
 			Expect(err).NotTo(HaveOccurred())
 			Expect(decision).To(Equal(&Decision{Stopped: true}))
@@ -163,7 +196,7 @@ var _ = Describe("The decision of the rules of the RemediationPolicies", func() 
 		// NVSentinel: fault-remediation/pkg/config/rule_sets_test.go: TestValidateRuleSets/NoRuleSets_Accepted
 		Entry("no policy", nil),
 		// NVSentinel: fault-remediation/pkg/config/rule_sets_test.go: TestValidateRuleSets/EmptyList_Accepted
-		Entry("a policy with no rule", []*v1alpha1.RemediationPolicy{policy(uniqueName("empty"))}),
+		Entry("a policy with no rule", []*v1alpha1.PipelinePolicy{policy(uniqueName("empty"))}),
 	)
 
 	DescribeTable("reads the stop rules that the API server takes, and applies them",
@@ -171,7 +204,7 @@ var _ = Describe("The decision of the rules of the RemediationPolicies", func() 
 			name := uniqueName("policy")
 			policies := loadPolicies(ctx, policy(name, stop("hold", 100, match)))
 
-			decision, err := policies.Decide(ctx, Candidates(incidentOf(rebootOfTheNode())), node)
+			decision, err := Decide(ctx, policies, Candidates(incidentOf(rebootOfTheNode())), node)
 
 			Expect(err).NotTo(HaveOccurred())
 			Expect(decision).To(Equal(&Decision{RuleSet: v1alpha1.RuleSetName(name, "hold"), Stopped: true}))
@@ -185,10 +218,10 @@ var _ = Describe("The decision of the rules of the RemediationPolicies", func() 
 	)
 
 	DescribeTable("fails to read a rule whose expression does not compile, and names its rule set",
-		func(ctx SpecContext, rules ...v1alpha1.RemediationRule) {
+		func(ctx SpecContext, rules ...v1alpha1.PipelineRule) {
 			name := uniqueName("policy")
 
-			_, err := withPolicies(ctx, LoadPolicies, policy(name, rules...))
+			_, err := withPolicies(ctx, policy(name, rules...))
 
 			Expect(errors.Is(err, ruleset.ErrRuleExpression)).To(BeTrue())
 			Expect(err).To(MatchError(ContainSubstring(v1alpha1.RuleSetName(name, "bad"))))
@@ -202,7 +235,7 @@ var _ = Describe("The decision of the rules of the RemediationPolicies", func() 
 	)
 
 	// NVSentinel: fault-remediation/pkg/config/rule_sets_test.go: TestValidateRuleSets/InvalidName_ReturnsErrInvalidName
-	// The CRD of the RemediationPolicy validates the name of a rule, so the API server refuses the policy.
+	// The CRD of the PipelinePolicy validates the name of a rule, so the API server refuses the policy.
 	It("cannot have a rule whose name is not a DNS label", func(ctx SpecContext) {
 		err := env.Client.Create(ctx, policy(uniqueName("policy"), rule("Bad_Name", 0, incidentMatch("true"))))
 

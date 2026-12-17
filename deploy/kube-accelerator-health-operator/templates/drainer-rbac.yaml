@@ -1,4 +1,4 @@
-# The drainer reads the DrainPolicies when it starts. It watches the
+# The drainer reads the PipelinePolicies when it starts. It watches the
 # Incidents, the Nodes and the Pods, and evicts and deletes the Pods of the
 # nodes that it drains. It records each drain in the status of the Incident.
 # Its replicas elect a leader with a Lease in their namespace. The names of the
@@ -30,7 +30,7 @@ rules:
   - apiGroups:
       - accelerator-health.node.x-k8s.io
     resources:
-      - drainpolicies
+      - pipelinepolicies
     verbs:
       - list
   # The drain section of the status, with server-side apply.

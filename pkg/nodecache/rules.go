@@ -8,10 +8,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// StripForRules removes from node, in place, what the Node rules of the QuarantinePolicies and the RemediationPolicies
-// do not read: the status and the managed fields. The API keeps the status out of the rules. The quarantine stage gets
-// the Node from its cache. The remediation and the revalidation stages get it from the API server. Thus all of them
-// strip the Node in the same way.
+// StripForRules removes from node, in place, what the Node rules of the PipelinePolicies do not read: the status and
+// the managed fields. The API keeps the status out of the rules. The quarantine stage gets the Node from its cache. The
+// remediation and the revalidation stages get it from the API server. Thus all of them strip the Node in the same way.
 // NVSentinel: fault-quarantine/pkg/nodecache/nodecache.go: Keys.Transform
 func StripForRules(node *corev1.Node) {
 	node.Status = corev1.NodeStatus{}

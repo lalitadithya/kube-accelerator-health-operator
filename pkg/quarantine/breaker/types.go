@@ -68,7 +68,7 @@ type Config struct {
 	// ConfigMapNamespace is the namespace of the ConfigMap.
 	ConfigMapNamespace string
 
-	// Owner is the owner of a ConfigMap that the breaker creates: the QuarantinePolicy of the breaker. The garbage
+	// Owner is the owner of a ConfigMap that the breaker creates: the PipelinePolicy of the breaker. The garbage
 	// collector deletes the ConfigMap with the policy. A nil Owner gives a ConfigMap with no owner.
 	Owner *metav1.OwnerReference
 }
@@ -119,7 +119,7 @@ func (c Config) validateBounds() error {
 	return nil
 }
 
-// SlidingWindowBreaker is a circuit breaker of a QuarantinePolicy. It counts each cordoned node once, in a ring buffer
+// SlidingWindowBreaker is a circuit breaker of a PipelinePolicy. It counts each cordoned node once, in a ring buffer
 // of buckets of one second. It forgets the cordons that leave the window.
 // NVSentinel: fault-quarantine/pkg/breaker/types.go: slidingWindowBreaker
 type SlidingWindowBreaker struct {

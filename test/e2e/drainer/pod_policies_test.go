@@ -29,7 +29,7 @@ var _ = Describe("The pod policies", Ordered, func() {
 
 		// The pod policies of nd-pod-policies.yaml. The first pod policy that selects a pod decides its mode, so the
 		// pod with the labels protected=yes and role=overlap waits for its completion.
-		f.UsePolicies(ctx, policyControllers, quarantinePolicy(nil), drainPolicy(drainRule(
+		f.UsePolicies(ctx, policyControllers, drainerPolicy(quarantineRule(nil), drainRule(
 			v1alpha1.PodPolicy{
 				Namespaces:  []string{prefix + "-*"},
 				PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"protected": "yes"}},

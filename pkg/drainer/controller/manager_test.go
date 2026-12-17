@@ -49,7 +49,7 @@ var _ = Describe("The drainer in a manager", func() {
 
 		Eventually(func(g Gomega) {
 			g.Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
-				"Draining the node with the rule set "+ruleSet))
+				"Draining the node with the rule "+ruleSet))
 			g.Expect(evicted(ctx, namespace, "app")).To(BeTrue())
 		}).WithContext(ctx).Should(Succeed())
 
@@ -57,7 +57,7 @@ var _ = Describe("The drainer in a manager", func() {
 
 		triggerUntil(ctx, node.Name, func(g Gomega) {
 			g.Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
-				"Drained the node with the rule set "+ruleSet))
+				"Drained the node with the rule "+ruleSet))
 		})
 	})
 
@@ -111,7 +111,7 @@ var _ = Describe("The drainer in a manager", func() {
 
 			Eventually(func(g Gomega) {
 				g.Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
-					"Drained the node with the rule set "+ruleSet))
+					"Drained the node with the rule "+ruleSet))
 			}).WithContext(ctx).WithTimeout(10*time.Second).Should(Succeed(), "the watch of the pods queues the pass")
 		})
 

@@ -18,7 +18,9 @@ When a node or a GPU fails, the pipeline does these steps:
 Each step records its progress in the `Incident` resource of the node. The
 router writes the `Incident` from the reports of the health checks, and runs
 two replicas. One replica deletes the `Incident` of a released, deleted or
-replaced node, and each `Incident` after 14 days.
+replaced node, and each `Incident` after 14 days. That replica also writes each
+type of failure of an `Incident` as a condition of the node, such as
+`NodeFailed`.
 
 ## Demo
 
@@ -64,8 +66,8 @@ Wait until all of the resources are ready in the Tilt UI at
 ### 2. Prepare the demo
 
 ```bash
-# Apply the policies and the simulated test. The controllers read them only when they start.
-kubectl apply -f examples/quarantinepolicy.yaml -f examples/drainpolicy.yaml -f examples/remediationpolicy.yaml -f examples/validationtest-simulated.yaml
+# Apply the policy and the simulated test. The controllers read them only when they start.
+kubectl apply -f examples/pipelinepolicy.yaml -f examples/validationtest-simulated.yaml
 kubectl -n kube-accelerator-health-operator rollout restart deployment/quarantine deployment/drainer deployment/remediation deployment/revalidation deployment/lifecycle
 kubectl -n kube-accelerator-health-operator rollout status deployment/quarantine deployment/drainer deployment/remediation deployment/revalidation deployment/lifecycle
 
@@ -171,7 +173,7 @@ status:
   - {type: Accepted, status: 'True', reason: Accepted, message: Resetting the GPU, lastTransitionTime: $(date -u +%FT%TZ)}
   - {type: Succeeded, status: 'True', reason: Reset, message: The GPU reset, lastTransitionTime: $(date -u +%FT%TZ)}"
 
-# Report the end of the failure, with the same impact. The policy names no test for a GPU failure, so the pipeline uncordons the node. Then the router deletes the Incident.
+# Report the end of the failure, with the same impact. The rule of the pool inference turns off the test, so the pipeline uncordons the node. Then the router deletes the Incident.
 kubectl annotate node accelerator-health-worker2 --overwrite \
   health-check-client/incident='{"reason":"GpuDoubleBitEccError","status":"RESOLVED","impact":'"$IMPACT"'}'
 kubectl -n inference-demo rollout status deployment/inference-server
@@ -198,7 +200,8 @@ make dev-env-clean
 ## Learn more
 
 - [`apis/v1alpha1`](apis/v1alpha1) has the custom resources, such as `Incident`
-  and the policies. [`examples`](examples) has an example of each resource.
+  and the policies. The `PipelinePolicy` tells each step what to do.
+  [`examples`](examples) has an example of each resource.
 - [`proto/v1/incident.proto`](proto/v1/incident.proto) has the gRPC API that
   health checks use to report incidents.
 - The [`Makefile`](Makefile) has the targets of the development environment.

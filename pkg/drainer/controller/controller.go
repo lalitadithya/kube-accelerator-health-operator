@@ -1,8 +1,8 @@
 // Package controller implements the controller of the drain stage. It moves
-// the workloads off the quarantined nodes of the Incidents, as the
-// DrainPolicies say. It records each drain in the status of its Incident. It
-// ports the node-drainer of NVSentinel in Kubernetes mode, with the modes
-// Evict, DeleteAfterTimeout and WaitForCompletion.
+// the workloads off the quarantined nodes of the Incidents, as the drain
+// sections of the PipelinePolicies say. It records each drain in the status of
+// its Incident. It ports the node-drainer of NVSentinel in Kubernetes mode,
+// with the modes Evict, DeleteAfterTimeout and WaitForCompletion.
 package controller
 
 import (

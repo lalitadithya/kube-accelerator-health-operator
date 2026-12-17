@@ -19,28 +19,36 @@ import (
 //
 // The apply has the UID of obj, so it fails on another object with the name. With lock, it also has the
 // resourceVersion of obj: it then fails with a conflict when obj changed after the read, as an update does.
+//
+// It returns the object that the API server returned after the apply.
 func ApplyStatus(ctx context.Context, c client.Client, obj client.Object, status any, fieldOwner string,
-	lock bool) error {
+	lock bool) (*unstructured.Unstructured, error) {
 	content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(status)
 	if err != nil {
-		return fmt.Errorf("failed to convert the status of %s: %w", obj.GetName(), err)
+		return nil, fmt.Errorf("failed to convert the status of %s: %w", obj.GetName(), err)
 	}
 
 	metadata, err := applyMetadata(obj, lock)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	gvk, err := apiutil.GVKForObject(obj, c.Scheme())
 	if err != nil {
-		return fmt.Errorf("failed to find the kind of %s: %w", obj.GetName(), err)
+		return nil, fmt.Errorf("failed to find the kind of %s: %w", obj.GetName(), err)
 	}
 
 	apply := &unstructured.Unstructured{Object: map[string]any{"metadata": metadata, "status": content}}
 	apply.SetGroupVersionKind(gvk)
 
-	return c.Status().Apply(ctx, client.ApplyConfigurationFromUnstructured(apply), client.FieldOwner(fieldOwner),
+	// The client writes the reply of the API server into apply.
+	err = c.Status().Apply(ctx, client.ApplyConfigurationFromUnstructured(apply), client.FieldOwner(fieldOwner),
 		client.ForceOwnership)
+	if err != nil {
+		return nil, err
+	}
+
+	return apply, nil
 }
 
 // applyMetadata returns the metadata of an apply to obj: its name, its namespace and its UID, and its resourceVersion

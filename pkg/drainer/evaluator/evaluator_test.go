@@ -25,18 +25,17 @@ func directInformers() *informers.Informers {
 }
 
 var _ = Describe("The decision of a drain", func() {
-	DescribeTable("comes from the rule set with the highest priority that matches the node",
+	DescribeTable("comes from the rule with the highest priority that matches and that has a drain section",
 		func(ctx SpecContext, labels map[string]string, wantRuleSet string, wantStopped bool) {
 			policy := createPolicy(ctx,
-				v1alpha1.DrainRule{Name: "stop", Priority: 10, Match: nodeMatch(stopPoolExpression)},
-				v1alpha1.DrainRule{Name: "drain", Match: nodeMatch("true"), PodPolicies: []v1alpha1.PodPolicy{
-					{Mode: v1alpha1.DrainModeEvict},
-				}},
+				withPriority(stopRule("stop", nodeMatch(stopPoolExpression)), 10),
+				drainRule("drain", nodeMatch("true"), evict),
 			)
 
 			_, evaluator := loadEvaluator(ctx)
 
-			decision, err := evaluator.EvaluateFault(ctx, labelledNode("node-a", labels))
+			decision, err := evaluator.EvaluateFault(ctx, failures(v1alpha1.IncidentTypeNodeFailed),
+				labelledNode("node-a", labels))
 			Expect(err).NotTo(HaveOccurred())
 			Expect(decision).To(Equal(&Decision{
 				RuleSet: v1alpha1.RuleSetName(policy.Name, wantRuleSet), Stopped: wantStopped,
@@ -49,13 +48,61 @@ var _ = Describe("The decision of a drain", func() {
 			"drain", false),
 	)
 
+	// A rule can read the open failures of the Incident: node-drainer reads only the Node. A rule matches when it
+	// matches one of the open failures, so a node with no open failure matches no rule.
+	DescribeTable("comes from a rule that reads the open failures of the Incident",
+		func(ctx SpecContext, types []v1alpha1.IncidentType, wantRule string, wantStopped bool) {
+			policy := createPolicy(ctx,
+				withPriority(drainRule("gpus", incidentMatch("incident.type == 'DeviceFailed'"), evict), 10),
+				stopRule("other", nodeMatch("true")),
+			)
+
+			_, evaluator := loadEvaluator(ctx)
+
+			want := &Decision{Stopped: wantStopped}
+			if wantRule != "" {
+				want.RuleSet = v1alpha1.RuleSetName(policy.Name, wantRule)
+			}
+
+			decision, err := evaluator.EvaluateFault(ctx, failures(types...), labelledNode("node-a", nil))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(decision).To(Equal(want))
+		},
+		Entry("the failure of a GPU", []v1alpha1.IncidentType{v1alpha1.IncidentTypeDeviceFailed}, "gpus", false),
+		Entry("the failure of the node, which the next rule matches",
+			[]v1alpha1.IncidentType{v1alpha1.IncidentTypeNodeFailed}, "other", true),
+		Entry("the failures of the node and of a GPU, one of which the first rule matches",
+			[]v1alpha1.IncidentType{v1alpha1.IncidentTypeNodeFailed, v1alpha1.IncidentTypeDeviceFailed}, "gpus", false),
+		Entry("no open failure, which no rule matches", []v1alpha1.IncidentType(nil), "", true),
+	)
+
+	// A rule with no drain section decides nothing for the drain. It is a disabled rule set of NVSentinel for this
+	// stage only: the rule can decide the other stages.
+	It("comes from the next rule when the rule with the highest priority has no drain section", func(ctx SpecContext) {
+		policy := createPolicy(ctx,
+			v1alpha1.PipelineRule{Name: "quarantine-only", Priority: 100, Match: nodeMatch("true"),
+				Quarantine: &v1alpha1.QuarantineSection{Enabled: true, Cordon: &v1alpha1.Cordon{}}},
+			drainRule("drain", nodeMatch("true"), evict),
+		)
+
+		sections, evaluator := loadEvaluator(ctx)
+		Expect(sections.podPolicies).To(HaveKey(v1alpha1.RuleSetName(policy.Name, "drain")))
+		Expect(sections.podPolicies).NotTo(HaveKey(v1alpha1.RuleSetName(policy.Name, "quarantine-only")))
+
+		decision, err := evaluator.EvaluateFault(ctx, failures(v1alpha1.IncidentTypeNodeFailed),
+			labelledNode("node-a", nil))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(decision).To(Equal(&Decision{RuleSet: v1alpha1.RuleSetName(policy.Name, "drain")}))
+	})
+
 	// NVSentinel: node-drainer/pkg/evaluator/nodestore_test.go: TestEvaluateFault_Faults_DecideWithoutWriting/a stop rule error gives an error
 	It("fails, and decides nothing, when a rule set cannot be evaluated", func(ctx SpecContext) {
-		createPolicy(ctx, v1alpha1.DrainRule{Name: "broken", Match: nodeMatch(stopBrokenExpression)})
+		createPolicy(ctx, stopRule("broken", nodeMatch(stopBrokenExpression)))
 
 		_, evaluator := loadEvaluator(ctx)
 
-		decision, err := evaluator.EvaluateFault(ctx, labelledNode("node-a", map[string]string{"other": "value"}))
+		decision, err := evaluator.EvaluateFault(ctx, failures(v1alpha1.IncidentTypeNodeFailed),
+			labelledNode("node-a", map[string]string{"other": "value"}))
 		Expect(err).To(HaveOccurred())
 		Expect(decision).To(BeNil())
 	})
@@ -64,13 +111,10 @@ var _ = Describe("The decision of a drain", func() {
 var _ = Describe("The next step of a recorded drain", func() {
 	// NVSentinel: node-drainer/pkg/evaluator/nodestore_test.go: TestEvaluateRecordedDrain_RecordedMethods_GiveTheNextStepOfTheRecord/a built-in drain with no pod left succeeds
 	It("is the end of the drain when no selected pod is left", func(ctx SpecContext) {
-		policy := createPolicy(ctx, v1alpha1.DrainRule{Name: "drain", Match: nodeMatch("true"),
-			PodPolicies: []v1alpha1.PodPolicy{{Mode: v1alpha1.DrainModeEvict}}})
+		policy := createPolicy(ctx, drainRule("drain", nodeMatch("true"), evict))
 
-		policies, err := LoadPolicies(ctx, env.Client)
-		Expect(err).NotTo(HaveOccurred())
-
-		evaluator := NewNodeDrainEvaluator(policies, directInformers())
+		policies, sections := loadPolicies(ctx)
+		evaluator := NewNodeDrainEvaluator(policies, sections, directInformers())
 
 		action, err := evaluator.EvaluateRecordedDrain(ctx, uniqueName("node"),
 			v1alpha1.RuleSetName(policy.Name, "drain"), nil)
@@ -79,9 +123,9 @@ var _ = Describe("The next step of a recorded drain", func() {
 	})
 
 	// NVSentinel: node-drainer/pkg/evaluator/nodestore_test.go: TestEvaluateRecordedDrain_RecordedMethods_GiveTheNextStepOfTheRecord/a recorded custom drain with custom drain off waits and counts
-	// A recorded rule set that the DrainPolicies no longer have replaces the recorded method that the configuration
-	// cannot run. The metric of NVSentinel has no counterpart.
-	It("waits when the DrainPolicies no longer have the recorded rule set", func(ctx SpecContext) {
+	// A recorded rule that the PipelinePolicies no longer have with a drain section replaces the recorded method that
+	// the configuration cannot run. The metric of NVSentinel has no counterpart.
+	It("waits when the PipelinePolicies no longer have the recorded rule set", func(ctx SpecContext) {
 		_, evaluator := loadEvaluator(ctx)
 
 		action, err := evaluator.EvaluateRecordedDrain(ctx, uniqueName("node"), "gone/drain", nil)

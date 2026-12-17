@@ -19,14 +19,14 @@ import (
 // repairLabel is the label of the rule of repairPolicy. It has the test prefix, so the cleanup of the node removes it.
 const repairLabel = framework.TestLabelPrefix + "quarantined"
 
-// repairPolicy is a QuarantinePolicy with the rule of basicMatchPolicy and a label.
-func repairPolicy() *v1alpha1.QuarantinePolicy {
+// repairPolicy is a PipelinePolicy with the rule of basicMatchPolicy and a label.
+func repairPolicy() *v1alpha1.PipelinePolicy {
 	policy := basicMatchPolicy()
 	policy.Name = "e2e-repair"
 
 	rule := &policy.Spec.Rules[0]
 	rule.Name = "repair-rule"
-	rule.Label = &v1alpha1.QuarantineLabel{Key: repairLabel, Value: "true"}
+	rule.Quarantine.Label = &v1alpha1.QuarantineLabel{Key: repairLabel, Value: "true"}
 
 	return policy
 }

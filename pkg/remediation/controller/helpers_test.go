@@ -25,7 +25,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/evaluator"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/requests"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
@@ -62,44 +62,51 @@ func remediationOff() v1alpha1.Match {
 		"node.metadata.labels['example.com/remediation'] == 'off'")
 }
 
-// remediateRule is a rule that remediates the failures that match matches.
-func remediateRule(name string, match v1alpha1.Match) v1alpha1.RemediationRule {
-	return v1alpha1.RemediationRule{Name: name, Match: match}
+// remediateRule is a rule whose remediation section remediates the failures that match matches.
+func remediateRule(name string, match v1alpha1.Match) v1alpha1.PipelineRule {
+	return v1alpha1.PipelineRule{Name: name, Match: match, Remediation: &v1alpha1.RemediationSection{Enabled: true}}
 }
 
-// stopRule is a rule that stops the remediation of the failures that match matches.
-func stopRule(name string, match v1alpha1.Match) v1alpha1.RemediationRule {
-	return v1alpha1.RemediationRule{Name: name, Match: match, Remediate: ptr.To(false)}
+// stopRule is a rule whose remediation section turns off the remediation of the failures that match matches.
+func stopRule(name string, match v1alpha1.Match) v1alpha1.PipelineRule {
+	return v1alpha1.PipelineRule{Name: name, Match: match, Remediation: &v1alpha1.RemediationSection{Enabled: false}}
 }
 
 // withPriority returns rule with the priority priority.
-func withPriority(rule v1alpha1.RemediationRule, priority int32) v1alpha1.RemediationRule {
+func withPriority(rule v1alpha1.PipelineRule, priority int32) v1alpha1.PipelineRule {
 	rule.Priority = priority
 
 	return rule
 }
 
-// loadPolicies creates a RemediationPolicy with rules, and reads the policies as the controller does when it starts.
-// It then deletes the policy, so the next spec reads its own. It returns the policies and the name of the policy.
-func loadPolicies(ctx context.Context, rules ...v1alpha1.RemediationRule) (*evaluator.Policies, string) {
+// withParameters returns rule with the parameters of its remediation section.
+func withParameters(rule v1alpha1.PipelineRule, parameters map[string]string) v1alpha1.PipelineRule {
+	rule.Remediation.Parameters = parameters
+
+	return rule
+}
+
+// loadPolicies creates a PipelinePolicy with rules, and reads the policies as the controller does when it starts. It
+// then deletes the policy, so the next spec reads its own. It returns the policies and the name of the policy.
+func loadPolicies(ctx context.Context, rules ...v1alpha1.PipelineRule) (*pipelinepolicy.Policies, string) {
 	name := uniqueName("policy")
 
 	return loadPoliciesNamed(ctx, name, rules...), name
 }
 
-// loadPoliciesNamed reads a RemediationPolicy named name with rules, as loadPolicies does: a restart of the controller
+// loadPoliciesNamed reads a PipelinePolicy named name with rules, as loadPolicies does: a restart of the controller
 // after a change of the policy.
-func loadPoliciesNamed(ctx context.Context, name string, rules ...v1alpha1.RemediationRule) *evaluator.Policies {
-	policy := &v1alpha1.RemediationPolicy{
+func loadPoliciesNamed(ctx context.Context, name string, rules ...v1alpha1.PipelineRule) *pipelinepolicy.Policies {
+	policy := &v1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1alpha1.RemediationPolicySpec{Rules: rules},
+		Spec:       v1alpha1.PipelinePolicySpec{Rules: rules},
 	}
 
 	if len(rules) > 0 {
 		Expect(env.Client.Create(ctx, policy)).To(Succeed())
 	}
 
-	policies, err := evaluator.LoadPolicies(ctx, env.Client)
+	policies, err := pipelinepolicy.Load(ctx, env.Client)
 
 	if len(rules) > 0 {
 		Expect(env.Client.Delete(ctx, policy)).To(Succeed())
@@ -112,7 +119,7 @@ func loadPoliciesNamed(ctx context.Context, name string, rules ...v1alpha1.Remed
 
 // newReconciler returns the reconciler of the remediation stage with policies, wired as the remediation controller
 // wires it: it reads the Incidents and the requests from the cache, and the Nodes from the API server.
-func newReconciler(policies *evaluator.Policies) *Reconciler {
+func newReconciler(policies *pipelinepolicy.Policies) *Reconciler {
 	return NewReconciler(datastore.NewKubernetesStore(informers, cached), policies,
 		requests.NewClient(cached, env.Client, env.Scheme), env.Client)
 }
@@ -180,7 +187,7 @@ func blindToRequests() cache.Cache {
 
 // startManager runs the remediation controller with policies in a manager, as the remediation binary does, and stops
 // it after the spec.
-func startManager(policies *evaluator.Policies) {
+func startManager(policies *pipelinepolicy.Policies) {
 	mgr, err := ctrl.NewManager(env.Config, env.ManagerOptions())
 	Expect(err).NotTo(HaveOccurred())
 

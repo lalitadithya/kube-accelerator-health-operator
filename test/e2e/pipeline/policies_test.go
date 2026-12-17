@@ -14,10 +14,11 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
-// policyName is the name of each policy of the suite. Each kind of policy has its own names.
+// policyName is the name of the PipelinePolicy of the suite.
 const policyName = "e2e-pipeline"
 
-// The rules of the policies, which the conditions of an Incident name.
+// The rules of the policy, which the conditions of an Incident name. Each rule has the section of one stage, as the
+// rules of the earlier policies of each stage.
 const (
 	basicMatchRule       = "basic-match-rule"
 	gpuFatalErrorRule    = "gpu-fatal-error"
@@ -27,7 +28,7 @@ const (
 )
 
 // The prefixes of the names of the namespaces of the pods of the tests, one for each mode of nd-all-modes.yaml of
-// NVSentinel. The DrainPolicy selects the namespaces with the patterns `<prefix>-*`.
+// NVSentinel. The drain rule selects the namespaces with the patterns `<prefix>-*`.
 const (
 	immediatePrefix       = "e2e-pipeline-immediate"
 	allowCompletionPrefix = "e2e-pipeline-allowcompletion"
@@ -53,82 +54,92 @@ var aggregatedNodeHealthTaint = corev1.Taint{
 
 // smokePolicies are the policies of the smoke tests: basic-matching-configmap.yaml and nd-all-modes.yaml of NVSentinel.
 func smokePolicies() []client.Object {
-	return []client.Object{basicMatchPolicy(), allModesPolicy(), remediationPolicy(), dcgmDiagTestPolicy()}
+	return []client.Object{pipelinePolicy(basicMatchQuarantine()), dcgmDiagTestPolicy()}
 }
 
 // defaultPolicies are the policies of the fault management tests: the configuration of fault-quarantine and of
 // fault-remediation in the Tilt environment of NVSentinel, and nd-all-modes.yaml.
 func defaultPolicies() []client.Object {
-	return []client.Object{gpuFatalErrorPolicy(), allModesPolicy(), remediationPolicy(), dcgmDiagTestPolicy()}
+	return []client.Object{pipelinePolicy(gpuFatalErrorQuarantine()), dcgmDiagTestPolicy()}
 }
 
-// basicMatchPolicy is the QuarantinePolicy of basic-matching-configmap.yaml. Its rule cordons and taints a node for
-// each failure.
-func basicMatchPolicy() *v1alpha1.QuarantinePolicy {
-	return quarantinePolicy(v1alpha1.QuarantineRule{
-		Name:   basicMatchRule,
-		Match:  incidentMatch(failedTypes),
-		Cordon: true,
-		Taint:  &aggregatedNodeHealthTaint,
-	})
-}
-
-// gpuFatalErrorPolicy is the QuarantinePolicy of the GPU fatal error ruleset of fault-quarantine in the Tilt
-// environment of NVSentinel. Its rule only cordons a node for each failure.
-func gpuFatalErrorPolicy() *v1alpha1.QuarantinePolicy {
-	return quarantinePolicy(v1alpha1.QuarantineRule{
-		Name:   gpuFatalErrorRule,
-		Match:  incidentMatch(failedTypes),
-		Cordon: true,
-	})
-}
-
-func quarantinePolicy(rule v1alpha1.QuarantineRule) *v1alpha1.QuarantinePolicy {
-	return &v1alpha1.QuarantinePolicy{
+// pipelinePolicy returns the PipelinePolicy of the suite, with the quarantine rule, and the rules of the drain, of the
+// remediation and of the revalidation.
+func pipelinePolicy(quarantine v1alpha1.PipelineRule) *v1alpha1.PipelinePolicy {
+	return &v1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: policyName},
-		Spec:       v1alpha1.QuarantinePolicySpec{Rules: []v1alpha1.QuarantineRule{rule}},
+		Spec: v1alpha1.PipelinePolicySpec{Rules: []v1alpha1.PipelineRule{
+			quarantine, allModesDrain(), failedNodesRemediation(), postRebootRevalidation(),
+		}},
 	}
 }
 
-// allModesPolicy is the DrainPolicy of nd-all-modes.yaml: each namespace of the tests has its own mode. The drain does
+// basicMatchQuarantine is the rule of basic-matching-configmap.yaml. It cordons and taints a node for each failure.
+func basicMatchQuarantine() v1alpha1.PipelineRule {
+	return v1alpha1.PipelineRule{
+		Name:  basicMatchRule,
+		Match: incidentMatch(failedTypes),
+		Quarantine: &v1alpha1.QuarantineSection{
+			Enabled: true,
+			Cordon:  &v1alpha1.Cordon{},
+			Taint:   &aggregatedNodeHealthTaint,
+		},
+	}
+}
+
+// gpuFatalErrorQuarantine is the GPU fatal error ruleset of fault-quarantine in the Tilt environment of NVSentinel. It
+// only cordons a node for each failure.
+func gpuFatalErrorQuarantine() v1alpha1.PipelineRule {
+	return v1alpha1.PipelineRule{
+		Name:       gpuFatalErrorRule,
+		Match:      incidentMatch(failedTypes),
+		Quarantine: &v1alpha1.QuarantineSection{Enabled: true, Cordon: &v1alpha1.Cordon{}},
+	}
+}
+
+// allModesDrain is the drain rule of nd-all-modes.yaml: each namespace of the tests has its own mode. The drain does
 // not wait for the pods of the other namespaces, as for the system namespaces of NVSentinel.
-func allModesPolicy() *v1alpha1.DrainPolicy {
-	return &v1alpha1.DrainPolicy{
-		ObjectMeta: metav1.ObjectMeta{Name: policyName},
-		Spec: v1alpha1.DrainPolicySpec{Rules: []v1alpha1.DrainRule{{
-			Name: allModesRule,
-			Match: v1alpha1.Match{All: []v1alpha1.Rule{{
-				Kind:       v1alpha1.RuleKindNode,
-				Expression: "true",
-			}}},
-			PodPolicies: []v1alpha1.PodPolicy{
-				{Namespaces: []string{immediatePrefix + "-*"}, Mode: v1alpha1.DrainModeEvict},
-				{Namespaces: []string{allowCompletionPrefix + "-*"}, Mode: v1alpha1.DrainModeWaitForCompletion},
-				{
-					Namespaces: []string{deleteTimeoutPrefix + "-*"},
-					Mode:       v1alpha1.DrainModeDeleteAfterTimeout,
-					Timeout:    &metav1.Duration{Duration: deleteAfterTimeout},
-				},
-			},
+func allModesDrain() v1alpha1.PipelineRule {
+	return v1alpha1.PipelineRule{
+		Name: allModesRule,
+		Match: v1alpha1.Match{All: []v1alpha1.Rule{{
+			Kind:       v1alpha1.RuleKindNode,
+			Expression: "true",
 		}}},
-	}
-}
-
-// remediationPolicy is the RemediationPolicy of the suite. Its first rule remediates each failure, as fault-remediation
-// in the Tilt environment of NVSentinel. A remediation plugin refuses an action that it does not support. The second
-// rule is the validation rule set of basic-matching-configmap.yaml: a node that a failure reboots passes dcgmDiagTest.
-func remediationPolicy() *v1alpha1.RemediationPolicy {
-	return &v1alpha1.RemediationPolicy{
-		ObjectMeta: metav1.ObjectMeta{Name: policyName},
-		Spec: v1alpha1.RemediationPolicySpec{Rules: []v1alpha1.RemediationRule{
-			{Name: failedNodesRule, Match: incidentMatch(failedTypes)},
+		Drain: &v1alpha1.DrainSection{Enabled: true, Policies: []v1alpha1.PodPolicy{
+			{Namespaces: []string{immediatePrefix + "-*"}, Mode: v1alpha1.DrainModeEvict},
+			{Namespaces: []string{allowCompletionPrefix + "-*"}, Mode: v1alpha1.DrainModeWaitForCompletion},
 			{
-				Name: postRebootValidation,
-				Match: incidentMatch("incident.type == 'NodeFailed' && incident.impact.exists(i, " +
-					"i.recoveryLadder != null && i.recoveryLadder.exists(s, s.action == 'REBOOT'))"),
-				Tests: []v1alpha1.ValidationTestReference{{Name: dcgmDiagTest}},
+				Namespaces: []string{deleteTimeoutPrefix + "-*"},
+				Mode:       v1alpha1.DrainModeDeleteAfterTimeout,
+				Timeout:    &metav1.Duration{Duration: deleteAfterTimeout},
 			},
 		}},
+	}
+}
+
+// failedNodesRemediation is the remediation rule of the suite. It remediates each failure, as fault-remediation in the
+// Tilt environment of NVSentinel. A remediation plugin refuses an action that it does not support.
+func failedNodesRemediation() v1alpha1.PipelineRule {
+	return v1alpha1.PipelineRule{
+		Name:        failedNodesRule,
+		Match:       incidentMatch(failedTypes),
+		Remediation: &v1alpha1.RemediationSection{Enabled: true},
+	}
+}
+
+// postRebootRevalidation is the validation rule set of basic-matching-configmap.yaml: a node that a failure reboots
+// passes dcgmDiagTest. The failures of the other recovery actions match no revalidation section, so their nodes get no
+// validation.
+func postRebootRevalidation() v1alpha1.PipelineRule {
+	return v1alpha1.PipelineRule{
+		Name: postRebootValidation,
+		Match: incidentMatch("incident.type == 'NodeFailed' && incident.impact.exists(i, " +
+			"i.recoveryLadder != null && i.recoveryLadder.exists(s, s.action == 'REBOOT'))"),
+		Revalidation: &v1alpha1.RevalidationSection{
+			Enabled: true,
+			Tests:   []v1alpha1.ValidationTestReference{{Name: dcgmDiagTest}},
+		},
 	}
 }
 

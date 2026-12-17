@@ -1,7 +1,8 @@
 // Package evaluator decides the drain of a node and its next step, as the
-// DrainPolicies say. It ports the evaluator of node-drainer for the built-in
-// drain of the whole node or of the pods of the failed devices. It supports
-// the modes Evict, DeleteAfterTimeout and WaitForCompletion.
+// drain sections of the PipelinePolicies say. It ports the evaluator of
+// node-drainer for the built-in drain of the whole node or of the pods of the
+// failed devices. It supports the modes Evict, DeleteAfterTimeout and
+// WaitForCompletion.
 package evaluator
 
 import (
@@ -9,16 +10,16 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/informers"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ruleset"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 )
 
-// NodeDrainEvaluator decides the drain of a node with the rule sets of the DrainPolicies. It also gives the next step
-// of a drain that runs.
+// NodeDrainEvaluator decides the drain of a node with the drain sections of the PipelinePolicies. It also gives the
+// next step of a drain that runs.
 // NVSentinel: node-drainer/pkg/evaluator/types.go: NodeDrainEvaluator
 type NodeDrainEvaluator struct {
 	informers *informers.Informers
-	stopRules *ruleset.Evaluator[drainRuleSet]
-	ruleSets  map[string]drainRuleSet
+	policies  *pipelinepolicy.Policies
+	sections  *Sections
 }
 
 // DrainAction is the next step of a drain.
@@ -76,8 +77,8 @@ func (a DrainAction) String() string {
 	return "Unknown"
 }
 
-// Decision is the drain decision of a node: the rule set that decides it, and whether the drain stops. RuleSet is
-// empty when no rule set matches the node. It keeps only the rule set and the stop: the stage has only the built-in
+// Decision is the drain decision of a node: the rule that decides it, and whether the drain stops. RuleSet is empty
+// when no rule with a drain section matches. It keeps only the rule and the stop: the stage has only the built-in
 // drain, and the Incident gives the devices.
 // NVSentinel: data-models/protobufs/health_event.proto: DrainDecision
 type Decision struct {

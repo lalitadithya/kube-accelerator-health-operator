@@ -13,13 +13,13 @@ var _ = Describe("The revalidation controller", func() {
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestCreatedWhenEventDrained
 	// fault-quarantine reads a change stream, and the lifecycle-manager runs the request.
 	It("revalidates a node as the Incident and its ValidationRequest change", func(ctx SpecContext) {
-		tests := loadTests(ctx, testsRule("failed-nodes", incidentMatch("incident.type == 'NodeFailed'"), dcgmDiag))
+		policies := loadTests(ctx, testsRule("failed-nodes", incidentMatch("incident.type == 'NodeFailed'"), dcgmDiag))
 		name := uniqueName("node")
 		createNode(ctx, name, nil)
 		createIncident(ctx, name, rebootFailure(name)...)
 		quarantine(ctx, name)
 
-		startManager(tests)
+		startManager(policies)
 
 		Eventually(ctx, func() []string { return keptTests(ctx, name) }).Should(Equal([]string{dcgmDiag}))
 

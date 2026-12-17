@@ -1,10 +1,10 @@
-# The revalidation controller reads the tests of the RemediationPolicies when it
-# starts. It watches the Incidents and the ValidationRequests, and reads the
-# Nodes. It creates the ValidationRequests that revalidate the nodes, and
-# creates a request that is gone again. It records each revalidation in the
-# status of the Incident. Its replicas elect a leader with a Lease in their
-# namespace. The names of the cluster-scoped objects start with the namespace,
-# so that they do not conflict with the names of other components.
+# The revalidation controller reads the PipelinePolicies when it starts. It
+# watches the Incidents and the ValidationRequests, and reads the Nodes. It
+# creates the ValidationRequests that revalidate the nodes, and creates a
+# request that is gone again. It records each revalidation in the status of
+# the Incident. Its replicas elect a leader with a Lease in their namespace.
+# The names of the cluster-scoped objects start with the namespace, so that
+# they do not conflict with the names of other components.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -28,11 +28,11 @@ rules:
       - get
       - list
       - watch
-  # The tests of the rules, read once with a list.
+  # The revalidation sections of the rules, read once with a list.
   - apiGroups:
       - accelerator-health.node.x-k8s.io
     resources:
-      - remediationpolicies
+      - pipelinepolicies
     verbs:
       - list
   # The revalidation section of the status, with server-side apply.

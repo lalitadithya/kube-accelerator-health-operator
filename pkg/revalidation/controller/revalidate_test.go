@@ -104,7 +104,7 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 	)
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestCreatedWhenEventDrained
-	// The stage runs the tests of every failure in one ValidationRequest.
+	// The stage runs all the tests that it kept in one ValidationRequest.
 	It("waits until every failure is resolved, then runs each test that the stage kept", func(ctx SpecContext) {
 		r := revalidating(ctx)
 		name := uniqueName("node")
@@ -133,19 +133,21 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestSkippedWhenNoRuleSetMatches
-	It("records Stopped, with no ValidationRequest, when no rule with tests matched a failure", func(ctx SpecContext) {
-		r := revalidating(ctx)
-		name := drainedNode(ctx, rebootFailure)
+	It("records Stopped, with no ValidationRequest, when no rule with a revalidation section matched a failure",
+		func(ctx SpecContext) {
+			r := revalidating(ctx)
+			name := drainedNode(ctx, rebootFailure)
 
-		resolveAll(ctx, name)
-		pass(ctx, r, name)
+			resolveAll(ctx, name)
+			pass(ctx, r, name)
 
-		incident := getIncident(ctx, name)
-		Expect(conditionOf(incident, v1alpha1.ConditionRevalidated)).To(beCondition(metav1.ConditionFalse,
-			v1alpha1.ReasonStopped, "No rule of the RemediationPolicies with tests matched a failure of the quarantine"))
-		Expect(incident.Status.Revalidation).To(BeNil())
-		Expect(validationRequestsOf(ctx, name)).To(BeEmpty())
-	})
+			incident := getIncident(ctx, name)
+			Expect(conditionOf(incident, v1alpha1.ConditionRevalidated)).To(beCondition(metav1.ConditionFalse,
+				v1alpha1.ReasonStopped, "No rule of the PipelinePolicies with a revalidation section matched a "+
+					"failure of the quarantine: the node gets no validation"))
+			Expect(incident.Status.Revalidation).To(BeNil())
+			Expect(validationRequestsOf(ctx, name)).To(BeEmpty())
+		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_PartialDrain_NeverCreatesValidationRequest
 	It("records Stopped, with no ValidationRequest, after a drain of one GPU", func(ctx SpecContext) {
@@ -163,7 +165,8 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 		incident := getIncident(ctx, name)
 		Expect(conditionOf(incident, v1alpha1.ConditionRevalidated)).To(beCondition(metav1.ConditionFalse,
 			v1alpha1.ReasonStopped, "The drain moved only the pods of GPU GPU-3: the node gets no validation"))
-		Expect(incident.Status.Revalidation).To(Equal(&v1alpha1.RevalidationStatus{Tests: []string{dcgmDiag}}))
+		Expect(incident.Status.Revalidation).To(Equal(&v1alpha1.RevalidationStatus{RuleSet: keptRule,
+			Tests: []string{dcgmDiag}}))
 
 		pass(ctx, r, name)
 
@@ -313,7 +316,7 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 			stage.RequestName(name), []string{dcgmDiag})
 		Expect(err).NotTo(HaveOccurred())
 
-		pass(ctx, newReconciler(r.tests), name)
+		pass(ctx, newReconciler(r.policies), name)
 
 		Expect(expectRevalidating(ctx, name, dcgmDiag).UID).To(Equal(created.UID))
 	})

@@ -16,18 +16,18 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
-// cordonPolicy is a QuarantinePolicy whose rule cordons the node of each failure with the default reason of the
-// tests. The other stages have no policy, so the release comes at once after the end of the failures.
-func cordonPolicy() *v1alpha1.QuarantinePolicy {
-	return &v1alpha1.QuarantinePolicy{
+// cordonPolicy is a PipelinePolicy whose rule cordons the node of each failure with the default reason of the tests.
+// The rule has no section of the other stages, so the release comes at once after the end of the failures.
+func cordonPolicy() *v1alpha1.PipelinePolicy {
+	return &v1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "e2e-router-ttl"},
-		Spec: v1alpha1.QuarantinePolicySpec{Rules: []v1alpha1.QuarantineRule{{
+		Spec: v1alpha1.PipelinePolicySpec{Rules: []v1alpha1.PipelineRule{{
 			Name: "cordon",
 			Match: v1alpha1.Match{All: []v1alpha1.Rule{{
 				Kind:       v1alpha1.RuleKindIncident,
 				Expression: "incident.impact.exists(i, '" + framework.DefaultReason + "' in i.reasons)",
 			}}},
-			Cordon: true,
+			Quarantine: &v1alpha1.QuarantineSection{Enabled: true, Cordon: &v1alpha1.Cordon{}},
 		}}},
 	}
 }

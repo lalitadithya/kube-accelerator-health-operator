@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"sync"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/resourceversion"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -35,6 +38,13 @@ const (
 type kubernetesStore struct {
 	cache  cache.Cache
 	client client.Client
+
+	// written holds, by Incident name, the Incident that the last write of the store returned. Get returns it while
+	// the cache holds an older version of the same Incident.
+	//
+	// Known limit: an entry stays until Get finds the write or a later version in the cache, or finds no Incident.
+	// Each change of an Incident queues a pass of the stage, so the next Get comes soon after the cache has the write.
+	written sync.Map
 }
 
 // NewKubernetesStore returns an IncidentStore that reads the Incident objects through c, the cache of the manager of
@@ -50,13 +60,18 @@ func (s *kubernetesStore) Source() source.Source {
 	return source.Kind(s.cache, &v1alpha1.Incident{}, &handler.TypedEnqueueRequestForObject[*v1alpha1.Incident]{})
 }
 
-// Get reads the Incident from the cache.
+// Get reads the Incident from the cache. While the cache holds an older version of the Incident that the store wrote
+// last, Get returns the reply of that write. So a pass never decides on a state older than the last write of its
+// stage. The write of another controller can queue the pass before the cache has the write of the stage.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.View
 func (s *kubernetesStore) Get(ctx context.Context, name string) (*v1alpha1.Incident, error) {
+	entry, kept := s.written.Load(name)
 	incident := &v1alpha1.Incident{}
 
 	err := s.cache.Get(ctx, client.ObjectKey{Name: name}, incident)
 	if apierrors.IsNotFound(err) {
+		s.written.Delete(name)
+
 		return nil, nil
 	}
 
@@ -64,7 +79,39 @@ func (s *kubernetesStore) Get(ctx context.Context, name string) (*v1alpha1.Incid
 		return nil, err
 	}
 
+	if kept {
+		if reply := entry.(*v1alpha1.Incident); reply.UID == incident.UID &&
+			newer(reply.ResourceVersion, incident.ResourceVersion) {
+			return reply.DeepCopy(), nil
+		}
+
+		s.written.CompareAndDelete(name, entry)
+	}
+
 	return incident, nil
+}
+
+// newer reports whether resourceVersion a is newer than resourceVersion b. It returns false when a version is not a
+// well-formed number, so Get then reads the cache.
+// NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: newer
+func newer(a, b string) bool {
+	c, err := resourceversion.CompareResourceVersion(a, b)
+
+	return err == nil && c > 0
+}
+
+// remember keeps reply, the Incident that a write of the store returned, for Get.
+// NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.writeSection
+func (s *kubernetesStore) remember(reply *unstructured.Unstructured) error {
+	incident := &v1alpha1.Incident{}
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(reply.Object, incident); err != nil {
+		return fmt.Errorf("failed to read the reply of the write of Incident %s: %w", reply.GetName(), err)
+	}
+
+	incident.SetManagedFields(nil)
+	s.written.Store(incident.Name, incident)
+
+	return nil
 }
 
 // RecordQuarantine applies the quarantine section and the condition Quarantined to the status of the Incident, with
@@ -129,11 +176,16 @@ func (s *kubernetesStore) SetQuarantineFinalizer(ctx context.Context, incident *
 		}
 	}
 
-	if err != nil || present || !slices.Contains(apply.GetFinalizers(), v1alpha1.QuarantineFinalizer) {
+	if err != nil {
 		return err
 	}
 
-	return s.removeFinalizerOfAnotherManager(ctx, apply)
+	if !present && slices.Contains(apply.GetFinalizers(), v1alpha1.QuarantineFinalizer) {
+		return s.removeFinalizerOfAnotherManager(ctx, apply)
+	}
+
+	// The client writes the reply of the API server into apply.
+	return s.remember(apply)
 }
 
 // removeFinalizerOfAnotherManager removes the finalizer of the stage from applied, the Incident that the apply
@@ -153,8 +205,17 @@ func (s *kubernetesStore) removeFinalizerOfAnotherManager(ctx context.Context,
 		return fmt.Errorf("failed to build the finalizer patch of Incident %s: %w", applied.GetName(), err)
 	}
 
-	return s.client.Patch(ctx, &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: applied.GetName()}},
-		client.RawPatch(types.MergePatchType, patch), client.FieldOwner(quarantineFieldOwner))
+	patched := &unstructured.Unstructured{}
+	patched.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("Incident"))
+	patched.SetName(applied.GetName())
+
+	err = s.client.Patch(ctx, patched, client.RawPatch(types.MergePatchType, patch),
+		client.FieldOwner(quarantineFieldOwner))
+	if err != nil {
+		return err
+	}
+
+	return s.remember(patched)
 }
 
 // gone reports whether the Incident is gone, or the API server has another Incident with its name.
@@ -185,9 +246,14 @@ func (s *kubernetesStore) applyStatus(
 		section.Conditions = []metav1.Condition{condition}
 	}
 
-	if err := kubeclient.ApplyStatus(ctx, s.client, incident, section, fieldOwner, false); err != nil {
+	reply, err := kubeclient.ApplyStatus(ctx, s.client, incident, section, fieldOwner, false)
+	if err != nil {
 		return fmt.Errorf("failed to record the status of the %s stage in Incident %s: %w", fieldOwner, incident.Name,
 			err)
+	}
+
+	if err := s.remember(reply); err != nil {
+		return err
 	}
 
 	keysAndValues := []any{"node", incident.Name, "stage", fieldOwner}

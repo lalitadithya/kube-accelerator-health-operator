@@ -34,9 +34,10 @@ var _ = Describe("A partial drain", Ordered, func() {
 	BeforeAll(func(ctx SpecContext) {
 		namespace = f.CreateNamespace(ctx, prefix, nil)
 
-		// No RemediationPolicy: NVSentinel scales fault-remediation to 0 here, so that it does not remediate the GPU.
-		f.UsePolicies(ctx, policyControllers, quarantinePolicy(nil),
-			drainPolicy(drainRule(podPolicy(v1alpha1.DrainModeEvict, prefix+"-*"))))
+		// No rule has a remediation section: NVSentinel scales fault-remediation to 0 here, so that it does not
+		// remediate the GPU.
+		f.UsePolicies(ctx, policyControllers,
+			drainerPolicy(quarantineRule(nil), drainRule(podPolicy(v1alpha1.DrainModeEvict, prefix+"-*"))))
 
 		node = selectNode(ctx, framework.Real)
 
@@ -67,12 +68,12 @@ var _ = Describe("A partial drain", Ordered, func() {
 		condition := f.WaitForCondition(ctx, node, v1alpha1.ConditionDrained, metav1.ConditionTrue,
 			v1alpha1.ReasonSucceeded)
 		Expect(condition.Message).To(Equal("Drained the pods of " + framework.GPU + " " + failedGPU +
-			" with the rule set " + drainRuleSet))
+			" with the rule " + drainRuleSet))
 
 		f.ConsistentlyPodsExist(ctx, namespace, otherPods)
 
-		// No rule of a RemediationPolicy matches, so the remediation stops. The next spec then needs the later failure
-		// to remediate the GPU, as NVSentinel needs the second event after it scales fault-remediation up.
+		// No rule with a remediation section matches, so the remediation stops. The next spec then needs the later
+		// failure to remediate the GPU, as NVSentinel needs the second event after it scales fault-remediation up.
 		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionFalse, v1alpha1.ReasonStopped)
 
 		drain = drainOf(ctx, node)
@@ -82,6 +83,8 @@ var _ = Describe("A partial drain", Ordered, func() {
 	// The condition Remediated replaces the sequence of the state label of NVSentinel, from placeholder to
 	// remediation-succeeded.
 	It("does not drain again for a later failure of the GPU, and the GPU gets its remediation", func(ctx SpecContext) {
+		// A second policy adds the remediation. The quarantine stage and the drainer do not restart, and keep the
+		// policy of the container.
 		f.UsePolicies(ctx, []string{framework.Remediation, framework.Revalidation}, remediationPolicy())
 
 		// The router does not change the Incident for a report that has nothing new. So the later failure of the GPU

@@ -139,5 +139,6 @@ func stoppedByRule(ctx context.Context, _ *Reconciler, name string) {
 	r := newReconciler(policies)
 	pass(ctx, r, name)
 	pass(ctx, r, name)
-	Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonStopped, "Stopped by"))
+	Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonStopped,
+		"turns the remediation off"))
 }

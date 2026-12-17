@@ -14,9 +14,8 @@ import (
 )
 
 // TestRuleSet runs the specs of the package on an API server with the CRDs of the chart. The rule sets of the stages
-// are the rules of the QuarantinePolicies, the DrainPolicies and the RemediationPolicies. The API server checks their
-// shape, as Validate of the ruleset package of NVSentinel checks the TOML configuration. Compile then checks the CEL of
-// their rules.
+// are the rules of the PipelinePolicies. The API server checks their shape, as Validate of the ruleset package of
+// NVSentinel checks the TOML configuration. Compile then checks the CEL of their rules.
 func TestRuleSet(t *testing.T) {
 	RegisterFailHandler(g.Fail)
 	g.RunSpecs(t, "Rule Set Suite")

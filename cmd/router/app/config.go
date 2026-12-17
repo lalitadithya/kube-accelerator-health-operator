@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -17,11 +18,12 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/router/app/options"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/router/nodeconditions"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/router/server"
 )
 
-// gracefulShutdownTimeout is the longest wait for the reconciles of the TTL
-// controller in flight at shutdown. The termination grace period of the pod
+// gracefulShutdownTimeout is the longest wait for the reconciles of the
+// controllers in flight at shutdown. The termination grace period of the pod
 // must be longer.
 const gracefulShutdownTimeout = 20 * time.Second
 
@@ -34,8 +36,8 @@ type Config struct {
 	// Client writes the Incidents. It reads the API server, with no cache.
 	Client client.Client
 
-	// Manager runs the TTL controller and the leader election. Only the
-	// replica that leads runs the controller.
+	// Manager runs the controllers and the leader election. Only the replica
+	// that leads runs the controllers.
 	Manager ctrl.Manager
 }
 
@@ -71,8 +73,8 @@ func (c *Config) Complete() (CompletedConfig, error) {
 
 // NewConfig creates the resources of the router, but runs none of them. It
 // binds the listener, loads the TLS certificate, and creates the client of the
-// API server. It also creates the manager of the TTL controller, with its
-// cache and its leader election. The manager runs with the gRPC server: an
+// API server. It also creates the manager of the controllers, with its cache
+// and its leader election. The manager runs with the gRPC server: an
 // error of either stops the router. The manager serves no metrics and no
 // health endpoints. The probes of the router check the gRPC port.
 func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, error) {
@@ -113,8 +115,8 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 	return c, nil
 }
 
-// newManager returns the manager of the TTL controller. Its replicas elect a
-// leader, and only the leader runs the controller.
+// newManager returns the manager of the controllers. Its replicas elect a
+// leader, and only the leader runs the controllers.
 func newManager(restConfig *rest.Config, scheme *runtime.Scheme, opts options.CompletedOptions) (ctrl.Manager,
 	error) {
 	leaderElection := opts.LeaderElection
@@ -123,8 +125,14 @@ func newManager(restConfig *rest.Config, scheme *runtime.Scheme, opts options.Co
 	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
 		Scheme: scheme,
 		// Only the API server reads the managed fields, so the informers drop
-		// them.
-		Cache:                      cache.Options{DefaultTransform: cache.TransformStripManagedFields()},
+		// them. The Nodes keep only what the node condition controller reads
+		// (see [nodeconditions.TransformNode]).
+		Cache: cache.Options{
+			DefaultTransform: cache.TransformStripManagedFields(),
+			ByObject: map[client.Object]cache.ByObject{
+				&corev1.Node{}: {Transform: nodeconditions.TransformNode},
+			},
+		},
 		Metrics:                    metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress:     "0",
 		LeaderElection:             leaderElection.LeaderElect,

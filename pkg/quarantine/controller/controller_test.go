@@ -33,8 +33,8 @@ var _ = Describe("The controller", func() {
 		func(ctx context.Context) {
 			name := uniqueName("before-start")
 			rule := xidRule("nvlink-failure", fatalCheckMatch("GpuNvlinkWatch"))
-			rule.Label = &v1alpha1.QuarantineLabel{Key: faultLabelKey, Value: "nvlink"}
-			createPolicies(ctx, quarantinePolicy(uniqueName("gpu"), rule))
+			rule.Quarantine.Label = &v1alpha1.QuarantineLabel{Key: faultLabelKey, Value: "nvlink"}
+			createPolicies(ctx, pipelinePolicy(uniqueName("gpu"), rule))
 			createNode(ctx, name)
 			createIncident(ctx, name, checkFailure("GpuNvlinkWatch", "gpu-0", true))
 
@@ -56,7 +56,7 @@ var _ = Describe("The controller", func() {
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_MultipleNodesSimultaneous
 	It("quarantines the nodes of Incidents that open together", func(ctx context.Context) {
-		createPolicies(ctx, quarantinePolicy(uniqueName("gpu"),
+		createPolicies(ctx, pipelinePolicy(uniqueName("gpu"),
 			withPriority(xidRule("gpu-xid-critical-errors", fatalCheckMatch("GpuXidError")), 10)))
 		runController()
 
@@ -80,9 +80,10 @@ var _ = Describe("The controller", func() {
 	// ValidationRequests; the quarantine reads only the condition Revalidated since the controllers were split (one role per controller).
 	PIt("releases a node when the last unfinished ValidationRequest of the node succeeds", func(ctx context.Context) {
 		name := uniqueName("released-by-request")
-		createPolicies(ctx,
-			quarantinePolicy(uniqueName("gpu"), xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError"))),
-			remediationPolicy(uniqueName("gpu"), testsRule("dcgm-diag", checkMatch("GpuXidError"), "dcgm-diag-test")))
+		rule := xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError"))
+		rule.Revalidation = &v1alpha1.RevalidationSection{Enabled: true,
+			Tests: []v1alpha1.ValidationTestReference{{Name: "dcgm-diag-test"}}}
+		createPolicies(ctx, pipelinePolicy(uniqueName("gpu"), rule))
 		runController()
 		createNode(ctx, name)
 		failure := checkFailure("GpuXidError", "gpu-0", true)

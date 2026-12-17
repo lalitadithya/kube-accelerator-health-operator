@@ -38,6 +38,10 @@ const restartAnnotation = "kubectl.kubernetes.io/restartedAt"
 // is the change of a ConfigMap and the restart of a Deployment in the tests of NVSentinel. After the spec, or after
 // the container of an Ordered container, DeferCleanup deletes the policies. The next [Framework.UsePolicies]
 // restarts the controllers again.
+//
+// Each pipeline controller reads all the PipelinePolicies, but only the section of its own stage. Thus a spec
+// restarts only the controllers of the sections that it needs. A controller that does not restart keeps the rules of
+// its last start. The sections of the other stages do not change what it does.
 func (f *Framework) UsePolicies(ctx context.Context, controllers []string, policies ...client.Object) {
 	ginkgo.GinkgoHelper()
 
@@ -51,8 +55,8 @@ func (f *Framework) UsePolicies(ctx context.Context, controllers []string, polic
 }
 
 // ApplyPolicies creates or updates the policies with server-side apply, and adds the label [PolicyLabel]. A policy is
-// any object of the API types of this repository, such as a QuarantinePolicy or a ValidationTest. The status of a
-// policy is not applied.
+// any object of the API types of this repository, such as a PipelinePolicy or a ValidationTest. The status of a policy
+// is not applied.
 func (f *Framework) ApplyPolicies(ctx context.Context, policies ...client.Object) error {
 	for _, policy := range policies {
 		gvk, err := f.Client.GroupVersionKindFor(policy)
@@ -109,8 +113,7 @@ func (f *Framework) DeletePolicies(ctx context.Context, policies ...client.Objec
 // [PolicyLabel].
 func (f *Framework) Policies(ctx context.Context, tests bool) ([]string, error) {
 	lists := []client.ObjectList{
-		&v1alpha1.QuarantinePolicyList{}, &v1alpha1.DrainPolicyList{}, &v1alpha1.RemediationPolicyList{},
-		&v1alpha1.ValidationTestList{}, &v1alpha1.LifecyclePolicyList{},
+		&v1alpha1.PipelinePolicyList{}, &v1alpha1.ValidationTestList{}, &v1alpha1.LifecyclePolicyList{},
 	}
 
 	var found []string
@@ -147,8 +150,7 @@ func (f *Framework) DeleteTestPolicies(ctx context.Context) error {
 	selector := client.MatchingLabels{PolicyLabel: PolicyLabelValue}
 
 	for _, obj := range []client.Object{
-		&v1alpha1.QuarantinePolicy{}, &v1alpha1.DrainPolicy{}, &v1alpha1.RemediationPolicy{},
-		&v1alpha1.ValidationTest{}, &v1alpha1.LifecyclePolicy{},
+		&v1alpha1.PipelinePolicy{}, &v1alpha1.ValidationTest{}, &v1alpha1.LifecyclePolicy{},
 	} {
 		if err := f.Client.DeleteAllOf(ctx, obj, selector); err != nil {
 			return fmt.Errorf("delete the policies of the tests: %w", err)

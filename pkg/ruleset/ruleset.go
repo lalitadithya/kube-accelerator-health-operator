@@ -1,13 +1,15 @@
-// Package ruleset holds the rule set schema that the quarantine, the drain and
-// the remediation stages share. It ports the ruleset package of NVSentinel.
+// Package ruleset is the core of the rules of the policies: it compiles them,
+// and selects the rule that matches. It ports the ruleset package of
+// NVSentinel.
 //
 // A rule set is a named list of conditions and an outcome. The outcome says
-// what the stage does when the conditions match. The common fields are name,
-// priority, and match. A stage wraps its own rule type, and gives [Compile]
-// the common fields through [Entry].
+// what a stage does when the conditions match. The common fields are name,
+// priority, and match. A caller wraps its own rule type, and gives [Compile]
+// the common fields through [Entry]. The package pipelinepolicy wraps the
+// rules of the PipelinePolicies. The rules of the LifecyclePolicies have the
+// same common fields.
 //
-// [Evaluator.Evaluate] selects the rule set that applies to one decision, and
-// [Evaluator.Matching] selects every rule set that matches.
+// [Evaluator.First] selects the rule set that applies to one decision.
 package ruleset
 
 import (

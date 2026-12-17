@@ -63,8 +63,8 @@ k8s_resource(
     new_name='crds',
     objects=[
         '%s.accelerator-health.node.x-k8s.io:customresourcedefinition' % plural
-        for plural in ['incidents', 'quarantinepolicies', 'drainpolicies', 'drainrequests', 'remediationpolicies',
-                       'remediationrequests', 'validationtests', 'validationrequests', 'lifecyclepolicies']
+        for plural in ['incidents', 'pipelinepolicies', 'drainrequests', 'remediationrequests', 'validationtests',
+                       'validationrequests', 'lifecyclepolicies']
     ],
 )
 

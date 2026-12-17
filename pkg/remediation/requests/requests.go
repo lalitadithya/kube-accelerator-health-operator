@@ -120,7 +120,7 @@ func findConditionStatus(conditions []metav1.Condition, completeConditionType st
 	return "", nil
 }
 
-// Create creates the RemediationRequest named name of action on target, with the parameters of the rule set, with a
+// Create creates the RemediationRequest named name of action on target, with the parameters of the rule, with a
 // server-side apply. The Incident controls the request: the request goes with the Incident, and a change of the request
 // queues the Incident. A request with the name that the Incident controls counts as created, with its creation time.
 // When another object holds the name, Create returns an error that [kubeclient.IsCollision] reports.

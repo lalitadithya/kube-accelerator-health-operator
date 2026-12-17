@@ -28,6 +28,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/informers"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 )
 
 // gracefulShutdownTimeout is the longest wait for the reconciles in flight at
@@ -49,8 +50,8 @@ type Config struct {
 	// Informers read the pods and the nodes, and evict and delete the pods.
 	Informers *informers.Informers
 
-	// Evaluator decides the drains with the DrainPolicies. The drainer reads
-	// them once, at the start.
+	// Evaluator decides the drains with the PipelinePolicies. The drainer
+	// reads them once, at the start.
 	Evaluator *evaluator.NodeDrainEvaluator
 }
 
@@ -91,10 +92,10 @@ func (c *Config) Complete() (CompletedConfig, error) {
 // NewConfig creates the resources of the drainer, but runs none of them. They
 // are the manager, with its client, its cache and its endpoints, and the store
 // of the Incidents. They also include the informers and the evaluator of the
-// drains. It reads the DrainPolicies once. It fails when a rule does not
+// drains. It reads the PipelinePolicies once. It fails when a rule does not
 // compile, as node-drainer of NVSentinel does with its configuration. The
 // policies come before the manager, because the caches keep only the fields
-// that the policies read.
+// that the drain sections read.
 // NVSentinel: node-drainer/pkg/initializer/init.go: initializeKubeComponents
 func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, error) {
 	restConfig, err := restConfig(opts.Kubeconfig)
@@ -115,7 +116,7 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 		return nil, fmt.Errorf("failed to create the client of the API server: %w", err)
 	}
 
-	policies, err := evaluator.LoadPolicies(ctx, reader)
+	policies, sections, err := loadPolicies(ctx, reader)
 	if err != nil {
 		return nil, err
 	}
@@ -125,7 +126,7 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 		return nil, err
 	}
 
-	mgr, err := newManager(restConfig, scheme, opts, policies)
+	mgr, err := newManager(restConfig, scheme, opts, sections)
 	if err != nil {
 		return nil, err
 	}
@@ -158,14 +159,33 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 		Manager:   mgr,
 		Store:     datastore.NewKubernetesStore(mgr.GetCache(), mgr.GetClient()),
 		Informers: podInformers,
-		Evaluator: evaluator.NewNodeDrainEvaluator(policies, podInformers),
+		Evaluator: evaluator.NewNodeDrainEvaluator(policies, sections, podInformers),
 	}, nil
+}
+
+// loadPolicies reads the PipelinePolicies, and compiles the pod policies of
+// their drain sections. It fails when a rule does not compile, or uses a
+// feature that the drainer does not support yet.
+// NVSentinel: node-drainer/pkg/initializer/init.go: loadConfigurations
+func loadPolicies(ctx context.Context, reader client.Reader) (*pipelinepolicy.Policies, *evaluator.Sections,
+	error) {
+	policies, err := pipelinepolicy.Load(ctx, reader)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	sections, err := evaluator.CompileSections(ctx, policies)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return policies, sections, nil
 }
 
 // newManager creates the manager and its health and readiness checks.
 func newManager(restConfig *rest.Config, scheme *runtime.Scheme, opts options.CompletedOptions,
-	policies *evaluator.Policies) (ctrl.Manager, error) {
-	nodeFields := policies.NodeFields()
+	sections *evaluator.Sections) (ctrl.Manager, error) {
+	nodeFields := sections.NodeFields()
 	leaderElection := opts.LeaderElection
 	shutdownTimeout := gracefulShutdownTimeout
 
@@ -176,7 +196,7 @@ func newManager(restConfig *rest.Config, scheme *runtime.Scheme, opts options.Co
 		Cache: cache.Options{
 			DefaultTransform: cache.TransformStripManagedFields(),
 			ByObject: map[client.Object]cache.ByObject{
-				&corev1.Pod{}:               {Transform: informers.PodTransform(policies.PodLabelKeys()...)},
+				&corev1.Pod{}:               {Transform: informers.PodTransform(sections.PodLabelKeys()...)},
 				&corev1.Node{}:              {Transform: informers.NodeTransform(nodeFields)},
 				&resourcev1.ResourceClaim{}: {Transform: informers.ResourceClaimTransform},
 			},

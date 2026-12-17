@@ -1,6 +1,6 @@
-// Package controller is the controller of the quarantine stage. It applies the QuarantinePolicies to the nodes of the
-// open Incidents, so that the nodes get no new workloads. It records each quarantine in the status of its Incident. It
-// ports fault-quarantine of NVSentinel in Kubernetes mode.
+// Package controller is the controller of the quarantine stage. It applies the quarantine sections of the
+// PipelinePolicies to the nodes of the open Incidents, so that the nodes get no new workloads. It records each
+// quarantine in the status of its Incident. It ports fault-quarantine of NVSentinel in Kubernetes mode.
 package controller
 
 import (
@@ -22,7 +22,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ruleset"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
@@ -33,20 +33,20 @@ const Name = "quarantine"
 type Reconciler struct {
 	store    datastore.IncidentStore
 	nodes    *nodeClient
-	ruleSets *ruleset.Evaluator[quarantineRuleSet]
-	breakers []namedBreaker
+	policies *pipelinepolicy.Policies
+	breakers CircuitBreakers
 }
 
 // NewReconciler returns a Reconciler for the Incidents of store. It reads the Nodes from reader, the cache of the
-// manager, and from the API server with nodes where the cache can lag. It patches the Nodes with nodes, and applies
-// the rule sets of policies.
+// manager, and from the API server with nodes where the cache can lag. It patches the Nodes with nodes. It applies the
+// quarantine sections of policies, and the circuit breakers stop it.
 func NewReconciler(store datastore.IncidentStore, reader client.Reader, nodes typedcorev1.NodeInterface,
-	policies *Policies) *Reconciler {
+	policies *pipelinepolicy.Policies, breakers CircuitBreakers) *Reconciler {
 	return &Reconciler{
 		store:    store,
 		nodes:    &nodeClient{nodes: nodes, cache: reader, nodePatcher: kubeclient.NodePatcher{FieldManager: Name}},
-		ruleSets: policies.ruleSets,
-		breakers: policies.breakers,
+		policies: policies,
+		breakers: breakers,
 	}
 }
 
@@ -54,7 +54,7 @@ func NewReconciler(store datastore.IncidentStore, reader client.Reader, nodes ty
 // controller works the same with each store. Each write of the status queues the next pass, and so does the condition
 // Revalidated, which allows the release. A new Node can need a quarantine. A Node that lost a part of a quarantine
 // needs a repair. A deleted Node lets a deleted Incident go. These Node events queue the Incident of the node. The
-// controller reads the QuarantinePolicies only when it starts.
+// controller reads the PipelinePolicies only when it starts.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.setupNodeTriggers
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
@@ -127,8 +127,8 @@ func recordChanged(incident *v1alpha1.Incident, decision *v1alpha1.QuarantineSta
 }
 
 // persistFinalizer writes the finalizer of the stage that step 1 decided. It adds the finalizer before the first
-// change of the Node, and removes it when no quarantine holds the node. Only the quarantine stage changes objects that
-// it did not create, so only it has a finalizer and this write.
+// change of the Node, and removes it when no quarantine holds the node. The stage changes objects that it did not
+// create, so it has a finalizer and this write.
 func (r *Reconciler) persistFinalizer(ctx context.Context, incident *v1alpha1.Incident, finalizer bool) error {
 	action, done := "add the finalizer to", "Added the finalizer before the quarantine of the node"
 	if !finalizer {

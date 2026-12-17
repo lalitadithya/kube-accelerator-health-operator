@@ -13,7 +13,8 @@ import (
 )
 
 // The specs of the tests that the stage keeps while the quarantine holds the node. They replace the validation
-// annotation of fault-quarantine.
+// annotation of fault-quarantine. fault-quarantine keeps the tests of every rule that matches a failure. Here the rule
+// with the highest priority that has a revalidation section decides, and its decision stays.
 
 // nodeWithLabel changes the Node named name: it gets the label key=value.
 func nodeWithLabel(ctx context.Context, name, key, value string) {
@@ -24,40 +25,143 @@ func nodeWithLabel(ctx context.Context, name, key, value string) {
 	Expect(env.Client.Update(ctx, node)).To(Succeed())
 }
 
+// quarantinedNode creates a Node, and its Incident with entries, quarantined: the Incident whose tests the stage
+// decides.
+func quarantinedNode(ctx context.Context, entries ...v1alpha1.IncidentEntry) string {
+	name := uniqueName("node")
+	createNode(ctx, name, nil)
+	createIncident(ctx, name, entries...)
+	quarantine(ctx, name)
+
+	return name
+}
+
 var _ = Describe("The tests of a node", func() {
+	xid, memory := checkFailure("GpuXidError", "GPU-0"), checkFailure("GpuMemoryError", "GPU-1")
+
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestCreatedWhenEventDrained
-	It("are the tests of each rule that matches an open failure, each once, and stay after the failure ends",
+	// fault-quarantine keeps the tests of each rule that matches. Here the first rule of equal priorities decides, and
+	// the tests of the other rules do not run.
+	It("are the tests of the first rule that matches an open failure, and stay after the failure ends",
 		func(ctx SpecContext) {
-			r := newReconciler(loadTests(ctx,
+			policy := uniqueName("policy")
+			r := newReconciler(loadPolicies(ctx, policy,
 				testsRule("dcgm-diag", checkMatch("GpuXidError"), dcgmDiag),
 				testsRule("dcgm-and-nccl", checkMatch("GpuXidError"), dcgmDiag, ncclTest),
 				testsRule("dcgm-diag-memory", checkMatch("GpuMemoryError"), dcgmDiag)))
-			name := uniqueName("node")
-			createNode(ctx, name, nil)
-			xid, memory := checkFailure("GpuXidError", "GPU-0"), checkFailure("GpuMemoryError", "GPU-1")
-			createIncident(ctx, name, xid)
-			quarantine(ctx, name)
+			name := quarantinedNode(ctx, xid)
 			pass(ctx, r, name)
 			setEntries(ctx, name, xid, memory)
 			pass(ctx, r, name)
 
-			Expect(keptTests(ctx, name)).To(Equal([]string{dcgmDiag, ncclTest}))
+			Expect(keptTests(ctx, name)).To(Equal([]string{dcgmDiag}))
+			Expect(keptRuleSet(ctx, name)).To(Equal(v1alpha1.RuleSetName(policy, "dcgm-diag")))
 			Expect(revalidatedOf(ctx, name)).To(BeNil(), "the revalidation has not started")
 
 			// A test stays after its failure ends.
 			setEntries(ctx, name, resolved(xid), memory)
 			pass(ctx, r, name)
 
-			Expect(keptTests(ctx, name)).To(Equal([]string{dcgmDiag, ncclTest}))
+			Expect(keptTests(ctx, name)).To(Equal([]string{dcgmDiag}))
+			Expect(keptRuleSet(ctx, name)).To(Equal(v1alpha1.RuleSetName(policy, "dcgm-diag")))
 		})
 
+	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestCreatedWhenEventDrained
+	It("are only the tests of the rule with the highest priority when two failures match two rules",
+		func(ctx SpecContext) {
+			policy := uniqueName("policy")
+			r := newReconciler(loadPolicies(ctx, policy,
+				testsRule("memory", checkMatch("GpuMemoryError"), dcgmDiag),
+				withPriority(testsRule("xid", checkMatch("GpuXidError"), ncclTest, dcgmDiag), 10)))
+			name := quarantinedNode(ctx, memory, xid)
+
+			pass(ctx, r, name)
+
+			Expect(keptTests(ctx, name)).To(Equal([]string{ncclTest, dcgmDiag}), "the tests in the order of the rule")
+			Expect(keptRuleSet(ctx, name)).To(Equal(v1alpha1.RuleSetName(policy, "xid")))
+		})
+
+	It("are replaced by the tests of a later failure whose rule has a higher priority", func(ctx SpecContext) {
+		policy := uniqueName("policy")
+		r := newReconciler(loadPolicies(ctx, policy,
+			testsRule("memory", checkMatch("GpuMemoryError"), dcgmDiag),
+			withPriority(testsRule("xid", checkMatch("GpuXidError"), ncclTest), 10)))
+		name := quarantinedNode(ctx, memory)
+		pass(ctx, r, name)
+		Expect(keptTests(ctx, name)).To(Equal([]string{dcgmDiag}))
+
+		setEntries(ctx, name, memory, xid)
+		pass(ctx, r, name)
+
+		Expect(keptTests(ctx, name)).To(Equal([]string{ncclTest}))
+		Expect(keptRuleSet(ctx, name)).To(Equal(v1alpha1.RuleSetName(policy, "xid")))
+	})
+
+	It("are not replaced by a rule with a lower priority, also after the failure of the first rule ends",
+		func(ctx SpecContext) {
+			policy := uniqueName("policy")
+			r := newReconciler(loadPolicies(ctx, policy,
+				testsRule("memory", checkMatch("GpuMemoryError"), dcgmDiag),
+				withPriority(testsRule("xid", checkMatch("GpuXidError"), ncclTest), 10)))
+			name := quarantinedNode(ctx, xid)
+			pass(ctx, r, name)
+
+			setEntries(ctx, name, xid, memory)
+			before := getIncident(ctx, name)
+			pass(ctx, r, name)
+
+			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(before.ResourceVersion), "the stage writes nothing")
+
+			setEntries(ctx, name, resolved(xid), memory)
+			pass(ctx, r, name)
+
+			Expect(keptTests(ctx, name)).To(Equal([]string{ncclTest}))
+			Expect(keptRuleSet(ctx, name)).To(Equal(v1alpha1.RuleSetName(policy, "xid")))
+		})
+
+	// A rule with no revalidation section is a disabled rule set of NVSentinel for this stage.
+	// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_Winner/DisabledRuleSet_IsSkipped
+	It("come from the next rule when the rule with the highest priority has no revalidation section",
+		func(ctx SpecContext) {
+			policy := uniqueName("policy")
+			remediateOnly := v1alpha1.PipelineRule{Name: "remediate-only", Priority: 100, Match: checkMatch("GpuXidError"),
+				Remediation: &v1alpha1.RemediationSection{Enabled: true}}
+			r := newReconciler(loadPolicies(ctx, policy, remediateOnly,
+				testsRule("dcgm-diag", checkMatch("GpuXidError"), dcgmDiag)))
+			name := quarantinedNode(ctx, xid)
+
+			pass(ctx, r, name)
+
+			Expect(keptTests(ctx, name)).To(Equal([]string{dcgmDiag}))
+			Expect(keptRuleSet(ctx, name)).To(Equal(v1alpha1.RuleSetName(policy, "dcgm-diag")))
+		})
+
+	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestSkippedWhenValidationDisabled
+	// A rule with enabled false replaces the disabled validation of fault-quarantine for the failures that it matches.
+	It("are none for a rule that turns the revalidation off, and the node gets no validation", func(ctx SpecContext) {
+		policy := uniqueName("policy")
+		r := newReconciler(loadPolicies(ctx, policy,
+			withPriority(offRule("no-validation", checkMatch("GpuXidError")), 10),
+			testsRule("dcgm-diag", checkMatch("GpuXidError"), dcgmDiag)))
+		name := quarantinedNode(ctx, xid)
+
+		pass(ctx, r, name)
+
+		ruleSet := v1alpha1.RuleSetName(policy, "no-validation")
+		Expect(getIncident(ctx, name).Status.Revalidation).To(Equal(&v1alpha1.RevalidationStatus{RuleSet: ruleSet}))
+
+		resolveAll(ctx, name)
+		pass(ctx, r, name)
+
+		Expect(revalidatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonStopped,
+			"The rule "+ruleSet+" turns the revalidation off: the node gets no validation"))
+		Expect(validationRequestsOf(ctx, name)).To(BeEmpty())
+	})
+
 	DescribeTable("are none, and the stage writes nothing",
-		func(ctx SpecContext, rules []v1alpha1.RemediationRule) {
+		func(ctx SpecContext, rules []v1alpha1.PipelineRule) {
 			r := newReconciler(loadTests(ctx, rules...))
-			name := uniqueName("node")
-			createNode(ctx, name, nil)
-			createIncident(ctx, name, checkFailure("GpuXidError", "GPU-0"), checkFailure("GpuMemoryError", "GPU-1"))
-			quarantine(ctx, name)
+			name := quarantinedNode(ctx, checkFailure("GpuXidError", "GPU-0"), checkFailure("GpuMemoryError", "GPU-1"))
 			before := getIncident(ctx, name)
 
 			pass(ctx, r, name)
@@ -65,9 +169,9 @@ var _ = Describe("The tests of a node", func() {
 			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(before.ResourceVersion))
 		},
 		// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestSkippedWhenValidationDisabled
-		Entry("when no RemediationPolicy names a test", nil),
+		Entry("when no rule has a revalidation section", nil),
 		// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestSkippedWhenNoRuleSetMatches
-		Entry("when no rule with tests matches an open failure", []v1alpha1.RemediationRule{
+		Entry("when no rule with a revalidation section matches an open failure", []v1alpha1.PipelineRule{
 			testsRule("nvlink", checkMatch("GpuNvLinkWatch"), dcgmDiag)}),
 	)
 
@@ -92,10 +196,7 @@ var _ = Describe("The tests of a node", func() {
 	// again, so the stage keeps the tests.
 	It("are kept when someone uncordons the node", func(ctx SpecContext) {
 		r := newReconciler(loadTests(ctx, testsRule("dcgm-diag", checkMatch("GpuXidError"), dcgmDiag)))
-		name := uniqueName("node")
-		createNode(ctx, name, nil)
-		createIncident(ctx, name, checkFailure("GpuXidError", "GPU-0"))
-		quarantine(ctx, name)
+		name := quarantinedNode(ctx, checkFailure("GpuXidError", "GPU-0"))
 		uncordon(ctx, name)
 
 		pass(ctx, r, name)
@@ -109,10 +210,7 @@ var _ = Describe("The tests of a node", func() {
 		rule.Match.All = append(rule.Match.All, v1alpha1.Rule{Kind: v1alpha1.RuleKindNode,
 			Expression: "'example.com/pool' in node.metadata.labels"})
 		r := newReconciler(loadTests(ctx, rule))
-		name := uniqueName("node")
-		createNode(ctx, name, nil)
-		createIncident(ctx, name, checkFailure("GpuXidError", "GPU-0"))
-		quarantine(ctx, name)
+		name := quarantinedNode(ctx, checkFailure("GpuXidError", "GPU-0"))
 
 		pass(ctx, r, name)
 		Expect(keptTests(ctx, name)).To(BeEmpty())
@@ -127,9 +225,9 @@ var _ = Describe("The tests of a node", func() {
 			r := newReconciler(loadTests(ctx, testsRule("nccl", checkMatch("GpuXidError"), ncclTest)))
 			name := drainedNode(ctx, rebootFailure, dcgmDiag)
 			incident := getIncident(ctx, name)
-			Expect(stages.RecordRevalidation(ctx, incident, &v1alpha1.RevalidationStatus{Tests: []string{dcgmDiag}},
-				v1alpha1.StageCondition(incident, v1alpha1.ConditionRevalidated, metav1.ConditionFalse, reason,
-					"set by the spec"))).To(Succeed())
+			Expect(stages.RecordRevalidation(ctx, incident, &v1alpha1.RevalidationStatus{RuleSet: keptRule,
+				Tests: []string{dcgmDiag}}, v1alpha1.StageCondition(incident, v1alpha1.ConditionRevalidated,
+				metav1.ConditionFalse, reason, "set by the spec"))).To(Succeed())
 
 			// A failure opens again: the quarantine holds the node again.
 			setEntries(ctx, name, nodeFailure(name, reboot), checkFailure("GpuXidError", "GPU-0"))
@@ -146,17 +244,18 @@ var _ = Describe("The tests of a node", func() {
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestCreatedWhenEventDrained
 	// BUG: the removal of the Cancelled condition. The end of the quarantine stops the revalidation with no record, so
 	// it keeps its section and its condition. When the quarantine holds the node again, the stage goes on with the
-	// recorded decision, and adds no test of the new failure. The fix: decide again when the decision is older than the
-	// last change of Quarantined to True, with a new request name.
-	PIt("grow again after the end of a quarantine stopped the revalidation, which keeps its condition",
+	// recorded decision, and does not decide the tests of the new failure. The fix: decide again when the decision is
+	// older than the last change of Quarantined to True, with a new request name.
+	PIt("are decided again after the end of a quarantine stopped the revalidation, which keeps its condition",
 		func(ctx SpecContext) {
-			r := newReconciler(loadTests(ctx, testsRule("nccl", checkMatch("GpuXidError"), ncclTest)))
+			policy := uniqueName("policy")
+			r := newReconciler(loadPolicies(ctx, policy, testsRule("nccl", checkMatch("GpuXidError"), ncclTest)))
 			name := drainedNode(ctx, rebootFailure, dcgmDiag)
 			incident := getIncident(ctx, name)
 			running := v1alpha1.StageCondition(incident, v1alpha1.ConditionRevalidated, metav1.ConditionFalse,
 				v1alpha1.ReasonInProgress, "set by the spec")
-			Expect(stages.RecordRevalidation(ctx, incident, &v1alpha1.RevalidationStatus{Tests: []string{dcgmDiag}},
-				running)).To(Succeed())
+			Expect(stages.RecordRevalidation(ctx, incident, &v1alpha1.RevalidationStatus{RuleSet: keptRule,
+				Tests: []string{dcgmDiag}}, running)).To(Succeed())
 			// The end of the quarantine stops the revalidation with no record. Then the quarantine holds the node again.
 			endQuarantine(ctx, name, v1alpha1.ReasonUnquarantined)
 			quarantine(ctx, name)
@@ -164,15 +263,9 @@ var _ = Describe("The tests of a node", func() {
 			setEntries(ctx, name, nodeFailure(name, reboot), checkFailure("GpuXidError", "GPU-0"))
 			pass(ctx, r, name)
 
-			Expect(keptTests(ctx, name)).To(Equal([]string{dcgmDiag, ncclTest}))
+			Expect(keptTests(ctx, name)).To(Equal([]string{ncclTest}))
+			Expect(keptRuleSet(ctx, name)).To(Equal(v1alpha1.RuleSetName(policy, "nccl")))
 			Expect(revalidatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
 				"set by the spec"))
 		})
-
-	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestMergeQuarantineValidationHealthEventAnnotation_Concatenates
-	It("merge the tests of a failure into the tests of the revalidation", func() {
-		// The stage keeps each test once, sorted, and keeps the first 16 (mergeTests).
-		Expect(mergeTests([]string{dcgmDiag}, []string{ncclTest})).To(Equal([]string{dcgmDiag, ncclTest}))
-		Expect(mergeTests([]string{ncclTest}, []string{dcgmDiag, ncclTest})).To(Equal([]string{dcgmDiag, ncclTest}))
-	})
 })

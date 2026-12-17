@@ -10,20 +10,20 @@ import (
 )
 
 // The specs of this file port the specs of the rule set evaluator of fault-quarantine. The quarantine stage evaluates
-// every rule set with [Evaluator.Matching], and applies the actions of each one that matches. A CEL rule returns its
+// the rules of its stage with [Evaluator.First], and applies the actions of the rule that wins. A CEL rule returns its
 // result or an error, never both. So the spec of NVSentinel with a mock rule that matches and fails at once has no
 // port.
 
-var _ = g.Describe("Matching", func() {
-	// expectMatching evaluates one rule set with `Matching`, and checks whether it matches. wantErrRule is the rule that
-	// the error names, or empty for no error.
+var _ = g.Describe("First, for the rule sets of the quarantine stage", func() {
+	// expectMatching evaluates one rule set with First, and checks whether it matches. wantErrRule is the rule that the
+	// error names, or empty for no error.
 	expectMatching := func(ruleSet testRuleSet, wantMatched bool, wantErrRule string) {
-		matching, err := compileRuleSets([]testRuleSet{ruleSet}).Matching(fullInput())
+		winner, matched, err := first(compileRuleSets([]testRuleSet{ruleSet}), fullInput())
+
+		Expect(matched).To(Equal(wantMatched))
 
 		if wantMatched {
-			Expect(names(matching)).To(Equal([]string{ruleSet.Name}))
-		} else {
-			Expect(matching).To(BeEmpty())
+			Expect(winner.Name).To(Equal(ruleSet.Name))
 		}
 
 		if wantErrRule == "" {
@@ -32,8 +32,8 @@ var _ = g.Describe("Matching", func() {
 			return
 		}
 
-		// `Matching` joins the errors of the rule sets that fail. A rule set reports only the first rule that fails, but
-		// the any rule set of fault-quarantine joins the errors of all its rules.
+		// First joins the errors of the rule sets that fail. A rule set reports only the first rule that fails, but the
+		// any rule set of fault-quarantine joins the errors of all its rules.
 		Expect(joinedErrors(err)).To(HaveLen(1))
 		expectEvaluationError(err, ruleSet.Name)
 		Expect(err).To(MatchError(ContainSubstring(wantErrRule + ": ")))
@@ -77,14 +77,13 @@ var _ = g.Describe("Matching", func() {
 				Match: v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindNode, Expression: expression}}},
 			}}})
 
-			matching, err := evaluator.Matching(Input{Entry: testEntry(), Node: node})
+			winner, matched, err := first(evaluator, Input{Entry: testEntry(), Node: node})
 
 			Expect(err).NotTo(HaveOccurred())
+			Expect(matched).To(Equal(wantMatched))
 
 			if wantMatched {
-				Expect(names(matching)).To(Equal([]string{"skip-opted-out-nodes"}))
-			} else {
-				Expect(matching).To(BeEmpty())
+				Expect(winner.Name).To(Equal("skip-opted-out-nodes"))
 			}
 		},
 		// NVSentinel: fault-quarantine/pkg/evaluator/rule_evaluator_test.go: TestNodeToSkipLabelRuleEvaluator/Node should not be skipped - label present with value true

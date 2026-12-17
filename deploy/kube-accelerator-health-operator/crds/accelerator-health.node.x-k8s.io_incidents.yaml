@@ -21,7 +21,8 @@ spec:
           Incident is the open failures of an entity: a node or a node group. The
           router writes its spec from the reports of the health checks, the analyzers
           and the validators. The stages of the pipeline write their progress to its
-          status.
+          status. The router also applies each type of failure to a condition of the
+          Node with the same type, such as NodeFailed.
 
           An entity has at most one Incident. The type of a failure follows the scope
           of its recovery. For example, a device failure whose first recovery step
@@ -29,7 +30,8 @@ spec:
           support node groups yet.
 
           When someone deletes an Incident, the quarantine stage lifts its quarantine
-          from the Node, and then removes its finalizer. The garbage collector then
+          from the Node. The router removes the conditions of the Incident from the
+          Node. Each then removes its finalizer. The garbage collector then
           deletes the requests of the Incident. The TTL controller of the router
           deletes an Incident whose Node is gone or replaced. It also deletes a
           resolved Incident whose node no quarantine holds, and an Incident that is
@@ -268,9 +270,9 @@ spec:
                     type: integer
                   ruleSet:
                     description: |-
-                      RuleSet is the rule of the DrainPolicies that decided the drain: the
-                      name of the policy and of the rule, such as gpu-nodes/default. It is
-                      empty when no rule matched the node.
+                      RuleSet is the rule of the PipelinePolicies whose drain section decided
+                      the drain: the name of the policy and of the rule, such as
+                      gpu-nodes/default. It is empty when no rule matched.
                     type: string
                   startTime:
                     description: |-
@@ -372,9 +374,9 @@ spec:
                     type: string
                   ruleSet:
                     description: |-
-                      RuleSet is the rule of the RemediationPolicies that decided the
-                      remediation: the name of the policy and of the rule, such as
-                      gpu-nodes/default. It is empty when no rule matched.
+                      RuleSet is the rule of the PipelinePolicies whose remediation section
+                      decided the remediation: the name of the policy and of the rule, such
+                      as gpu-nodes/default. It is empty when no rule matched.
                     type: string
                   startTime:
                     description: |-
@@ -418,6 +420,14 @@ spec:
                       Request is the name of the ValidationRequest of the revalidation. It is
                       empty when the node gets no validation.
                     type: string
+                  ruleSet:
+                    description: |-
+                      RuleSet is the rule of the PipelinePolicies whose revalidation section
+                      decided the tests: the name of the policy and of the rule, such as
+                      gpu-nodes/default. It is the rule with the highest priority that
+                      matched an open failure while the quarantine held the node. Its
+                      decision stays after its failures are resolved.
+                    type: string
                   startTime:
                     description: |-
                       StartTime is the time when the stage decided the validation, before it
@@ -426,11 +436,10 @@ spec:
                     type: string
                   tests:
                     description: |-
-                      Tests are the ValidationTests of the revalidation: the tests of each
-                      rule of the RemediationPolicies that matched an open failure while the
-                      quarantine held the node, the first 16 in order. A test stays after its
-                      failure is resolved. They replace the validation annotation of the Node
-                      in NVSentinel.
+                      Tests are the ValidationTests of the revalidation: the tests of the
+                      revalidation section of the rule. They are empty when the section has
+                      `enabled: false`. They replace the validation annotation of the Node in
+                      NVSentinel.
                     items:
                       type: string
                     maxItems: 16

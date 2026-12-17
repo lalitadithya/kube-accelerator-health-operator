@@ -19,6 +19,13 @@ import (
 
 var memoryTaint = corev1.Taint{Key: "nvidia.com/gpu-memory-error", Value: "true", Effect: corev1.TaintEffectNoSchedule}
 
+// memoryRule cordons and taints the node of a fatal GpuMemoryError failure. Its priority is higher than the priority
+// of the GpuXidError rule, so it decides when its failure joins a quarantine of a GpuXidError failure.
+func memoryRule() v1alpha1.PipelineRule {
+	return withPriority(sectionRule("gpu-memory-critical", fatalCheckMatch("GpuMemoryError"),
+		v1alpha1.QuarantineSection{Cordon: &v1alpha1.Cordon{}, Taint: memoryTaint.DeepCopy()}), 10)
+}
+
 // startValidation creates the ValidationRequest of the tests for the node of the Incident, and records it. The
 // revalidation stage does the same after the failures of the node end.
 func (s *quarantineStage) startValidation(ctx context.Context, name string, tests ...string) string {
@@ -77,7 +84,7 @@ var _ = Describe("The release of a node", func() {
 	// The revalidation stage keeps the tests (see its controller).
 	It("lifts the whole quarantine when the node gets no validation", func(ctx context.Context) {
 		name := uniqueName("no-tests")
-		s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError"))))
+		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError"))))
 		createNode(ctx, name)
 		failure := checkFailure("GpuXidError", "gpu-0", true)
 		createIncident(ctx, name, failure)
@@ -98,14 +105,16 @@ var _ = Describe("The release of a node", func() {
 	// The revalidation stage keeps the tests (see its controller).
 	It("lifts the quarantine of each failure when the node gets no validation", func(ctx context.Context) {
 		name := uniqueName("no-matching-tests")
-		memoryRule := v1alpha1.QuarantineRule{Name: "gpu-memory-critical", Match: fatalCheckMatch("GpuMemoryError"),
-			Cordon: true, Taint: memoryTaint.DeepCopy()}
 		s := newStage(ctx,
-			quarantinePolicy(uniqueName("gpu"), xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError")), memoryRule))
+			pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError")), memoryRule()))
 		createNode(ctx, name)
 		xid, memory := checkFailure("GpuXidError", "gpu-0", true), checkFailure("GpuMemoryError", "gpu-1", true)
-		createIncident(ctx, name, xid, memory)
+		createIncident(ctx, name, xid)
 		s.settle(ctx, name)
+		// The rule of the later failure has the higher priority, so it decides, and the quarantine grows.
+		setFailures(ctx, name, xid, memory)
+		s.settle(ctx, name)
+		Expect(taintsOf(getNode(ctx, name))).To(ConsistOf(xidTaint, memoryTaint))
 
 		setFailures(ctx, name, resolvedFailure(xid), resolvedFailure(memory))
 		s.recordNoValidation(ctx, name)
@@ -129,11 +138,9 @@ var _ = Describe("The release of a node", func() {
 
 		BeforeEach(func(ctx context.Context) {
 			name = uniqueName("validated")
-			memoryRule := v1alpha1.QuarantineRule{Name: "gpu-memory-critical", Match: fatalCheckMatch("GpuMemoryError"),
-				Cordon: true, Taint: memoryTaint.DeepCopy()}
 			s = newStage(ctx,
-				quarantinePolicy(uniqueName("gpu"), xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError")),
-					memoryRule))
+				pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError")),
+					memoryRule()))
 			createNode(ctx, name)
 			xid, memory = checkFailure("GpuXidError", "gpu-0", true), checkFailure("GpuMemoryError", "gpu-1", true)
 			createIncident(ctx, name, xid)
@@ -338,7 +345,7 @@ var _ = Describe("The release of a node", func() {
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check keeps an already released node released when a later node fails its check
 	It("releases each node of a shared ValidationRequest by its own Incident", func(ctx context.Context) {
 		nodeA, nodeB := uniqueName("shared-a"), uniqueName("shared-b")
-		s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError"))))
+		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError"))))
 		failure := checkFailure("GpuXidError", "gpu-0", true)
 		for _, name := range []string{nodeA, nodeB} {
 			createNode(ctx, name)
@@ -396,7 +403,7 @@ var _ = Describe("The deletion of an Incident", func() {
 	DescribeTable("lifts the quarantine from the Node, records the release, and then removes the finalizer",
 		func(ctx context.Context, preExisting bool, prepare func(ctx context.Context, s *quarantineStage, name string)) {
 			name := uniqueName("deleted")
-			s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), fullRule()))
+			s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), fullRule()))
 
 			var options []func(*corev1.Node)
 			if preExisting {
@@ -456,7 +463,7 @@ var _ = Describe("The deletion of an Incident", func() {
 
 	It("applies no part of the quarantine again after the deletion", func(ctx context.Context) {
 		name := uniqueName("deleted-uncordoned")
-		s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), fullRule()))
+		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), fullRule()))
 		createNode(ctx, name)
 		createIncident(ctx, name, failure)
 		s.settle(ctx, name)
@@ -476,7 +483,7 @@ var _ = Describe("The deletion of an Incident", func() {
 
 	It("removes the finalizer at once when no quarantine holds the node", func(ctx context.Context) {
 		name := uniqueName("deleted-unrecorded")
-		s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), fullRule()))
+		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), fullRule()))
 		createNode(ctx, name)
 		createIncident(ctx, name, failure)
 		s.mustPass(ctx, name) // the finalizer comes first
@@ -493,7 +500,7 @@ var _ = Describe("The deletion of an Incident", func() {
 	It("decides the release in step 2, lifts it in step 4, records it in step 5, and removes the finalizer in the next "+
 		"pass", func(ctx context.Context) {
 		name := uniqueName("deleted-steps")
-		s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), fullRule()))
+		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), fullRule()))
 		createNode(ctx, name)
 		createIncident(ctx, name, failure)
 		s.settle(ctx, name)

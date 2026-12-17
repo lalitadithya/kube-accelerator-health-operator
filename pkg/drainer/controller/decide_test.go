@@ -41,7 +41,7 @@ var _ = Describe("The decision of a drain", func() {
 
 		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
-			"Draining the node with the rule set "+ruleSet))
+			"Draining the node with the rule "+ruleSet))
 		Expect(evicted(ctx, namespace, "app")).To(BeFalse(), "the pass that records InProgress moves no pod")
 
 		Expect(mustPass(ctx, r, node.Name)).To(Equal(waitResult))
@@ -58,7 +58,7 @@ var _ = Describe("The decision of a drain", func() {
 
 			Expect(startDrain(ctx, newDrainer(ctx, kinds), node.Name).Devices).To(Equal(want))
 			Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse,
-				v1alpha1.ReasonInProgress, message+" with the rule set "+ruleSet))
+				v1alpha1.ReasonInProgress, message+" with the rule "+ruleSet))
 		},
 		// NVSentinel: node-drainer/pkg/evaluator/custom_drain_test.go: TestEvaluateEventWithDatabase_NewDecision_RecordsPartialDrainScope/built-in partial drain
 		Entry("the failure of a GPU drains the pods of the GPU", gpuKinds(),
@@ -123,7 +123,7 @@ var _ = Describe("The decision of a drain", func() {
 	// The state label of NVSentinel is a label of the quarantine. The specs inject no write failures, but the stop must
 	// hold in each later pass.
 	It("stops the drain when a stop rule set matches, and no later pass moves a pod", func(ctx SpecContext) {
-		policy := createPolicy(ctx, v1alpha1.DrainRule{Name: "stop", Priority: 10, Match: nodeMatch(stateLabelStop)},
+		policy := createPolicy(ctx, stopRule("stop", 10, nodeMatch(stateLabelStop)),
 			drainRule(v1alpha1.PodPolicy{Mode: v1alpha1.DrainModeEvict}))
 		node := createNode(ctx, nil)
 		namespace := createNamespace(ctx)
@@ -141,7 +141,7 @@ var _ = Describe("The decision of a drain", func() {
 
 		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonStopped,
-			"Stopped by the rule set "+ruleSet+": the node is not drained"))
+			"The rule "+ruleSet+" turns the drain off: the node is not drained"))
 		Expect(drainSection(ctx, node.Name)).To(Equal(stop))
 
 		recorded := getIncident(ctx, node.Name).ResourceVersion
@@ -159,7 +159,7 @@ var _ = Describe("The decision of a drain", func() {
 	// The drainer applies the quarantine section to the cached Node, so a quarantine label that the cache does not
 	// have yet stops the drain.
 	It("decides on the Node with the labels of the quarantine, which the cache can lag", func(ctx SpecContext) {
-		policy := createPolicy(ctx, v1alpha1.DrainRule{Name: "stop", Match: nodeMatch(stateLabelStop)})
+		policy := createPolicy(ctx, stopRule("stop", 0, nodeMatch(stateLabelStop)))
 		node := createNode(ctx, map[string]string{"example.com/state": "healthy"})
 		createIncident(ctx, node.Name, nodeFailure(node.Name))
 		recordQuarantine(ctx, node.Name, &v1alpha1.QuarantineStatus{
@@ -172,13 +172,13 @@ var _ = Describe("The decision of a drain", func() {
 
 		mustPass(ctx, r, node.Name)
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonStopped,
-			"Stopped by the rule set "+ruleSet))
+			"The rule "+ruleSet+" turns the drain off"))
 	})
 
 	// NVSentinel: node-drainer/pkg/evaluator/stop_test.go: TestEvaluateEventWithDatabase_StopRule_KeepsPartialScope
 	// The drainer differs on purpose: no drain runs, and no stage reads the devices of a stop.
 	It("records only the rule set of a stop of a partial drain", func(ctx SpecContext) {
-		policy := createPolicy(ctx, v1alpha1.DrainRule{Name: "partial-stop", Match: nodeMatch("true")})
+		policy := createPolicy(ctx, stopRule("partial-stop", 0, nodeMatch("true")))
 		node := createNode(ctx, nil)
 		createIncident(ctx, node.Name, gpuFailure("GPU-0"))
 		quarantine(ctx, node)
@@ -197,7 +197,7 @@ var _ = Describe("The decision of a drain", func() {
 	// NVSentinel: node-drainer/pkg/evaluator/stop_test.go: TestEvaluateEventWithDatabase_StopRule/stopped status is terminal
 	// NVSentinel: node-drainer/pkg/evaluator/stop_test.go: TestEvaluateEventWithDatabase_StopRule/recorded stop restores the terminal status
 	It("keeps a stop, also when the node no longer matches the stop rule set", func(ctx SpecContext) {
-		policy := createPolicy(ctx, v1alpha1.DrainRule{Name: "stop", Priority: 10, Match: nodeMatch(stateLabelStop)},
+		policy := createPolicy(ctx, stopRule("stop", 10, nodeMatch(stateLabelStop)),
 			drainRule(v1alpha1.PodPolicy{Mode: v1alpha1.DrainModeEvict}))
 		node := createNode(ctx, nil)
 		namespace := createNamespace(ctx)
@@ -239,8 +239,7 @@ var _ = Describe("The decision of a drain", func() {
 	// NVSentinel: node-drainer/pkg/evaluator/stop_test.go: TestEvaluateEventWithDatabase_StopRule/evaluation error does not decide
 	// NVSentinel: node-drainer/pkg/reconciler/stop_integration_test.go: TestReconciler_StopRule_EvaluationErrorDoesNotDrain
 	It("fails, and records nothing, when a rule set cannot be evaluated", func(ctx SpecContext) {
-		createPolicy(ctx, v1alpha1.DrainRule{Name: "broken", Priority: 10,
-			Match: nodeMatch(`node.metadata.labels["pool"] == "quarantine-only"`)},
+		createPolicy(ctx, stopRule("broken", 10, nodeMatch(`node.metadata.labels["pool"] == "quarantine-only"`)),
 			drainRule(v1alpha1.PodPolicy{Mode: v1alpha1.DrainModeEvict}))
 		node := createNode(ctx, map[string]string{"other": "value"})
 		namespace := createNamespace(ctx)
@@ -339,7 +338,7 @@ var _ = Describe("The decision of a drain", func() {
 
 		startDrain(ctx, r, node.Name)
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
-			"Draining the node with the rule set "+ruleSet))
+			"Draining the node with the rule "+ruleSet))
 
 		Expect(mustPass(ctx, r, node.Name)).To(Equal(waitResult))
 		Expect(evicted(ctx, namespace, "app")).To(BeTrue())
@@ -423,11 +422,86 @@ var _ = Describe("The decision of a drain", func() {
 		Expect(evicted(ctx, namespace, "app")).To(BeTrue())
 	})
 
+	// A rule can read the open failures of the Incident. node-drainer decides the drain with Node rules only.
+	It("comes from a rule that reads the open failures of the Incident", func(ctx SpecContext) {
+		policy := createPolicy(ctx, namedDrainRule("gpus", incidentMatch("incident.type == 'DeviceFailed'"),
+			v1alpha1.PodPolicy{Mode: v1alpha1.DrainModeEvict}))
+		node := createNode(ctx, nil)
+		createIncident(ctx, node.Name, gpuFailure("GPU-0"))
+		quarantine(ctx, node)
+
+		ruleSet := v1alpha1.RuleSetName(policy, "gpus")
+		Expect(startDrain(ctx, newDrainer(ctx, gpuKinds()), node.Name).RuleSet).To(Equal(ruleSet))
+		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
+			"Draining the pods of GPU GPU-0 with the rule "+ruleSet))
+	})
+
+	It("stops the drain when no rule with a drain section matches an open failure", func(ctx SpecContext) {
+		createPolicy(ctx, namedDrainRule("gpus", incidentMatch("incident.type == 'DeviceFailed'"),
+			v1alpha1.PodPolicy{Mode: v1alpha1.DrainModeEvict}))
+		node := createNode(ctx, nil)
+		namespace := createNamespace(ctx)
+		createPod(ctx, namespace, "app", node.Name)
+		createIncident(ctx, node.Name, nodeFailure(node.Name))
+		quarantine(ctx, node)
+		r := newDrainer(ctx, nil)
+
+		// The decision of a stop with no rule is a drain section with no rule and no start.
+		stop := &v1alpha1.DrainStatus{ObservedGeneration: getIncident(ctx, node.Name).Generation}
+		Expect(decideOnce(ctx, r, node.Name)).To(Equal(stop))
+
+		mustPass(ctx, r, node.Name)
+		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonStopped,
+			"No rule of the PipelinePolicies with a drain section matches an open failure of the node: it is not "+
+				"drained"))
+		Expect(evicted(ctx, namespace, "app")).To(BeFalse())
+	})
+
+	// A rule with no drain section decides nothing for the drain, also with the highest priority.
+	It("comes from the next rule when the rule with the highest priority has no drain section", func(ctx SpecContext) {
+		policy := createPolicy(ctx,
+			v1alpha1.PipelineRule{Name: "quarantine-only", Priority: 100, Match: nodeMatch("true"),
+				Quarantine: &v1alpha1.QuarantineSection{Enabled: true, Cordon: &v1alpha1.Cordon{}}},
+			drainRule(v1alpha1.PodPolicy{Mode: v1alpha1.DrainModeEvict}))
+		node := createNode(ctx, nil)
+		createIncident(ctx, node.Name, nodeFailure(node.Name))
+		quarantine(ctx, node)
+
+		Expect(startDrain(ctx, newDrainer(ctx, nil), node.Name).RuleSet).To(
+			Equal(v1alpha1.RuleSetName(policy, "drain")))
+	})
+
+	// A rule can read the failures, so a later failure can match a rule with a higher priority. The drain that runs
+	// keeps its rule: the later failure only widens the drain, here to the whole node.
+	It("keeps its rule while it runs, and a later failure that another rule matches only widens it",
+		func(ctx SpecContext) {
+			policy := createPolicy(ctx,
+				withPriority(namedDrainRule("nodes", incidentMatch("incident.type == 'NodeFailed'"),
+					v1alpha1.PodPolicy{Mode: v1alpha1.DrainModeWaitForCompletion}), 10),
+				namedDrainRule("gpus", incidentMatch("incident.type == 'DeviceFailed'"),
+					v1alpha1.PodPolicy{Mode: v1alpha1.DrainModeEvict}))
+			node := createNode(ctx, nil)
+			createIncident(ctx, node.Name, gpuFailure("GPU-0"))
+			quarantine(ctx, node)
+			r := newDrainer(ctx, gpuKinds())
+
+			ruleSet := v1alpha1.RuleSetName(policy, "gpus")
+			Expect(startDrain(ctx, r, node.Name)).To(And(HaveField("RuleSet", ruleSet),
+				HaveField("Devices", []v1alpha1.EntitySelector{gpu("GPU-0")})))
+
+			updateSpec(ctx, node.Name, func(spec *v1alpha1.IncidentSpec) {
+				spec.Incidents = append(spec.Incidents, nodeFailure(node.Name))
+			})
+
+			widened := decideOnce(ctx, r, node.Name)
+			Expect(widened.RuleSet).To(Equal(ruleSet), "the drain keeps its rule")
+			Expect(widened.Devices).To(BeEmpty(), "the failure of the node widens the drain to the whole node")
+		})
+
 	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_DrainDecision_LabelChangeKeepsMethod
 	// NVSentinel: node-drainer/pkg/evaluator/stop_test.go: TestEvaluateEventWithDatabase_StopRule/recorded decision is kept
 	It("holds until the drain ends, also when the Node starts to match another rule set", func(ctx SpecContext) {
-		policy := createPolicy(ctx,
-			v1alpha1.DrainRule{Name: "stop", Priority: 10, Match: nodeMatch(`"hold" in node.metadata.labels`)},
+		policy := createPolicy(ctx, stopRule("stop", 10, nodeMatch(`"hold" in node.metadata.labels`)),
 			drainRule(v1alpha1.PodPolicy{Mode: v1alpha1.DrainModeEvict}))
 		node := createNode(ctx, nil)
 		namespace := createNamespace(ctx)

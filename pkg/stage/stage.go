@@ -18,8 +18,9 @@
 //  5. persistCondition: record a condition whose status, reason or message changed, with server-side apply.
 //
 // Steps 1 and 2 change nothing in the cluster. Only the persist methods that Reconcile calls write the object of the
-// pass: persistDecision, persistCondition, and persistFinalizer of the quarantine. Each other change, such as a Node
-// update, a request or an eviction, is a decision of step 2 that step 4 executes.
+// pass: persistDecision, persistCondition, and persistFinalizer of a controller with a finalizer, such as the
+// quarantine. Each other change, such as a Node update, a request or an eviction, is a decision of step 2 that step 4
+// executes.
 //
 // The Reconcile method of each controller reads the object, and calls the five methods in the same block of code. The
 // block checks whether the decision or the condition changed. Each controller has its own copy of the block, with no

@@ -15,10 +15,10 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
-// trippedPolicy is the QuarantinePolicy of the spec of a breaker that starts TRIPPED. It has the rule of
+// trippedPolicy is the PipelinePolicy of the spec of a breaker that starts TRIPPED. It has the rule of
 // basicMatchPolicy, and a breaker with the limit of the default configuration of NVSentinel: 50% of the nodes in 5
 // minutes. One failure does not reach the limit.
-func trippedPolicy() *v1alpha1.QuarantinePolicy {
+func trippedPolicy() *v1alpha1.PipelinePolicy {
 	return withBreaker(basicMatchPolicy(), "e2e-tripped-breaker", v1alpha1.CircuitBreaker{
 		MaxQuarantinedInWindow: ptr.To(intstr.FromString("50%")),
 	})

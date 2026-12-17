@@ -148,7 +148,7 @@ var _ = Describe("Rule 3 of the TTL controller: the failures are resolved, and n
 		// NVSentinel: janitor/pkg/ttl/nodehealth_test.go: TestNodeHealthIdle_IdleObject_DeletedAfterTheIdleTime/released
 		// NVSentinel deletes the object after an idle time of 60 minutes.
 		Entry("when the quarantine stage released the node", metav1.ConditionFalse, v1alpha1.ReasonUnquarantined),
-		Entry("when no rule of the QuarantinePolicies matched the failures", metav1.ConditionFalse,
+		Entry("when no rule of the PipelinePolicies quarantines the failures", metav1.ConditionFalse,
 			v1alpha1.ReasonStopped),
 	)
 

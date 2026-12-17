@@ -14,8 +14,8 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 )
 
-// The specs of the decisions of a pass that need no API server: the selection and the merge of the actions of the
-// rule sets, and the parts of a quarantine that a Node lacks.
+// The specs of the decisions of a pass that need no API server: the merge of the actions of the rule that decides into
+// the quarantine, and the parts of a quarantine that a Node lacks.
 
 func nodeWithTaints(taints ...corev1.Taint) *corev1.Node {
 	return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node"}, Spec: corev1.NodeSpec{Taints: taints}}
@@ -39,24 +39,6 @@ var _ = Describe("The decisions of a pass", func() {
 	)
 
 	noSchedule, noExecute := corev1.TaintEffectNoSchedule, corev1.TaintEffectNoExecute
-
-	// NVSentinel: fault-quarantine/pkg/reconciler/label_selection_test.go: TestSelectRuleLabelUsesPriorityThenConfigurationOrder
-	It("selects the label value of the highest priority, and for equal priorities of the later rule", func() {
-		selected := map[string]selectedLabel{}
-		label := func(value string) v1alpha1.QuarantineLabel {
-			return v1alpha1.QuarantineLabel{Key: faultLabelKey, Value: value}
-		}
-
-		selectRuleLabel(selected, label("first"), 10, 0)
-		selectRuleLabel(selected, label("lower"), 5, 2)
-		Expect(selected[faultLabelKey].Value).To(Equal("first"))
-
-		selectRuleLabel(selected, label("higher"), 20, 1)
-		Expect(selected[faultLabelKey].Value).To(Equal("higher"))
-
-		selectRuleLabel(selected, label("later"), 20, 3)
-		Expect(selected[faultLabelKey].Value).To(Equal("later"))
-	})
 
 	DescribeTable("reconciles the taints of the rules with the taints of the Node",
 		func(node *corev1.Node, desired v1alpha1.AppliedTaint, want []v1alpha1.AppliedTaint) {
@@ -115,7 +97,7 @@ var _ = Describe("The decisions of a pass", func() {
 			appliedTaint(bKey, "true", noSchedule), []v1alpha1.AppliedTaint{appliedTaint(bKey, "true", noSchedule)}),
 	)
 
-	DescribeTable("builds the update of a quarantine from the actions that the rules of a failure require",
+	DescribeTable("builds the update of a quarantine from the actions that the rule that decides requires",
 		func(unschedulable bool, recorded *v1alpha1.QuarantineStatus, cordon bool, wantCordon, wantPreExisting bool) {
 			node := nodeWithTaints()
 			node.Spec.Unschedulable = unschedulable

@@ -17,66 +17,78 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
-// drainLabel marks the node of a spec. The rules of the DrainPolicies of the specs match only a node with it. The
-// cleanup of the node removes it.
+// drainLabel marks the node of a spec. The drain rules of the specs match only a node with it. The cleanup of the node
+// removes it.
 const drainLabel = framework.TestLabelPrefix + "drain"
 
-// The names of the policies of the specs. Each Ordered container applies its own policies, as each test of NVSentinel
-// applies its own ConfigMap.
+// The names of the policies and of the drain rule of the specs. Each Ordered container applies its own policies, as
+// each test of NVSentinel applies its own ConfigMap.
 const (
 	policyName    = "e2e-drainer"
 	drainRuleName = "drain"
 )
 
-// drainRuleSet is the rule set of drainRule in the status of an Incident.
+// drainRuleSet is the name of drainRule in the status of an Incident.
 var drainRuleSet = v1alpha1.RuleSetName(policyName, drainRuleName)
 
 // policyControllers are the controllers that read the policies of the specs. Each Ordered container restarts all of
-// them, so that they read only the policies of the container. The revalidation controller reads the RemediationPolicy,
-// and records the end of the validation that the release of the quarantine waits for.
+// them, so that they read only the policies of the container. The revalidation controller reads the PipelinePolicy
+// too, and records the end of the validation that the release of the quarantine waits for.
 var policyControllers = []string{framework.Quarantine, framework.Drainer, framework.Remediation,
 	framework.Revalidation}
 
 // failedExpression matches each failure of a node or of a device.
 const failedExpression = "incident.type in ['NodeFailed', 'DeviceFailed']"
 
-// quarantinePolicy returns a QuarantinePolicy that cordons the node of each failure. A label that is not nil is also
-// a label of the quarantine.
-func quarantinePolicy(label *v1alpha1.QuarantineLabel) *v1alpha1.QuarantinePolicy {
-	return &v1alpha1.QuarantinePolicy{
+// drainerPolicy returns the PipelinePolicy of the specs with the rules.
+func drainerPolicy(rules ...v1alpha1.PipelineRule) *v1alpha1.PipelinePolicy {
+	return &v1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: policyName},
-		Spec: v1alpha1.QuarantinePolicySpec{Rules: []v1alpha1.QuarantineRule{{
-			Name:   "failed-nodes",
-			Match:  v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindIncident, Expression: failedExpression}}},
-			Cordon: true,
-			Label:  label,
-		}}},
+		Spec:       v1alpha1.PipelinePolicySpec{Rules: rules},
 	}
 }
 
-// remediationPolicy returns a RemediationPolicy that remediates each failure with the first step of its recovery
-// ladder.
-func remediationPolicy() *v1alpha1.RemediationPolicy {
-	return &v1alpha1.RemediationPolicy{
-		ObjectMeta: metav1.ObjectMeta{Name: policyName},
-		Spec: v1alpha1.RemediationPolicySpec{Rules: []v1alpha1.RemediationRule{{
-			Name:  "failed-nodes",
-			Match: v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindIncident, Expression: failedExpression}}},
-		}}},
+// failedRule returns a rule for each failure of a node or of a device, with no section.
+func failedRule() v1alpha1.PipelineRule {
+	return v1alpha1.PipelineRule{
+		Name:  "failed-nodes",
+		Match: v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindIncident, Expression: failedExpression}}},
 	}
 }
 
-// drainPolicy returns the DrainPolicy with the rules.
-func drainPolicy(rules ...v1alpha1.DrainRule) *v1alpha1.DrainPolicy {
-	return &v1alpha1.DrainPolicy{
-		ObjectMeta: metav1.ObjectMeta{Name: policyName},
-		Spec:       v1alpha1.DrainPolicySpec{Rules: rules},
-	}
+// quarantineRule returns the rule that cordons the node of each failure. A label that is not nil is also a label of
+// the quarantine.
+func quarantineRule(label *v1alpha1.QuarantineLabel) v1alpha1.PipelineRule {
+	rule := failedRule()
+	rule.Quarantine = &v1alpha1.QuarantineSection{Enabled: true, Cordon: &v1alpha1.Cordon{}, Label: label}
+
+	return rule
+}
+
+// withRemediation adds to rule a remediation section that remediates each failure with the first step of its
+// recovery ladder.
+func withRemediation(rule v1alpha1.PipelineRule) v1alpha1.PipelineRule {
+	rule.Remediation = &v1alpha1.RemediationSection{Enabled: true}
+
+	return rule
+}
+
+// remediationPolicy returns a PipelinePolicy that only remediates each failure with the first step of its recovery
+// ladder. It has another name than drainerPolicy, so a spec can add it to the policy of its container.
+func remediationPolicy() *v1alpha1.PipelinePolicy {
+	policy := drainerPolicy(withRemediation(failedRule()))
+	policy.Name = policyName + "-remediation"
+
+	return policy
 }
 
 // drainRule returns the rule of a node with drainLabel. Its pod policies decide how the pods leave the node.
-func drainRule(podPolicies ...v1alpha1.PodPolicy) v1alpha1.DrainRule {
-	return v1alpha1.DrainRule{Name: drainRuleName, Match: nodeLabelMatch(drainLabel, ""), PodPolicies: podPolicies}
+func drainRule(podPolicies ...v1alpha1.PodPolicy) v1alpha1.PipelineRule {
+	return v1alpha1.PipelineRule{
+		Name:  drainRuleName,
+		Match: nodeLabelMatch(drainLabel, ""),
+		Drain: &v1alpha1.DrainSection{Enabled: true, Policies: podPolicies},
+	}
 }
 
 // nodeLabelMatch matches the nodes with the label key. A value that is not empty must also be the value of the label.

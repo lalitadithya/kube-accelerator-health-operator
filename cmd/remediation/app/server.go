@@ -34,9 +34,10 @@ func NewRemediationCommand() *cobra.Command {
 		Use: "remediation",
 		Long: `The remediation controller is the remediation stage of the accelerator
 health pipeline. It remediates the nodes that the drain stage drained, as the
-RemediationPolicies say. For each remediation, it creates a RemediationRequest
-for a remediation plugin. It reads the RemediationPolicies once, when it
-starts. It does not start when a rule does not compile.
+remediation sections of the PipelinePolicies say. For each remediation, it
+creates a RemediationRequest for a remediation plugin. It reads the
+PipelinePolicies once, when it starts. It does not start when a rule does not
+compile.
 
 It records each remediation in the status of the Incident. It only
 remediates: the revalidation controller validates the nodes.`,

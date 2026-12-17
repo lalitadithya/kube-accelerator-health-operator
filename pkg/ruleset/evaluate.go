@@ -26,7 +26,7 @@ var ErrRuleExpression = errors.New("invalid rule expression")
 // NVSentinel: commons/pkg/ruleset/evaluate.go: ErrMissingInput
 var ErrMissingInput = errors.New("missing rule input")
 
-// Input is what the rules of one decision read. An Incident rule reads Entry, one open failure
+// Input is what the rules read for one failure. An Incident rule reads Entry, one open failure
 // of the Incident, and a Node rule reads Node. The caller gets the Node, for example the drain
 // stage from its informer. A caller that has no Node waits before it evaluates, so no rule set
 // error comes from a Node that is not there.
@@ -36,8 +36,8 @@ type Input struct {
 	Node  *corev1.Node
 }
 
-// EvaluationError reports the rule set whose evaluation failed. It stops the decision: the
-// rule set could have won, so neither a later rule set nor the default applies.
+// EvaluationError reports the rule set whose evaluation failed. The rule set could have won, so a
+// stage that must not act on a doubtful decision stops the decision.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: EvaluationError
 type EvaluationError struct {
 	RuleSet string
@@ -77,7 +77,7 @@ type compiledRule struct {
 	node     *celrule.NodeRule
 }
 
-// Compile compiles the rule sets and orders them for Evaluate: the highest priority first, and
+// Compile compiles the rule sets and orders them for First: the highest priority first, and
 // the sequence of the configuration for equal priorities. Compile reports each rule that does
 // not compile or does not return a boolean.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: Compile
@@ -147,7 +147,8 @@ func compileRules(list string, rules []v1alpha1.Rule) ([]compiledRule, error) {
 				out.node, err = celrule.NewNodeRule(rule.Expression)
 			}
 		case v1alpha1.RuleKindPod:
-			// Only the LifecyclePolicies have Pod rules, and they have no rule sets.
+			// Only the LifecyclePolicies have Pod rules, and no controller reads them yet. A loader of the
+			// LifecyclePolicies adds a Pod rule of package celrule here.
 			fallthrough
 		default:
 			return nil, fmt.Errorf("%s.kind: %w: %q", out.path, ErrRuleKind, rule.Kind)
@@ -175,51 +176,49 @@ func (e *Evaluator[T]) Names() []string {
 	return names
 }
 
-// Evaluate returns the first rule set that matches the input, in the order of Compile. It
-// does not evaluate the rule sets after the winner. matched is false when no rule set
-// matches, and the caller then uses its default.
+// First returns the first rule set, in the order of Compile, that keep accepts and that matches one of inputs. index is
+// the place in inputs of the first input that the winner matches. A nil keep accepts every rule set. matched is false
+// when no rule set matches. First does not evaluate the rule sets after the winner.
 //
-// A rule set that fails before the winner stops the decision: Evaluate returns an
-// [*EvaluationError] that names it, and no winner. The caller then does not use the default.
-// It logs the error, and tries again.
+// A rule set that fails for an input does not match that input, and First goes on. err then joins an
+// [*EvaluationError] for each rule set that failed before the winner. Such a rule set could have won. A caller that
+// must not act on a doubtful decision does not use the winner when err is not nil, and tries again.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: Evaluator.Evaluate
-func (e *Evaluator[T]) Evaluate(input Input) (winner T, matched bool, err error) {
-	for _, ruleSet := range e.ruleSets {
-		isMatch, matchErr := ruleSet.matches(input)
-		if matchErr != nil {
-			return winner, false, &EvaluationError{RuleSet: ruleSet.name, Err: matchErr}
-		}
-
-		if isMatch {
-			return ruleSet.entry, true, nil
-		}
-	}
-
-	return winner, false, nil
-}
-
-// `Matching` returns every rule set that matches the input, in the order of Compile. A rule set
-// that fails does not match, and its error joins the errors of the others, for the log.
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.evaluateRulesets
-func (e *Evaluator[T]) Matching(input Input) ([]T, error) {
-	var (
-		matching []T
-		errs     []error
-	)
+func (e *Evaluator[T]) First(inputs []Input, keep func(T) bool) (winner T, index int, matched bool, err error) {
+	var errs []error
 
 	for _, ruleSet := range e.ruleSets {
-		isMatch, matchErr := ruleSet.matches(input)
-		if matchErr != nil {
-			errs = append(errs, &EvaluationError{RuleSet: ruleSet.name, Err: matchErr})
+		if keep != nil && !keep(ruleSet.entry) {
 			continue
 		}
 
-		if isMatch {
-			matching = append(matching, ruleSet.entry)
+		for i, input := range inputs {
+			isMatch, matchErr := ruleSet.matches(input)
+			if matchErr != nil {
+				errs = append(errs, &EvaluationError{RuleSet: ruleSet.name, Err: matchErr})
+				continue
+			}
+
+			if isMatch {
+				return ruleSet.entry, i, true, errors.Join(errs...)
+			}
 		}
 	}
 
-	return matching, errors.Join(errs...)
+	return winner, 0, false, errors.Join(errs...)
+}
+
+// Entries returns the rule sets in the order of evaluation.
+// NVSentinel: commons/pkg/ruleset/evaluate.go: Evaluator.Names
+func (e *Evaluator[T]) Entries() []T {
+	entries := make([]T, len(e.ruleSets))
+
+	for i, ruleSet := range e.ruleSets {
+		entries[i] = ruleSet.entry
+	}
+
+	return entries
 }
 
 // matches evaluates the match list of the rule set. The API allows only one of all and any,

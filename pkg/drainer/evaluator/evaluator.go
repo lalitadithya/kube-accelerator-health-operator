@@ -12,76 +12,77 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/informers"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ruleset"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 )
 
-// NewNodeDrainEvaluator returns the evaluator of the rule sets of policies, which reads the pods with informers.
+// NewNodeDrainEvaluator returns the evaluator of the drain sections of policies, with their pod policies in sections.
+// It reads the pods with informers.
 // NVSentinel: node-drainer/pkg/evaluator/evaluator.go: NewNodeDrainEvaluator
-func NewNodeDrainEvaluator(policies *Policies, informers *informers.Informers) *NodeDrainEvaluator {
-	ruleSets := make(map[string]drainRuleSet, len(policies.ruleSets))
-	for _, ruleSet := range policies.ruleSets {
-		ruleSets[ruleSet.name] = ruleSet
-	}
-
+func NewNodeDrainEvaluator(policies *pipelinepolicy.Policies, sections *Sections,
+	informers *informers.Informers) *NodeDrainEvaluator {
 	return &NodeDrainEvaluator{
 		informers: informers,
-		stopRules: policies.evaluator,
-		ruleSets:  ruleSets,
+		policies:  policies,
+		sections:  sections,
 	}
 }
 
-// EvaluateFault decides the drain of a quarantined node with no decision. The rule set with the highest priority that
-// matches the node decides. A rule set with no pod policy stops the drain, as a stop rule set of NVSentinel does. A
-// node that no rule set matches has no drain either. EvaluateFault writes nothing and reads no pod, so the caller
-// records the decision before any drain.
+// EvaluateFault decides the drain of a quarantined node with no decision. The rule with the highest priority that
+// matches one of failures on the node, and that has a drain section, decides. A section with `enabled: false` stops the
+// drain, as a stop rule set of NVSentinel does. A node that no rule matches has no drain either. EvaluateFault writes
+// nothing and reads no pod, so the caller records the decision before any drain.
 //
-// node is the cached Node, with the quarantine that the Incident records on top.
+// A rule that fails to evaluate could have won. Thus EvaluateFault decides nothing, and returns the error.
+//
+// node is the cached Node, with the quarantine that the Incident records on top. failures are the open failures of
+// the Incident.
 // NVSentinel: node-drainer/pkg/evaluator/nodestore.go: NodeDrainEvaluator.EvaluateFault
 // NVSentinel: node-drainer/pkg/evaluator/evaluator.go: NodeDrainEvaluator.evaluateStop
-func (e *NodeDrainEvaluator) EvaluateFault(ctx context.Context, node *v1.Node) (*Decision, error) {
+func (e *NodeDrainEvaluator) EvaluateFault(ctx context.Context, failures []*v1alpha1.IncidentEntry,
+	node *v1.Node) (*Decision, error) {
 	logger := klog.FromContext(ctx)
 	nodeName := node.Name
 
-	winner, matched, evalErr := e.stopRules.Evaluate(ruleset.Input{Node: node})
+	winner, evalErr := pipelinepolicy.Decide(e.policies, pipelinepolicy.Drain, failures, node)
 	if evalErr != nil {
-		logger.Error(evalErr, "Rule set evaluation failed", "node", nodeName)
+		logger.Error(evalErr, "Rule evaluation failed", "node", nodeName)
 
-		return nil, fmt.Errorf("evaluate the rule sets for node %s: %w", nodeName, evalErr)
+		return nil, fmt.Errorf("evaluate the rules for node %s: %w", nodeName, evalErr)
 	}
 
-	if !matched {
-		logger.V(2).Info("No rule set matched, drain will not run", "node", nodeName)
+	if winner.Section == nil {
+		logger.V(2).Info("No rule matched, drain will not run", "node", nodeName)
 
 		return &Decision{Stopped: true}, nil
 	}
 
-	if len(winner.rule.PodPolicies) == 0 {
-		logger.V(2).Info("Stop rule set matched, drain will not run", "node", nodeName, "ruleSet", winner.name)
+	if !winner.Section.Enabled {
+		logger.V(2).Info("Stop rule matched, drain will not run", "node", nodeName, "rule", winner.Name)
 
-		return &Decision{RuleSet: winner.name, Stopped: true}, nil
+		return &Decision{RuleSet: winner.Name, Stopped: true}, nil
 	}
 
-	return &Decision{RuleSet: winner.name}, nil
+	return &Decision{RuleSet: winner.Name}, nil
 }
 
-// EvaluateRecordedDrain returns the next step of the drain of the node with the recorded rule set and devices: an
+// EvaluateRecordedDrain returns the next step of the drain of the node with the recorded rule and devices: an
 // eviction step of the pod policies, or ActionUpdateStatus when no selected pod stays. The evaluation can force-delete
-// overdue pods, so call it only after the status records the decision. When the DrainPolicies no longer have the
-// recorded rule set, the drain waits, as NVSentinel does for a recorded method that it cannot run. nil devices is a
-// drain of the whole node.
+// overdue pods, so call it only after the status records the decision. The PipelinePolicies can lose the drain section
+// of the recorded rule. The drain then waits, as NVSentinel does for a recorded method that it cannot run. nil devices
+// is a drain of the whole node.
 // NVSentinel: node-drainer/pkg/evaluator/nodestore.go: NodeDrainEvaluator.EvaluateRecordedDrain
 // NVSentinel: node-drainer/pkg/evaluator/evaluator.go: NodeDrainEvaluator.guardRecordedDrainMethod
 func (e *NodeDrainEvaluator) EvaluateRecordedDrain(ctx context.Context, nodeName, ruleSet string,
 	devices []v1alpha1.EntitySelector) (*DrainActionResult, error) {
-	recorded, ok := e.ruleSets[ruleSet]
+	podPolicies, ok := e.sections.podPolicies[ruleSet]
 	if !ok {
-		klog.FromContext(ctx).Error(nil, "Recorded rule set is not in the DrainPolicies", "node", nodeName,
-			"ruleSet", ruleSet)
+		klog.FromContext(ctx).Error(nil, "Recorded rule is not a rule with a drain section of the PipelinePolicies",
+			"node", nodeName, "ruleSet", ruleSet)
 
 		return &DrainActionResult{Action: ActionWait, WaitDelay: time.Minute}, nil
 	}
 
-	return e.evaluatePodPolicyActions(ctx, nodeName, recorded.podPolicies, devices)
+	return e.evaluatePodPolicyActions(ctx, nodeName, podPolicies, devices)
 }
 
 // evaluatePodPolicyActions reads each namespace once, and groups the selected pods by mode. It returns the step of

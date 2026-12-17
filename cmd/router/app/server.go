@@ -1,6 +1,6 @@
 // Package app makes the command of the router. It connects the options, the
 // configuration, the gRPC server and the controller-runtime manager of the TTL
-// controller.
+// controller and of the node condition controller.
 package app
 
 import (
@@ -23,6 +23,7 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/router/app/options"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/router/nodeconditions"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/router/server"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/router/service"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/router/ttl"
@@ -44,10 +45,12 @@ The router writes the incidents of each node to the Incident with the name of
 the node. It accepts only the faults of nodes and of devices, and only for a
 Node that exists.
 
-The replicas of the router elect a leader, which runs the TTL controller. The
-TTL controller deletes an Incident when its Node is gone or replaced, when its
-failures are resolved and no quarantine holds its node, or when it is older
-than --incident-ttl. Each replica serves the gRPC API.`,
+The replicas of the router elect a leader, which runs the TTL controller and
+the node condition controller. The TTL controller deletes an Incident when its
+Node is gone or replaced, when its failures are resolved and no quarantine
+holds its node, or when it is older than --incident-ttl. The node condition
+controller applies each type of failure of an Incident to a condition of its
+Node, such as NodeFailed. Each replica serves the gRPC API.`,
 
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -148,9 +151,10 @@ func CreateServer(config CompletedConfig) (*server.Server, error) {
 	return s, nil
 }
 
-// CreateControllers registers the TTL controller with the manager. The
-// controller reads the cache of the manager, and confirms each delete with a
-// read from the API server.
+// CreateControllers registers the TTL controller and the node condition
+// controller with the manager. Each controller reads the cache of the manager.
+// A read from the API server confirms each delete of an Incident, and each
+// removal of the finalizer of the node condition controller.
 func CreateControllers(config CompletedConfig) error {
 	mgr := config.Manager
 
@@ -158,6 +162,11 @@ func CreateControllers(config CompletedConfig) error {
 		clock.RealClock{})
 	if err := reconciler.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("failed to set up the %s controller: %w", ttl.Name, err)
+	}
+
+	conditions := nodeconditions.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), clock.RealClock{})
+	if err := conditions.SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("failed to set up the %s controller: %w", nodeconditions.Name, err)
 	}
 
 	return nil

@@ -26,6 +26,7 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
@@ -53,40 +54,37 @@ func matchAll() v1alpha1.Match {
 	return incidentMatch("true")
 }
 
-func quarantinePolicy(name string, rules ...v1alpha1.QuarantineRule) *v1alpha1.QuarantinePolicy {
-	return &v1alpha1.QuarantinePolicy{
+func pipelinePolicy(name string, rules ...v1alpha1.PipelineRule) *v1alpha1.PipelinePolicy {
+	return &v1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1alpha1.QuarantinePolicySpec{Rules: rules},
+		Spec:       v1alpha1.PipelinePolicySpec{Rules: rules},
 	}
 }
 
-func remediationPolicy(name string, rules ...v1alpha1.RemediationRule) *v1alpha1.RemediationPolicy {
-	return &v1alpha1.RemediationPolicy{
-		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1alpha1.RemediationPolicySpec{Rules: rules},
-	}
+// sectionRule returns a rule with an enabled quarantine section: the cordon, the taint and the label of section.
+func sectionRule(name string, match v1alpha1.Match, section v1alpha1.QuarantineSection) v1alpha1.PipelineRule {
+	section.Enabled = true
+
+	return v1alpha1.PipelineRule{Name: name, Match: match, Quarantine: &section}
 }
 
-// testsRule is a rule of a RemediationPolicy that names tests for the failures that match.
-func testsRule(name string, match v1alpha1.Match, tests ...string) v1alpha1.RemediationRule {
-	rule := v1alpha1.RemediationRule{Name: name, Match: match}
-	for _, test := range tests {
-		rule.Tests = append(rule.Tests, v1alpha1.ValidationTestReference{Name: test})
-	}
-
-	return rule
+func cordonRule(name string, match v1alpha1.Match) v1alpha1.PipelineRule {
+	return sectionRule(name, match, v1alpha1.QuarantineSection{Cordon: &v1alpha1.Cordon{}})
 }
 
-func cordonRule(name string, match v1alpha1.Match) v1alpha1.QuarantineRule {
-	return v1alpha1.QuarantineRule{Name: name, Match: match, Cordon: true}
+func taintRule(name string, match v1alpha1.Match, key, value string, effect corev1.TaintEffect) v1alpha1.PipelineRule {
+	return sectionRule(name, match,
+		v1alpha1.QuarantineSection{Taint: &corev1.Taint{Key: key, Value: value, Effect: effect}})
 }
 
-func taintRule(name string, match v1alpha1.Match, key, value string, effect corev1.TaintEffect) v1alpha1.QuarantineRule {
-	return v1alpha1.QuarantineRule{Name: name, Match: match, Taint: &corev1.Taint{Key: key, Value: value, Effect: effect}}
+func labelRule(name string, match v1alpha1.Match, key, value string) v1alpha1.PipelineRule {
+	return sectionRule(name, match, v1alpha1.QuarantineSection{Label: &v1alpha1.QuarantineLabel{Key: key, Value: value}})
 }
 
-func labelRule(name string, match v1alpha1.Match, key, value string) v1alpha1.QuarantineRule {
-	return v1alpha1.QuarantineRule{Name: name, Match: match, Label: &v1alpha1.QuarantineLabel{Key: key, Value: value}}
+// optOutRule returns a rule whose quarantine section has `enabled: false`: it keeps the nodes of its failures out of
+// the quarantine.
+func optOutRule(name string, match v1alpha1.Match) v1alpha1.PipelineRule {
+	return v1alpha1.PipelineRule{Name: name, Match: match, Quarantine: &v1alpha1.QuarantineSection{}}
 }
 
 // createPolicies creates the policies of a spec, which the stage reads when it starts.
@@ -106,17 +104,28 @@ type quarantineStage struct {
 	store datastore.IncidentStore
 }
 
-// startStage reads the policies, as the controller does when it starts.
+// startStage reads the policies and their circuit breakers, as the controller does when it starts.
 func startStage(ctx context.Context) *quarantineStage {
 	GinkgoHelper()
 
-	policies, err := LoadPolicies(ctx, env.Client, informers, env.Clientset, breakerNamespace)
+	return startStageWith(ctx, informers, informers)
+}
+
+// startStageWith starts the stage with the informers nodeInformers for the Nodes. Its circuit breakers count the nodes
+// and the Incidents of breakerInformers. The Incidents of the passes come from the informers of the suite.
+func startStageWith(ctx context.Context, nodeInformers, breakerInformers client.Reader) *quarantineStage {
+	GinkgoHelper()
+
+	policies, err := pipelinepolicy.Load(ctx, env.Client)
+	Expect(err).NotTo(HaveOccurred())
+
+	breakers, err := LoadCircuitBreakers(ctx, policies, breakerInformers, env.Clientset, breakerNamespace)
 	Expect(err).NotTo(HaveOccurred())
 
 	store := datastore.NewKubernetesStore(informers, env.Client)
 
 	return &quarantineStage{
-		Reconciler: NewReconciler(store, informers, env.Clientset.CoreV1().Nodes(), policies),
+		Reconciler: NewReconciler(store, nodeInformers, env.Clientset.CoreV1().Nodes(), policies, breakers),
 		store:      store,
 	}
 }
@@ -251,11 +260,14 @@ func runController() (stop func()) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 
-	policies, err := LoadPolicies(ctx, mgr.GetAPIReader(), mgr.GetCache(), env.Clientset, breakerNamespace)
+	policies, err := pipelinepolicy.Load(ctx, mgr.GetAPIReader())
+	Expect(err).NotTo(HaveOccurred())
+
+	breakers, err := LoadCircuitBreakers(ctx, policies, mgr.GetCache(), env.Clientset, breakerNamespace)
 	Expect(err).NotTo(HaveOccurred())
 
 	store := datastore.NewKubernetesStore(mgr.GetCache(), mgr.GetClient())
-	r := NewReconciler(store, mgr.GetCache(), env.Clientset.CoreV1().Nodes(), policies)
+	r := NewReconciler(store, mgr.GetCache(), env.Clientset.CoreV1().Nodes(), policies, breakers)
 	Expect(r.SetupWithManager(mgr)).To(Succeed())
 
 	done := make(chan error, 1)
@@ -614,22 +626,6 @@ func frozenInformers(ctx context.Context) cache.Cache {
 	Eventually(done).WithTimeout(30 * time.Second).Should(Receive(Not(HaveOccurred())))
 
 	return frozen
-}
-
-// startStageWithNodeInformers starts the stage with the informers nodeInformers in place of the informers of the
-// suite for the Nodes. The Incidents still come from the informers of the suite.
-func startStageWithNodeInformers(ctx context.Context, nodeInformers client.Reader) *quarantineStage {
-	GinkgoHelper()
-
-	policies, err := LoadPolicies(ctx, env.Client, informers, env.Clientset, breakerNamespace)
-	Expect(err).NotTo(HaveOccurred())
-
-	store := datastore.NewKubernetesStore(informers, env.Client)
-
-	return &quarantineStage{
-		Reconciler: NewReconciler(store, nodeInformers, env.Clientset.CoreV1().Nodes(), policies),
-		store:      store,
-	}
 }
 
 // denyUpdates makes the API server deny each update of the object, or of its subresource when subresource is not

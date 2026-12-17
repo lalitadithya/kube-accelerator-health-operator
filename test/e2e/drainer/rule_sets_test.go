@@ -11,11 +11,12 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
-// drainStopLabel is the label that the quarantine adds to the node. The stop rule set of the drain matches it. It is
+// drainStopLabel is the label that the quarantine adds to the node. The rule that stops the drain matches it. It is
 // the label e2e.nvsentinel.nvidia.com/drain-stop of NVSentinel.
 const drainStopLabel = framework.TestLabelPrefix + "drain-stop"
 
-// stopRuleName is the name of the stop rule set, as e2e-drain-stop in nd-stop-rule-set.yaml of NVSentinel.
+// stopRuleName is the name of the rule that stops the drain, as the rule set e2e-drain-stop in nd-stop-rule-set.yaml
+// of NVSentinel.
 const stopRuleName = "drain-stop"
 
 // NVSentinel: node_drainer_rule_sets_test.go: TestNodeDrainerStopRuleSet
@@ -32,17 +33,16 @@ var _ = Describe("A stop rule set", Ordered, func() {
 	BeforeAll(func(ctx SpecContext) {
 		namespace = f.CreateNamespace(ctx, prefix, nil)
 
-		// The quarantine adds the label, as fq-drain-stop-label.yaml does. The rule with no pod policy stops the
-		// drain, as the rule set with drain.stop in nd-stop-rule-set.yaml does. Its priority is higher than the
-		// priority of the rule that drains the node. The RemediationPolicy would remediate the node after a drain.
-		f.UsePolicies(ctx, policyControllers,
-			quarantinePolicy(&v1alpha1.QuarantineLabel{Key: drainStopLabel, Value: "true"}),
-			drainPolicy(
-				v1alpha1.DrainRule{Name: stopRuleName, Priority: 100, Match: nodeLabelMatch(drainStopLabel, "true")},
-				drainRule(podPolicy(v1alpha1.DrainModeEvict, prefix+"-*"),
-					podPolicy(v1alpha1.DrainModeWaitForCompletion)),
-			),
-			remediationPolicy())
+		// The quarantine adds the label, as fq-drain-stop-label.yaml does. The drain section with `enabled: false`
+		// stops the drain, as the rule set with drain.stop in nd-stop-rule-set.yaml does. Its priority is higher than
+		// the priority of the rule that drains the node. The remediation section of the rule of the failures would
+		// remediate the node after a drain.
+		f.UsePolicies(ctx, policyControllers, drainerPolicy(
+			withRemediation(quarantineRule(&v1alpha1.QuarantineLabel{Key: drainStopLabel, Value: "true"})),
+			v1alpha1.PipelineRule{Name: stopRuleName, Priority: 100, Match: nodeLabelMatch(drainStopLabel, "true"),
+				Drain: &v1alpha1.DrainSection{Enabled: false}},
+			drainRule(podPolicy(v1alpha1.DrainModeEvict, prefix+"-*"), podPolicy(v1alpha1.DrainModeWaitForCompletion)),
+		))
 
 		node = selectNode(ctx, framework.KWOK)
 
@@ -69,7 +69,7 @@ var _ = Describe("A stop rule set", Ordered, func() {
 
 		condition := f.WaitForCondition(ctx, node, v1alpha1.ConditionDrained, metav1.ConditionFalse,
 			v1alpha1.ReasonStopped)
-		Expect(condition.Message).To(Equal("Stopped by the rule set " + stopRuleSet + ": the node is not drained"))
+		Expect(condition.Message).To(Equal("The rule " + stopRuleSet + " turns the drain off: the node is not drained"))
 		Expect(drainOf(ctx, node).RuleSet).To(Equal(stopRuleSet))
 
 		// The RemediationRequest replaces the RebootNode CR of NVSentinel.

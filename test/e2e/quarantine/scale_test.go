@@ -38,9 +38,9 @@ const (
 	otherAgent = "e2e-force-override"
 )
 
-// scalePolicy is the QuarantinePolicy of the scale spec. It has the rule of basicMatchPolicy, and the breaker of the
+// scalePolicy is the PipelinePolicy of the scale spec. It has the rule of basicMatchPolicy, and the breaker of the
 // scale test of NVSentinel: it trips at scalePercentage of the nodes in 10 minutes.
-func scalePolicy() *v1alpha1.QuarantinePolicy {
+func scalePolicy() *v1alpha1.PipelinePolicy {
 	return withBreaker(basicMatchPolicy(), "e2e-scale", v1alpha1.CircuitBreaker{
 		Window:                 &metav1.Duration{Duration: 10 * time.Minute},
 		MaxQuarantinedInWindow: ptr.To(intstr.FromString(fmt.Sprintf("%d%%", scalePercentage))),

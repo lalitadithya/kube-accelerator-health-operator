@@ -1,4 +1,4 @@
-# The remediation controller reads the RemediationPolicies when it starts. It
+# The remediation controller reads the PipelinePolicies when it starts. It
 # watches the Incidents and the RemediationRequests, and reads the Nodes. It
 # creates the RemediationRequests of the nodes that it remediates, and creates
 # a request that is gone again. It records each remediation in the status of
@@ -31,7 +31,7 @@ rules:
   - apiGroups:
       - accelerator-health.node.x-k8s.io
     resources:
-      - remediationpolicies
+      - pipelinepolicies
     verbs:
       - list
   # The remediation section of the status, with server-side apply.

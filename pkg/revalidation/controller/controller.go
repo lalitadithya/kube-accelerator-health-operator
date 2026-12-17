@@ -1,8 +1,8 @@
 // Package controller implements the revalidation stage. While the quarantine holds the node of an Incident, the stage
-// keeps the tests of the rules of the RemediationPolicies that match the open failures. When the failures are resolved
-// after a full drain, and the remediation stage ended its remediation, it validates the node with a ValidationRequest.
-// It records both in the status of the Incident. It ports the post-remediation validation of fault-quarantine of
-// NVSentinel.
+// keeps the decision of the revalidation sections of the PipelinePolicies for the open failures. When the failures
+// are resolved after a full drain, and the remediation stage ended its remediation, it validates the node with a
+// ValidationRequest. It records both in the status of the Incident. It ports the post-remediation validation of
+// fault-quarantine of NVSentinel.
 package controller
 
 import (
@@ -18,7 +18,7 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/revalidation/evaluator"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/revalidation/requests"
 )
 
@@ -28,17 +28,22 @@ const Name = "revalidation"
 // Reconciler reconciles the Incidents for the revalidation stage.
 type Reconciler struct {
 	store       datastore.IncidentStore
-	tests       *evaluator.Tests
+	policies    *pipelinepolicy.Policies
 	validations *requests.Client
 	// nodes reads the Nodes from the API server. The controller keeps no Node cache, as the remediation controller: it
-	// reads a Node only when a pass evaluates the rules of the tests.
+	// reads a Node only when a pass evaluates the rules.
 	nodes client.Reader
+	// hasRules is true when a rule of the PipelinePolicies has a revalidation section. With no such rule, no failure
+	// gets a test, and the stage needs no Node.
+	hasRules bool
 }
 
-// NewReconciler returns the Reconciler of the revalidation stage. nodes must read the Nodes from the API server.
-func NewReconciler(store datastore.IncidentStore, tests *evaluator.Tests, validations *requests.Client,
+// NewReconciler returns the Reconciler of the revalidation stage. It decides with the revalidation sections of
+// policies. nodes must read the Nodes from the API server.
+func NewReconciler(store datastore.IncidentStore, policies *pipelinepolicy.Policies, validations *requests.Client,
 	nodes client.Reader) *Reconciler {
-	return &Reconciler{store: store, tests: tests, validations: validations, nodes: nodes}
+	return &Reconciler{store: store, policies: policies, validations: validations, nodes: nodes,
+		hasRules: len(pipelinepolicy.Rules(policies, pipelinepolicy.Revalidation)) > 0}
 }
 
 // SetupWithManager registers the controller with mgr. The Incidents come from the source of the store, so the

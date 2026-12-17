@@ -17,9 +17,9 @@ import (
 // again, and records nothing. Then the specs of a quarantine whose Node is gone.
 
 // fullRule is the rule of the specs that cordons, taints and labels the node of a GpuXidError failure.
-func fullRule() v1alpha1.QuarantineRule {
+func fullRule() v1alpha1.PipelineRule {
 	rule := xidRule("gpu-xid-errors", checkMatch("GpuXidError"))
-	rule.Label = &v1alpha1.QuarantineLabel{Key: faultLabelKey, Value: "active"}
+	rule.Quarantine.Label = &v1alpha1.QuarantineLabel{Key: faultLabelKey, Value: "active"}
 
 	return rule
 }
@@ -46,7 +46,7 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 	// fault-quarantine cancels the quarantine. Here the Node watch queues the Incident, and the stage cordons it again.
 	It("cordons the node again when someone uncordons it", func(ctx context.Context) {
 		name := uniqueName("uncordon")
-		createPolicies(ctx, quarantinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", fatalCheckMatch("GpuXidError"))))
+		createPolicies(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", fatalCheckMatch("GpuXidError"))))
 		runController()
 		createNode(ctx, name)
 		createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", true))
@@ -66,7 +66,7 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 	It("cordons the node again, and keeps the taints and the labels of the quarantine, when someone uncordons it",
 		func(ctx context.Context) {
 			name := uniqueName("uncordon-left")
-			s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), fullRule()))
+			s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), fullRule()))
 			createNode(ctx, name)
 			createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", false))
 			s.settle(ctx, name)
@@ -85,7 +85,7 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 	It("taints the node again when someone removes a taint of the quarantine, and keeps the cordon and the labels",
 		func(ctx context.Context) {
 			name := uniqueName("untaint")
-			s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), fullRule()))
+			s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), fullRule()))
 			createNode(ctx, name)
 			createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", false))
 			s.settle(ctx, name)
@@ -104,7 +104,7 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 	// stage validates the node after its failures (see its controller).
 	It("keeps its taint, and cordons the node again, when someone uncordons it", func(ctx context.Context) {
 		name := uniqueName("uncordon-tests")
-		s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError"))))
+		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError"))))
 		createNode(ctx, name)
 		createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", true))
 		s.settle(ctx, name)
@@ -124,7 +124,7 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 	// fault-quarantine ends the session once. Here the stage applies the whole quarantine again in one Node update.
 	It("cordons and taints the node again in one Node update when one update removes both", func(ctx context.Context) {
 		name := uniqueName("uncordon-untaint")
-		s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
+		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
 		createNode(ctx, name)
 		createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", true))
 		s.settle(ctx, name)
@@ -145,11 +145,11 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 	})
 
 	DescribeTable("is applied again by the first pass after a restart when someone changed the node while the stage was down",
-		func(ctx context.Context, rule v1alpha1.QuarantineRule, change func(*corev1.Node), want []corev1.Taint) {
+		func(ctx context.Context, rule v1alpha1.PipelineRule, change func(*corev1.Node), want []corev1.Taint) {
 			// fault-quarantine cancels the quarantine at its start. Here the first pass applies the recorded
 			// quarantine again.
 			name := uniqueName("restart")
-			earlier := newStage(ctx, quarantinePolicy(uniqueName("gpu"), rule))
+			earlier := newStage(ctx, pipelinePolicy(uniqueName("gpu"), rule))
 			createNode(ctx, name)
 			createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", false))
 			earlier.settle(ctx, name)
@@ -164,7 +164,7 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 			node := getNode(ctx, name)
 			Expect(node.Spec.Unschedulable).To(BeTrue())
 			Expect(taintsOf(node)).To(ConsistOf(want))
-			if rule.Label != nil {
+			if rule.Quarantine.Label != nil {
 				Expect(node.Labels).To(HaveKeyWithValue(faultLabelKey, "active"))
 			}
 		},
@@ -190,7 +190,7 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 			// fault-quarantine cancels the quarantine, and quarantines the node again only at a repeat of the fault.
 			// Here the stage applies the quarantine again, and the quarantine holds until the release.
 			name := uniqueName("held")
-			s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), fullRule()))
+			s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), fullRule()))
 			createNode(ctx, name)
 			failure := checkFailure("GpuXidError", "gpu-0", true)
 			createIncident(ctx, name, failure)
@@ -232,7 +232,7 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 	// fault-quarantine ends the earlier session first. Here the quarantine holds, and the new failure joins it.
 	It("holds after someone uncordons the node, and a new failure joins it", func(ctx context.Context) {
 		name := uniqueName("new-failure")
-		s := newStage(ctx, quarantinePolicy(uniqueName("gpu"),
+		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"),
 			withPriority(xidRule("xid-rule", fatalCheckMatch("GpuXidError")), 10)))
 		createNode(ctx, name)
 		gpu0 := checkFailure("GpuXidError", "gpu-0", true)
@@ -252,12 +252,13 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_LateCallbackAfterAJoin_StillCancelsTheSession/a fault on another GPU
 	// fault-quarantine still cancels the session after the join. Here the pass applies the quarantine again, and the join
-	// adds its taint.
+	// adds its taint. The rule of the joined failure has the higher priority, so it decides.
 	It("cordons the node again, and adds the taint of a failure that joins in the same pass", func(ctx context.Context) {
 		name := uniqueName("repair-join")
 		nicTaint := corev1.Taint{Key: "nvidia.com/nic-fault", Value: "true", Effect: corev1.TaintEffectNoSchedule}
-		s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError")),
-			v1alpha1.QuarantineRule{Name: "nic-fault", Match: checkMatch("NicFault"), Taint: &nicTaint}))
+		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError")),
+			withPriority(sectionRule("nic-fault", checkMatch("NicFault"), v1alpha1.QuarantineSection{Taint: &nicTaint}),
+				10)))
 		createNode(ctx, name)
 		xid := checkFailure("GpuXidError", "gpu-0", true)
 		createIncident(ctx, name, xid)
@@ -279,7 +280,7 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 	// record says.
 	It("writes nothing after a restart that follows a repair", func(ctx context.Context) {
 		name := uniqueName("after-repair")
-		s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
+		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
 		createNode(ctx, name)
 		createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", true))
 		s.settle(ctx, name)
@@ -300,7 +301,7 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 	It("holds, with no write, when someone uncordons the node and cordons it again before the pass",
 		func(ctx context.Context) {
 			name := uniqueName("recordon")
-			s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
+			s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
 			createNode(ctx, name)
 			createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", true))
 			s.settle(ctx, name)
@@ -318,7 +319,7 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 	DescribeTable("puts back a label of the quarantine that someone removes or changes",
 		func(ctx context.Context, change func(*corev1.Node)) {
 			name := uniqueName("label")
-			s := newStage(ctx, quarantinePolicy(uniqueName("gpu"),
+			s := newStage(ctx, pipelinePolicy(uniqueName("gpu"),
 				labelRule("label-only", checkMatch("LabelOnlyFault"), faultLabelKey, "active")))
 			createNode(ctx, name)
 			createIncident(ctx, name, checkFailure("LabelOnlyFault", "gpu-0", true))
@@ -337,7 +338,7 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 
 	It("gives a taint of the quarantine its value back when someone changes the value", func(ctx context.Context) {
 		name := uniqueName("taint-value")
-		s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
+		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
 		createNode(ctx, name)
 		createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", true))
 		s.settle(ctx, name)
@@ -358,7 +359,7 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 
 	It("applies the quarantine again while its release waits for the validation of the node", func(ctx context.Context) {
 		name := uniqueName("paused")
-		s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), fullRule()))
+		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), fullRule()))
 		createNode(ctx, name)
 		failure := checkFailure("GpuXidError", "gpu-0", true)
 		createIncident(ctx, name, failure)
@@ -385,7 +386,7 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 			// The release removes only what the record says that the stage added. A cordon of the stage goes, as in
 			// the specs above.
 			name := uniqueName("pre-existing-repaired")
-			s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
+			s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
 			createNode(ctx, name, cordoned)
 			failure := checkFailure("GpuXidError", "gpu-0", true)
 			createIncident(ctx, name, failure)
@@ -408,7 +409,7 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 
 	It("does not apply the quarantine again in the pass that releases it", func(ctx context.Context) {
 		name := uniqueName("release-uncordoned")
-		s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
+		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
 		createNode(ctx, name)
 		failure := checkFailure("GpuXidError", "gpu-0", true)
 		createIncident(ctx, name, failure)
@@ -435,7 +436,7 @@ var _ = Describe("A quarantine whose Node is gone", func() {
 	It("waits with its finalizer while the Node is gone, and applies itself to a new Node with the name",
 		func(ctx context.Context) {
 			name := uniqueName("node-again")
-			s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
+			s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
 			createNode(ctx, name)
 			createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", true))
 			s.settle(ctx, name)
@@ -459,7 +460,7 @@ var _ = Describe("A quarantine whose Node is gone", func() {
 	It("lets a deleted Incident go at once when its Node is gone", func(ctx context.Context) {
 		// The deletion of the Incident now lifts the quarantine of a Node that exists, so the Node goes first.
 		name := uniqueName("deleted-gone")
-		s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
+		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
 		createNode(ctx, name)
 		createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", true))
 		s.settle(ctx, name)

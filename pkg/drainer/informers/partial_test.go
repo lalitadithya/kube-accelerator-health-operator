@@ -152,8 +152,8 @@ var _ = Describe("The pods of a partial drain", func() {
 	// The specs read the pods and the claims from the API server: with no cache, each read sees the last write.
 
 	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_DRAClaims_DetectsGPURequests
-	// The GPU-only drain of the table is the podScope DevicePods, which the drainer does not support yet. The specs
-	// port only the partial drain of GPU-1.
+	// The GPU-only drain of the table is the drain section with onlyPodRequestingDevices, which the drainer does not
+	// support yet. The specs port only the partial drain of GPU-1.
 	DescribeTable("of a GPU are the pods whose devices the annotation records, through a device plugin or DRA",
 		func(ctx SpecContext, p partialPod, wantErr string, wantPods int) {
 			namespace := createNamespace(ctx)
@@ -311,7 +311,7 @@ var _ = Describe("The pods of a partial drain", func() {
 	)
 
 	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_ConfiguredEntityType_UsesItsDevices
-	// The drainer does not support the podScope DevicePods yet. The specs port only the partial drain of ACC-1.
+	// The drainer does not support onlyPodRequestingDevices yet. The specs port only the partial drain of ACC-1.
 	DescribeTable("of a device of a configured kind are the pods whose devices of the kind the annotation records",
 		func(ctx SpecContext, p partialPod, wantErr string, wantPods int) {
 			namespace := createNamespace(ctx)

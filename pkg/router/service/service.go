@@ -39,8 +39,8 @@ var (
 		"the router deletes it")
 
 	// ErrDeleted means that someone deleted the Incident of the node, and the batch opens a failure. The Incident
-	// waits for the finalizer of the quarantine stage. The failure would go with the Incident, so the router does not
-	// write it. The next batch after the delete creates a new Incident.
+	// waits for the finalizers of the quarantine stage and of the node condition controller. The failure would go with
+	// the Incident, so the router does not write it. The next batch after the delete creates a new Incident.
 	ErrDeleted = errors.New("the Incident is deleted, and waits for its finalizer: a batch after the delete " +
 		"creates a new Incident")
 )
@@ -116,8 +116,8 @@ func (s *IncidentService) write(ctx context.Context, node string, incidents []*i
 			return err
 		}
 
-		// A deleted Incident waits for the finalizer of the quarantine stage. A batch that opens a failure needs a
-		// new Incident, so the batch applies to an empty spec.
+		// A deleted Incident waits for its finalizers. A batch that opens a failure needs a new Incident, so the
+		// batch applies to an empty spec.
 		if incident.DeletionTimestamp != nil {
 			if !apply(&v1alpha1.IncidentSpec{}, node, incidents) {
 				return nil

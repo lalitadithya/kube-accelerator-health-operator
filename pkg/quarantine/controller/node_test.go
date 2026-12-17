@@ -329,7 +329,7 @@ var _ = Describe("The Node client of the stage", func() {
 	Describe("the transform of the Node informer", func() {
 		// NVSentinel: fault-quarantine/pkg/informer/node_informer_cache_test.go: TestNodeCacheTransform_RetainAll_StripsOnlyStatus
 		It("clears the status and the managed fields of a Node in place, and keeps the rest", func() {
-			// The rules of the QuarantinePolicies cannot read the managed fields, so StripForRules always removes them.
+			// The rules of the PipelinePolicies cannot read the managed fields, so StripForRules always removes them.
 			node := fullNode()
 			want := node.DeepCopy()
 			want.Status = corev1.NodeStatus{}

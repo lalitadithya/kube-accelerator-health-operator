@@ -15,9 +15,9 @@ import (
 // k8saas.nvidia.com/ManagedByNVSentinel of NVSentinel. It has the test prefix, so the cleanup of the node removes it.
 const optOutLabel = framework.TestLabelPrefix + "managed"
 
-// optOutPolicy is the QuarantinePolicy of managed-by-nvsentinel-configmap.yaml of NVSentinel. Its rule is the rule of
+// optOutPolicy is the PipelinePolicy of managed-by-nvsentinel-configmap.yaml of NVSentinel. Its rule is the rule of
 // basicMatchPolicy, with a Node rule that skips a node with optOutLabel=false.
-func optOutPolicy() *v1alpha1.QuarantinePolicy {
+func optOutPolicy() *v1alpha1.PipelinePolicy {
 	policy := basicMatchPolicy()
 	policy.Name = "e2e-managed-nodes"
 

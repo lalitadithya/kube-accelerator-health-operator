@@ -19,7 +19,7 @@ import (
 // demo in the README: a remediation plugin performs the RemediationRequest, and the test does the work of the plugin.
 // The specs do not port the steps for the audit logs and the log collector: the prototype has neither.
 
-// expectCordonedByRule checks the quarantine of the node by the rule of basicMatchPolicy. It replaces the labels
+// expectCordonedByRule checks the quarantine of the node by the rule basicMatchQuarantine. It replaces the labels
 // cordon-by and cordon-reason of NVSentinel: the condition Quarantined names the rule, and the quarantine section
 // records the cordon and the taint.
 func expectCordonedByRule(ctx context.Context, node string) {

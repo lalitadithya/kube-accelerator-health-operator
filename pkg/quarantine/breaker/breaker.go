@@ -339,7 +339,7 @@ func (b *SlidingWindowBreaker) IsTripped(ctx context.Context) (bool, error) {
 
 // forceState sets the state of the breaker, and writes it to the ConfigMap. It is safe for concurrent use.
 //
-// A ConfigMap that is gone is not an error. The garbage collector deletes it with its QuarantinePolicy, but the
+// A ConfigMap that is gone is not an error. The garbage collector deletes it with its PipelinePolicy, but the
 // controller keeps the policy until it restarts. The breaker keeps the state until the restart, and the pass goes on.
 // NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.ForceState
 func (b *SlidingWindowBreaker) forceState(ctx context.Context, s State) error {

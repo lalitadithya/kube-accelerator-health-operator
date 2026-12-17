@@ -43,7 +43,7 @@ spec:
 
           It replaces the maintenance resources of fault-remediation of NVSentinel,
           such as the RebootNode of janitor. The core fills it from the Incident and
-          the RemediationPolicies, with no template.
+          the PipelinePolicies, with no template.
         properties:
           apiVersion:
             description: |-
@@ -87,7 +87,7 @@ spec:
                 additionalProperties:
                   type: string
                 description: |-
-                  Parameters are the parameters of the rule of the RemediationPolicies
+                  Parameters are the parameters of the remediation section of the rule
                   that decided the remediation. They go to the plugin with no change.
                 maxProperties: 32
                 type: object

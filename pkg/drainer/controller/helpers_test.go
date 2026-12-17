@@ -30,6 +30,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/informers"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 )
 
 // names counts the objects that the specs create, so each object has a name of its own.
@@ -55,29 +56,37 @@ func store() datastore.IncidentStore {
 	return datastore.NewKubernetesStore(incidentCache, env.Client)
 }
 
-// newDrainer returns a drainer that starts now, as after a restart. It reads the DrainPolicies once. It reads the pods
-// and the nodes from the API server, so each read sees the last write. kinds are the device kinds of the pod device
-// mapper.
-func newDrainer(ctx context.Context, kinds devices.Kinds) *Reconciler {
-	policies, err := evaluator.LoadPolicies(ctx, env.Client)
+// loadPolicies reads the PipelinePolicies once, and compiles their drain sections, as the drainer does when it starts.
+func loadPolicies(ctx context.Context) (*pipelinepolicy.Policies, *evaluator.Sections) {
+	policies, err := pipelinepolicy.Load(ctx, env.Client)
 	Expect(err).NotTo(HaveOccurred())
 
+	sections, err := evaluator.CompileSections(ctx, policies)
+	Expect(err).NotTo(HaveOccurred())
+
+	return policies, sections
+}
+
+// newDrainer returns a drainer that starts now, as after a restart. It reads the PipelinePolicies once. It reads the
+// pods and the nodes from the API server, so each read sees the last write. kinds are the device kinds of the pod
+// device mapper.
+func newDrainer(ctx context.Context, kinds devices.Kinds) *Reconciler {
+	policies, sections := loadPolicies(ctx)
 	podInformers := informers.NewInformers(env.Client, env.Clientset, kinds)
 
-	return NewReconciler(store(), podInformers, evaluator.NewNodeDrainEvaluator(policies, podInformers))
+	return NewReconciler(store(), podInformers, evaluator.NewNodeDrainEvaluator(policies, sections, podInformers))
 }
 
 // startManager runs the drainer in a manager with the cache of production, and stops it at the end of the spec.
 func startManager(ctx context.Context, kinds devices.Kinds) {
-	policies, err := evaluator.LoadPolicies(ctx, env.Client)
-	Expect(err).NotTo(HaveOccurred())
+	policies, sections := loadPolicies(ctx)
 
 	options := env.ManagerOptions()
 	options.Cache = cache.Options{
 		DefaultTransform: cache.TransformStripManagedFields(),
 		ByObject: map[client.Object]cache.ByObject{
-			&corev1.Pod{}:               {Transform: informers.PodTransform(policies.PodLabelKeys()...)},
-			&corev1.Node{}:              {Transform: informers.NodeTransform(policies.NodeFields())},
+			&corev1.Pod{}:               {Transform: informers.PodTransform(sections.PodLabelKeys()...)},
+			&corev1.Node{}:              {Transform: informers.NodeTransform(sections.NodeFields())},
 			&resourcev1.ResourceClaim{}: {Transform: informers.ResourceClaimTransform},
 		},
 	}
@@ -88,7 +97,7 @@ func startManager(ctx context.Context, kinds devices.Kinds) {
 
 	podInformers := informers.NewInformers(mgr.GetCache(), env.Clientset, kinds)
 	reconciler := NewReconciler(datastore.NewKubernetesStore(mgr.GetCache(), mgr.GetClient()), podInformers,
-		evaluator.NewNodeDrainEvaluator(policies, podInformers))
+		evaluator.NewNodeDrainEvaluator(policies, sections, podInformers))
 	Expect(reconciler.SetupWithManager(mgr)).To(Succeed())
 
 	mgrCtx, cancel := context.WithCancel(context.Background())
@@ -106,12 +115,12 @@ func startManager(ctx context.Context, kinds devices.Kinds) {
 	})
 }
 
-// createPolicy creates a DrainPolicy with rules, deletes it at the end of the spec, and returns its name. A drainer
-// reads every DrainPolicy when it starts, so each spec deletes its own before the next spec starts a drainer.
-func createPolicy(ctx context.Context, rules ...v1alpha1.DrainRule) string {
-	policy := &v1alpha1.DrainPolicy{
+// createPolicy creates a PipelinePolicy with rules, deletes it at the end of the spec, and returns its name. A drainer
+// reads every PipelinePolicy when it starts, so each spec deletes its own before the next spec starts a drainer.
+func createPolicy(ctx context.Context, rules ...v1alpha1.PipelineRule) string {
+	policy := &v1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: uniqueName("policy")},
-		Spec:       v1alpha1.DrainPolicySpec{Rules: rules},
+		Spec:       v1alpha1.PipelinePolicySpec{Rules: rules},
 	}
 	Expect(env.Client.Create(ctx, policy)).To(Succeed())
 	DeferCleanup(func(ctx context.Context) {
@@ -126,12 +135,38 @@ func nodeMatch(expression string) v1alpha1.Match {
 	return v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindNode, Expression: expression}}}
 }
 
-// drainRule returns a rule named drain that matches every node, with podPolicies.
-func drainRule(podPolicies ...v1alpha1.PodPolicy) v1alpha1.DrainRule {
-	return v1alpha1.DrainRule{Name: "drain", Match: nodeMatch("true"), PodPolicies: podPolicies}
+// incidentMatch returns a match of one Incident rule with expression.
+func incidentMatch(expression string) v1alpha1.Match {
+	return v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindIncident, Expression: expression}}}
 }
 
-// evictPolicy creates a DrainPolicy that evicts every pod of every node, and returns the name of its rule set.
+// drainRule returns a rule named drain that matches every node, with a drain section that moves the pods with
+// podPolicies.
+func drainRule(podPolicies ...v1alpha1.PodPolicy) v1alpha1.PipelineRule {
+	return namedDrainRule("drain", nodeMatch("true"), podPolicies...)
+}
+
+// namedDrainRule returns a rule named name with match, and a drain section that moves the pods with podPolicies.
+func namedDrainRule(name string, match v1alpha1.Match, podPolicies ...v1alpha1.PodPolicy) v1alpha1.PipelineRule {
+	return v1alpha1.PipelineRule{Name: name, Match: match,
+		Drain: &v1alpha1.DrainSection{Enabled: true, Policies: podPolicies}}
+}
+
+// withPriority gives the rule the priority.
+func withPriority(rule v1alpha1.PipelineRule, priority int32) v1alpha1.PipelineRule {
+	rule.Priority = priority
+
+	return rule
+}
+
+// stopRule returns a rule named name with priority and match, and a drain section that turns the drain off. It is the
+// stop rule set of NVSentinel.
+func stopRule(name string, priority int32, match v1alpha1.Match) v1alpha1.PipelineRule {
+	return v1alpha1.PipelineRule{Name: name, Priority: priority, Match: match,
+		Drain: &v1alpha1.DrainSection{Enabled: false}}
+}
+
+// evictPolicy creates a PipelinePolicy that evicts every pod of every node, and returns the name of its rule.
 func evictPolicy(ctx context.Context) string {
 	return v1alpha1.RuleSetName(createPolicy(ctx, drainRule(v1alpha1.PodPolicy{Mode: v1alpha1.DrainModeEvict})),
 		"drain")
@@ -428,7 +463,7 @@ func seedDrain(ctx context.Context, name string, drain *v1alpha1.DrainStatus, st
 	reason string) {
 	message := "set by the spec"
 	if reason == v1alpha1.ReasonInProgress {
-		message = "Draining " + drainScope(drain) + " with the rule set " + drain.RuleSet
+		message = "Draining " + drainScope(drain) + " with the rule " + drain.RuleSet
 	}
 
 	incident := getIncident(ctx, name)

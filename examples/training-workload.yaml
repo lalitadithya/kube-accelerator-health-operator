@@ -32,7 +32,7 @@ spec:
     metadata:
       labels:
         app: trainer
-        # The DrainPolicy evicts the pods with this label at once.
+        # The drain section of the PipelinePolicy evicts the pods with this label at once.
         example.com/drain-mode: immediate
     spec:
       # The pod prefers the nodes of the pool training.

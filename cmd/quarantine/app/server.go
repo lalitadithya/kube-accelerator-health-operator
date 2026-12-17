@@ -33,10 +33,10 @@ func NewQuarantineCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "quarantine",
 		Long: `The quarantine controller is the quarantine stage of the accelerator health
-pipeline. It quarantines the nodes of the open Incidents, as the
-QuarantinePolicies say, so that the nodes get no new workloads. It reads the
-QuarantinePolicies once, when it starts. It does not start when a rule does
-not compile.
+pipeline. It quarantines the nodes of the open Incidents, as the quarantine
+sections of the PipelinePolicies say, so that the nodes get no new workloads. It
+reads the PipelinePolicies once, when it starts. It does not start when a rule
+does not compile.
 
 It records each quarantine in the status of the Incident, and applies it again
 when someone else removes a part of it from the node, such as the cordon. It
@@ -129,7 +129,7 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 // manager.
 func CreateControllers(config CompletedConfig) error {
 	reconciler := controller.NewReconciler(config.Store, config.Manager.GetCache(), config.Clientset.CoreV1().Nodes(),
-		config.Policies)
+		config.Policies, config.Breakers)
 	if err := reconciler.SetupWithManager(config.Manager); err != nil {
 		return fmt.Errorf("failed to set up the %s controller: %w", controller.Name, err)
 	}

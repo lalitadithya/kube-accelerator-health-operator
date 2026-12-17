@@ -7,10 +7,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 )
 
 // The node of the Incidents of the specs.
@@ -21,23 +21,22 @@ func uniqueName(prefix string) string {
 	return prefix + "-" + utilrand.String(6)
 }
 
-// policy is a RemediationPolicy named name with rules.
-func policy(name string, rules ...v1alpha1.RemediationRule) *v1alpha1.RemediationPolicy {
-	return &v1alpha1.RemediationPolicy{
+// policy is a PipelinePolicy named name with rules.
+func policy(name string, rules ...v1alpha1.PipelineRule) *v1alpha1.PipelinePolicy {
+	return &v1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1alpha1.RemediationPolicySpec{Rules: rules},
+		Spec:       v1alpha1.PipelinePolicySpec{Rules: rules},
 	}
 }
 
-// withPolicies creates the policies, and runs load, which reads the policies as a controller does when it starts. It
-// then deletes the policies, so the next spec reads its own.
-func withPolicies[T any](ctx context.Context, load func(context.Context, client.Reader) (T, error),
-	policies ...*v1alpha1.RemediationPolicy) (T, error) {
+// withPolicies creates the policies, and reads them as a controller does when it starts. It then deletes the policies,
+// so the next spec reads its own.
+func withPolicies(ctx context.Context, policies ...*v1alpha1.PipelinePolicy) (*pipelinepolicy.Policies, error) {
 	for _, p := range policies {
 		Expect(env.Client.Create(ctx, p)).To(Succeed())
 	}
 
-	loaded, err := load(ctx, env.Client)
+	loaded, err := pipelinepolicy.Load(ctx, env.Client)
 
 	for _, p := range policies {
 		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, p))).To(Succeed())
@@ -47,8 +46,8 @@ func withPolicies[T any](ctx context.Context, load func(context.Context, client.
 }
 
 // loadPolicies reads policies as the remediation controller does.
-func loadPolicies(ctx context.Context, policies ...*v1alpha1.RemediationPolicy) *Policies {
-	loaded, err := withPolicies(ctx, LoadPolicies, policies...)
+func loadPolicies(ctx context.Context, policies ...*v1alpha1.PipelinePolicy) *pipelinepolicy.Policies {
+	loaded, err := withPolicies(ctx, policies...)
 	Expect(err).NotTo(HaveOccurred())
 
 	return loaded
@@ -64,14 +63,23 @@ func nodeMatch(expression string) v1alpha1.Match {
 	return v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindNode, Expression: expression}}}
 }
 
-// rule is a rule named name that remediates the failures that match matches.
-func rule(name string, priority int32, match v1alpha1.Match) v1alpha1.RemediationRule {
-	return v1alpha1.RemediationRule{Name: name, Priority: priority, Match: match}
+// rule is a rule named name whose remediation section remediates the failures that match matches.
+func rule(name string, priority int32, match v1alpha1.Match) v1alpha1.PipelineRule {
+	return v1alpha1.PipelineRule{Name: name, Priority: priority, Match: match,
+		Remediation: &v1alpha1.RemediationSection{Enabled: true}}
 }
 
-// stop is a rule named name that stops the remediation of the failures that match matches.
-func stop(name string, priority int32, match v1alpha1.Match) v1alpha1.RemediationRule {
-	return v1alpha1.RemediationRule{Name: name, Priority: priority, Match: match, Remediate: ptr.To(false)}
+// stop is a rule named name whose remediation section turns off the remediation of the failures that match matches.
+func stop(name string, priority int32, match v1alpha1.Match) v1alpha1.PipelineRule {
+	return v1alpha1.PipelineRule{Name: name, Priority: priority, Match: match,
+		Remediation: &v1alpha1.RemediationSection{Enabled: false}}
+}
+
+// noRemediation is a rule named name with no remediation section: it decides only the revalidation of the failures
+// that match matches.
+func noRemediation(name string, priority int32, match v1alpha1.Match) v1alpha1.PipelineRule {
+	return v1alpha1.PipelineRule{Name: name, Priority: priority, Match: match,
+		Revalidation: &v1alpha1.RevalidationSection{Enabled: false}}
 }
 
 // onNode selects the node of the specs.

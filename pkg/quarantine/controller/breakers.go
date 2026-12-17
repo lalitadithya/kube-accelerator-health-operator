@@ -1,7 +1,7 @@
 package controller
 
-// This file connects the circuit breakers of the QuarantinePolicies to the quarantine stage. Each breaker keeps its
-// state in a ConfigMap. To reset a breaker, an operator sets the status of its ConfigMap to CLOSED, and restarts the
+// This file connects the circuit breakers of the PipelinePolicies to the quarantine stage. Each breaker keeps its state
+// in a ConfigMap. To reset a breaker, an operator sets the status of its ConfigMap to CLOSED, and restarts the
 // controller.
 
 import (
@@ -16,10 +16,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/breaker"
 )
 
@@ -36,23 +39,29 @@ func ConfigMapName(policy, circuitBreaker string) string {
 	return "circuit-breaker-" + policy + "-" + circuitBreaker
 }
 
-// loadCircuitBreakers creates the circuit breakers of the policies, with their ConfigMaps in namespace. It returns an
-// error for each breaker that the stage does not support, so the controller does not start.
+// CircuitBreakers are the circuit breakers of the PipelinePolicies. Only the quarantine stage reads them.
+type CircuitBreakers []namedBreaker
+
+// LoadCircuitBreakers creates the circuit breakers of policies, with their ConfigMaps in namespace. The breakers count
+// the nodes and the Incidents of cache, and write their state with clientset. It returns an error for each breaker
+// that the stage does not support, so the controller does not start.
 // NVSentinel: fault-quarantine/pkg/initializer/init.go: setupCircuitBreaker
-func loadCircuitBreakers(ctx context.Context, policies []v1alpha1.QuarantinePolicy, k8sClient *breaker.Client,
-	namespace string) ([]namedBreaker, error) {
+func LoadCircuitBreakers(ctx context.Context, policies *pipelinepolicy.Policies, cache client.Reader,
+	clientset kubernetes.Interface, namespace string) (CircuitBreakers, error) {
 	var (
-		breakers []namedBreaker
-		errs     []error
+		breakers  CircuitBreakers
+		errs      []error
+		k8sClient = breaker.NewClient(cache, clientset)
+		items     = policies.Items()
 	)
 
-	for i := range policies {
-		policy := &policies[i]
+	for i := range items {
+		policy := &items[i]
 
 		for _, cb := range policy.Spec.CircuitBreakers {
 			nb, err := initializeCircuitBreaker(ctx, policy, cb, k8sClient, namespace)
 			if err != nil {
-				errs = append(errs, fmt.Errorf("QuarantinePolicy %s, circuit breaker %s: %w", policy.Name, cb.Name, err))
+				errs = append(errs, fmt.Errorf("PipelinePolicy %s, circuit breaker %s: %w", policy.Name, cb.Name, err))
 
 				continue
 			}
@@ -65,6 +74,11 @@ func loadCircuitBreakers(ctx context.Context, policies []v1alpha1.QuarantinePoli
 		return nil, fmt.Errorf("failed to initialize all circuit breakers: %w", err)
 	}
 
+	if len(breakers) > 0 {
+		klog.FromContext(ctx).Info("Read the circuit breakers of the PipelinePolicies", "circuitBreakers",
+			len(breakers))
+	}
+
 	return breakers, nil
 }
 
@@ -72,7 +86,7 @@ func loadCircuitBreakers(ctx context.Context, policies []v1alpha1.QuarantinePoli
 // of fault-quarantine, and maxQuarantined gives maxCordonedPercentage or maxCordonedNodes. The stage does not support
 // match, or the cursor CREATE.
 // NVSentinel: fault-quarantine/pkg/initializer/init.go: initializeCircuitBreaker
-func initializeCircuitBreaker(ctx context.Context, policy *v1alpha1.QuarantinePolicy, cb v1alpha1.CircuitBreaker,
+func initializeCircuitBreaker(ctx context.Context, policy *v1alpha1.PipelinePolicy, cb v1alpha1.CircuitBreaker,
 	k8sClient *breaker.Client, namespace string) (namedBreaker, error) {
 	if cb.Match != nil {
 		return namedBreaker{}, errors.New("match is not supported yet: a circuit breaker guards every node of the " +
@@ -81,7 +95,7 @@ func initializeCircuitBreaker(ctx context.Context, policy *v1alpha1.QuarantinePo
 
 	// The policy controls the ConfigMap of the breaker. The reference does not block the deletion of the policy, so
 	// the controller needs no permission to update the finalizers of the policy.
-	owner := metav1.NewControllerRef(policy, v1alpha1.GroupVersion.WithKind("QuarantinePolicy"))
+	owner := metav1.NewControllerRef(policy, v1alpha1.GroupVersion.WithKind("PipelinePolicy"))
 	owner.BlockOwnerDeletion = ptr.To(false)
 
 	cfg := breaker.Config{

@@ -23,6 +23,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/quarantine/app/options"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/controller"
 )
 
@@ -45,9 +46,12 @@ type Config struct {
 	// Clientset patches the Nodes.
 	Clientset kubernetes.Interface
 
-	// Policies holds the rule sets of the QuarantinePolicies. The controller
-	// reads them once, at the start.
-	Policies *controller.Policies
+	// Policies holds the rules of the PipelinePolicies. The controller reads
+	// them once, at the start.
+	Policies *pipelinepolicy.Policies
+
+	// Breakers are the circuit breakers of the PipelinePolicies.
+	Breakers controller.CircuitBreakers
 }
 
 type completedConfig struct {
@@ -59,7 +63,9 @@ type completedConfig struct {
 
 	Clientset kubernetes.Interface
 
-	Policies *controller.Policies
+	Policies *pipelinepolicy.Policies
+
+	Breakers controller.CircuitBreakers
 }
 
 // CompletedConfig is the Config after Complete.
@@ -81,12 +87,14 @@ func (c *Config) Complete() (CompletedConfig, error) {
 		Clientset: c.Clientset,
 
 		Policies: c.Policies,
+
+		Breakers: c.Breakers,
 	}}, nil
 }
 
 // NewConfig creates the resources of the quarantine controller, but runs none
 // of them. They are the manager, with its client, its cache and its endpoints,
-// and the store of the Incidents. It reads the QuarantinePolicies once. It
+// and the store of the Incidents. It reads the PipelinePolicies once. It
 // fails when a rule does not compile, as fault-quarantine of NVSentinel does
 // with its configuration.
 func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, error) {
@@ -151,12 +159,17 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 		return nil, fmt.Errorf("failed to create the clientset: %w", err)
 	}
 
-	// The cache of the manager does not run yet, so LoadPolicies reads the
-	// policies from the API server. The circuit breakers count the nodes and
-	// the Incidents in the cache after it starts. They keep their state in
+	// The cache of the manager does not run yet, so Load reads the policies
+	// from the API server. The circuit breakers count the nodes and the
+	// Incidents in the cache after it starts. They keep their state in
 	// ConfigMaps in the namespace of the controller, as the circuit breaker of
 	// fault-quarantine does.
-	policies, err := controller.LoadPolicies(ctx, mgr.GetAPIReader(), mgr.GetCache(), clientset,
+	policies, err := pipelinepolicy.Load(ctx, mgr.GetAPIReader())
+	if err != nil {
+		return nil, err
+	}
+
+	breakers, err := controller.LoadCircuitBreakers(ctx, policies, mgr.GetCache(), clientset,
 		leaderElection.ResourceNamespace)
 	if err != nil {
 		return nil, err
@@ -168,6 +181,7 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 		Store:     datastore.NewKubernetesStore(mgr.GetCache(), mgr.GetClient()),
 		Clientset: clientset,
 		Policies:  policies,
+		Breakers:  breakers,
 	}, nil
 }
 

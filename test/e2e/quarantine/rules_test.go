@@ -16,19 +16,22 @@ import (
 // NVSentinel.
 var basicMatchTaint = corev1.Taint{Key: "AggregatedNodeHealth", Value: "False", Effect: corev1.TaintEffectNoSchedule}
 
-// basicMatchPolicy is the QuarantinePolicy of basic-matching-configmap.yaml of NVSentinel. Its rule cordons and
-// taints a node for a failure with the default reason of the tests.
-func basicMatchPolicy() *v1alpha1.QuarantinePolicy {
-	return &v1alpha1.QuarantinePolicy{
+// basicMatchPolicy is the PipelinePolicy of basic-matching-configmap.yaml of NVSentinel. Its rule cordons and taints
+// a node for a failure with the default reason of the tests. The rule has only a quarantine section.
+func basicMatchPolicy() *v1alpha1.PipelinePolicy {
+	return &v1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "e2e-basic-match"},
-		Spec: v1alpha1.QuarantinePolicySpec{Rules: []v1alpha1.QuarantineRule{{
+		Spec: v1alpha1.PipelinePolicySpec{Rules: []v1alpha1.PipelineRule{{
 			Name: "basic-match-rule",
 			Match: v1alpha1.Match{All: []v1alpha1.Rule{{
 				Kind:       v1alpha1.RuleKindIncident,
 				Expression: "incident.impact.exists(i, '" + framework.DefaultReason + "' in i.reasons)",
 			}}},
-			Cordon: true,
-			Taint:  &basicMatchTaint,
+			Quarantine: &v1alpha1.QuarantineSection{
+				Enabled: true,
+				Cordon:  &v1alpha1.Cordon{},
+				Taint:   &basicMatchTaint,
+			},
 		}}},
 	}
 }

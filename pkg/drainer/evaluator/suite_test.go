@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
@@ -50,12 +51,12 @@ func uniqueName(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, names.Add(1))
 }
 
-// createPolicy creates a DrainPolicy with rules, and deletes it at the end of the spec. LoadPolicies reads every
-// DrainPolicy, so each spec deletes its own before the next spec loads.
-func createPolicy(ctx context.Context, rules ...v1alpha1.DrainRule) *v1alpha1.DrainPolicy {
-	policy := &v1alpha1.DrainPolicy{
+// createPolicy creates a PipelinePolicy with rules, and deletes it at the end of the spec. Load reads every
+// PipelinePolicy, so each spec deletes its own before the next spec loads.
+func createPolicy(ctx context.Context, rules ...v1alpha1.PipelineRule) *v1alpha1.PipelinePolicy {
+	policy := &v1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: uniqueName("policy")},
-		Spec:       v1alpha1.DrainPolicySpec{Rules: rules},
+		Spec:       v1alpha1.PipelinePolicySpec{Rules: rules},
 	}
 	Expect(env.Client.Create(ctx, policy)).To(Succeed())
 	DeferCleanup(func(ctx context.Context) {
@@ -65,9 +66,59 @@ func createPolicy(ctx context.Context, rules ...v1alpha1.DrainRule) *v1alpha1.Dr
 	return policy
 }
 
+// loadPolicies reads the PipelinePolicies of the API server, and compiles their drain sections, as the drainer does
+// when it starts.
+func loadPolicies(ctx context.Context) (*pipelinepolicy.Policies, *Sections) {
+	policies, err := pipelinepolicy.Load(ctx, env.Client)
+	Expect(err).NotTo(HaveOccurred())
+
+	sections, err := CompileSections(ctx, policies)
+	Expect(err).NotTo(HaveOccurred())
+
+	return policies, sections
+}
+
 // nodeMatch returns a match of one Node rule with expression.
 func nodeMatch(expression string) v1alpha1.Match {
 	return v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindNode, Expression: expression}}}
+}
+
+// incidentMatch returns a match of one Incident rule with expression.
+func incidentMatch(expression string) v1alpha1.Match {
+	return v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindIncident, Expression: expression}}}
+}
+
+// drainRule returns a rule named name with match, and a drain section that moves the pods with podPolicies.
+func drainRule(name string, match v1alpha1.Match, podPolicies ...v1alpha1.PodPolicy) v1alpha1.PipelineRule {
+	return v1alpha1.PipelineRule{Name: name, Match: match,
+		Drain: &v1alpha1.DrainSection{Enabled: true, Policies: podPolicies}}
+}
+
+// stopRule returns a rule named name with match, and a drain section that turns the drain off. It is the stop rule set
+// of NVSentinel.
+func stopRule(name string, match v1alpha1.Match) v1alpha1.PipelineRule {
+	return v1alpha1.PipelineRule{Name: name, Match: match, Drain: &v1alpha1.DrainSection{Enabled: false}}
+}
+
+// withPriority gives the rule the priority.
+func withPriority(rule v1alpha1.PipelineRule, priority int32) v1alpha1.PipelineRule {
+	rule.Priority = priority
+
+	return rule
+}
+
+// evict is a pod policy that evicts every pod.
+var evict = v1alpha1.PodPolicy{Mode: v1alpha1.DrainModeEvict}
+
+// failures returns one open failure of each type, as the drainer gives the open failures of an Incident to
+// EvaluateFault.
+func failures(types ...v1alpha1.IncidentType) []*v1alpha1.IncidentEntry {
+	entries := make([]*v1alpha1.IncidentEntry, 0, len(types))
+	for _, failureType := range types {
+		entries = append(entries, &v1alpha1.IncidentEntry{Type: failureType, Status: metav1.ConditionTrue})
+	}
+
+	return entries
 }
 
 // createNamespace creates a namespace with a unique name. envtest runs no namespace controller, so the namespace and

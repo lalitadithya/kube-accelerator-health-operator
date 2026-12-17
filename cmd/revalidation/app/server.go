@@ -34,9 +34,9 @@ func NewRevalidationCommand() *cobra.Command {
 		Use: "revalidation",
 		Long: `The revalidation controller is the revalidation stage of the accelerator
 health pipeline. While the quarantine holds a node, it keeps the tests of the
-rules of the RemediationPolicies that match the failures of the node. It reads
-only the tests of the rules, once, when it starts. It does not start when a
-rule does not compile.
+revalidation section of the rule of the PipelinePolicies that decides for the
+failures of the node. It reads the PipelinePolicies once, when it starts. It
+does not start when a rule does not compile.
 
 When the failures of a node are resolved after a full drain, it creates a
 ValidationRequest that runs the tests on the node. It records each
@@ -126,7 +126,7 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 // CreateControllers registers the controller of the revalidation stage with
 // the manager.
 func CreateControllers(config CompletedConfig) error {
-	reconciler := controller.NewReconciler(config.Store, config.Tests, config.Validations,
+	reconciler := controller.NewReconciler(config.Store, config.Policies, config.Validations,
 		config.Manager.GetAPIReader())
 	if err := reconciler.SetupWithManager(config.Manager); err != nil {
 		return fmt.Errorf("failed to set up the %s controller: %w", controller.Name, err)

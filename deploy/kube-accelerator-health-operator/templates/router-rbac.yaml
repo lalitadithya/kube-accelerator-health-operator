@@ -1,9 +1,11 @@
 # The router writes the Incidents of the nodes with the token of its service
 # account, and reads the UID of each Node before a write. Its TTL controller
 # watches the Incidents and the metadata of the Nodes, and deletes the
-# Incidents. Its replicas elect a leader with a Lease in their namespace. The
-# names of the cluster-scoped objects start with the namespace, so that they
-# do not conflict with the names of other components.
+# Incidents. Its node condition controller applies the conditions of the
+# Incidents to the status of the Nodes, and its finalizer to the Incidents.
+# Its replicas elect a leader with a Lease in their namespace. The names of the
+# cluster-scoped objects start with the namespace, so that they do not conflict
+# with the names of other components.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -19,6 +21,7 @@ metadata:
   labels:
     {{- include "kube-accelerator-health-operator.router.labels" . | nindent 4 }}
 rules:
+  # The finalizer of the node condition controller is a patch of the Incident.
   - apiGroups:
       - accelerator-health.node.x-k8s.io
     resources:
@@ -29,9 +32,11 @@ rules:
       - watch
       - create
       - update
+      - patch
       - delete
   # The UID of a Node, read before each write of an Incident. The TTL
-  # controller watches the metadata of the Nodes.
+  # controller watches the metadata of the Nodes, and the node condition
+  # controller watches the Nodes.
   - apiGroups:
       - ""
     resources:
@@ -40,6 +45,13 @@ rules:
       - get
       - list
       - watch
+  # The conditions of the node condition controller, a patch of the status.
+  - apiGroups:
+      - ""
+    resources:
+      - nodes/status
+    verbs:
+      - patch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

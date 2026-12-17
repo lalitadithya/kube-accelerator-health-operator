@@ -290,40 +290,41 @@ var _ = Describe("The remediation of a node", func() {
 		})
 
 		// NVSentinel: fault-remediation/pkg/reconciler/stop_e2e_test.go: TestStopRule_MatchStopsRemediation
-		It("records Stopped by the rule set, and never a request, when a stop rule matches", func(ctx SpecContext) {
-			policies, policy := loadPolicies(ctx, stopRule("remediation-off", remediationOff()))
-			r := newReconciler(policies)
-			name := uniqueName("node")
-			createNode(ctx, name, map[string]string{"example.com/remediation": "off"})
-			createIncident(ctx, name, rebootFailure(name)...)
-			quarantine(ctx, name)
-			drain(ctx, name)
+		It("records Stopped with the rule, and never a request, when the rule turns the remediation off",
+			func(ctx SpecContext) {
+				policies, policy := loadPolicies(ctx, stopRule("remediation-off", remediationOff()))
+				r := newReconciler(policies)
+				name := uniqueName("node")
+				createNode(ctx, name, map[string]string{"example.com/remediation": "off"})
+				createIncident(ctx, name, rebootFailure(name)...)
+				quarantine(ctx, name)
+				drain(ctx, name)
 
-			// The decision is a stop with the rule set, and the next pass records Stopped.
-			pass(ctx, r, name)
+				// The decision is a stop with the rule set, and the next pass records Stopped.
+				pass(ctx, r, name)
 
-			ruleSet := v1alpha1.RuleSetName(policy, "remediation-off")
-			incident := getIncident(ctx, name)
-			Expect(conditionOf(incident, v1alpha1.ConditionRemediated)).To(BeNil())
-			Expect(incident.Status.Remediation).To(Equal(&v1alpha1.RemediationStatus{
-				RuleSet:            ruleSet,
-				ObservedGeneration: incident.Generation,
-			}))
+				ruleSet := v1alpha1.RuleSetName(policy, "remediation-off")
+				incident := getIncident(ctx, name)
+				Expect(conditionOf(incident, v1alpha1.ConditionRemediated)).To(BeNil())
+				Expect(incident.Status.Remediation).To(Equal(&v1alpha1.RemediationStatus{
+					RuleSet:            ruleSet,
+					ObservedGeneration: incident.Generation,
+				}))
 
-			pass(ctx, r, name)
+				pass(ctx, r, name)
 
-			Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonStopped,
-				"Stopped by the rule set "+ruleSet))
+				Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonStopped,
+					"The rule "+ruleSet+" turns the remediation off: the node is not remediated"))
 
-			pass(ctx, r, name)
+				pass(ctx, r, name)
 
-			Expect(remediationRequest(ctx, stage.RequestName(name))).To(BeNil())
-		})
+				Expect(remediationRequest(ctx, stage.RequestName(name))).To(BeNil())
+			})
 
 		// NVSentinel remediates each fault that no stop rule set matches. The prototype needs a rule that remediates.
 		DescribeTable("remediates a node that a stop rule does not match only when another rule matches it",
 			func(ctx SpecContext, withRule bool) {
-				rules := []v1alpha1.RemediationRule{withPriority(stopRule("remediation-off", remediationOff()), 10)}
+				rules := []v1alpha1.PipelineRule{withPriority(stopRule("remediation-off", remediationOff()), 10)}
 				if withRule {
 					rules = append(rules, remediateRule("all", matchAll()))
 				}
@@ -347,7 +348,7 @@ var _ = Describe("The remediation of a node", func() {
 				pass(ctx, r, name)
 
 				Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonStopped,
-					"No rule set of the RemediationPolicies matches the failures of the node"))
+					"No rule of the PipelinePolicies with a remediation section matches the failures of the node"))
 				Expect(remediationRequest(ctx, stage.RequestName(name))).To(BeNil())
 			},
 			// NVSentinel: fault-remediation/pkg/reconciler/stop_e2e_test.go: TestStopRule_NoMatchRemediates
@@ -355,6 +356,22 @@ var _ = Describe("The remediation of a node", func() {
 			// NVSentinel: fault-remediation/pkg/reconciler/stop_e2e_test.go: TestStopRule_NoMatchRemediates
 			Entry("with a rule that remediates it, it is remediated", true),
 		)
+
+		// A rule with no remediation section is a disabled rule set of NVSentinel for this stage.
+		// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_Winner/DisabledRuleSet_IsSkipped
+		It("remediates with the next rule when the rule with the highest priority has no remediation section",
+			func(ctx SpecContext) {
+				revalidateOnly := v1alpha1.PipelineRule{Name: "revalidate-only", Priority: 100, Match: matchAll(),
+					Revalidation: &v1alpha1.RevalidationSection{Enabled: false}}
+				policies, policy := loadPolicies(ctx, revalidateOnly, remediateRule("all", matchAll()))
+				r := newReconciler(policies)
+				name := drainedNode(ctx, rebootFailure)
+
+				startedRemediation(ctx, r, name)
+
+				Expect(getIncident(ctx, name).Status.Remediation).To(HaveField("RuleSet",
+					v1alpha1.RuleSetName(policy, "all")))
+			})
 
 		// NVSentinel: fault-remediation/pkg/reconciler/stop_e2e_test.go: TestStopRule_EvaluationErrorRetries
 		It("decides nothing, and fails each pass, while a rule cannot be evaluated", func(ctx SpecContext) {
@@ -401,7 +418,7 @@ var _ = Describe("The remediation of a node", func() {
 				pass(ctx, r, name)
 
 				Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonStopped,
-					"Stopped by the rule set "+ruleSet))
+					"The rule "+ruleSet+" turns the remediation off"))
 				Expect(remediationRequest(ctx, stage.RequestName(name))).To(BeNil())
 			})
 
@@ -516,8 +533,7 @@ var _ = Describe("The remediation of a node", func() {
 		// NVSentinel: fault-remediation/pkg/reconciler/nodestore_stop_test.go: TestStopCandidate_Records_KeepTheirDecision/own record
 		It("keeps a recorded decision after a restart with a stop rule that matches the failure", func(ctx SpecContext) {
 			policy := uniqueName("policy")
-			remediate := remediateRule("remediate", matchAll())
-			remediate.Parameters = map[string]string{"mode": "soft"}
+			remediate := withParameters(remediateRule("remediate", matchAll()), map[string]string{"mode": "soft"})
 			r := newReconciler(loadPoliciesNamed(ctx, policy, remediate))
 			name := drainedNode(ctx, rebootFailure)
 			decideOnce(ctx, r, name)

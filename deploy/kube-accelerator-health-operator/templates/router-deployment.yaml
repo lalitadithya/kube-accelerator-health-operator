@@ -1,8 +1,8 @@
 # The router: the entry point of the accelerator health pipeline. The
 # knowledge plugins report incidents to it over gRPC. It runs in development
 # mode, so it serves the gRPC API in plaintext. Each replica serves the gRPC
-# API. The replicas elect a leader, which runs the TTL controller of the
-# Incidents.
+# API. The replicas elect a leader, which runs the TTL controller and the node
+# condition controller of the Incidents.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

@@ -24,7 +24,7 @@ func withGrace(seconds int64) podOption {
 
 // mixedPolicies returns the pod policies of the pod policy scenarios of NVSentinel, for the pods of namespace. The
 // modes AllowCompletion, Immediate and DeleteAfterTimeout are WaitForCompletion, Evict and DeleteAfterTimeout.
-func mixedPolicies(namespace string, timeout time.Duration) v1alpha1.DrainRule {
+func mixedPolicies(namespace string, timeout time.Duration) v1alpha1.PipelineRule {
 	namespaces := []string{namespace}
 
 	return drainRule(
@@ -76,7 +76,7 @@ var _ = Describe("A drain that runs", func() {
 
 		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}), "a drain that ends asks for no requeue")
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
-			"Drained the node with the rule set "+ruleSet))
+			"Drained the node with the rule "+ruleSet))
 		Expect(drainSection(ctx, node.Name)).To(Equal(&v1alpha1.DrainStatus{RuleSet: ruleSet, StartTime: started,
 			ObservedGeneration: generation}), "the end keeps the start of the drain")
 
@@ -108,7 +108,7 @@ var _ = Describe("A drain that runs", func() {
 		recorded := startDrain(ctx, r, node.Name)
 		Expect(recorded.Devices).To(Equal([]v1alpha1.EntitySelector{gpu("GPU-0")}))
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
-			"Draining the pods of GPU GPU-0 with the rule set "+ruleSet))
+			"Draining the pods of GPU GPU-0 with the rule "+ruleSet))
 
 		mustPass(ctx, r, node.Name)
 		Expect(evicted(ctx, namespace, "gpu-0")).To(BeTrue())
@@ -125,7 +125,7 @@ var _ = Describe("A drain that runs", func() {
 
 		mustPass(ctx, r, node.Name)
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
-			"Drained the pods of GPU GPU-0 with the rule set "+ruleSet))
+			"Drained the pods of GPU GPU-0 with the rule "+ruleSet))
 		Expect(evicted(ctx, namespace, "gpu-1")).To(BeFalse(), "the pod does not use GPU-0")
 		Expect(evicted(ctx, namespace, "cpu")).To(BeFalse(), "the pod does not use GPU-0")
 	})
@@ -196,7 +196,7 @@ var _ = Describe("A drain that runs", func() {
 		Expect(drainSection(ctx, node.Name)).To(Equal(&v1alpha1.DrainStatus{RuleSet: ruleSet, StartTime: started,
 			ObservedGeneration: generation}))
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
-			"Draining the pods of GPU GPU-0 with the rule set "+ruleSet))
+			"Draining the pods of GPU GPU-0 with the rule "+ruleSet))
 
 		for _, name := range []string{"gpu-0", "gpu-1", "cpu"} {
 			Expect(evicted(ctx, namespace, name)).To(BeFalse(), "the pass that widens the drain moves no pod")
@@ -204,7 +204,7 @@ var _ = Describe("A drain that runs", func() {
 
 		mustPass(ctx, r, node.Name)
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
-			"Draining the node with the rule set "+ruleSet))
+			"Draining the node with the rule "+ruleSet))
 
 		for _, name := range []string{"gpu-0", "gpu-1", "cpu"} {
 			Expect(evicted(ctx, namespace, name)).To(BeTrue())

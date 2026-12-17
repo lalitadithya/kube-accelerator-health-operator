@@ -20,11 +20,11 @@ var _ = Describe("A pass whose write fails", func() {
 	var nicTaint = corev1.Taint{Key: "nvidia.com/nic-fault", Value: "true", Effect: corev1.TaintEffectNoSchedule}
 
 	// quarantineWithXid quarantines a new node for a GpuXidError failure, and returns the stage and the failure.
-	quarantineWithXid := func(ctx context.Context, name string, rules ...v1alpha1.QuarantineRule) (*quarantineStage,
+	quarantineWithXid := func(ctx context.Context, name string, rules ...v1alpha1.PipelineRule) (*quarantineStage,
 		v1alpha1.IncidentEntry) {
 		GinkgoHelper()
 
-		s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), append(rules, xidRule("xid-rule",
+		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), append(rules, xidRule("xid-rule",
 			checkMatch("GpuXidError")))...))
 		createNode(ctx, name)
 		failure := checkFailure("GpuXidError", "gpu-0", true)
@@ -45,7 +45,7 @@ var _ = Describe("A pass whose write fails", func() {
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_crash_test.go: TestNodeStoreLoop_CrashAfterStartNodeUpdate_RecordsTheSessionOnce
 	It("records once a quarantine whose Node update a stage made before it stopped", func(ctx context.Context) {
 		name := uniqueName("crash-start")
-		s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), xidRule("xid-rule", checkMatch("GpuXidError"))))
+		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("xid-rule", checkMatch("GpuXidError"))))
 		createNode(ctx, name)
 		incident := createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", true))
 		s.mustPass(ctx, name)
@@ -75,7 +75,7 @@ var _ = Describe("A pass whose write fails", func() {
 	PIt("lifts at the release the cordon and the taint of a quarantine whose Node update a stage made before it stopped",
 		func(ctx context.Context) {
 			name := uniqueName("crash-start-release")
-			s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), xidRule("xid-rule", checkMatch("GpuXidError"))))
+			s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("xid-rule", checkMatch("GpuXidError"))))
 			createNode(ctx, name)
 			failure := checkFailure("GpuXidError", "gpu-0", true)
 			incident := createIncident(ctx, name, failure)
@@ -102,7 +102,7 @@ var _ = Describe("A pass whose write fails", func() {
 	It("cordons the node again when someone uncordons it after a stop between the Node update and the record",
 		func(ctx context.Context) {
 			name := uniqueName("crash-start-uncordon")
-			s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), xidRule("xid-rule", checkMatch("GpuXidError"))))
+			s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("xid-rule", checkMatch("GpuXidError"))))
 			createNode(ctx, name)
 			incident := createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", true))
 			s.mustPass(ctx, name)
@@ -147,7 +147,7 @@ var _ = Describe("A pass whose write fails", func() {
 	It("neither records nor cordons while the Node updates fail, and quarantines the node once they work",
 		func(ctx context.Context) {
 			name := uniqueName("failed-start")
-			s := newStage(ctx, quarantinePolicy(uniqueName("gpu"), xidRule("xid-rule", checkMatch("GpuXidError"))))
+			s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("xid-rule", checkMatch("GpuXidError"))))
 			node := createNode(ctx, name)
 			createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", true))
 			allow := denyUpdates(ctx, node, "")
@@ -173,7 +173,7 @@ var _ = Describe("A pass whose write fails", func() {
 		func(ctx context.Context) {
 			name := uniqueName("failed-join")
 			s, xid := quarantineWithXid(ctx, name,
-				v1alpha1.QuarantineRule{Name: "nic-rule", Match: checkMatch("NicFault"), Taint: nicTaint.DeepCopy()})
+				sectionRule("nic-rule", checkMatch("NicFault"), v1alpha1.QuarantineSection{Taint: nicTaint.DeepCopy()}))
 			setFailures(ctx, name, resolvedFailure(xid), checkFailure("NicFault", "gpu-1", true))
 
 			allow := denyUpdates(ctx, getNode(ctx, name), "")
@@ -237,23 +237,24 @@ var _ = Describe("A pass whose write fails", func() {
 		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreLoop_RefusedFault_DoesNotHoldBackOtherFaults/fault whose rule label an admission webhook refuses with 403
-	// BUG: writeQuarantine applies the actions of all the failures in one Node update. When the API server refuses the
-	// action of one failure, each pass fails, and the node gets no quarantine. fault-quarantine then applies the
-	// actions of each fault in its own update. Needed: the same fallback after a refusal (400, 403 or 422).
-	PIt("applies the actions of a failure when the API server refuses the action of another failure",
+	// BUG: writeQuarantine applies the cordon, the taint and the label of the rule that decides in one Node update.
+	// When the API server refuses one of them, each pass fails, and the node gets no quarantine. fault-quarantine
+	// applies the actions of each fault in its own update, so a refused action does not hold back the others. One rule
+	// decides each quarantine here. Needed: a fallback after a refusal (400, 403 or 422) that applies the other actions.
+	PIt("applies the cordon and the taint of the rule when the API server refuses its label",
 		func(ctx context.Context) {
 			const refusedLabel = "example.com/refused"
 
 			name := uniqueName("refused")
-			s := newStage(ctx, quarantinePolicy(uniqueName("gpu"),
-				labelRule("refused-rule", checkMatch("RefusedFault"), refusedLabel, "yes"),
-				v1alpha1.QuarantineRule{Name: "nic-rule", Match: checkMatch("NicFault"), Cordon: true,
-					Taint: nicTaint.DeepCopy()}))
+			s := newStage(ctx, pipelinePolicy(uniqueName("gpu"),
+				sectionRule("refused-rule", checkMatch("RefusedFault"), v1alpha1.QuarantineSection{
+					Cordon: &v1alpha1.Cordon{}, Taint: nicTaint.DeepCopy(),
+					Label: &v1alpha1.QuarantineLabel{Key: refusedLabel, Value: "yes"}})))
 			node := createNode(ctx, name)
 			denyUpdatesUnless(ctx, node, "",
 				"!has(object.metadata.labels) || !('"+refusedLabel+"' in object.metadata.labels)",
 				func(obj client.Object) { obj.SetLabels(map[string]string{refusedLabel: "yes"}) })
-			createIncident(ctx, name, checkFailure("RefusedFault", "gpu-0", true), checkFailure("NicFault", "gpu-1", true))
+			createIncident(ctx, name, checkFailure("RefusedFault", "gpu-0", true))
 
 			for range 3 {
 				_, _ = s.pass(ctx, name)

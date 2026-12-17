@@ -38,8 +38,8 @@ type ServerRunOptions struct {
 	// Incident, whatever its status says.
 	IncidentTTL time.Duration
 
-	// LeaderElection lets one replica at a time run the TTL controller. Each
-	// replica serves the gRPC API.
+	// LeaderElection lets one replica at a time run the TTL controller and the
+	// node condition controller. Each replica serves the gRPC API.
 	LeaderElection componentbaseconfig.LeaderElectionConfiguration
 }
 

@@ -458,13 +458,13 @@ var _ = Describe("A drain that ended", func() {
 
 	// NVSentinel: node-drainer/pkg/reconciler/stop_integration_test.go: TestReconciler_StopRule_MatchDoesNotDrain/later event drains after the node stops matching
 	// BUG: checkPreconditions never decides a Stopped drain again, also after the node no longer matches the stop rule
-	// set.
+	// set. A rule can read the failures, so a later failure that a drain rule matches stays without a drain too.
 	// NVSentinel evaluates the stop rule sets for each fault, so a later fault drains the node. The fix: decide a
 	// Stopped drain again when the failures of the Incident change, as decideAgain of the remediation stage does.
 	PIt("that a stop rule set stopped is decided again for a later failure after the node stops matching",
 		func(ctx SpecContext) {
-			createPolicy(ctx, v1alpha1.DrainRule{Name: "stop", Priority: 10, Match: nodeMatch(
-				`"pool" in node.metadata.labels && node.metadata.labels["pool"] == "quarantine-only"`)},
+			createPolicy(ctx, stopRule("stop", 10, nodeMatch(
+				`"pool" in node.metadata.labels && node.metadata.labels["pool"] == "quarantine-only"`)),
 				drainRule(v1alpha1.PodPolicy{Mode: v1alpha1.DrainModeEvict}))
 			node := createNode(ctx, map[string]string{"pool": "quarantine-only"})
 			namespace := createNamespace(ctx)

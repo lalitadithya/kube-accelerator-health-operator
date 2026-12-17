@@ -20,7 +20,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/revalidation/app/options"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/revalidation/evaluator"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/revalidation/requests"
 )
 
@@ -40,9 +40,9 @@ type Config struct {
 	// status.
 	Store datastore.IncidentStore
 
-	// Tests holds the rules of the RemediationPolicies that name tests. The
-	// controller reads them once, at the start.
-	Tests *evaluator.Tests
+	// Policies holds the PipelinePolicies, whose revalidation sections decide
+	// the tests. The controller reads them once, at the start.
+	Policies *pipelinepolicy.Policies
 
 	// Validations creates the ValidationRequests that revalidate the nodes,
 	// and reads their state.
@@ -56,7 +56,7 @@ type completedConfig struct {
 
 	Store datastore.IncidentStore
 
-	Tests *evaluator.Tests
+	Policies *pipelinepolicy.Policies
 
 	Validations *requests.Client
 }
@@ -77,7 +77,7 @@ func (c *Config) Complete() (CompletedConfig, error) {
 
 		Store: c.Store,
 
-		Tests: c.Tests,
+		Policies: c.Policies,
 
 		Validations: c.Validations,
 	}}, nil
@@ -85,12 +85,11 @@ func (c *Config) Complete() (CompletedConfig, error) {
 
 // NewConfig creates the resources of the revalidation controller, but runs
 // none of them. They are the manager, with its client, its cache and its
-// endpoints, and the store of the Incidents. They also include the tests of
-// the RemediationPolicies, and the client of the ValidationRequests. It reads
-// the RemediationPolicies once. It fails when a rule with tests does not
-// compile, as fault-quarantine of NVSentinel does with its configuration. The
-// controller keeps no Node cache: it reads the Nodes from the API server, as
-// the remediation controller does.
+// endpoints, and the store of the Incidents. They also include the policies,
+// and the client of the ValidationRequests. It reads the PipelinePolicies
+// once. It fails when a rule does not compile, as fault-quarantine of
+// NVSentinel does with its configuration. The controller keeps no Node cache:
+// it reads the Nodes from the API server, as the remediation controller does.
 func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, error) {
 	restConfig, err := restConfig(opts.Kubeconfig)
 	if err != nil {
@@ -142,7 +141,7 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 		return nil, fmt.Errorf("failed to add the readiness check: %w", err)
 	}
 
-	tests, err := evaluator.LoadTests(ctx, mgr.GetAPIReader())
+	policies, err := pipelinepolicy.Load(ctx, mgr.GetAPIReader())
 	if err != nil {
 		return nil, err
 	}
@@ -151,7 +150,7 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 		Options:     opts,
 		Manager:     mgr,
 		Store:       datastore.NewKubernetesStore(mgr.GetCache(), mgr.GetClient()),
-		Tests:       tests,
+		Policies:    policies,
 		Validations: requests.NewClient(mgr.GetClient(), mgr.GetAPIReader(), scheme),
 	}, nil
 }

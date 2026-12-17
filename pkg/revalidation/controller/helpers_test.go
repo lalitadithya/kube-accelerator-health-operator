@@ -22,7 +22,7 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/revalidation/evaluator"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/revalidation/requests"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
@@ -62,29 +62,41 @@ func checkMatch(check string) v1alpha1.Match {
 		"has(incident.impact) && incident.impact.exists(i, has(i.reasons) && '%s' in i.reasons)", check))
 }
 
-// testsRule is a rule of a RemediationPolicy that names tests for the failures that match.
-func testsRule(name string, match v1alpha1.Match, tests ...string) v1alpha1.RemediationRule {
-	rule := v1alpha1.RemediationRule{Name: name, Match: match}
+// testsRule is a rule whose revalidation section names tests for the failures that match.
+func testsRule(name string, match v1alpha1.Match, tests ...string) v1alpha1.PipelineRule {
+	section := &v1alpha1.RevalidationSection{Enabled: true}
 	for _, test := range tests {
-		rule.Tests = append(rule.Tests, v1alpha1.ValidationTestReference{Name: test})
+		section.Tests = append(section.Tests, v1alpha1.ValidationTestReference{Name: test})
 	}
+
+	return v1alpha1.PipelineRule{Name: name, Match: match, Revalidation: section}
+}
+
+// offRule is a rule whose revalidation section turns off the validation of the failures that match.
+func offRule(name string, match v1alpha1.Match) v1alpha1.PipelineRule {
+	return v1alpha1.PipelineRule{Name: name, Match: match, Revalidation: &v1alpha1.RevalidationSection{Enabled: false}}
+}
+
+// withPriority returns rule with the priority priority.
+func withPriority(rule v1alpha1.PipelineRule, priority int32) v1alpha1.PipelineRule {
+	rule.Priority = priority
 
 	return rule
 }
 
-// loadTests creates a RemediationPolicy with rules, and reads its tests as the controller does when it starts. It then
-// deletes the policy, so the next spec reads its own.
-func loadTests(ctx context.Context, rules ...v1alpha1.RemediationRule) *evaluator.Tests {
-	policy := &v1alpha1.RemediationPolicy{
-		ObjectMeta: metav1.ObjectMeta{Name: uniqueName("policy")},
-		Spec:       v1alpha1.RemediationPolicySpec{Rules: rules},
+// loadPolicies creates a PipelinePolicy named name with rules, and reads the policies as the controller does when it
+// starts. It then deletes the policy, so the next spec reads its own.
+func loadPolicies(ctx context.Context, name string, rules ...v1alpha1.PipelineRule) *pipelinepolicy.Policies {
+	policy := &v1alpha1.PipelinePolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec:       v1alpha1.PipelinePolicySpec{Rules: rules},
 	}
 
 	if len(rules) > 0 {
 		Expect(env.Client.Create(ctx, policy)).To(Succeed())
 	}
 
-	tests, err := evaluator.LoadTests(ctx, env.Client)
+	policies, err := pipelinepolicy.Load(ctx, env.Client)
 
 	if len(rules) > 0 {
 		Expect(env.Client.Delete(ctx, policy)).To(Succeed())
@@ -92,17 +104,22 @@ func loadTests(ctx context.Context, rules ...v1alpha1.RemediationRule) *evaluato
 
 	Expect(err).NotTo(HaveOccurred())
 
-	return tests
+	return policies
 }
 
-// newReconciler returns the reconciler of the revalidation stage with tests, wired as the revalidation controller wires
-// it: it reads the Incidents and the requests from the cache, and the Nodes from the API server.
-func newReconciler(tests *evaluator.Tests) *Reconciler {
-	return NewReconciler(datastore.NewKubernetesStore(informers, cached), tests,
+// loadTests reads a PipelinePolicy with rules, as loadPolicies does, with a name of its own.
+func loadTests(ctx context.Context, rules ...v1alpha1.PipelineRule) *pipelinepolicy.Policies {
+	return loadPolicies(ctx, uniqueName("policy"), rules...)
+}
+
+// newReconciler returns the reconciler of the revalidation stage with policies, wired as the revalidation controller
+// wires it: it reads the Incidents and the requests from the cache, and the Nodes from the API server.
+func newReconciler(policies *pipelinepolicy.Policies) *Reconciler {
+	return NewReconciler(datastore.NewKubernetesStore(informers, cached), policies,
 		requests.NewClient(cached, env.Client, env.Scheme), env.Client)
 }
 
-// revalidating returns a reconciler with no rule of the tests: the specs record the tests that the stage kept.
+// revalidating returns a reconciler with no rule: the specs record the decision of the tests that the stage kept.
 func revalidating(ctx context.Context) *Reconciler {
 	return newReconciler(loadTests(ctx))
 }
@@ -119,13 +136,13 @@ func refusedWritesClient() client.Client {
 	return c
 }
 
-// startManager runs the revalidation controller with tests in a manager, as the revalidation binary does, and stops it
-// after the spec.
-func startManager(tests *evaluator.Tests) {
+// startManager runs the revalidation controller with policies in a manager, as the revalidation binary does, and stops
+// it after the spec.
+func startManager(policies *pipelinepolicy.Policies) {
 	mgr, err := ctrl.NewManager(env.Config, env.ManagerOptions())
 	Expect(err).NotTo(HaveOccurred())
 
-	r := NewReconciler(datastore.NewKubernetesStore(mgr.GetCache(), mgr.GetClient()), tests,
+	r := NewReconciler(datastore.NewKubernetesStore(mgr.GetCache(), mgr.GetClient()), policies,
 		requests.NewClient(mgr.GetClient(), mgr.GetAPIReader(), mgr.GetScheme()), mgr.GetAPIReader())
 	Expect(r.SetupWithManager(mgr)).To(Succeed())
 
@@ -346,11 +363,14 @@ func recordRemediation(ctx context.Context, name, reason string) {
 		Action: reboot, Request: stage.RequestName(name)}, remediated)).To(Succeed())
 }
 
-// keepTests records the tests in the revalidation section with no condition, as a pass of the stage does while the
-// quarantine holds the node.
+// keptRule is the rule of the decisions that keepTests records.
+const keptRule = "gpu-nodes/default"
+
+// keepTests records the decision of the rule keptRule with the tests in the revalidation section, with no condition. A
+// pass of the stage records such a decision while the quarantine holds the node.
 func keepTests(ctx context.Context, name string, tests ...string) {
-	Expect(stages.RecordRevalidation(ctx, getIncident(ctx, name), &v1alpha1.RevalidationStatus{Tests: tests},
-		metav1.Condition{})).To(Succeed())
+	Expect(stages.RecordRevalidation(ctx, getIncident(ctx, name),
+		&v1alpha1.RevalidationStatus{RuleSet: keptRule, Tests: tests}, metav1.Condition{})).To(Succeed())
 }
 
 // drainedNode creates a Node, and its Incident with entries, quarantined and drained as the whole node, with the tests
@@ -442,6 +462,15 @@ func keptTests(ctx context.Context, name string) []string {
 	return nil
 }
 
+// keptRuleSet returns the rule of the revalidation section of the Incident named name.
+func keptRuleSet(ctx context.Context, name string) string {
+	if revalidation := getIncident(ctx, name).Status.Revalidation; revalidation != nil {
+		return revalidation.RuleSet
+	}
+
+	return ""
+}
+
 // beCondition matches a condition with status and reason, and a message that contains each of parts.
 func beCondition(status metav1.ConditionStatus, reason string, parts ...string) gomegatypes.GomegaMatcher {
 	matchers := []gomegatypes.GomegaMatcher{
@@ -502,8 +531,8 @@ func setValidationPhase(ctx context.Context, name string, phase v1alpha1.Validat
 }
 
 // decideOnce runs the pass that decides the validation of the resolved Incident named name, and returns the decision.
-// The pass records the revalidation section: the name of the request, the kept tests, and the time and the generation
-// of the decision. It changes no condition and no ValidationRequest: the next pass creates the request.
+// The pass records the revalidation section: the name of the request, the kept rule and tests, and the time and the
+// generation of the decision. It changes no condition and no ValidationRequest: the next pass creates the request.
 func decideOnce(ctx context.Context, r *Reconciler, name string) *v1alpha1.RevalidationStatus {
 	before := getIncident(ctx, name)
 	Expect(before.Status.Revalidation).NotTo(BeNil(), "the decision needs kept tests")
@@ -517,6 +546,7 @@ func decideOnce(ctx context.Context, r *Reconciler, name string) *v1alpha1.Reval
 	decision := incident.Status.Revalidation
 	Expect(decision).NotTo(BeNil())
 	Expect(decision.Request).To(Equal(stage.RequestName(name)))
+	Expect(decision.RuleSet).To(Equal(before.Status.Revalidation.RuleSet))
 	Expect(decision.Tests).To(Equal(before.Status.Revalidation.Tests))
 	Expect(decision.StartTime).NotTo(BeNil())
 	Expect(decision.StartTime.Time).To(And(BeTemporally(">=", start), BeTemporally("<=", time.Now())))

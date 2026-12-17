@@ -33,7 +33,7 @@ const (
 //
 // It replaces the maintenance resources of fault-remediation of NVSentinel,
 // such as the RebootNode of janitor. The core fills it from the Incident and
-// the RemediationPolicies, with no template.
+// the PipelinePolicies, with no template.
 type RemediationRequest struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -62,7 +62,7 @@ type RemediationRequestSpec struct {
 	// +required
 	RecoveryAction string `json:"recoveryAction"`
 
-	// Parameters are the parameters of the rule of the RemediationPolicies
+	// Parameters are the parameters of the remediation section of the rule
 	// that decided the remediation. They go to the plugin with no change.
 	// +kubebuilder:validation:MaxProperties=32
 	// +optional

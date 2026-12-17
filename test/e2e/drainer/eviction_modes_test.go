@@ -46,7 +46,7 @@ var _ = Describe("The drain modes", Ordered, func() {
 		// The pod policies replace the configuration of nd-all-modes.yaml. The first pod policy keeps the pods of the
 		// system namespaces, as systemNamespaces does. The last pod policy waits for the pods of all the other
 		// namespaces, as a userNamespaces entry "*" with the mode AllowCompletion does.
-		f.UsePolicies(ctx, policyControllers, quarantinePolicy(nil), drainPolicy(drainRule(
+		f.UsePolicies(ctx, policyControllers, drainerPolicy(quarantineRule(nil), drainRule(
 			podPolicy(v1alpha1.DrainModeSkip, "kube-*"),
 			podPolicy(v1alpha1.DrainModeEvict, immediatePrefix+"-*"),
 			deleteAfterTimeout(deleteTimeout, deleteAfterPrefix+"-*"),
@@ -122,10 +122,10 @@ var _ = Describe("The drain modes", Ordered, func() {
 		Expect(f.DeletePods(ctx, allowCompletion, waitPods)).To(Succeed())
 		f.WaitForPodsDeleted(ctx, allowCompletion, waitPods)
 
-		// The rule set of the drain replaces the drain method BuiltIn of NVSentinel.
+		// The rule of the drain replaces the drain method BuiltIn of NVSentinel.
 		condition := f.WaitForCondition(ctx, node, v1alpha1.ConditionDrained, metav1.ConditionTrue,
 			v1alpha1.ReasonSucceeded)
-		Expect(condition.Message).To(Equal("Drained the node with the rule set " + drainRuleSet))
+		Expect(condition.Message).To(Equal("Drained the node with the rule " + drainRuleSet))
 
 		drain := drainOf(ctx, node)
 		Expect(drain.RuleSet).To(Equal(drainRuleSet))

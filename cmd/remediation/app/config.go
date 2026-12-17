@@ -20,7 +20,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/remediation/app/options"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/evaluator"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/requests"
 )
 
@@ -40,9 +40,9 @@ type Config struct {
 	// status.
 	Store datastore.IncidentStore
 
-	// Policies holds the RemediationPolicies, which decide the remediations.
-	// The controller reads them once, at the start.
-	Policies *evaluator.Policies
+	// Policies holds the PipelinePolicies, whose remediation sections decide
+	// the remediations. The controller reads them once, at the start.
+	Policies *pipelinepolicy.Policies
 
 	// Requests creates the RemediationRequests and reads their state.
 	Requests *requests.Client
@@ -55,7 +55,7 @@ type completedConfig struct {
 
 	Store datastore.IncidentStore
 
-	Policies *evaluator.Policies
+	Policies *pipelinepolicy.Policies
 
 	Requests *requests.Client
 }
@@ -85,11 +85,10 @@ func (c *Config) Complete() (CompletedConfig, error) {
 // NewConfig creates the resources of the remediation controller, but runs none
 // of them. They are the manager, with its client, its cache and its endpoints,
 // and the store of the Incidents. They also include the policies, and the
-// client of the RemediationRequests. It reads
-// the RemediationPolicies once. It fails when a rule does not compile, as
-// fault-remediation of NVSentinel does with its configuration. The controller
-// keeps no Node cache: it reads the Nodes from the API server, as
-// fault-remediation does.
+// client of the RemediationRequests. It reads the PipelinePolicies once. It
+// fails when a rule does not compile, as fault-remediation of NVSentinel does
+// with its configuration. The controller keeps no Node cache: it reads the
+// Nodes from the API server, as fault-remediation does.
 func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, error) {
 	restConfig, err := restConfig(opts.Kubeconfig)
 	if err != nil {
@@ -141,7 +140,7 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 		return nil, fmt.Errorf("failed to add the readiness check: %w", err)
 	}
 
-	policies, err := evaluator.LoadPolicies(ctx, mgr.GetAPIReader())
+	policies, err := pipelinepolicy.Load(ctx, mgr.GetAPIReader())
 	if err != nil {
 		return nil, err
 	}

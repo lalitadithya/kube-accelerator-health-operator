@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -24,13 +25,13 @@ import (
 )
 
 // decide is step 2. It returns the recorded remediation, unless the remediation needs a new decision from the
-// RemediationPolicies (see decideNewRemediation). A new decision comes with no remediation section. It also comes after
+// PipelinePolicies (see decideNewRemediation). A new decision comes with no remediation section. It also comes after
 // a stop with no rule set, when the Incident has a newer generation. The decision is the remediation section only: step
 // 4 gives the condition Remediated.
 //
-// A stop with no rule set means that no rule set matched, or that no open failure inside the drain had an action. So a
-// later failure can get a remediation, as fault-remediation evaluates each fault on its own. A rule set that stops the
-// remediation stops it for good.
+// A stop with no rule set means that no rule matched, or that no open failure inside the drain had an action. So a
+// later failure can get a remediation, as fault-remediation evaluates each fault on its own. A rule that turns the
+// remediation off stops it for good.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.decideCandidates
 func (r *Reconciler) decide(ctx context.Context, incident *v1alpha1.Incident) (*v1alpha1.RemediationStatus, error) {
 	remediation := incident.Status.Remediation
@@ -46,8 +47,9 @@ func (r *Reconciler) decide(ctx context.Context, incident *v1alpha1.Incident) (*
 }
 
 // decideNewRemediation decides the remediation. The candidates are the open failures whose recovery ladder starts with
-// an action inside the drain. With no candidate, the decision has no rule set, and step 4 gives Stopped. The rule sets
-// read the live Node. It decides nothing while the Node does not exist: it then returns recorded.
+// an action inside the drain. With no candidate, the decision has no rule set, and step 4 gives Stopped. The rules read
+// the failures of the candidates and the live Node. It decides nothing while the Node does not exist: it then returns
+// recorded.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.decideCandidate
 // NVSentinel: fault-remediation/pkg/reconciler/stop.go: FaultRemediationReconciler.readNodeForRuleSets
 func (r *Reconciler) decideNewRemediation(ctx context.Context, incident *v1alpha1.Incident,
@@ -80,7 +82,7 @@ func (r *Reconciler) decideNewRemediation(ctx context.Context, incident *v1alpha
 		return recorded, err
 	}
 
-	decision, err := r.policies.Decide(ctx, covered, node)
+	decision, err := evaluator.Decide(ctx, r.policies, covered, node)
 	if err != nil {
 		return recorded, fmt.Errorf("failed to decide the remediation of node %s: %w", incident.Name, err)
 	}
@@ -94,7 +96,7 @@ func (r *Reconciler) decideNewRemediation(ctx context.Context, incident *v1alpha
 }
 
 // decided returns the remediation section of a decision, with the generation of the Incident. A stop, or no match,
-// has only the rule set, which is empty when no rule set matched. A first step at the scope of a node group has the
+// has only the rule set, which is empty when no rule matched. A first step at the scope of a node group has the
 // action and no target: step 4 gives Failed, as for an action with no remediation configuration in fault-remediation.
 // The stage remediates only nodes and devices yet. Else the decision has its target, and the name of its
 // RemediationRequest, and its start is the time of the decision.
@@ -176,14 +178,15 @@ func outcome(incident *v1alpha1.Incident, decision *v1alpha1.RemediationStatus) 
 		return remediatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonFailed,
 			scopeMessage(candidates, decision.Action))
 	case decision.RuleSet != "":
-		message = "Stopped by the rule set " + decision.RuleSet + ": the node is not remediated"
+		message = "The rule " + decision.RuleSet + " turns the remediation off: the node is not remediated"
 	case len(candidates) == 0:
 		message = "No open failure of the node starts its recovery ladder with an action: it is not remediated"
 	case len(evaluator.InsideDrain(candidates, drain)) == 0:
 		message = "The drain moved only the pods of " + stage.DeviceNames(drain.Devices) + ", and the first recovery " +
 			"step of each open failure acts outside these devices: the node is not remediated"
 	default:
-		message = "No rule set of the RemediationPolicies matches the failures of the node: it is not remediated"
+		message = "No rule of the PipelinePolicies with a remediation section matches the failures of the node: it " +
+			"is not remediated"
 	}
 
 	return remediatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonStopped, message)
@@ -245,18 +248,19 @@ func (r *Reconciler) createRequest(ctx context.Context, incident *v1alpha1.Incid
 			"No open failure of the node starts its recovery ladder with %s any more", remediation.Action)), 0, nil
 	}
 
-	// The remediation waits for a recorded rule set that the RemediationPolicies no longer have: it does not choose
-	// another rule set. The controller reads the policies only when it starts, and a start queues each Incident.
-	parameters, ok := r.policies.Parameters(remediation.RuleSet)
+	// The remediation waits for a recorded rule that the PipelinePolicies no longer have with a remediation section: it
+	// does not choose another rule. The controller reads the policies only when it starts, and a start queues each
+	// Incident.
+	parameters, ok := r.parameters[remediation.RuleSet]
 	if !ok {
-		logger.Error(nil, "Recorded rule set is not in the RemediationPolicies", "node", incident.Name,
-			"ruleSet", remediation.RuleSet)
+		logger.Error(nil, "Recorded rule is not a rule with a remediation section of the PipelinePolicies", "node",
+			incident.Name, "ruleSet", remediation.RuleSet)
 
 		return metav1.Condition{}, 0, nil
 	}
 
 	if _, err := r.requests.Create(ctx, incident, remediation.Request, target, remediation.Action,
-		parameters); err != nil {
+		maps.Clone(parameters)); err != nil {
 		return metav1.Condition{}, 0, err
 	}
 

@@ -269,7 +269,7 @@ func (r *Reconciler) applyStatus(ctx context.Context, validationRequest *v1alpha
 
 	logger := klog.FromContext(ctx)
 
-	err := kubeclient.ApplyStatus(ctx, r.Client, validationRequest, owned, Name, true)
+	_, err := kubeclient.ApplyStatus(ctx, r.Client, validationRequest, owned, Name, true)
 	if apierrors.IsConflict(err) {
 		logger.V(2).Info("ValidationRequest changed during the pass; the next pass reads it", "error", err)
 

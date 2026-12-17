@@ -57,7 +57,6 @@ var _ = Describe("The reset of a failed GPU", Ordered, func() {
 	// NVSentinel: gpu_reset_test.go: TestGPUReset: Node is cordoned
 	It("quarantines the node", func(ctx SpecContext) {
 		// The condition Quarantined names the rule, in place of the labels cordon-by and cordon-reason of NVSentinel.
-		// The prototype writes no node condition.
 		waitForQuarantine(ctx, node)
 	})
 

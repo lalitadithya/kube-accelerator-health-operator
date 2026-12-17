@@ -23,8 +23,8 @@ var _ = Describe("A drainer that starts", Ordered, func() {
 
 	BeforeAll(func(ctx SpecContext) {
 		namespace = f.CreateNamespace(ctx, prefix, nil)
-		f.UsePolicies(ctx, policyControllers, quarantinePolicy(nil),
-			drainPolicy(drainRule(podPolicy(v1alpha1.DrainModeEvict, prefix+"-*"))))
+		f.UsePolicies(ctx, policyControllers,
+			drainerPolicy(quarantineRule(nil), drainRule(podPolicy(v1alpha1.DrainModeEvict, prefix+"-*"))))
 
 		node = selectNode(ctx, framework.KWOK)
 	})
