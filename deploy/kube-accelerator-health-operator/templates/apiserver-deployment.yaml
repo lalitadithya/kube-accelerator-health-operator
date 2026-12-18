@@ -1,0 +1,114 @@
+# The apiserver: it keeps the history of the incidents as IncidentReports, and
+# serves them as an aggregated API server. The kube-apiserver sends the
+# requests of its API group to it. Each replica keeps its reports in memory,
+# so the chart runs one replica. While the apiserver is not available, the
+# discovery of the kube-apiserver is not complete, and the deletion of each
+# namespace waits.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: apiserver
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.apiserver.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  # A rollout starts the new pod before it stops the old pod, as for
+  # metrics-server. Thus the API stays available.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      {{- include "kube-accelerator-health-operator.apiserver.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "kube-accelerator-health-operator.apiserver.selectorLabels" . | nindent 8 }}
+    spec:
+      # The apiserver sends the TokenReviews and the SubjectAccessReviews of its
+      # requests with the token of this service account.
+      serviceAccountName: apiserver
+      # The shutdown waits for the shutdown delay, then up to 60 seconds for
+      # the requests in flight: the default of --request-timeout. The grace
+      # period is 5 seconds longer, so that SIGKILL does not stop the shutdown.
+      terminationGracePeriodSeconds: {{ add .Values.apiserver.shutdownDelaySeconds 65 }}
+      {{- with .Values.apiserver.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.apiserver.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: apiserver
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - /apiserver
+          args:
+            - --secure-port={{ .Values.apiserver.port }}
+            {{- if .Values.apiserver.tls.secretName }}
+            - --tls-cert-file=/var/run/apiserver/tls/tls.crt
+            - --tls-private-key-file=/var/run/apiserver/tls/tls.key
+            {{- else }}
+            # Development mode: the apiserver makes a self-signed certificate.
+            - --cert-dir=/var/run/apiserver/tls
+            {{- end }}
+            - --shutdown-delay-duration={{ .Values.apiserver.shutdownDelaySeconds }}s
+            - --v={{ .Values.apiserver.logLevel }}
+            {{- if .Values.apiserver.incidents.enabled }}
+            # The apiserver serves the Incidents too, from memory.
+            - --serve-incidents
+            {{- end }}
+          ports:
+            - name: https
+              containerPort: {{ .Values.apiserver.port }}
+              protocol: TCP
+          # /readyz and /livez are on the secure port. The apiserver allows them
+          # with no credentials. /readyz fails at once after SIGTERM.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: https
+              scheme: HTTPS
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: https
+              scheme: HTTPS
+            periodSeconds: 20
+          securityContext:
+            runAsUser: 65532
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: tls
+              mountPath: /var/run/apiserver/tls
+              {{- if .Values.apiserver.tls.secretName }}
+              readOnly: true
+              {{- end }}
+          {{- with .Values.apiserver.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      volumes:
+        # The server certificate: the Secret of the values, or an empty
+        # directory where the apiserver writes its self-signed certificate.
+        - name: tls
+          {{- if .Values.apiserver.tls.secretName }}
+          secret:
+            secretName: {{ .Values.apiserver.tls.secretName }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}

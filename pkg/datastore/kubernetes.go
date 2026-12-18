@@ -16,6 +16,7 @@ import (
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
@@ -160,15 +161,12 @@ func (s *kubernetesStore) RecordRevalidation(
 // has the UID of the Incident, so it never creates an Incident. A removal from an Incident that is gone succeeds. A
 // finalizer of the stage that another field manager owns needs a merge patch (see removeFinalizerOfAnotherManager).
 func (s *kubernetesStore) SetQuarantineFinalizer(ctx context.Context, incident *v1alpha1.Incident, present bool) error {
-	metadata := map[string]any{"name": incident.Name, "uid": string(incident.UID)}
-	if present {
-		metadata["finalizers"] = []any{v1alpha1.QuarantineFinalizer}
+	apply, err := s.finalizerApply(incident, present)
+	if err != nil {
+		return err
 	}
 
-	apply := &unstructured.Unstructured{Object: map[string]any{"metadata": metadata}}
-	apply.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("Incident"))
-
-	err := s.client.Apply(ctx, client.ApplyConfigurationFromUnstructured(apply), client.FieldOwner(quarantineFieldOwner))
+	err = s.client.Apply(ctx, client.ApplyConfigurationFromUnstructured(apply), client.FieldOwner(quarantineFieldOwner))
 	if err != nil && !present && apierrors.IsConflict(err) {
 		// The API server refuses an apply with the UID of an Incident that is gone with a conflict.
 		if gone, getErr := s.gone(ctx, incident); gone && getErr == nil {
@@ -186,6 +184,27 @@ func (s *kubernetesStore) SetQuarantineFinalizer(ctx context.Context, incident *
 
 	// The client writes the reply of the API server into apply.
 	return s.remember(apply)
+}
+
+// finalizerApply returns the apply of the finalizer of the stage to the Incident: its name, its UID, and the finalizer
+// when present is set. The scheme of the client gives the group of the Incidents: the group of the CRD, or of the
+// apiserver.
+func (s *kubernetesStore) finalizerApply(incident *v1alpha1.Incident, present bool) (*unstructured.Unstructured,
+	error) {
+	metadata := map[string]any{"name": incident.Name, "uid": string(incident.UID)}
+	if present {
+		metadata["finalizers"] = []any{v1alpha1.QuarantineFinalizer}
+	}
+
+	gvk, err := apiutil.GVKForObject(incident, s.client.Scheme())
+	if err != nil {
+		return nil, fmt.Errorf("failed to find the kind of Incident %s: %w", incident.Name, err)
+	}
+
+	apply := &unstructured.Unstructured{Object: map[string]any{"metadata": metadata}}
+	apply.SetGroupVersionKind(gvk)
+
+	return apply, nil
 }
 
 // removeFinalizerOfAnotherManager removes the finalizer of the stage from applied, the Incident that the apply
@@ -206,7 +225,7 @@ func (s *kubernetesStore) removeFinalizerOfAnotherManager(ctx context.Context,
 	}
 
 	patched := &unstructured.Unstructured{}
-	patched.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("Incident"))
+	patched.SetGroupVersionKind(applied.GroupVersionKind())
 	patched.SetName(applied.GetName())
 
 	err = s.client.Patch(ctx, patched, client.RawPatch(types.MergePatchType, patch),

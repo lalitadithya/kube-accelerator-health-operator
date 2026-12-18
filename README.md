@@ -187,7 +187,7 @@ No resources found
 ### 5. Check the history
 
 ```bash
-# The router deleted the Incidents, but the library keeps the history of both failures: each report of a failure and of its end.
+# The router deleted the Incidents, but the apiserver keeps the history of both failures: each report of a failure and of its end.
 kubectl get incidentreports
 ```
 
@@ -199,7 +199,7 @@ NAME      NODE                         AGENT                 REASON             
 eb38c58   accelerator-health-worker2   health-check-client   GpuDoubleBitEccError   CRITICAL   3m
 ```
 
-The name of a report is a short hash of its body. A report that a health check sends again has the same name, so the library keeps it once.
+The name of a report is a short hash of its body. A report that a health check sends again has the same name, so the apiserver keeps it once.
 
 ### 6. Clean up
 
@@ -221,10 +221,12 @@ make dev-env-clean
   [`examples`](examples) has an example of each resource.
 - [`proto/v1/incident.proto`](proto/v1/incident.proto) has the gRPC API that
   health checks use to report incidents.
-- [`apis/library/v1alpha1`](apis/library/v1alpha1) has the `IncidentReport`
-  API for the history of the incidents. The library serves it as an aggregated
+- [`apis/apiserver/v1alpha1`](apis/apiserver/v1alpha1) has the `IncidentReport`
+  API for the history of the incidents. The apiserver serves it as an aggregated
   API, so `kubectl get incidentreports` works. It keeps the reports in memory.
   The name of a report is a short hash of its spec, so a heartbeat writes
-  nothing. The router sends each incident that it accepts to the library, best
-  effort.
+  nothing. The router sends each incident that it accepts to the apiserver, best
+  effort. With `apiserver.incidents.enabled=true` (off by default), the
+  apiserver also serves the Incidents from memory, and the router and the
+  stages use them there: a first step to one front door for the data.
 - The [`Makefile`](Makefile) has the targets of the development environment.

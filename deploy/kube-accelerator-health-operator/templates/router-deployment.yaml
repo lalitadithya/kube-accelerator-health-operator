@@ -1,7 +1,7 @@
 # The router: the entry point of the accelerator health pipeline. The
 # knowledge plugins report incidents to it over gRPC. It runs in development
 # mode, so it serves the gRPC API in plaintext. Each replica serves the gRPC
-# API, and sends the incidents to the library. The replicas elect a leader,
+# API, and sends the incidents to the apiserver. The replicas elect a leader,
 # which runs the TTL controller and the node condition controller of the
 # Incidents.
 apiVersion: apps/v1
@@ -57,6 +57,10 @@ spec:
             - --history-timeout={{ .Values.router.history.timeout }}
             - --history-cache-size={{ .Values.router.history.cacheSize }}
             - --v={{ .Values.router.logLevel }}
+            {{- if .Values.apiserver.incidents.enabled }}
+            # The Incidents of the apiserver, in place of the CRD.
+            - --incidents-from-apiserver
+            {{- end }}
           ports:
             - name: grpc
               containerPort: {{ .Values.router.port }}

@@ -27,8 +27,15 @@ var (
 
 // NVSentinel: store-client/api/v1alpha1/groupversion_info.go: addKnownTypes
 func addKnownTypes(scheme *runtime.Scheme) error {
+	return AddToSchemeWithIncidentsIn(scheme, GroupVersion)
+}
+
+// AddToSchemeWithIncidentsIn adds the API types to scheme, as AddToScheme does. But it adds the Incident and the
+// IncidentList in the group and version incidents, such as the API of the apiserver of the pipeline. A scheme has one
+// kind for a Go type, so the clients of the scheme then read and write the Incidents of that group.
+func AddToSchemeWithIncidentsIn(scheme *runtime.Scheme, incidents schema.GroupVersion) error {
+	scheme.AddKnownTypes(incidents, &Incident{}, &IncidentList{})
 	scheme.AddKnownTypes(GroupVersion,
-		&Incident{}, &IncidentList{},
 		&PipelinePolicy{}, &PipelinePolicyList{},
 		&DrainRequest{}, &DrainRequestList{},
 		&LifecyclePolicy{}, &LifecyclePolicyList{},
@@ -37,6 +44,10 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&ValidationRequest{}, &ValidationRequestList{},
 	)
 	metav1.AddToGroupVersion(scheme, GroupVersion)
+
+	if incidents != GroupVersion {
+		metav1.AddToGroupVersion(scheme, incidents)
+	}
 
 	return nil
 }

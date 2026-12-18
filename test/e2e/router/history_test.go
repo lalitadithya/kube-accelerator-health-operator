@@ -12,17 +12,17 @@ import (
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	libraryv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/apis/library/v1alpha1"
+	apiserverv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
-// reportsClient returns a client of the IncidentReports of the library, through the kube-apiserver. The scheme of the
+// reportsClient returns a client of the IncidentReports of the apiserver, through the kube-apiserver. The scheme of the
 // framework has only the types of Kubernetes and of the CRDs of the pipeline, so the client has its own scheme.
 func reportsClient() client.Client {
 	GinkgoHelper()
 
 	scheme := runtime.NewScheme()
-	Expect(libraryv1alpha1.AddToScheme(scheme)).To(Succeed())
+	Expect(apiserverv1alpha1.AddToScheme(scheme)).To(Succeed())
 
 	c, err := client.New(f.Config, client.Options{Scheme: scheme})
 	Expect(err).NotTo(HaveOccurred())
@@ -30,7 +30,7 @@ func reportsClient() client.Client {
 	return c
 }
 
-// reportName returns the name that the library gives to the IncidentReport of the incident.
+// reportName returns the name that the apiserver gives to the IncidentReport of the incident.
 func reportName(incident *framework.IncidentBuilder) string {
 	GinkgoHelper()
 
@@ -40,8 +40,8 @@ func reportName(incident *framework.IncidentBuilder) string {
 	return name
 }
 
-// The history runs in each replica of the router. Each replica sends the incidents that it accepts to the library,
-// through the kube-apiserver. The specs need no policy, and they do not stop the library: while its APIService is not
+// The history runs in each replica of the router. Each replica sends the incidents that it accepts to the apiserver,
+// through the kube-apiserver. The specs need no policy, and they do not stop the apiserver: while its APIService is not
 // Available, the namespaces of the other specs cannot go.
 var _ = Describe("The history of the router", func() {
 	It("creates an IncidentReport after the Incident, writes nothing for the same report, and adds one for the end "+
@@ -49,7 +49,7 @@ var _ = Describe("The history of the router", func() {
 		node := f.SelectNode(ctx, framework.KWOK)
 		reports := reportsClient()
 
-		// The library keeps its reports while its pod runs. The measurement with the run gives the reports of this
+		// The apiserver keeps its reports while its pod runs. The measurement with the run gives the reports of this
 		// run their own names.
 		run := string(uuid.NewUUID())
 		failure := framework.NewIncident(node).WithMeasurement("run", wrapperspb.String(run))
@@ -61,19 +61,19 @@ var _ = Describe("The history of the router", func() {
 		_, err := f.GetIncident(ctx, node)
 		Expect(err).NotTo(HaveOccurred())
 
-		created := &libraryv1alpha1.IncidentReport{}
+		created := &apiserverv1alpha1.IncidentReport{}
 		Eventually(ctx, func() error {
 			return reports.Get(ctx, client.ObjectKey{Name: name}, created)
 		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
 
-		Expect(created.Annotations).To(HaveKeyWithValue(libraryv1alpha1.HashAnnotation, HavePrefix(name)))
-		Expect(created.Spec.Impact).To(Equal(libraryv1alpha1.Impact{Scope: libraryv1alpha1.ScopeNode,
+		Expect(created.Annotations).To(HaveKeyWithValue(apiserverv1alpha1.HashAnnotation, HavePrefix(name)))
+		Expect(created.Spec.Impact).To(Equal(apiserverv1alpha1.Impact{Scope: apiserverv1alpha1.ScopeNode,
 			ComponentKind: "node", Name: node, Node: node}))
 		Expect(created.Spec.Agent).To(Equal(framework.DefaultAgent))
 		Expect(created.Spec.Reason).To(Equal(framework.DefaultReason))
-		Expect(created.Spec.Status).To(Equal(libraryv1alpha1.IncidentStatusCritical))
-		Expect(created.Spec.RecoveryLadder).To(Equal([]libraryv1alpha1.RecoveryStep{
-			{Scope: libraryv1alpha1.ScopeNode, SuggestedAction: framework.DefaultAction}}))
+		Expect(created.Spec.Status).To(Equal(apiserverv1alpha1.IncidentStatusCritical))
+		Expect(created.Spec.RecoveryLadder).To(Equal([]apiserverv1alpha1.RecoveryStep{
+			{Scope: apiserverv1alpha1.ScopeNode, SuggestedAction: framework.DefaultAction}}))
 		Expect(string(created.Spec.Measurements["run"].Raw)).To(MatchJSON(
 			`{"@type":"type.googleapis.com/google.protobuf.StringValue","value":"` + run + `"}`))
 
@@ -88,15 +88,15 @@ var _ = Describe("The history of the router", func() {
 		f.Report(ctx, resolved)
 
 		Eventually(ctx, func() error {
-			return reports.Get(ctx, client.ObjectKey{Name: resolvedName}, &libraryv1alpha1.IncidentReport{})
+			return reports.Get(ctx, client.ObjectKey{Name: resolvedName}, &apiserverv1alpha1.IncidentReport{})
 		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
 
 		// The router sends the reports of a node in order, so the report of step 2 came before the report of step 3.
-		// It wrote nothing: the library still has the report of step 1, and two reports of the run.
-		list := &libraryv1alpha1.IncidentReportList{}
+		// It wrote nothing: the apiserver still has the report of step 1, and two reports of the run.
+		list := &apiserverv1alpha1.IncidentReportList{}
 		Expect(reports.List(ctx, list)).To(Succeed())
 
-		var ofRun []libraryv1alpha1.IncidentReport
+		var ofRun []apiserverv1alpha1.IncidentReport
 
 		for _, item := range list.Items {
 			if strings.Contains(string(item.Spec.Measurements["run"].Raw), run) {
@@ -106,6 +106,6 @@ var _ = Describe("The history of the router", func() {
 
 		Expect(ofRun).To(ConsistOf(
 			And(HaveField("Name", name), HaveField("UID", created.UID)),
-			And(HaveField("Name", resolvedName), HaveField("Spec.Status", libraryv1alpha1.IncidentStatusResolved))))
+			And(HaveField("Name", resolvedName), HaveField("Spec.Status", apiserverv1alpha1.IncidentStatusResolved))))
 	})
 })

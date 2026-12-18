@@ -1,0 +1,19 @@
+# The address of the apiserver in the cluster. The APIService sends the
+# requests of the API group of the apiserver to apiserver.<namespace>.svc:443.
+apiVersion: v1
+kind: Service
+metadata:
+  name: apiserver
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.apiserver.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "kube-accelerator-health-operator.apiserver.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: https
+      port: 443
+      targetPort: https
+      protocol: TCP
+      appProtocol: https

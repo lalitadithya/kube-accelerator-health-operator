@@ -1,0 +1,29 @@
+# The APIService tells the kube-apiserver to send the requests of the API group
+# apiserver.accelerator-health.node.x-k8s.io/v1alpha1 to the Service of the
+# apiserver. It claims the whole group and version, and its name comes from
+# them, so only one release in a cluster can have it. The priorities are the
+# priorities of metrics-server.
+apiVersion: apiregistration.k8s.io/v1
+kind: APIService
+metadata:
+  name: v1alpha1.apiserver.accelerator-health.node.x-k8s.io
+  labels:
+    {{- include "kube-accelerator-health-operator.apiserver.labels" . | nindent 4 }}
+spec:
+  group: apiserver.accelerator-health.node.x-k8s.io
+  version: v1alpha1
+  groupPriorityMinimum: 100
+  versionPriority: 100
+  service:
+    name: apiserver
+    namespace: {{ .Release.Namespace }}
+    port: 443
+  {{- if .Values.apiserver.tls.secretName }}
+  # The kube-apiserver checks the server certificate of the apiserver with
+  # this CA bundle.
+  caBundle: {{ required "apiserver.tls.caBundle is necessary with apiserver.tls.secretName" .Values.apiserver.tls.caBundle | b64enc }}
+  {{- else }}
+  # Development mode only: the kube-apiserver does not check the self-signed
+  # certificate of the apiserver. Never use this outside development.
+  insecureSkipTLSVerify: true
+  {{- end }}

@@ -21,16 +21,16 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/library"
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/library/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver"
+	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/library/convert"
 )
 
 // testOptions are the options of the Senders of the specs: limits that the specs do not reach.
 var testOptions = Options{QPS: 100, Burst: 100, QueueSize: 100, Workers: 4, Timeout: 10 * time.Second, CacheSize: 100}
 
-// uniqueName returns a name for a node of one spec: the specs share the library.
+// uniqueName returns a name for a node of one spec: the specs share the apiserver.
 func uniqueName(prefix string) string {
 	return prefix + "-" + utilrand.String(6)
 }
@@ -80,15 +80,15 @@ func hashOf(incident *incidentv1.Incident) string {
 	return hash
 }
 
-// nameOf returns the name that the library gives to the report of the incident.
+// nameOf returns the name that the apiserver gives to the report of the incident.
 func nameOf(incident *incidentv1.Incident) string {
 	GinkgoHelper()
 
 	return hashOf(incident)[:v1alpha1.NameLength]
 }
 
-// stored returns the report with the name from the store of the library.
-func stored(ctx context.Context, name string) (*library.IncidentReport, error) {
+// stored returns the report with the name from the store of the apiserver.
+func stored(ctx context.Context, name string) (*apiserver.IncidentReport, error) {
 	return reports.Get(ctx, name, &metav1.GetOptions{})
 }
 
@@ -149,9 +149,9 @@ func queued(s *Sender) int {
 	return total
 }
 
-// unreachable returns the client configuration of the writer for a library at a new address. With listen false,
-// nothing listens at the address: the library is down. With listen true, a listener accepts no connection: the TCP
-// connection waits in its backlog, and the TLS handshake gets no reply. The library does not answer.
+// unreachable returns the client configuration of the writer for an apiserver at a new address. With listen false,
+// nothing listens at the address: the apiserver is down. With listen true, a listener accepts no connection: the TCP
+// connection waits in its backlog, and the TLS handshake gets no reply. The apiserver does not answer.
 func unreachable(ctx context.Context, listen bool) *rest.Config {
 	GinkgoHelper()
 
@@ -232,7 +232,7 @@ func collidingFailures(node string) (first, second *incidentv1.Incident) {
 }
 
 var _ = Describe("The history of the router", func() {
-	It("creates a report with each field of the incident, with the name that the library gives to it",
+	It("creates a report with each field of the incident, with the name that the apiserver gives to it",
 		func(ctx SpecContext) {
 			s := newSender(writer, testOptions)
 			run(ctx, s)
@@ -252,7 +252,7 @@ var _ = Describe("The history of the router", func() {
 			Expect(report.Annotations).To(HaveKeyWithValue(v1alpha1.HashAnnotation, hashOf(incident)))
 
 			spec := v1alpha1.IncidentReportSpec{}
-			Expect(v1alpha1.Convert_library_IncidentReportSpec_To_v1alpha1_IncidentReportSpec(&report.Spec, &spec,
+			Expect(v1alpha1.Convert_apiserver_IncidentReportSpec_To_v1alpha1_IncidentReportSpec(&report.Spec, &spec,
 				nil)).To(Succeed())
 			Expect(spec).To(BeComparableTo(specOf(incident)))
 		})
@@ -316,7 +316,7 @@ var _ = Describe("The history of the router", func() {
 			Expect(count(s, sent)).To(BeEquivalentTo(1))
 			Expect(count(s, failed)).To(BeZero())
 
-			// The library keeps the first report.
+			// The apiserver keeps the first report.
 			report, err := stored(ctx, nameOf(first))
 			Expect(err).NotTo(HaveOccurred())
 			Expect(report.Annotations).To(HaveKeyWithValue(v1alpha1.HashAnnotation, hashOf(first)))
@@ -325,7 +325,7 @@ var _ = Describe("The history of the router", func() {
 			Expect(count(s, cached)).To(BeEquivalentTo(1))
 		})
 
-	// The gRPC API accepts these incidents, but the library refuses their reports.
+	// The gRPC API accepts these incidents, but the apiserver refuses their reports.
 	DescribeTable("skips an incident with no valid report, counts it, and queues nothing",
 		func(ctx SpecContext, change func(*incidentv1.Incident)) {
 			s := newSender(writer, testOptions)
@@ -383,7 +383,7 @@ var _ = Describe("The history of the router", func() {
 		run(ctx, s)
 		Eventually(countFunc(s, sent)).Should(BeEquivalentTo(15))
 
-		// The resourceVersion of a report is the revision of its create in the library.
+		// The resourceVersion of a report is the revision of its create in the apiserver.
 		for _, node := range nodes {
 			var revisions []uint64
 
@@ -427,7 +427,7 @@ var _ = Describe("The history of the router", func() {
 			Expect(time.Since(stopped)).To(BeNumerically("<", 5*time.Second))
 
 			Expect(log.get()).To(haveLine("Stopped the history: dropped the reports in its queue", `"dropped"=4`))
-			Expect(log.get()).To(haveLine("Sent the history to the library", `"dropped"=5`, `"failed"=0`))
+			Expect(log.get()).To(haveLine("Sent the history to the apiserver", `"dropped"=5`, `"failed"=0`))
 
 			s.Enqueue(ctx, node, []*incidentv1.Incident{failure(node, "AfterTheStop")})
 			Expect(count(s, dropped)).To(BeEquivalentTo(1))
@@ -446,11 +446,11 @@ var _ = Describe("The history of the router", func() {
 			node := uniqueName("node")
 			s.Enqueue(ctx, node, []*incidentv1.Incident{failure(node, "DeviceFellOffBus")})
 
-			Eventually(log.get).Should(haveLine("Sent the history to the library", `"sent"=0`, `"failed"=1`,
+			Eventually(log.get).Should(haveLine("Sent the history to the apiserver", `"sent"=0`, `"failed"=1`,
 				`"lastFailure"="Post`))
 			Expect(log.get()).NotTo(ContainElement(ContainSubstring("Sent a report of the history")))
 
-			// The cache keeps no failed report, so a copy goes to the library again.
+			// The cache keeps no failed report, so a copy goes to the apiserver again.
 			s.Enqueue(ctx, node, []*incidentv1.Incident{failure(node, "DeviceFellOffBus")})
 			Eventually(func() int {
 				lines := 0

@@ -23,7 +23,7 @@ metadata:
 rules:
   # The finalizer of the node condition controller is a patch of the Incident.
   - apiGroups:
-      - accelerator-health.node.x-k8s.io
+      {{- include "kube-accelerator-health-operator.incidentGroups" . | nindent 6 }}
     resources:
       - incidents
     verbs:
@@ -70,18 +70,18 @@ subjects:
 {{- if .Values.router.history.enabled }}
 ---
 # The history creates the IncidentReports through the kube-apiserver, which
-# sends the requests to the library. The kube-apiserver and the library both
-# check this binding to the writer ClusterRole of the library.
+# sends the requests to the apiserver. The kube-apiserver and the apiserver both
+# check this binding to the writer ClusterRole of the apiserver.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ .Release.Namespace }}-router-library-writer
+  name: {{ .Release.Namespace }}-router-apiserver-writer
   labels:
     {{- include "kube-accelerator-health-operator.router.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: {{ .Release.Namespace }}-library-writer
+  name: {{ .Release.Namespace }}-apiserver-writer
 subjects:
   - kind: ServiceAccount
     name: router

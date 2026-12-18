@@ -35,6 +35,9 @@ type ServerRunOptions struct {
 	// server.
 	KubeAPIQPS   float32
 	KubeAPIBurst int
+	// IncidentsFromAPIServer reads and writes the Incidents in the group of the
+	// apiserver, in place of the CRD.
+	IncidentsFromAPIServer bool
 
 	// IncidentTTL is the age at which the TTL controller deletes an
 	// Incident, whatever its status says.
@@ -45,7 +48,7 @@ type ServerRunOptions struct {
 	LeaderElection componentbaseconfig.LeaderElectionConfiguration
 
 	// HistoryEnabled turns on the history: each replica sends the incidents
-	// that it accepts to the library, as IncidentReports.
+	// that it accepts to the apiserver, as IncidentReports.
 	HistoryEnabled bool
 	// History holds the options of the sender of the history.
 	History history.Options
@@ -100,6 +103,9 @@ func (s *ServerRunOptions) Flags() (fss cliflag.NamedFlagSets) {
 			"An empty value uses the in-cluster configuration.")
 	fs.Float32Var(&s.KubeAPIQPS, "kube-api-qps", s.KubeAPIQPS, "The QPS limit of the requests to the API server.")
 	fs.IntVar(&s.KubeAPIBurst, "kube-api-burst", s.KubeAPIBurst, "The burst limit of the requests to the API server.")
+	fs.BoolVar(&s.IncidentsFromAPIServer, "incidents-from-apiserver", s.IncidentsFromAPIServer,
+		"Read, write and watch the Incidents in the API group of the apiserver, in place of the CRD. The "+
+			"apiserver must serve them: --serve-incidents. The client still connects to the API server.")
 
 	s.SecureServing.AddFlags(fss.FlagSet("secure serving"))
 
@@ -118,7 +124,7 @@ func (s *ServerRunOptions) Flags() (fss cliflag.NamedFlagSets) {
 // addHistoryFlags adds the flags of the history to fs.
 func (s *ServerRunOptions) addHistoryFlags(fs *pflag.FlagSet) {
 	fs.BoolVar(&s.HistoryEnabled, "history-enabled", s.HistoryEnabled,
-		"Send each incident that the router accepts to the library, as an IncidentReport, after the write of the "+
+		"Send each incident that the router accepts to the apiserver, as an IncidentReport, after the write of the "+
 			"Incident of its node. The send is best effort: it never delays or changes the reply of the router.")
 	fs.Float32Var(&s.History.QPS, "history-qps", s.History.QPS,
 		"The QPS limit of the requests of the history to the API server. The history has its own client, so it "+
@@ -130,11 +136,11 @@ func (s *ServerRunOptions) addHistoryFlags(fs *pflag.FlagSet) {
 			"router drops a report that finds the queue of its worker full. It must be at least --history-workers.")
 	fs.IntVar(&s.History.Workers, "history-workers", s.History.Workers,
 		"The number of workers that send the reports. Each worker sends one report at a time, and each node has "+
-			"one worker, so the library gets the reports of a node in order.")
+			"one worker, so the apiserver gets the reports of a node in order.")
 	fs.DurationVar(&s.History.Timeout, "history-timeout", s.History.Timeout,
 		"The longest time of one send of a report, with the wait for the QPS limit. The router does not try a "+
 			"failed send again.")
 	fs.IntVar(&s.History.CacheSize, "history-cache-size", s.History.CacheSize,
-		"The number of hashes of reports that the library has, which each replica keeps for 10 minutes. The router "+
+		"The number of hashes of reports that the apiserver has, which each replica keeps for 10 minutes. The router "+
 			"sends no report with a hash in the cache.")
 }

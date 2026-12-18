@@ -7,8 +7,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
-	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -16,8 +14,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/router/app/options"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/router/history"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/router/nodeconditions"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/router/server"
@@ -41,7 +39,7 @@ type Config struct {
 	// that leads runs the controllers.
 	Manager ctrl.Manager
 
-	// History sends the incidents to the library, with a client of its own.
+	// History sends the incidents to the apiserver, with a client of its own.
 	// It is nil when the history is off.
 	History *history.Sender
 }
@@ -107,9 +105,7 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 	restConfig.Burst = opts.KubeAPIBurst
 	restConfig = rest.AddUserAgent(restConfig, "router")
 
-	scheme := runtime.NewScheme()
-	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
-	utilruntime.Must(v1alpha1.AddToScheme(scheme))
+	scheme := kubeclient.NewScheme(opts.IncidentsFromAPIServer)
 
 	c.Client, err = client.New(restConfig, client.Options{Scheme: scheme})
 	if err != nil {

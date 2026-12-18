@@ -1,5 +1,5 @@
 // Package history sends the incidents that the router accepts to the
-// library, as IncidentReports: the history of the incidents. The history is
+// apiserver, as IncidentReports: the history of the incidents. The history is
 // best effort, so it never delays or changes the reply of the router. The
 // router queues the reports, and a few workers send them later. The router
 // drops a report that finds the queue full, and it does not try a failed send
@@ -21,16 +21,16 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/library"
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/library/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/library/validation"
+	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver"
+	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/validation"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/library/convert"
 )
 
 // cacheTTL is the time for which the cache keeps the hash of a report that
-// the library has. A copy of the report after that time goes to the library
-// again, which replies AlreadyExists. Thus the library gets the reports of
+// the apiserver has. A copy of the report after that time goes to the apiserver
+// again, which replies AlreadyExists. Thus the apiserver gets the reports of
 // open failures again after a restart empties its store, or after it deletes
 // old reports. A hit does not make the time longer.
 const cacheTTL = 10 * time.Minute
@@ -67,9 +67,9 @@ type outcome int
 
 // The outcomes of a report.
 const (
-	// sent is a report that the library created.
+	// sent is a report that the apiserver created.
 	sent outcome = iota
-	// heartbeat is a report that the library has: AlreadyExists.
+	// heartbeat is a report that the apiserver has: AlreadyExists.
 	heartbeat
 	// collision is a report with the name of another report: Conflict.
 	collision
@@ -79,7 +79,7 @@ const (
 	// dropped is a report that found the queue full, or the Sender stopped.
 	dropped
 	// invalid is an incident with no valid report, or a report that the
-	// library refuses.
+	// apiserver refuses.
 	invalid
 	// failed is a send that failed, for example after the timeout.
 	failed
@@ -91,9 +91,9 @@ const (
 var outcomeNames = [outcomes]string{"sent", "heartbeat", "collision", "cached", "dropped", "invalid", "failed"}
 
 // Sender queues the reports of the incidents that the router accepts, and
-// sends them to the library through the API server. Each worker has its own
+// sends them to the apiserver through the API server. Each worker has its own
 // queue, and each node has a fixed worker. A worker sends one report at a
-// time, so the library gets the reports of a node in the order of the queue.
+// time, so the apiserver gets the reports of a node in the order of the queue.
 // NVSentinel: platform-connectors/pkg/connectors/grpcsink/grpc_sink_connector.go: GRPCSinkConnector
 type Sender struct {
 	// client creates the reports, with its own QPS and burst.
@@ -105,7 +105,7 @@ type Sender struct {
 	// queues are the queues of the workers.
 	queues []chan entry
 
-	// cache holds the full hashes of the reports that the library has.
+	// cache holds the full hashes of the reports that the apiserver has.
 	cache *cache.LRUExpireCache
 
 	// mu protects stopped. A queue takes a report under the read lock, so no
@@ -147,7 +147,7 @@ func NewSender(config *rest.Config, opts Options) (*Sender, error) {
 
 	scheme := runtime.NewScheme()
 	if err := v1alpha1.AddToScheme(scheme); err != nil {
-		return nil, fmt.Errorf("failed to add the API of the library to the scheme: %w", err)
+		return nil, fmt.Errorf("failed to add the API of the apiserver to the scheme: %w", err)
 	}
 
 	config = rest.CopyConfig(config)
@@ -162,7 +162,7 @@ func NewSender(config *rest.Config, opts Options) (*Sender, error) {
 
 	client, err := rest.RESTClientFor(config)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create the client of the library: %w", err)
+		return nil, fmt.Errorf("failed to create the client of the apiserver: %w", err)
 	}
 
 	queues := make([]chan entry, opts.Workers)
@@ -210,7 +210,7 @@ func (s *Sender) Enqueue(ctx context.Context, node string, incidents []*incident
 }
 
 // newEntry converts an incident to a report, and checks it with the
-// validation of the library. It also computes the hash that names the report.
+// validation of the apiserver. It also computes the hash that names the report.
 func newEntry(node string, incident *incidentv1.Incident) (entry, error) {
 	spec, err := convert.IncidentReportSpec(incident)
 	if err != nil {
@@ -219,9 +219,9 @@ func newEntry(node string, incident *incidentv1.Incident) (entry, error) {
 
 	report := &v1alpha1.IncidentReport{Spec: spec}
 
-	// The validation of the library reads the internal version.
-	internal := &library.IncidentReport{}
-	if err := v1alpha1.Convert_v1alpha1_IncidentReport_To_library_IncidentReport(report, internal, nil); err != nil {
+	// The validation of the apiserver reads the internal version.
+	internal := &apiserver.IncidentReport{}
+	if err := v1alpha1.Convert_v1alpha1_IncidentReport_To_apiserver_IncidentReport(report, internal, nil); err != nil {
 		return entry{}, err
 	}
 
@@ -305,7 +305,7 @@ func (s *Sender) work(ctx context.Context, queue <-chan entry) {
 	}
 }
 
-// send creates the report in the library, and counts the outcome. The cache
+// send creates the report in the apiserver, and counts the outcome. The cache
 // keeps the hash of each report with a final answer, so that its copies cost
 // no request. AlreadyExists and Conflict are such answers, not errors. The
 // Sender does not try a failed send again: a later copy of the report can
@@ -340,7 +340,7 @@ func (s *Sender) send(ctx context.Context, e entry) {
 
 	s.counts[result].Add(1)
 
-	klog.FromContext(ctx).V(4).Info("Sent a report of the history to the library", "node", e.node,
+	klog.FromContext(ctx).V(4).Info("Sent a report of the history to the apiserver", "node", e.node,
 		"incidentReport", e.hash[:v1alpha1.NameLength], "outcome", outcomeNames[result], "err", err)
 }
 
@@ -365,7 +365,7 @@ func outcomeOf(ctx context.Context, err error) outcome {
 
 // summary logs the counts since the last summary at the level 2, and sets them
 // to zero. It logs nothing when no report came. A failed send has no log line
-// of its own at the level 2, so the log stays small when the library is down.
+// of its own at the level 2, so the log stays small when the apiserver is down.
 func (s *Sender) summary(ctx context.Context) {
 	values := make([]any, 0, 2*outcomes+2)
 	total := int64(0)
@@ -384,7 +384,7 @@ func (s *Sender) summary(ctx context.Context) {
 		values = append(values, "lastFailure", *lastFailure)
 	}
 
-	klog.FromContext(ctx).V(2).Info("Sent the history to the library", values...)
+	klog.FromContext(ctx).V(2).Info("Sent the history to the apiserver", values...)
 }
 
 // stop drops the reports in the queues, logs their count, and logs the last

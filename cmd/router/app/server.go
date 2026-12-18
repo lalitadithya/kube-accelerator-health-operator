@@ -53,7 +53,7 @@ controller applies each type of failure of an Incident to a condition of its
 Node, such as NodeFailed. Each replica serves the gRPC API.
 
 After the write of the Incident of a node, each replica sends the incidents of
-the node to the library, as IncidentReports: the history of the incidents.
+the node to the apiserver, as IncidentReports: the history of the incidents.
 The send is best effort, so it never changes the reply. Turn it off with
 --history-enabled=false.`,
 

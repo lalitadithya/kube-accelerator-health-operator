@@ -20,8 +20,8 @@ deepcopy: ## Generate the deepcopy functions of the API types in apis/
 crds: ## Generate the CRDs of the API types in apis/ into the crds folder of the Helm chart
 	$(CONTROLLER_GEN) crd paths=./apis/... output:crd:dir=$(CRD_DIR)
 
-# The library serves the IncidentReports as an aggregated API server, as the
-# sample-apiserver of Kubernetes does. Its types in apis/library have no CRD.
+# The apiserver serves the IncidentReports as an aggregated API server, as the
+# sample-apiserver of Kubernetes does. Its types in apis/apiserver have no CRD.
 # "make deepcopy" makes their deepcopy functions. The generators of
 # code-generator and kube-openapi make the other code, as kube_codegen.sh of
 # code-generator does. KUBE_OPENAPI_VERSION is the version in go.mod.
@@ -31,32 +31,39 @@ CONVERSION_GEN ?= go run k8s.io/code-generator/cmd/conversion-gen@$(CODE_GENERAT
 DEFAULTER_GEN ?= go run k8s.io/code-generator/cmd/defaulter-gen@$(CODE_GENERATOR_VERSION)
 OPENAPI_GEN ?= go run k8s.io/kube-openapi/cmd/openapi-gen@$(KUBE_OPENAPI_VERSION)
 
-# The versions of the API of the library that clients use.
-LIBRARY_API_VERSIONS = $(MODULE)/apis/library/v1alpha1
+# The versions of the API of the apiserver that clients use.
+APISERVER_API_VERSIONS = $(MODULE)/apis/apiserver/v1alpha1
+# The apiserver can also serve the Incidents of the CRDs. Its server-side apply
+# needs the OpenAPI models of their Go types, so openapi-gen reads them too.
+PIPELINE_API_VERSIONS = $(MODULE)/apis/v1alpha1
 # The OpenAPI definitions also need the types of apimachinery that the API
 # types refer to. openapi-gen writes no file into these packages.
 OPENAPI_BASE_PKGS := k8s.io/apimachinery/pkg/apis/meta/v1 k8s.io/apimachinery/pkg/runtime \
 	k8s.io/apimachinery/pkg/version k8s.io/apimachinery/pkg/api/resource
 
-.PHONY: library-gen conversions defaults openapi
+.PHONY: apiserver-gen conversions defaults openapi
 
-library-gen: deepcopy conversions defaults openapi ## Generate the deepcopy functions, conversions, defaults and OpenAPI definitions of the API of the library
+apiserver-gen: deepcopy conversions defaults openapi ## Generate the deepcopy functions, conversions, defaults and OpenAPI definitions of the API of the apiserver
 
-conversions: ## Generate the conversions between the internal and the served versions of the API of the library
-	$(CONVERSION_GEN) --go-header-file /dev/null --output-file zz_generated.conversion.go $(LIBRARY_API_VERSIONS)
+conversions: ## Generate the conversions between the internal and the served versions of the API of the apiserver
+	$(CONVERSION_GEN) --go-header-file /dev/null --output-file zz_generated.conversion.go $(APISERVER_API_VERSIONS)
 
-defaults: ## Generate the defaulters of the served versions of the API of the library
-	$(DEFAULTER_GEN) --go-header-file /dev/null --output-file zz_generated.defaults.go $(LIBRARY_API_VERSIONS)
+defaults: ## Generate the defaulters of the served versions of the API of the apiserver
+	$(DEFAULTER_GEN) --go-header-file /dev/null --output-file zz_generated.defaults.go $(APISERVER_API_VERSIONS)
 
 # The API linter of openapi-gen reports known violations of the types of
-# apimachinery. The target fails when it reports a type of this repository.
-openapi: ## Generate the OpenAPI definitions of the API of the library, and the OpenAPI model names of its types
+# apimachinery. The target fails when it reports a type of this repository,
+# but for the CRDs: a list of a CRD with no list type is atomic, in the CRD and
+# in a server-side apply.
+openapi: ## Generate the OpenAPI definitions of the API of the apiserver, and the OpenAPI model names of its types
 	report=$$(mktemp) && \
-	$(OPENAPI_GEN) --go-header-file /dev/null --output-dir pkg/library/generated/openapi \
-		--output-pkg $(MODULE)/pkg/library/generated/openapi --output-file zz_generated.openapi.go \
+	$(OPENAPI_GEN) --go-header-file /dev/null --output-dir pkg/apiserver/generated/openapi \
+		--output-pkg $(MODULE)/pkg/apiserver/generated/openapi --output-file zz_generated.openapi.go \
 		--output-model-name-file zz_generated.model_name.go --report-filename "$$report" \
-		$(addprefix --readonly-pkg ,$(OPENAPI_BASE_PKGS)) $(OPENAPI_BASE_PKGS) $(LIBRARY_API_VERSIONS) && \
-	! grep -v ',k8s.io/apimachinery/' "$$report"; status=$$?; rm -f "$$report"; exit $$status
+		$(addprefix --readonly-pkg ,$(OPENAPI_BASE_PKGS)) $(OPENAPI_BASE_PKGS) $(APISERVER_API_VERSIONS) \
+		$(PIPELINE_API_VERSIONS) && \
+	! grep -v -e ',k8s.io/apimachinery/' -e ',$(PIPELINE_API_VERSIONS),' "$$report"; status=$$?; rm -f "$$report"; \
+	exit $$status
 
 # The tests use the Kubernetes API server and the etcd of envtest, which
 # setup-envtest downloads once. They have the same versions as in NVSentinel.

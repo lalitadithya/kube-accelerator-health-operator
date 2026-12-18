@@ -96,8 +96,8 @@ func (e *Environment) Stop() error {
 }
 
 // AddUser adds a user with its own client certificate, in the groups, and returns the user. Its configuration connects
-// to this API server, which authorizes it with RBAC. The specs of the library, an aggregated API server, use such
-// users: the library authenticates and authorizes its clients with this API server.
+// to this API server, which authorizes it with RBAC. The specs of the apiserver, an aggregated API server, use such
+// users: the apiserver authenticates and authorizes its clients with this API server.
 func (e *Environment) AddUser(name string, groups ...string) (*envtest.AuthenticatedUser, error) {
 	return e.env.AddUser(envtest.User{Name: name, Groups: groups}, e.Config)
 }

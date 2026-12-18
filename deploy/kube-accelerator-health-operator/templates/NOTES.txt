@@ -38,13 +38,20 @@ starts. Its logs:
 
   kubectl logs --namespace {{ .Release.Namespace }} deployment/lifecycle --follow
 
-The library serves the history of the incidents as IncidentReports, in the
-aggregated API group library.accelerator-health.node.x-k8s.io. It keeps them in
+The apiserver serves the history of the incidents as IncidentReports, in the
+aggregated API group apiserver.accelerator-health.node.x-k8s.io. It keeps them in
 memory.{{ if .Values.router.history.enabled }} The router sends each incident
-that it accepts to the library.{{ end }} To list them:
+that it accepts to the apiserver.{{ end }} To list them:
 
   kubectl get incidentreports
+{{- if .Values.apiserver.incidents.enabled }}
+
+It also serves the Incidents in its group, from memory, and the router and the
+stages use them there. A restart of the apiserver loses them. To list them:
+
+  kubectl get incidents.apiserver.accelerator-health.node.x-k8s.io
+{{- end }}
 
 Its logs:
 
-  kubectl logs --namespace {{ .Release.Namespace }} deployment/library --follow
+  kubectl logs --namespace {{ .Release.Namespace }} deployment/apiserver --follow

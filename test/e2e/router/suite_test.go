@@ -2,7 +2,7 @@
 
 // Package router holds the end-to-end tests of the router: the TTL controller of the Incidents, and the writes of the
 // router for a Node that someone deleted or created again. They also test the node condition controller, and the
-// history of the incidents in the library.
+// history of the incidents in the apiserver.
 package router
 
 import (

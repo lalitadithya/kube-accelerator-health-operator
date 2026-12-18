@@ -23,7 +23,7 @@ router:
   # each batch that it receives, and each send of the history.
   logLevel: 2
   # The history: after the write of the Incident of a node, each replica sends
-  # the incidents of the node to the library, as IncidentReports. The send is
+  # the incidents of the node to the apiserver, as IncidentReports. The send is
   # best effort. It never changes the reply of the router, and the router does
   # not try a failed send again.
   history:
@@ -36,7 +36,7 @@ router:
     # drops a report that finds the queue full.
     queueSize: 1000
     # The number of workers that send the reports. Each node has one worker,
-    # so the library gets the reports of a node in order.
+    # so the apiserver gets the reports of a node in order.
     workers: 4
     # The longest time of one send.
     timeout: 10s
@@ -186,33 +186,40 @@ lifecycle:
     limits:
       memory: 256Mi
 
-library:
+apiserver:
   # The port of the API on the container. metrics-server uses this port too:
   # the firewall of some managed clusters lets the control plane reach the pods
-  # only on the ports 443 and 10250. The Service of the library serves the API
+  # only on the ports 443 and 10250. The Service of the apiserver serves the API
   # on the port 443.
   port: 10250
-  # After SIGTERM, /readyz fails at once, and the library continues to serve
+  # After SIGTERM, /readyz fails at once, and the apiserver continues to serve
   # for this number of seconds. Thus the kube-apiserver and kube-proxy send no
   # more requests to it before it stops.
   shutdownDelaySeconds: 10
-  # The log verbosity of the library (--v).
+  # The log verbosity of the apiserver (--v).
   logLevel: 2
   # The server certificate of the API. The kube-apiserver connects to the
-  # library at library.<namespace>.svc. With no secretName, the chart is in
-  # development mode: the library makes a self-signed certificate, and the
+  # apiserver at apiserver.<namespace>.svc. With no secretName, the chart is in
+  # development mode: the apiserver makes a self-signed certificate, and the
   # APIService skips the check of the certificate. Do not use the development
   # mode outside development.
   tls:
     # The name of a Secret of type kubernetes.io/tls in the namespace of the
     # release, with the server certificate and its key. The certificate must
-    # have the DNS name library.<namespace>.svc.
+    # have the DNS name apiserver.<namespace>.svc.
     secretName: ""
     # The PEM bundle of the CA that signed the certificate of secretName. The
-    # kube-apiserver checks the certificate of the library with it. It is
+    # kube-apiserver checks the certificate of the apiserver with it. It is
     # necessary with a secretName.
     caBundle: ""
-  # Where the library runs: the control plane node of the development
+  # A first step to the apiserver as the front door of the data of the
+  # pipeline. Off by default.
+  incidents:
+    # The apiserver serves the Incidents in its group too, from memory. The
+    # router and the stages then read and write them there, not in the CRD. A
+    # restart of the apiserver loses them.
+    enabled: false
+  # Where the apiserver runs: the control plane node of the development
   # environment.
   nodeSelector:
     node-role.kubernetes.io/control-plane: ""

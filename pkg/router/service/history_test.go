@@ -13,9 +13,9 @@ import (
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/client-go/rest"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/library/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/library/convert"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/router/history"
 )
 
@@ -24,7 +24,7 @@ import (
 var historyOptions = history.Options{QPS: 100, Burst: 100, QueueSize: 100, Workers: 1, Timeout: 10 * time.Second,
 	CacheSize: 100}
 
-// newHistory returns a sender of the history with the client configuration of the library and the options.
+// newHistory returns a sender of the history with the client configuration of the apiserver and the options.
 func newHistory(config *rest.Config, opts history.Options) *history.Sender {
 	GinkgoHelper()
 
@@ -57,9 +57,9 @@ func runHistory(config *rest.Config, opts history.Options) *history.Sender {
 	return sender
 }
 
-// libraryHas returns a function that reports whether the library has the report of the incident, with the name that
-// the library gives to it.
-func libraryHas(ctx context.Context, incident *incidentv1.Incident) func() bool {
+// apiserverHas returns a function that reports whether the apiserver has the report of the incident, with the name that
+// the apiserver gives to it.
+func apiserverHas(ctx context.Context, incident *incidentv1.Incident) func() bool {
 	GinkgoHelper()
 
 	spec, err := convert.IncidentReportSpec(incident)
@@ -75,9 +75,9 @@ func libraryHas(ctx context.Context, incident *incidentv1.Incident) func() bool 
 	}
 }
 
-// unreachable returns the client configuration of the history for a library at a new address. With listen false,
-// nothing listens at the address: the library is down. With listen true, a listener accepts no connection: the TCP
-// connection waits in its backlog, and the TLS handshake gets no reply. The library does not answer.
+// unreachable returns the client configuration of the history for an apiserver at a new address. With listen false,
+// nothing listens at the address: the apiserver is down. With listen true, a listener accepts no connection: the TCP
+// connection waits in its backlog, and the TLS handshake gets no reply. The apiserver does not answer.
 func unreachable(ctx context.Context, listen bool) *rest.Config {
 	GinkgoHelper()
 
@@ -99,7 +99,7 @@ func unreachable(ctx context.Context, listen bool) *rest.Config {
 }
 
 var _ = Describe("The history of the router", func() {
-	It("sends each incident of a node to the library after the write of its Incident", func(ctx SpecContext) {
+	It("sends each incident of a node to the apiserver after the write of its Incident", func(ctx SpecContext) {
 		name := uniqueName("history")
 		createNode(ctx, name)
 		cleanupIncident(name)
@@ -112,12 +112,12 @@ var _ = Describe("The history of the router", func() {
 			"GpuXidError"))
 
 		for _, incident := range incidents {
-			Eventually(ctx, libraryHas(ctx, incident)).Should(BeTrue())
+			Eventually(ctx, apiserverHas(ctx, incident)).Should(BeTrue())
 		}
 	})
 
 	// The Incident has no measurements, so a new measurement changes nothing in the Incident. It is a new report for
-	// the library. The library, not the Incident, drops a heartbeat.
+	// the apiserver. The apiserver, not the Incident, drops a heartbeat.
 	It("sends the incidents of a batch that changes nothing in the Incident", func(ctx SpecContext) {
 		name := uniqueName("unchanged")
 		createNode(ctx, name)
@@ -136,7 +136,7 @@ var _ = Describe("The history of the router", func() {
 
 		Expect(report(ctx, s, withXID)).To(Succeed())
 		Expect(getIncident(ctx, name).ResourceVersion).To(Equal(version))
-		Eventually(ctx, libraryHas(ctx, withXID)).Should(BeTrue())
+		Eventually(ctx, apiserverHas(ctx, withXID)).Should(BeTrue())
 	})
 
 	// Report writes the nodes in the order of their names, and stops at the first write that fails. The plugin sends
@@ -153,14 +153,14 @@ var _ = Describe("The history of the router", func() {
 			Expect(report(ctx, s, failure(written, "DeviceFellOffBus"), failure(missing, "DeviceFellOffBus"))).
 				To(beUnavailable("the Node does not exist"))
 
-			// The worker sends the reports in the order of its queue. When the library has a later report, it has
+			// The worker sends the reports in the order of its queue. When the apiserver has a later report, it has
 			// each report that came before it.
 			later := failure(written, "GpuXidError")
 			Expect(report(ctx, s, later)).To(Succeed())
-			Eventually(ctx, libraryHas(ctx, later)).Should(BeTrue())
+			Eventually(ctx, apiserverHas(ctx, later)).Should(BeTrue())
 
-			Expect(libraryHas(ctx, failure(written, "DeviceFellOffBus"))()).To(BeTrue())
-			Expect(libraryHas(ctx, failure(missing, "DeviceFellOffBus"))()).To(BeFalse())
+			Expect(apiserverHas(ctx, failure(written, "DeviceFellOffBus"))()).To(BeTrue())
+			Expect(apiserverHas(ctx, failure(missing, "DeviceFellOffBus"))()).To(BeFalse())
 		})
 
 	// The sender does not run, so its queue stays full. The history counts the drops (pkg/router/history).
@@ -180,9 +180,9 @@ var _ = Describe("The history of the router", func() {
 	})
 
 	// A send of the history can take up to its timeout of one minute. The replies come long before.
-	DescribeTable("replies at once and writes the Incident when the library cannot take the reports",
+	DescribeTable("replies at once and writes the Incident when the apiserver cannot take the reports",
 		func(ctx SpecContext, config func(context.Context) *rest.Config) {
-			name := uniqueName("no-library")
+			name := uniqueName("no-apiserver")
 			createNode(ctx, name)
 			cleanupIncident(name)
 
@@ -200,14 +200,14 @@ var _ = Describe("The history of the router", func() {
 			Expect(getIncident(ctx, name).Spec.Incidents[0].Impact[0].Reasons).To(ConsistOf("DeviceFellOffBus",
 				"GpuXidError"))
 		},
-		Entry("a library that is down", func(ctx context.Context) *rest.Config {
+		Entry("an apiserver that is down", func(ctx context.Context) *rest.Config {
 			return unreachable(ctx, false)
 		}),
-		Entry("a library that does not answer", func(ctx context.Context) *rest.Config {
+		Entry("an apiserver that does not answer", func(ctx context.Context) *rest.Config {
 			return unreachable(ctx, true)
 		}),
-		// The API server of envtest has no APIService of the library, so it replies NotFound.
-		Entry("an API server with no APIService of the library", func(context.Context) *rest.Config {
+		// The API server of envtest has no APIService of the apiserver, so it replies NotFound.
+		Entry("an API server with no APIService of the apiserver", func(context.Context) *rest.Config {
 			return rest.CopyConfig(env.Config)
 		}),
 	)

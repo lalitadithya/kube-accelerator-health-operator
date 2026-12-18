@@ -20,7 +20,7 @@ metadata:
     {{- include "kube-accelerator-health-operator.drainer.labels" . | nindent 4 }}
 rules:
   - apiGroups:
-      - accelerator-health.node.x-k8s.io
+      {{- include "kube-accelerator-health-operator.incidentGroups" . | nindent 6 }}
     resources:
       - incidents
     verbs:
@@ -35,7 +35,7 @@ rules:
       - list
   # The drain section of the status, with server-side apply.
   - apiGroups:
-      - accelerator-health.node.x-k8s.io
+      {{- include "kube-accelerator-health-operator.incidentGroups" . | nindent 6 }}
     resources:
       - incidents/status
     verbs:

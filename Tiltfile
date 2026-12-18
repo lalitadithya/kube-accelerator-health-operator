@@ -39,7 +39,7 @@ helm_resource(
 
 # The image of a release has the router, the quarantine controller, the
 # drainer, the remediation controller, the revalidation controller, the
-# lifecycle controller and the library. Tilt builds it with the Dockerfile at
+# lifecycle controller and the apiserver. Tilt builds it with the Dockerfile at
 # the root of the repository. Tilt pushes the image to the registry of the
 # cluster, and sets it as the image of the chart.
 docker_build(
@@ -72,8 +72,8 @@ k8s_resource(
 # namespace and the CRDs. Otherwise Tilt puts the object in a resource of its
 # own, with no dependency, and the apply can fail before the namespace exists.
 # Tilt forwards the incident gRPC API of one replica of the router to
-# localhost:50051. The router sends the history to the library, but it does
-# not wait for the library.
+# localhost:50051. The router sends the history to the apiserver, but it does
+# not wait for the apiserver.
 k8s_resource(
     'router',
     port_forwards='50051:50051',
@@ -81,7 +81,7 @@ k8s_resource(
         'router:serviceaccount',
         '%s-router:clusterrole' % namespace,
         '%s-router:clusterrolebinding' % namespace,
-        '%s-router-library-writer:clusterrolebinding' % namespace,
+        '%s-router-apiserver-writer:clusterrolebinding' % namespace,
         'router:role',
         'router:rolebinding',
     ],
@@ -157,18 +157,18 @@ k8s_resource(
     resource_deps=['namespace', 'crds'],
 )
 
-# The library, an aggregated API server, with its Service, its APIService and
+# The apiserver, an aggregated API server, with its Service, its APIService and
 # its RBAC. One RoleBinding is in kube-system, with the authentication
 # configuration of the cluster. Tilt groups the Service with the Deployment.
 k8s_resource(
-    'library',
+    'apiserver',
     objects=[
-        'library:serviceaccount',
-        '%s-library-auth-delegator:clusterrolebinding' % namespace,
-        '%s-library-auth-reader:rolebinding:kube-system' % namespace,
-        '%s-library-reader:clusterrole' % namespace,
-        '%s-library-writer:clusterrole' % namespace,
-        'v1alpha1.library.accelerator-health.node.x-k8s.io:apiservice',
+        'apiserver:serviceaccount',
+        '%s-apiserver-auth-delegator:clusterrolebinding' % namespace,
+        '%s-apiserver-auth-reader:rolebinding:kube-system' % namespace,
+        '%s-apiserver-reader:clusterrole' % namespace,
+        '%s-apiserver-writer:clusterrole' % namespace,
+        'v1alpha1.apiserver.accelerator-health.node.x-k8s.io:apiservice',
     ],
     resource_deps=['namespace', 'crds'],
 )

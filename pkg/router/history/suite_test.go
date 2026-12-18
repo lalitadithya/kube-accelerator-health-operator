@@ -9,13 +9,13 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/clock"
 
-	librarytesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/library/app/testing"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/library/store"
+	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/store"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
-// TestHistory runs the specs of the history of the router. The suite runs the library in process, with the API server
-// of envtest for its authentication and its authorization. The Senders of the specs send their reports to the library
+// TestHistory runs the specs of the history of the router. The suite runs the apiserver in process, with the API server
+// of envtest for its authentication and its authorization. The Senders of the specs send their reports to the apiserver
 // directly: envtest has no aggregator. The end-to-end tests in test/e2e/router send them through the kube-apiserver.
 func TestHistory(t *testing.T) {
 	RegisterFailHandler(Fail)
@@ -23,13 +23,13 @@ func TestHistory(t *testing.T) {
 }
 
 var (
-	// env is the API server that the library delegates to.
+	// env is the API server that the apiserver delegates to.
 	env *testenv.Environment
 
-	// reports is the store of the library. The specs read the reports in it.
+	// reports is the store of the apiserver. The specs read the reports in it.
 	reports *store.Memory
 
-	// writer is the client configuration of the library for the user of the router. The user has a binding to the
+	// writer is the client configuration of the apiserver for the user of the router. The user has a binding to the
 	// ClusterRole of the writers, as the service account of the router has in the chart.
 	writer *rest.Config
 )
@@ -46,15 +46,15 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 
 	certDir := GinkgoT().TempDir()
 
-	kubeconfig, err := librarytesting.AddServerUser(ctx, env, certDir)
+	kubeconfig, err := apiservertesting.AddServerUser(ctx, env, certDir)
 	Expect(err).NotTo(HaveOccurred())
 
 	reports = store.NewMemory()
 
-	library, err := librarytesting.StartTestServer(ctx, kubeconfig, certDir, reports, clock.RealClock{})
+	testServer, err := apiservertesting.StartTestServer(ctx, kubeconfig, certDir, reports, clock.RealClock{})
 	Expect(err).NotTo(HaveOccurred())
-	DeferCleanup(library.Stop)
+	DeferCleanup(testServer.Stop)
 
-	writer, err = library.WriterConfig(ctx, env, "router")
+	writer, err = testServer.WriterConfig(ctx, env, "router")
 	Expect(err).NotTo(HaveOccurred())
 })

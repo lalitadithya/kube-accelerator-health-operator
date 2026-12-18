@@ -30,6 +30,9 @@ type Options struct {
 	// controller to the API server.
 	KubeAPIQPS   float32
 	KubeAPIBurst int
+	// IncidentsFromAPIServer reads and writes the Incidents in the group of the
+	// apiserver, in place of the CRD.
+	IncidentsFromAPIServer bool
 
 	// MetricsBindAddress is the address of the metrics endpoint. 0 disables
 	// it.
@@ -75,6 +78,9 @@ func (o *Options) Flags() (fss cliflag.NamedFlagSets) {
 			"configuration.")
 	fs.Float32Var(&o.KubeAPIQPS, "kube-api-qps", o.KubeAPIQPS, "The QPS limit of the requests to the API server.")
 	fs.IntVar(&o.KubeAPIBurst, "kube-api-burst", o.KubeAPIBurst, "The burst limit of the requests to the API server.")
+	fs.BoolVar(&o.IncidentsFromAPIServer, "incidents-from-apiserver", o.IncidentsFromAPIServer,
+		"Read, write and watch the Incidents in the API group of the apiserver, in place of the CRD. The "+
+			"apiserver must serve them: --serve-incidents. The client still connects to the API server.")
 
 	fs = fss.FlagSet("serving")
 	fs.StringVar(&o.MetricsBindAddress, "metrics-bind-address", o.MetricsBindAddress,

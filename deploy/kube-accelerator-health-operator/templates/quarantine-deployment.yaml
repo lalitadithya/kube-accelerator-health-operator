@@ -41,6 +41,10 @@ spec:
             - --health-probe-bind-address=:{{ .Values.quarantine.healthPort }}
             - --leader-elect-resource-namespace={{ .Release.Namespace }}
             - --v={{ .Values.quarantine.logLevel }}
+            {{- if .Values.apiserver.incidents.enabled }}
+            # The Incidents of the apiserver, in place of the CRD.
+            - --incidents-from-apiserver
+            {{- end }}
           ports:
             - name: metrics
               containerPort: {{ .Values.quarantine.metricsPort }}

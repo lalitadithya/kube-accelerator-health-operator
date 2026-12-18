@@ -2,7 +2,7 @@
 // ports the request handler of the deployment platform connector of
 // NVSentinel. It writes the incidents of a batch to the Incidents of their
 // nodes, and replies after the writes. It also queues the incidents for the
-// history in the library.
+// history in the apiserver.
 package service
 
 import (
@@ -53,7 +53,7 @@ type IncidentService struct {
 
 	client client.Client
 
-	// history sends the incidents to the library. It is nil when the history
+	// history sends the incidents to the apiserver. It is nil when the history
 	// is off.
 	history *history.Sender
 }

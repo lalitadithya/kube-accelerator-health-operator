@@ -30,6 +30,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -127,10 +128,16 @@ func (r *Reconciler) persistFinalizer(ctx context.Context, incident *v1alpha1.In
 		action, done = "add the finalizer to", "Added the finalizer before the first condition of the Node"
 	}
 
-	apply := &unstructured.Unstructured{Object: map[string]any{"metadata": metadata}}
-	apply.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("Incident"))
+	// The scheme of the client gives the group of the Incidents: the group of the CRD, or of the apiserver.
+	gvk, err := apiutil.GVKForObject(incident, r.client.Scheme())
+	if err != nil {
+		return fmt.Errorf("failed to find the kind of Incident %s: %w", incident.Name, err)
+	}
 
-	err := r.client.Apply(ctx, client.ApplyConfigurationFromUnstructured(apply), client.FieldOwner(Name))
+	apply := &unstructured.Unstructured{Object: map[string]any{"metadata": metadata}}
+	apply.SetGroupVersionKind(gvk)
+
+	err = r.client.Apply(ctx, client.ApplyConfigurationFromUnstructured(apply), client.FieldOwner(Name))
 	if !finalizer && (apierrors.IsConflict(err) || apierrors.IsNotFound(err)) {
 		return nil
 	}

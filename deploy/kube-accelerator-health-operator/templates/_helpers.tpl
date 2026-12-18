@@ -129,17 +129,28 @@ app.kubernetes.io/component: pod-device-mapper
 {{- end }}
 
 {{/*
-Labels of the library objects.
+Labels of the apiserver objects.
 */}}
-{{- define "kube-accelerator-health-operator.library.labels" -}}
+{{- define "kube-accelerator-health-operator.apiserver.labels" -}}
 {{ include "kube-accelerator-health-operator.labels" . }}
-app.kubernetes.io/component: library
+app.kubernetes.io/component: apiserver
 {{- end }}
 
 {{/*
-Selector labels of the library objects.
+Selector labels of the apiserver objects.
 */}}
-{{- define "kube-accelerator-health-operator.library.selectorLabels" -}}
+{{- define "kube-accelerator-health-operator.apiserver.selectorLabels" -}}
 {{ include "kube-accelerator-health-operator.selectorLabels" . }}
-app.kubernetes.io/component: library
+app.kubernetes.io/component: apiserver
+{{- end }}
+
+{{/*
+The API groups of the Incidents in the rules of the router and of the stages:
+the group of the CRD, and the group of the apiserver when it serves them.
+*/}}
+{{- define "kube-accelerator-health-operator.incidentGroups" -}}
+- accelerator-health.node.x-k8s.io
+{{- if .Values.apiserver.incidents.enabled }}
+- apiserver.accelerator-health.node.x-k8s.io
+{{- end }}
 {{- end }}
