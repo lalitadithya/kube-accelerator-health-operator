@@ -8,12 +8,12 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
 // NVSentinel: fault_remediation_test.go: TestNewCRsAreCreatedAfterFaultsAreRemediated
-// After the release, the TTL controller of the router deletes the Incident, and the garbage collector deletes its
+// After the release, the TTL controller deletes the Incident, and the garbage collector deletes its
 // RemediationRequest. A new failure gets a new Incident, and the stages act again.
 var _ = Describe("The remediation of a failed node", Ordered, func() {
 	var (
@@ -102,8 +102,8 @@ var _ = Describe("A failure that arrives while a RemediationRequest runs", Order
 		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionFalse, v1alpha1.ReasonInProgress)
 		Expect(meta.FindStatusCondition(first.Status.Conditions, v1alpha1.ConditionSucceeded)).To(BeNil())
 
-		// The second failure is on another GPU, so that the router keeps it apart from the first failure. Its recovery
-		// is also a reboot of the node, as XID 79 with RESTART_VM.
+		// The second failure is on another GPU, so that the incident service keeps it apart from the first failure. Its
+		// recovery is also a reboot of the node, as XID 79 with RESTART_VM.
 		second := framework.DeviceSelector(framework.GPU, "GPU-1")
 		f.Report(ctx, framework.NewIncident(node).WithDevice(second.Kind, second.Match))
 

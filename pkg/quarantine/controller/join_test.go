@@ -10,7 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/breaker"
 )
 
@@ -58,7 +58,8 @@ var _ = Describe("A failure that joins a quarantine", func() {
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreLoop_MatchingFaults_QuarantineInOneNodeUpdate/two faults in one write
 	// fault-quarantine applies the actions of both faults. Here the rule with the highest priority decides the
 	// quarantine of both failures.
-	It("starts the quarantine of two failures of one write of the router in one Node update, with the rule that decides",
+	It("starts the quarantine of two failures of one write of the incident service in one Node update, with the rule "+
+		"that decides",
 		func(ctx context.Context) {
 			name, policy := uniqueName("two-in-one"), uniqueName("gpu")
 			s := newStage(ctx, pipelinePolicy(policy, gpuFaultRule(), nicFaultRule(true)))

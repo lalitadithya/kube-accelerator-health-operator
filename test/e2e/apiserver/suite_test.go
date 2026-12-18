@@ -33,7 +33,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 
 	f, err = framework.New(ctx)
 	Expect(err).NotTo(HaveOccurred())
-	DeferCleanup(f.Router.Close)
+	DeferCleanup(f.Incidents.Close)
 
 	_, err = f.Clientset.AppsV1().Deployments(framework.Namespace).Get(ctx, apiserverDeployment, getOptions)
 	Expect(err).NotTo(HaveOccurred(), "the Deployment %s/%s of the chart: start the environment with \"make e2e-env\"",

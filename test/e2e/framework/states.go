@@ -17,7 +17,7 @@ import (
 	watchtools "k8s.io/client-go/tools/watch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // The states of the pipeline that a [StateRecorder] records. The first six are the values of the state label
@@ -62,7 +62,7 @@ func PipelineState(incident *v1alpha1.Incident) string {
 
 // StateRecorder records each change of the [PipelineState] of the Incident of a node, from a watch: [InOrder] checks
 // their order. It also keeps the last version of the Incident, and the last version of each deleted Incident. The TTL
-// controller of the router deletes the Incident after the release of the node, so a check after the release reads the
+// controller deletes the Incident after the release of the node, so a check after the release reads the
 // last version. A new Incident of the node after a deletion adds its states to the same record.
 // NVSentinel: tests/helpers/kube.go: labelWatcherState
 type StateRecorder struct {

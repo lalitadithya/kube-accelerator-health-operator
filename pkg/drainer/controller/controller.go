@@ -16,7 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/informers"

@@ -37,20 +37,21 @@ helm_resource(
     ],
 )
 
-# The image of a release has the router, the quarantine controller, the
-# drainer, the remediation controller, the revalidation controller, the
-# lifecycle controller and the apiserver. Tilt builds it with the Dockerfile at
-# the root of the repository. Tilt pushes the image to the registry of the
-# cluster, and sets it as the image of the chart.
+# The image of a release has the apiserver and the controller-manager, which
+# runs each controller. Tilt builds it with the Dockerfile at the root of the
+# repository. Tilt pushes the image to the registry of the cluster, and sets it
+# as the image of the chart.
 docker_build(
     'kube-accelerator-health-operator',
     '.',
-    only=['Dockerfile', 'go.mod', 'go.sum', 'apis', 'cmd', 'pkg', 'proto'],
+    only=['Dockerfile', 'go.mod', 'go.sum', 'api', 'cmd', 'pkg', 'proto'],
 )
 
 # INCIDENTS_STORAGE selects where the Incidents live: crd (in the CRD of the
 # kube-apiserver, the default) or mongodb (in a MongoDB, through the
-# apiserver). The CRD of the Incidents stays in each mode. The end-to-end tests
+# apiserver). In the mode crd, one apiserver keeps the reports in SQLite. In
+# the mode mongodb, two apiservers keep the Incidents and the reports in
+# MongoDB. The CRD of the Incidents stays in each mode. The end-to-end tests
 # read the same variable.
 incidents_storage = os.getenv('INCIDENTS_STORAGE', 'crd')
 if incidents_storage not in ['crd', 'mongodb']:
@@ -58,18 +59,19 @@ if incidents_storage not in ['crd', 'mongodb']:
 
 chart_values = []
 
-# In the mode mongodb, the router and the four stages read and write the
+# In the mode mongodb, the controllers that read and write the Incidents use the
 # Incidents of the apiserver, so they start after the apiserver.
 incidents_deps = ['apiserver'] if incidents_storage == 'mongodb' else []
 
-# In the mode mongodb, the apiserver serves the Incidents from MongoDB. Tilt
-# deploys the MongoDB of test/mongodb, a replica set of one member. The
-# apiserver reads the connection string in the Secret mongodb-uri, and starts
-# after the Job that initiates the replica set.
+# In the mode mongodb, two replicas of the apiserver serve the Incidents and the
+# reports from MongoDB. Tilt deploys the MongoDB of test/mongodb, a replica set
+# of one member. The apiserver reads the connection string in the Secret
+# mongodb-uri, and starts after the Job that initiates the replica set.
 if incidents_storage == 'mongodb':
     chart_values = [
+        'apiserver.replicas=2',
         'apiserver.incidents.enabled=true',
-        'apiserver.incidents.mongodb.uriSecret.name=mongodb-uri',
+        'apiserver.mongodb.uriSecret.name=mongodb-uri',
     ]
     k8s_yaml(local('test/mongodb/secrets.sh', quiet=True, echo_off=True))
     k8s_yaml('test/mongodb/mongodb.yaml')
@@ -83,7 +85,8 @@ if incidents_storage == 'mongodb':
 # The chart with its default values. They are the values of the development
 # environment. The controllers run on the control plane node, and the pod
 # device mapper records the GPUs of the example DRA driver. The values of
-# INCIDENTS_STORAGE change only the storage of the Incidents.
+# INCIDENTS_STORAGE change only the replicas and the storages of the
+# apiserver.
 k8s_yaml(helm(
     'deploy/kube-accelerator-health-operator',
     name='kube-accelerator-health-operator',
@@ -105,23 +108,6 @@ k8s_resource(
 # Each object of the chart must be in a Tilt resource that depends on the
 # namespace and the CRDs. Otherwise Tilt puts the object in a resource of its
 # own, with no dependency, and the apply can fail before the namespace exists.
-# Tilt forwards the incident gRPC API of one replica of the router to
-# localhost:50051. The router sends the history to the apiserver. It waits for
-# the apiserver only in the mode mongodb, for the Incidents.
-k8s_resource(
-    'router',
-    port_forwards='50051:50051',
-    objects=[
-        'router:serviceaccount',
-        '%s-router:clusterrole' % namespace,
-        '%s-router:clusterrolebinding' % namespace,
-        '%s-router-apiserver-writer:clusterrolebinding' % namespace,
-        'router:role',
-        'router:rolebinding',
-    ],
-    resource_deps=['namespace', 'crds'] + incidents_deps,
-)
-
 # The quarantine controller, with its RBAC.
 k8s_resource(
     'quarantine',
@@ -191,19 +177,49 @@ k8s_resource(
     resource_deps=['namespace', 'crds'],
 )
 
-# The apiserver, an aggregated API server, with its Service, its APIService and
-# its RBAC. One RoleBinding is in kube-system, with the authentication
-# configuration of the cluster. Tilt groups the Service with the Deployment. In
-# the mode mongodb, it waits for the replica set of MongoDB.
+# The TTL controller, with its RBAC.
+k8s_resource(
+    'ttl',
+    objects=[
+        'ttl:serviceaccount',
+        '%s-ttl:clusterrole' % namespace,
+        '%s-ttl:clusterrolebinding' % namespace,
+        'ttl:role',
+        'ttl:rolebinding',
+    ],
+    resource_deps=['namespace', 'crds'] + incidents_deps,
+)
+
+# The node condition controller, with its RBAC.
+k8s_resource(
+    'nodeconditions',
+    objects=[
+        'nodeconditions:serviceaccount',
+        '%s-nodeconditions:clusterrole' % namespace,
+        '%s-nodeconditions:clusterrolebinding' % namespace,
+        'nodeconditions:role',
+        'nodeconditions:rolebinding',
+    ],
+    resource_deps=['namespace', 'crds'] + incidents_deps,
+)
+
+# The apiserver, the front door, with its Service, its APIService and its RBAC.
+# One RoleBinding is in kube-system, with the authentication configuration of
+# the cluster. Tilt groups the Service with the Deployment, and forwards the
+# incident gRPC API of one replica to localhost:50051. In the mode mongodb, it
+# waits for the replica set of MongoDB.
 k8s_resource(
     'apiserver',
+    port_forwards='50051:50051',
     objects=[
         'apiserver:serviceaccount',
         '%s-apiserver-auth-delegator:clusterrolebinding' % namespace,
         '%s-apiserver-auth-reader:rolebinding:kube-system' % namespace,
         '%s-apiserver-reader:clusterrole' % namespace,
         '%s-apiserver-writer:clusterrole' % namespace,
-        'v1alpha1.apiserver.accelerator-health.node.x-k8s.io:apiservice',
+        '%s-apiserver-incident-service:clusterrole' % namespace,
+        '%s-apiserver-incident-service:clusterrolebinding' % namespace,
+        'v1alpha1.api.accelerator-health.node.x-k8s.io:apiservice',
     ],
     resource_deps=['namespace', 'crds'] + (['mongodb-init'] if incidents_storage == 'mongodb' else []),
 )
@@ -221,7 +237,7 @@ k8s_resource(
 )
 
 # The health check client: a DaemonSet on the worker nodes that reports the
-# health-check-client/incident annotation of its node to the router.
+# health-check-client/incident annotation of its node to the apiserver.
 docker_build(
     'health-check-client',
     '.',
@@ -238,7 +254,7 @@ k8s_resource(
         'health-check-client:clusterrole',
         'health-check-client:clusterrolebinding',
     ],
-    resource_deps=['router'],
+    resource_deps=['apiserver'],
 )
 
 # The end-to-end tests of test/e2e need fake nodes. KWOK simulates the kubelet

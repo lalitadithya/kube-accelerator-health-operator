@@ -19,7 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // The fake nodes of KWOK, from kwok/node.yaml. As in NVSentinel, the label type=kwok marks them. KWOK manages each

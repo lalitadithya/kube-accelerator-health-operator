@@ -14,7 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/requests"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
@@ -90,7 +90,7 @@ var _ = Describe("The remediation of a node", func() {
 			pass(ctx, r, name)
 			Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonStopped))
 
-			// The router resolves the failure, and the quarantine stage releases the node.
+			// The incident service resolves the failure, and the quarantine stage releases the node.
 			resolveAll(ctx, name)
 			pass(ctx, r, name)
 			endQuarantine(ctx, name, v1alpha1.ReasonUnquarantined)

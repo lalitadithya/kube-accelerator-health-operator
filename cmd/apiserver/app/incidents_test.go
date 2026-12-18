@@ -20,9 +20,7 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver"
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
-	pipelinev1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 )
 
@@ -40,12 +38,13 @@ func incidentsClient(config *rest.Config) client.WithWatch {
 	return c
 }
 
-// newIncident returns the Incident of the node, with an open failure and the UID of the Node, as the router writes it.
-func newIncident(name string) *pipelinev1alpha1.Incident {
-	return &pipelinev1alpha1.Incident{
+// newIncident returns the Incident of the node, with an open failure and the UID of the Node, as the incident service
+// writes it.
+func newIncident(name string) *v1alpha1.Incident {
+	return &v1alpha1.Incident{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec: pipelinev1alpha1.IncidentSpec{
-			Incidents: []pipelinev1alpha1.IncidentEntry{{Type: pipelinev1alpha1.IncidentTypeNodeFailed,
+		Spec: v1alpha1.IncidentSpec{
+			Incidents: []v1alpha1.IncidentEntry{{Type: v1alpha1.IncidentTypeNodeFailed,
 				Status: metav1.ConditionTrue, Message: "XID 79"}},
 			NodeUID: types.UID(name + "-uid"),
 		},
@@ -53,7 +52,7 @@ func newIncident(name string) *pipelinev1alpha1.Incident {
 }
 
 // createIncident creates the Incident of the node, and deletes it at the end of the spec.
-func createIncident(ctx context.Context, c client.Client, name string) *pipelinev1alpha1.Incident {
+func createIncident(ctx context.Context, c client.Client, name string) *v1alpha1.Incident {
 	GinkgoHelper()
 
 	incident := newIncident(name)
@@ -66,18 +65,18 @@ func createIncident(ctx context.Context, c client.Client, name string) *pipeline
 }
 
 // getIncident gets the Incident of the node.
-func getIncident(ctx context.Context, c client.Client, name string) *pipelinev1alpha1.Incident {
+func getIncident(ctx context.Context, c client.Client, name string) *v1alpha1.Incident {
 	GinkgoHelper()
 
-	incident := &pipelinev1alpha1.Incident{}
+	incident := &v1alpha1.Incident{}
 	Expect(c.Get(ctx, client.ObjectKey{Name: name}, incident)).To(Succeed())
 
 	return incident
 }
 
 // applyStatus applies the status of a stage with its field manager, as the store of the stages does.
-func applyStatus(ctx context.Context, c client.Client, incident *pipelinev1alpha1.Incident, fieldManager string,
-	status *pipelinev1alpha1.IncidentStatus) {
+func applyStatus(ctx context.Context, c client.Client, incident *v1alpha1.Incident, fieldManager string,
+	status *v1alpha1.IncidentStatus) {
 	GinkgoHelper()
 
 	_, err := kubeclient.ApplyStatus(ctx, c, incident, status, fieldManager, false)
@@ -88,7 +87,7 @@ func applyStatus(ctx context.Context, c client.Client, incident *pipelinev1alpha
 func watchFrom(ctx context.Context, c client.WithWatch, name, resourceVersion string) watch.Interface {
 	GinkgoHelper()
 
-	w, err := c.Watch(ctx, &pipelinev1alpha1.IncidentList{}, &client.ListOptions{
+	w, err := c.Watch(ctx, &v1alpha1.IncidentList{}, &client.ListOptions{
 		FieldSelector: fields.OneTermEqualSelector("metadata.name", name),
 		Raw:           &metav1.ListOptions{ResourceVersion: resourceVersion},
 	})
@@ -111,7 +110,7 @@ func nextEvent(w watch.Interface) watch.Event {
 var _ = Describe("The Incidents of the apiserver, with --serve-incidents", func() {
 	It("lists incidents and incidents/status in its group: cluster-scoped, with the verbs of a CRD", func() {
 		resources, err := discovery.NewDiscoveryClientForConfigOrDie(incidentsAdmin).
-			ServerResourcesForGroupVersion(v1alpha1.SchemeGroupVersion.String())
+			ServerResourcesForGroupVersion(v1alpha1.APIGroupVersion.String())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(resources.APIResources).To(ConsistOf(
 			HaveField("Name", "incidentreports"),
@@ -124,7 +123,7 @@ var _ = Describe("The Incidents of the apiserver, with --serve-incidents", func(
 
 	It("does not serve the Incidents without --serve-incidents", func(ctx SpecContext) {
 		resources, err := discovery.NewDiscoveryClientForConfigOrDie(admin).
-			ServerResourcesForGroupVersion(v1alpha1.SchemeGroupVersion.String())
+			ServerResourcesForGroupVersion(v1alpha1.APIGroupVersion.String())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(resources.APIResources).To(ConsistOf(HaveField("Name", "incidentreports")))
 
@@ -136,7 +135,7 @@ var _ = Describe("The Incidents of the apiserver, with --serve-incidents", func(
 		c := incidentsClient(incidentsAdmin)
 		incident := newIncident("create")
 		incident.Labels = map[string]string{"example.com/pool": "training"}
-		incident.Status.Drain = &pipelinev1alpha1.DrainStatus{RuleSet: "drain/all"}
+		incident.Status.Drain = &v1alpha1.DrainStatus{RuleSet: "drain/all"}
 		Expect(c.Create(ctx, incident)).To(Succeed())
 		DeferCleanup(c.Delete, newIncident("create"))
 
@@ -148,7 +147,7 @@ var _ = Describe("The Incidents of the apiserver, with --serve-incidents", func(
 		Expect(getIncident(ctx, c, "create")).To(And(HaveField("UID", incident.UID),
 			HaveField("Spec", Equal(newIncident("create").Spec))))
 
-		list := &pipelinev1alpha1.IncidentList{}
+		list := &v1alpha1.IncidentList{}
 		Expect(c.List(ctx, list, client.MatchingLabels{"example.com/pool": "training"})).To(Succeed())
 		Expect(list.Items).To(ConsistOf(HaveField("Name", "create")))
 		Expect(list.ResourceVersion).NotTo(BeEmpty())
@@ -159,23 +158,23 @@ var _ = Describe("The Incidents of the apiserver, with --serve-incidents", func(
 			c := incidentsClient(incidentsAdmin)
 			incident := createIncident(ctx, c, "two-stages")
 
-			quarantined := pipelinev1alpha1.StageCondition(incident, pipelinev1alpha1.ConditionQuarantined,
-				metav1.ConditionTrue, pipelinev1alpha1.ReasonSucceeded, "Quarantined")
-			applyStatus(ctx, c, incident, "quarantine", &pipelinev1alpha1.IncidentStatus{
-				Quarantine: &pipelinev1alpha1.QuarantineStatus{Cordoned: true},
+			quarantined := v1alpha1.StageCondition(incident, v1alpha1.ConditionQuarantined,
+				metav1.ConditionTrue, v1alpha1.ReasonSucceeded, "Quarantined")
+			applyStatus(ctx, c, incident, "quarantine", &v1alpha1.IncidentStatus{
+				Quarantine: &v1alpha1.QuarantineStatus{Cordoned: true},
 				Conditions: []metav1.Condition{quarantined}})
 
-			drained := pipelinev1alpha1.StageCondition(incident, pipelinev1alpha1.ConditionDrained,
-				metav1.ConditionFalse, pipelinev1alpha1.ReasonInProgress, "Draining")
-			applyStatus(ctx, c, incident, "drainer", &pipelinev1alpha1.IncidentStatus{
-				Drain: &pipelinev1alpha1.DrainStatus{RuleSet: "drain/all"}, Conditions: []metav1.Condition{drained}})
+			drained := v1alpha1.StageCondition(incident, v1alpha1.ConditionDrained,
+				metav1.ConditionFalse, v1alpha1.ReasonInProgress, "Draining")
+			applyStatus(ctx, c, incident, "drainer", &v1alpha1.IncidentStatus{
+				Drain: &v1alpha1.DrainStatus{RuleSet: "drain/all"}, Conditions: []metav1.Condition{drained}})
 
 			stored := getIncident(ctx, c, "two-stages")
-			Expect(stored.Status.Quarantine).To(Equal(&pipelinev1alpha1.QuarantineStatus{Cordoned: true}))
-			Expect(stored.Status.Drain).To(Equal(&pipelinev1alpha1.DrainStatus{RuleSet: "drain/all"}))
+			Expect(stored.Status.Quarantine).To(Equal(&v1alpha1.QuarantineStatus{Cordoned: true}))
+			Expect(stored.Status.Drain).To(Equal(&v1alpha1.DrainStatus{RuleSet: "drain/all"}))
 			Expect(stored.Status.Conditions).To(ConsistOf(
-				HaveField("Type", pipelinev1alpha1.ConditionQuarantined),
-				HaveField("Type", pipelinev1alpha1.ConditionDrained)))
+				HaveField("Type", v1alpha1.ConditionQuarantined),
+				HaveField("Type", v1alpha1.ConditionDrained)))
 			Expect(stored.ManagedFields).To(ContainElements(
 				And(HaveField("Manager", "quarantine"), HaveField("Subresource", "status")),
 				And(HaveField("Manager", "drainer"), HaveField("Subresource", "status"))))
@@ -183,43 +182,43 @@ var _ = Describe("The Incidents of the apiserver, with --serve-incidents", func(
 
 			// The conditions are a list map by type, so an apply with no section removes only the fields of its field
 			// manager.
-			released := pipelinev1alpha1.StageCondition(stored, pipelinev1alpha1.ConditionQuarantined,
-				metav1.ConditionFalse, pipelinev1alpha1.ReasonUnquarantined, "Released")
+			released := v1alpha1.StageCondition(stored, v1alpha1.ConditionQuarantined,
+				metav1.ConditionFalse, v1alpha1.ReasonUnquarantined, "Released")
 			applyStatus(ctx, c, stored, "quarantine",
-				&pipelinev1alpha1.IncidentStatus{Conditions: []metav1.Condition{released}})
+				&v1alpha1.IncidentStatus{Conditions: []metav1.Condition{released}})
 
 			stored = getIncident(ctx, c, "two-stages")
 			Expect(stored.Status.Quarantine).To(BeNil())
-			Expect(stored.Status.Drain).To(Equal(&pipelinev1alpha1.DrainStatus{RuleSet: "drain/all"}))
-			Expect(meta.FindStatusCondition(stored.Status.Conditions, pipelinev1alpha1.ConditionQuarantined)).To(
-				HaveField("Reason", pipelinev1alpha1.ReasonUnquarantined))
-			Expect(meta.FindStatusCondition(stored.Status.Conditions, pipelinev1alpha1.ConditionDrained)).To(
-				HaveField("Reason", pipelinev1alpha1.ReasonInProgress))
+			Expect(stored.Status.Drain).To(Equal(&v1alpha1.DrainStatus{RuleSet: "drain/all"}))
+			Expect(meta.FindStatusCondition(stored.Status.Conditions, v1alpha1.ConditionQuarantined)).To(
+				HaveField("Reason", v1alpha1.ReasonUnquarantined))
+			Expect(meta.FindStatusCondition(stored.Status.Conditions, v1alpha1.ConditionDrained)).To(
+				HaveField("Reason", v1alpha1.ReasonInProgress))
 		})
 
 	It("keeps the status at a write of the resource, and the spec at a write of the status, and increments the "+
 		"generation only at a change of the spec", func(ctx SpecContext) {
 		c := incidentsClient(incidentsAdmin)
 		incident := createIncident(ctx, c, "generation")
-		applyStatus(ctx, c, incident, "quarantine", &pipelinev1alpha1.IncidentStatus{
-			Quarantine: &pipelinev1alpha1.QuarantineStatus{Cordoned: true}})
+		applyStatus(ctx, c, incident, "quarantine", &v1alpha1.IncidentStatus{
+			Quarantine: &v1alpha1.QuarantineStatus{Cordoned: true}})
 
 		incident = getIncident(ctx, c, "generation")
 		incident.Spec.Incidents[0].Status = metav1.ConditionFalse
 		incident.Status.Quarantine = nil
 		Expect(c.Update(ctx, incident)).To(Succeed())
 		Expect(incident.Generation).To(BeEquivalentTo(2))
-		Expect(incident.Status.Quarantine).To(Equal(&pipelinev1alpha1.QuarantineStatus{Cordoned: true}))
+		Expect(incident.Status.Quarantine).To(Equal(&v1alpha1.QuarantineStatus{Cordoned: true}))
 
 		incident.Labels = map[string]string{"example.com/pool": "inference"}
 		Expect(c.Update(ctx, incident)).To(Succeed())
 		Expect(incident.Generation).To(BeEquivalentTo(2), "a change of the metadata keeps the generation")
 
 		incident.Spec.Incidents = nil
-		incident.Status.Drain = &pipelinev1alpha1.DrainStatus{RuleSet: "drain/all"}
+		incident.Status.Drain = &v1alpha1.DrainStatus{RuleSet: "drain/all"}
 		Expect(c.Status().Update(ctx, incident)).To(Succeed())
 		Expect(incident.Spec.Incidents).To(HaveLen(1), "a write of the status keeps the spec")
-		Expect(incident.Status.Drain).To(Equal(&pipelinev1alpha1.DrainStatus{RuleSet: "drain/all"}))
+		Expect(incident.Status.Drain).To(Equal(&v1alpha1.DrainStatus{RuleSet: "drain/all"}))
 		Expect(incident.Generation).To(BeEquivalentTo(2))
 	})
 
@@ -237,7 +236,7 @@ var _ = Describe("The Incidents of the apiserver, with --serve-incidents", func(
 		func(ctx SpecContext) {
 			c := incidentsClient(incidentsAdmin)
 			incident := createIncident(ctx, c, "finalizer")
-			incident.Finalizers = []string{pipelinev1alpha1.QuarantineFinalizer}
+			incident.Finalizers = []string{v1alpha1.QuarantineFinalizer}
 			Expect(c.Update(ctx, incident)).To(Succeed())
 
 			Expect(c.Delete(ctx, incident)).To(Succeed())
@@ -282,7 +281,7 @@ var _ = Describe("The Incidents of the apiserver, with --serve-incidents", func(
 		incident.Labels = map[string]string{"write": "1"}
 		Expect(c.Patch(ctx, incident, patch)).To(Succeed())
 
-		list := &pipelinev1alpha1.IncidentList{}
+		list := &v1alpha1.IncidentList{}
 		Expect(c.List(ctx, list, &client.ListOptions{Raw: &metav1.ListOptions{ResourceVersion: start,
 			ResourceVersionMatch: metav1.ResourceVersionMatchExact}})).To(Succeed())
 		Expect(list.ResourceVersion).To(Equal(start))
@@ -305,7 +304,7 @@ var _ = Describe("The Incidents of the apiserver, with --serve-incidents", func(
 			Expect(json.Unmarshal(body, &document)).To(Succeed())
 			Expect(document.Components.Schemas).To(HaveKeyWithValue(incidentSchema,
 				HaveKeyWithValue("x-kubernetes-group-version-kind", ConsistOf(map[string]any{
-					"group": apiserver.GroupName, "version": "v1alpha1", "kind": "Incident"}))))
+					"group": v1alpha1.APIGroupName, "version": "v1alpha1", "kind": "Incident"}))))
 			Expect(document.Components.Schemas).To(HaveKeyWithValue(incidentSchema+"Status",
 				HaveKeyWithValue("properties", HaveKeyWithValue("conditions", And(
 					HaveKeyWithValue("x-kubernetes-list-type", "map"),
@@ -326,18 +325,18 @@ var _ = Describe("The Incidents of the apiserver, with --serve-incidents", func(
 	It("authorizes the users with a SubjectAccessReview of its group, not of the group of the CRD", func(ctx SpecContext) {
 		createIncident(ctx, incidentsClient(incidentsAdmin), "rbac")
 
-		for user, group := range map[string]string{"incidents-apiserver-reader": apiserver.GroupName,
-			"incidents-crd-reader": pipelinev1alpha1.GroupVersion.Group} {
+		for user, group := range map[string]string{"incidents-apiserver-reader": v1alpha1.APIGroupName,
+			"incidents-crd-reader": v1alpha1.GroupVersion.Group} {
 			bindReader(ctx, user, group)
 		}
 
-		incidents := &pipelinev1alpha1.IncidentList{}
+		incidents := &v1alpha1.IncidentList{}
 		Expect(incidentsClient(userConfig(incidentsServer, "incidents-apiserver-reader")).List(ctx, incidents)).
 			To(Succeed())
 		Expect(incidents.Items).To(ContainElement(HaveField("Name", "rbac")))
 
 		err := incidentsClient(userConfig(incidentsServer, "incidents-crd-reader")).List(ctx,
-			&pipelinev1alpha1.IncidentList{})
+			&v1alpha1.IncidentList{})
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%v", err)
 	})
 })

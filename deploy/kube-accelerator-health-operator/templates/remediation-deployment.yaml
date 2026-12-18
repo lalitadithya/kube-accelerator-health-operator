@@ -35,13 +35,14 @@ spec:
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command:
-            - /remediation
+            - /controller-manager
           args:
+            - --controller=remediation
             - --metrics-bind-address=:{{ .Values.remediation.metricsPort }}
             - --health-probe-bind-address=:{{ .Values.remediation.healthPort }}
             - --leader-elect-resource-namespace={{ .Release.Namespace }}
             - --v={{ .Values.remediation.logLevel }}
-            {{- if .Values.apiserver.incidents.enabled }}
+            {{- if include "kube-accelerator-health-operator.incidentsInAPIServer" . }}
             # The Incidents of the apiserver, in place of the CRD.
             - --incidents-from-apiserver
             {{- end }}

@@ -5,8 +5,7 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 
-	apiserverv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // NewScheme returns the scheme of the clients of the pipeline: the types of client-go and of the API of the pipeline.
@@ -16,7 +15,7 @@ import (
 func NewScheme(incidentsFromAPIServer bool) *runtime.Scheme {
 	incidents := v1alpha1.GroupVersion
 	if incidentsFromAPIServer {
-		incidents = apiserverv1alpha1.SchemeGroupVersion
+		incidents = v1alpha1.APIGroupVersion
 	}
 
 	scheme := runtime.NewScheme()

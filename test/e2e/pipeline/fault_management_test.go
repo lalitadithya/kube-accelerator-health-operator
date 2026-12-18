@@ -11,7 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
@@ -22,7 +22,7 @@ import (
 const xid80 = "Xid80"
 
 // NVSentinel: fault_management_test.go: TestNodeDeletedDuringDrain
-// The TTL controller of the router deletes the Incident of a Node that does not exist. The quarantine stage then
+// The TTL controller deletes the Incident of a Node that does not exist. The quarantine stage then
 // removes its finalizer, so every stage stops. The cleanup of the spec creates the KWOK node again.
 var _ = Describe("A node that someone deletes during its drain", Ordered, func() {
 	var (
@@ -56,7 +56,7 @@ var _ = Describe("A node that someone deletes during its drain", Ordered, func()
 	})
 
 	// NVSentinel: fault_management_test.go: TestNodeDeletedDuringDrain: delete node from cluster
-	// NVSentinel cancels the drain. Here the TTL controller of the router deletes the Incident, so the drain stops.
+	// NVSentinel cancels the drain. Here the TTL controller deletes the Incident, so the drain stops.
 	It("deletes the Incident when someone deletes the Node", func(ctx SpecContext) {
 		Expect(remediationRequestsOfNode(ctx, node)).To(BeEmpty())
 		Expect(f.DeleteNode(ctx, node)).To(Succeed())
@@ -74,7 +74,7 @@ var _ = Describe("A node that someone deletes during its drain", Ordered, func()
 })
 
 // NVSentinel: fault_management_test.go: TestNodeRecoveryDuringDrain
-// After the release, the TTL controller of the router deletes the Incident. The specs after the release read the last
+// After the release, the TTL controller deletes the Incident. The specs after the release read the last
 // version of the Incident from the record of its states.
 var _ = Describe("A node whose failure ends during its drain", Ordered, func() {
 	var (

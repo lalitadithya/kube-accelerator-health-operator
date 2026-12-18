@@ -13,7 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/revalidation/requests"
@@ -446,13 +446,13 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 		keepTests(ctx, name, dcgmDiag)
 		pass(ctx, r, name)
 
-		// The quarantine ends with no validation, then the router resolves the failure.
+		// The quarantine ends with no validation, then the incident service resolves the failure.
 		endQuarantine(ctx, name, v1alpha1.ReasonUnquarantined)
 		resolveAll(ctx, name)
 		pass(ctx, r, name)
 		endQuarantine(ctx, name, v1alpha1.ReasonUnquarantined)
 
-		// A new failure quarantines the node again, and the router resolves it with no drain since the uncordon.
+		// A new failure quarantines the node again, and the incident service resolves it with no drain since the uncordon.
 		setEntries(ctx, name, nodeFailure(name, "NONE"))
 		quarantine(ctx, name)
 		resolveAll(ctx, name)

@@ -91,11 +91,13 @@ func openDriver(t conformance.T) mvcc.Driver {
 	return d
 }
 
+// The MongoDB driver reads each older revision of the last sharedTimes writes, so it runs the specs of such reads.
 var _ = Describe("The MongoDB driver", func() {
 	conformance.Describe(conformance.Options{
-		Suite:     func() *testing.T { return suite },
-		NewDriver: openDriver,
-		Watch:     true,
+		Suite:      func() *testing.T { return suite },
+		NewDriver:  openDriver,
+		Watch:      true,
+		OlderReads: true,
 	})
 })
 

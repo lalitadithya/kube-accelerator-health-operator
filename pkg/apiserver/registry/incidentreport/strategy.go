@@ -11,8 +11,8 @@ import (
 	"k8s.io/apiserver/pkg/storage/names"
 	"k8s.io/utils/clock"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/validation"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion/validation"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // strategy is the strategy of a create of an IncidentReport. The apiserver refuses generateName, so it never uses the

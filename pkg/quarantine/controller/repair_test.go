@@ -10,7 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // The specs of a quarantine that someone else changes on the Node: step 4 of the pass applies the recorded quarantine
@@ -431,8 +431,8 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 
 var _ = Describe("A quarantine whose Node is gone", func() {
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreLoop_NodeCreatedAgainBehindTheCache_QuarantinesWhenTheCacheCatchesUp
-	// The spec runs the quarantine stage alone. In the pipeline, the TTL controller of the router deletes the Incident
-	// of a Node that is gone or replaced.
+	// The spec runs the quarantine stage alone. In the pipeline, the TTL controller deletes the Incident of a Node that
+	// is gone or replaced.
 	It("waits with its finalizer while the Node is gone, and applies itself to a new Node with the name",
 		func(ctx context.Context) {
 			name := uniqueName("node-again")

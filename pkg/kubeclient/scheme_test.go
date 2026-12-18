@@ -10,8 +10,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	apiserverv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 var _ = Describe("The scheme of the clients of the pipeline", func() {
@@ -28,8 +27,8 @@ var _ = Describe("The scheme of the clients of the pipeline", func() {
 		func(obj runtime.Object, gvk any) {
 			Expect(apiutil.GVKForObject(obj, NewScheme(true))).To(Equal(gvk))
 		},
-		Entry("Incident", &v1alpha1.Incident{}, apiserverv1alpha1.SchemeGroupVersion.WithKind("Incident")),
-		Entry("IncidentList", &v1alpha1.IncidentList{}, apiserverv1alpha1.SchemeGroupVersion.WithKind("IncidentList")),
+		Entry("Incident", &v1alpha1.Incident{}, v1alpha1.APIGroupVersion.WithKind("Incident")),
+		Entry("IncidentList", &v1alpha1.IncidentList{}, v1alpha1.APIGroupVersion.WithKind("IncidentList")),
 		Entry("PipelinePolicy", &v1alpha1.PipelinePolicy{}, v1alpha1.GroupVersion.WithKind("PipelinePolicy")),
 		Entry("RemediationRequest", &v1alpha1.RemediationRequest{},
 			v1alpha1.GroupVersion.WithKind("RemediationRequest")),
@@ -45,7 +44,7 @@ var _ = Describe("The scheme of the clients of the pipeline", func() {
 
 		Expect(controllerutil.SetControllerReference(incident, request, NewScheme(true))).To(Succeed())
 		Expect(request.OwnerReferences).To(ConsistOf(And(
-			HaveField("APIVersion", "apiserver.accelerator-health.node.x-k8s.io/v1alpha1"),
+			HaveField("APIVersion", "api.accelerator-health.node.x-k8s.io/v1alpha1"),
 			HaveField("Kind", "Incident"), HaveField("Name", "node-1"), HaveField("UID", incident.UID))))
 	})
 })

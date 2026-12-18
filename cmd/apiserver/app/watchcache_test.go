@@ -11,7 +11,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	pipelinev1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 var _ = Describe("The Incidents of the apiserver, through the watch cache", func() {
@@ -20,7 +20,7 @@ var _ = Describe("The Incidents of the apiserver, through the watch cache", func
 		createIncident(ctx, c, "watch-list")
 
 		// The feature checker of k8s.io/apiserver does not know the storage, so the cache serves no watch-list.
-		w, err := c.Watch(ctx, &pipelinev1alpha1.IncidentList{}, &client.ListOptions{Raw: &metav1.ListOptions{
+		w, err := c.Watch(ctx, &v1alpha1.IncidentList{}, &client.ListOptions{Raw: &metav1.ListOptions{
 			SendInitialEvents: ptr.To(true), AllowWatchBookmarks: true,
 			ResourceVersionMatch: metav1.ResourceVersionMatchNotOlderThan}})
 		Expect(err).NotTo(HaveOccurred())
@@ -35,7 +35,7 @@ var _ = Describe("The Incidents of the apiserver, through the watch cache", func
 		c := incidentsClient(incidentsAdmin)
 		incident := createIncident(ctx, c, "consistent-list")
 
-		list := &pipelinev1alpha1.IncidentList{}
+		list := &v1alpha1.IncidentList{}
 		Expect(c.List(ctx, list)).To(Succeed())
 		Expect(list.Items).To(ContainElement(HaveField("ObjectMeta.Name", "consistent-list")))
 		Expect(revisionOf(list.ResourceVersion)).To(BeNumerically(">=", revisionOf(incident.ResourceVersion)))

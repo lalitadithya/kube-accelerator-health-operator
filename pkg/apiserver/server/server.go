@@ -1,9 +1,11 @@
-// Package server is the aggregated API server of the apiserver. It serves the
-// IncidentReports in the API group apiserver.accelerator-health.node.x-k8s.io,
+// Package server is the apiserver. Its aggregated API server serves the
+// IncidentReports in the API group api.accelerator-health.node.x-k8s.io,
 // with the generic API server of k8s.io/apiserver. It can also serve the
 // Incidents in this group. The kube-apiserver sends the requests of this group
 // to it, as an APIService tells it. The configuration selects the storage of
-// each resource.
+// each resource. It also serves the preflight admission webhook. The gRPC
+// server of the incident service runs in the same process (see
+// Server.PrepareRun).
 package server
 
 import (
@@ -25,12 +27,11 @@ import (
 	"k8s.io/apiserver/pkg/storage/storagebackend"
 	"k8s.io/utils/clock"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver"
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/install"
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
-	pipelinev1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion/install"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/registry/incident"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/registry/incidentreport"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/preflight"
 )
 
 var (
@@ -61,8 +62,8 @@ func init() {
 // of the kind.
 func NewDefinitionNamer() *openapi.DefinitionNamer {
 	served := runtime.NewScheme()
-	utilruntime.Must(v1alpha1.AddToScheme(served))
-	served.AddKnownTypes(v1alpha1.SchemeGroupVersion, &pipelinev1alpha1.Incident{}, &pipelinev1alpha1.IncidentList{})
+	utilruntime.Must(v1alpha1.AddIncidentReportsToScheme(served))
+	served.AddKnownTypes(v1alpha1.APIGroupVersion, &v1alpha1.Incident{}, &v1alpha1.IncidentList{})
 	metav1.AddToGroupVersion(served, schema.GroupVersion{Version: "v1"})
 
 	return openapi.NewDefinitionNamer(served)
@@ -100,8 +101,8 @@ type ExtraConfig struct {
 func RESTOptions(resource schema.GroupResource, decorator generic.StorageDecorator) generic.RESTOptions {
 	return generic.RESTOptions{
 		StorageConfig: &storagebackend.ConfigForResource{
-			Codec:               Codecs.LegacyCodec(v1alpha1.SchemeGroupVersion),
-			EncodeVersioner:     v1alpha1.SchemeGroupVersion,
+			Codec:               Codecs.LegacyCodec(v1alpha1.APIGroupVersion),
+			EncodeVersioner:     v1alpha1.APIGroupVersion,
 			EventsHistoryWindow: storagebackend.DefaultEventsHistoryWindow,
 			GroupResource:       resource,
 		},
@@ -143,12 +144,13 @@ func (cfg *Config) Complete() CompletedConfig {
 	}}
 }
 
-// New returns the generic server with the API of the apiserver. The server has
-// no delegate: it answers NotFound to the paths of other groups. With
-// ServeIncidents, it also serves incidents and incidents/status.
+// New returns the server with the API of the apiserver, and the storage of the
+// IncidentReports. The generic server has no delegate: it answers NotFound to
+// the paths of other groups. With ServeIncidents, it also serves incidents and
+// incidents/status.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apiserver/apiserver.go: completedConfig.New
 // metrics-server: pkg/api/install.go: Build
-func (c completedConfig) New() (*genericapiserver.GenericAPIServer, error) {
+func (c completedConfig) New() (*Server, error) {
 	if c.ExtraConfig.ReportsStorage == nil {
 		return nil, errors.New("the apiserver needs a storage of the IncidentReports")
 	}
@@ -157,7 +159,7 @@ func (c completedConfig) New() (*genericapiserver.GenericAPIServer, error) {
 		return nil, errors.New("the apiserver needs a storage of the Incidents to serve them")
 	}
 
-	storage, err := c.restStorage()
+	reports, storage, err := c.restStorage()
 	if err != nil {
 		c.disconnect()
 
@@ -176,7 +178,7 @@ func (c completedConfig) New() (*genericapiserver.GenericAPIServer, error) {
 		return nil, err
 	}
 
-	return server, nil
+	return &Server{GenericAPIServer: server, Reports: reports}, nil
 }
 
 // install returns the generic server with the API group of the storages.
@@ -186,12 +188,16 @@ func (c completedConfig) install(storage map[string]rest.Storage) (*genericapise
 		return nil, fmt.Errorf("failed to create the generic API server: %w", err)
 	}
 
-	apiGroupInfo := genericapiserver.NewDefaultAPIGroupInfo(apiserver.GroupName, Scheme, metav1.ParameterCodec, Codecs)
-	apiGroupInfo.VersionedResourcesStorageMap[v1alpha1.SchemeGroupVersion.Version] = storage
+	apiGroupInfo := genericapiserver.NewDefaultAPIGroupInfo(v1alpha1.APIGroupName, Scheme, metav1.ParameterCodec, Codecs)
+	apiGroupInfo.VersionedResourcesStorageMap[v1alpha1.APIGroupVersion.Version] = storage
 
 	if err := server.InstallAPIGroup(&apiGroupInfo); err != nil {
-		return nil, fmt.Errorf("failed to install the API group %s: %w", apiserver.GroupName, err)
+		return nil, fmt.Errorf("failed to install the API group %s: %w", v1alpha1.APIGroupName, err)
 	}
+
+	// The preflight admission webhook of the lifecycle stage. The kube-apiserver calls a webhook with no credentials,
+	// so the authorization allows its path to the anonymous user, as it allows the health paths.
+	server.Handler.NonGoRestfulMux.Handle(preflight.Path, preflight.NewWebhook().Handler())
 
 	// The server destroys the storages of the API group first, in the order of the registration.
 	if c.ExtraConfig.Disconnect != nil {
@@ -213,12 +219,13 @@ func (c completedConfig) disconnect() {
 }
 
 // restStorage returns the storage of each resource of the API group: the
-// IncidentReports, and with ServeIncidents, the Incidents and their status.
-func (c completedConfig) restStorage() (map[string]rest.Storage, error) {
+// IncidentReports, and with ServeIncidents, the Incidents and their status. It
+// also returns the storage of the IncidentReports alone.
+func (c completedConfig) restStorage() (*incidentreport.REST, map[string]rest.Storage, error) {
 	reports, err := incidentreport.NewREST(Scheme, RESTOptions(incidentreport.Resource,
 		c.ExtraConfig.ReportsStorage), c.ExtraConfig.Clock)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	storage := map[string]rest.Storage{"incidentreports": reports}
@@ -233,14 +240,14 @@ func (c completedConfig) restStorage() (map[string]rest.Storage, error) {
 		if err != nil {
 			reports.Destroy()
 
-			return nil, err
+			return nil, nil, err
 		}
 
 		storage["incidents"] = incidents
 		storage["incidents/status"] = status
 	}
 
-	return storage, nil
+	return reports, storage, nil
 }
 
 // readinessChecks returns the checks of /readyz of the storages behind the watch cache: the storage of the Incidents.

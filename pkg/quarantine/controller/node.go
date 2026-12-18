@@ -192,8 +192,7 @@ func queueDeletedNode(
 
 // queueChangedNode queues the Incident of a Node that lost a part of a quarantine: its cordon, a taint or the value of
 // a taint, or a label or the value of a label. The pass applies such a part again. A Node that someone created again
-// with the same name needs no pass of its own: the TTL controller of the router deletes the Incident of the earlier
-// Node.
+// with the same name needs no pass of its own: the TTL controller deletes the Incident of the earlier Node.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: nodeChangeQueuesPass
 // NVSentinel: fault-quarantine/pkg/informer/node_informer.go: NodeInformer.detectAndHandleManualUncordon
 func queueChangedNode(

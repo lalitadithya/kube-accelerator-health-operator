@@ -25,7 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
@@ -366,7 +366,8 @@ func gpuImpact(gpu string) v1alpha1.Impact {
 	}
 }
 
-// gpuFailure returns the open failure of the GPUs, as the router aggregates the failures of devices in one entry.
+// gpuFailure returns the open failure of the GPUs, as the incident service aggregates the failures of devices in one
+// entry.
 func gpuFailure(gpus ...string) v1alpha1.IncidentEntry {
 	entry := v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeDeviceFailed, Status: metav1.ConditionTrue,
 		Message: "GpuDoubleBitEccError"}
@@ -382,8 +383,8 @@ func gpu(id string) v1alpha1.EntitySelector {
 	return v1alpha1.EntitySelector{Kind: "GPU", Match: id}
 }
 
-// createIncident creates the Incident of the node with the failures, as the router does, and deletes it at the end
-// of the spec.
+// createIncident creates the Incident of the node with the failures, as the incident service does, and deletes it at
+// the end of the spec.
 func createIncident(ctx context.Context, node string, failures ...v1alpha1.IncidentEntry) *v1alpha1.Incident {
 	incident := &v1alpha1.Incident{
 		ObjectMeta: metav1.ObjectMeta{Name: node},
@@ -405,14 +406,14 @@ func getIncident(ctx context.Context, name string) *v1alpha1.Incident {
 	return incident
 }
 
-// updateSpec changes the failures of the Incident, as the router does.
+// updateSpec changes the failures of the Incident, as the incident service does.
 func updateSpec(ctx context.Context, name string, change func(spec *v1alpha1.IncidentSpec)) {
 	incident := getIncident(ctx, name)
 	change(&incident.Spec)
 	Expect(env.Client.Update(ctx, incident)).To(Succeed())
 }
 
-// resolveAll resolves every failure of the Incident, as the router does when the reporters resolve them.
+// resolveAll resolves every failure of the Incident, as the incident service does when the reporters resolve them.
 func resolveAll(ctx context.Context, name string) {
 	updateSpec(ctx, name, func(spec *v1alpha1.IncidentSpec) {
 		for i := range spec.Incidents {

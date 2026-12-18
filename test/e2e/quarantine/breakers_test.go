@@ -9,7 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/breaker"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
@@ -40,7 +40,7 @@ var _ = Describe("Quarantine circuit breaker that starts TRIPPED", Ordered, func
 
 		f.UsePolicies(ctx, []string{framework.Quarantine}, policy)
 
-		// The router replies after it writes the Incident. Thus the Incident has the failure when Report returns.
+		// The incident service replies after it writes the Incident. Thus the Incident has the failure when Report returns.
 		f.Report(ctx, framework.NewIncident(node))
 
 		incident, err := f.GetIncident(ctx, node)

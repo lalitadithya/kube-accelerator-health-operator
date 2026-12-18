@@ -10,7 +10,7 @@ import (
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
@@ -137,7 +137,7 @@ var _ = Describe("The drain modes", Ordered, func() {
 
 	// NVSentinel: node_drainer_test.go: TestNodeDrainerEvictionModes: drainer resumes work after restart
 	// ResetNodeAndTriggerDrain of NVSentinel resolves the failures, and reports a new failure after the release.
-	// NVSentinel drains the node again in a new session. Here the TTL controller of the router deletes the Incident
+	// NVSentinel drains the node again in a new session. Here the TTL controller deletes the Incident
 	// after the release. So the new failure gets a new Incident, and the drain stage drains the node again.
 	It("drains the node again for a failure after the release of its quarantine", func(ctx SpecContext) {
 		earlier, err := f.GetIncident(ctx, node)

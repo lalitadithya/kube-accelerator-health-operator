@@ -9,7 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // The specs of the start and the growth of a quarantine: step 2 of the pass. The quarantine section of the Incident
@@ -229,7 +229,7 @@ var _ = Describe("The quarantine of a node", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_DuplicateEntityEvents
-	It("writes nothing when the router reports a failure of the quarantine again", func(ctx context.Context) {
+	It("writes nothing when the incident service reports a failure of the quarantine again", func(ctx context.Context) {
 		name := uniqueName("duplicate")
 		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"),
 			withPriority(xidRule("gpu-xid-critical-errors", fatalCheckMatch("GpuXidError")), 10)))

@@ -1,10 +1,8 @@
 # The lifecycle controller: the lifecycle stage of the pipeline. It runs the
-# tests of the ValidationRequests in the namespace of the release. It
-# reconciles the new Nodes and the pods of the gangs, and serves the preflight
-# webhook. Its replicas elect a leader, which runs the controllers, and each
-# replica serves the webhook. No MutatingWebhookConfiguration sends pods to the
-# webhook yet. Without a certificate, the webhook server serves a self-signed
-# certificate.
+# tests of the ValidationRequests in the namespace of the release. It also
+# reconciles the new Nodes and the pods of the gangs. Its replicas elect a
+# leader, which runs its three reconcilers. The apiserver serves the preflight
+# webhook of the stage.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -39,11 +37,11 @@ spec:
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command:
-            - /lifecycle
+            - /controller-manager
           args:
+            - --controller=lifecycle
             - --metrics-bind-address=:{{ .Values.lifecycle.metricsPort }}
             - --health-probe-bind-address=:{{ .Values.lifecycle.healthPort }}
-            - --webhook-bind-address=:{{ .Values.lifecycle.webhookPort }}
             - --leader-elect-resource-namespace={{ .Release.Namespace }}
             - --test-namespace={{ .Release.Namespace }}
             - --v={{ .Values.lifecycle.logLevel }}
@@ -54,11 +52,7 @@ spec:
             - name: health
               containerPort: {{ .Values.lifecycle.healthPort }}
               protocol: TCP
-            - name: webhook
-              containerPort: {{ .Values.lifecycle.webhookPort }}
-              protocol: TCP
-          # /readyz passes when the informers are in sync and the webhook
-          # server runs.
+          # /readyz passes when the informers are in sync.
           readinessProbe:
             httpGet:
               path: /readyz

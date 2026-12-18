@@ -14,14 +14,19 @@ gen: deepcopy crds ## Generate the Go code of proto/v1/incident.proto, and the d
 		--go-grpc_out=pkg/incident/ --go-grpc_opt=paths=source_relative \
         proto/v1/incident.proto
 
-deepcopy: ## Generate the deepcopy functions of the API types in apis/
-	$(CONTROLLER_GEN) object paths=./apis/...
+deepcopy: ## Generate the deepcopy functions of the API types in api/
+	$(CONTROLLER_GEN) object paths=./api/...
 
-crds: ## Generate the CRDs of the API types in apis/ into the crds folder of the Helm chart
-	$(CONTROLLER_GEN) crd paths=./apis/... output:crd:dir=$(CRD_DIR)
+# controller-gen writes a CRD for each kind of api/v1alpha1. The IncidentReport
+# has no CRD version (+kubebuilder:skipversion), so controller-gen writes an
+# empty _.yaml for it. The target writes the CRDs into a temporary folder, and
+# copies only the CRDs of the pipeline into CRD_DIR.
+crds: ## Generate the CRDs of the API types in api/ into the crds folder of the Helm chart
+	tmp=$$(mktemp -d) && $(CONTROLLER_GEN) crd paths=./api/... output:crd:dir="$$tmp" && \
+	cp "$$tmp"/accelerator-health.node.x-k8s.io_*.yaml $(CRD_DIR)/; status=$$?; rm -rf "$$tmp"; exit $$status
 
 # The apiserver serves the IncidentReports as an aggregated API server, as the
-# sample-apiserver of Kubernetes does. Its types in apis/apiserver have no CRD.
+# sample-apiserver of Kubernetes does. Their types in api/v1alpha1 have no CRD.
 # "make deepcopy" makes their deepcopy functions. The Go types of v1alpha1 are
 # also the internal version, so the API has no conversions and no defaults.
 # openapi-gen of kube-openapi makes the OpenAPI definitions, as kube_codegen.sh
@@ -29,11 +34,10 @@ crds: ## Generate the CRDs of the API types in apis/ into the crds folder of the
 KUBE_OPENAPI_VERSION ?= v0.0.0-20260721132016-d427ff9ee9ad
 OPENAPI_GEN ?= go run k8s.io/kube-openapi/cmd/openapi-gen@$(KUBE_OPENAPI_VERSION)
 
-# The versions of the API of the apiserver that clients use.
-APISERVER_API_VERSIONS = $(MODULE)/apis/apiserver/v1alpha1
-# The apiserver can also serve the Incidents of the CRDs. Its server-side apply
-# needs the OpenAPI models of their Go types, so openapi-gen reads them too.
-PIPELINE_API_VERSIONS = $(MODULE)/apis/v1alpha1
+# The versions of the API: the IncidentReports, and the CRDs. The apiserver can
+# also serve the Incidents of the CRDs. Its server-side apply needs the OpenAPI
+# models of their Go types, so openapi-gen reads all the types.
+API_VERSIONS = $(MODULE)/api/v1alpha1
 # The OpenAPI definitions also need the types of apimachinery that the API
 # types refer to. openapi-gen writes no file into these packages.
 OPENAPI_BASE_PKGS := k8s.io/apimachinery/pkg/apis/meta/v1 k8s.io/apimachinery/pkg/runtime \
@@ -45,16 +49,17 @@ apiserver-gen: deepcopy openapi ## Generate the deepcopy functions and the OpenA
 
 # The API linter of openapi-gen reports known violations of the types of
 # apimachinery. The target fails when it reports a type of this repository,
-# but for the CRDs: a list of a CRD with no list type is atomic, in the CRD and
-# in a server-side apply.
+# but for the types of the CRDs: a list of a CRD with no list type is atomic,
+# in the CRD and in a server-side apply. The names of the types of the
+# IncidentReports start with IncidentReport or Report.
 openapi: ## Generate the OpenAPI definitions of the API of the apiserver, and the OpenAPI model names of its types
 	report=$$(mktemp) && \
 	$(OPENAPI_GEN) --go-header-file /dev/null --output-dir pkg/apiserver/generated/openapi \
 		--output-pkg $(MODULE)/pkg/apiserver/generated/openapi --output-file zz_generated.openapi.go \
 		--output-model-name-file zz_generated.model_name.go --report-filename "$$report" \
-		$(addprefix --readonly-pkg ,$(OPENAPI_BASE_PKGS)) $(OPENAPI_BASE_PKGS) $(APISERVER_API_VERSIONS) \
-		$(PIPELINE_API_VERSIONS) && \
-	! grep -v -e ',k8s.io/apimachinery/' -e ',$(PIPELINE_API_VERSIONS),' "$$report"; status=$$?; rm -f "$$report"; \
+		$(addprefix --readonly-pkg ,$(OPENAPI_BASE_PKGS)) $(OPENAPI_BASE_PKGS) $(API_VERSIONS) && \
+	! grep -v -e ',k8s.io/apimachinery/' -e ',$(API_VERSIONS),' "$$report" && \
+	! grep -E ',$(API_VERSIONS),(IncidentReport|Report)' "$$report"; status=$$?; rm -f "$$report"; \
 	exit $$status
 
 # The tests use the Kubernetes API server and the etcd of envtest, which

@@ -11,7 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/fields"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 var _ = Describe("The storage of the IncidentReports", func() {

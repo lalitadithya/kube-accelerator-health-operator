@@ -13,8 +13,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver"
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // roundTrips is the number of random objects of each kind in the round trip.
@@ -22,9 +22,9 @@ const roundTrips = 50
 
 var _ = Describe("The scheme of the apiserver", func() {
 	It("has v1alpha1 as the preferred version of the group", func() {
-		Expect(Scheme.PrioritizedVersionsForGroup(apiserver.GroupName)).To(Equal(
-			[]schema.GroupVersion{v1alpha1.SchemeGroupVersion}))
-		Expect(Scheme.IsVersionRegistered(v1alpha1.SchemeGroupVersion)).To(BeTrue())
+		Expect(Scheme.PrioritizedVersionsForGroup(v1alpha1.APIGroupName)).To(Equal(
+			[]schema.GroupVersion{v1alpha1.APIGroupVersion}))
+		Expect(Scheme.IsVersionRegistered(v1alpha1.APIGroupVersion)).To(BeTrue())
 	})
 
 	// Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apiserver/scheme_test.go: TestRoundTripTypes
@@ -33,10 +33,10 @@ var _ = Describe("The scheme of the apiserver", func() {
 	DescribeTable("keeps every field of a random object through v1alpha1 and JSON",
 		func(kind string) {
 			filler := fuzzer.FuzzerFor(metafuzzer.Funcs, rand.NewSource(GinkgoRandomSeed()), Codecs)
-			codec := apitesting.TestCodec(Codecs, v1alpha1.SchemeGroupVersion)
+			codec := apitesting.TestCodec(Codecs, v1alpha1.APIGroupVersion)
 
 			for range roundTrips {
-				original, err := Scheme.New(apiserver.SchemeGroupVersion.WithKind(kind))
+				original, err := Scheme.New(internalversion.SchemeGroupVersion.WithKind(kind))
 				Expect(err).NotTo(HaveOccurred())
 
 				filler.Fill(original)

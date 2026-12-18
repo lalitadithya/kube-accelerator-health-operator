@@ -11,7 +11,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // setCordon sets the cordon of the Node, as the quarantine stage or an operator does.
@@ -23,14 +23,14 @@ func setCordon(ctx context.Context, name string, cordoned bool) {
 }
 
 // addReason adds a reason to the first impact of the first failure of the Incident: a later failure of the same
-// entity, as the router records it.
+// entity, as the incident service records it.
 func addReason(ctx context.Context, name, reason string) {
 	updateSpec(ctx, name, func(spec *v1alpha1.IncidentSpec) {
 		spec.Incidents[0].Impact[0].Reasons = append(spec.Incidents[0].Impact[0].Reasons, reason)
 	})
 }
 
-// addFailure adds a failure to the Incident, as the router does for a failure of another type.
+// addFailure adds a failure to the Incident, as the incident service does for a failure of another type.
 func addFailure(ctx context.Context, name string, failure v1alpha1.IncidentEntry) {
 	updateSpec(ctx, name, func(spec *v1alpha1.IncidentSpec) {
 		spec.Incidents = append(spec.Incidents, failure)
@@ -427,7 +427,7 @@ var _ = Describe("A drain that ended", func() {
 	// Drained condition Succeeded of the earlier quarantine. So the pods that started on the node after the uncordon
 	// stay. NVSentinel drains the node again in a new session (ADR-067). The fix: the pass decides again when the
 	// condition Drained is older than the last transition of the condition Quarantined to True. The TTL controller of
-	// the router deletes a released Incident, so the bug needs a failure before that delete.
+	// the TTL controller deletes a released Incident, so the bug needs a failure before that delete.
 	PIt("drains the node again when a later failure quarantines it after the release", func(ctx SpecContext) {
 		evictPolicy(ctx)
 		node := createNode(ctx, nil)

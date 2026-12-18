@@ -1,5 +1,5 @@
 // Package `testing` starts the apiserver in process for the tests of the
-// apiserver and of its writers, as cmd/kube-apiserver/app/testing starts
+// apiserver and of its clients, as cmd/kube-apiserver/app/testing starts
 // kube-apiserver.
 // The apiserver delegates its authentication and its authorization to the API
 // server of envtest, with the rights that the chart gives to it. envtest has
@@ -16,6 +16,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/spf13/pflag"
@@ -24,14 +25,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/apimachinery/pkg/util/wait"
-	genericapiserver "k8s.io/apiserver/pkg/server"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/clock"
 	netutils "k8s.io/utils/net"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver"
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
@@ -48,6 +47,11 @@ const (
 	ReaderRole = "apiserver-reader"
 	// WriterRole is the ClusterRole of the users that write the reports.
 	WriterRole = "apiserver-writer"
+
+	// incidentServiceRole is the ClusterRole of the incident service, and the name of its binding.
+	incidentServiceRole = "apiserver-incident-service"
+	// clusterRoleKind is the kind of the roles of the bindings.
+	clusterRoleKind = "ClusterRole"
 )
 
 // The waits of the helpers: the time between two checks, and the longest
@@ -59,9 +63,10 @@ const (
 
 // AddServerUser adds the user of the apiserver to env, with the rights that the
 // chart gives to the service account of the apiserver: system:auth-delegator,
-// and extension-apiserver-authentication-reader in kube-system. It also adds
-// the ClusterRoles of the readers and of the writers of the chart. It returns
-// the kubeconfig file of the user, in dir. Call it once for each env.
+// extension-apiserver-authentication-reader in kube-system, and the rights of
+// the incident service (see incidentServiceRules). It also adds the
+// ClusterRoles of the readers and of the writers of the chart. It returns the
+// kubeconfig file of the user, in dir. Call it once for each env.
 //
 // The apiserver reads the client CA of the API server when it starts. Thus
 // AddServerUser waits until the API server publishes it.
@@ -84,14 +89,14 @@ func AddServerUser(ctx context.Context, env *testenv.Environment, dir string) (s
 
 	subjects := []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: ServerUser}}
 	rules := func(verbs ...string) []rbacv1.PolicyRule {
-		return []rbacv1.PolicyRule{{APIGroups: []string{apiserver.GroupName}, Resources: []string{"incidentreports"},
+		return []rbacv1.PolicyRule{{APIGroups: []string{v1alpha1.APIGroupName}, Resources: []string{"incidentreports"},
 			Verbs: verbs}}
 	}
 
 	for _, object := range []client.Object{
 		&rbacv1.ClusterRoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "apiserver-auth-delegator"},
-			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "system:auth-delegator"},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: clusterRoleKind, Name: "system:auth-delegator"},
 			Subjects:   subjects,
 		},
 		&rbacv1.RoleBinding{
@@ -102,6 +107,12 @@ func AddServerUser(ctx context.Context, env *testenv.Environment, dir string) (s
 		},
 		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: ReaderRole}, Rules: rules("get", "list")},
 		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: WriterRole}, Rules: rules("create")},
+		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: incidentServiceRole}, Rules: incidentServiceRules},
+		&rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: incidentServiceRole},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: clusterRoleKind, Name: incidentServiceRole},
+			Subjects:   subjects,
+		},
 	} {
 		if err := env.Client.Create(ctx, object); err != nil {
 			return "", err
@@ -118,16 +129,32 @@ func AddServerUser(ctx context.Context, env *testenv.Environment, dir string) (s
 	return path, os.WriteFile(path, kubeconfig, 0o600)
 }
 
+// incidentServiceRules are the rules of the ClusterRole of the apiserver in the chart for the incident service: the
+// reads and the writes of the Incidents of both groups, and the read of a Node.
+var incidentServiceRules = []rbacv1.PolicyRule{
+	{APIGroups: []string{v1alpha1.GroupVersion.Group, v1alpha1.APIGroupName}, Resources: []string{"incidents"},
+		Verbs: []string{"get", "create", "update"}},
+	{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{"get"}},
+}
+
 // TestServer is an apiserver that runs in process.
 type TestServer struct {
 	// URL is the URL of the apiserver, on 127.0.0.1.
 	URL string
+
+	// GRPCAddress is the address of the incident gRPC API, on 127.0.0.1, in
+	// plaintext. It is empty with no Full in the options.
+	GRPCAddress string
 
 	// CA is the self-signed certificate of the apiserver. Its clients trust it.
 	CA []byte
 
 	stop context.CancelFunc
 	done chan error
+
+	// stopped makes Stop run once, and stopErr keeps its result.
+	stopped sync.Once
+	stopErr error
 
 	// dir is the temporary folder of the files of the apiserver. Stop removes
 	// it.
@@ -140,10 +167,22 @@ type Options struct {
 	// kubectl. A nil Clock is the real clock.
 	Clock clock.PassiveClock
 
-	// MongoDB is the replica set of the Incidents of --serve-incidents. The
-	// apiserver keeps them in a new database of it. It can be nil without
+	// MongoDB is the replica set of the Incidents of --serve-incidents, and of
+	// the reports with ReportsInMongoDB. The apiserver keeps them in a new
+	// database of it, unless --mongodb-database names one: then two test
+	// servers can share a database, as two replicas do. It can be nil without
 	// --serve-incidents.
 	MongoDB *mongodbtest.Server
+
+	// ReportsInMongoDB keeps the reports in MongoDB, with no --sqlite-path, as
+	// the chart does with more than one replica.
+	ReportsInMongoDB bool
+
+	// Full runs the whole apiserver, as its command does: also the gRPC server
+	// of the incident service, which writes the Incidents with the kubeconfig
+	// of the test server. With no Full, the test server runs only the
+	// aggregated API server.
+	Full bool
 }
 
 // StartTestServer starts an apiserver on a free port of 127.0.0.1, with the
@@ -151,7 +190,8 @@ type Options struct {
 // authenticates and authorizes its clients with the API server of
 // kubeconfig. It makes its self-signed certificate in certDir, or uses the
 // certificate there. With no --sqlite-path in customFlags, the reports are in
-// a new SQLite file. The apiserver runs until Stop, also after ctx ends.
+// a new SQLite file. The gRPC API serves plaintext on a free port. The
+// apiserver runs until Stop, also after ctx ends.
 // Kubernetes: cmd/kube-apiserver/app/testing/testserver.go: StartTestServer
 func StartTestServer(ctx context.Context, kubeconfig, certDir string, testOptions Options,
 	customFlags ...string) (*TestServer, error) {
@@ -171,97 +211,192 @@ func StartTestServer(ctx context.Context, kubeconfig, certDir string, testOption
 		return nil, err
 	}
 
-	if err := useFiles(opts, dir, testOptions.MongoDB); err != nil {
+	if err := useFiles(opts, dir, testOptions); err != nil {
 		return nil, errors.Join(err, os.RemoveAll(dir))
 	}
 
-	var listenConfig net.ListenConfig
-
-	listener, err := listenConfig.Listen(ctx, "tcp", "127.0.0.1:0")
+	listeners, err := listen(ctx, testOptions.Full)
 	if err != nil {
 		return nil, errors.Join(err, os.RemoveAll(dir))
 	}
 
-	opts.RecommendedOptions.SecureServing.Listener = listener
+	opts.RecommendedOptions.SecureServing.Listener = listeners[0]
 	opts.RecommendedOptions.SecureServing.BindAddress = netutils.ParseIPSloppy("127.0.0.1")
 	opts.RecommendedOptions.SecureServing.ServerCert.CertDirectory = certDir
 	opts.RecommendedOptions.Authentication.RemoteKubeConfigFile = kubeconfig
 	opts.RecommendedOptions.Authorization.RemoteKubeConfigFile = kubeconfig
+	opts.Kubeconfig = kubeconfig
+	opts.GRPC.InsecureDevelopmentMode = true
 
-	server, err := newServer(ctx, opts, testOptions)
+	testServer := &TestServer{URL: "https://" + listeners[0].Addr().String(), dir: dir}
+
+	if testOptions.Full {
+		opts.GRPC.Listener = listeners[1]
+		testServer.GRPCAddress = listeners[1].Addr().String()
+	}
+
+	server, run, err := newServer(ctx, opts, testOptions)
 	if err != nil {
-		return nil, errors.Join(err, listener.Close(), os.RemoveAll(dir))
+		return nil, errors.Join(err, closeAll(listeners), os.RemoveAll(dir))
 	}
 
 	ca, err := os.ReadFile(filepath.Clean(filepath.Join(certDir, "apiserver.crt")))
 	if err != nil {
-		server.Destroy()
+		server.GenericAPIServer.Destroy()
 
-		return nil, errors.Join(err, listener.Close(), os.RemoveAll(dir))
+		return nil, errors.Join(err, closeAll(listeners), os.RemoveAll(dir))
 	}
 
 	runCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
 	done := make(chan error, 1)
 
-	go func() { done <- server.PrepareRun().RunWithContext(runCtx) }()
+	go func() { done <- run(runCtx) }()
 
-	return &TestServer{URL: "https://" + listener.Addr().String(), CA: ca, stop: stop, done: done, dir: dir}, nil
+	testServer.CA, testServer.stop, testServer.done = ca, stop, done
+
+	return testServer, nil
 }
 
-// useFiles puts the files of the apiserver in dir. They are the SQLite file
-// of the reports when no flag names one, and the connection string of the
-// replica set. With a replica set, the Incidents are in a new database of it.
-func useFiles(opts *options.ServerRunOptions, dir string, replicaSet *mongodbtest.Server) error {
-	if opts.SQLitePath == "" {
+// listen returns a listener on a free port of 127.0.0.1 for the API, and with full a second one for the gRPC API.
+func listen(ctx context.Context, full bool) ([]net.Listener, error) {
+	var listenConfig net.ListenConfig
+
+	count := 1
+	if full {
+		count = 2
+	}
+
+	listeners := make([]net.Listener, 0, count)
+
+	for range count {
+		listener, err := listenConfig.Listen(ctx, "tcp", "127.0.0.1:0")
+		if err != nil {
+			return nil, errors.Join(err, closeAll(listeners))
+		}
+
+		listeners = append(listeners, listener)
+	}
+
+	return listeners, nil
+}
+
+// closeAll closes the listeners.
+func closeAll(listeners []net.Listener) error {
+	var errs []error
+	for _, listener := range listeners {
+		errs = append(errs, listener.Close())
+	}
+
+	return errors.Join(errs...)
+}
+
+// useFiles puts the files of the apiserver in dir. One is the SQLite file of
+// the reports, when no flag names one and the reports are not in MongoDB. The
+// other is the connection string of the replica set. With a replica set, the
+// resources are in a new database of it, unless a flag names one.
+func useFiles(opts *options.ServerRunOptions, dir string, testOptions Options) error {
+	if opts.SQLitePath == "" && !testOptions.ReportsInMongoDB {
 		opts.SQLitePath = filepath.Join(dir, "incidentreports.db")
 	}
 
+	replicaSet := testOptions.MongoDB
 	if replicaSet == nil {
 		return nil
 	}
 
 	opts.MongoDBURIFile = filepath.Join(dir, "mongodb-uri")
-	opts.MongoDBDatabase = replicaSet.NewDatabase()
+	if opts.MongoDBDatabase == "" {
+		opts.MongoDBDatabase = replicaSet.NewDatabase()
+	}
 
 	return os.WriteFile(opts.MongoDBURIFile, []byte(replicaSet.URI), 0o600)
 }
 
-// newServer completes and checks the options, and returns the server of the
-// apiserver with the options of the test server.
-func newServer(ctx context.Context, opts *options.ServerRunOptions, testOptions Options) (
-	*genericapiserver.GenericAPIServer, error) {
+// newServer completes and checks the options, and creates the apiserver with the options of the test server. It
+// returns the server and the function that runs it. The run closes the storages when it ends. With no Full in
+// testOptions, it creates only the aggregated API server: it binds no gRPC listener, and creates no client of the
+// cluster.
+func newServer(ctx context.Context, opts *options.ServerRunOptions, testOptions Options) (*server.Server,
+	func(context.Context) error, error) {
 	completed, err := opts.Complete(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if errs := completed.Validate(); len(errs) > 0 {
-		return nil, utilerrors.NewAggregate(errs)
+		return nil, nil, utilerrors.NewAggregate(errs)
 	}
 
-	config, err := app.NewConfig(ctx, completed)
+	if !testOptions.Full {
+		return newAPIServer(ctx, completed, testOptions)
+	}
+
+	return newFullServer(ctx, completed, testOptions)
+}
+
+// newAPIServer creates only the aggregated API server of the apiserver.
+func newAPIServer(ctx context.Context, completed options.CompletedOptions, testOptions Options) (*server.Server,
+	func(context.Context) error, error) {
+	config, err := app.NewAPIServerConfig(ctx, completed)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if testOptions.Clock != nil {
 		config.ExtraConfig.Clock = testOptions.Clock
 	}
 
-	return config.Complete().New()
+	s, err := config.Complete().New()
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return s, s.GenericAPIServer.PrepareRun().RunWithContext, nil
+}
+
+// newFullServer creates the whole apiserver, as the command does: the aggregated API server and the gRPC server.
+func newFullServer(ctx context.Context, completed options.CompletedOptions, testOptions Options) (*server.Server,
+	func(context.Context) error, error) {
+	config, err := app.NewConfig(ctx, completed)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if testOptions.Clock != nil {
+		config.APIServer.ExtraConfig.Clock = testOptions.Clock
+	}
+
+	s, err := app.CreateServer(config.Complete())
+	if err != nil {
+		return nil, nil, err
+	}
+
+	prepared, err := s.PrepareRun()
+	if err != nil {
+		s.GenericAPIServer.Destroy()
+
+		return nil, nil, err
+	}
+
+	return s, prepared.Run, nil
 }
 
 // Stop stops the apiserver, waits up to one minute for its end, and returns the
-// error of its run. Then it removes the files of the apiserver.
+// error of its run. Then it removes the files of the apiserver. A second Stop
+// returns the result of the first.
 func (s *TestServer) Stop() error {
-	s.stop()
+	s.stopped.Do(func() {
+		s.stop()
 
-	select {
-	case err := <-s.done:
-		return errors.Join(err, os.RemoveAll(s.dir))
-	case <-time.After(time.Minute):
-		return errors.New("the apiserver did not stop within one minute")
-	}
+		select {
+		case err := <-s.done:
+			s.stopErr = errors.Join(err, os.RemoveAll(s.dir))
+		case <-time.After(time.Minute):
+			s.stopErr = errors.New("the apiserver did not stop within one minute")
+		}
+	})
+
+	return s.stopErr
 }
 
 // ClientConfig adds a user of env with its own client certificate, in the
@@ -306,7 +441,8 @@ func (s *TestServer) WriterConfig(ctx context.Context, env *testenv.Environment,
 	}
 
 	report := &v1alpha1.IncidentReport{Spec: v1alpha1.IncidentReportSpec{
-		Impact: v1alpha1.Impact{Scope: v1alpha1.ScopeNone}, Agent: "testing", Status: v1alpha1.IncidentStatusCritical}}
+		Impact: v1alpha1.ReportImpact{Scope: v1alpha1.ReportScopeNone}, Agent: "testing",
+		Status: v1alpha1.ReportStatusCritical}}
 
 	if err := wait.PollUntilContextTimeout(ctx, pollInterval, pollTimeout, true, func(ctx context.Context) (bool,
 		error) {
@@ -351,7 +487,7 @@ func (s *TestServer) AdminConfig(ctx context.Context, env *testenv.Environment, 
 func groupClient(config *rest.Config) (*rest.RESTClient, error) {
 	groupConfig := rest.CopyConfig(config)
 	groupConfig.APIPath = "/apis"
-	groupConfig.GroupVersion = &v1alpha1.SchemeGroupVersion
+	groupConfig.GroupVersion = &v1alpha1.APIGroupVersion
 	groupConfig.NegotiatedSerializer = server.Codecs.WithoutConversion()
 
 	return rest.RESTClientFor(groupConfig)

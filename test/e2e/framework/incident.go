@@ -13,8 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
-	apiserverv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 )
@@ -102,8 +101,8 @@ func (b *IncidentBuilder) WithTests(tests ...string) *IncidentBuilder {
 	return b
 }
 
-// WithMeasurement adds a measurement to the incident: the message, as a google.protobuf.Any. The router sends the
-// measurements to the apiserver, and the name of an IncidentReport includes them.
+// WithMeasurement adds a measurement to the incident: the message, as a google.protobuf.Any. The history of the
+// incident service keeps the measurements, and the name of an IncidentReport includes them.
 func (b *IncidentBuilder) WithMeasurement(key string, message proto.Message) *IncidentBuilder {
 	ginkgo.GinkgoHelper()
 
@@ -124,23 +123,24 @@ func Step(scope incidentv1.ScopeType, action string) *incidentv1.RecoveryStep {
 	return &incidentv1.RecoveryStep{Scope: scope, SuggestedAction: action}
 }
 
-// ReportName returns the name that the apiserver gives to the IncidentReport of the incident, after the router converts
-// the incident: the first characters of the hash of the spec of the report.
+// ReportName returns the name that the apiserver gives to the IncidentReport of the incident, after the incident
+// service converts the incident: the first characters of the hash of the spec of the report.
 func ReportName(b *IncidentBuilder) (string, error) {
 	spec, err := convert.IncidentReportSpec(b.incident)
 	if err != nil {
 		return "", err
 	}
 
-	hash, err := apiserverv1alpha1.Hash(&spec)
+	hash, err := v1alpha1.Hash(&spec)
 	if err != nil {
 		return "", err
 	}
 
-	return hash[:apiserverv1alpha1.NameLength], nil
+	return hash[:v1alpha1.NameLength], nil
 }
 
-// Report sends the incidents to the router in one batch, and fails the spec when the router returns an error.
+// Report sends the incidents to the incident gRPC API of the apiserver in one batch, and fails the spec when the API
+// returns an error.
 // NVSentinel: tests/helpers/healthevent.go: SendHealthEvent
 func (f *Framework) Report(ctx context.Context, incidents ...*IncidentBuilder) {
 	ginkgo.GinkgoHelper()
@@ -148,19 +148,20 @@ func (f *Framework) Report(ctx context.Context, incidents ...*IncidentBuilder) {
 	gomega.Expect(f.TryReport(ctx, incidents...)).To(gomega.Succeed())
 }
 
-// TryReport sends the incidents to the router in one batch, and returns the error of the router. For example, the
-// router refuses a failure of a Node that does not exist with Unavailable.
+// TryReport sends the incidents to the incident gRPC API of the apiserver in one batch, and returns the error of the
+// API. For example, the API refuses a failure of a Node that does not exist with Unavailable.
 func (f *Framework) TryReport(ctx context.Context, incidents ...*IncidentBuilder) error {
 	batch := make([]*incidentv1.Incident, 0, len(incidents))
 	for _, b := range incidents {
 		batch = append(batch, b.incident)
 	}
 
-	return f.Router.Report(ctx, batch...)
+	return f.Incidents.Report(ctx, batch...)
 }
 
 // ResolveNode reports the end of each open failure in the Incident of the node: one RESOLVED incident for each
-// impact, with no reason, so that the router removes the full impact. It does nothing when the node has no Incident.
+// impact, with no reason, so that the incident service removes the full impact. It does nothing when the node has no
+// Incident.
 // NVSentinel: tests/helpers/healthevent.go: SendHealthyEvent
 func (f *Framework) ResolveNode(ctx context.Context, node string) error {
 	incident, err := f.GetIncident(ctx, node)
@@ -189,7 +190,7 @@ func (f *Framework) ResolveNode(ctx context.Context, node string) error {
 		return nil
 	}
 
-	return f.Router.Report(ctx, batch...)
+	return f.Incidents.Report(ctx, batch...)
 }
 
 // GetIncident reads the Incident of the node.

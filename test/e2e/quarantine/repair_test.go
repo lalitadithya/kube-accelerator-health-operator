@@ -12,7 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
@@ -91,7 +91,7 @@ var _ = Describe("A quarantine that someone else changes on the node", Ordered, 
 	})
 
 	It("lifts the whole quarantine after the failure ends, and the Incident goes", func(ctx SpecContext) {
-		// The TTL controller of the router deletes the Incident after the release. The record keeps its last version.
+		// The TTL controller deletes the Incident after the release. The record keeps its last version.
 		states := f.RecordStates(ctx, node)
 
 		f.Report(ctx, framework.NewIncident(node).Resolved())

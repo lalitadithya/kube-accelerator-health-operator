@@ -18,7 +18,7 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	apiserverv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
@@ -27,10 +27,10 @@ const (
 	apiserverDeployment = "apiserver"
 
 	// apiServiceName is the name of the APIService of the apiserver: its version and its group.
-	apiServiceName = "v1alpha1.apiserver.accelerator-health.node.x-k8s.io"
+	apiServiceName = "v1alpha1.api.accelerator-health.node.x-k8s.io"
 
 	// groupVersionPath is the API group and the version of the apiserver, as a path of the API.
-	groupVersionPath = "/apis/apiserver.accelerator-health.node.x-k8s.io/v1alpha1"
+	groupVersionPath = "/apis/api.accelerator-health.node.x-k8s.io/v1alpha1"
 
 	// tableMediaType is the media type of the table of kubectl get.
 	tableMediaType = "application/json;as=Table;g=meta.k8s.io;v=v1"
@@ -59,14 +59,14 @@ func newReportsClient(config *rest.Config) *reportsClient {
 	GinkgoHelper()
 
 	scheme := runtime.NewScheme()
-	Expect(apiserverv1alpha1.AddToScheme(scheme)).To(Succeed())
+	Expect(v1alpha1.AddIncidentReportsToScheme(scheme)).To(Succeed())
 
 	c, err := client.New(config, client.Options{Scheme: scheme})
 	Expect(err).NotTo(HaveOccurred())
 
 	groupConfig := rest.CopyConfig(config)
 	groupConfig.APIPath = "/apis"
-	groupConfig.GroupVersion = &apiserverv1alpha1.SchemeGroupVersion
+	groupConfig.GroupVersion = &v1alpha1.APIGroupVersion
 	groupConfig.NegotiatedSerializer = serializer.NewCodecFactory(scheme).WithoutConversion()
 
 	group, err := rest.RESTClientFor(groupConfig)
@@ -76,42 +76,42 @@ func newReportsClient(config *rest.Config) *reportsClient {
 }
 
 // list lists the IncidentReports with the options.
-func (c *reportsClient) list(ctx context.Context, opts ...client.ListOption) (*apiserverv1alpha1.IncidentReportList,
+func (c *reportsClient) list(ctx context.Context, opts ...client.ListOption) (*v1alpha1.IncidentReportList,
 	error) {
-	list := &apiserverv1alpha1.IncidentReportList{}
+	list := &v1alpha1.IncidentReportList{}
 
 	return list, c.List(ctx, list, opts...)
 }
 
 // create creates report, as kubectl create does. It returns the status code of the reply, and the created report or
 // the error.
-func (c *reportsClient) create(ctx context.Context, report *apiserverv1alpha1.IncidentReport) (int,
-	*apiserverv1alpha1.IncidentReport, error) {
+func (c *reportsClient) create(ctx context.Context, report *v1alpha1.IncidentReport) (int,
+	*v1alpha1.IncidentReport, error) {
 	result := c.group.Post().Resource("incidentreports").Body(report).Do(ctx)
 
 	var code int
 	result.StatusCode(&code)
 
-	created := &apiserverv1alpha1.IncidentReport{}
+	created := &v1alpha1.IncidentReport{}
 
 	return code, created, result.Into(created)
 }
 
-// newReport returns a report of an XID error of a GPU, as a writer sends it. The apiserver keeps its reports while its
-// pod runs, so a run of the suite must not send the body of an earlier run. The run is in a measurement, and in a
-// label, so that a list can select the reports of the run.
-func newReport(run string, xid int) *apiserverv1alpha1.IncidentReport {
-	return &apiserverv1alpha1.IncidentReport{
+// newReport returns a report of an XID error of a GPU, as a writer sends it. The apiserver keeps its reports at least
+// while its pod runs, and in MongoDB longer. Thus a run of the suite must not send the body of an earlier run. The run
+// is in a measurement, and in a label, so that a list can select the reports of the run.
+func newReport(run string, xid int) *v1alpha1.IncidentReport {
+	return &v1alpha1.IncidentReport{
 		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{runLabel: run}},
-		Spec: apiserverv1alpha1.IncidentReportSpec{
-			Impact: apiserverv1alpha1.Impact{Scope: apiserverv1alpha1.ScopeDevice, ComponentKind: "GPU", ID: "gpu-0",
+		Spec: v1alpha1.IncidentReportSpec{
+			Impact: v1alpha1.ReportImpact{Scope: v1alpha1.ReportScopeDevice, ComponentKind: "GPU", ID: "gpu-0",
 				Node: "e2e-apiserver-node"},
 			Agent:  "e2e-apiserver",
 			Reason: "GpuXidError",
-			Status: apiserverv1alpha1.IncidentStatusCritical,
-			RecoveryLadder: []apiserverv1alpha1.RecoveryStep{
-				{Scope: apiserverv1alpha1.ScopeDevice, SuggestedAction: "COMPONENT_RESET"},
-				{Scope: apiserverv1alpha1.ScopeNode, SuggestedAction: "REBOOT"}},
+			Status: v1alpha1.ReportStatusCritical,
+			RecoveryLadder: []v1alpha1.ReportRecoveryStep{
+				{Scope: v1alpha1.ReportScopeDevice, SuggestedAction: "COMPONENT_RESET"},
+				{Scope: v1alpha1.ReportScopeNode, SuggestedAction: "REBOOT"}},
 			Measurements: map[string]runtime.RawExtension{
 				"xid": {Raw: fmt.Appendf(nil, `{"@type":"type.googleapis.com/google.protobuf.Int64Value","value":"%d"}`,
 					xid)},
@@ -125,13 +125,13 @@ func newReport(run string, xid int) *apiserverv1alpha1.IncidentReport {
 }
 
 // nameOf returns the name that the apiserver gives to report: the first characters of the hash of its spec.
-func nameOf(report *apiserverv1alpha1.IncidentReport) string {
+func nameOf(report *v1alpha1.IncidentReport) string {
 	GinkgoHelper()
 
-	hash, err := apiserverv1alpha1.Hash(&report.Spec)
+	hash, err := v1alpha1.Hash(&report.Spec)
 	Expect(err).NotTo(HaveOccurred())
 
-	return hash[:apiserverv1alpha1.NameLength]
+	return hash[:v1alpha1.NameLength]
 }
 
 // apiServiceCondition returns the condition of the type of the APIService of the apiserver, or nil when it has none.

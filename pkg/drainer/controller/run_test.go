@@ -12,7 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/informers"
 )
@@ -93,7 +93,7 @@ var _ = Describe("A drain that runs", func() {
 	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreDrain_HeldFaults_DrainAndRecordSucceeded/a GPU fault evicts only the pods of its GPU and a second fault of the GPU joins
-	// The second failure of the GPU is a new reason of the impact on the GPU, as the router records it.
+	// The second failure of the GPU is a new reason of the impact on the GPU, as the incident service records it.
 	It("evicts only the pods of a failed GPU, and a second failure of the GPU joins it", func(ctx SpecContext) {
 		ruleSet := evictPolicy(ctx)
 		node := createNode(ctx, nil)

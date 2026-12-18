@@ -19,7 +19,7 @@ import (
 	testingclock "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb/mongodbtest"
@@ -32,7 +32,9 @@ import (
 //
 // The suite runs three apiservers with the options of the command. The specs of get and list read an apiserver with
 // two reports in a SQLite file. The specs of create write to a second apiserver with its own SQLite file, so the first
-// keeps its reports. The third also serves the Incidents (--serve-incidents), from MongoDB through the watch cache.
+// keeps its reports. The third also serves the Incidents (--serve-incidents), from MongoDB through the watch cache. The
+// specs of the incident service run a whole apiserver of their own, with its gRPC server. The specs of two replicas
+// run two apiservers on one database of MongoDB, with no SQLite file.
 func TestAPIServer(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "API Server Suite")
@@ -49,7 +51,7 @@ const (
 	// nobodyUser has no binding.
 	nobodyUser = "apiserver-nobody"
 	// groupVersionPath is the API group and the version of the apiserver, as a path of the API.
-	groupVersionPath = "/apis/apiserver.accelerator-health.node.x-k8s.io/v1alpha1"
+	groupVersionPath = "/apis/api.accelerator-health.node.x-k8s.io/v1alpha1"
 )
 
 var (
@@ -71,6 +73,12 @@ var (
 	incidentsServer *apiservertesting.TestServer
 	incidentsAdmin  *rest.Config
 
+	// serverKubeconfig is the kubeconfig of the user of the apiservers, and certDir holds their certificate.
+	serverKubeconfig, certDir string
+
+	// replicaSet is the MongoDB of the apiservers that keep resources in MongoDB.
+	replicaSet *mongodbtest.Server
+
 	// now is the time of the clock of the table.
 	now = time.Date(2026, time.December, 17, 12, 0, 0, 0, time.UTC)
 )
@@ -84,11 +92,12 @@ var nodeReport = &v1alpha1.IncidentReport{
 		CreationTimestamp: metav1.NewTime(now.Add(-5 * time.Minute)),
 	},
 	Spec: v1alpha1.IncidentReportSpec{
-		Impact:         v1alpha1.Impact{Scope: v1alpha1.ScopeNode, ComponentKind: "node", Name: "node-1", Node: "node-1"},
+		Impact: v1alpha1.ReportImpact{Scope: v1alpha1.ReportScopeNode, ComponentKind: "node", Name: "node-1",
+			Node: "node-1"},
 		Agent:          "health-check",
 		Reason:         "DeviceFellOffBus",
-		Status:         v1alpha1.IncidentStatusCritical,
-		RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, SuggestedAction: "REBOOT"}},
+		Status:         v1alpha1.ReportStatusCritical,
+		RecoveryLadder: []v1alpha1.ReportRecoveryStep{{Scope: v1alpha1.ReportScopeNode, SuggestedAction: "REBOOT"}},
 		Measurements: map[string]runtime.RawExtension{
 			"xid": {Raw: []byte(`{"@type":"type.googleapis.com/google.protobuf.Int64Value","value":"79"}`)},
 		},
@@ -105,11 +114,12 @@ var gpuReport = &v1alpha1.IncidentReport{
 		CreationTimestamp: metav1.NewTime(now.Add(-3 * time.Hour)),
 	},
 	Spec: v1alpha1.IncidentReportSpec{
-		Impact: v1alpha1.Impact{Scope: v1alpha1.ScopeDevice, ComponentKind: "GPU", ID: "gpu-1a2b", Node: "node-2"},
+		Impact: v1alpha1.ReportImpact{Scope: v1alpha1.ReportScopeDevice, ComponentKind: "GPU", ID: "gpu-1a2b",
+			Node: "node-2"},
 		Agent:  "gpu-health-monitor",
 		Reason: "GpuDoubleBitEccError",
-		Status: v1alpha1.IncidentStatusWarning,
-		RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeDevice,
+		Status: v1alpha1.ReportStatusWarning,
+		RecoveryLadder: []v1alpha1.ReportRecoveryStep{{Scope: v1alpha1.ReportScopeDevice,
 			SuggestedAction: "COMPONENT_RESET"}},
 	},
 }
@@ -124,10 +134,12 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(env.Stop)
 
-	certDir := GinkgoT().TempDir()
+	certDir = GinkgoT().TempDir()
 
-	kubeconfig, err := apiservertesting.AddServerUser(ctx, env, certDir)
+	serverKubeconfig, err = apiservertesting.AddServerUser(ctx, env, certDir)
 	Expect(err).NotTo(HaveOccurred())
+
+	kubeconfig := serverKubeconfig
 
 	clock := apiservertesting.Options{Clock: testingclock.NewFakePassiveClock(now)}
 
@@ -168,7 +180,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	Expect(err).NotTo(HaveOccurred())
 
 	// The MongoDB of the Incidents is the replica set of MONGODB_URI, or a container that the suite starts with docker.
-	replicaSet, err := mongodbtest.Start(ctx, mongodbtest.Options{URI: os.Getenv(mongodbtest.URIEnv)})
+	replicaSet, err = mongodbtest.Start(ctx, mongodbtest.Options{URI: os.Getenv(mongodbtest.URIEnv)})
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(replicaSet.Stop)
 
@@ -255,7 +267,7 @@ func groupClient(config *rest.Config) *rest.RESTClient {
 
 	groupConfig := rest.CopyConfig(config)
 	groupConfig.APIPath = "/apis"
-	groupConfig.GroupVersion = &v1alpha1.SchemeGroupVersion
+	groupConfig.GroupVersion = &v1alpha1.APIGroupVersion
 	groupConfig.NegotiatedSerializer = server.Codecs.WithoutConversion()
 
 	restClient, err := rest.RESTClientFor(groupConfig)

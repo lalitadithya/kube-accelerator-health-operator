@@ -17,7 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/gang"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
@@ -137,10 +137,11 @@ var _ = Describe("The preflight checks", Ordered, func() {
 	})
 
 	// NVSentinel: preflight_test.go: TestPreflightEndToEnd: webhook injected per-container inheritance config on both pods
-	// BLOCKED: The preflight webhook admits each pod unchanged (pkg/lifecycle/preflight/webhook.go:37). The chart
-	// registers no MutatingWebhookConfiguration and no Service for it. The webhook must add the checks of the Preflight
-	// rules to the pods, and the chart must register it with its CA bundle. The checks of the prototype do not inherit
-	// the environment and the volume mounts of the workload, as examples/validationtest.yaml says.
+	// BLOCKED: The preflight webhook admits each pod unchanged (pkg/lifecycle/preflight/webhook.go:39). The apiserver
+	// serves it, but the chart registers no MutatingWebhookConfiguration for it. The webhook must add the checks of the
+	// Preflight rules to the pods. The chart must register it with the CA bundle of the certificate of the apiserver.
+	// The checks of the prototype do not inherit the environment and the volume mounts of the workload, as
+	// examples/validationtest.yaml says.
 	PIt("adds the checks of the Preflight rule and the gang volume to each pod of the gang", func(ctx SpecContext) {
 		for _, name := range pods {
 			pod, err := f.GetPod(ctx, namespace, name)
@@ -153,7 +154,7 @@ var _ = Describe("The preflight checks", Ordered, func() {
 	})
 
 	// NVSentinel: preflight_test.go: TestPreflightEndToEnd: preflight init containers pass (exitCode=0)
-	// BLOCKED: The preflight webhook admits each pod unchanged (pkg/lifecycle/preflight/webhook.go:37), so the pods
+	// BLOCKED: The preflight webhook admits each pod unchanged (pkg/lifecycle/preflight/webhook.go:39), so the pods
 	// have no checks. The webhook must add the checks of the Preflight rules to the pods as init containers.
 	PIt("runs the checks to their end before the workload starts", func(ctx SpecContext) {
 		f.WaitForPodsRunning(ctx, namespace, pods)

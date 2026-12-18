@@ -56,8 +56,8 @@ var _ = Describe("The storage layer", func() {
 		Expect(err).To(HaveField("ErrStatus.Code", BeEquivalentTo(http.StatusMethodNotAllowed)))
 	})
 
-	It("reads a continue token and a list at an older revision at the recorded time of its state, and answers 410 "+
-		"for an older revision with no such time: the MongoDB driver keeps no older state", func(ctx SpecContext) {
+	It("reads a continue token and a list at an older revision at a time of its state, and answers 410 for an older "+
+		"revision whose time is gone: the MongoDB driver keeps no older state", func(ctx SpecContext) {
 		s := newStore(ctx)
 		create(ctx, s, "pod", 3)
 
@@ -81,9 +81,18 @@ var _ = Describe("The storage layer", func() {
 			exact)).To(Succeed())
 		Expect(exact.Items).To(HaveLen(3))
 
-		// A write records only a time before its commit, so the driver knows no time of the state of the revision 3.
+		// The write after the revision 3 recorded the time of its state in the document of the counter.
+		older := &example.PodList{}
+		Expect(s.GetList(ctx, "/pods/", storage.ListOptions{Recursive: true, Predicate: storage.Everything,
+			ResourceVersion: "3", ResourceVersionMatch: metav1.ResourceVersionMatchExact}, older)).To(Succeed())
+		Expect(older.Items).To(HaveLen(2))
+
+		// The document keeps the times of the last 1024 revisions: sharedTimes of the MongoDB driver. After 1024 more
+		// writes, it has no time of the revision 2, and the process recorded none.
+		create(ctx, s, "evict", 1024)
+
 		err := s.GetList(ctx, "/pods/", storage.ListOptions{Recursive: true, Predicate: storage.Everything,
-			ResourceVersion: "3", ResourceVersionMatch: metav1.ResourceVersionMatchExact}, &example.PodList{})
+			ResourceVersion: "2", ResourceVersionMatch: metav1.ResourceVersionMatchExact}, &example.PodList{})
 		Expect(apierrors.IsResourceExpired(err)).To(BeTrue(), "%v", err)
 	})
 

@@ -179,8 +179,9 @@ var _ = Describe("The Pod cache of the gang controller", func() {
 	})
 
 	// NVSentinel: preflight/pkg/controller/cache_test.go: TestManagerCacheOptionsKeepsPodCacheClusterWide
-	// The lifecycle binary watches the pods of all namespaces with TransformPod (cmd/lifecycle/app/config.go). The spec
-	// builds the same informer cache, and reads from it the pods of two namespaces.
+	// The lifecycle controller watches the pods of all namespaces with TransformPod
+	// (cmd/controller-manager/app/controllers.go). The spec builds the same informer cache, and reads from it the pods of
+	// two namespaces.
 	It("keeps the gang pods of every namespace in a cluster-wide Pod cache", func(ctx SpecContext) {
 		suffix := utilrand.String(6)
 		namespaces := []string{"team-a-" + suffix, "team-b-" + suffix}

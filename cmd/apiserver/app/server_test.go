@@ -17,8 +17,7 @@ import (
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/rest"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver"
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // The media types that the clients of the specs ask for.
@@ -29,7 +28,7 @@ const (
 	// an aggregated API server.
 	aggregatedDiscoveryMediaType = "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList"
 	// incidentReportSchema is the name of the OpenAPI schema of an IncidentReport.
-	incidentReportSchema = "io.x-k8s.node.accelerator-health.apiserver.v1alpha1.IncidentReport"
+	incidentReportSchema = "io.x-k8s.node.accelerator-health.api.v1alpha1.IncidentReport"
 )
 
 // listReports lists the reports as the user of config, with the query parameters.
@@ -70,15 +69,15 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 			groups, err := discovery.NewDiscoveryClientForConfigOrDie(admin).ServerGroups()
 			Expect(err).NotTo(HaveOccurred())
 			Expect(groups.Groups).To(ConsistOf(And(
-				HaveField("Name", apiserver.GroupName),
-				HaveField("PreferredVersion.GroupVersion", v1alpha1.SchemeGroupVersion.String()))))
+				HaveField("Name", v1alpha1.APIGroupName),
+				HaveField("PreferredVersion.GroupVersion", v1alpha1.APIGroupVersion.String()))))
 		})
 
 		It("lists incidentreports: cluster-scoped, the kind IncidentReport, the verbs create, get and list, the short "+
 			"name ir",
 			func() {
 				resources, err := discovery.NewDiscoveryClientForConfigOrDie(admin).
-					ServerResourcesForGroupVersion(v1alpha1.SchemeGroupVersion.String())
+					ServerResourcesForGroupVersion(v1alpha1.APIGroupVersion.String())
 				Expect(err).NotTo(HaveOccurred())
 				Expect(resources.APIResources).To(ConsistOf(And(
 					HaveField("Name", "incidentreports"),
@@ -96,7 +95,7 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 			groups := &apidiscoveryv2.APIGroupDiscoveryList{}
 			Expect(json.Unmarshal(body, groups)).To(Succeed())
 			Expect(groups.Items).To(ConsistOf(And(
-				HaveField("Name", apiserver.GroupName),
+				HaveField("Name", v1alpha1.APIGroupName),
 				HaveField("Versions", ConsistOf(And(
 					HaveField("Version", "v1alpha1"),
 					HaveField("Resources", ConsistOf(And(
@@ -186,7 +185,7 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 				Expect(first.Items).To(HaveLen(1))
 				Expect(first.Continue).NotTo(BeEmpty())
 
-				// The router writes a report between two pages of kubectl.
+				// The history writes a report between two pages of kubectl.
 				_, created, err := createReport(ctx, writer, newReport("node-paged-3"), nil)
 				Expect(err).NotTo(HaveOccurred())
 
@@ -221,7 +220,7 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 
 			want := nodeReport
 			Expect(report.Kind).To(Equal("IncidentReport"))
-			Expect(report.APIVersion).To(Equal(v1alpha1.SchemeGroupVersion.String()))
+			Expect(report.APIVersion).To(Equal(v1alpha1.APIGroupVersion.String()))
 			Expect(report.UID).To(Equal(want.UID))
 			Expect(report.ResourceVersion).To(Equal("2"))
 			Expect(report.Spec).To(BeComparableTo(want.Spec))
@@ -234,7 +233,7 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 				err := groupClient(admin).Get().Resource("incidentreports").Name("report-missing").Do(ctx).Error()
 				Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
 				Expect(err).To(MatchError(
-					`incidentreports.apiserver.accelerator-health.node.x-k8s.io "report-missing" not found`))
+					`incidentreports.api.accelerator-health.node.x-k8s.io "report-missing" not found`))
 			})
 
 		It("returns one row for kubectl get with a name", func(ctx SpecContext) {
@@ -307,7 +306,7 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 
 				schema := document.Components.Schemas[incidentReportSchema]
 				Expect(schema["x-kubernetes-group-version-kind"]).To(ConsistOf(map[string]any{
-					"group": apiserver.GroupName, "version": "v1alpha1", "kind": "IncidentReport"}))
+					"group": v1alpha1.APIGroupName, "version": "v1alpha1", "kind": "IncidentReport"}))
 				Expect(schema["properties"]).To(HaveKey("spec"))
 			})
 
@@ -321,7 +320,7 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 			Expect(json.Unmarshal(body, &document)).To(Succeed())
 			Expect(document.Definitions).To(HaveKey(incidentReportSchema))
 			Expect(document.Definitions[incidentReportSchema]["x-kubernetes-group-version-kind"]).To(ConsistOf(
-				map[string]any{"group": apiserver.GroupName, "version": "v1alpha1", "kind": "IncidentReport"}))
+				map[string]any{"group": v1alpha1.APIGroupName, "version": "v1alpha1", "kind": "IncidentReport"}))
 		})
 	})
 

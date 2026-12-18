@@ -1,7 +1,8 @@
 // Package convert converts the incidents of the incident gRPC API to the
-// IncidentReports of the API of the apiserver. The router uses it to send the
-// incidents to the apiserver. Each other writer of reports can use it too, so
-// that its reports get the names that the reports of the router get.
+// IncidentReports of the API of the apiserver. The history of the incident
+// service uses it to write the incidents to the storage of the reports. Each
+// other writer of reports can use it too, so that its reports get the names
+// that the reports of the history get.
 package convert
 
 import (
@@ -16,7 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 
 	// The JSON form of a google.protobuf.Any needs the type of its message.
@@ -39,8 +40,8 @@ import (
 func IncidentReportSpec(incident *incidentv1.Incident) (v1alpha1.IncidentReportSpec, error) {
 	impact := incident.GetImpact()
 	spec := v1alpha1.IncidentReportSpec{
-		Impact: v1alpha1.Impact{
-			Scope:         v1alpha1.ScopeType(impact.GetScope().String()),
+		Impact: v1alpha1.ReportImpact{
+			Scope:         v1alpha1.ReportScope(impact.GetScope().String()),
 			ComponentKind: impact.GetComponentKind(),
 			ID:            impact.GetId(),
 			Name:          impact.GetName(),
@@ -49,13 +50,13 @@ func IncidentReportSpec(incident *incidentv1.Incident) (v1alpha1.IncidentReportS
 		},
 		Agent:           incident.GetAgent(),
 		Reason:          incident.GetReason(),
-		Status:          v1alpha1.IncidentStatus(incident.GetStatus().String()),
+		Status:          v1alpha1.ReportStatus(incident.GetStatus().String()),
 		ValidationTests: slices.Clone(incident.GetValidationTests()),
 	}
 
 	for _, step := range incident.GetRecoveryLadder() {
-		spec.RecoveryLadder = append(spec.RecoveryLadder, v1alpha1.RecoveryStep{
-			Scope:           v1alpha1.ScopeType(step.GetScope().String()),
+		spec.RecoveryLadder = append(spec.RecoveryLadder, v1alpha1.ReportRecoveryStep{
+			Scope:           v1alpha1.ReportScope(step.GetScope().String()),
 			SuggestedAction: step.GetSuggestedAction(),
 		})
 	}

@@ -52,7 +52,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // firstAttempt is the name suffix of the requests of the first step of a recovery ladder, as in the design document.
@@ -75,8 +75,8 @@ func IndexValidationRequestsByNode(ctx context.Context, indexer client.FieldInde
 	return nil
 }
 
-// IncidentRequest returns the reconcile request of the Incident of a node. The router names the Incident of a node
-// after the node.
+// IncidentRequest returns the reconcile request of the Incident of a node. The incident service names the Incident of
+// a node after the node.
 func IncidentRequest(node string) reconcile.Request {
 	return reconcile.Request{NamespacedName: types.NamespacedName{Name: node}}
 }

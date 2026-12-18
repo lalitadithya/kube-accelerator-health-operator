@@ -1,6 +1,6 @@
 # The health check client of the development environment: a DaemonSet on the
 # worker nodes that reports the health-check-client/incident annotation of its
-# node to the router. It reads its own Node, so its ClusterRole gives get,
+# node to the incident gRPC API of the apiserver. It reads its own Node, so its ClusterRole gives get,
 # list and watch on the Nodes.
 apiVersion: v1
 kind: ServiceAccount
@@ -47,7 +47,7 @@ spec:
         app.kubernetes.io/name: health-check-client
     spec:
       serviceAccountName: health-check-client
-      # The worker nodes only: the router runs on the control plane node.
+      # The worker nodes only: the apiserver runs on the control plane node.
       affinity:
         nodeAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
@@ -62,7 +62,7 @@ spec:
           command:
             - /health-check-client
           args:
-            - --router-address=router.kube-accelerator-health-operator.svc:50051
+            - --address=apiserver.kube-accelerator-health-operator.svc:50051
             - --v=2
           env:
             - name: NODE_NAME

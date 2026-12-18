@@ -18,12 +18,12 @@ import (
 	"k8s.io/apiserver/pkg/storage/names"
 	"k8s.io/utils/clock"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver"
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // Resource is the group and the resource of the IncidentReports.
-var Resource = apiserver.IncidentReportsResource
+var Resource = internalversion.IncidentReportsResource
 
 // REST is the storage of the resource incidentreports. A report does not change after its create, so the resource has
 // no update, no patch and no delete. It serves no watch either, and its storage needs none. Discovery thus lists the
@@ -62,7 +62,7 @@ func NewREST(typer runtime.ObjectTyper, optsGetter generic.RESTOptionsGetter, c 
 		NewFunc:                   func() runtime.Object { return &v1alpha1.IncidentReport{} },
 		NewListFunc:               func() runtime.Object { return &v1alpha1.IncidentReportList{} },
 		DefaultQualifiedResource:  Resource,
-		SingularQualifiedResource: schema.GroupResource{Group: apiserver.GroupName, Resource: "incidentreport"},
+		SingularQualifiedResource: schema.GroupResource{Group: v1alpha1.APIGroupName, Resource: "incidentreport"},
 		CreateStrategy:            s,
 		DeleteStrategy:            s,
 		TableConvertor:            r,

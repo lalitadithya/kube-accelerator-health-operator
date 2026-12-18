@@ -34,13 +34,14 @@ spec:
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command:
-            - /drainer
+            - /controller-manager
           args:
+            - --controller=drainer
             - --metrics-bind-address=:{{ .Values.drainer.metricsPort }}
             - --health-probe-bind-address=:{{ .Values.drainer.healthPort }}
             - --leader-elect-resource-namespace={{ .Release.Namespace }}
             - --v={{ .Values.drainer.logLevel }}
-            {{- if .Values.apiserver.incidents.enabled }}
+            {{- if include "kube-accelerator-health-operator.incidentsInAPIServer" . }}
             # The Incidents of the apiserver, in place of the CRD.
             - --incidents-from-apiserver
             {{- end }}

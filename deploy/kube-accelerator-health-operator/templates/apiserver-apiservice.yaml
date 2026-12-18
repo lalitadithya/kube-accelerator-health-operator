@@ -1,5 +1,5 @@
 # The APIService tells the kube-apiserver to send the requests of the API group
-# apiserver.accelerator-health.node.x-k8s.io/v1alpha1 to the Service of the
+# api.accelerator-health.node.x-k8s.io/v1alpha1 to the Service of the
 # apiserver. It claims the whole group and version, and its name comes from
 # them, so only one release in a cluster can have it. The version priority is
 # the one of metrics-server. The group priority is above the CRD groups when
@@ -7,13 +7,13 @@
 apiVersion: apiregistration.k8s.io/v1
 kind: APIService
 metadata:
-  name: v1alpha1.apiserver.accelerator-health.node.x-k8s.io
+  name: v1alpha1.api.accelerator-health.node.x-k8s.io
   labels:
     {{- include "kube-accelerator-health-operator.apiserver.labels" . | nindent 4 }}
 spec:
-  group: apiserver.accelerator-health.node.x-k8s.io
+  group: api.accelerator-health.node.x-k8s.io
   version: v1alpha1
-  {{- if .Values.apiserver.incidents.enabled }}
+  {{- if include "kube-accelerator-health-operator.incidentsInAPIServer" . }}
   # The apiserver serves the Incidents. The CRD of the Incidents stays, so two
   # groups have the resource incidents.
   # kubectl (client-go restmapper.NewDiscoveryRESTMapper) ranks the groups of

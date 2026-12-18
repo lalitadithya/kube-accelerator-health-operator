@@ -4,7 +4,8 @@
 //
 // One transaction does each write, and it increments the counter first. Two writes conflict on the counter, so the
 // revisions are dense, in commit order. A change stream on <resource>_objects feeds the watch. A read at an older
-// revision and the start of a watch use recorded cluster times, with the rule of clusterTimes.
+// revision and the start of a watch use recorded cluster times, with the rule of clusterTimes. The document of the
+// counter also keeps the cluster times of the last revisions for each process: see sharedTimes.
 package mongodb
 
 import (
@@ -12,6 +13,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 	"sync"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -38,6 +40,15 @@ const MaxValueSize = 3 << 19
 // revisionID is the ID of the document of the counter in <resource>_meta.
 const revisionID = "revision"
 
+// sharedTimes is the number of the last revisions whose cluster times the document of the counter keeps.
+//
+// The transaction of a write reads the counter at the time of its snapshot, before it increments the counter. Two
+// writes conflict on the counter, so no other write commits between that time and the commit. Thus the state at that
+// time is exactly the revision before the write. The transaction records that pair in the slot of the revision in the
+// document: the revision modulo sharedTimes. Each process can then read the state of each of the last sharedTimes
+// revisions, while MongoDB keeps its snapshot. For example, a replica continues a list that another replica started.
+const sharedTimes = 1024
+
 // The fields of the documents.
 const (
 	fieldID        = "_id"
@@ -45,6 +56,8 @@ const (
 	fieldRev       = "rev"
 	fieldCreateRev = "createRev"
 	fieldDeleted   = "deleted"
+	fieldTimes     = "times"
+	fieldAt        = "at"
 )
 
 // The suffixes of the names of the collections of a resource.
@@ -95,6 +108,10 @@ type Driver struct {
 
 	// times are the cluster times of the last revisions that the driver saw. A watch starts its change stream there.
 	times clusterTimes
+
+	// shared is the number of the slots of the cluster times in the document of the counter: sharedTimes. A spec
+	// sets fewer.
+	shared int64
 }
 
 var (
@@ -135,9 +152,29 @@ func document(id string, value []byte, revision, created int64, deleted bool) bs
 	return doc
 }
 
-// counterDocument is the document of the counter in <resource>_meta.
+// counterDocument is the document of the counter in <resource>_meta. The reads of the value leave out the times.
 type counterDocument struct {
 	Value int64 `bson:"value"`
+}
+
+// timesDocument is the document of the counter in <resource>_meta, with the slots of the cluster times that a read
+// asks for. The name of a slot is its number in decimal.
+type timesDocument struct {
+	Times map[string]sharedTime `bson:"times"`
+}
+
+// sharedTime is a slot of the document of the counter: the cluster time of the state of exactly a revision.
+type sharedTime struct {
+	Rev int64          `bson:"rev"`
+	At  bson.Timestamp `bson:"at"`
+}
+
+// counterValue is the projection of a read of the value of the counter.
+var counterValue = bson.D{{Key: fieldValue, Value: 1}}
+
+// timeSlot returns the field of the slot of revision in the document of the counter, such as times.17.
+func (d *Driver) timeSlot(revision int64) string {
+	return fmt.Sprintf("%s.%d", fieldTimes, revision%d.shared)
 }
 
 // encodeKey returns the key as the ID of its document: the bytes of the key in lowercase hex. MongoDB compares strings
@@ -193,6 +230,7 @@ func Open(ctx context.Context, client *mongo.Client, database, resource string) 
 		objects: db.Collection(resource + objectsSuffix),
 		counter: db.Collection(resource+metaSuffix,
 			options.Collection().SetReadConcern(readconcern.Linearizable())),
+		shared: sharedTimes,
 	}
 
 	if err := d.bootstrap(ctx, db, resource); err != nil {
@@ -252,7 +290,8 @@ func (d *Driver) snapshot(ctx context.Context, at *bson.Timestamp, fn func(ctx c
 // readCounter returns the value of the counter in a collection of meta.
 func readCounter(ctx context.Context, collection *mongo.Collection) (int64, error) {
 	var document counterDocument
-	if err := collection.FindOne(ctx, bson.D{{Key: fieldID, Value: revisionID}}).Decode(&document); err != nil {
+	if err := collection.FindOne(ctx, bson.D{{Key: fieldID, Value: revisionID}},
+		options.FindOne().SetProjection(counterValue)).Decode(&document); err != nil {
 		if errors.Is(err, mongo.ErrNoDocuments) {
 			return 0, fmt.Errorf("the collection %s has no counter: open the storage again", collection.Name())
 		}
@@ -312,7 +351,8 @@ var transactionOptions = options.Transaction().SetReadConcern(readconcern.Snapsh
 // again after a conflict with a transaction of another process.
 //
 // The driver records the time of the snapshot of the transaction for the revision of the write. That time is before
-// the commit, so a watch from the revision can start there.
+// the commit, so a watch from the revision can start there. The transaction also writes that time to the document of
+// the counter, for the revision before the write: see sharedTimes.
 func (d *Driver) Write(ctx context.Context, key string, value []byte, expected int64) (int64, error) {
 	if expected == 0 && value == nil {
 		return 0, errors.New("a create needs a value")
@@ -360,13 +400,18 @@ func (d *Driver) write(ctx context.Context, id string, value []byte, expected in
 	var counter counterDocument
 	if err := d.meta.FindOneAndUpdate(ctx, bson.D{{Key: fieldID, Value: revisionID}},
 		bson.D{{Key: "$inc", Value: bson.D{{Key: fieldValue, Value: int64(1)}}}},
-		options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&counter); err != nil {
+		options.FindOneAndUpdate().SetReturnDocument(options.After).SetProjection(counterValue)).
+		Decode(&counter); err != nil {
 		return written{}, fmt.Errorf("failed to increment the counter of the revisions: %w", err)
 	}
 
 	w := written{revision: counter.Value}
 	if session := mongo.SessionFromContext(ctx); session != nil && session.OperationTime() != nil {
 		w.from = *session.OperationTime()
+	}
+
+	if err := d.shareTime(ctx, w.revision-1, w.from); err != nil {
+		return written{}, err
 	}
 
 	var err error
@@ -377,6 +422,40 @@ func (d *Driver) write(ctx context.Context, id string, value []byte, expected in
 	}
 
 	return w, err
+}
+
+// shareTime writes the cluster time of the state of revision to its slot in the document of the counter. The
+// transaction of the write after revision calls it. It writes nothing for no time.
+func (d *Driver) shareTime(ctx context.Context, revision int64, at bson.Timestamp) error {
+	if at.IsZero() {
+		return nil
+	}
+
+	slot := bson.D{{Key: fieldRev, Value: revision}, {Key: fieldAt, Value: at}}
+	if _, err := d.meta.UpdateOne(ctx, bson.D{{Key: fieldID, Value: revisionID}},
+		bson.D{{Key: "$set", Value: bson.D{{Key: d.timeSlot(revision), Value: slot}}}}); err != nil {
+		return fmt.Errorf("failed to record the cluster time of the revision %d: %w", revision, err)
+	}
+
+	return nil
+}
+
+// sharedTimeOf returns the cluster time of the state of revision from the document of the counter, and reports
+// whether the document has it. The slot of revision can hold a later revision, or nothing.
+func (d *Driver) sharedTimeOf(ctx context.Context, revision int64) (bson.Timestamp, bool, error) {
+	var document timesDocument
+	if err := d.meta.FindOne(ctx, bson.D{{Key: fieldID, Value: revisionID}},
+		options.FindOne().SetProjection(bson.D{{Key: d.timeSlot(revision), Value: 1}})).Decode(&document); err != nil {
+		return bson.Timestamp{}, false, fmt.Errorf("failed to read the cluster time of the revision %d: %w", revision,
+			err)
+	}
+
+	slot, ok := document.Times[strconv.FormatInt(revision%d.shared, 10)]
+	if !ok || slot.Rev != revision {
+		return bson.Timestamp{}, false, nil
+	}
+
+	return slot.At, true, nil
 }
 
 // create inserts the entry of a new key. A duplicate key tells that the key has an entry.

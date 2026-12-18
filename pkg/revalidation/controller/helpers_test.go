@@ -20,7 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/revalidation/requests"
@@ -136,7 +136,7 @@ func refusedWritesClient() client.Client {
 	return c
 }
 
-// startManager runs the revalidation controller with policies in a manager, as the revalidation binary does, and stops
+// startManager runs the revalidation controller with policies in a manager, as the controller-manager does, and stops
 // it after the spec.
 func startManager(policies *pipelinepolicy.Policies) {
 	mgr, err := ctrl.NewManager(env.Config, env.ManagerOptions())
@@ -174,8 +174,8 @@ func createNode(ctx context.Context, name string, nodeLabels map[string]string) 
 	return node
 }
 
-// createIncident creates the Incident of the node named name with entries, as the router does. It deletes the Incident
-// and its request after the spec, because envtest runs no garbage collector.
+// createIncident creates the Incident of the node named name with entries, as the incident service does. It deletes
+// the Incident and its request after the spec, because envtest runs no garbage collector.
 func createIncident(ctx context.Context, name string, entries ...v1alpha1.IncidentEntry) *v1alpha1.Incident {
 	incident := &v1alpha1.Incident{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
@@ -243,14 +243,15 @@ func resolved(entry v1alpha1.IncidentEntry) v1alpha1.IncidentEntry {
 	return entry
 }
 
-// setEntries writes the failures of the Incident named name, as the router does: the Incident gets a new generation.
+// setEntries writes the failures of the Incident named name, as the incident service does: the Incident gets a new
+// generation.
 func setEntries(ctx context.Context, name string, entries ...v1alpha1.IncidentEntry) {
 	incident := getIncident(ctx, name)
 	incident.Spec.Incidents = entries
 	Expect(env.Client.Update(ctx, incident)).To(Succeed())
 }
 
-// resolveAll resolves every failure of the Incident named name, as the router does when the failures recover.
+// resolveAll resolves every failure of the Incident named name, as the incident service does when the failures recover.
 func resolveAll(ctx context.Context, name string) {
 	incident := getIncident(ctx, name)
 	for i := range incident.Spec.Incidents {

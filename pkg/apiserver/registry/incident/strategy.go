@@ -11,8 +11,7 @@ import (
 	"k8s.io/apiserver/pkg/storage/names"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
-	pipelinev1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // strategy is the strategy of the resource incidents: the strategy of a custom resource with a status subresource,
@@ -40,21 +39,21 @@ func (strategy) NamespaceScoped() bool {
 // GetResetFields implements rest.ResetFieldsStrategy: a write of the resource does not own the status.
 func (strategy) GetResetFields() map[fieldpath.APIVersion]*fieldpath.Set {
 	return map[fieldpath.APIVersion]*fieldpath.Set{
-		fieldpath.APIVersion(v1alpha1.SchemeGroupVersion.String()): fieldpath.NewSet(fieldpath.MakePathOrDie("status")),
+		fieldpath.APIVersion(v1alpha1.APIGroupVersion.String()): fieldpath.NewSet(fieldpath.MakePathOrDie("status")),
 	}
 }
 
 // PrepareForCreate implements rest.RESTCreateStrategy. A create cannot set the status, and the generation starts at 1.
 func (strategy) PrepareForCreate(_ context.Context, obj runtime.Object) {
-	incident := obj.(*pipelinev1alpha1.Incident)
-	incident.Status = pipelinev1alpha1.IncidentStatus{}
+	incident := obj.(*v1alpha1.Incident)
+	incident.Status = v1alpha1.IncidentStatus{}
 	incident.Generation = 1
 }
 
 // PrepareForUpdate implements rest.RESTUpdateStrategy. An update keeps the status, and a change of the spec
 // increments the generation.
 func (strategy) PrepareForUpdate(_ context.Context, obj, old runtime.Object) {
-	incident, previous := obj.(*pipelinev1alpha1.Incident), old.(*pipelinev1alpha1.Incident)
+	incident, previous := obj.(*v1alpha1.Incident), old.(*v1alpha1.Incident)
 	previous.Status.DeepCopyInto(&incident.Status)
 
 	if !apiequality.Semantic.DeepEqual(incident.Spec, previous.Spec) {
@@ -66,7 +65,7 @@ func (strategy) PrepareForUpdate(_ context.Context, obj, old runtime.Object) {
 // resource. The generic registry checks the other metadata. The apiserver does not check the OpenAPI schema of the CRD
 // yet.
 func (strategy) Validate(_ context.Context, obj runtime.Object) field.ErrorList {
-	return validation.ValidateObjectMetaAccessor(&obj.(*pipelinev1alpha1.Incident).ObjectMeta, false,
+	return validation.ValidateObjectMetaAccessor(&obj.(*v1alpha1.Incident).ObjectMeta, false,
 		validation.NameIsDNSSubdomain, field.NewPath("metadata"))
 }
 
@@ -93,7 +92,7 @@ func (strategy) AllowUnconditionalUpdate(context.Context) bool {
 // ValidateUpdate implements rest.RESTUpdateStrategy. It checks only the rule of the CRD that the nodeUID does not
 // change, with the message of the rule.
 func (strategy) ValidateUpdate(_ context.Context, obj, old runtime.Object) field.ErrorList {
-	incident, previous := obj.(*pipelinev1alpha1.Incident), old.(*pipelinev1alpha1.Incident)
+	incident, previous := obj.(*v1alpha1.Incident), old.(*v1alpha1.Incident)
 	if previous.Spec.NodeUID != "" && incident.Spec.NodeUID != previous.Spec.NodeUID {
 		return field.ErrorList{field.Invalid(field.NewPath("spec"), incident.Spec, "nodeUID is immutable")}
 	}
@@ -116,7 +115,7 @@ type statusStrategy struct {
 // GetResetFields implements rest.ResetFieldsStrategy: a write of the status does not own the metadata or the spec.
 func (statusStrategy) GetResetFields() map[fieldpath.APIVersion]*fieldpath.Set {
 	return map[fieldpath.APIVersion]*fieldpath.Set{
-		fieldpath.APIVersion(v1alpha1.SchemeGroupVersion.String()): fieldpath.NewSet(
+		fieldpath.APIVersion(v1alpha1.APIGroupVersion.String()): fieldpath.NewSet(
 			fieldpath.MakePathOrDie("metadata"), fieldpath.MakePathOrDie("spec")),
 	}
 }
@@ -124,10 +123,10 @@ func (statusStrategy) GetResetFields() map[fieldpath.APIVersion]*fieldpath.Set {
 // PrepareForUpdate implements rest.RESTUpdateStrategy. The update keeps the stored Incident, with the new status and
 // the new managed fields.
 func (statusStrategy) PrepareForUpdate(_ context.Context, obj, old runtime.Object) {
-	incident := obj.(*pipelinev1alpha1.Incident)
+	incident := obj.(*v1alpha1.Incident)
 	status, managedFields := incident.Status, incident.ManagedFields
 
-	old.(*pipelinev1alpha1.Incident).DeepCopyInto(incident)
+	old.(*v1alpha1.Incident).DeepCopyInto(incident)
 	incident.Status, incident.ManagedFields = status, managedFields
 }
 

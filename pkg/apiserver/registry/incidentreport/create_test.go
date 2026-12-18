@@ -14,8 +14,8 @@ import (
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/apiserver/pkg/registry/rest"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver"
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // requestContext returns the context of a request of the server for a cluster-scoped resource: the namespace of the
@@ -151,7 +151,7 @@ var _ = Describe("A create of an IncidentReport", func() {
 		var status apierrors.APIStatus
 		Expect(errors.As(err, &status)).To(BeTrue())
 		Expect(status.Status().Details).To(And(
-			HaveField("Group", apiserver.GroupName),
+			HaveField("Group", v1alpha1.APIGroupName),
 			HaveField("Kind", "IncidentReport"),
 			HaveField("Causes", ConsistOf(HaveField("Field", "spec.agent"), HaveField("Field", "spec.status")))))
 		expectNoReport(storage)
@@ -212,7 +212,7 @@ var _ = Describe("A create of an IncidentReport", func() {
 	// storage, as in the generic registry of k8s.io/apiserver.
 	It("returns the error of the admission, and writes nothing", func() {
 		storage := newStorage()
-		denied := apierrors.NewForbidden(apiserver.IncidentReportsResource, "", errors.New("denied by a policy"))
+		denied := apierrors.NewForbidden(internalversion.IncidentReportsResource, "", errors.New("denied by a policy"))
 
 		_, err := storage.Create(requestContext(), newReport("node-1"), func(context.Context, runtime.Object) error {
 			return denied

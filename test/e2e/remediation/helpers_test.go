@@ -14,7 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
@@ -122,7 +122,7 @@ func waitForQuarantine(ctx context.Context, node string) {
 	Expect(condition.Message).To(ContainSubstring(quarantineRuleSet))
 }
 
-// waitForRelease waits until the TTL controller of the router deletes the Incident of the node after the release. It
+// waitForRelease waits until the TTL controller deletes the Incident of the node after the release. It
 // returns the last version of the Incident from states. The quarantine released the node: the condition
 // Quarantined is False with the reason Unquarantined. The release removes the cordon and the taint before it records
 // the condition.

@@ -11,7 +11,7 @@ import (
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // checkPreconditions is step 1. It reports whether the pass goes on to step 2, and whether the Incident must hold the
@@ -22,7 +22,7 @@ import (
 // The finalizer comes in a pass of its own, before any change of the Node, when a failure is open or a quarantine
 // holds. So the deletion of the Incident leaves no quarantine on the Node. The finalizer goes when no quarantine holds,
 // and no failure is open or the Node is gone. A quarantine that holds keeps its finalizer while its Node is gone. The
-// TTL controller of the router then deletes the Incident, and the pass of the deletion removes the finalizer.
+// TTL controller then deletes the Incident, and the pass of the deletion removes the finalizer.
 func (r *Reconciler) checkPreconditions(ctx context.Context, incident *v1alpha1.Incident) (proceed, finalizer bool,
 	err error) {
 	finalizer = controllerutil.ContainsFinalizer(incident, v1alpha1.QuarantineFinalizer)
@@ -40,7 +40,7 @@ func (r *Reconciler) checkPreconditions(ctx context.Context, incident *v1alpha1.
 	switch {
 	case node == nil && holds:
 		klog.FromContext(ctx).V(2).Info("Skipped the pass: a prerequisite is not met", "node", incident.Name, "why",
-			"the Node of the quarantine is gone: the TTL controller of the router deletes the Incident")
+			"the Node of the quarantine is gone: the TTL controller deletes the Incident")
 
 		return false, finalizer, nil
 	case node == nil, !holds && !hasOpenFailure(incident):

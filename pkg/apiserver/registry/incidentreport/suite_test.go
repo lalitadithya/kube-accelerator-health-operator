@@ -15,8 +15,8 @@ import (
 	"k8s.io/apiserver/pkg/storage/storagebackend"
 	testingclock "k8s.io/utils/clock/testing"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/install"
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion/install"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/sqlite"
 )
 
@@ -44,7 +44,7 @@ func newStorage(reports ...*v1alpha1.IncidentReport) *REST {
 	storage, err := NewREST(scheme, generic.RESTOptions{
 		StorageConfig: &storagebackend.ConfigForResource{
 			Config: storagebackend.Config{
-				Codec: serializer.NewCodecFactory(scheme).LegacyCodec(v1alpha1.SchemeGroupVersion)},
+				Codec: serializer.NewCodecFactory(scheme).LegacyCodec(v1alpha1.APIGroupVersion)},
 			GroupResource: Resource,
 		},
 		Decorator:      sqlite.NewDecorator(filepath.Join(GinkgoT().TempDir(), "incidentreports.db")),
@@ -70,11 +70,12 @@ func nodeFailure(name, node string, age time.Duration) *v1alpha1.IncidentReport 
 	return &v1alpha1.IncidentReport{
 		ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: metav1.NewTime(now.Add(-age))},
 		Spec: v1alpha1.IncidentReportSpec{
-			Impact:         v1alpha1.Impact{Scope: v1alpha1.ScopeNode, ComponentKind: "node", Name: node, Node: node},
+			Impact: v1alpha1.ReportImpact{Scope: v1alpha1.ReportScopeNode, ComponentKind: "node", Name: node,
+				Node: node},
 			Agent:          "health-check",
 			Reason:         "DeviceFellOffBus",
-			Status:         v1alpha1.IncidentStatusCritical,
-			RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, SuggestedAction: "REBOOT"}},
+			Status:         v1alpha1.ReportStatusCritical,
+			RecoveryLadder: []v1alpha1.ReportRecoveryStep{{Scope: v1alpha1.ReportScopeNode, SuggestedAction: "REBOOT"}},
 		},
 	}
 }
@@ -86,12 +87,13 @@ func gpuFailure(name, node, gpu string, age time.Duration) *v1alpha1.IncidentRep
 	return &v1alpha1.IncidentReport{
 		ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: metav1.NewTime(now.Add(-age))},
 		Spec: v1alpha1.IncidentReportSpec{
-			Impact: v1alpha1.Impact{Scope: v1alpha1.ScopeDevice, ComponentKind: "GPU", ID: gpu, Node: node},
+			Impact: v1alpha1.ReportImpact{Scope: v1alpha1.ReportScopeDevice, ComponentKind: "GPU", ID: gpu, Node: node},
 			Agent:  "gpu-health-monitor",
 			Reason: "GpuDoubleBitEccError",
-			Status: v1alpha1.IncidentStatusCritical,
-			RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeDevice, SuggestedAction: "COMPONENT_RESET"},
-				{Scope: v1alpha1.ScopeNode, SuggestedAction: "REBOOT"}},
+			Status: v1alpha1.ReportStatusCritical,
+			RecoveryLadder: []v1alpha1.ReportRecoveryStep{
+				{Scope: v1alpha1.ReportScopeDevice, SuggestedAction: "COMPONENT_RESET"},
+				{Scope: v1alpha1.ReportScopeNode, SuggestedAction: "REBOOT"}},
 		},
 	}
 }

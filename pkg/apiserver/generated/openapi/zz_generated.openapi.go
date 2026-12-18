@@ -6,8 +6,7 @@
 package openapi
 
 import (
-	v1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
-	apisv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	v1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	resource "k8s.io/apimachinery/pkg/api/resource"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	runtime "k8s.io/apimachinery/pkg/runtime"
@@ -18,411 +17,131 @@ import (
 
 func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenAPIDefinition {
 	return map[string]common.OpenAPIDefinition{
-		v1alpha1.Impact{}.OpenAPIModelName():                       schema_kube_accelerator_health_operator_apis_apiserver_v1alpha1_Impact(ref),
-		v1alpha1.IncidentReport{}.OpenAPIModelName():               schema_kube_accelerator_health_operator_apis_apiserver_v1alpha1_IncidentReport(ref),
-		v1alpha1.IncidentReportList{}.OpenAPIModelName():           schema_kube_accelerator_health_operator_apis_apiserver_v1alpha1_IncidentReportList(ref),
-		v1alpha1.IncidentReportSpec{}.OpenAPIModelName():           schema_kube_accelerator_health_operator_apis_apiserver_v1alpha1_IncidentReportSpec(ref),
-		v1alpha1.RecoveryStep{}.OpenAPIModelName():                 schema_kube_accelerator_health_operator_apis_apiserver_v1alpha1_RecoveryStep(ref),
-		apisv1alpha1.AppliedLabel{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_AppliedLabel(ref),
-		apisv1alpha1.AppliedTaint{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_AppliedTaint(ref),
-		apisv1alpha1.AttemptStatus{}.OpenAPIModelName():            schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_AttemptStatus(ref),
-		apisv1alpha1.CircuitBreaker{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_CircuitBreaker(ref),
-		apisv1alpha1.ConditionMatch{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_ConditionMatch(ref),
-		apisv1alpha1.Cordon{}.OpenAPIModelName():                   schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Cordon(ref),
-		apisv1alpha1.DrainRequest{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_DrainRequest(ref),
-		apisv1alpha1.DrainRequestList{}.OpenAPIModelName():         schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_DrainRequestList(ref),
-		apisv1alpha1.DrainRequestSpec{}.OpenAPIModelName():         schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_DrainRequestSpec(ref),
-		apisv1alpha1.DrainRequestStatus{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_DrainRequestStatus(ref),
-		apisv1alpha1.DrainSection{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_DrainSection(ref),
-		apisv1alpha1.DrainStatus{}.OpenAPIModelName():              schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_DrainStatus(ref),
-		apisv1alpha1.EntityImpacted{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_EntityImpacted(ref),
-		apisv1alpha1.EntitySelector{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_EntitySelector(ref),
-		apisv1alpha1.GangDiscovery{}.OpenAPIModelName():            schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_GangDiscovery(ref),
-		apisv1alpha1.GateTaint{}.OpenAPIModelName():                schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_GateTaint(ref),
-		apisv1alpha1.GroupVersionResource{}.OpenAPIModelName():     schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_GroupVersionResource(ref),
-		apisv1alpha1.Impact{}.OpenAPIModelName():                   schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Impact(ref),
-		apisv1alpha1.Incident{}.OpenAPIModelName():                 schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Incident(ref),
-		apisv1alpha1.IncidentEntry{}.OpenAPIModelName():            schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_IncidentEntry(ref),
-		apisv1alpha1.IncidentList{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_IncidentList(ref),
-		apisv1alpha1.IncidentSpec{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_IncidentSpec(ref),
-		apisv1alpha1.IncidentStatus{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_IncidentStatus(ref),
-		apisv1alpha1.LifecyclePolicy{}.OpenAPIModelName():          schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_LifecyclePolicy(ref),
-		apisv1alpha1.LifecyclePolicyList{}.OpenAPIModelName():      schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_LifecyclePolicyList(ref),
-		apisv1alpha1.LifecyclePolicySpec{}.OpenAPIModelName():      schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_LifecyclePolicySpec(ref),
-		apisv1alpha1.LifecycleRule{}.OpenAPIModelName():            schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_LifecycleRule(ref),
-		apisv1alpha1.Match{}.OpenAPIModelName():                    schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Match(ref),
-		apisv1alpha1.PipelinePolicy{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_PipelinePolicy(ref),
-		apisv1alpha1.PipelinePolicyList{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_PipelinePolicyList(ref),
-		apisv1alpha1.PipelinePolicySpec{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_PipelinePolicySpec(ref),
-		apisv1alpha1.PipelineRule{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_PipelineRule(ref),
-		apisv1alpha1.PodPolicy{}.OpenAPIModelName():                schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_PodPolicy(ref),
-		apisv1alpha1.PolicyStatus{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_PolicyStatus(ref),
-		apisv1alpha1.QuarantineLabel{}.OpenAPIModelName():          schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_QuarantineLabel(ref),
-		apisv1alpha1.QuarantineSection{}.OpenAPIModelName():        schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_QuarantineSection(ref),
-		apisv1alpha1.QuarantineStatus{}.OpenAPIModelName():         schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_QuarantineStatus(ref),
-		apisv1alpha1.ReadinessCriterion{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_ReadinessCriterion(ref),
-		apisv1alpha1.RecoveryStep{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_RecoveryStep(ref),
-		apisv1alpha1.RemediationRequest{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_RemediationRequest(ref),
-		apisv1alpha1.RemediationRequestList{}.OpenAPIModelName():   schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_RemediationRequestList(ref),
-		apisv1alpha1.RemediationRequestSpec{}.OpenAPIModelName():   schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_RemediationRequestSpec(ref),
-		apisv1alpha1.RemediationRequestStatus{}.OpenAPIModelName(): schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_RemediationRequestStatus(ref),
-		apisv1alpha1.RemediationSection{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_RemediationSection(ref),
-		apisv1alpha1.RemediationStatus{}.OpenAPIModelName():        schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_RemediationStatus(ref),
-		apisv1alpha1.RevalidationSection{}.OpenAPIModelName():      schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_RevalidationSection(ref),
-		apisv1alpha1.RevalidationStatus{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_RevalidationStatus(ref),
-		apisv1alpha1.Rule{}.OpenAPIModelName():                     schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Rule(ref),
-		apisv1alpha1.SchedulingGate{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_SchedulingGate(ref),
-		apisv1alpha1.SkippedStatus{}.OpenAPIModelName():            schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_SkippedStatus(ref),
-		apisv1alpha1.TestGroupStatus{}.OpenAPIModelName():          schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_TestGroupStatus(ref),
-		apisv1alpha1.ValidationRequest{}.OpenAPIModelName():        schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_ValidationRequest(ref),
-		apisv1alpha1.ValidationRequestList{}.OpenAPIModelName():    schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_ValidationRequestList(ref),
-		apisv1alpha1.ValidationRequestSpec{}.OpenAPIModelName():    schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_ValidationRequestSpec(ref),
-		apisv1alpha1.ValidationRequestStatus{}.OpenAPIModelName():  schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_ValidationRequestStatus(ref),
-		apisv1alpha1.ValidationResult{}.OpenAPIModelName():         schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_ValidationResult(ref),
-		apisv1alpha1.ValidationTarget{}.OpenAPIModelName():         schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_ValidationTarget(ref),
-		apisv1alpha1.ValidationTest{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_ValidationTest(ref),
-		apisv1alpha1.ValidationTestList{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_ValidationTestList(ref),
-		apisv1alpha1.ValidationTestReference{}.OpenAPIModelName():  schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_ValidationTestReference(ref),
-		apisv1alpha1.ValidationTestSpec{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_ValidationTestSpec(ref),
-		resource.Quantity{}.OpenAPIModelName():                     schema_apimachinery_pkg_api_resource_Quantity(ref),
-		v1.APIGroup{}.OpenAPIModelName():                           schema_pkg_apis_meta_v1_APIGroup(ref),
-		v1.APIGroupList{}.OpenAPIModelName():                       schema_pkg_apis_meta_v1_APIGroupList(ref),
-		v1.APIResource{}.OpenAPIModelName():                        schema_pkg_apis_meta_v1_APIResource(ref),
-		v1.APIResourceList{}.OpenAPIModelName():                    schema_pkg_apis_meta_v1_APIResourceList(ref),
-		v1.APIVersions{}.OpenAPIModelName():                        schema_pkg_apis_meta_v1_APIVersions(ref),
-		v1.ApplyOptions{}.OpenAPIModelName():                       schema_pkg_apis_meta_v1_ApplyOptions(ref),
-		v1.Condition{}.OpenAPIModelName():                          schema_pkg_apis_meta_v1_Condition(ref),
-		v1.CreateOptions{}.OpenAPIModelName():                      schema_pkg_apis_meta_v1_CreateOptions(ref),
-		v1.DeleteOptions{}.OpenAPIModelName():                      schema_pkg_apis_meta_v1_DeleteOptions(ref),
-		v1.Duration{}.OpenAPIModelName():                           schema_pkg_apis_meta_v1_Duration(ref),
-		v1.FieldSelectorRequirement{}.OpenAPIModelName():           schema_pkg_apis_meta_v1_FieldSelectorRequirement(ref),
-		v1.FieldsV1{}.OpenAPIModelName():                           schema_pkg_apis_meta_v1_FieldsV1(ref),
-		v1.GetOptions{}.OpenAPIModelName():                         schema_pkg_apis_meta_v1_GetOptions(ref),
-		v1.GroupKind{}.OpenAPIModelName():                          schema_pkg_apis_meta_v1_GroupKind(ref),
-		v1.GroupResource{}.OpenAPIModelName():                      schema_pkg_apis_meta_v1_GroupResource(ref),
-		v1.GroupVersion{}.OpenAPIModelName():                       schema_pkg_apis_meta_v1_GroupVersion(ref),
-		v1.GroupVersionForDiscovery{}.OpenAPIModelName():           schema_pkg_apis_meta_v1_GroupVersionForDiscovery(ref),
-		v1.GroupVersionKind{}.OpenAPIModelName():                   schema_pkg_apis_meta_v1_GroupVersionKind(ref),
-		v1.GroupVersionResource{}.OpenAPIModelName():               schema_pkg_apis_meta_v1_GroupVersionResource(ref),
-		v1.InternalEvent{}.OpenAPIModelName():                      schema_pkg_apis_meta_v1_InternalEvent(ref),
-		v1.LabelSelector{}.OpenAPIModelName():                      schema_pkg_apis_meta_v1_LabelSelector(ref),
-		v1.LabelSelectorRequirement{}.OpenAPIModelName():           schema_pkg_apis_meta_v1_LabelSelectorRequirement(ref),
-		v1.List{}.OpenAPIModelName():                               schema_pkg_apis_meta_v1_List(ref),
-		v1.ListMeta{}.OpenAPIModelName():                           schema_pkg_apis_meta_v1_ListMeta(ref),
-		v1.ListOptions{}.OpenAPIModelName():                        schema_pkg_apis_meta_v1_ListOptions(ref),
-		v1.ManagedFieldsEntry{}.OpenAPIModelName():                 schema_pkg_apis_meta_v1_ManagedFieldsEntry(ref),
-		v1.MicroTime{}.OpenAPIModelName():                          schema_pkg_apis_meta_v1_MicroTime(ref),
-		v1.ObjectMeta{}.OpenAPIModelName():                         schema_pkg_apis_meta_v1_ObjectMeta(ref),
-		v1.OwnerReference{}.OpenAPIModelName():                     schema_pkg_apis_meta_v1_OwnerReference(ref),
-		v1.PartialObjectMetadata{}.OpenAPIModelName():              schema_pkg_apis_meta_v1_PartialObjectMetadata(ref),
-		v1.PartialObjectMetadataList{}.OpenAPIModelName():          schema_pkg_apis_meta_v1_PartialObjectMetadataList(ref),
-		v1.Patch{}.OpenAPIModelName():                              schema_pkg_apis_meta_v1_Patch(ref),
-		v1.PatchOptions{}.OpenAPIModelName():                       schema_pkg_apis_meta_v1_PatchOptions(ref),
-		v1.Preconditions{}.OpenAPIModelName():                      schema_pkg_apis_meta_v1_Preconditions(ref),
-		v1.RootPaths{}.OpenAPIModelName():                          schema_pkg_apis_meta_v1_RootPaths(ref),
-		v1.ServerAddressByClientCIDR{}.OpenAPIModelName():          schema_pkg_apis_meta_v1_ServerAddressByClientCIDR(ref),
-		v1.ShardInfo{}.OpenAPIModelName():                          schema_pkg_apis_meta_v1_ShardInfo(ref),
-		v1.Status{}.OpenAPIModelName():                             schema_pkg_apis_meta_v1_Status(ref),
-		v1.StatusCause{}.OpenAPIModelName():                        schema_pkg_apis_meta_v1_StatusCause(ref),
-		v1.StatusDetails{}.OpenAPIModelName():                      schema_pkg_apis_meta_v1_StatusDetails(ref),
-		v1.Table{}.OpenAPIModelName():                              schema_pkg_apis_meta_v1_Table(ref),
-		v1.TableColumnDefinition{}.OpenAPIModelName():              schema_pkg_apis_meta_v1_TableColumnDefinition(ref),
-		v1.TableOptions{}.OpenAPIModelName():                       schema_pkg_apis_meta_v1_TableOptions(ref),
-		v1.TableRow{}.OpenAPIModelName():                           schema_pkg_apis_meta_v1_TableRow(ref),
-		v1.TableRowCondition{}.OpenAPIModelName():                  schema_pkg_apis_meta_v1_TableRowCondition(ref),
-		v1.Time{}.OpenAPIModelName():                               schema_pkg_apis_meta_v1_Time(ref),
-		v1.Timestamp{}.OpenAPIModelName():                          schema_pkg_apis_meta_v1_Timestamp(ref),
-		v1.TypeMeta{}.OpenAPIModelName():                           schema_pkg_apis_meta_v1_TypeMeta(ref),
-		v1.UpdateOptions{}.OpenAPIModelName():                      schema_pkg_apis_meta_v1_UpdateOptions(ref),
-		v1.WatchEvent{}.OpenAPIModelName():                         schema_pkg_apis_meta_v1_WatchEvent(ref),
-		runtime.RawExtension{}.OpenAPIModelName():                  schema_k8sio_apimachinery_pkg_runtime_RawExtension(ref),
-		runtime.TypeMeta{}.OpenAPIModelName():                      schema_k8sio_apimachinery_pkg_runtime_TypeMeta(ref),
-		runtime.Unknown{}.OpenAPIModelName():                       schema_k8sio_apimachinery_pkg_runtime_Unknown(ref),
-		version.Info{}.OpenAPIModelName():                          schema_k8sio_apimachinery_pkg_version_Info(ref),
+		v1alpha1.AppliedLabel{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_AppliedLabel(ref),
+		v1alpha1.AppliedTaint{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_AppliedTaint(ref),
+		v1alpha1.AttemptStatus{}.OpenAPIModelName():            schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_AttemptStatus(ref),
+		v1alpha1.CircuitBreaker{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_CircuitBreaker(ref),
+		v1alpha1.ConditionMatch{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ConditionMatch(ref),
+		v1alpha1.Cordon{}.OpenAPIModelName():                   schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Cordon(ref),
+		v1alpha1.DrainRequest{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainRequest(ref),
+		v1alpha1.DrainRequestList{}.OpenAPIModelName():         schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainRequestList(ref),
+		v1alpha1.DrainRequestSpec{}.OpenAPIModelName():         schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainRequestSpec(ref),
+		v1alpha1.DrainRequestStatus{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainRequestStatus(ref),
+		v1alpha1.DrainSection{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainSection(ref),
+		v1alpha1.DrainStatus{}.OpenAPIModelName():              schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainStatus(ref),
+		v1alpha1.EntityImpacted{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_EntityImpacted(ref),
+		v1alpha1.EntitySelector{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_EntitySelector(ref),
+		v1alpha1.GangDiscovery{}.OpenAPIModelName():            schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_GangDiscovery(ref),
+		v1alpha1.GateTaint{}.OpenAPIModelName():                schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_GateTaint(ref),
+		v1alpha1.GroupVersionResource{}.OpenAPIModelName():     schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_GroupVersionResource(ref),
+		v1alpha1.Impact{}.OpenAPIModelName():                   schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Impact(ref),
+		v1alpha1.Incident{}.OpenAPIModelName():                 schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Incident(ref),
+		v1alpha1.IncidentEntry{}.OpenAPIModelName():            schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentEntry(ref),
+		v1alpha1.IncidentList{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentList(ref),
+		v1alpha1.IncidentReport{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentReport(ref),
+		v1alpha1.IncidentReportList{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentReportList(ref),
+		v1alpha1.IncidentReportSpec{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentReportSpec(ref),
+		v1alpha1.IncidentSpec{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentSpec(ref),
+		v1alpha1.IncidentStatus{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentStatus(ref),
+		v1alpha1.LifecyclePolicy{}.OpenAPIModelName():          schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_LifecyclePolicy(ref),
+		v1alpha1.LifecyclePolicyList{}.OpenAPIModelName():      schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_LifecyclePolicyList(ref),
+		v1alpha1.LifecyclePolicySpec{}.OpenAPIModelName():      schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_LifecyclePolicySpec(ref),
+		v1alpha1.LifecycleRule{}.OpenAPIModelName():            schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_LifecycleRule(ref),
+		v1alpha1.Match{}.OpenAPIModelName():                    schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Match(ref),
+		v1alpha1.PipelinePolicy{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelinePolicy(ref),
+		v1alpha1.PipelinePolicyList{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelinePolicyList(ref),
+		v1alpha1.PipelinePolicySpec{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelinePolicySpec(ref),
+		v1alpha1.PipelineRule{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelineRule(ref),
+		v1alpha1.PodPolicy{}.OpenAPIModelName():                schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PodPolicy(ref),
+		v1alpha1.PolicyStatus{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PolicyStatus(ref),
+		v1alpha1.QuarantineLabel{}.OpenAPIModelName():          schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_QuarantineLabel(ref),
+		v1alpha1.QuarantineSection{}.OpenAPIModelName():        schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_QuarantineSection(ref),
+		v1alpha1.QuarantineStatus{}.OpenAPIModelName():         schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_QuarantineStatus(ref),
+		v1alpha1.ReadinessCriterion{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ReadinessCriterion(ref),
+		v1alpha1.RecoveryStep{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RecoveryStep(ref),
+		v1alpha1.RemediationRequest{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationRequest(ref),
+		v1alpha1.RemediationRequestList{}.OpenAPIModelName():   schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationRequestList(ref),
+		v1alpha1.RemediationRequestSpec{}.OpenAPIModelName():   schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationRequestSpec(ref),
+		v1alpha1.RemediationRequestStatus{}.OpenAPIModelName(): schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationRequestStatus(ref),
+		v1alpha1.RemediationSection{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationSection(ref),
+		v1alpha1.RemediationStatus{}.OpenAPIModelName():        schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationStatus(ref),
+		v1alpha1.ReportImpact{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ReportImpact(ref),
+		v1alpha1.ReportRecoveryStep{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ReportRecoveryStep(ref),
+		v1alpha1.RevalidationSection{}.OpenAPIModelName():      schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RevalidationSection(ref),
+		v1alpha1.RevalidationStatus{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RevalidationStatus(ref),
+		v1alpha1.Rule{}.OpenAPIModelName():                     schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Rule(ref),
+		v1alpha1.SchedulingGate{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_SchedulingGate(ref),
+		v1alpha1.SkippedStatus{}.OpenAPIModelName():            schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_SkippedStatus(ref),
+		v1alpha1.TestGroupStatus{}.OpenAPIModelName():          schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_TestGroupStatus(ref),
+		v1alpha1.ValidationRequest{}.OpenAPIModelName():        schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ValidationRequest(ref),
+		v1alpha1.ValidationRequestList{}.OpenAPIModelName():    schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ValidationRequestList(ref),
+		v1alpha1.ValidationRequestSpec{}.OpenAPIModelName():    schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ValidationRequestSpec(ref),
+		v1alpha1.ValidationRequestStatus{}.OpenAPIModelName():  schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ValidationRequestStatus(ref),
+		v1alpha1.ValidationResult{}.OpenAPIModelName():         schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ValidationResult(ref),
+		v1alpha1.ValidationTarget{}.OpenAPIModelName():         schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ValidationTarget(ref),
+		v1alpha1.ValidationTest{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ValidationTest(ref),
+		v1alpha1.ValidationTestList{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ValidationTestList(ref),
+		v1alpha1.ValidationTestReference{}.OpenAPIModelName():  schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ValidationTestReference(ref),
+		v1alpha1.ValidationTestSpec{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ValidationTestSpec(ref),
+		resource.Quantity{}.OpenAPIModelName():                 schema_apimachinery_pkg_api_resource_Quantity(ref),
+		v1.APIGroup{}.OpenAPIModelName():                       schema_pkg_apis_meta_v1_APIGroup(ref),
+		v1.APIGroupList{}.OpenAPIModelName():                   schema_pkg_apis_meta_v1_APIGroupList(ref),
+		v1.APIResource{}.OpenAPIModelName():                    schema_pkg_apis_meta_v1_APIResource(ref),
+		v1.APIResourceList{}.OpenAPIModelName():                schema_pkg_apis_meta_v1_APIResourceList(ref),
+		v1.APIVersions{}.OpenAPIModelName():                    schema_pkg_apis_meta_v1_APIVersions(ref),
+		v1.ApplyOptions{}.OpenAPIModelName():                   schema_pkg_apis_meta_v1_ApplyOptions(ref),
+		v1.Condition{}.OpenAPIModelName():                      schema_pkg_apis_meta_v1_Condition(ref),
+		v1.CreateOptions{}.OpenAPIModelName():                  schema_pkg_apis_meta_v1_CreateOptions(ref),
+		v1.DeleteOptions{}.OpenAPIModelName():                  schema_pkg_apis_meta_v1_DeleteOptions(ref),
+		v1.Duration{}.OpenAPIModelName():                       schema_pkg_apis_meta_v1_Duration(ref),
+		v1.FieldSelectorRequirement{}.OpenAPIModelName():       schema_pkg_apis_meta_v1_FieldSelectorRequirement(ref),
+		v1.FieldsV1{}.OpenAPIModelName():                       schema_pkg_apis_meta_v1_FieldsV1(ref),
+		v1.GetOptions{}.OpenAPIModelName():                     schema_pkg_apis_meta_v1_GetOptions(ref),
+		v1.GroupKind{}.OpenAPIModelName():                      schema_pkg_apis_meta_v1_GroupKind(ref),
+		v1.GroupResource{}.OpenAPIModelName():                  schema_pkg_apis_meta_v1_GroupResource(ref),
+		v1.GroupVersion{}.OpenAPIModelName():                   schema_pkg_apis_meta_v1_GroupVersion(ref),
+		v1.GroupVersionForDiscovery{}.OpenAPIModelName():       schema_pkg_apis_meta_v1_GroupVersionForDiscovery(ref),
+		v1.GroupVersionKind{}.OpenAPIModelName():               schema_pkg_apis_meta_v1_GroupVersionKind(ref),
+		v1.GroupVersionResource{}.OpenAPIModelName():           schema_pkg_apis_meta_v1_GroupVersionResource(ref),
+		v1.InternalEvent{}.OpenAPIModelName():                  schema_pkg_apis_meta_v1_InternalEvent(ref),
+		v1.LabelSelector{}.OpenAPIModelName():                  schema_pkg_apis_meta_v1_LabelSelector(ref),
+		v1.LabelSelectorRequirement{}.OpenAPIModelName():       schema_pkg_apis_meta_v1_LabelSelectorRequirement(ref),
+		v1.List{}.OpenAPIModelName():                           schema_pkg_apis_meta_v1_List(ref),
+		v1.ListMeta{}.OpenAPIModelName():                       schema_pkg_apis_meta_v1_ListMeta(ref),
+		v1.ListOptions{}.OpenAPIModelName():                    schema_pkg_apis_meta_v1_ListOptions(ref),
+		v1.ManagedFieldsEntry{}.OpenAPIModelName():             schema_pkg_apis_meta_v1_ManagedFieldsEntry(ref),
+		v1.MicroTime{}.OpenAPIModelName():                      schema_pkg_apis_meta_v1_MicroTime(ref),
+		v1.ObjectMeta{}.OpenAPIModelName():                     schema_pkg_apis_meta_v1_ObjectMeta(ref),
+		v1.OwnerReference{}.OpenAPIModelName():                 schema_pkg_apis_meta_v1_OwnerReference(ref),
+		v1.PartialObjectMetadata{}.OpenAPIModelName():          schema_pkg_apis_meta_v1_PartialObjectMetadata(ref),
+		v1.PartialObjectMetadataList{}.OpenAPIModelName():      schema_pkg_apis_meta_v1_PartialObjectMetadataList(ref),
+		v1.Patch{}.OpenAPIModelName():                          schema_pkg_apis_meta_v1_Patch(ref),
+		v1.PatchOptions{}.OpenAPIModelName():                   schema_pkg_apis_meta_v1_PatchOptions(ref),
+		v1.Preconditions{}.OpenAPIModelName():                  schema_pkg_apis_meta_v1_Preconditions(ref),
+		v1.RootPaths{}.OpenAPIModelName():                      schema_pkg_apis_meta_v1_RootPaths(ref),
+		v1.ServerAddressByClientCIDR{}.OpenAPIModelName():      schema_pkg_apis_meta_v1_ServerAddressByClientCIDR(ref),
+		v1.ShardInfo{}.OpenAPIModelName():                      schema_pkg_apis_meta_v1_ShardInfo(ref),
+		v1.Status{}.OpenAPIModelName():                         schema_pkg_apis_meta_v1_Status(ref),
+		v1.StatusCause{}.OpenAPIModelName():                    schema_pkg_apis_meta_v1_StatusCause(ref),
+		v1.StatusDetails{}.OpenAPIModelName():                  schema_pkg_apis_meta_v1_StatusDetails(ref),
+		v1.Table{}.OpenAPIModelName():                          schema_pkg_apis_meta_v1_Table(ref),
+		v1.TableColumnDefinition{}.OpenAPIModelName():          schema_pkg_apis_meta_v1_TableColumnDefinition(ref),
+		v1.TableOptions{}.OpenAPIModelName():                   schema_pkg_apis_meta_v1_TableOptions(ref),
+		v1.TableRow{}.OpenAPIModelName():                       schema_pkg_apis_meta_v1_TableRow(ref),
+		v1.TableRowCondition{}.OpenAPIModelName():              schema_pkg_apis_meta_v1_TableRowCondition(ref),
+		v1.Time{}.OpenAPIModelName():                           schema_pkg_apis_meta_v1_Time(ref),
+		v1.Timestamp{}.OpenAPIModelName():                      schema_pkg_apis_meta_v1_Timestamp(ref),
+		v1.TypeMeta{}.OpenAPIModelName():                       schema_pkg_apis_meta_v1_TypeMeta(ref),
+		v1.UpdateOptions{}.OpenAPIModelName():                  schema_pkg_apis_meta_v1_UpdateOptions(ref),
+		v1.WatchEvent{}.OpenAPIModelName():                     schema_pkg_apis_meta_v1_WatchEvent(ref),
+		runtime.RawExtension{}.OpenAPIModelName():              schema_k8sio_apimachinery_pkg_runtime_RawExtension(ref),
+		runtime.TypeMeta{}.OpenAPIModelName():                  schema_k8sio_apimachinery_pkg_runtime_TypeMeta(ref),
+		runtime.Unknown{}.OpenAPIModelName():                   schema_k8sio_apimachinery_pkg_runtime_Unknown(ref),
+		version.Info{}.OpenAPIModelName():                      schema_k8sio_apimachinery_pkg_version_Info(ref),
 	}
 }
 
-func schema_kube_accelerator_health_operator_apis_apiserver_v1alpha1_Impact(ref common.ReferenceCallback) common.OpenAPIDefinition {
-	return common.OpenAPIDefinition{
-		Schema: spec.Schema{
-			SchemaProps: spec.SchemaProps{
-				Description: "Impact is the entity that an incident impacts: the Impact message of the incident gRPC API. At most one of id, name and label identifies the entity, as the identifier oneof of the gRPC API does.",
-				Type:        []string{"object"},
-				Properties: map[string]spec.Schema{
-					"scope": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Scope is the scope of the entity.\n\nPossible enum values:\n - `\"DEVICE\"` is a single device of a node.\n - `\"NODE\"` is a whole node.\n - `\"NODE_GROUP\"` is a group of nodes that act together, such as a rack.\n - `\"NONE\"` is no entity.",
-							Type:        []string{"string"},
-							Format:      "",
-							Enum:        []interface{}{"DEVICE", "NODE", "NODE_GROUP", "NONE"},
-						},
-					},
-					"componentKind": {
-						SchemaProps: spec.SchemaProps{
-							Description: "ComponentKind is the kind of the entity, such as GPU or node. It has at most 64 bytes.",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"id": {
-						SchemaProps: spec.SchemaProps{
-							Description: "ID is the ID of the entity, such as the ID of a device. It has at most 253 bytes.",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"name": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Name is the name of the entity, such as the name of a node. It has at most 253 bytes.",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"label": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Label is a label of a group of entities, such as rack=rack-10. It has at most 381 bytes.",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"node": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Node is the node of the entity. For a device, it is the node that has the device. It is the name of a node: a DNS subdomain.",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-				},
-				Required: []string{"scope"},
-			},
-		},
-	}
-}
-
-func schema_kube_accelerator_health_operator_apis_apiserver_v1alpha1_IncidentReport(ref common.ReferenceCallback) common.OpenAPIDefinition {
-	return common.OpenAPIDefinition{
-		Schema: spec.Schema{
-			SchemaProps: spec.SchemaProps{
-				Description: "IncidentReport is one report of an incident, as an agent sent it to the incident gRPC API. The apiserver keeps the history of the incidents as IncidentReports. A report does not change after the apiserver stores it. An Incident has only the open failures of a node.\n\nThe apiserver sets the name of a report. The name is the first 7 hexadecimal characters of the SHA-256 of the spec with no startTime, as a short hash of git. The annotation apiserver.accelerator-health.node.x-k8s.io/hash holds the full hash. The hash reads the spec in a canonical form, so the order of the keys and the whitespace in the measurements do not change it.\n\nThus a heartbeat that sends the same incident again gets the same name, also with another startTime. The apiserver then writes nothing, and the reply is AlreadyExists. A new status, reason or measurement gives a new report. Two different specs can get the same name. The apiserver then keeps the first report, and refuses the second report with a Conflict.\n\nThis version serves create, get and list, with no watch.",
-				Type:        []string{"object"},
-				Properties: map[string]spec.Schema{
-					"kind": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"apiVersion": {
-						SchemaProps: spec.SchemaProps{
-							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"metadata": {
-						SchemaProps: spec.SchemaProps{
-							Default: map[string]interface{}{},
-							Ref:     ref(v1.ObjectMeta{}.OpenAPIModelName()),
-						},
-					},
-					"spec": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Spec is the incident, as the agent reported it.",
-							Default:     map[string]interface{}{},
-							Ref:         ref(v1alpha1.IncidentReportSpec{}.OpenAPIModelName()),
-						},
-					},
-				},
-				Required: []string{"spec"},
-			},
-		},
-		Dependencies: []string{
-			v1alpha1.IncidentReportSpec{}.OpenAPIModelName(), v1.ObjectMeta{}.OpenAPIModelName()},
-	}
-}
-
-func schema_kube_accelerator_health_operator_apis_apiserver_v1alpha1_IncidentReportList(ref common.ReferenceCallback) common.OpenAPIDefinition {
-	return common.OpenAPIDefinition{
-		Schema: spec.Schema{
-			SchemaProps: spec.SchemaProps{
-				Description: "IncidentReportList is a list of IncidentReports.",
-				Type:        []string{"object"},
-				Properties: map[string]spec.Schema{
-					"kind": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"apiVersion": {
-						SchemaProps: spec.SchemaProps{
-							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"metadata": {
-						SchemaProps: spec.SchemaProps{
-							Default: map[string]interface{}{},
-							Ref:     ref(v1.ListMeta{}.OpenAPIModelName()),
-						},
-					},
-					"items": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Items are the IncidentReports.",
-							Type:        []string{"array"},
-							Items: &spec.SchemaOrArray{
-								Schema: &spec.Schema{
-									SchemaProps: spec.SchemaProps{
-										Ref: ref(v1alpha1.IncidentReport{}.OpenAPIModelName()),
-									},
-								},
-							},
-						},
-					},
-				},
-				Required: []string{"items"},
-			},
-		},
-		Dependencies: []string{
-			v1alpha1.IncidentReport{}.OpenAPIModelName(), v1.ListMeta{}.OpenAPIModelName()},
-	}
-}
-
-func schema_kube_accelerator_health_operator_apis_apiserver_v1alpha1_IncidentReportSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
-	return common.OpenAPIDefinition{
-		Schema: spec.Schema{
-			SchemaProps: spec.SchemaProps{
-				Description: "IncidentReportSpec is the incident, as the agent sent it: the Incident message of the incident gRPC API. The apiserver keeps the fields as they are. The lengths are in bytes.",
-				Type:        []string{"object"},
-				Properties: map[string]spec.Schema{
-					"impact": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Impact is the entity that the incident impacts.",
-							Default:     map[string]interface{}{},
-							Ref:         ref(v1alpha1.Impact{}.OpenAPIModelName()),
-						},
-					},
-					"agent": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Agent is the agent that reported the incident, such as a health check. It has at most 253 bytes.",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"reason": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Reason is the reason of the incident, in PascalCase, such as GpuDoubleBitEccError. It has at most 1024 bytes.",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"status": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Status is the status of the incident: CRITICAL for a failure, WARNING for a degradation, and RESOLVED for the end of a failure or of a degradation.\n\nPossible enum values:\n - `\"CRITICAL\"` is a failure.\n - `\"RESOLVED\"` is the end of a failure or of a degradation.\n - `\"WARNING\"` is a degradation.",
-							Type:        []string{"string"},
-							Format:      "",
-							Enum:        []interface{}{"CRITICAL", "RESOLVED", "WARNING"},
-						},
-					},
-					"recoveryLadder": {
-						VendorExtensible: spec.VendorExtensible{
-							Extensions: spec.Extensions{
-								"x-kubernetes-list-type": "atomic",
-							},
-						},
-						SchemaProps: spec.SchemaProps{
-							Description: "RecoveryLadder is the recovery steps that the agent suggests, the preferred step first. It has at most 16 steps.",
-							Type:        []string{"array"},
-							Items: &spec.SchemaOrArray{
-								Schema: &spec.Schema{
-									SchemaProps: spec.SchemaProps{
-										Ref: ref(v1alpha1.RecoveryStep{}.OpenAPIModelName()),
-									},
-								},
-							},
-						},
-					},
-					"measurements": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Measurements are the measurements of the agent, such as an error code and its message. Each value is a google.protobuf.Any in its JSON form: a JSON object with the @type of its message, and at most 1024 bytes. There are at most 32 measurements, and each key has at most 64 bytes.",
-							Type:        []string{"object"},
-							AdditionalProperties: &spec.SchemaOrBool{
-								Allows: true,
-								Schema: &spec.Schema{
-									SchemaProps: spec.SchemaProps{
-										Ref: ref(runtime.RawExtension{}.OpenAPIModelName()),
-									},
-								},
-							},
-						},
-					},
-					"startTime": {
-						SchemaProps: spec.SchemaProps{
-							Description: "StartTime is the start of the incident: start_timestamp_utc of the gRPC API. The name of the report does not include it.",
-							Ref:         ref(v1.Time{}.OpenAPIModelName()),
-						},
-					},
-					"validationTests": {
-						VendorExtensible: spec.VendorExtensible{
-							Extensions: spec.Extensions{
-								"x-kubernetes-list-type": "atomic",
-							},
-						},
-						SchemaProps: spec.SchemaProps{
-							Description: "ValidationTests are the names of the tests that confirm the recovery. There are at most 16 tests, and each name has at most 253 bytes.",
-							Type:        []string{"array"},
-							Items: &spec.SchemaOrArray{
-								Schema: &spec.Schema{
-									SchemaProps: spec.SchemaProps{
-										Type:   []string{"string"},
-										Format: "",
-									},
-								},
-							},
-						},
-					},
-				},
-				Required: []string{"impact", "agent", "status"},
-			},
-		},
-		Dependencies: []string{
-			v1alpha1.Impact{}.OpenAPIModelName(), v1alpha1.RecoveryStep{}.OpenAPIModelName(), v1.Time{}.OpenAPIModelName(), runtime.RawExtension{}.OpenAPIModelName()},
-	}
-}
-
-func schema_kube_accelerator_health_operator_apis_apiserver_v1alpha1_RecoveryStep(ref common.ReferenceCallback) common.OpenAPIDefinition {
-	return common.OpenAPIDefinition{
-		Schema: spec.Schema{
-			SchemaProps: spec.SchemaProps{
-				Description: "RecoveryStep is one step of a recovery ladder: the RecoveryStep message of the incident gRPC API.",
-				Type:        []string{"object"},
-				Properties: map[string]spec.Schema{
-					"scope": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Scope is the scope of the recovery. It can differ from the scope of the impact.\n\nPossible enum values:\n - `\"DEVICE\"` is a single device of a node.\n - `\"NODE\"` is a whole node.\n - `\"NODE_GROUP\"` is a group of nodes that act together, such as a rack.\n - `\"NONE\"` is no entity.",
-							Type:        []string{"string"},
-							Format:      "",
-							Enum:        []interface{}{"DEVICE", "NODE", "NODE_GROUP", "NONE"},
-						},
-					},
-					"suggestedAction": {
-						SchemaProps: spec.SchemaProps{
-							Description: "SuggestedAction is the recovery action that the agent suggests, such as REBOOT or COMPONENT_RESET. It has at most 64 bytes.",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-				},
-				Required: []string{"scope", "suggestedAction"},
-			},
-		},
-	}
-}
-
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_AppliedLabel(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_AppliedLabel(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -465,7 +184,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_AppliedL
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_AppliedTaint(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_AppliedTaint(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -509,7 +228,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_AppliedT
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_AttemptStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_AttemptStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -576,7 +295,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_AttemptS
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_CircuitBreaker(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_CircuitBreaker(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -594,7 +313,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_CircuitB
 					"match": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Match selects the nodes that the breaker guards, such as the nodes of a pool. It can read only the Node. The core does not support it yet: the quarantine controller does not start when a breaker has a match.",
-							Ref:         ref(apisv1alpha1.Match{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.Match{}.OpenAPIModelName()),
 						},
 					},
 					"window": {
@@ -620,11 +339,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_CircuitB
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.Match{}.OpenAPIModelName(), v1.Duration{}.OpenAPIModelName(), "k8s.io/apimachinery/pkg/util/intstr.IntOrString"},
+			v1alpha1.Match{}.OpenAPIModelName(), v1.Duration{}.OpenAPIModelName(), "k8s.io/apimachinery/pkg/util/intstr.IntOrString"},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_ConditionMatch(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ConditionMatch(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -654,7 +373,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Conditio
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Cordon(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Cordon(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -665,7 +384,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Cordon(r
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_DrainRequest(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainRequest(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -696,25 +415,25 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_DrainReq
 						SchemaProps: spec.SchemaProps{
 							Description: "Spec is the drain that the core asks for.",
 							Default:     map[string]interface{}{},
-							Ref:         ref(apisv1alpha1.DrainRequestSpec{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.DrainRequestSpec{}.OpenAPIModelName()),
 						},
 					},
 					"status": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Status is the progress of the drain, which the plugin reports.",
 							Default:     map[string]interface{}{},
-							Ref:         ref(apisv1alpha1.DrainRequestStatus{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.DrainRequestStatus{}.OpenAPIModelName()),
 						},
 					},
 				},
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.DrainRequestSpec{}.OpenAPIModelName(), apisv1alpha1.DrainRequestStatus{}.OpenAPIModelName(), v1.ObjectMeta{}.OpenAPIModelName()},
+			v1alpha1.DrainRequestSpec{}.OpenAPIModelName(), v1alpha1.DrainRequestStatus{}.OpenAPIModelName(), v1.ObjectMeta{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_DrainRequestList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainRequestList(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -747,7 +466,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_DrainReq
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(apisv1alpha1.DrainRequest{}.OpenAPIModelName()),
+										Ref: ref(v1alpha1.DrainRequest{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -758,11 +477,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_DrainReq
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.DrainRequest{}.OpenAPIModelName(), v1.ListMeta{}.OpenAPIModelName()},
+			v1alpha1.DrainRequest{}.OpenAPIModelName(), v1.ListMeta{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_DrainRequestSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainRequestSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -819,7 +538,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_DrainReq
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(apisv1alpha1.EntityImpacted{}.OpenAPIModelName()),
+										Ref: ref(v1alpha1.EntityImpacted{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -874,11 +593,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_DrainReq
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.EntityImpacted{}.OpenAPIModelName()},
+			v1alpha1.EntityImpacted{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_DrainRequestStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainRequestStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -914,7 +633,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_DrainReq
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_DrainSection(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainSection(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -941,7 +660,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_DrainSec
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(apisv1alpha1.PodPolicy{}.OpenAPIModelName()),
+										Ref: ref(v1alpha1.PodPolicy{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -959,11 +678,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_DrainSec
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.PodPolicy{}.OpenAPIModelName()},
+			v1alpha1.PodPolicy{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_DrainStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -995,7 +714,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_DrainSta
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(apisv1alpha1.EntitySelector{}.OpenAPIModelName()),
+										Ref: ref(v1alpha1.EntitySelector{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -1012,11 +731,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_DrainSta
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.EntitySelector{}.OpenAPIModelName(), v1.Time{}.OpenAPIModelName()},
+			v1alpha1.EntitySelector{}.OpenAPIModelName(), v1.Time{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_EntityImpacted(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_EntityImpacted(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -1043,7 +762,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_EntityIm
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_EntitySelector(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_EntitySelector(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -1072,7 +791,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_EntitySe
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_GangDiscovery(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_GangDiscovery(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -1141,7 +860,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_GangDisc
 					"podGroupGVR": {
 						SchemaProps: spec.SchemaProps{
 							Description: "PodGroupGVR is the resource of the PodGroups of the scheduler.",
-							Ref:         ref(apisv1alpha1.GroupVersionResource{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.GroupVersionResource{}.OpenAPIModelName()),
 						},
 					},
 					"minCountExpr": {
@@ -1156,11 +875,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_GangDisc
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.GroupVersionResource{}.OpenAPIModelName(), v1.Duration{}.OpenAPIModelName()},
+			v1alpha1.GroupVersionResource{}.OpenAPIModelName(), v1.Duration{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_GateTaint(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_GateTaint(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -1197,7 +916,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_GateTain
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_GroupVersionResource(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_GroupVersionResource(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -1235,7 +954,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_GroupVer
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Impact(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Impact(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -1246,7 +965,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Impact(r
 						SchemaProps: spec.SchemaProps{
 							Description: "Selector selects the impacted entity.",
 							Default:     map[string]interface{}{},
-							Ref:         ref(apisv1alpha1.EntitySelector{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.EntitySelector{}.OpenAPIModelName()),
 						},
 					},
 					"recoveryLadder": {
@@ -1256,7 +975,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Impact(r
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(apisv1alpha1.RecoveryStep{}.OpenAPIModelName()),
+										Ref: ref(v1alpha1.RecoveryStep{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -1281,15 +1000,15 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Impact(r
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.EntitySelector{}.OpenAPIModelName(), apisv1alpha1.RecoveryStep{}.OpenAPIModelName()},
+			v1alpha1.EntitySelector{}.OpenAPIModelName(), v1alpha1.RecoveryStep{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Incident(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Incident(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "Incident is the open failures of an entity: a node or a node group. The router writes its spec from the reports of the health checks, the analyzers and the validators. The stages of the pipeline write their progress to its status. The router also applies each type of failure to a condition of the Node with the same type, such as NodeFailed.\n\nAn entity has at most one Incident. The type of a failure follows the scope of its recovery. For example, a device failure whose first recovery step acts on the whole node is a failure of the node. The router does not support node groups yet.\n\nWhen someone deletes an Incident, the quarantine stage lifts its quarantine from the Node. The router removes the conditions of the Incident from the Node. Each then removes its finalizer. The garbage collector then deletes the requests of the Incident. The TTL controller of the router deletes an Incident whose Node is gone or replaced. It also deletes a resolved Incident whose node no quarantine holds, and an Incident that is older than the TTL.",
+				Description: "Incident is the open failures of an entity: a node or a node group. The incident service of the apiserver writes its spec from the reports of the health checks, the analyzers and the validators. The stages of the pipeline write their progress to its status. The node condition controller applies each type of failure to a condition of the Node with the same type, such as NodeFailed.\n\nAn entity has at most one Incident. The type of a failure follows the scope of its recovery. For example, a device failure whose first recovery step acts on the whole node is a failure of the node. The incident service does not support node groups yet.\n\nWhen someone deletes an Incident, the quarantine stage lifts its quarantine from the Node. The node condition controller removes the conditions of the Incident from the Node. Each then removes its finalizer. The garbage collector then deletes the requests of the Incident. The TTL controller deletes an Incident whose Node is gone or replaced. It also deletes a resolved Incident whose node no quarantine holds, and an Incident that is older than the TTL.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -1314,27 +1033,27 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Incident
 					},
 					"spec": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Spec is the open failures. Only the router writes it.",
+							Description: "Spec is the open failures. Only the incident service writes it.",
 							Default:     map[string]interface{}{},
-							Ref:         ref(apisv1alpha1.IncidentSpec{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.IncidentSpec{}.OpenAPIModelName()),
 						},
 					},
 					"status": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Status is the progress of the pipeline.",
 							Default:     map[string]interface{}{},
-							Ref:         ref(apisv1alpha1.IncidentStatus{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.IncidentStatus{}.OpenAPIModelName()),
 						},
 					},
 				},
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.IncidentSpec{}.OpenAPIModelName(), apisv1alpha1.IncidentStatus{}.OpenAPIModelName(), v1.ObjectMeta{}.OpenAPIModelName()},
+			v1alpha1.IncidentSpec{}.OpenAPIModelName(), v1alpha1.IncidentStatus{}.OpenAPIModelName(), v1.ObjectMeta{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_IncidentEntry(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentEntry(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -1371,7 +1090,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Incident
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(apisv1alpha1.Impact{}.OpenAPIModelName()),
+										Ref: ref(v1alpha1.Impact{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -1382,11 +1101,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Incident
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.Impact{}.OpenAPIModelName()},
+			v1alpha1.Impact{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_IncidentList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentList(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -1419,7 +1138,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Incident
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(apisv1alpha1.Incident{}.OpenAPIModelName()),
+										Ref: ref(v1alpha1.Incident{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -1430,11 +1149,205 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Incident
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.Incident{}.OpenAPIModelName(), v1.ListMeta{}.OpenAPIModelName()},
+			v1alpha1.Incident{}.OpenAPIModelName(), v1.ListMeta{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_IncidentSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentReport(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "IncidentReport is one report of an incident, as an agent sent it to the incident gRPC API. The apiserver keeps the history of the incidents as IncidentReports. A report does not change after the apiserver stores it. An Incident has only the open failures of a node.\n\nThe apiserver sets the name of a report. The name is the first 7 hexadecimal characters of the SHA-256 of the spec with no startTime, as a short hash of git. The annotation api.accelerator-health.node.x-k8s.io/hash holds the full hash. The hash reads the spec in a canonical form, so the order of the keys and the whitespace in the measurements do not change it.\n\nThus a heartbeat that sends the same incident again gets the same name, also with another startTime. The apiserver then writes nothing, and the reply is AlreadyExists. A new status, reason or measurement gives a new report. Two different specs can get the same name. The apiserver then keeps the first report, and refuses the second report with a Conflict.\n\nThis version serves create, get and list, with no watch.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(v1.ObjectMeta{}.OpenAPIModelName()),
+						},
+					},
+					"spec": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Spec is the incident, as the agent reported it.",
+							Default:     map[string]interface{}{},
+							Ref:         ref(v1alpha1.IncidentReportSpec{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"spec"},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.IncidentReportSpec{}.OpenAPIModelName(), v1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentReportList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "IncidentReportList is a list of IncidentReports.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(v1.ListMeta{}.OpenAPIModelName()),
+						},
+					},
+					"items": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Items are the IncidentReports.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.IncidentReport{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"items"},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.IncidentReport{}.OpenAPIModelName(), v1.ListMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentReportSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "IncidentReportSpec is the incident, as the agent sent it: the Incident message of the incident gRPC API. The apiserver keeps the fields as they are. The lengths are in bytes.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"impact": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Impact is the entity that the incident impacts.",
+							Default:     map[string]interface{}{},
+							Ref:         ref(v1alpha1.ReportImpact{}.OpenAPIModelName()),
+						},
+					},
+					"agent": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Agent is the agent that reported the incident, such as a health check. It has at most 253 bytes.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"reason": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Reason is the reason of the incident, in PascalCase, such as GpuDoubleBitEccError. It has at most 1024 bytes.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"status": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Status is the status of the incident: CRITICAL for a failure, WARNING for a degradation, and RESOLVED for the end of a failure or of a degradation.\n\nPossible enum values:\n - `\"CRITICAL\"` is a failure.\n - `\"RESOLVED\"` is the end of a failure or of a degradation.\n - `\"WARNING\"` is a degradation.",
+							Type:        []string{"string"},
+							Format:      "",
+							Enum:        []interface{}{"CRITICAL", "RESOLVED", "WARNING"},
+						},
+					},
+					"recoveryLadder": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "RecoveryLadder is the recovery steps that the agent suggests, the preferred step first. It has at most 16 steps.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.ReportRecoveryStep{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+					"measurements": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Measurements are the measurements of the agent, such as an error code and its message. Each value is a google.protobuf.Any in its JSON form: a JSON object with the @type of its message, and at most 1024 bytes. There are at most 32 measurements, and each key has at most 64 bytes.",
+							Type:        []string{"object"},
+							AdditionalProperties: &spec.SchemaOrBool{
+								Allows: true,
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(runtime.RawExtension{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+					"startTime": {
+						SchemaProps: spec.SchemaProps{
+							Description: "StartTime is the start of the incident: start_timestamp_utc of the gRPC API. The name of the report does not include it.",
+							Ref:         ref(v1.Time{}.OpenAPIModelName()),
+						},
+					},
+					"validationTests": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "ValidationTests are the names of the tests that confirm the recovery. There are at most 16 tests, and each name has at most 253 bytes.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"impact", "agent", "status"},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.ReportImpact{}.OpenAPIModelName(), v1alpha1.ReportRecoveryStep{}.OpenAPIModelName(), v1.Time{}.OpenAPIModelName(), runtime.RawExtension{}.OpenAPIModelName()},
+	}
+}
+
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -1448,7 +1361,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Incident
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(apisv1alpha1.IncidentEntry{}.OpenAPIModelName()),
+										Ref: ref(v1alpha1.IncidentEntry{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -1456,7 +1369,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Incident
 					},
 					"nodeUID": {
 						SchemaProps: spec.SchemaProps{
-							Description: "NodeUID is the UID of the Node when the router created the Incident. The router sets it, and it does not change after that. A new Node with the name of the Incident has another UID: the TTL controller of the router then deletes the Incident, because it belongs to the earlier Node. An Incident of an earlier version of the router has no NodeUID until the next write of the router.",
+							Description: "NodeUID is the UID of the Node when the incident service created the Incident. The service sets it, and it does not change after that. A new Node with the name of the Incident has another UID: the TTL controller then deletes the Incident, because it belongs to the earlier Node. An Incident of an earlier version of the service has no NodeUID until the next write of the service.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -1465,11 +1378,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Incident
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.IncidentEntry{}.OpenAPIModelName()},
+			v1alpha1.IncidentEntry{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_IncidentStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -1500,36 +1413,36 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Incident
 					"quarantine": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Quarantine is what the quarantine stage applied to the node.",
-							Ref:         ref(apisv1alpha1.QuarantineStatus{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.QuarantineStatus{}.OpenAPIModelName()),
 						},
 					},
 					"drain": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Drain is the drain of the node.",
-							Ref:         ref(apisv1alpha1.DrainStatus{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.DrainStatus{}.OpenAPIModelName()),
 						},
 					},
 					"remediation": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Remediation is the remediation of the node.",
-							Ref:         ref(apisv1alpha1.RemediationStatus{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.RemediationStatus{}.OpenAPIModelName()),
 						},
 					},
 					"revalidation": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Revalidation is the validation of the node after its failures are resolved.",
-							Ref:         ref(apisv1alpha1.RevalidationStatus{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.RevalidationStatus{}.OpenAPIModelName()),
 						},
 					},
 				},
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.DrainStatus{}.OpenAPIModelName(), apisv1alpha1.QuarantineStatus{}.OpenAPIModelName(), apisv1alpha1.RemediationStatus{}.OpenAPIModelName(), apisv1alpha1.RevalidationStatus{}.OpenAPIModelName(), v1.Condition{}.OpenAPIModelName()},
+			v1alpha1.DrainStatus{}.OpenAPIModelName(), v1alpha1.QuarantineStatus{}.OpenAPIModelName(), v1alpha1.RemediationStatus{}.OpenAPIModelName(), v1alpha1.RevalidationStatus{}.OpenAPIModelName(), v1.Condition{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_LifecyclePolicy(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_LifecyclePolicy(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -1560,25 +1473,25 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Lifecycl
 						SchemaProps: spec.SchemaProps{
 							Description: "Spec is the rules.",
 							Default:     map[string]interface{}{},
-							Ref:         ref(apisv1alpha1.LifecyclePolicySpec{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.LifecyclePolicySpec{}.OpenAPIModelName()),
 						},
 					},
 					"status": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Status is the state of the policy.",
 							Default:     map[string]interface{}{},
-							Ref:         ref(apisv1alpha1.PolicyStatus{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.PolicyStatus{}.OpenAPIModelName()),
 						},
 					},
 				},
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.LifecyclePolicySpec{}.OpenAPIModelName(), apisv1alpha1.PolicyStatus{}.OpenAPIModelName(), v1.ObjectMeta{}.OpenAPIModelName()},
+			v1alpha1.LifecyclePolicySpec{}.OpenAPIModelName(), v1alpha1.PolicyStatus{}.OpenAPIModelName(), v1.ObjectMeta{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_LifecyclePolicyList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_LifecyclePolicyList(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -1611,7 +1524,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Lifecycl
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(apisv1alpha1.LifecyclePolicy{}.OpenAPIModelName()),
+										Ref: ref(v1alpha1.LifecyclePolicy{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -1622,11 +1535,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Lifecycl
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.LifecyclePolicy{}.OpenAPIModelName(), v1.ListMeta{}.OpenAPIModelName()},
+			v1alpha1.LifecyclePolicy{}.OpenAPIModelName(), v1.ListMeta{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_LifecyclePolicySpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_LifecyclePolicySpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -1648,7 +1561,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Lifecycl
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(apisv1alpha1.LifecycleRule{}.OpenAPIModelName()),
+										Ref: ref(v1alpha1.LifecycleRule{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -1658,11 +1571,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Lifecycl
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.LifecycleRule{}.OpenAPIModelName()},
+			v1alpha1.LifecycleRule{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_LifecycleRule(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_LifecycleRule(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -1688,7 +1601,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Lifecycl
 						SchemaProps: spec.SchemaProps{
 							Description: "Match selects the nodes or the pods of the rule. It has Node rules for the triggers Periodic and NewNode, and Pod rules for the triggers Preflight and Postflight.",
 							Default:     map[string]interface{}{},
-							Ref:         ref(apisv1alpha1.Match{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.Match{}.OpenAPIModelName()),
 						},
 					},
 					"trigger": {
@@ -1714,7 +1627,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Lifecycl
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(apisv1alpha1.ValidationTestReference{}.OpenAPIModelName()),
+										Ref: ref(v1alpha1.ValidationTestReference{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -1735,7 +1648,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Lifecycl
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(apisv1alpha1.ReadinessCriterion{}.OpenAPIModelName()),
+										Ref: ref(v1alpha1.ReadinessCriterion{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -1763,13 +1676,13 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Lifecycl
 					"schedulingGate": {
 						SchemaProps: spec.SchemaProps{
 							Description: "SchedulingGate is the gate that keeps workloads off the new nodes until their tests pass. The core removes it from each node that passes, and the test pods tolerate it. Another process, such as the node provisioner, applies it. It applies only to the trigger NewNode. With no `schedulingGate`, the core removes no gate.",
-							Ref:         ref(apisv1alpha1.SchedulingGate{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.SchedulingGate{}.OpenAPIModelName()),
 						},
 					},
 					"gangDiscovery": {
 						SchemaProps: spec.SchemaProps{
 							Description: "GangDiscovery is how the core finds the gang of a pod that the rule matches. A gang is the pods of a workload that start together, so that a test such as an all-reduce runs across them. It applies only to the triggers Preflight and Postflight. With no `gangDiscovery`, the core does not coordinate the pods as gangs.",
-							Ref:         ref(apisv1alpha1.GangDiscovery{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.GangDiscovery{}.OpenAPIModelName()),
 						},
 					},
 				},
@@ -1777,11 +1690,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Lifecycl
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.GangDiscovery{}.OpenAPIModelName(), apisv1alpha1.Match{}.OpenAPIModelName(), apisv1alpha1.ReadinessCriterion{}.OpenAPIModelName(), apisv1alpha1.SchedulingGate{}.OpenAPIModelName(), apisv1alpha1.ValidationTestReference{}.OpenAPIModelName(), v1.Duration{}.OpenAPIModelName()},
+			v1alpha1.GangDiscovery{}.OpenAPIModelName(), v1alpha1.Match{}.OpenAPIModelName(), v1alpha1.ReadinessCriterion{}.OpenAPIModelName(), v1alpha1.SchedulingGate{}.OpenAPIModelName(), v1alpha1.ValidationTestReference{}.OpenAPIModelName(), v1.Duration{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Match(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Match(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -1800,7 +1713,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Match(re
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(apisv1alpha1.Rule{}.OpenAPIModelName()),
+										Ref: ref(v1alpha1.Rule{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -1818,7 +1731,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Match(re
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(apisv1alpha1.Rule{}.OpenAPIModelName()),
+										Ref: ref(v1alpha1.Rule{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -1828,11 +1741,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Match(re
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.Rule{}.OpenAPIModelName()},
+			v1alpha1.Rule{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_PipelinePolicy(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelinePolicy(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -1863,25 +1776,25 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Pipeline
 						SchemaProps: spec.SchemaProps{
 							Description: "Spec is the rules and the circuit breakers.",
 							Default:     map[string]interface{}{},
-							Ref:         ref(apisv1alpha1.PipelinePolicySpec{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.PipelinePolicySpec{}.OpenAPIModelName()),
 						},
 					},
 					"status": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Status is the state of the policy.",
 							Default:     map[string]interface{}{},
-							Ref:         ref(apisv1alpha1.PolicyStatus{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.PolicyStatus{}.OpenAPIModelName()),
 						},
 					},
 				},
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.PipelinePolicySpec{}.OpenAPIModelName(), apisv1alpha1.PolicyStatus{}.OpenAPIModelName(), v1.ObjectMeta{}.OpenAPIModelName()},
+			v1alpha1.PipelinePolicySpec{}.OpenAPIModelName(), v1alpha1.PolicyStatus{}.OpenAPIModelName(), v1.ObjectMeta{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_PipelinePolicyList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelinePolicyList(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -1914,7 +1827,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Pipeline
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(apisv1alpha1.PipelinePolicy{}.OpenAPIModelName()),
+										Ref: ref(v1alpha1.PipelinePolicy{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -1925,11 +1838,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Pipeline
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.PipelinePolicy{}.OpenAPIModelName(), v1.ListMeta{}.OpenAPIModelName()},
+			v1alpha1.PipelinePolicy{}.OpenAPIModelName(), v1.ListMeta{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_PipelinePolicySpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelinePolicySpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -1951,7 +1864,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Pipeline
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(apisv1alpha1.PipelineRule{}.OpenAPIModelName()),
+										Ref: ref(v1alpha1.PipelineRule{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -1972,7 +1885,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Pipeline
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(apisv1alpha1.CircuitBreaker{}.OpenAPIModelName()),
+										Ref: ref(v1alpha1.CircuitBreaker{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -1982,11 +1895,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Pipeline
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.CircuitBreaker{}.OpenAPIModelName(), apisv1alpha1.PipelineRule{}.OpenAPIModelName()},
+			v1alpha1.CircuitBreaker{}.OpenAPIModelName(), v1alpha1.PipelineRule{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_PipelineRule(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelineRule(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -2012,31 +1925,31 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Pipeline
 						SchemaProps: spec.SchemaProps{
 							Description: "Match selects the failures of the rule. It can read the Incident and the Node. An Incident rule reads one open failure of the Incident. The rule matches when it matches one of the open failures.",
 							Default:     map[string]interface{}{},
-							Ref:         ref(apisv1alpha1.Match{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.Match{}.OpenAPIModelName()),
 						},
 					},
 					"quarantine": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Quarantine decides how the quarantine stage keeps new workloads off the node.",
-							Ref:         ref(apisv1alpha1.QuarantineSection{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.QuarantineSection{}.OpenAPIModelName()),
 						},
 					},
 					"drain": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Drain decides how the workloads leave the quarantined node.",
-							Ref:         ref(apisv1alpha1.DrainSection{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.DrainSection{}.OpenAPIModelName()),
 						},
 					},
 					"remediation": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Remediation decides whether the core remediates the drained node.",
-							Ref:         ref(apisv1alpha1.RemediationSection{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.RemediationSection{}.OpenAPIModelName()),
 						},
 					},
 					"revalidation": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Revalidation decides the tests that the node passes before it returns to service.",
-							Ref:         ref(apisv1alpha1.RevalidationSection{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.RevalidationSection{}.OpenAPIModelName()),
 						},
 					},
 				},
@@ -2044,11 +1957,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Pipeline
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.DrainSection{}.OpenAPIModelName(), apisv1alpha1.Match{}.OpenAPIModelName(), apisv1alpha1.QuarantineSection{}.OpenAPIModelName(), apisv1alpha1.RemediationSection{}.OpenAPIModelName(), apisv1alpha1.RevalidationSection{}.OpenAPIModelName()},
+			v1alpha1.DrainSection{}.OpenAPIModelName(), v1alpha1.Match{}.OpenAPIModelName(), v1alpha1.QuarantineSection{}.OpenAPIModelName(), v1alpha1.RemediationSection{}.OpenAPIModelName(), v1alpha1.RevalidationSection{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_PodPolicy(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PodPolicy(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -2122,7 +2035,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_PodPolic
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_PolicyStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PolicyStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -2158,7 +2071,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_PolicySt
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_QuarantineLabel(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_QuarantineLabel(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -2187,7 +2100,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Quaranti
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_QuarantineSection(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_QuarantineSection(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -2205,7 +2118,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Quaranti
 					"cordon": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Cordon marks the node unschedulable. It is an empty object: `cordon: {}`.",
-							Ref:         ref(apisv1alpha1.Cordon{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.Cordon{}.OpenAPIModelName()),
 						},
 					},
 					"taint": {
@@ -2217,7 +2130,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Quaranti
 					"label": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Label is a label that the quarantine adds to the node, for the workloads or the tools that select nodes by label. For two values of a key, the rule with the highest priority sets the value. While the quarantine holds, a later rule with a lower priority cannot replace the value. For equal priorities, the later rule wins, in the order of the policy names and of the rules in each policy.",
-							Ref:         ref(apisv1alpha1.QuarantineLabel{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.QuarantineLabel{}.OpenAPIModelName()),
 						},
 					},
 				},
@@ -2225,11 +2138,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Quaranti
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.Cordon{}.OpenAPIModelName(), apisv1alpha1.QuarantineLabel{}.OpenAPIModelName(), "k8s.io/api/core/v1.Taint"},
+			v1alpha1.Cordon{}.OpenAPIModelName(), v1alpha1.QuarantineLabel{}.OpenAPIModelName(), "k8s.io/api/core/v1.Taint"},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_QuarantineStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_QuarantineStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -2262,7 +2175,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Quaranti
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(apisv1alpha1.AppliedTaint{}.OpenAPIModelName()),
+										Ref: ref(v1alpha1.AppliedTaint{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -2280,7 +2193,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Quaranti
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(apisv1alpha1.AppliedLabel{}.OpenAPIModelName()),
+										Ref: ref(v1alpha1.AppliedLabel{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -2290,11 +2203,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Quaranti
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.AppliedLabel{}.OpenAPIModelName(), apisv1alpha1.AppliedTaint{}.OpenAPIModelName()},
+			v1alpha1.AppliedLabel{}.OpenAPIModelName(), v1alpha1.AppliedTaint{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_ReadinessCriterion(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ReadinessCriterion(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -2324,7 +2237,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Readines
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_RecoveryStep(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RecoveryStep(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -2351,7 +2264,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Recovery
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_RemediationRequest(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationRequest(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -2382,14 +2295,14 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Remediat
 						SchemaProps: spec.SchemaProps{
 							Description: "Spec is the remediation that the core asks for.",
 							Default:     map[string]interface{}{},
-							Ref:         ref(apisv1alpha1.RemediationRequestSpec{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.RemediationRequestSpec{}.OpenAPIModelName()),
 						},
 					},
 					"status": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Status is the progress of the remediation, which the plugin reports.",
 							Default:     map[string]interface{}{},
-							Ref:         ref(apisv1alpha1.RemediationRequestStatus{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.RemediationRequestStatus{}.OpenAPIModelName()),
 						},
 					},
 				},
@@ -2397,11 +2310,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Remediat
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.RemediationRequestSpec{}.OpenAPIModelName(), apisv1alpha1.RemediationRequestStatus{}.OpenAPIModelName(), v1.ObjectMeta{}.OpenAPIModelName()},
+			v1alpha1.RemediationRequestSpec{}.OpenAPIModelName(), v1alpha1.RemediationRequestStatus{}.OpenAPIModelName(), v1.ObjectMeta{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_RemediationRequestList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationRequestList(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -2434,7 +2347,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Remediat
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(apisv1alpha1.RemediationRequest{}.OpenAPIModelName()),
+										Ref: ref(v1alpha1.RemediationRequest{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -2445,11 +2358,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Remediat
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.RemediationRequest{}.OpenAPIModelName(), v1.ListMeta{}.OpenAPIModelName()},
+			v1alpha1.RemediationRequest{}.OpenAPIModelName(), v1.ListMeta{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_RemediationRequestSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationRequestSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -2460,7 +2373,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Remediat
 						SchemaProps: spec.SchemaProps{
 							Description: "ImpactSelector selects the entity to remediate: a node, or a device of the node. The core does not remediate node groups yet.",
 							Default:     map[string]interface{}{},
-							Ref:         ref(apisv1alpha1.EntitySelector{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.EntitySelector{}.OpenAPIModelName()),
 						},
 					},
 					"recoveryAction": {
@@ -2491,11 +2404,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Remediat
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.EntitySelector{}.OpenAPIModelName()},
+			v1alpha1.EntitySelector{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_RemediationRequestStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationRequestStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -2531,7 +2444,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Remediat
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_RemediationSection(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationSection(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -2568,7 +2481,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Remediat
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_RemediationStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -2592,7 +2505,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Remediat
 					"target": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Target is the entity of the action: the node, or a device of the node for a recovery at the scope of a device. It is inside the drain: after a partial drain, the stage remediates only the devices of the drain.",
-							Ref:         ref(apisv1alpha1.EntitySelector{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.EntitySelector{}.OpenAPIModelName()),
 						},
 					},
 					"request": {
@@ -2619,11 +2532,97 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Remediat
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.EntitySelector{}.OpenAPIModelName(), v1.Time{}.OpenAPIModelName()},
+			v1alpha1.EntitySelector{}.OpenAPIModelName(), v1.Time{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_RevalidationSection(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ReportImpact(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "ReportImpact is the entity that an incident impacts: the Impact message of the incident gRPC API. At most one of id, name and label identifies the entity, as the identifier oneof of the gRPC API does.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"scope": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Scope is the scope of the entity.\n\nPossible enum values:\n - `\"DEVICE\"` is a single device of a node.\n - `\"NODE\"` is a whole node.\n - `\"NODE_GROUP\"` is a group of nodes that act together, such as a rack.\n - `\"NONE\"` is no entity.",
+							Type:        []string{"string"},
+							Format:      "",
+							Enum:        []interface{}{"DEVICE", "NODE", "NODE_GROUP", "NONE"},
+						},
+					},
+					"componentKind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ComponentKind is the kind of the entity, such as GPU or node. It has at most 64 bytes.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"id": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ID is the ID of the entity, such as the ID of a device. It has at most 253 bytes.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Name is the name of the entity, such as the name of a node. It has at most 253 bytes.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"label": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Label is a label of a group of entities, such as rack=rack-10. It has at most 381 bytes.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"node": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Node is the node of the entity. For a device, it is the node that has the device. It is the name of a node: a DNS subdomain.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"scope"},
+			},
+		},
+	}
+}
+
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ReportRecoveryStep(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "ReportRecoveryStep is one step of a recovery ladder: the RecoveryStep message of the incident gRPC API.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"scope": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Scope is the scope of the recovery. It can differ from the scope of the impact.\n\nPossible enum values:\n - `\"DEVICE\"` is a single device of a node.\n - `\"NODE\"` is a whole node.\n - `\"NODE_GROUP\"` is a group of nodes that act together, such as a rack.\n - `\"NONE\"` is no entity.",
+							Type:        []string{"string"},
+							Format:      "",
+							Enum:        []interface{}{"DEVICE", "NODE", "NODE_GROUP", "NONE"},
+						},
+					},
+					"suggestedAction": {
+						SchemaProps: spec.SchemaProps{
+							Description: "SuggestedAction is the recovery action that the agent suggests, such as REBOOT or COMPONENT_RESET. It has at most 64 bytes.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"scope", "suggestedAction"},
+			},
+		},
+	}
+}
+
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RevalidationSection(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -2653,7 +2652,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Revalida
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(apisv1alpha1.ValidationTestReference{}.OpenAPIModelName()),
+										Ref: ref(v1alpha1.ValidationTestReference{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -2664,11 +2663,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Revalida
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.ValidationTestReference{}.OpenAPIModelName()},
+			v1alpha1.ValidationTestReference{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_RevalidationStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RevalidationStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -2729,7 +2728,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Revalida
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Rule(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Rule(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -2766,7 +2765,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Rule(ref
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_SchedulingGate(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_SchedulingGate(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -2792,7 +2791,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Scheduli
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(apisv1alpha1.GateTaint{}.OpenAPIModelName()),
+										Ref: ref(v1alpha1.GateTaint{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -2802,11 +2801,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Scheduli
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.GateTaint{}.OpenAPIModelName()},
+			v1alpha1.GateTaint{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_SkippedStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_SkippedStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -2857,7 +2856,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_SkippedS
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_TestGroupStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_TestGroupStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -2936,7 +2935,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_TestGrou
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(apisv1alpha1.AttemptStatus{}.OpenAPIModelName()),
+										Ref: ref(v1alpha1.AttemptStatus{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -2974,11 +2973,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_TestGrou
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.AttemptStatus{}.OpenAPIModelName(), v1.Condition{}.OpenAPIModelName(), runtime.RawExtension{}.OpenAPIModelName()},
+			v1alpha1.AttemptStatus{}.OpenAPIModelName(), v1.Condition{}.OpenAPIModelName(), runtime.RawExtension{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_ValidationRequest(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ValidationRequest(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -3009,14 +3008,14 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Validati
 						SchemaProps: spec.SchemaProps{
 							Description: "Spec is the tests and their targets.",
 							Default:     map[string]interface{}{},
-							Ref:         ref(apisv1alpha1.ValidationRequestSpec{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.ValidationRequestSpec{}.OpenAPIModelName()),
 						},
 					},
 					"status": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Status is the progress and the outcome of the tests.",
 							Default:     map[string]interface{}{},
-							Ref:         ref(apisv1alpha1.ValidationRequestStatus{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.ValidationRequestStatus{}.OpenAPIModelName()),
 						},
 					},
 				},
@@ -3024,11 +3023,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Validati
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.ValidationRequestSpec{}.OpenAPIModelName(), apisv1alpha1.ValidationRequestStatus{}.OpenAPIModelName(), v1.ObjectMeta{}.OpenAPIModelName()},
+			v1alpha1.ValidationRequestSpec{}.OpenAPIModelName(), v1alpha1.ValidationRequestStatus{}.OpenAPIModelName(), v1.ObjectMeta{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_ValidationRequestList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ValidationRequestList(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -3061,7 +3060,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Validati
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(apisv1alpha1.ValidationRequest{}.OpenAPIModelName()),
+										Ref: ref(v1alpha1.ValidationRequest{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -3072,11 +3071,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Validati
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.ValidationRequest{}.OpenAPIModelName(), v1.ListMeta{}.OpenAPIModelName()},
+			v1alpha1.ValidationRequest{}.OpenAPIModelName(), v1.ListMeta{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_ValidationRequestSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ValidationRequestSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -3095,7 +3094,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Validati
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(apisv1alpha1.ValidationTarget{}.OpenAPIModelName()),
+										Ref: ref(v1alpha1.ValidationTarget{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -3172,11 +3171,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Validati
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.ValidationTarget{}.OpenAPIModelName()},
+			v1alpha1.ValidationTarget{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_ValidationRequestStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ValidationRequestStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -3217,7 +3216,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Validati
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(apisv1alpha1.TestGroupStatus{}.OpenAPIModelName()),
+										Ref: ref(v1alpha1.TestGroupStatus{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -3235,7 +3234,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Validati
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(apisv1alpha1.ValidationResult{}.OpenAPIModelName()),
+										Ref: ref(v1alpha1.ValidationResult{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -3244,7 +3243,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Validati
 					"skipped": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Skipped are the nodes and the tests that the core did not run.",
-							Ref:         ref(apisv1alpha1.SkippedStatus{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.SkippedStatus{}.OpenAPIModelName()),
 						},
 					},
 					"conditions": {
@@ -3272,11 +3271,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Validati
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.SkippedStatus{}.OpenAPIModelName(), apisv1alpha1.TestGroupStatus{}.OpenAPIModelName(), apisv1alpha1.ValidationResult{}.OpenAPIModelName(), v1.Condition{}.OpenAPIModelName(), v1.Time{}.OpenAPIModelName()},
+			v1alpha1.SkippedStatus{}.OpenAPIModelName(), v1alpha1.TestGroupStatus{}.OpenAPIModelName(), v1alpha1.ValidationResult{}.OpenAPIModelName(), v1.Condition{}.OpenAPIModelName(), v1.Time{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_ValidationResult(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ValidationResult(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -3343,7 +3342,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Validati
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_ValidationTarget(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ValidationTarget(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -3360,18 +3359,18 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Validati
 					"selector": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Selector selects a node group: the kind NodeGroup, and the label of its nodes, such as `example.com/rack=rack-10`.",
-							Ref:         ref(apisv1alpha1.EntitySelector{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.EntitySelector{}.OpenAPIModelName()),
 						},
 					},
 				},
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.EntitySelector{}.OpenAPIModelName()},
+			v1alpha1.EntitySelector{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_ValidationTest(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ValidationTest(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -3402,7 +3401,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Validati
 						SchemaProps: spec.SchemaProps{
 							Description: "Spec is the test.",
 							Default:     map[string]interface{}{},
-							Ref:         ref(apisv1alpha1.ValidationTestSpec{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.ValidationTestSpec{}.OpenAPIModelName()),
 						},
 					},
 				},
@@ -3410,11 +3409,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Validati
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.ValidationTestSpec{}.OpenAPIModelName(), v1.ObjectMeta{}.OpenAPIModelName()},
+			v1alpha1.ValidationTestSpec{}.OpenAPIModelName(), v1.ObjectMeta{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_ValidationTestList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ValidationTestList(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -3447,7 +3446,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Validati
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(apisv1alpha1.ValidationTest{}.OpenAPIModelName()),
+										Ref: ref(v1alpha1.ValidationTest{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -3458,11 +3457,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Validati
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.ValidationTest{}.OpenAPIModelName(), v1.ListMeta{}.OpenAPIModelName()},
+			v1alpha1.ValidationTest{}.OpenAPIModelName(), v1.ListMeta{}.OpenAPIModelName()},
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_ValidationTestReference(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ValidationTestReference(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -3484,7 +3483,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Validati
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_ValidationTestSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ValidationTestSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
@@ -3514,13 +3513,13 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Validati
 					"successCondition": {
 						SchemaProps: spec.SchemaProps{
 							Description: "SuccessCondition is the condition of the custom resource of a test runner that reports that the run passed, such as Succeeded True.",
-							Ref:         ref(apisv1alpha1.ConditionMatch{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.ConditionMatch{}.OpenAPIModelName()),
 						},
 					},
 					"failureCondition": {
 						SchemaProps: spec.SchemaProps{
 							Description: "FailureCondition is the condition of the custom resource of a test runner that reports that the run failed, such as Failed True. The deletion of the resource also fails the run.",
-							Ref:         ref(apisv1alpha1.ConditionMatch{}.OpenAPIModelName()),
+							Ref:         ref(v1alpha1.ConditionMatch{}.OpenAPIModelName()),
 						},
 					},
 					"passIf": {
@@ -3568,7 +3567,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_Validati
 			},
 		},
 		Dependencies: []string{
-			apisv1alpha1.ConditionMatch{}.OpenAPIModelName(), v1.Duration{}.OpenAPIModelName(), runtime.RawExtension{}.OpenAPIModelName()},
+			v1alpha1.ConditionMatch{}.OpenAPIModelName(), v1.Duration{}.OpenAPIModelName(), runtime.RawExtension{}.OpenAPIModelName()},
 	}
 }
 

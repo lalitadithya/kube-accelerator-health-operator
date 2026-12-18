@@ -108,6 +108,16 @@ func nextEvent(w watch.Interface) watch.Event {
 	return event
 }
 
+// podNames returns the names of the Pods of a list, in order.
+func podNames(list *example.PodList) []string {
+	names := []string{}
+	for i := range list.Items {
+		names = append(names, list.Items[i].Name)
+	}
+
+	return names
+}
+
 var _ = Describe("The MongoDB driver in the traps of MongoDB", func() {
 	It("keeps the revision for a new driver: a revision never goes back", func(ctx SpecContext) {
 		database := server.NewDatabase()
@@ -131,37 +141,105 @@ var _ = Describe("The MongoDB driver in the traps of MongoDB", func() {
 		Expect(write(ctx, reopened, "/pods/ns/c", []byte("c"), 0)).To(Equal(deleted + 1))
 	})
 
-	It("reads an older revision only at a recorded time of its state: else the range is ErrTooOld",
-		func(ctx SpecContext) {
-			d := open(ctx, client, server.NewDatabase())
-			created := write(ctx, d, "/pods/ns/a", []byte("a"), 0)
-			updated := write(ctx, d, "/pods/ns/a", []byte("b"), created)
+	It("reads an older revision at a time of its state: its own record, or the slot of the counter that the next "+
+		"write recorded; else the range is ErrTooOld", func(ctx SpecContext) {
+		database := server.NewDatabase()
+		d := open(ctx, client, database)
+		// Two slots: the slot of a revision holds a later revision after two more writes.
+		d.shared = 2
 
-			// A write records only a time before its commit: no time of the state of its revision.
-			_, err := d.Range(ctx, mvcc.RangeRequest{Start: "/pods/", End: "/pods0", Revision: created})
-			Expect(err).To(MatchError(mvcc.ErrTooOld))
+		created := write(ctx, d, "/pods/ns/a", []byte("a"), 0)
+		updated := write(ctx, d, "/pods/ns/a", []byte("b"), created)
 
-			_, err = d.Range(ctx, mvcc.RangeRequest{Start: "/pods/", End: "/pods0", Revision: updated + 1})
-			Expect(err).To(MatchError(mvcc.ErrFutureRevision))
+		_, err := d.Range(ctx, mvcc.RangeRequest{Start: "/pods/", End: "/pods0", Revision: updated + 1})
+		Expect(err).To(MatchError(mvcc.ErrFutureRevision))
 
-			at, err := d.Range(ctx, mvcc.RangeRequest{Start: "/pods/", End: "/pods0", Revision: updated, Count: true})
-			Expect(err).NotTo(HaveOccurred())
-			Expect(at.Entries).To(Equal([]mvcc.Entry{{Key: "/pods/ns/a", Value: []byte("b"), ModRevision: updated,
-				CreateRevision: created}}))
-			Expect(at.Count).To(BeEquivalentTo(1))
+		// The write of updated recorded the time of the state of created.
+		first, err := d.Range(ctx, mvcc.RangeRequest{Start: "/pods/", End: "/pods0", Revision: created})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(first.Entries).To(Equal([]mvcc.Entry{{Key: "/pods/ns/a", Value: []byte("a"), ModRevision: created,
+			CreateRevision: created}}))
 
-			// The range recorded the time of its snapshot, so a read of its revision after a write reads it again.
-			write(ctx, d, "/pods/ns/a", []byte("c"), updated)
+		at, err := d.Range(ctx, mvcc.RangeRequest{Start: "/pods/", End: "/pods0", Revision: updated, Count: true})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(at.Entries).To(Equal([]mvcc.Entry{{Key: "/pods/ns/a", Value: []byte("b"), ModRevision: updated,
+			CreateRevision: created}}))
+		Expect(at.Count).To(BeEquivalentTo(1))
 
-			again, err := d.Range(ctx, mvcc.RangeRequest{Start: "/pods/", End: "/pods0", Revision: updated})
-			Expect(err).NotTo(HaveOccurred())
-			Expect(again.Entries).To(Equal(at.Entries))
-		})
+		// Two more writes: the slot of created now holds a later revision, and the slot of updated keeps it.
+		changed := write(ctx, d, "/pods/ns/a", []byte("c"), updated)
+		write(ctx, d, "/pods/ns/a", []byte("d"), changed)
 
-	It("answers a continue token of another apiserver with 410, with no token: it knows no time of its revision",
+		// The ranges recorded the times of their snapshots, so the process reads both revisions again.
+		again, err := d.Range(ctx, mvcc.RangeRequest{Start: "/pods/", End: "/pods0", Revision: created})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(again.Entries).To(Equal(first.Entries))
+
+		// Another process has no record: it reads updated from its slot, but created is too old.
+		other := open(ctx, client, database)
+		other.shared = 2
+
+		fromSlot, err := other.Range(ctx, mvcc.RangeRequest{Start: "/pods/", End: "/pods0", Revision: updated})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(fromSlot.Entries).To(Equal(at.Entries))
+
+		_, err = other.Range(ctx, mvcc.RangeRequest{Start: "/pods/", End: "/pods0", Revision: created})
+		Expect(err).To(MatchError(mvcc.ErrTooOld))
+	})
+
+	// The aggregator of the kube-apiserver spreads the requests over the replicas of the apiserver. Thus the pages
+	// of one list can reach different replicas, with writes between them.
+	It("continues a list of one apiserver on another, with writes between the pages: two stores on separate clients",
 		func(ctx SpecContext) {
 			database := server.NewDatabase()
 			s, _ := newStore(ctx, client, database)
+			other, _ := newStore(ctx, connect(ctx), database)
+
+			for _, name := range []string{"a", "b", "c"} {
+				createPod(ctx, s, name)
+			}
+
+			pred := storage.Everything
+			pred.Limit = 1
+
+			page := &example.PodList{}
+			Expect(s.GetList(ctx, "/pods/", storage.ListOptions{Recursive: true, Predicate: pred}, page)).To(Succeed())
+
+			revision := page.ResourceVersion
+			names := podNames(page)
+
+			// The second page goes to the other apiserver, the third back to the first. A write on each apiserver
+			// comes before each page.
+			stores := []*mvcc.Store{other, s}
+			for i := 0; page.Continue != ""; i++ {
+				createPod(ctx, s, fmt.Sprintf("later-%d", i))
+				createPod(ctx, other, fmt.Sprintf("other-%d", i))
+
+				pred.Continue = page.Continue
+				page = &example.PodList{}
+				Expect(stores[i%2].GetList(ctx, "/pods/", storage.ListOptions{Recursive: true, Predicate: pred},
+					page)).To(Succeed())
+				Expect(page.ResourceVersion).To(Equal(revision))
+
+				names = append(names, podNames(page)...)
+			}
+
+			Expect(names).To(Equal([]string{"a", "b", "c"}))
+
+			// An exact read of the revision of the list on a third apiserver gives the same list.
+			third, _ := newStore(ctx, connect(ctx), database)
+			exact := &example.PodList{}
+			Expect(third.GetList(ctx, "/pods/", storage.ListOptions{Recursive: true, Predicate: storage.Everything,
+				ResourceVersion: revision, ResourceVersionMatch: metav1.ResourceVersionMatchExact}, exact)).
+				To(Succeed())
+			Expect(podNames(exact)).To(Equal([]string{"a", "b", "c"}))
+		})
+
+	It("answers a continue token of another apiserver with 410, with no token, when its slot holds a later revision",
+		func(ctx SpecContext) {
+			database := server.NewDatabase()
+			s, d := newStore(ctx, client, database)
+			d.shared = 2
 
 			for _, name := range []string{"a", "b", "c"} {
 				createPod(ctx, s, name)
@@ -172,9 +250,13 @@ var _ = Describe("The MongoDB driver in the traps of MongoDB", func() {
 
 			first := &example.PodList{}
 			Expect(s.GetList(ctx, "/pods/", storage.ListOptions{Recursive: true, Predicate: pred}, first)).To(Succeed())
-			createPod(ctx, s, "d")
 
-			other, _ := newStore(ctx, connect(ctx), database)
+			for _, name := range []string{"d", "e", "f"} {
+				createPod(ctx, s, name)
+			}
+
+			other, otherDriver := newStore(ctx, connect(ctx), database)
+			otherDriver.shared = 2
 			pred.Continue = first.Continue
 
 			err := other.GetList(ctx, "/pods/", storage.ListOptions{Recursive: true, Predicate: pred},
@@ -184,6 +266,10 @@ var _ = Describe("The MongoDB driver in the traps of MongoDB", func() {
 			var status apierrors.APIStatus
 			Expect(errors.As(err, &status)).To(BeTrue())
 			Expect(status.Status().Continue).To(BeEmpty())
+
+			// The apiserver of the first page still has its record.
+			Expect(s.GetList(ctx, "/pods/", storage.ListOptions{Recursive: true, Predicate: pred},
+				&example.PodList{})).To(Succeed())
 		})
 
 	It("answers 410 when MongoDB no longer keeps the snapshot of a continue token: SnapshotTooOld (239)",

@@ -1,4 +1,4 @@
-# An Incident, as the router writes it for the node gpu-node-17, with the status that the stages report. kubectl apply ignores the status.
+# An Incident, as the incident service of the apiserver writes it for the node gpu-node-17, with the status that the stages report. kubectl apply ignores the status.
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
 kind: Incident
 metadata:

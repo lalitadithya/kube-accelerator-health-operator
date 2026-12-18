@@ -7,7 +7,7 @@ import (
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
@@ -87,8 +87,8 @@ var _ = Describe("A partial drain", Ordered, func() {
 		// policy of the container.
 		f.UsePolicies(ctx, []string{framework.Remediation, framework.Revalidation}, remediationPolicy())
 
-		// The router does not change the Incident for a report that has nothing new. So the later failure of the GPU
-		// has another reason, where NVSentinel sends the same event again.
+		// The incident service does not change the Incident for a report that has nothing new. So the later failure of
+		// the GPU has another reason, where NVSentinel sends the same event again.
 		f.Report(ctx, framework.NewGPUIncident(node, failedGPU).WithReason(laterGPUReason))
 
 		request := f.WaitForRemediationRequest(ctx, framework.RemediationRequestName(node, 1))
@@ -108,5 +108,5 @@ var _ = Describe("A partial drain", Ordered, func() {
 	})
 
 	// NVSentinel: node_drainer_test.go: TestNodeDrainerPartialDrain: Partial drain is retried if the GPU UUID is missing
-	// N/A: the router refuses a failure of a device that does not name the device. The prototype has no metrics.
+	// N/A: the incident service refuses a failure of a device that does not name the device. The prototype has no metrics.
 })

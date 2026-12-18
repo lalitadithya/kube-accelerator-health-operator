@@ -19,8 +19,7 @@ import (
 	"k8s.io/client-go/restmapper"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	apiserverv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
@@ -35,7 +34,7 @@ const (
 )
 
 // incidentReportSchema is the name of the OpenAPI schema of an IncidentReport.
-const incidentReportSchema = "io.x-k8s.node.accelerator-health.apiserver.v1alpha1.IncidentReport"
+const incidentReportSchema = "io.x-k8s.node.accelerator-health.api.v1alpha1.IncidentReport"
 
 var _ = Describe("The apiserver, through the kube-apiserver", func() {
 	It("has an APIService that the kube-apiserver reports as Available", func(ctx SpecContext) {
@@ -53,7 +52,7 @@ var _ = Describe("The apiserver, through the kube-apiserver", func() {
 			// Another aggregated API of the cluster can fail. The discovery of the apiserver must not.
 			var failed *discovery.ErrGroupDiscoveryFailed
 			Expect(errors.As(err, &failed)).To(BeTrue(), "%v", err)
-			Expect(failed.Groups).NotTo(HaveKey(apiserverv1alpha1.SchemeGroupVersion))
+			Expect(failed.Groups).NotTo(HaveKey(v1alpha1.APIGroupVersion))
 		}
 
 		served := []any{And(
@@ -77,7 +76,7 @@ var _ = Describe("The apiserver, through the kube-apiserver", func() {
 		}
 
 		Expect(resources).To(ContainElement(And(
-			HaveField("GroupVersion", apiserverv1alpha1.SchemeGroupVersion.String()),
+			HaveField("GroupVersion", v1alpha1.APIGroupVersion.String()),
 			HaveField("APIResources", ConsistOf(served...)))))
 	})
 
@@ -96,14 +95,14 @@ var _ = Describe("The apiserver, through the kube-apiserver", func() {
 
 			group := v1alpha1.GroupVersion.Group
 			if f.IncidentsFromAPIServer {
-				group = apiserverv1alpha1.SchemeGroupVersion.Group
+				group = v1alpha1.APIGroupVersion.Group
 			}
 
 			Expect(resource.Group).To(Equal(group))
 		})
 
-	// Other specs create reports, and the apiserver keeps them while its pod runs. A label that no report has selects
-	// no report.
+	// Other specs create reports, and the apiserver keeps them at least while its pod runs. A label that no report has
+	// selects no report.
 	It("lists the IncidentReports with a resourceVersion, and no report for a label that no report has",
 		func(ctx SpecContext) {
 			list, err := reports.list(ctx)
@@ -129,7 +128,7 @@ var _ = Describe("The apiserver, through the kube-apiserver", func() {
 	})
 
 	It("returns NotFound for a name that the apiserver does not have", func(ctx SpecContext) {
-		err := reports.Get(ctx, client.ObjectKey{Name: "e2e-missing-report"}, &apiserverv1alpha1.IncidentReport{})
+		err := reports.Get(ctx, client.ObjectKey{Name: "e2e-missing-report"}, &v1alpha1.IncidentReport{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
 
 		_, err = getRaw(ctx, groupVersionPath+"/incidentreports/e2e-missing-report", tableMediaType, "")
@@ -142,7 +141,7 @@ var _ = Describe("The apiserver, through the kube-apiserver", func() {
 			paths, err := f.Clientset.Discovery().OpenAPIV3().Paths()
 			Expect(err).NotTo(HaveOccurred())
 
-			groupPath := "apis/" + apiserverv1alpha1.SchemeGroupVersion.String()
+			groupPath := "apis/" + v1alpha1.APIGroupVersion.String()
 			Expect(paths).To(HaveKey(groupPath))
 
 			body, err := paths[groupPath].Schema("application/json")
@@ -156,7 +155,7 @@ var _ = Describe("The apiserver, through the kube-apiserver", func() {
 			Expect(json.Unmarshal(body, &document)).To(Succeed())
 			Expect(document.Components.Schemas).To(HaveKey(incidentReportSchema))
 			Expect(document.Components.Schemas[incidentReportSchema]["x-kubernetes-group-version-kind"]).To(ConsistOf(
-				map[string]any{"group": apiserverv1alpha1.GroupName, "version": "v1alpha1", "kind": "IncidentReport"}))
+				map[string]any{"group": v1alpha1.APIGroupName, "version": "v1alpha1", "kind": "IncidentReport"}))
 		})
 
 	// The flow of a user: a writer creates a report, and kubectl gets it by its name and lists it. The apiserver writes
@@ -173,12 +172,12 @@ var _ = Describe("The apiserver, through the kube-apiserver", func() {
 			Expect(code).To(Equal(http.StatusCreated))
 			Expect(created.Name).To(HaveLen(7))
 			Expect(created.Name).To(Equal(nameOf(report)))
-			Expect(created.Annotations).To(HaveKeyWithValue(apiserverv1alpha1.HashAnnotation, HavePrefix(created.Name)))
+			Expect(created.Annotations).To(HaveKeyWithValue(v1alpha1.HashAnnotation, HavePrefix(created.Name)))
 			Expect(created.UID).NotTo(BeEmpty())
 			Expect(created.ResourceVersion).NotTo(BeEmpty())
 
 			By("Step 2: a get by the name returns the report")
-			got := &apiserverv1alpha1.IncidentReport{}
+			got := &v1alpha1.IncidentReport{}
 			Expect(reports.Get(ctx, client.ObjectKey{Name: created.Name}, got)).To(Succeed())
 			Expect(got.UID).To(Equal(created.UID))
 			Expect(got.Spec).To(BeComparableTo(report.Spec))
@@ -221,8 +220,8 @@ var _ = Describe("The apiserver, through the kube-apiserver", func() {
 			Expect(list.Items).To(ConsistOf(HaveField("Name", created.Name), HaveField("Name", second.Name)))
 		})
 
-	// The chart has a ClusterRole for the writers, and binds it only to the service account of the router. The
-	// kube-apiserver authorizes the request, and the apiserver authorizes it again.
+	// The chart has a ClusterRole for the writers through the API, and binds it to no one. The kube-apiserver
+	// authorizes the request, and the apiserver authorizes it again.
 	It("lets a user that the writer ClusterRole of the chart binds create a report", func(ctx SpecContext) {
 		binding := &rbacv1.ClusterRoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: writerUser},

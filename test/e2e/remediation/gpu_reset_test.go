@@ -9,7 +9,7 @@ import (
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
@@ -102,7 +102,7 @@ var _ = Describe("The reset of a failed GPU", Ordered, func() {
 	// NVSentinel: gpu_reset_test.go: TestGPUReset: Node is uncordoned
 	It("releases the node with no validation after the drain of the GPU", func(ctx SpecContext) {
 		// The condition Quarantined replaces the label uncordon-by of NVSentinel. The prototype writes no node
-		// condition. After the release, the TTL controller of the router deletes the Incident.
+		// condition. After the release, the TTL controller deletes the Incident.
 		released := waitForRelease(ctx, node, states)
 		Expect(v1alpha1.ConditionReason(released.Status.Conditions, v1alpha1.ConditionRevalidated)).To(
 			Equal(v1alpha1.ReasonStopped))

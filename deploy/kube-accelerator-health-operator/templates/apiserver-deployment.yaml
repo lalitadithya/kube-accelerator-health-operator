@@ -1,9 +1,10 @@
-# The apiserver: it keeps the history of the incidents as IncidentReports, and
-# serves them as an aggregated API server. The kube-apiserver sends the
-# requests of its API group to it. One process writes a SQLite database, so
-# the chart runs one replica. While the apiserver is not available, the
-# discovery of the kube-apiserver is not complete, and the deletion of each
-# namespace waits.
+# The apiserver: the front door of the pipeline. Each replica serves each API:
+# the incident gRPC API, the aggregated API of the IncidentReports, and the
+# preflight webhook. The kube-apiserver sends the requests of its API group to
+# the replicas. While no replica is available, the discovery of the
+# kube-apiserver is not complete, and the deletion of each namespace waits.
+{{- $ha := include "kube-accelerator-health-operator.apiserverHA" . }}
+{{- $incidents := include "kube-accelerator-health-operator.incidentsInAPIServer" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -12,12 +13,23 @@ metadata:
   labels:
     {{- include "kube-accelerator-health-operator.apiserver.labels" . | nindent 4 }}
 spec:
-  replicas: 1
-  # A rollout stops the old pod before it starts the new pod. Two pods at the
-  # same time would have two stores behind one Service, or two writers of one
-  # database. The API is not available during the rollout.
+  replicas: {{ .Values.apiserver.replicas }}
+  {{- if $ha }}
+  # The replicas share MongoDB, so a rollout starts a new pod before it stops
+  # an old one. The APIs stay available.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  {{- else }}
+  # One process writes the SQLite database of the reports. A rollout stops the
+  # old pod before it starts the new pod: two pods at the same time would be
+  # two writers of one database, or two stores behind one Service. The APIs
+  # are not available during the rollout.
   strategy:
     type: Recreate
+  {{- end }}
   selector:
     matchLabels:
       {{- include "kube-accelerator-health-operator.apiserver.selectorLabels" . | nindent 6 }}
@@ -29,10 +41,12 @@ spec:
       # The apiserver sends the TokenReviews and the SubjectAccessReviews of its
       # requests with the token of this service account.
       serviceAccountName: apiserver
-      # The shutdown waits for the shutdown delay, then up to 60 seconds for
-      # the requests in flight: the default of --request-timeout. The grace
-      # period is 5 seconds longer, so that SIGKILL does not stop the shutdown.
-      terminationGracePeriodSeconds: {{ add .Values.apiserver.shutdownDelaySeconds 65 }}
+      # The shutdown stops the gRPC server, which waits up to 20 seconds for
+      # its requests in flight, while the API serves for the shutdown delay.
+      # Then it waits up to 60 seconds for the requests in flight of the API:
+      # the default of --request-timeout. The grace period is 5 seconds longer,
+      # so that SIGKILL does not stop the shutdown.
+      terminationGracePeriodSeconds: {{ add (max .Values.apiserver.shutdownDelaySeconds 20) 65 }}
       {{- with .Values.apiserver.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -60,28 +74,43 @@ spec:
             - --cert-dir=/var/run/apiserver/tls
             {{- end }}
             - --shutdown-delay-duration={{ .Values.apiserver.shutdownDelaySeconds }}s
+            # Development mode: the incident gRPC API serves plaintext.
+            - --grpc-port={{ .Values.apiserver.grpcPort }}
+            - --grpc-tls-insecure-development-mode
+            - --history-enabled={{ .Values.apiserver.history.enabled }}
+            - --history-queue-size={{ .Values.apiserver.history.queueSize }}
+            - --history-workers={{ .Values.apiserver.history.workers }}
+            - --history-timeout={{ .Values.apiserver.history.timeout }}
+            - --history-cache-size={{ .Values.apiserver.history.cacheSize }}
             - --v={{ .Values.apiserver.logLevel }}
-            - --sqlite-path={{ required "apiserver.reports.sqlitePath is necessary: the apiserver keeps the IncidentReports in this SQLite file" .Values.apiserver.reports.sqlitePath }}
+            {{- if not $ha }}
+            # One replica keeps the IncidentReports in a SQLite file.
+            - --sqlite-path={{ required "apiserver.reports.sqlitePath is necessary with one replica: the apiserver keeps the IncidentReports in this SQLite file" .Values.apiserver.reports.sqlitePath }}
             {{- if not (isAbs .Values.apiserver.reports.sqlitePath) }}
             {{- fail "apiserver.reports.sqlitePath must be an absolute path: the chart mounts a volume at its folder" }}
             {{- end }}
-            {{- with .Values.apiserver.incidents }}
-            {{- if .enabled }}
-            # The apiserver serves the Incidents too, from MongoDB. The
-            # Incidents stay across a restart, but one process still writes
-            # the SQLite database of the reports.
+            {{- end }}
+            {{- if $incidents }}
+            # The apiserver serves the Incidents too, from MongoDB. With more
+            # than one replica, it keeps the IncidentReports there too: no
+            # --sqlite-path.
             - --serve-incidents
-            - --mongodb-uri-file=/var/run/apiserver/mongodb/{{ required "apiserver.incidents.mongodb.uriSecret.key is necessary with apiserver.incidents.enabled" .mongodb.uriSecret.key }}
-            - --mongodb-database={{ required "apiserver.incidents.mongodb.database is necessary with apiserver.incidents.enabled" .mongodb.database }}
-            - --mongodb-timeout={{ required "apiserver.incidents.mongodb.timeout is necessary with apiserver.incidents.enabled" .mongodb.timeout }}
+            {{- with .Values.apiserver.mongodb }}
+            - --mongodb-uri-file=/var/run/apiserver/mongodb/{{ required "apiserver.mongodb.uriSecret.key is necessary with MongoDB" .uriSecret.key }}
+            - --mongodb-database={{ required "apiserver.mongodb.database is necessary with MongoDB" .database }}
+            - --mongodb-timeout={{ required "apiserver.mongodb.timeout is necessary with MongoDB" .timeout }}
             {{- end }}
             {{- end }}
           ports:
             - name: https
               containerPort: {{ .Values.apiserver.port }}
               protocol: TCP
+            - name: grpc
+              containerPort: {{ .Values.apiserver.grpcPort }}
+              protocol: TCP
           # /readyz and /livez are on the secure port. The apiserver allows them
-          # with no credentials. /readyz fails at once after SIGTERM.
+          # with no credentials. /readyz fails at once after SIGTERM, and while
+          # the gRPC server does not serve.
           readinessProbe:
             httpGet:
               path: /readyz
@@ -110,9 +139,11 @@ spec:
               {{- if .Values.apiserver.tls.secretName }}
               readOnly: true
               {{- end }}
+            {{- if not $ha }}
             - name: reports
               mountPath: {{ dir .Values.apiserver.reports.sqlitePath }}
-            {{- if .Values.apiserver.incidents.enabled }}
+            {{- end }}
+            {{- if $incidents }}
             - name: mongodb
               mountPath: /var/run/apiserver/mongodb
               readOnly: true
@@ -131,6 +162,7 @@ spec:
           {{- else }}
           emptyDir: {}
           {{- end }}
+        {{- if not $ha }}
         # The folder of the SQLite database of the IncidentReports, with its
         # WAL file. An empty directory keeps the reports across a restart of
         # the container. A claim keeps them across a new pod too.
@@ -144,13 +176,14 @@ spec:
             sizeLimit: {{ .size }}
           {{- end }}
           {{- end }}
-        {{- if .Values.apiserver.incidents.enabled }}
+        {{- end }}
+        {{- if $incidents }}
         # The connection string of MongoDB. It can hold credentials, so it
         # comes from a Secret, never from a flag or an environment variable.
         - name: mongodb
           secret:
-            secretName: {{ required "apiserver.incidents.mongodb.uriSecret.name is necessary with apiserver.incidents.enabled" .Values.apiserver.incidents.mongodb.uriSecret.name }}
+            secretName: {{ required "apiserver.mongodb.uriSecret.name is necessary with apiserver.incidents.enabled or more than one replica" .Values.apiserver.mongodb.uriSecret.name }}
             items:
-              - key: {{ .Values.apiserver.incidents.mongodb.uriSecret.key }}
-                path: {{ .Values.apiserver.incidents.mongodb.uriSecret.key }}
+              - key: {{ .Values.apiserver.mongodb.uriSecret.key }}
+                path: {{ .Values.apiserver.mongodb.uriSecret.key }}
         {{- end }}

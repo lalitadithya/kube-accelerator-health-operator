@@ -10,7 +10,7 @@ import (
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/utils/ptr"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // columnNames returns the names of the columns of table, and their priorities.
@@ -107,7 +107,7 @@ var _ = Describe("The table of the IncidentReports", func() {
 	})
 
 	DescribeTable("prints the kind and the identifier of the impacted entity as the component",
-		func(impact v1alpha1.Impact, want string) {
+		func(impact v1alpha1.ReportImpact, want string) {
 			report := nodeFailure("report1", "node-1", time.Minute)
 			report.Spec.Impact = impact
 
@@ -115,19 +115,19 @@ var _ = Describe("The table of the IncidentReports", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(table.Rows[0].Cells[6]).To(Equal(want))
 		},
-		Entry("a device, by its ID", v1alpha1.Impact{ComponentKind: "GPU", ID: "gpu-1a2b"}, "GPU/gpu-1a2b"),
-		Entry("a node, by its name", v1alpha1.Impact{ComponentKind: "node", Name: "node-1"}, "node/node-1"),
-		Entry("a group of nodes, by a label", v1alpha1.Impact{ComponentKind: "NodeGroup", Label: "rack=rack-10"},
+		Entry("a device, by its ID", v1alpha1.ReportImpact{ComponentKind: "GPU", ID: "gpu-1a2b"}, "GPU/gpu-1a2b"),
+		Entry("a node, by its name", v1alpha1.ReportImpact{ComponentKind: "node", Name: "node-1"}, "node/node-1"),
+		Entry("a group of nodes, by a label", v1alpha1.ReportImpact{ComponentKind: "NodeGroup", Label: "rack=rack-10"},
 			"NodeGroup/rack=rack-10"),
-		Entry("an identifier with no kind", v1alpha1.Impact{ID: "gpu-1a2b"}, "gpu-1a2b"),
-		Entry("a kind with no identifier", v1alpha1.Impact{ComponentKind: "GPU"}, "GPU"),
-		Entry("no kind and no identifier", v1alpha1.Impact{}, ""),
+		Entry("an identifier with no kind", v1alpha1.ReportImpact{ID: "gpu-1a2b"}, "gpu-1a2b"),
+		Entry("a kind with no identifier", v1alpha1.ReportImpact{ComponentKind: "GPU"}, "GPU"),
+		Entry("no kind and no identifier", v1alpha1.ReportImpact{}, ""),
 	)
 
 	It("prints no action for a report with no recovery ladder", func() {
 		report := nodeFailure("report1", "node-1", time.Minute)
 		report.Spec.RecoveryLadder = nil
-		report.Spec.Status = v1alpha1.IncidentStatusResolved
+		report.Spec.Status = v1alpha1.ReportStatusResolved
 
 		table, err := newStorage().ConvertToTable(genericapirequest.NewContext(), report, nil)
 		Expect(err).NotTo(HaveOccurred())

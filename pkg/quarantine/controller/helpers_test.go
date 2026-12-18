@@ -24,7 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
@@ -97,8 +97,9 @@ func createPolicies(ctx context.Context, policies ...client.Object) {
 	}
 }
 
-// quarantineStage is the quarantine controller of a spec, as NewConfig of cmd/quarantine/app builds it. The informers
-// of the suite are the cache of its manager. The specs call its passes in place of the workqueue.
+// quarantineStage is the quarantine controller of a spec, as newQuarantineController of cmd/controller-manager/app
+// builds it. The informers of the suite are the cache of its manager. The specs call its passes in place of the
+// workqueue.
 type quarantineStage struct {
 	*Reconciler
 	store datastore.IncidentStore
@@ -247,8 +248,8 @@ func listVersions(ctx context.Context, g Gomega, reader client.Reader, list clie
 	return versions
 }
 
-// runController runs the controller and its watches in a manager, as cmd/quarantine/app does, with the policies that
-// exist. The manager stops when the spec ends, or when the spec calls the returned function.
+// runController runs the controller and its watches in a manager, as cmd/controller-manager/app does, with the
+// policies that exist. The manager stops when the spec ends, or when the spec calls the returned function.
 func runController() (stop func()) {
 	GinkgoHelper()
 
@@ -402,7 +403,7 @@ func taintsOf(node *corev1.Node) []corev1.Taint {
 
 // Incidents.
 
-// The router writes a fatal report of a check on a GPU as an open DeviceFailed entry, and other reports as
+// The incident service writes a fatal report of a check on a GPU as an open DeviceFailed entry, and other reports as
 // DeviceDegraded entries. The GPU is the impact, and the check is its reason. Thus a rule set of fault-quarantine for a
 // check matches the reason, and isFatal matches DeviceFailed.
 
@@ -438,7 +439,7 @@ func resolvedFailure(entry v1alpha1.IncidentEntry) v1alpha1.IncidentEntry {
 	return entry
 }
 
-// createIncident creates the Incident of the node, as the router does.
+// createIncident creates the Incident of the node, as the incident service does.
 func createIncident(ctx context.Context, name string, entries ...v1alpha1.IncidentEntry) *v1alpha1.Incident {
 	GinkgoHelper()
 
@@ -452,7 +453,7 @@ func createIncident(ctx context.Context, name string, entries ...v1alpha1.Incide
 	return incident
 }
 
-// setFailures replaces the failures of the Incident, as the router does.
+// setFailures replaces the failures of the Incident, as the incident service does.
 func setFailures(ctx context.Context, name string, entries ...v1alpha1.IncidentEntry) {
 	GinkgoHelper()
 

@@ -27,7 +27,7 @@ var (
 	// env is the API server of the suite.
 	env *testenv.Environment
 	// informers is the informer cache that the passes read, as the controller reads the cache of its manager. It holds
-	// the index of the requests by node, which SetupWithManager registers in the lifecycle binary. It is also the cache
+	// the index of the requests by node, which SetupWithManager registers in the controller-manager. It is also the cache
 	// of the test resources: each spec has its own test namespace.
 	informers cache.Cache
 	// cached is the client of the passes: it reads the cache, and writes to the API server, as the client of the

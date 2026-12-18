@@ -69,8 +69,8 @@ var _ = AfterSuite(func() {
 	}
 })
 
-// managerCacheOptions returns the options of the cache of the manager of the quarantine controller (NewConfig of
-// cmd/quarantine/app): no managed fields, and the transform of the Nodes.
+// managerCacheOptions returns the options of the cache of the manager of the quarantine controller
+// (newQuarantineController of cmd/controller-manager/app): no managed fields, and the transform of the Nodes.
 func managerCacheOptions() cache.Options {
 	return cache.Options{
 		Scheme:           env.Scheme,

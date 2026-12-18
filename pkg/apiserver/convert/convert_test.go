@@ -18,8 +18,8 @@ import (
 	"k8s.io/apiserver/pkg/registry/rest"
 	"k8s.io/utils/clock"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver"
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/registry/incidentreport"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/sqlite"
@@ -70,14 +70,14 @@ var _ = Describe("The conversion of an incident to the spec of an IncidentReport
 		Expect(err).NotTo(HaveOccurred())
 
 		Expect(spec).To(BeComparableTo(v1alpha1.IncidentReportSpec{
-			Impact: v1alpha1.Impact{Scope: v1alpha1.ScopeDevice, ComponentKind: "GPU", ID: "gpu-1a2b",
+			Impact: v1alpha1.ReportImpact{Scope: v1alpha1.ReportScopeDevice, ComponentKind: "GPU", ID: "gpu-1a2b",
 				Node: "node-1"},
 			Agent:  "gpu-health-monitor",
 			Reason: "GpuDoubleBitEccError",
-			Status: v1alpha1.IncidentStatusWarning,
-			RecoveryLadder: []v1alpha1.RecoveryStep{
-				{Scope: v1alpha1.ScopeDevice, SuggestedAction: "COMPONENT_RESET"},
-				{Scope: v1alpha1.ScopeNode, SuggestedAction: "REBOOT"},
+			Status: v1alpha1.ReportStatusWarning,
+			RecoveryLadder: []v1alpha1.ReportRecoveryStep{
+				{Scope: v1alpha1.ReportScopeDevice, SuggestedAction: "COMPONENT_RESET"},
+				{Scope: v1alpha1.ReportScopeNode, SuggestedAction: "REBOOT"},
 			},
 			Measurements:    map[string]runtime.RawExtension{"xid": {Raw: []byte(xid48)}},
 			StartTime:       &metav1.Time{Time: start},
@@ -91,41 +91,41 @@ var _ = Describe("The conversion of an incident to the spec of an IncidentReport
 		Expect(err).NotTo(HaveOccurred())
 
 		Expect(spec).To(BeComparableTo(v1alpha1.IncidentReportSpec{
-			Impact: v1alpha1.Impact{Scope: v1alpha1.ScopeDevice},
-			Status: v1alpha1.IncidentStatusCritical,
+			Impact: v1alpha1.ReportImpact{Scope: v1alpha1.ReportScopeDevice},
+			Status: v1alpha1.ReportStatusCritical,
 		}))
 	})
 
 	DescribeTable("converts the identifier of the impact to its field of the oneof",
-		func(impact *incidentv1.Impact, expected v1alpha1.Impact) {
+		func(impact *incidentv1.Impact, expected v1alpha1.ReportImpact) {
 			spec, err := IncidentReportSpec(&incidentv1.Incident{Impact: impact})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(spec.Impact).To(Equal(expected))
 		},
 		Entry("the ID of a device", &incidentv1.Impact{Scope: incidentv1.ScopeType_DEVICE, ComponentKind: "GPU",
 			Identifier: &incidentv1.Impact_Id{Id: "gpu-1a2b"}, Node: "node-1"},
-			v1alpha1.Impact{Scope: v1alpha1.ScopeDevice, ComponentKind: "GPU", ID: "gpu-1a2b", Node: "node-1"}),
+			v1alpha1.ReportImpact{Scope: v1alpha1.ReportScopeDevice, ComponentKind: "GPU", ID: "gpu-1a2b", Node: "node-1"}),
 		Entry("the name of a node", &incidentv1.Impact{Scope: incidentv1.ScopeType_NODE, ComponentKind: "node",
 			Identifier: &incidentv1.Impact_Name{Name: "node-1"}, Node: "node-1"},
-			v1alpha1.Impact{Scope: v1alpha1.ScopeNode, ComponentKind: "node", Name: "node-1", Node: "node-1"}),
+			v1alpha1.ReportImpact{Scope: v1alpha1.ReportScopeNode, ComponentKind: "node", Name: "node-1", Node: "node-1"}),
 		Entry("the label of a node group", &incidentv1.Impact{Scope: incidentv1.ScopeType_NODE_GROUP,
 			ComponentKind: "rack", Identifier: &incidentv1.Impact_Label{Label: "rack=rack-10"}},
-			v1alpha1.Impact{Scope: v1alpha1.ScopeNodeGroup, ComponentKind: "rack", Label: "rack=rack-10"}),
+			v1alpha1.ReportImpact{Scope: v1alpha1.ReportScopeNodeGroup, ComponentKind: "rack", Label: "rack=rack-10"}),
 		Entry("no identifier", &incidentv1.Impact{Scope: incidentv1.ScopeType_NONE},
-			v1alpha1.Impact{Scope: v1alpha1.ScopeNone}),
+			v1alpha1.ReportImpact{Scope: v1alpha1.ReportScopeNone}),
 	)
 
 	// The validation of the apiserver refuses a number that the API does not name.
 	DescribeTable("keeps the name of the status in the gRPC API",
-		func(status incidentv1.IncidentStatus, expected v1alpha1.IncidentStatus) {
+		func(status incidentv1.IncidentStatus, expected v1alpha1.ReportStatus) {
 			spec, err := IncidentReportSpec(&incidentv1.Incident{Status: status})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(spec.Status).To(Equal(expected))
 		},
-		Entry("CRITICAL", incidentv1.IncidentStatus_CRITICAL, v1alpha1.IncidentStatusCritical),
-		Entry("WARNING", incidentv1.IncidentStatus_WARNING, v1alpha1.IncidentStatusWarning),
-		Entry("RESOLVED", incidentv1.IncidentStatus_RESOLVED, v1alpha1.IncidentStatusResolved),
-		Entry("a number that the API does not name", incidentv1.IncidentStatus(7), v1alpha1.IncidentStatus("7")),
+		Entry("CRITICAL", incidentv1.IncidentStatus_CRITICAL, v1alpha1.ReportStatusCritical),
+		Entry("WARNING", incidentv1.IncidentStatus_WARNING, v1alpha1.ReportStatusWarning),
+		Entry("RESOLVED", incidentv1.IncidentStatus_RESOLVED, v1alpha1.ReportStatusResolved),
+		Entry("a number that the API does not name", incidentv1.IncidentStatus(7), v1alpha1.ReportStatus("7")),
 	)
 
 	// protojson adds random whitespace after some commas. The conversion removes it.
@@ -178,8 +178,8 @@ var _ = Describe("The conversion of an incident to the spec of an IncidentReport
 		}, "start_timestamp_utc"),
 	)
 
-	// The router sends the report as JSON. The server of the apiserver decodes it to the internal version, and its
-	// storage names it.
+	// Another writer of reports sends the report as JSON. The server of the apiserver decodes it to the internal
+	// version, and its storage names it.
 	It("gives the report the name that the create of the apiserver gives to it", func(ctx SpecContext) {
 		spec, err := IncidentReportSpec(fullIncident())
 		Expect(err).NotTo(HaveOccurred())
@@ -187,11 +187,11 @@ var _ = Describe("The conversion of an incident to the spec of an IncidentReport
 		hash, err := v1alpha1.Hash(&spec)
 		Expect(err).NotTo(HaveOccurred())
 
-		body, err := runtime.Encode(server.Codecs.LegacyCodec(v1alpha1.SchemeGroupVersion),
+		body, err := runtime.Encode(server.Codecs.LegacyCodec(v1alpha1.APIGroupVersion),
 			&v1alpha1.IncidentReport{Spec: spec})
 		Expect(err).NotTo(HaveOccurred())
 
-		decoded, _, err := server.Codecs.UniversalDecoder(apiserver.SchemeGroupVersion).Decode(body, nil, nil)
+		decoded, _, err := server.Codecs.UniversalDecoder(internalversion.SchemeGroupVersion).Decode(body, nil, nil)
 		Expect(err).NotTo(HaveOccurred())
 
 		storage, err := incidentreport.NewREST(server.Scheme, server.RESTOptions(incidentreport.Resource,

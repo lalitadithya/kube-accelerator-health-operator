@@ -20,12 +20,11 @@ import (
 	"k8s.io/apiserver/pkg/storage/names"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver"
-	pipelinev1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // Resource is the group and the resource of the Incidents of the apiserver.
-var Resource = schema.GroupResource{Group: apiserver.GroupName, Resource: "incidents"}
+var Resource = schema.GroupResource{Group: v1alpha1.APIGroupName, Resource: "incidents"}
 
 // NewREST returns the storage of the resource incidents and of the subresource incidents/status. optsGetter gives
 // the storage.Interface of the Incidents. The typer gives the kinds of the errors. The table of kubectl has the
@@ -42,10 +41,10 @@ func NewREST(typer runtime.ObjectTyper, optsGetter generic.RESTOptionsGetter) (*
 
 	strategy := strategy{ObjectTyper: typer, NameGenerator: names.SimpleNameGenerator}
 	store := &genericregistry.Store{
-		NewFunc:                   func() runtime.Object { return &pipelinev1alpha1.Incident{} },
-		NewListFunc:               func() runtime.Object { return &pipelinev1alpha1.IncidentList{} },
+		NewFunc:                   func() runtime.Object { return &v1alpha1.Incident{} },
+		NewListFunc:               func() runtime.Object { return &v1alpha1.IncidentList{} },
 		DefaultQualifiedResource:  Resource,
-		SingularQualifiedResource: schema.GroupResource{Group: apiserver.GroupName, Resource: "incident"},
+		SingularQualifiedResource: schema.GroupResource{Group: v1alpha1.APIGroupName, Resource: "incident"},
 		CreateStrategy:            strategy,
 		UpdateStrategy:            strategy,
 		DeleteStrategy:            strategy,

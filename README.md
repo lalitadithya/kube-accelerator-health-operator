@@ -16,11 +16,10 @@ When a node or a GPU fails, the pipeline does these steps:
   Then it uncordons the node.
 
 Each step records its progress in the `Incident` resource of the node. The
-router writes the `Incident` from the reports of the health checks, and runs
-two replicas. One replica deletes the `Incident` of a released, deleted or
-replaced node, and each `Incident` after 14 days. That replica also writes each
-type of failure of an `Incident` as a condition of the node, such as
-`NodeFailed`.
+apiserver writes the `Incident` from the reports of the health checks. The TTL
+controller deletes the `Incident` of a released, deleted or replaced node, and
+each `Incident` after 14 days. The node condition controller writes each type
+of failure of an `Incident` as a condition of the node, such as `NodeFailed`.
 
 ## Demo
 
@@ -118,7 +117,7 @@ kubectl annotate node accelerator-health-worker --overwrite \
   health-check-client/incident='{"reason":"DeviceFellOffBus","status":"RESOLVED"}'
 kubectl wait incident/accelerator-health-worker --for=condition=Revalidated --timeout=3m
 
-# The node passed the test. The pipeline uncordons the node, and the training pod starts again. Then the router deletes the Incident.
+# The node passed the test. The pipeline uncordons the node, and the training pod starts again. Then the TTL controller deletes the Incident.
 kubectl -n training-demo rollout status deployment/trainer
 kubectl get incidents
 ```
@@ -173,7 +172,7 @@ status:
   - {type: Accepted, status: 'True', reason: Accepted, message: Resetting the GPU, lastTransitionTime: $(date -u +%FT%TZ)}
   - {type: Succeeded, status: 'True', reason: Reset, message: The GPU reset, lastTransitionTime: $(date -u +%FT%TZ)}"
 
-# Report the end of the failure, with the same impact. The rule of the pool inference turns off the test, so the pipeline uncordons the node. Then the router deletes the Incident.
+# Report the end of the failure, with the same impact. The rule of the pool inference turns off the test, so the pipeline uncordons the node. Then the TTL controller deletes the Incident.
 kubectl annotate node accelerator-health-worker2 --overwrite \
   health-check-client/incident='{"reason":"GpuDoubleBitEccError","status":"RESOLVED","impact":'"$IMPACT"'}'
 kubectl -n inference-demo rollout status deployment/inference-server
@@ -187,7 +186,7 @@ No resources found
 ### 5. Check the history
 
 ```bash
-# The router deleted the Incidents, but the apiserver keeps the history of both failures: each report of a failure and of its end.
+# The TTL controller deleted the Incidents, but the apiserver keeps the history of both failures: each report of a failure and of its end.
 kubectl get incidentreports
 ```
 
@@ -216,12 +215,17 @@ make dev-env-clean
 
 ## Learn more
 
-- [`apis/v1alpha1`](apis/v1alpha1) has the custom resources, such as `Incident`
-  and the policies. The `PipelinePolicy` tells each step what to do.
-  [`examples`](examples) has an example of each resource.
-- [`proto/v1/incident.proto`](proto/v1/incident.proto) has the gRPC API that
-  health checks use to report incidents.
-- [`apis/apiserver/v1alpha1`](apis/apiserver/v1alpha1) has the `IncidentReport`
-  API that the apiserver serves: the chart values `apiserver.reports` and
-  `apiserver.incidents` tell where it keeps the reports and the Incidents.
+- [`api/v1alpha1`](api/v1alpha1) has the custom resources, such as `Incident`
+  and the policies, and the `IncidentReport` that the apiserver serves. The
+  `PipelinePolicy` tells each step what to do. [`examples`](examples) has an
+  example of each custom resource.
+- [`cmd`](cmd) has the two binaries of the pipeline. The `apiserver` serves the
+  APIs. Each Deployment of a controller runs the `controller-manager` with one
+  controller.
+- [`proto/v1/incident.proto`](proto/v1/incident.proto) has the gRPC API of the
+  apiserver that health checks use to report incidents.
+- The chart values `apiserver.replicas`, `apiserver.reports`,
+  `apiserver.incidents` and `apiserver.mongodb` tell how many replicas the
+  apiserver runs, and where it keeps the reports and the Incidents. More than
+  one replica needs `apiserver.incidents.enabled`, and keeps both in MongoDB.
 - The [`Makefile`](Makefile) has the targets of the development environment.

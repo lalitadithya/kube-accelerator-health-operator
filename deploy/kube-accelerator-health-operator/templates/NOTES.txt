@@ -1,58 +1,47 @@
-The router serves the incident gRPC API in plaintext (development mode) at:
+The apiserver is the front door of the pipeline. Its incident service serves
+the incident gRPC API in plaintext (development mode) at:
 
-  router.{{ .Release.Namespace }}.svc:{{ .Values.router.port }}
+  apiserver.{{ .Release.Namespace }}.svc:{{ .Values.apiserver.grpcPort }}
 
 It writes the incidents of each node to the Incident of the node, which is
 named after the node:
 
   kubectl get incidents
 
-Its logs:
-
-  kubectl logs --namespace {{ .Release.Namespace }} deployment/router --follow
-
-The quarantine controller reconciles the Incidents, and lifts the quarantine of
-a node when its Incident is resolved and the node passed its revalidation, or
-gets none. Its logs:
-
-  kubectl logs --namespace {{ .Release.Namespace }} deployment/quarantine --follow
-
-The drainer reconciles the Incidents. Its logs:
-
-  kubectl logs --namespace {{ .Release.Namespace }} deployment/drainer --follow
-
-The remediation controller reconciles the Incidents, and remediates the nodes.
-Its logs:
-
-  kubectl logs --namespace {{ .Release.Namespace }} deployment/remediation --follow
-
-The revalidation controller reconciles the Incidents, and revalidates the nodes
-after their failures are resolved. Its logs:
-
-  kubectl logs --namespace {{ .Release.Namespace }} deployment/revalidation --follow
-
-The lifecycle controller runs the tests of the ValidationRequests in the
-namespace {{ .Release.Namespace }}, reconciles the new Nodes and the pods of the
-gangs, and serves the preflight webhook. It reads the ValidationTests when it
-starts. Its logs:
-
-  kubectl logs --namespace {{ .Release.Namespace }} deployment/lifecycle --follow
-
-The apiserver serves the history of the incidents as IncidentReports, in the
-aggregated API group apiserver.accelerator-health.node.x-k8s.io. It keeps them in
-{{ if .Values.apiserver.reports.persistence.enabled }}a SQLite database on a PersistentVolumeClaim{{ else }}a SQLite database on an empty directory: a new pod starts with no reports{{ end }}.{{ if .Values.router.history.enabled }} The router sends each incident
-that it accepts to the apiserver.{{ end }} To list them:
+It also serves the history of the incidents as IncidentReports, in the
+aggregated API group api.accelerator-health.node.x-k8s.io. It keeps them in
+{{ if include "kube-accelerator-health-operator.apiserverHA" . }}the MongoDB database {{ .Values.apiserver.mongodb.database }}, with its {{ .Values.apiserver.replicas }} replicas{{ else if .Values.apiserver.reports.persistence.enabled }}a SQLite database on a PersistentVolumeClaim{{ else }}a SQLite database on an empty directory: a new pod starts with no reports{{ end }}.{{ if .Values.apiserver.history.enabled }} The incident service
+writes each incident that it accepts as a report.{{ end }} To list them:
 
   kubectl get incidentreports
-{{- if .Values.apiserver.incidents.enabled }}
+{{- if include "kube-accelerator-health-operator.incidentsInAPIServer" . }}
 
-It also serves the Incidents in its group, and the router and the stages use
-them there. It keeps them in the MongoDB database {{ .Values.apiserver.incidents.mongodb.database }}.
-kubectl finds them before the Incidents of the CRD. To list them:
-
-  kubectl get incidents
+It also serves the Incidents in its group, and the incident service and the
+controllers use them there. It keeps them in the MongoDB database {{ .Values.apiserver.mongodb.database }}.
+kubectl finds them before the Incidents of the CRD.
 {{- end }}
 
 Its logs:
 
   kubectl logs --namespace {{ .Release.Namespace }} deployment/apiserver --follow
+
+The controller-manager runs each controller in a Deployment of its own, with
+--controller. The logs of a controller:
+
+  kubectl logs --namespace {{ .Release.Namespace }} deployment/<controller> --follow
+
+The controllers:
+
+- quarantine: quarantines the nodes of the open Incidents, and lifts the
+  quarantine when an Incident is resolved and the node passed its
+  revalidation, or gets none.
+- drainer: moves the workloads off the quarantined nodes.
+- remediation: remediates the drained nodes with RemediationRequests.
+- revalidation: revalidates the nodes after their failures are resolved.
+- lifecycle: runs the tests of the ValidationRequests in the namespace
+  {{ .Release.Namespace }}, and reconciles the new Nodes and the pods of the
+  gangs. It reads the ValidationTests when it starts.
+- ttl: deletes the Incidents of the nodes that are gone, replaced or released,
+  and each Incident after {{ .Values.ttl.incidentTTL }}.
+- nodeconditions: applies each type of failure of an Incident to a condition of
+  its Node.

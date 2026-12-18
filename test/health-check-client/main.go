@@ -1,7 +1,7 @@
 // Command health-check-client is a health check for the development
 // environment. A DaemonSet runs it on each worker node. It watches an
 // annotation of its node, and reports the incident in the annotation to the
-// router after each change.
+// incident gRPC API of the apiserver after each change.
 //
 // The annotation holds one `Incident` message of the IncidentServiceV1 API, as
 // JSON. This example reports a node fault:
@@ -54,8 +54,8 @@ func main() {
 		"The node of the annotation. The default is $NODE_NAME.")
 	annotation := flag.String("annotation", "health-check-client/incident",
 		"The node annotation that holds the incident, as JSON.")
-	routerAddress := flag.String("router-address", "router.kube-accelerator-health-operator.svc:50051",
-		"The address of the incident gRPC API of the router.")
+	address := flag.String("address", "apiserver.kube-accelerator-health-operator.svc:50051",
+		"The address of the incident gRPC API of the apiserver.")
 
 	flag.Parse()
 
@@ -73,17 +73,17 @@ func main() {
 		klog.Fatalf("Failed to load the in-cluster config: %v", err)
 	}
 
-	// The router serves plaintext in development mode.
-	conn, err := grpc.NewClient(*routerAddress, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	// The apiserver serves the gRPC API in plaintext in development mode.
+	conn, err := grpc.NewClient(*address, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
-		klog.Fatalf("Failed to create the router client: %v", err)
+		klog.Fatalf("Failed to create the client of the gRPC API: %v", err)
 	}
 	defer func() { _ = conn.Close() }()
 
 	r := &reporter{
 		node:       *nodeName,
 		annotation: *annotation,
-		router:     incidentv1.NewIncidentServiceV1Client(conn),
+		incidents:  incidentv1.NewIncidentServiceV1Client(conn),
 	}
 
 	// The informer watches only this node. Its resync calls the handler again
@@ -101,19 +101,19 @@ func main() {
 		klog.Fatalf("Failed to watch node %s: %v", *nodeName, err)
 	}
 
-	klog.InfoS("Watching the node", "node", *nodeName, "annotation", *annotation, "router", *routerAddress)
+	klog.InfoS("Watching the node", "node", *nodeName, "annotation", *annotation, "address", *address)
 
 	factory.Start(ctx.Done())
 	<-ctx.Done()
 	factory.Shutdown()
 }
 
-// reporter reports the incident annotation of a node to the router. The
-// informer calls it from one goroutine, so it needs no lock.
+// reporter reports the incident annotation of a node to the incident gRPC API.
+// The informer calls it from one goroutine, so it needs no lock.
 type reporter struct {
 	node       string
 	annotation string
-	router     incidentv1.IncidentServiceV1Client
+	incidents  incidentv1.IncidentServiceV1Client
 
 	// reported is the last annotation value that the client reported, or that
 	// holds no incident. The client handles each value once.
@@ -163,7 +163,7 @@ func (r *reporter) report(ctx context.Context, obj any) {
 	defer cancel()
 
 	incidents := &incidentv1.Incidents{Version: 1, Incidents: []*incidentv1.Incident{incident}}
-	if _, err := r.router.Report(ctx, incidents); err != nil {
+	if _, err := r.incidents.Report(ctx, incidents); err != nil {
 		klog.ErrorS(err, "Failed to report the incident, retrying at the next resync", "node", r.node)
 		return
 	}

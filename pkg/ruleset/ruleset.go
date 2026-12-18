@@ -16,7 +16,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // RuleSet is the part of a rule set that is the same in every stage.

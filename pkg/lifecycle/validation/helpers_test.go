@@ -30,7 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // maxPasses bounds the passes of a spec that runs a request to its end, as maxReconcileIterations does in the suite of
@@ -213,7 +213,7 @@ type harness struct {
 }
 
 // newHarness creates the ValidationTests tests, and a namespace for the test resources, and loads the tests as the
-// lifecycle binary does.
+// lifecycle controller of the controller-manager does.
 func newHarness(ctx context.Context, tests ...*v1alpha1.ValidationTest) *harness {
 	GinkgoHelper()
 
@@ -240,7 +240,7 @@ func newHarness(ctx context.Context, tests ...*v1alpha1.ValidationTest) *harness
 	return h
 }
 
-// loadTests reads the ValidationTests as the lifecycle binary does when it starts.
+// loadTests reads the ValidationTests as the lifecycle controller of the controller-manager does when it starts.
 func loadTests(ctx context.Context) *Tests {
 	GinkgoHelper()
 
@@ -944,7 +944,7 @@ func (h *harness) setJobsUsed(ctx context.Context, used int64) {
 	})).To(Succeed())
 }
 
-// startController runs the validation controller with a manager until the spec ends, as the lifecycle binary does.
+// startController runs the validation controller with a manager until the spec ends, as the controller-manager does.
 // The events of the requests, the Nodes and the test resources queue its passes. The suite plays the garbage collector
 // and the kubelet for the test resources that the controller deletes.
 func (h *harness) startController(ctx context.Context) {

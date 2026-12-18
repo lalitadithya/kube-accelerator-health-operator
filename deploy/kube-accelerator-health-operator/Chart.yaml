@@ -1,6 +1,6 @@
 apiVersion: v2
 name: kube-accelerator-health-operator
-description: The router of the accelerator health pipeline, in development mode.
+description: The accelerator health pipeline, in development mode.
 type: application
 version: 0.1.0
 # The image tag, unless image.tag is set.

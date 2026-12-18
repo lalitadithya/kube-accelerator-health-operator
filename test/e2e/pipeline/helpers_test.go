@@ -15,7 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
@@ -41,7 +41,7 @@ const (
 )
 
 // gpuFailure returns a critical failure of the GPU id. Its recovery is action on the whole node, as for a fatal health
-// event of a GPU of NVSentinel with the recommended action RESTART_VM. The router records it as NodeFailed.
+// event of a GPU of NVSentinel with the recommended action RESTART_VM. The incident service records it as NodeFailed.
 func gpuFailure(node, id, action string) *framework.IncidentBuilder {
 	return framework.NewIncident(node).WithDevice(framework.GPU, id).
 		WithLadder(framework.Step(incidentv1.ScopeType_NODE, action))

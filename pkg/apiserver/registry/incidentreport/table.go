@@ -10,7 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/duration"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // swaggerMetadataDescriptions are the descriptions of the metadata fields.
@@ -100,7 +100,7 @@ func (r *REST) age(timestamp metav1.Time) string {
 
 // component returns the kind and the identifier of the entity of impact,
 // such as GPU/gpu-1a2b. The gRPC API sets at most one identifier.
-func component(impact *v1alpha1.Impact) string {
+func component(impact *v1alpha1.ReportImpact) string {
 	id := cmp.Or(impact.ID, impact.Name, impact.Label)
 
 	switch {

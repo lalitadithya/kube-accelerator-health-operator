@@ -8,7 +8,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
@@ -60,7 +60,7 @@ var _ = Describe("Quarantine of a node that is already cordoned", Ordered, func(
 
 	// NVSentinel: fault_quarantine_test.go: TestPreCordonedNodeHandling: FQ clears its taints on healthy event
 	It("removes its taint after the failure ends, and keeps the cordon that was on the node before", func(ctx SpecContext) {
-		// The TTL controller of the router deletes the Incident after the release. The record keeps its last version.
+		// The TTL controller deletes the Incident after the release. The record keeps its last version.
 		states := f.RecordStates(ctx, node)
 
 		Expect(f.ResolveNode(ctx, node)).To(Succeed())

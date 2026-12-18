@@ -68,8 +68,8 @@ type Options struct {
 	Watch bool
 
 	// OlderReads runs the specs that list at an older revision after creates only. A driver that answers such a list
-	// exactly, as the SQLite driver does, runs them. The MongoDB driver answers it only at a recorded time of the
-	// revision.
+	// exactly runs them. The SQLite driver reads each older revision. The MongoDB driver reads the revisions of its
+	// last writes, while MongoDB keeps their snapshots.
 	OlderReads bool
 
 	// CreateOnly leaves out the specs that update or delete an object. A driver of a resource that is never updated or

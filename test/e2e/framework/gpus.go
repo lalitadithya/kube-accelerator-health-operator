@@ -12,7 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 )
@@ -37,7 +37,7 @@ const (
 )
 
 // NewGPUIncident returns a builder of a critical failure of the GPU of the node, with a recovery ladder of one step:
-// [ComponentReset] on the GPU. The router records it as a DeviceFailed entry.
+// [ComponentReset] on the GPU. The incident service records it as a DeviceFailed entry.
 func NewGPUIncident(node, gpu string) *IncidentBuilder {
 	return NewIncident(node).WithDevice(GPU, gpu).WithLadder(Step(incidentv1.ScopeType_DEVICE, ComponentReset))
 }

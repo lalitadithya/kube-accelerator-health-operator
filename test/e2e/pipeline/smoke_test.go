@@ -11,7 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
@@ -63,7 +63,7 @@ func expectDrainWaitsThenDeletePods(ctx context.Context, node, namespace string,
 
 // expectReleased checks the end of the quarantine of the node: no cordon and no taint. It replaces the labels
 // uncordon-by, uncordon-reason and uncordon-timestamp of NVSentinel: the condition Quarantined records the release,
-// its message and its time. After the release, the TTL controller of the router deletes the Incident. So the check
+// its message and its time. After the release, the TTL controller deletes the Incident. So the check
 // reads released: the last version of the Incident in the record of its states.
 func expectReleased(ctx context.Context, node string, released *v1alpha1.Incident, message string) {
 	GinkgoHelper()
@@ -83,8 +83,8 @@ func expectReleased(ctx context.Context, node string, released *v1alpha1.Inciden
 	Expect(n.Spec.Taints).NotTo(ContainElement(HaveField("Key", aggregatedNodeHealthTaint.Key)))
 }
 
-// expectResolved checks that the router recorded the end of each failure of the Incident. It replaces the node
-// condition GpuXidError of platform-connector, which becomes healthy.
+// expectResolved checks that the incident service recorded the end of each failure of the Incident. It replaces the
+// node condition GpuXidError of platform-connector, which becomes healthy.
 func expectResolved(g Gomega, incident *v1alpha1.Incident) {
 	g.Expect(incident).NotTo(BeNil(), "no Incident")
 	g.Expect(incident.Spec.Incidents).NotTo(BeEmpty())
@@ -93,7 +93,7 @@ func expectResolved(g Gomega, incident *v1alpha1.Incident) {
 }
 
 // NVSentinel: smoke_test.go: TestFatalHealthEvent
-// After the release, the TTL controller of the router deletes the Incident, and the garbage collector deletes its
+// After the release, the TTL controller deletes the Incident, and the garbage collector deletes its
 // requests. The specs after the release read the last version of the Incident from the record of its states.
 var _ = Describe("A fatal failure of a GPU of a real node", Ordered, func() {
 	var (
@@ -168,7 +168,7 @@ var _ = Describe("A fatal failure of a GPU of a real node", Ordered, func() {
 	})
 
 	// NVSentinel: smoke_test.go: TestFatalHealthEvent: Node condition becomes healthy
-	// The TTL controller of the router can delete the Incident soon after the end of the failure. So the specs read the
+	// The TTL controller can delete the Incident soon after the end of the failure. So the specs read the
 	// Incident from the record of its states until the release.
 	It("records the end of the failure in the Incident", func(ctx SpecContext) {
 		Eventually(ctx, func(g Gomega) {
@@ -216,7 +216,7 @@ var _ = Describe("A fatal failure of a GPU of a real node", Ordered, func() {
 	// NVSentinel: smoke_test.go: TestFatalHealthEvent: Node is uncordoned
 	// In NVSentinel, the lifecycle-manager uncordons the node after the validation. Here the quarantine stage releases
 	// the node after the revalidation stage records the success of its ValidationRequest (see release.go of the
-	// quarantine stage). Then the TTL controller of the router deletes the Incident.
+	// quarantine stage). Then the TTL controller deletes the Incident.
 	It("releases the node after the test", func(ctx SpecContext) {
 		expectReleased(ctx, node, released, "The failures of the node are resolved, and the node passed its validation")
 	})
@@ -248,7 +248,7 @@ var _ = Describe("A fatal failure of a GPU of a real node with an action that no
 		pods = f.CreateGPUPods(ctx, namespace, node, gpusPerNode, framework.PodOptions{})
 		f.WaitForPodsRunning(ctx, namespace, pods)
 
-		// The release comes at once after the end of the failure, and then the TTL controller of the router deletes
+		// The release comes at once after the end of the failure, and then the TTL controller deletes
 		// the Incident. The record keeps the last version of the Incident.
 		states = f.RecordStates(ctx, node)
 	})
@@ -306,7 +306,7 @@ var _ = Describe("A fatal failure of a GPU of a real node with an action that no
 
 // NVSentinel: smoke_test.go: TestFatalUnsupportedHealthEvent
 // NVSentinel runs its smoke tests one after the other on one real node. So TestFatalUnsupportedHealthEvent is a
-// second session of the node of TestFatalHealthEvent. After the release, the TTL controller of the router deletes the
+// second session of the node of TestFatalHealthEvent. After the release, the TTL controller deletes the
 // Incident, and the garbage collector deletes its requests. So a second failure of the node gets a new Incident, and
 // each stage acts again, as NVSentinel does in a new session. The requests of the new Incident have the names of the
 // earlier requests, <node>-a1.

@@ -14,7 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // fieldManager is the field manager of the creates of the specs.
@@ -24,11 +24,11 @@ const fieldManager = "apiserver-specs"
 // the apiserver of the creates, so each spec uses its own node, and thus its own report.
 func newReport(node string) *v1alpha1.IncidentReport {
 	return &v1alpha1.IncidentReport{Spec: v1alpha1.IncidentReportSpec{
-		Impact:         v1alpha1.Impact{Scope: v1alpha1.ScopeNode, ComponentKind: "node", Name: node, Node: node},
+		Impact:         v1alpha1.ReportImpact{Scope: v1alpha1.ReportScopeNode, ComponentKind: "node", Name: node, Node: node},
 		Agent:          "health-check",
 		Reason:         "DeviceFellOffBus",
-		Status:         v1alpha1.IncidentStatusCritical,
-		RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, SuggestedAction: "REBOOT"}},
+		Status:         v1alpha1.ReportStatusCritical,
+		RecoveryLadder: []v1alpha1.ReportRecoveryStep{{Scope: v1alpha1.ReportScopeNode, SuggestedAction: "REBOOT"}},
 		Measurements: map[string]runtime.RawExtension{
 			"xid": {Raw: []byte(`{"@type":"type.googleapis.com/google.protobuf.Int64Value","value":"79"}`)},
 		},
@@ -180,7 +180,7 @@ var _ = Describe("The apiserver, as the API that accepts the IncidentReports", f
 	// With the field validation Strict, the default of kubectl, it refuses it.
 	It("drops a status, or refuses it with the field validation Strict", func(ctx SpecContext) {
 		report := newReport("node-status")
-		report.SetGroupVersionKind(v1alpha1.SchemeGroupVersion.WithKind("IncidentReport"))
+		report.SetGroupVersionKind(v1alpha1.APIGroupVersion.WithKind("IncidentReport"))
 
 		data, err := json.Marshal(report)
 		Expect(err).NotTo(HaveOccurred())
