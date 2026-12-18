@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -24,13 +23,12 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb/mongodbtest"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/sqlite"
 )
 
 // TestMVCC runs the specs of the policies of the storage layer that the conformance tests of k8s.io/apiserver do not
 // pin. They check the refusals of the narrow contract, a watch from a list, and a driver whose watch fails. They also
-// check a list at an older revision, and a resourceVersion of an earlier database. The specs that need MongoDB use a
-// new database of the replica set of MONGODB_URI, or of a container of the suite. The others use SQLite files.
+// check a list at an older revision, and a resourceVersion of an earlier database. The specs use a new database of the
+// replica set of MONGODB_URI, or of a container of the suite.
 func TestMVCC(t *testing.T) {
 	RegisterFailHandler(Fail)
 	SetDefaultEventuallyTimeout(5 * time.Second)
@@ -85,18 +83,6 @@ func newStore(ctx context.Context) *mvcc.Store {
 	GinkgoHelper()
 
 	return newStoreOver(openDriver(ctx, replicaSet.NewDatabase()))
-}
-
-// newSQLiteStore returns a store of the example Pods in a new SQLite file. It closes the store and the file at the end
-// of the spec.
-func newSQLiteStore(ctx context.Context) *mvcc.Store {
-	GinkgoHelper()
-
-	d, err := sqlite.Open(ctx, filepath.Join(GinkgoT().TempDir(), "storage.db"))
-	Expect(err).NotTo(HaveOccurred())
-	DeferCleanup(d.Close)
-
-	return newStoreOver(d)
 }
 
 // newStoreOver returns a store of the example Pods over the driver, and closes it at the end of the spec.

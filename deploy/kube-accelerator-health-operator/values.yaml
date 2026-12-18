@@ -188,11 +188,9 @@ nodeConditions:
       memory: 256Mi
 
 apiserver:
-  # The replicas of the apiserver. Each replica serves each API. One replica
-  # keeps the reports in a SQLite file, and a rollout stops it before the new
-  # pod starts. More than one replica needs incidents.enabled and the values of
-  # mongodb: then the replicas keep the Incidents and the reports in MongoDB,
-  # and a rollout keeps the APIs available.
+  # The replicas of the apiserver. Each replica serves each API, and keeps no
+  # state of its own, so any number of replicas works in both modes. A rollout
+  # starts a new pod before it stops an old one.
   replicas: 1
   # The port of the API on the container. metrics-server uses this port too:
   # the firewall of some managed clusters lets the control plane reach the pods
@@ -204,30 +202,22 @@ apiserver:
   # more requests to it before it stops.
   shutdownDelaySeconds: 10
   # The log verbosity of the apiserver (--v). At 2 it logs each Incident that
-  # the incident service writes, and each minute a summary of the history. At
-  # 4 it logs each batch that it receives, and each write of the history.
+  # the incident service writes. At 4 it logs each batch that it receives, and
+  # each IncidentReport that it creates.
   logLevel: 2
   # The port of the incident gRPC API, on the container and on the Service.
   # The knowledge plugins report incidents to apiserver.<namespace>.svc at this
   # port. It serves plaintext: the chart is in development mode.
   grpcPort: 50051
-  # The history: after the write of the Incident of a node, each replica writes
-  # the incidents of the node as IncidentReports, in process. The write is best
-  # effort. It never changes the reply of the gRPC API, and the history does not
-  # try a failed write again.
+  # The history of the incidents: the IncidentReports.
   history:
-    enabled: true
-    # The number of reports that wait for a write in each replica. The history
-    # drops a report that finds the queue full.
-    queueSize: 1000
-    # The number of workers that write the reports. Each node has one worker,
-    # so the storage gets the reports of a node in order.
-    workers: 4
-    # The longest time of one write.
-    timeout: 10s
-    # The number of hashes of written reports that each replica keeps. The
-    # history does not write a report with a hash in the cache.
-    cacheSize: 4096
+    # The incident service creates an IncidentReport for each incident of a
+    # node whose Incident it changed, after all the writes of the batch. A
+    # batch that changes no Incident, such as a heartbeat, creates no report.
+    # A failed report goes to the log, and does not change the reply. The
+    # reports are custom resources, or resources of the apiserver in MongoDB
+    # with mongodb.enabled. Off by default.
+    enabled: false
   # The server certificate of the API. The kube-apiserver connects to the
   # apiserver at apiserver.<namespace>.svc. With no secretName, the chart is in
   # development mode: the apiserver makes a self-signed certificate, and the
@@ -245,47 +235,21 @@ apiserver:
     # certificate. The chart has no MutatingWebhookConfiguration yet. A future
     # one must use this CA bundle, and the Service of the apiserver.
     caBundle: ""
-  # The storage of the IncidentReports with one replica. With more than one
-  # replica, the reports are in MongoDB, and the chart refuses persistence.
-  reports:
-    # The SQLite database file of the reports. It is necessary with one
-    # replica. The chart mounts a volume at its folder.
-    sqlitePath: /var/lib/apiserver/incidentreports.db
-    # The volume of the folder of sqlitePath. By default, an empty directory
-    # keeps the reports across a restart of the container, but a new pod starts
-    # with no reports.
-    persistence:
-      # A PersistentVolumeClaim keeps the reports across a new pod too. The
-      # chart creates the claim, unless existingClaim names one.
-      enabled: false
-      # The size of the claim, or the size limit of the empty directory.
-      size: 1Gi
-      # The storage class of the claim. Empty uses the default storage class.
-      # SQLite needs a local file system: not NFS or another network file
-      # system.
-      storageClassName: ""
-      # A claim in the namespace of the release to use instead.
-      existingClaim: ""
-  # A first step to the apiserver as the front door of the data of the
-  # pipeline. Off by default.
-  incidents:
-    # The apiserver serves the Incidents in its group too, and keeps them in
-    # MongoDB (see mongodb). The incident service and the controllers then read
-    # and write them there, not in the CRD. kubectl then finds the Incidents of
-    # the apiserver first. More than one replica needs it.
-    enabled: false
-  # The MongoDB of the apiserver: the Incidents with incidents.enabled, and the
-  # Incidents and the reports with more than one replica. The chart has no
-  # MongoDB server: the server is under the SSPL, so you bring it. The
-  # apiserver supports MongoDB 8.0 or later (Community or Enterprise), or
-  # Percona Server for MongoDB 8.0 or later. It must be a replica set, because
-  # only a replica set has transactions and change streams. The user of the
-  # apiserver needs the role readWrite and the action changeStream on the
-  # database: readWrite has that action.
+  # The mode of the apiserver. Off: the Incidents and the IncidentReports are
+  # custom resources, and the apiserver serves no API group. On: the apiserver
+  # serves them in its own group, from MongoDB, and the incident service and
+  # the controllers use them there. kubectl then finds them there first.
   mongodb:
+    # The chart has no MongoDB server: the server is under the SSPL, so you
+    # bring it. The apiserver supports MongoDB 8.0 or later (Community or
+    # Enterprise), or Percona Server for MongoDB 8.0 or later. It must be a
+    # replica set, because only a replica set has transactions and change
+    # streams. The user of the apiserver needs the role readWrite and the
+    # action changeStream on the database: readWrite has that action.
+    enabled: false
     # The Secret in the namespace of the release with the connection string of
-    # MongoDB, and its key. The connection string sets the hosts, the replica
-    # set, the credentials, TLS and X.509.
+    # MongoDB, and its key. It is necessary with enabled. The connection string
+    # sets the hosts, the replica set, the credentials, TLS and X.509.
     uriSecret:
       name: ""
       key: uri

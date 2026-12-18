@@ -28,7 +28,7 @@ const (
 	// an aggregated API server.
 	aggregatedDiscoveryMediaType = "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList"
 	// incidentReportSchema is the name of the OpenAPI schema of an IncidentReport.
-	incidentReportSchema = "io.x-k8s.node.accelerator-health.api.v1alpha1.IncidentReport"
+	incidentReportSchema = "io.x-k8s.node.accelerator-health.v1alpha1.IncidentReport"
 )
 
 // listReports lists the reports as the user of config, with the query parameters.
@@ -79,7 +79,7 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 				resources, err := discovery.NewDiscoveryClientForConfigOrDie(admin).
 					ServerResourcesForGroupVersion(v1alpha1.APIGroupVersion.String())
 				Expect(err).NotTo(HaveOccurred())
-				Expect(resources.APIResources).To(ConsistOf(And(
+				Expect(resources.APIResources).To(ContainElement(And(
 					HaveField("Name", "incidentreports"),
 					HaveField("SingularName", "incidentreport"),
 					HaveField("Namespaced", false),
@@ -98,7 +98,7 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 				HaveField("Name", v1alpha1.APIGroupName),
 				HaveField("Versions", ConsistOf(And(
 					HaveField("Version", "v1alpha1"),
-					HaveField("Resources", ConsistOf(And(
+					HaveField("Resources", ContainElement(And(
 						HaveField("Resource", "incidentreports"),
 						HaveField("Scope", apidiscoveryv2.ScopeCluster),
 						HaveField("SingularResource", "incidentreport"),

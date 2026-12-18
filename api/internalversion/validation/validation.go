@@ -1,5 +1,7 @@
-// Package validation checks the IncidentReports that the apiserver accepts.
-// The apiserver has no admission, so its storage does all the checks.
+// Package validation checks the IncidentReports. The apiserver checks each
+// report that it serves: it has no admission, so its storage does all the
+// checks. The incident service checks each report before its create, also for
+// the custom resource.
 package validation
 
 import (
@@ -25,8 +27,8 @@ const (
 	MaxNameLength = 253
 
 	// MaxTokenLength is the length of the recoveryAction of a
-	// RemediationRequest. It applies to the component kind, to each suggested
-	// action, and to the key of each measurement.
+	// RemediationRequest. It applies to the component kind, to the action of
+	// each step, and to the key of each measurement.
 	MaxTokenLength = 64
 
 	// MaxLabelLength is the length of a label of a group of entities: a key of
@@ -57,14 +59,14 @@ const (
 var (
 	statuses = []string{string(v1alpha1.ReportStatusCritical), string(v1alpha1.ReportStatusWarning),
 		string(v1alpha1.ReportStatusResolved)}
-	scopes = []string{string(v1alpha1.ReportScopeDevice), string(v1alpha1.ReportScopeNode),
-		string(v1alpha1.ReportScopeNodeGroup), string(v1alpha1.ReportScopeNone)}
+	scopes = []string{string(v1alpha1.ScopeDevice), string(v1alpha1.ScopeNode), string(v1alpha1.ScopeNodeGroup),
+		string(v1alpha1.ScopeNone)}
 )
 
-// ValidateIncidentReport checks a new report. The storage sets the annotation
-// HashAnnotation before the check. The name must be the first
+// ValidateIncidentReport checks a new report. IncidentReport.SetHashName sets the
+// annotation HashAnnotation before the check. The name must be the first
 // v1alpha1.NameLength characters of that hash. The report must have no
-// generateName and no resourceVersion: the apiserver sets them.
+// generateName and no resourceVersion.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apis/wardle/validation/validation.go: ValidateFlunder
 func ValidateIncidentReport(report *v1alpha1.IncidentReport) field.ErrorList {
 	allErrs := field.ErrorList{}
@@ -73,18 +75,18 @@ func ValidateIncidentReport(report *v1alpha1.IncidentReport) field.ErrorList {
 	if hash := report.Annotations[v1alpha1.HashAnnotation]; len(hash) >= v1alpha1.NameLength &&
 		report.Name != hash[:v1alpha1.NameLength] {
 		allErrs = append(allErrs, field.Invalid(metadata.Child("name"), report.Name, fmt.Sprintf(
-			"must be %s, the hash of the spec with no startTime: leave the name empty, and the apiserver sets it",
+			"must be %s, the start of the hash of the spec: leave the name empty, and the apiserver sets it",
 			hash[:v1alpha1.NameLength])))
 	}
 
 	if report.GenerateName != "" {
 		allErrs = append(allErrs, field.Forbidden(metadata.Child("generateName"),
-			"the apiserver sets the name to the hash of the spec, so that a heartbeat gets the name of its report"))
+			"the name is the hash of the spec, so that a resend gets the name of its report"))
 	}
 
 	if report.ResourceVersion != "" {
 		allErrs = append(allErrs, field.Forbidden(metadata.Child("resourceVersion"),
-			"must be empty in a create: the apiserver sets it"))
+			"must be empty in a create"))
 	}
 
 	return append(allErrs, validateSpec(&report.Spec, field.NewPath("spec"))...)
@@ -145,7 +147,7 @@ func validateImpact(impact *v1alpha1.ReportImpact, path *field.Path) field.Error
 
 // validateRecoveryLadder checks each step of a recovery ladder: its scope and
 // its action are required.
-func validateRecoveryLadder(ladder []v1alpha1.ReportRecoveryStep, path *field.Path) field.ErrorList {
+func validateRecoveryLadder(ladder []v1alpha1.RecoveryStep, path *field.Path) field.ErrorList {
 	allErrs := field.ErrorList{}
 
 	if len(ladder) > MaxSteps {
@@ -156,12 +158,11 @@ func validateRecoveryLadder(ladder []v1alpha1.ReportRecoveryStep, path *field.Pa
 		step := path.Index(i)
 		allErrs = append(allErrs, oneOf(string(ladder[i].Scope), scopes, step.Child("scope"))...)
 
-		if ladder[i].SuggestedAction == "" {
-			allErrs = append(allErrs, field.Required(step.Child("suggestedAction"), "the recovery action of the step"))
+		if ladder[i].Action == "" {
+			allErrs = append(allErrs, field.Required(step.Child("action"), "the recovery action of the step"))
 		}
 
-		allErrs = append(allErrs, maxLength(ladder[i].SuggestedAction, MaxTokenLength,
-			step.Child("suggestedAction"))...)
+		allErrs = append(allErrs, maxLength(ladder[i].Action, MaxTokenLength, step.Child("action"))...)
 	}
 
 	return allErrs

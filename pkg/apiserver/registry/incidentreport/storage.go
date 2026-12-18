@@ -170,19 +170,12 @@ func (r *REST) existsError(ctx context.Context, report *v1alpha1.IncidentReport,
 // setName sets the annotation of the hash of the spec of report, and its
 // name, when the report has none. It replaces the annotation of the request.
 // The validation of the strategy compares a name that the request sets with
-// the hash.
+// the hash, such as the name that the incident service sets.
 func setName(report *v1alpha1.IncidentReport) error {
 	// Only a measurement that is not JSON makes the hash fail. The decoder of
 	// the server refuses such a value, so only a caller in Go can send one.
-	hash, err := v1alpha1.Hash(&report.Spec)
-	if err != nil {
+	if err := report.SetHashName(); err != nil {
 		return apierrors.NewBadRequest(fmt.Sprintf("failed to hash the spec of the report: %v", err))
-	}
-
-	metav1.SetMetaDataAnnotation(&report.ObjectMeta, v1alpha1.HashAnnotation, hash)
-
-	if report.Name == "" {
-		report.Name = hash[:v1alpha1.NameLength]
 	}
 
 	return nil
@@ -199,7 +192,7 @@ func (r *REST) NewList() runtime.Object {
 }
 
 // List implements rest.Lister. A list has pages with a limit and a continue token: each page reads the revision of
-// the first page. The storage creates only, so it reads each earlier revision exactly.
+// the first page, on any replica, while the storage keeps the state of that revision.
 func (r *REST) List(ctx context.Context, opts *metainternalversion.ListOptions) (runtime.Object, error) {
 	return r.store.List(ctx, opts)
 }

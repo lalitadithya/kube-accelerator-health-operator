@@ -17,26 +17,26 @@ gen: deepcopy crds ## Generate the Go code of proto/v1/incident.proto, and the d
 deepcopy: ## Generate the deepcopy functions of the API types in api/
 	$(CONTROLLER_GEN) object paths=./api/...
 
-# controller-gen writes a CRD for each kind of api/v1alpha1. The IncidentReport
-# has no CRD version (+kubebuilder:skipversion), so controller-gen writes an
-# empty _.yaml for it. The target writes the CRDs into a temporary folder, and
-# copies only the CRDs of the pipeline into CRD_DIR.
+# controller-gen writes a CRD for each kind of api/v1alpha1: 8 CRDs. The target
+# writes the CRDs into a temporary folder, and copies only the CRDs of the
+# group of the pipeline into CRD_DIR.
 crds: ## Generate the CRDs of the API types in api/ into the crds folder of the Helm chart
 	tmp=$$(mktemp -d) && $(CONTROLLER_GEN) crd paths=./api/... output:crd:dir="$$tmp" && \
 	cp "$$tmp"/accelerator-health.node.x-k8s.io_*.yaml $(CRD_DIR)/; status=$$?; rm -rf "$$tmp"; exit $$status
 
-# The apiserver serves the IncidentReports as an aggregated API server, as the
-# sample-apiserver of Kubernetes does. Their types in api/v1alpha1 have no CRD.
-# "make deepcopy" makes their deepcopy functions. The Go types of v1alpha1 are
-# also the internal version, so the API has no conversions and no defaults.
+# In the MongoDB mode, the apiserver serves the Incidents and the
+# IncidentReports as an aggregated API server, as the sample-apiserver of
+# Kubernetes does. It uses the Go types of their CRDs. "make deepcopy" makes
+# their deepcopy functions. The Go types of v1alpha1 are also the internal
+# version, so the API has no conversions and no defaults.
 # openapi-gen of kube-openapi makes the OpenAPI definitions, as kube_codegen.sh
 # of code-generator does. KUBE_OPENAPI_VERSION is the version in go.mod.
 KUBE_OPENAPI_VERSION ?= v0.0.0-20260721132016-d427ff9ee9ad
 OPENAPI_GEN ?= go run k8s.io/kube-openapi/cmd/openapi-gen@$(KUBE_OPENAPI_VERSION)
 
-# The versions of the API: the IncidentReports, and the CRDs. The apiserver can
-# also serve the Incidents of the CRDs. Its server-side apply needs the OpenAPI
-# models of their Go types, so openapi-gen reads all the types.
+# The version of the API. The server-side apply of the apiserver needs the
+# OpenAPI models of the Go types that it serves, so openapi-gen reads all the
+# types.
 API_VERSIONS = $(MODULE)/api/v1alpha1
 # The OpenAPI definitions also need the types of apimachinery that the API
 # types refer to. openapi-gen writes no file into these packages.
@@ -50,8 +50,8 @@ apiserver-gen: deepcopy openapi ## Generate the deepcopy functions and the OpenA
 # The API linter of openapi-gen reports known violations of the types of
 # apimachinery. The target fails when it reports a type of this repository,
 # but for the types of the CRDs: a list of a CRD with no list type is atomic,
-# in the CRD and in a server-side apply. The names of the types of the
-# IncidentReports start with IncidentReport or Report.
+# in the CRD and in a server-side apply. The names of the types that only the
+# IncidentReports use start with IncidentReport or Report: they have list types.
 openapi: ## Generate the OpenAPI definitions of the API of the apiserver, and the OpenAPI model names of its types
 	report=$$(mktemp) && \
 	$(OPENAPI_GEN) --go-header-file /dev/null --output-dir pkg/apiserver/generated/openapi \
@@ -69,7 +69,7 @@ ENVTEST_K8S_VERSION ?= 1.37.0
 SETUP_ENVTEST ?= go run sigs.k8s.io/controller-runtime/tools/setup-envtest@$(SETUP_ENVTEST_VERSION)
 
 # The tests that need MongoDB use the replica set of MONGODB_URI: the tests of
-# the storage layer, and of the apiserver with --serve-incidents. Without it,
+# the storage layer, and of the apiserver in the MongoDB mode. Without it,
 # each of these suites runs a container of MongoDB with docker, with this
 # label, and stops it at its end. The server is under the SSPL, so the chart
 # never includes it.

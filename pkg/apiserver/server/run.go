@@ -12,21 +12,17 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcserver"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/registry/incidentreport"
 )
 
 // stopHook is the name of the pre-shutdown hook that stops the gRPC server.
 const stopHook = "stop-grpc-server"
 
-// Server is the apiserver: the aggregated API server, and the gRPC server of the incident service, in one process.
-// Each replica serves both. New sets the generic server and the storage of the reports. The command then sets the
-// gRPC server, because the history of the incident service writes to the storage of the reports.
+// Server is the apiserver: the generic API server, and the gRPC server of the incident service, in one process.
+// Each replica serves both. New sets the generic server. The command then sets the gRPC server, because the incident
+// service can use the loopback client of the generic server.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apiserver/apiserver.go: WardleServer
 type Server struct {
 	GenericAPIServer *genericapiserver.GenericAPIServer
-
-	// Reports is the storage of the IncidentReports. The history of the incident service writes to it in process.
-	Reports *incidentreport.REST
 
 	// GRPC serves the incident service.
 	GRPC *grpcserver.Server
@@ -62,13 +58,13 @@ func (s *Server) PrepareRun() (PreparedServer, error) {
 // Run runs the gRPC server and the aggregated API server until ctx ends, or until the gRPC server fails. The shutdown
 // then has one path, in this order:
 //
-//  1. /readyz fails at once. The aggregated API server serves for --shutdown-delay-duration more, and its pre-shutdown
+//  1. /readyz fails at once. The generic API server serves for --shutdown-delay-duration more, and its pre-shutdown
 //     hook runs.
-//  2. The hook stops the gRPC server: the requests in flight get up to 20 seconds. Then the history drops its queue.
-//  3. The aggregated API server stops: it waits for its requests in flight, and closes the storages.
+//  2. The hook stops the gRPC server: the requests in flight get up to 20 seconds.
+//  3. The generic API server stops: it waits for its requests in flight, and closes the storages.
 //
-// Thus the history writes the reports of the last gRPC requests before the storages close. Run returns nil after a
-// clean shutdown, or the errors of the parts that failed.
+// Thus the gRPC requests in flight can use the loopback client until they end. Run returns nil after a clean shutdown,
+// or the errors of the parts that failed.
 func (s PreparedServer) Run(ctx context.Context) error {
 	// A failure of the gRPC server ends apiCtx, so the shutdown of the aggregated API server starts.
 	apiCtx, fail := context.WithCancelCause(ctx)

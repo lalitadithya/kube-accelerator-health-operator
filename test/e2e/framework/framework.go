@@ -78,8 +78,8 @@ const (
 	// incidentsFlag is the flag of the controllers that read and write the Incidents in the apiserver.
 	incidentsFlag = "--incidents-from-apiserver"
 
-	// serveIncidentsFlag is the flag of the apiserver that serves the Incidents.
-	serveIncidentsFlag = "--serve-incidents"
+	// mongoDBFlag is the flag of the apiserver that selects the MongoDB mode, with the file of its connection string.
+	mongoDBFlag = "--mongodb-uri-file="
 )
 
 // The Deployments of the controllers in the chart. Each runs the controller-manager with --controller.
@@ -115,7 +115,7 @@ type Framework struct {
 	Incidents *IncidentClient
 
 	// IncidentsFromAPIServer tells that the apiserver serves the Incidents from MongoDB, and that the controllers use
-	// them there. Client then reads and writes the Incidents in the group of the apiserver.
+	// them there. Client then reads and writes the Incidents and the IncidentReports in the group of the apiserver.
 	IncidentsFromAPIServer bool
 }
 
@@ -170,9 +170,9 @@ func New(ctx context.Context) (*Framework, error) {
 	}, nil
 }
 
-// incidentsFromAPIServer reports whether the controllers use the Incidents of the apiserver. IncidentsEnv forces the
-// answer. Else the answer is whether the apiserver has the flag serveIncidentsFlag. The Deployment of the apiserver
-// answers also while the apiserver is not ready, unlike the discovery of its API group.
+// incidentsFromAPIServer reports whether the controllers use the Incidents of the apiserver: its MongoDB mode.
+// IncidentsEnv forces the answer. Else the answer is whether the apiserver has the flag mongoDBFlag. The Deployment of
+// the apiserver answers also while the apiserver is not ready, unlike the discovery of its API group.
 func incidentsFromAPIServer(ctx context.Context, clientset kubernetes.Interface) (bool, error) {
 	switch mode := os.Getenv(IncidentsEnv); mode {
 	case "crd":
@@ -191,7 +191,9 @@ func incidentsFromAPIServer(ctx context.Context, clientset kubernetes.Interface)
 			IncidentsEnv)
 	}
 
-	return slices.Contains(apiserver.Spec.Template.Spec.Containers[0].Args, serveIncidentsFlag), nil
+	return slices.ContainsFunc(apiserver.Spec.Template.Spec.Containers[0].Args, func(arg string) bool {
+		return strings.HasPrefix(arg, mongoDBFlag)
+	}), nil
 }
 
 // Setup connects to the cluster, and prepares it for the specs of a suite. Call it in BeforeSuite. It fails the suite
@@ -272,7 +274,7 @@ func (f *Framework) Check(ctx context.Context) error {
 		if uses := slices.Contains(deployment.Spec.Template.Spec.Containers[0].Args, incidentsFlag); uses !=
 			f.IncidentsFromAPIServer {
 			return fmt.Errorf("the tests use the Incidents of the apiserver: %t, but %s has %s: %t. Deploy the "+
-				"chart with the value apiserver.incidents.enabled or apiserver.replicas above 1, or set %s",
+				"chart with the value apiserver.mongodb.enabled, or set %s",
 				f.IncidentsFromAPIServer, name, incidentsFlag, uses, IncidentsEnv)
 		}
 	}

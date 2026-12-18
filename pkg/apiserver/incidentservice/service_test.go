@@ -72,6 +72,12 @@ func recovery(node, reason string) *incidentv1.Incident {
 	return incident
 }
 
+// newService returns an IncidentService that writes the Incidents with the client of the suite, and creates the
+// IncidentReports with history.
+func newService(history bool) *IncidentService {
+	return NewIncidentService(env.Client, env.Client, history)
+}
+
 // report sends the incidents to s in one batch.
 func report(ctx context.Context, s *IncidentService, incidents ...*incidentv1.Incident) error {
 	_, err := s.Report(ctx, &incidentv1.Incidents{Version: 1, Incidents: incidents})
@@ -117,7 +123,7 @@ var _ = Describe("The writes of the incident service", func() {
 		node := createNode(ctx, name)
 		cleanupIncident(name)
 
-		Expect(report(ctx, NewIncidentService(env.Client, nil), failure(name, "DeviceFellOffBus"))).To(Succeed())
+		Expect(report(ctx, newService(false), failure(name, "DeviceFellOffBus"))).To(Succeed())
 
 		incident := getIncident(ctx, name)
 		Expect(incident.Spec.NodeUID).To(Equal(node.UID))
@@ -130,7 +136,7 @@ var _ = Describe("The writes of the incident service", func() {
 		cleanupIncident(name)
 		Expect(env.Client.Create(ctx, &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
 
-		Expect(report(ctx, NewIncidentService(env.Client, nil), failure(name, "DeviceFellOffBus"))).To(Succeed())
+		Expect(report(ctx, newService(false), failure(name, "DeviceFellOffBus"))).To(Succeed())
 
 		Expect(getIncident(ctx, name).Spec.NodeUID).To(Equal(node.UID))
 	})
@@ -147,7 +153,7 @@ var _ = Describe("The writes of the incident service", func() {
 		})).To(Succeed())
 		before := getIncident(ctx, name)
 
-		Expect(report(ctx, NewIncidentService(env.Client, nil), failure(name, "DeviceFellOffBus"))).
+		Expect(report(ctx, newService(false), failure(name, "DeviceFellOffBus"))).
 			To(beUnavailable("belongs to an earlier Node with the same name"))
 		Expect(getIncident(ctx, name).ResourceVersion).To(Equal(before.ResourceVersion))
 	})
@@ -159,7 +165,7 @@ var _ = Describe("The writes of the incident service", func() {
 			name := uniqueName("no-node")
 			cleanupIncident(name)
 
-			Expect(report(ctx, NewIncidentService(env.Client, nil), failure(name, "DeviceFellOffBus"))).
+			Expect(report(ctx, newService(false), failure(name, "DeviceFellOffBus"))).
 				To(beUnavailable("the Node does not exist"))
 			Expect(apierrors.IsNotFound(env.Client.Get(ctx, client.ObjectKey{Name: name}, &v1alpha1.Incident{}))).
 				To(BeTrue())
@@ -173,7 +179,7 @@ var _ = Describe("The writes of the incident service", func() {
 			name := uniqueName("deleting")
 			createNode(ctx, name)
 			cleanupIncident(name)
-			Expect(report(ctx, NewIncidentService(env.Client, nil), failure(name, "DeviceFellOffBus"))).To(Succeed())
+			Expect(report(ctx, newService(false), failure(name, "DeviceFellOffBus"))).To(Succeed())
 
 			incident := getIncident(ctx, name)
 			controllerutil.AddFinalizer(incident, v1alpha1.QuarantineFinalizer)
@@ -182,11 +188,11 @@ var _ = Describe("The writes of the incident service", func() {
 			deleting := getIncident(ctx, name)
 
 			for _, reason := range []string{"DeviceFellOffBus", "GpuXidError"} {
-				Expect(report(ctx, NewIncidentService(env.Client, nil), failure(name, reason))).
+				Expect(report(ctx, newService(false), failure(name, reason))).
 					To(beUnavailable("the Incident is deleted"))
 			}
 
-			Expect(report(ctx, NewIncidentService(env.Client, nil), recovery(name, "DeviceFellOffBus"))).To(Succeed())
+			Expect(report(ctx, newService(false), recovery(name, "DeviceFellOffBus"))).To(Succeed())
 			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(deleting.ResourceVersion))
 
 			controllerutil.RemoveFinalizer(deleting, v1alpha1.QuarantineFinalizer)
@@ -195,7 +201,7 @@ var _ = Describe("The writes of the incident service", func() {
 				return apierrors.IsNotFound(env.Client.Get(ctx, client.ObjectKey{Name: name}, &v1alpha1.Incident{}))
 			}).Should(BeTrue())
 
-			Expect(report(ctx, NewIncidentService(env.Client, nil), failure(name, "GpuXidError"))).To(Succeed())
+			Expect(report(ctx, newService(false), failure(name, "GpuXidError"))).To(Succeed())
 			Expect(getIncident(ctx, name).UID).NotTo(Equal(deleting.UID))
 		})
 
@@ -208,13 +214,13 @@ var _ = Describe("The writes of the incident service", func() {
 
 			if existing {
 				createNode(ctx, name)
-				Expect(report(ctx, NewIncidentService(env.Client, nil), failure(name, "DeviceFellOffBus"))).To(Succeed())
+				Expect(report(ctx, newService(false), failure(name, "DeviceFellOffBus"))).To(Succeed())
 				version = getIncident(ctx, name).ResourceVersion
 			}
 
 			var reads atomic.Int32
 
-			Expect(report(ctx, NewIncidentService(nodeReadCounter(&reads), nil), incident(name))).To(Succeed())
+			Expect(report(ctx, NewIncidentService(env.Client, nodeReadCounter(&reads), false), incident(name))).To(Succeed())
 			Expect(reads.Load()).To(BeZero())
 
 			if existing {
@@ -238,7 +244,7 @@ var _ = Describe("The writes of the incident service", func() {
 		name := uniqueName("replicas")
 		node := createNode(ctx, name)
 		cleanupIncident(name)
-		replicas := []*IncidentService{NewIncidentService(env.Client, nil), NewIncidentService(env.Client, nil)}
+		replicas := []*IncidentService{newService(false), newService(false)}
 		reasons := []string{"DeviceFellOffBus", "GpuXidError"}
 		errs := make([]error, len(replicas))
 

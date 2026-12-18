@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 )
 
@@ -107,7 +108,7 @@ func nextEvent(w watch.Interface) watch.Event {
 	return event
 }
 
-var _ = Describe("The Incidents of the apiserver, with --serve-incidents", func() {
+var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 	It("lists incidents and incidents/status in its group: cluster-scoped, with the verbs of a CRD", func() {
 		resources, err := discovery.NewDiscoveryClientForConfigOrDie(incidentsAdmin).
 			ServerResourcesForGroupVersion(v1alpha1.APIGroupVersion.String())
@@ -121,14 +122,28 @@ var _ = Describe("The Incidents of the apiserver, with --serve-incidents", func(
 				HaveField("Verbs", ConsistOf("get", "patch", "update")))))
 	})
 
-	It("does not serve the Incidents without --serve-incidents", func(ctx SpecContext) {
-		resources, err := discovery.NewDiscoveryClientForConfigOrDie(admin).
-			ServerResourcesForGroupVersion(v1alpha1.APIGroupVersion.String())
+	// In the CRD mode, the Incidents and the IncidentReports are custom resources of the kube-apiserver.
+	It("serves no API group in the CRD mode", func(ctx SpecContext) {
+		crdMode, err := apiservertesting.StartTestServer(ctx, serverKubeconfig, certDir, apiservertesting.Options{})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(resources.APIResources).To(ConsistOf(HaveField("Name", "incidentreports")))
+		DeferCleanup(crdMode.Stop)
 
-		code, _ := get(ctx, admin, groupVersionPath+"/incidents", "")
-		Expect(code).To(Equal(http.StatusNotFound))
+		config, err := crdMode.ClientConfig(env, "apiserver-crd-mode-admin", "system:masters")
+		Expect(err).NotTo(HaveOccurred())
+
+		Eventually(ctx, func() ([]metav1.APIGroup, error) {
+			groups, err := discovery.NewDiscoveryClientForConfigOrDie(config).ServerGroups()
+			if err != nil {
+				return nil, err
+			}
+
+			return groups.Groups, nil
+		}).Should(BeEmpty())
+
+		for _, resource := range []string{"incidents", "incidentreports"} {
+			code, _ := get(ctx, config, groupVersionPath+"/"+resource, "")
+			Expect(code).To(Equal(http.StatusNotFound), resource)
+		}
 	})
 
 	It("creates an Incident with no status and the generation 1, and gets and lists it", func(ctx SpecContext) {

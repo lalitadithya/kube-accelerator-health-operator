@@ -19,13 +19,14 @@ import (
 	"k8s.io/component-base/version"
 	"k8s.io/component-base/version/verflag"
 	"k8s.io/klog/v2"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/history"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/incidentservice"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/signals"
 )
 
@@ -39,35 +40,32 @@ func NewAPIServerCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "apiserver",
 		Long: `The apiserver is the front door of the accelerator health pipeline: it serves
-each API of the pipeline. Each replica serves the same APIs, and runs no
-controller.
+each API of the pipeline. Each replica serves the same APIs, keeps no state of
+its own, and runs no controller.
 
 The incident gRPC API, on --grpc-port. The knowledge plugins report incidents
 to it with the IncidentServiceV1 API. The apiserver writes the incidents of each
 node to the Incident with the name of the node. It accepts only the faults of
-nodes and of devices, and only for a Node that exists. After the write, it
-writes the incidents as IncidentReports: the history of the incidents. The
-write of the history is best effort, so it never changes the reply. Turn it
-off with --history-enabled=false.
-
-The aggregated API, in the API group api.accelerator-health.node.x-k8s.io. The
-kube-apiserver sends the requests of this group to the apiserver, as an
-APIService tells it. Thus "kubectl get incidentreports" works. The apiserver
-authenticates and authorizes each request with the kube-apiserver. It keeps the
-IncidentReports in the SQLite file of --sqlite-path, or else in the MongoDB of
---mongodb-uri-file. The name of a report is the hash of its spec, so a
-heartbeat of a stored report writes nothing. The API serves create, get and
-list of the reports, with no watch, no update and no delete. With
---serve-incidents, it also serves the Incidents of the pipeline in its group,
-with the semantics of their CRD, and keeps them in MongoDB. The incident
-service then writes the Incidents there.
-
-One replica can keep the reports in SQLite. Two or more replicas keep the
-Incidents and the reports in MongoDB: no --sqlite-path. Then each replica
-serves each request, also a later page of a list that another replica started.
+nodes and of devices, and only for a Node that exists. With --history-enabled,
+after all the writes, it creates an IncidentReport for each incident of a node
+whose Incident it changed: the history of the incidents. A batch that changes
+no Incident, such as a heartbeat, creates no report. The name of a report is
+the hash of its spec. A failed report goes to the log, and does not change the
+reply.
 
 The preflight admission webhook of the lifecycle stage, at /preflight/mutate
-on the same port. The kube-apiserver calls it with no credentials.`,
+on the secure port. The kube-apiserver calls it with no credentials.
+
+The mode: with no --mongodb-uri-file, the Incidents and the IncidentReports
+are custom resources, and the apiserver serves no API group. With
+--mongodb-uri-file, the apiserver is also an aggregated API server: it serves
+the Incidents, their status and the IncidentReports in the API group
+api.accelerator-health.node.x-k8s.io, from MongoDB, with the semantics of their
+CRDs. The kube-apiserver sends the requests of this group to it, as an
+APIService tells it. The apiserver authenticates and authorizes each request
+with the kube-apiserver. The incident service then writes the Incidents and the
+reports with the loopback client of the apiserver. Each replica serves each
+request, also a later page of a list that another replica started.`,
 
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -162,9 +160,8 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 	return prepared.Run(ctx)
 }
 
-// CreateServer creates the aggregated API server, the history over its storage of the reports, and the gRPC server
-// with the incident service. The history writes the reports in process, so the incident service needs the storage of
-// the reports first.
+// CreateServer creates the generic API server, and then the gRPC server with the incident service. In the MongoDB
+// mode, the incident service uses the loopback client of the generic server, so the generic server comes first.
 func CreateServer(config CompletedConfig) (*server.Server, error) {
 	s, err := config.APIServer.New()
 	if err != nil {
@@ -180,18 +177,21 @@ func CreateServer(config CompletedConfig) (*server.Server, error) {
 	return s, nil
 }
 
-// addIncidentService creates the gRPC server of s, with the incident service. With the history on, the gRPC server
-// runs the writer of the history as a sink: it stops after the gRPC server.
+// addIncidentService creates the gRPC server of s, with the incident service. In the CRD mode, the service writes
+// the custom resources with the client of the kube-apiserver. In the MongoDB mode, it writes the Incidents and the
+// IncidentReports with the loopback client of the generic server: the requests stay in the process, and the loopback
+// user has every right in its own server. The client of the kube-apiserver still reads the Nodes.
 func addIncidentService(config CompletedConfig, s *server.Server) error {
-	var writer *history.Writer
+	resources := config.Client
 
-	if config.Options.HistoryEnabled {
+	if config.Options.MongoDB() {
 		var err error
-		if writer, err = history.NewWriter(s.Reports, config.Options.History); err != nil {
-			return err
-		}
 
-		config.GRPC.Sinks = append(config.GRPC.Sinks, writer.Run)
+		resources, err = client.New(s.GenericAPIServer.LoopbackClientConfig,
+			client.Options{Scheme: kubeclient.NewScheme(true)})
+		if err != nil {
+			return fmt.Errorf("failed to create the loopback client of the apiserver: %w", err)
+		}
 	}
 
 	var err error
@@ -199,7 +199,8 @@ func addIncidentService(config CompletedConfig, s *server.Server) error {
 		return err
 	}
 
-	incidentv1.RegisterIncidentServiceV1Server(s.GRPC, incidentservice.NewIncidentService(config.Client, writer))
+	incidentv1.RegisterIncidentServiceV1Server(s.GRPC, incidentservice.NewIncidentService(resources, config.Client,
+		config.Options.HistoryEnabled))
 
 	return nil
 }

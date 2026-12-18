@@ -1,8 +1,7 @@
-// Package convert converts the incidents of the incident gRPC API to the
-// IncidentReports of the API of the apiserver. The history of the incident
-// service uses it to write the incidents to the storage of the reports. Each
-// other writer of reports can use it too, so that its reports get the names
-// that the reports of the history get.
+// Package convert converts the incidents of the incident gRPC API to the types
+// of the API: the IncidentReports, and the recovery ladders of the Incidents.
+// The incident service uses it. Each other writer of reports can use it too,
+// so that its reports get the names that the reports of the service get.
 package convert
 
 import (
@@ -17,6 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion/validation"
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 
@@ -27,6 +27,27 @@ import (
 	_ "google.golang.org/protobuf/types/known/structpb"
 	_ "google.golang.org/protobuf/types/known/wrapperspb"
 )
+
+// IncidentReport returns the IncidentReport of an incident, with its name and
+// the annotation of its hash. It checks the report with the validation of the
+// apiserver. The error tells of an incident with no valid report.
+func IncidentReport(incident *incidentv1.Incident) (*v1alpha1.IncidentReport, error) {
+	spec, err := IncidentReportSpec(incident)
+	if err != nil {
+		return nil, err
+	}
+
+	report := &v1alpha1.IncidentReport{Spec: spec}
+	if err := report.SetHashName(); err != nil {
+		return nil, err
+	}
+
+	if errs := validation.ValidateIncidentReport(report); len(errs) > 0 {
+		return nil, errs.ToAggregate()
+	}
+
+	return report, nil
+}
 
 // IncidentReportSpec returns the spec of the IncidentReport of an incident,
 // field by field. The enums keep the names of the gRPC API, also for a value
@@ -41,7 +62,7 @@ func IncidentReportSpec(incident *incidentv1.Incident) (v1alpha1.IncidentReportS
 	impact := incident.GetImpact()
 	spec := v1alpha1.IncidentReportSpec{
 		Impact: v1alpha1.ReportImpact{
-			Scope:         v1alpha1.ReportScope(impact.GetScope().String()),
+			Scope:         v1alpha1.ScopeType(impact.GetScope().String()),
 			ComponentKind: impact.GetComponentKind(),
 			ID:            impact.GetId(),
 			Name:          impact.GetName(),
@@ -51,14 +72,8 @@ func IncidentReportSpec(incident *incidentv1.Incident) (v1alpha1.IncidentReportS
 		Agent:           incident.GetAgent(),
 		Reason:          incident.GetReason(),
 		Status:          v1alpha1.ReportStatus(incident.GetStatus().String()),
+		RecoveryLadder:  RecoveryLadder(incident.GetRecoveryLadder()),
 		ValidationTests: slices.Clone(incident.GetValidationTests()),
-	}
-
-	for _, step := range incident.GetRecoveryLadder() {
-		spec.RecoveryLadder = append(spec.RecoveryLadder, v1alpha1.ReportRecoveryStep{
-			Scope:           v1alpha1.ReportScope(step.GetScope().String()),
-			SuggestedAction: step.GetSuggestedAction(),
-		})
 	}
 
 	var err error
@@ -77,6 +92,21 @@ func IncidentReportSpec(incident *incidentv1.Incident) (v1alpha1.IncidentReportS
 	}
 
 	return spec, nil
+}
+
+// RecoveryLadder returns the recovery steps of an incident, in order, or nil
+// for none. The Incident and the IncidentReport keep the steps in this form.
+func RecoveryLadder(steps []*incidentv1.RecoveryStep) []v1alpha1.RecoveryStep {
+	var ladder []v1alpha1.RecoveryStep
+
+	for _, step := range steps {
+		ladder = append(ladder, v1alpha1.RecoveryStep{
+			Scope:  v1alpha1.ScopeType(step.GetScope().String()),
+			Action: step.GetSuggestedAction(),
+		})
+	}
+
+	return ladder
 }
 
 // measurements returns the JSON form of each measurement, in the order of the

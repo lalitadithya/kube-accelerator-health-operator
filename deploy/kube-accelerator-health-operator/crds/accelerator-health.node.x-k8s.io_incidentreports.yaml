@@ -1,0 +1,221 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: incidentreports.accelerator-health.node.x-k8s.io
+spec:
+  group: accelerator-health.node.x-k8s.io
+  names:
+    kind: IncidentReport
+    listKind: IncidentReportList
+    plural: incidentreports
+    shortNames:
+    - ir
+    singular: incidentreport
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.impact.node
+      name: Node
+      type: string
+    - jsonPath: .spec.agent
+      name: Agent
+      type: string
+    - jsonPath: .spec.reason
+      name: Reason
+      type: string
+    - jsonPath: .spec.status
+      name: Status
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          IncidentReport is one report of an incident, as an agent sent it to the
+          incident gRPC API: the history of the incidents. A report does not change
+          after its create. An Incident has only the open failures of a node. With
+          the history on, the incident service of the apiserver creates a report for
+          each incident of a node whose Incident it changed. The report is a custom
+          resource, or a resource of the apiserver when it keeps the Incidents in
+          MongoDB.
+
+          The name of a report is the first 12 hexadecimal characters of the SHA-256
+          of its spec, as a short hash of git. The annotation
+          api.accelerator-health.node.x-k8s.io/hash holds the full hash. The hash
+          reads the spec in a canonical form, so the order of the keys and the
+          whitespace in the measurements do not change it. The start time is part of
+          the hash: a resend of an incident keeps its name, and a new occurrence with
+          a new start time gets a new report. A create of a stored report returns
+          AlreadyExists.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: Spec is the incident, as the agent reported it. It does not
+              change.
+            properties:
+              agent:
+                description: |-
+                  Agent is the agent that reported the incident, such as a health check.
+                  It has at most 253 bytes.
+                maxLength: 253
+                minLength: 1
+                type: string
+              impact:
+                description: Impact is the entity that the incident impacts.
+                properties:
+                  componentKind:
+                    description: |-
+                      ComponentKind is the kind of the entity, such as GPU or node. It has at
+                      most 64 bytes.
+                    maxLength: 64
+                    type: string
+                  id:
+                    description: |-
+                      ID is the ID of the entity, such as the ID of a device. It has at most
+                      253 bytes.
+                    maxLength: 253
+                    type: string
+                  label:
+                    description: |-
+                      Label is a label of a group of entities, such as rack=rack-10. It has at
+                      most 381 bytes.
+                    maxLength: 381
+                    type: string
+                  name:
+                    description: |-
+                      Name is the name of the entity, such as the name of a node. It has at
+                      most 253 bytes.
+                    maxLength: 253
+                    type: string
+                  node:
+                    description: |-
+                      Node is the node of the entity. For a device, it is the node that has
+                      the device. It is the name of a node: a DNS subdomain.
+                    maxLength: 253
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                    type: string
+                  scope:
+                    description: Scope is the scope of the entity.
+                    enum:
+                    - DEVICE
+                    - NODE
+                    - NODE_GROUP
+                    - NONE
+                    type: string
+                required:
+                - scope
+                type: object
+                x-kubernetes-validations:
+                - rule: '[has(self.id), has(self.name), has(self.label)].filter(x,
+                    x).size() <= 1'
+              measurements:
+                additionalProperties:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+                description: |-
+                  Measurements are the measurements of the agent, such as an error code
+                  and its message. Each value is a google.protobuf.Any in its JSON form:
+                  a JSON object with the @type of its message, and at most 1024 bytes.
+                  There are at most 32 measurements, and each key has 1 to 64 bytes.
+                maxProperties: 32
+                type: object
+                x-kubernetes-validations:
+                - rule: self.all(k, k.size() >= 1 && k.size() <= 64)
+              reason:
+                description: |-
+                  Reason is the reason of the incident, in PascalCase, such as
+                  GpuDoubleBitEccError. It has at most 1024 bytes.
+                maxLength: 1024
+                type: string
+              recoveryLadder:
+                description: |-
+                  RecoveryLadder is the recovery steps that the agent suggests, the
+                  preferred step first. It has at most 16 steps. Each step has a scope,
+                  and an action of at most 64 bytes.
+                items:
+                  description: RecoveryStep is one step of a recovery ladder.
+                  properties:
+                    action:
+                      description: |-
+                        Action is the recovery action that the reporters suggest, such as RESET
+                        or REBOOT.
+                      type: string
+                    scope:
+                      description: |-
+                        Scope is the scope of the recovery. It can differ from the scope of the
+                        impact.
+                      enum:
+                      - DEVICE
+                      - NODE
+                      - NODE_GROUP
+                      - NONE
+                      type: string
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-list-type: atomic
+                x-kubernetes-validations:
+                - rule: self.all(s, has(s.scope) && has(s.action) && s.action.size()
+                    <= 64)
+              startTime:
+                description: |-
+                  StartTime is the start of the incident: start_timestamp_utc of the
+                  gRPC API.
+                format: date-time
+                type: string
+              status:
+                description: |-
+                  Status is the status of the incident: CRITICAL for a failure, WARNING
+                  for a degradation, and RESOLVED for the end of a failure or of a
+                  degradation.
+                enum:
+                - CRITICAL
+                - WARNING
+                - RESOLVED
+                type: string
+              validationTests:
+                description: |-
+                  ValidationTests are the names of the tests that confirm the recovery.
+                  There are at most 16 tests, and each name has 1 to 253 bytes.
+                items:
+                  maxLength: 253
+                  minLength: 1
+                  type: string
+                maxItems: 16
+                type: array
+                x-kubernetes-list-type: atomic
+            required:
+            - agent
+            - impact
+            - status
+            type: object
+            x-kubernetes-validations:
+            - message: spec is immutable
+              rule: self == oldSelf
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}

@@ -15,7 +15,6 @@ import (
 	logsapi "k8s.io/component-base/logs/api/v1"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcserver/options"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/history"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/preflight"
 )
 
@@ -36,7 +35,10 @@ func init() {
 
 // ServerRunOptions holds the options of the apiserver: the options of an
 // aggregated API server of k8s.io/apiserver, of the gRPC server of the
-// incident service, and the logs.
+// incident service, and the logs. With --mongodb-uri-file, the apiserver is in
+// the MongoDB mode: it serves the Incidents and the IncidentReports from
+// MongoDB. Else it is in the CRD mode: the Incidents and the IncidentReports
+// are custom resources, and the apiserver serves no API group.
 type ServerRunOptions struct {
 	// GenericServerRunOptions are the generic options of an API server, as
 	// metrics-server has them: the limits of the requests, the shutdown
@@ -49,19 +51,9 @@ type ServerRunOptions struct {
 
 	Logs *logsapi.LoggingConfiguration
 
-	// SQLitePath is the SQLite database file of the IncidentReports. With no
-	// SQLitePath, the IncidentReports are in MongoDB.
-	SQLitePath string
-
-	// ServeIncidents serves the Incidents in the group of the apiserver, from
-	// MongoDB. The watch cache of k8s.io/apiserver is always in front of
-	// MongoDB.
-	ServeIncidents bool
-
-	// MongoDBURIFile is the file with the connection string of MongoDB, for
-	// ServeIncidents and for the IncidentReports with no SQLitePath. The
-	// string can hold credentials, so it comes from a file, for example a key
-	// of a Secret, never from a flag.
+	// MongoDBURIFile is the file with the connection string of MongoDB. It
+	// selects the MongoDB mode. The string can hold credentials, so it comes
+	// from a file, for example a key of a Secret, never from a flag.
 	MongoDBURIFile string
 
 	// MongoDBDatabase is the database of the apiserver in MongoDB.
@@ -74,8 +66,8 @@ type ServerRunOptions struct {
 	// GRPC holds the options of the gRPC server of the incident service.
 	GRPC *options.SecureServingOptions
 
-	// Kubeconfig is the kubeconfig file of the cluster where the incident
-	// service writes the Incidents. An empty value uses the in-cluster
+	// Kubeconfig is the kubeconfig file of the cluster of the Nodes, and of
+	// the custom resources in the CRD mode. An empty value uses the in-cluster
 	// configuration.
 	Kubeconfig string
 	// KubeAPIQPS and KubeAPIBurst limit the requests of the incident service
@@ -83,11 +75,15 @@ type ServerRunOptions struct {
 	KubeAPIQPS   float32
 	KubeAPIBurst int
 
-	// HistoryEnabled turns on the history: each replica writes the incidents
-	// that the incident service accepts as IncidentReports.
+	// HistoryEnabled turns on the history: the incident service creates the
+	// IncidentReports of the incidents that change an Incident.
 	HistoryEnabled bool
-	// History holds the options of the writer of the history.
-	History history.Options
+}
+
+// MongoDB reports whether the apiserver is in the MongoDB mode: it has the file
+// of the connection string of MongoDB.
+func (s *ServerRunOptions) MongoDB() bool {
+	return s.MongoDBURIFile != ""
 }
 
 // defaultMongoDBTimeout is the default of MongoDBTimeout. A write waits for
@@ -106,7 +102,7 @@ func NewServerRunOptions() *ServerRunOptions {
 		utilcompatibility.DefaultBuildEffectiveVersion(), utilfeature.DefaultMutableFeatureGate))
 
 	recommended := genericoptions.NewRecommendedOptions("", nil)
-	// The apiserver keeps the reports in its own store, not in etcd.
+	// The apiserver keeps its resources in MongoDB, not in etcd.
 	recommended.Etcd = nil
 	// The apiserver has no admission: its storage does all the checks of a new
 	// report. Machines with their own role write the reports, and a report
@@ -148,15 +144,6 @@ func NewServerRunOptions() *ServerRunOptions {
 		GRPC:               options.NewSecureServingOptions(),
 		KubeAPIQPS:         20,
 		KubeAPIBurst:       30,
-		HistoryEnabled:     true,
-		History: history.Options{
-			QueueSize: 1000,
-			Workers:   4,
-			// The timeout of a send of the gRPC sink of NVSentinel.
-			// NVSentinel: platform-connectors/pkg/connectors/grpcsink/grpc_sink_connector.go: defaultRPCTimeout
-			Timeout:   10 * time.Second,
-			CacheSize: 4096,
-		},
 	}
 }
 
@@ -168,21 +155,14 @@ func (s *ServerRunOptions) Flags() (fss cliflag.NamedFlagSets) {
 	s.RecommendedOptions.Authentication.AddFlags(fss.FlagSet("authentication"))
 	s.RecommendedOptions.Authorization.AddFlags(fss.FlagSet("authorization"))
 	logsapi.AddFlags(s.Logs, fss.FlagSet("logs"))
-	fss.FlagSet("reports").StringVar(&s.SQLitePath, "sqlite-path", s.SQLitePath,
-		"The SQLite database file of the IncidentReports. One apiserver writes a file: two pods must not share it. "+
-			"With no --sqlite-path, the apiserver keeps the reports in the MongoDB of the MongoDB flags, in the "+
-			"collections incidentreports_objects and incidentreports_meta. The reports need exactly one of the two.")
-	fss.FlagSet("incidents").BoolVar(&s.ServeIncidents, "serve-incidents", s.ServeIncidents,
-		"Serve the Incidents and their status in the API group of the apiserver, with no aggregation: the apiserver "+
-			"stores each Incident as a client writes it. The incident service then writes them there, and the "+
-			"controllers use them with --incidents-from-apiserver. The apiserver "+
-			"keeps the Incidents in the MongoDB of --mongodb-uri-file, in the database of --mongodb-database, behind "+
-			"the watch cache of k8s.io/apiserver. MongoDB must be a replica set.")
 	fss.FlagSet("mongodb").StringVar(&s.MongoDBURIFile, "mongodb-uri-file", s.MongoDBURIFile,
-		"The file with the connection string of MongoDB, for example a key of a Secret, for --serve-incidents and "+
-			"for the IncidentReports with no --sqlite-path. The connection string sets the hosts, the replica set, "+
-			"the credentials, TLS and X.509. The apiserver sets the read and write concerns: majority, on the "+
-			"primary.")
+		"The file with the connection string of MongoDB, for example a key of a Secret. It selects the MongoDB mode: "+
+			"the apiserver serves the Incidents, their status and the IncidentReports in its API group, from MongoDB, "+
+			"with the semantics of their CRDs. The Incidents are behind the watch cache of k8s.io/apiserver. The "+
+			"incident service and the controllers with --incidents-from-apiserver use them there. With no file, the "+
+			"Incidents and the IncidentReports are custom resources, and the apiserver serves no API group. The "+
+			"connection string sets the hosts, the replica set, the credentials, TLS and X.509. MongoDB must be a "+
+			"replica set. The apiserver sets the read and write concerns: majority, on the primary.")
 	fss.FlagSet("mongodb").StringVar(&s.MongoDBDatabase, "mongodb-database", s.MongoDBDatabase,
 		"The database of the apiserver in MongoDB. The apiserver creates the collections <resource>_objects and "+
 			"<resource>_meta of each resource that it keeps there.")
@@ -199,8 +179,8 @@ func (s *ServerRunOptions) Flags() (fss cliflag.NamedFlagSets) {
 // addKubeFlags adds the flags of the client of the kube-apiserver to fs.
 func (s *ServerRunOptions) addKubeFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&s.Kubeconfig, "kubeconfig", s.Kubeconfig,
-		"Path to the kubeconfig file of the cluster where the incident service writes the Incidents. An empty "+
-			"value uses the in-cluster configuration.")
+		"Path to the kubeconfig file of the cluster of the Nodes. In the CRD mode, the incident service also writes "+
+			"the Incidents and the IncidentReports there. An empty value uses the in-cluster configuration.")
 	fs.Float32Var(&s.KubeAPIQPS, "kube-api-qps", s.KubeAPIQPS,
 		"The QPS limit of the requests of the incident service to the kube-apiserver.")
 	fs.IntVar(&s.KubeAPIBurst, "kube-api-burst", s.KubeAPIBurst,
@@ -210,17 +190,7 @@ func (s *ServerRunOptions) addKubeFlags(fs *pflag.FlagSet) {
 // addHistoryFlags adds the flags of the history to fs.
 func (s *ServerRunOptions) addHistoryFlags(fs *pflag.FlagSet) {
 	fs.BoolVar(&s.HistoryEnabled, "history-enabled", s.HistoryEnabled,
-		"Write each incident that the incident service accepts as an IncidentReport, after the write of the "+
-			"Incident of its node. The write is best effort: it never delays or changes the reply of the gRPC API.")
-	fs.IntVar(&s.History.QueueSize, "history-queue-size", s.History.QueueSize,
-		"The number of reports that wait for a write in each replica. The workers share the queue equally, and the "+
-			"history drops a report that finds the queue of its worker full. It must be at least --history-workers.")
-	fs.IntVar(&s.History.Workers, "history-workers", s.History.Workers,
-		"The number of workers that write the reports. Each worker writes one report at a time, and each node has "+
-			"one worker, so the storage gets the reports of a node in order.")
-	fs.DurationVar(&s.History.Timeout, "history-timeout", s.History.Timeout,
-		"The longest time of one write of a report. The history does not try a failed write again.")
-	fs.IntVar(&s.History.CacheSize, "history-cache-size", s.History.CacheSize,
-		"The number of hashes of reports that the storage has, which each replica keeps. The history writes no "+
-			"report with a hash in the cache.")
+		"Create an IncidentReport for each incident of a node whose Incident the incident service changed, after "+
+			"all the writes of the Incidents of the batch: in the group of the mode. A batch that changes no Incident, "+
+			"such as a heartbeat, creates no report. A failed report goes to the log, and does not change the reply.")
 }

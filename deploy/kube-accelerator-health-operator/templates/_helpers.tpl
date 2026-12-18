@@ -161,38 +161,24 @@ app.kubernetes.io/component: apiserver
 {{- end }}
 
 {{/*
-"true" when the apiserver runs more than one replica. The replicas then keep
-the Incidents and the reports in MongoDB. Else "". The render fails for less
-than one replica. It also fails for more than one replica without
-apiserver.incidents.enabled or without MongoDB.
+"true" in the MongoDB mode: the apiserver serves the Incidents and the
+IncidentReports from MongoDB, and the controllers use them there. Else "".
 */}}
-{{- define "kube-accelerator-health-operator.apiserverHA" -}}
-{{- $replicas := int .Values.apiserver.replicas }}
-{{- if lt $replicas 1 }}
-{{- fail "apiserver.replicas must be at least 1" }}
-{{- end }}
-{{- if gt $replicas 1 }}
-{{- if not .Values.apiserver.incidents.enabled }}
-{{- fail "apiserver.replicas above 1 needs apiserver.incidents.enabled: the replicas keep the Incidents and the IncidentReports in MongoDB" }}
-{{- end }}
-{{- if not .Values.apiserver.mongodb.uriSecret.name }}
-{{- fail "apiserver.replicas above 1 needs apiserver.mongodb.uriSecret.name: the replicas keep the Incidents and the IncidentReports in MongoDB" }}
-{{- end }}
-{{- if .Values.apiserver.reports.persistence.enabled }}
-{{- fail "apiserver.reports.persistence is for the SQLite file of one replica: with apiserver.replicas above 1, the IncidentReports are in MongoDB" }}
-{{- end }}
+{{- define "kube-accelerator-health-operator.mongoDB" -}}
+{{- if .Values.apiserver.mongodb.enabled }}
 {{- true }}
 {{- end }}
 {{- end }}
 
 {{/*
-"true" when the apiserver serves the Incidents from MongoDB, and the
-controllers use them there: with apiserver.incidents.enabled. More than one
-replica needs it. Else "".
+The API group of the IncidentReports: the group of the apiserver in the
+MongoDB mode, else the group of the CRDs.
 */}}
-{{- define "kube-accelerator-health-operator.incidentsInAPIServer" -}}
-{{- if .Values.apiserver.incidents.enabled }}
-{{- true }}
+{{- define "kube-accelerator-health-operator.reportsGroup" -}}
+{{- if include "kube-accelerator-health-operator.mongoDB" . -}}
+api.accelerator-health.node.x-k8s.io
+{{- else -}}
+accelerator-health.node.x-k8s.io
 {{- end }}
 {{- end }}
 
@@ -203,7 +189,7 @@ serves them.
 */}}
 {{- define "kube-accelerator-health-operator.incidentGroups" -}}
 - accelerator-health.node.x-k8s.io
-{{- if include "kube-accelerator-health-operator.incidentsInAPIServer" . }}
+{{- if include "kube-accelerator-health-operator.mongoDB" . }}
 - api.accelerator-health.node.x-k8s.io
 {{- end }}
 {{- end }}

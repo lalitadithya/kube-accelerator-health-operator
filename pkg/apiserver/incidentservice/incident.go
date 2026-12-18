@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 )
 
@@ -161,7 +162,7 @@ func open(spec *v1alpha1.IncidentSpec, selector v1alpha1.EntitySelector, inciden
 
 	impact := impactOf(entry, selector)
 	if ladder := incident.GetRecoveryLadder(); len(ladder) > 0 {
-		impact.RecoveryLadder = recoveryLadder(ladder)
+		impact.RecoveryLadder = convert.RecoveryLadder(ladder)
 	}
 
 	if reason != "" && !slices.Contains(impact.Reasons, reason) {
@@ -264,20 +265,6 @@ func resolve(spec *v1alpha1.IncidentSpec, selector v1alpha1.EntitySelector, reas
 			entry.Message = "Resolved"
 		}
 	}
-}
-
-// recoveryLadder converts the recovery steps of an incident.
-func recoveryLadder(steps []*incidentv1.RecoveryStep) []v1alpha1.RecoveryStep {
-	ladder := make([]v1alpha1.RecoveryStep, 0, len(steps))
-
-	for _, step := range steps {
-		ladder = append(ladder, v1alpha1.RecoveryStep{
-			Scope:  v1alpha1.ScopeType(step.GetScope().String()),
-			Action: step.GetSuggestedAction(),
-		})
-	}
-
-	return ladder
 }
 
 // summary describes the entries of spec for the logs, for example

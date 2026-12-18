@@ -8,17 +8,24 @@ named after the node:
 
   kubectl get incidents
 
-It also serves the history of the incidents as IncidentReports, in the
-aggregated API group api.accelerator-health.node.x-k8s.io. It keeps them in
-{{ if include "kube-accelerator-health-operator.apiserverHA" . }}the MongoDB database {{ .Values.apiserver.mongodb.database }}, with its {{ .Values.apiserver.replicas }} replicas{{ else if .Values.apiserver.reports.persistence.enabled }}a SQLite database on a PersistentVolumeClaim{{ else }}a SQLite database on an empty directory: a new pod starts with no reports{{ end }}.{{ if .Values.apiserver.history.enabled }} The incident service
-writes each incident that it accepts as a report.{{ end }} To list them:
+{{- if .Values.apiserver.history.enabled }}
+
+The history is on: after the writes of a batch, the incident service creates
+an IncidentReport for each incident of a node whose Incident changed. To list
+them:
 
   kubectl get incidentreports
-{{- if include "kube-accelerator-health-operator.incidentsInAPIServer" . }}
+{{- end }}
+{{- if include "kube-accelerator-health-operator.mongoDB" . }}
 
-It also serves the Incidents in its group, and the incident service and the
-controllers use them there. It keeps them in the MongoDB database {{ .Values.apiserver.mongodb.database }}.
-kubectl finds them before the Incidents of the CRD.
+The MongoDB mode is on: the apiserver serves the Incidents and the
+IncidentReports in the aggregated API group api.accelerator-health.node.x-k8s.io,
+from the MongoDB database {{ .Values.apiserver.mongodb.database }}, and the incident
+service and the controllers use them there. kubectl finds them before the
+custom resources.
+{{- else }}
+
+The Incidents and the IncidentReports are custom resources.
 {{- end }}
 
 Its logs:

@@ -23,7 +23,7 @@ type Entry struct {
 	CreateRevision int64
 }
 
-// Event is one write that a Watcher sends to a watch.
+// Event is one write that a Driver sends to a watch.
 type Event struct {
 	// Type is watch.Added for a create, watch.Modified for an update, and watch.Deleted for a delete.
 	Type watch.EventType
@@ -83,9 +83,10 @@ var (
 	ErrFutureRevision = errors.New("mvcc: the revision is newer than the current revision")
 )
 
-// Driver stores the entries of the keys and a counter of revisions. It does not decode or check: Store does that. The
-// revisions are dense. Each write gets the next revision in the same atomic step as the write. Thus the order of the
-// revisions is the order of the commits. A new driver has the revision 1, as etcd.
+// Driver stores the entries of the keys and a counter of revisions, and sends its writes to a watch as they commit. It
+// does not decode or check: Store does that. The revisions are dense. Each write gets the next revision in the same
+// atomic step as the write. Thus the order of the revisions is the order of the commits. A new driver has the revision
+// 1, as etcd.
 //
 // A driver keeps the value slices of a write. The caller does not change them after the write, and does not change
 // the slices of a read.
@@ -108,10 +109,7 @@ type Driver interface {
 
 	// Close releases the resources of the driver.
 	Close() error
-}
 
-// Watcher is a Driver that can send its writes to a watch as they commit. A Store watches only over a Watcher.
-type Watcher interface {
 	// Watch returns the writes after the revision after, in the order of their revisions, as they commit. The writes
 	// of other processes come too. The sequence ends when ctx ends, or with an error when the watch cannot go on: the
 	// watch cache then lists again. It never ends with no error while ctx runs. The error wraps ErrTooOld when the

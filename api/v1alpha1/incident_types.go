@@ -20,7 +20,9 @@ const (
 	IncidentTypeNodeGroupDegraded IncidentType = "NodeGroupDegraded"
 )
 
-// ScopeType is the scope of a recovery step: the entity that it acts on.
+// ScopeType is the scope of a recovery step or of an impact: the entity that it
+// acts on. It is the ScopeType enum of the incident gRPC API.
+// +enum
 // +kubebuilder:validation:Enum=DEVICE;NODE;NODE_GROUP;NONE
 type ScopeType string
 

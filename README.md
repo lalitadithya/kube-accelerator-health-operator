@@ -186,19 +186,19 @@ No resources found
 ### 5. Check the history
 
 ```bash
-# The TTL controller deleted the Incidents, but the apiserver keeps the history of both failures: each report of a failure and of its end.
+# The TTL controller deleted the Incidents, but the history of both failures stays: each report of a failure and of its end.
 kubectl get incidentreports
 ```
 
 ```text
-NAME      NODE                         AGENT                 REASON                 STATUS     AGE
-26928c4   accelerator-health-worker    health-check-client   DeviceFellOffBus       CRITICAL   9m
-9548a1e   accelerator-health-worker    health-check-client   DeviceFellOffBus       RESOLVED   7m
-9eda296   accelerator-health-worker2   health-check-client   GpuDoubleBitEccError   RESOLVED   1m
-eb38c58   accelerator-health-worker2   health-check-client   GpuDoubleBitEccError   CRITICAL   3m
+NAME           NODE                         AGENT                 REASON                 STATUS     AGE
+25bce2221279   accelerator-health-worker2   health-check-client   GpuDoubleBitEccError   CRITICAL   3m
+9548a1e400c1   accelerator-health-worker    health-check-client   DeviceFellOffBus       RESOLVED   7m
+98cdf3073ed8   accelerator-health-worker    health-check-client   DeviceFellOffBus       CRITICAL   9m
+9eda2962d03a   accelerator-health-worker2   health-check-client   GpuDoubleBitEccError   RESOLVED   1m
 ```
 
-The name of a report is a short hash of its body. A report that a health check sends again has the same name, so the apiserver keeps it once.
+The name of a report is a short hash of its body and its start time. A report that changes no `Incident`, such as a report that a health check sends again, creates no report.
 
 ### 6. Clean up
 
@@ -215,17 +215,17 @@ make dev-env-clean
 
 ## Learn more
 
-- [`api/v1alpha1`](api/v1alpha1) has the custom resources, such as `Incident`
-  and the policies, and the `IncidentReport` that the apiserver serves. The
-  `PipelinePolicy` tells each step what to do. [`examples`](examples) has an
-  example of each custom resource.
+- [`api/v1alpha1`](api/v1alpha1) has the custom resources, such as `Incident`,
+  `IncidentReport` and the policies. The `PipelinePolicy` tells each step what
+  to do. [`examples`](examples) has an example of each custom resource.
 - [`cmd`](cmd) has the two binaries of the pipeline. The `apiserver` serves the
   APIs. Each Deployment of a controller runs the `controller-manager` with one
   controller.
 - [`proto/v1/incident.proto`](proto/v1/incident.proto) has the gRPC API of the
   apiserver that health checks use to report incidents.
-- The chart values `apiserver.replicas`, `apiserver.reports`,
-  `apiserver.incidents` and `apiserver.mongodb` tell how many replicas the
-  apiserver runs, and where it keeps the reports and the Incidents. More than
-  one replica needs `apiserver.incidents.enabled`, and keeps both in MongoDB.
+- The chart value `apiserver.history.enabled` turns on the history of step 5.
+  The chart default is off, and the development environment turns it on.
+- The chart value `apiserver.mongodb.enabled` keeps the `Incident` and the
+  `IncidentReport` resources in MongoDB, through the apiserver, in place of
+  custom resources.
 - The [`Makefile`](Makefile) has the targets of the development environment.

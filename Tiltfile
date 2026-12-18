@@ -47,17 +47,17 @@ docker_build(
     only=['Dockerfile', 'go.mod', 'go.sum', 'api', 'cmd', 'pkg', 'proto'],
 )
 
-# INCIDENTS_STORAGE selects where the Incidents live: crd (in the CRD of the
-# kube-apiserver, the default) or mongodb (in a MongoDB, through the
-# apiserver). In the mode crd, one apiserver keeps the reports in SQLite. In
-# the mode mongodb, two apiservers keep the Incidents and the reports in
-# MongoDB. The CRD of the Incidents stays in each mode. The end-to-end tests
-# read the same variable.
+# INCIDENTS_STORAGE selects where the Incidents and the IncidentReports live:
+# crd (custom resources of the kube-apiserver, the default) or mongodb (in a
+# MongoDB, through two replicas of the apiserver). The CRDs stay in each mode.
+# The end-to-end tests read the same variable.
 incidents_storage = os.getenv('INCIDENTS_STORAGE', 'crd')
 if incidents_storage not in ['crd', 'mongodb']:
     fail('INCIDENTS_STORAGE must be crd or mongodb, not %s' % incidents_storage)
 
-chart_values = []
+# The history is off in the chart, and on in the development environment, so
+# that the demo shows it.
+chart_values = ['apiserver.history.enabled=true']
 
 # In the mode mongodb, the controllers that read and write the Incidents use the
 # Incidents of the apiserver, so they start after the apiserver.
@@ -68,9 +68,9 @@ incidents_deps = ['apiserver'] if incidents_storage == 'mongodb' else []
 # of one member. The apiserver reads the connection string in the Secret
 # mongodb-uri, and starts after the Job that initiates the replica set.
 if incidents_storage == 'mongodb':
-    chart_values = [
+    chart_values += [
         'apiserver.replicas=2',
-        'apiserver.incidents.enabled=true',
+        'apiserver.mongodb.enabled=true',
         'apiserver.mongodb.uriSecret.name=mongodb-uri',
     ]
     k8s_yaml(local('test/mongodb/secrets.sh', quiet=True, echo_off=True))
@@ -85,8 +85,7 @@ if incidents_storage == 'mongodb':
 # The chart with its default values. They are the values of the development
 # environment. The controllers run on the control plane node, and the pod
 # device mapper records the GPUs of the example DRA driver. The values of
-# INCIDENTS_STORAGE change only the replicas and the storages of the
-# apiserver.
+# INCIDENTS_STORAGE change only the replicas and the mode of the apiserver.
 k8s_yaml(helm(
     'deploy/kube-accelerator-health-operator',
     name='kube-accelerator-health-operator',
@@ -100,8 +99,8 @@ k8s_resource(
     new_name='crds',
     objects=[
         '%s.accelerator-health.node.x-k8s.io:customresourcedefinition' % plural
-        for plural in ['incidents', 'pipelinepolicies', 'drainrequests', 'remediationrequests', 'validationtests',
-                       'validationrequests', 'lifecyclepolicies']
+        for plural in ['incidents', 'incidentreports', 'pipelinepolicies', 'drainrequests', 'remediationrequests',
+                       'validationtests', 'validationrequests', 'lifecyclepolicies']
     ],
 )
 
@@ -203,11 +202,11 @@ k8s_resource(
     resource_deps=['namespace', 'crds'] + incidents_deps,
 )
 
-# The apiserver, the front door, with its Service, its APIService and its RBAC.
-# One RoleBinding is in kube-system, with the authentication configuration of
-# the cluster. Tilt groups the Service with the Deployment, and forwards the
-# incident gRPC API of one replica to localhost:50051. In the mode mongodb, it
-# waits for the replica set of MongoDB.
+# The apiserver, the front door, with its Service and its RBAC, and in the mode
+# mongodb its APIService. One RoleBinding is in kube-system, with the
+# authentication configuration of the cluster. Tilt groups the Service with the
+# Deployment, and forwards the incident gRPC API of one replica to
+# localhost:50051. In the mode mongodb, it waits for the replica set of MongoDB.
 k8s_resource(
     'apiserver',
     port_forwards='50051:50051',
@@ -219,8 +218,7 @@ k8s_resource(
         '%s-apiserver-writer:clusterrole' % namespace,
         '%s-apiserver-incident-service:clusterrole' % namespace,
         '%s-apiserver-incident-service:clusterrolebinding' % namespace,
-        'v1alpha1.api.accelerator-health.node.x-k8s.io:apiservice',
-    ],
+    ] + (['v1alpha1.api.accelerator-health.node.x-k8s.io:apiservice'] if incidents_storage == 'mongodb' else []),
     resource_deps=['namespace', 'crds'] + (['mongodb-init'] if incidents_storage == 'mongodb' else []),
 )
 

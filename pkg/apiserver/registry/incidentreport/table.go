@@ -77,7 +77,7 @@ func (r *REST) row(report *v1alpha1.IncidentReport) metav1.TableRow {
 
 	action := ""
 	if len(spec.RecoveryLadder) > 0 {
-		action = spec.RecoveryLadder[0].SuggestedAction
+		action = spec.RecoveryLadder[0].Action
 	}
 
 	return metav1.TableRow{

@@ -1,7 +1,7 @@
-// Package v1alpha1 contains the v1alpha1 API of the accelerator health pipeline, in two API groups. The custom
-// resources, such as the Incident and the policies, are in the group of GroupVersion. The apiserver serves the
-// IncidentReports as an aggregated API, in the group of APIGroupVersion. "make crds" makes a CRD for each kind of
-// GroupVersion, and "make apiserver-gen" makes the deepcopy functions and the OpenAPI definitions of all the types.
+// Package v1alpha1 contains the v1alpha1 API of the accelerator health pipeline. Each kind is a custom resource in the
+// group of GroupVersion: "make crds" makes a CRD for each kind. The apiserver can also serve the Incidents and the
+// IncidentReports, from MongoDB, in its own group of APIGroupVersion, with the same Go types. "make apiserver-gen"
+// makes the deepcopy functions and the OpenAPI definitions of all the types.
 // +kubebuilder:object:generate=true
 // +groupName=accelerator-health.node.x-k8s.io
 package v1alpha1
@@ -29,14 +29,14 @@ var (
 
 // NVSentinel: store-client/api/v1alpha1/groupversion_info.go: addKnownTypes
 func addKnownTypes(scheme *runtime.Scheme) error {
-	return AddToSchemeWithIncidentsIn(scheme, GroupVersion)
+	return AddToSchemeWithServedIn(scheme, GroupVersion)
 }
 
-// AddToSchemeWithIncidentsIn adds the API types to scheme, as AddToScheme does. But it adds the Incident and the
-// IncidentList in the group and version incidents, such as the API of the apiserver of the pipeline. A scheme has one
-// kind for a Go type, so the clients of the scheme then read and write the Incidents of that group.
-func AddToSchemeWithIncidentsIn(scheme *runtime.Scheme, incidents schema.GroupVersion) error {
-	scheme.AddKnownTypes(incidents, &Incident{}, &IncidentList{})
+// AddToSchemeWithServedIn adds the API types to scheme, as AddToScheme does. But it adds the types that the apiserver
+// can serve, the Incidents and the IncidentReports, in the group and version served. A scheme has one kind for a Go
+// type, so the clients of the scheme then read and write them in that group.
+func AddToSchemeWithServedIn(scheme *runtime.Scheme, served schema.GroupVersion) error {
+	AddServedTypes(scheme, served)
 	scheme.AddKnownTypes(GroupVersion,
 		&PipelinePolicy{}, &PipelinePolicyList{},
 		&DrainRequest{}, &DrainRequestList{},
@@ -47,11 +47,18 @@ func AddToSchemeWithIncidentsIn(scheme *runtime.Scheme, incidents schema.GroupVe
 	)
 	metav1.AddToGroupVersion(scheme, GroupVersion)
 
-	if incidents != GroupVersion {
-		metav1.AddToGroupVersion(scheme, incidents)
+	if served != GroupVersion {
+		metav1.AddToGroupVersion(scheme, served)
 	}
 
 	return nil
+}
+
+// AddServedTypes adds the types that the apiserver can serve to scheme, in version: the Incident, the IncidentReport
+// and their lists.
+// Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apis/wardle/v1alpha1/register.go: addKnownTypes
+func AddServedTypes(scheme *runtime.Scheme, version schema.GroupVersion) {
+	scheme.AddKnownTypes(version, &Incident{}, &IncidentList{}, &IncidentReport{}, &IncidentReportList{})
 }
 
 // APIGroupName is the API group of the apiserver. An APIService claims a whole
@@ -63,14 +70,3 @@ const APIGroupName = "api.accelerator-health.node.x-k8s.io"
 // APIGroupVersion is the group and the version of the API of the apiserver.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apis/wardle/v1alpha1/register.go: SchemeGroupVersion
 var APIGroupVersion = schema.GroupVersion{Group: APIGroupName, Version: "v1alpha1"}
-
-// AddIncidentReportsToScheme adds the IncidentReport and the
-// IncidentReportList to scheme, in APIGroupVersion, with the options of get
-// and list. The version has no conversions and no defaults.
-// Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apis/wardle/v1alpha1/register.go: addKnownTypes
-func AddIncidentReportsToScheme(scheme *runtime.Scheme) error {
-	scheme.AddKnownTypes(APIGroupVersion, &IncidentReport{}, &IncidentReportList{})
-	metav1.AddToGroupVersion(scheme, APIGroupVersion)
-
-	return nil
-}

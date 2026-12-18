@@ -53,50 +53,46 @@ var entries = []entry{
 	{name: "RunTestCreateWithKeyExist", run: func(ctx context.Context, t *testing.T, e *env) {
 		storagetesting.RunTestCreateWithKeyExist(ctx, t, e.store)
 	}},
-	{name: "RunTestGet", updates: true, run: func(ctx context.Context, t *testing.T, e *env) {
+	{name: "RunTestGet", run: func(ctx context.Context, t *testing.T, e *env) {
 		storagetesting.RunTestGet(ctx, t, noTTL{e.store})
 	}},
-	{name: "RunTestUnconditionalDelete", updates: true, run: func(ctx context.Context, t *testing.T, e *env) {
+	{name: "RunTestUnconditionalDelete", run: func(ctx context.Context, t *testing.T, e *env) {
 		storagetesting.RunTestUnconditionalDelete(ctx, t, e.store)
 	}},
-	{name: "RunTestConditionalDelete", updates: true, run: func(ctx context.Context, t *testing.T, e *env) {
+	{name: "RunTestConditionalDelete", run: func(ctx context.Context, t *testing.T, e *env) {
 		storagetesting.RunTestConditionalDelete(ctx, t, e.store)
 	}},
-	{name: "RunTestDeleteWithSuggestion", updates: true, run: func(ctx context.Context, t *testing.T, e *env) {
+	{name: "RunTestDeleteWithSuggestion", run: func(ctx context.Context, t *testing.T, e *env) {
 		storagetesting.RunTestDeleteWithSuggestion(ctx, t, e.store)
 	}},
-	{name: "RunTestDeleteWithSuggestionAndConflict", updates: true, run: func(ctx context.Context, t *testing.T, e *env) {
+	{name: "RunTestDeleteWithSuggestionAndConflict", run: func(ctx context.Context, t *testing.T, e *env) {
 		storagetesting.RunTestDeleteWithSuggestionAndConflict(ctx, t, e.store)
 	}},
-	{name: "RunTestDeleteWithConflict", updates: true, run: func(ctx context.Context, t *testing.T, e *env) {
+	{name: "RunTestDeleteWithConflict", run: func(ctx context.Context, t *testing.T, e *env) {
 		storagetesting.RunTestDeleteWithConflict(ctx, t, e.store)
 	}},
-	{name: "RunTestDeleteWithSuggestionOfDeletedObject", updates: true,
-		run: func(ctx context.Context, t *testing.T, e *env) {
-			storagetesting.RunTestDeleteWithSuggestionOfDeletedObject(ctx, t, e.store)
-		}},
-	{name: "RunTestValidateDeletionWithSuggestion", updates: true, run: func(ctx context.Context, t *testing.T, e *env) {
+	{name: "RunTestDeleteWithSuggestionOfDeletedObject", run: func(ctx context.Context, t *testing.T, e *env) {
+		storagetesting.RunTestDeleteWithSuggestionOfDeletedObject(ctx, t, e.store)
+	}},
+	{name: "RunTestValidateDeletionWithSuggestion", run: func(ctx context.Context, t *testing.T, e *env) {
 		storagetesting.RunTestValidateDeletionWithSuggestion(ctx, t, e.store)
 	}},
-	{name: "RunTestValidateDeletionWithOnlySuggestionValid", updates: true,
-		run: func(ctx context.Context, t *testing.T, e *env) {
-			storagetesting.RunTestValidateDeletionWithOnlySuggestionValid(ctx, t, e.store)
-		}},
-	{name: "RunTestPreconditionalDeleteWithSuggestion", updates: true,
-		run: func(ctx context.Context, t *testing.T, e *env) {
-			storagetesting.RunTestPreconditionalDeleteWithSuggestion(ctx, t, e.store)
-		}},
-	{name: "RunTestPreconditionalDeleteWithOnlySuggestionPass", updates: true,
-		run: func(ctx context.Context, t *testing.T, e *env) {
-			storagetesting.RunTestPreconditionalDeleteWithOnlySuggestionPass(ctx, t, e.store)
-		}},
+	{name: "RunTestValidateDeletionWithOnlySuggestionValid", run: func(ctx context.Context, t *testing.T, e *env) {
+		storagetesting.RunTestValidateDeletionWithOnlySuggestionValid(ctx, t, e.store)
+	}},
+	{name: "RunTestPreconditionalDeleteWithSuggestion", run: func(ctx context.Context, t *testing.T, e *env) {
+		storagetesting.RunTestPreconditionalDeleteWithSuggestion(ctx, t, e.store)
+	}},
+	{name: "RunTestPreconditionalDeleteWithOnlySuggestionPass", run: func(ctx context.Context, t *testing.T, e *env) {
+		storagetesting.RunTestPreconditionalDeleteWithOnlySuggestionPass(ctx, t, e.store)
+	}},
 	// A suggestion does not stop the read of the object: the store refuses the unsafe delete of a decodable object.
 	{name: "RunTestDeleteWithSuggestionAndMissingExpectedTransformOrDecodeError",
 		run: func(ctx context.Context, t *testing.T, e *env) {
 			storagetesting.RunTestDeleteWithSuggestionAndMissingExpectedTransformOrDecodeError(ctx, t, e.store)
 		}},
-	// Older reads: it continues a list after a create.
-	{name: "RunTestListPaging", olderReads: true, run: func(ctx context.Context, t *testing.T, e *env) {
+	// It continues a list after a create: the store reads the older revision of the list.
+	{name: "RunTestListPaging", run: func(ctx context.Context, t *testing.T, e *env) {
 		storagetesting.RunTestListPaging(ctx, t, e.store)
 	}},
 	{name: "RunTestListContinuation", run: func(ctx context.Context, t *testing.T, e *env) {
@@ -108,8 +104,8 @@ var entries = []entry{
 	{name: "RunTestListContinuationWithFilter", run: func(ctx context.Context, t *testing.T, e *env) {
 		storagetesting.RunTestListContinuationWithFilter(ctx, t, e.listing(), e.callsValidation())
 	}},
-	// Older reads: it lists exactly at earlier revisions, with creates during the pages.
-	{name: "RunTestListResourceVersionMatch", olderReads: true, run: func(ctx context.Context, t *testing.T, e *env) {
+	// It lists exactly at earlier revisions, with creates during the pages.
+	{name: "RunTestListResourceVersionMatch", run: func(ctx context.Context, t *testing.T, e *env) {
 		storagetesting.RunTestListResourceVersionMatch(ctx, t, e.withTransformer())
 	}},
 	{name: "RunTestConsistentList", run: func(ctx context.Context, t *testing.T, e *env) {
@@ -118,46 +114,44 @@ var entries = []entry{
 	{name: "RunTestGetListRecursivePrefix", run: func(ctx context.Context, t *testing.T, e *env) {
 		storagetesting.RunTestGetListRecursivePrefix(ctx, t, e.store)
 	}},
-	{name: "RunTestNamespaceScopedList", updates: true, run: func(ctx context.Context, t *testing.T, e *env) {
+	{name: "RunTestNamespaceScopedList", run: func(ctx context.Context, t *testing.T, e *env) {
 		storagetesting.RunTestNamespaceScopedList(ctx, t, e.store)
 	}},
 	// The update of the case "same data, stale" changes the object. Thus the store writes it, also with no transformer
 	// that reports stale data.
-	{name: "RunTestGuaranteedUpdate", updates: true, run: func(ctx context.Context, t *testing.T, e *env) {
+	{name: "RunTestGuaranteedUpdate", run: func(ctx context.Context, t *testing.T, e *env) {
 		storagetesting.RunTestGuaranteedUpdate(ctx, t, e.withTransformer(), e.keyValidation())
 	}},
-	{name: "RunTestGuaranteedUpdateWithConflict", updates: true, run: func(ctx context.Context, t *testing.T, e *env) {
+	{name: "RunTestGuaranteedUpdateWithConflict", run: func(ctx context.Context, t *testing.T, e *env) {
 		storagetesting.RunTestGuaranteedUpdateWithConflict(ctx, t, e.store)
 	}},
-	{name: "RunTestGuaranteedUpdateWithSuggestionAndConflict", updates: true,
-		run: func(ctx context.Context, t *testing.T, e *env) {
-			storagetesting.RunTestGuaranteedUpdateWithSuggestionAndConflict(ctx, t, e.store)
-		}},
+	{name: "RunTestGuaranteedUpdateWithSuggestionAndConflict", run: func(ctx context.Context, t *testing.T, e *env) {
+		storagetesting.RunTestGuaranteedUpdateWithSuggestionAndConflict(ctx, t, e.store)
+	}},
 	// The store keeps the output of the codec, as a transformer with no prefix does. The test does not check the size
 	// of the objects: the store makes no estimate of it.
-	{name: "RunTestStats", updates: true, run: func(ctx context.Context, t *testing.T, e *env) {
+	{name: "RunTestStats", run: func(ctx context.Context, t *testing.T, e *env) {
 		storagetesting.RunTestStats(ctx, t, e.store, codec, storagetesting.NewPrefixTransformer(nil, false), false)
 	}},
-	{name: "RunTestDeleteTriggerWatch", watch: true, updates: true, run: func(ctx context.Context, t *testing.T, e *env) {
+	{name: "RunTestDeleteTriggerWatch", run: func(ctx context.Context, t *testing.T, e *env) {
 		storagetesting.RunTestDeleteTriggerWatch(ctx, t, e.store)
 	}},
-	{name: "RunTestWatchFromNonZero", watch: true, updates: true, run: func(ctx context.Context, t *testing.T, e *env) {
+	{name: "RunTestWatchFromNonZero", run: func(ctx context.Context, t *testing.T, e *env) {
 		storagetesting.RunTestWatchFromNonZero(ctx, t, e.store)
 	}},
-	{name: "RunTestDelayedWatchDelivery", watch: true, run: func(ctx context.Context, t *testing.T, e *env) {
+	{name: "RunTestDelayedWatchDelivery", run: func(ctx context.Context, t *testing.T, e *env) {
 		storagetesting.RunTestDelayedWatchDelivery(ctx, t, e.store)
 	}},
-	{name: "RunTestWatchContextCancel", watch: true, run: func(ctx context.Context, t *testing.T, e *env) {
+	{name: "RunTestWatchContextCancel", run: func(ctx context.Context, t *testing.T, e *env) {
 		storagetesting.RunTestWatchContextCancel(ctx, t, e.store)
 	}},
-	{name: "RunTestWatcherTimeout", watch: true, run: func(ctx context.Context, t *testing.T, e *env) {
+	{name: "RunTestWatcherTimeout", run: func(ctx context.Context, t *testing.T, e *env) {
 		storagetesting.RunTestWatcherTimeout(ctx, t, e.store)
 	}},
-	{name: "RunTestWatchDeleteEventObjectHaveLatestRV", watch: true, updates: true,
-		run: func(ctx context.Context, t *testing.T, e *env) {
-			storagetesting.RunTestWatchDeleteEventObjectHaveLatestRV(ctx, t, e.store)
-		}},
-	{name: "RunTestWatchInitializationSignal", watch: true, run: func(ctx context.Context, t *testing.T, e *env) {
+	{name: "RunTestWatchDeleteEventObjectHaveLatestRV", run: func(ctx context.Context, t *testing.T, e *env) {
+		storagetesting.RunTestWatchDeleteEventObjectHaveLatestRV(ctx, t, e.store)
+	}},
+	{name: "RunTestWatchInitializationSignal", run: func(ctx context.Context, t *testing.T, e *env) {
 		storagetesting.RunTestWatchInitializationSignal(ctx, t, e.store)
 	}},
 }

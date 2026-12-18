@@ -1,8 +1,8 @@
 // Package incidentservice is the IncidentServiceV1 gRPC API of the apiserver. It
 // ports the request handler of the deployment platform connector of
 // NVSentinel. It writes the incidents of a batch to the Incidents of their
-// nodes, and replies after the writes. It also queues the incidents for the
-// history of the incidents.
+// nodes, and replies after the writes. With the history on, it then creates
+// the IncidentReports of the nodes whose Incident changed.
 package incidentservice
 
 import (
@@ -24,12 +24,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/history"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 )
 
-// FieldManager is the field manager of the writes of the Incidents: the name of the service, as each controller uses
-// its name.
+// FieldManager is the field manager of the writes of the Incidents and of the IncidentReports: the name of the
+// service, as each controller uses its name.
 const FieldManager = "incident-service"
 
 // The errors of a write for a node whose Incident the service cannot write. The reply is Unavailable, and the plugin
@@ -55,19 +54,20 @@ var (
 type IncidentService struct {
 	incidentv1.UnimplementedIncidentServiceV1Server
 
-	// client writes the Incidents with the field manager FieldManager.
+	// client reads and writes the Incidents, and creates the IncidentReports, with the field manager FieldManager.
 	client client.Client
 
-	// history writes the incidents as IncidentReports. It is nil when the
-	// history is off.
-	history *history.Writer
+	// nodes reads the metadata of the Nodes.
+	nodes client.Reader
+
+	// history creates the IncidentReports.
+	history bool
 }
 
-// NewIncidentService returns an IncidentService that writes the Incidents
-// with c, and queues the incidents for the history h. A nil h writes no
-// history.
-func NewIncidentService(c client.Client, h *history.Writer) *IncidentService {
-	return &IncidentService{client: client.WithFieldOwner(c, FieldManager), history: h}
+// NewIncidentService returns an IncidentService that writes the Incidents with c, and reads the Nodes with nodes.
+// With history, it also creates the IncidentReports with c.
+func NewIncidentService(c client.Client, nodes client.Reader, history bool) *IncidentService {
+	return &IncidentService{client: client.WithFieldOwner(c, FieldManager), nodes: nodes, history: history}
 }
 
 // Report writes the incidents of one batch to the Incidents of their nodes,
@@ -76,11 +76,14 @@ func NewIncidentService(c client.Client, h *history.Writer) *IncidentService {
 // batch. When a write fails, the reply is Unavailable, and the plugin sends the
 // batch again. A second write of an incident does not change the Incident.
 //
-// After the write of the Incident of a node, also a write that changes
-// nothing, Report queues the incidents of the node for the history. The queue
-// never blocks, so the history does not change the reply or its time. The
-// incidents of a node with a failed write go to the history when the plugin
-// sends the batch again.
+// With the history on, Report creates the IncidentReports at the end, after
+// the writes. A node gets reports when the write changed its Incident: the
+// reports of its incidents, in the order of the nodes and of the batch. A
+// batch that changes no Incident, such as a heartbeat, creates no report.
+// When a write fails, the earlier nodes with a changed Incident get their
+// reports, and then the reply is Unavailable. A resend finds those Incidents
+// unchanged, so it would create no report for them. The reports do not
+// change the reply: see createReports.
 // NVSentinel: platform-connectors/pkg/server/platform_connector_server.go: PlatformConnectorServer.handle
 // NVSentinel: platform-connectors/pkg/server/platform_connector_server.go: batchFailure
 func (s *IncidentService) Report(ctx context.Context, incidents *incidentv1.Incidents) (*emptypb.Empty, error) {
@@ -92,100 +95,122 @@ func (s *IncidentService) Report(ctx context.Context, incidents *incidentv1.Inci
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 
+	var changed []string
+
 	// The writes follow the order of the node names, so that a batch that
 	// comes again takes the same path.
 	for _, node := range slices.Sorted(maps.Keys(nodes)) {
-		if err := s.write(ctx, node, nodes[node]); err != nil {
+		written, err := s.write(ctx, node, nodes[node])
+		if err != nil {
+			// An ended request can create no report.
 			if ctx.Err() != nil {
 				return nil, status.FromContextError(ctx.Err()).Err()
 			}
 
 			logger.Error(err, "Batch not acknowledged", "node", node)
+			s.createReports(ctx, changed, nodes)
 
 			return nil, status.Errorf(codes.Unavailable, "failed to write the Incident of node %s: %v", node, err)
 		}
 
-		if s.history != nil {
-			s.history.Enqueue(ctx, node, nodes[node])
+		if written {
+			changed = append(changed, node)
 		}
 	}
+
+	s.createReports(ctx, changed, nodes)
 
 	return &emptypb.Empty{}, nil
 }
 
 // write applies the incidents of a node to the Incident with the name of the
-// node. It creates the Incident, or updates its spec. After a conflict with
-// another write, such as the write of another replica, it reads the Incident
-// again and applies the incidents again. Incidents that change nothing write
-// nothing and read no Node, so a recovery creates no Incident.
+// node. It creates the Incident, or updates its spec, and reports whether it
+// wrote. After a conflict with another write, such as the write of another
+// replica, it reads the Incident again and applies the incidents again: the
+// result of that attempt counts. Incidents that change nothing write nothing
+// and read no Node, so a recovery creates no Incident.
 //
 // A write reads the UID of the Node first. A new Incident gets it, and so
 // does an Incident with no UID. The write fails for a Node that does not
 // exist, and for an Incident of an earlier Node with the same name. It also
 // fails when the batch opens a failure in a deleted Incident.
-func (s *IncidentService) write(ctx context.Context, node string, incidents []*incidentv1.Incident) error {
-	return retry.OnError(retry.DefaultRetry, func(err error) bool {
+func (s *IncidentService) write(ctx context.Context, node string, incidents []*incidentv1.Incident) (bool, error) {
+	var written bool
+
+	err := retry.OnError(retry.DefaultRetry, func(err error) bool {
 		return apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err)
 	}, func() error {
-		incident := &v1alpha1.Incident{}
+		var err error
 
-		err := s.client.Get(ctx, client.ObjectKey{Name: node}, incident)
-		if apierrors.IsNotFound(err) {
-			return s.create(ctx, node, incidents)
-		}
+		written, err = s.writeOnce(ctx, node, incidents)
 
-		if err != nil {
-			return err
-		}
-
-		// A deleted Incident waits for its finalizers. A batch that opens a failure needs a new Incident, so the
-		// batch applies to an empty spec.
-		if incident.DeletionTimestamp != nil {
-			if !apply(&v1alpha1.IncidentSpec{}, node, incidents) {
-				return nil
-			}
-
-			return ErrDeleted
-		}
-
-		if !apply(&incident.Spec, node, incidents) {
-			return nil
-		}
-
-		if err := s.checkNode(ctx, incident); err != nil {
-			return err
-		}
-
-		if err := s.client.Update(ctx, incident); err != nil {
-			return err
-		}
-
-		klog.FromContext(ctx).V(2).Info("Updated Incident", "incident", node, "entries", summary(&incident.Spec))
-
-		return nil
+		return err
 	})
+
+	return written, err
 }
 
-// create creates the Incident of the node with the incidents and the UID of the Node. Incidents that open no failure
-// create no Incident and read no Node.
-func (s *IncidentService) create(ctx context.Context, node string, incidents []*incidentv1.Incident) error {
+// writeOnce is one attempt of write. It reports whether it wrote the Incident.
+func (s *IncidentService) writeOnce(ctx context.Context, node string, incidents []*incidentv1.Incident) (bool,
+	error) {
+	incident := &v1alpha1.Incident{}
+
+	err := s.client.Get(ctx, client.ObjectKey{Name: node}, incident)
+	if apierrors.IsNotFound(err) {
+		return s.create(ctx, node, incidents)
+	}
+
+	if err != nil {
+		return false, err
+	}
+
+	// A deleted Incident waits for its finalizers. A batch that opens a failure needs a new Incident, so the batch
+	// applies to an empty spec.
+	if incident.DeletionTimestamp != nil {
+		if !apply(&v1alpha1.IncidentSpec{}, node, incidents) {
+			return false, nil
+		}
+
+		return false, ErrDeleted
+	}
+
+	if !apply(&incident.Spec, node, incidents) {
+		return false, nil
+	}
+
+	if err := s.checkNode(ctx, incident); err != nil {
+		return false, err
+	}
+
+	if err := s.client.Update(ctx, incident); err != nil {
+		return false, err
+	}
+
+	klog.FromContext(ctx).V(2).Info("Updated Incident", "incident", node, "entries", summary(&incident.Spec))
+
+	return true, nil
+}
+
+// create creates the Incident of the node with the incidents and the UID of the Node, and reports whether it created
+// it. Incidents that open no failure create no Incident and read no Node.
+func (s *IncidentService) create(ctx context.Context, node string, incidents []*incidentv1.Incident) (bool, error) {
 	incident := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node}}
 	if !apply(&incident.Spec, node, incidents) {
-		return nil
+		return false, nil
 	}
 
 	var err error
 	if incident.Spec.NodeUID, err = s.nodeUID(ctx, node); err != nil {
-		return err
+		return false, err
 	}
 
 	if err := s.client.Create(ctx, incident); err != nil {
-		return err
+		return false, err
 	}
 
 	klog.FromContext(ctx).V(2).Info("Created Incident", "incident", node, "entries", summary(&incident.Spec))
 
-	return nil
+	return true, nil
 }
 
 // checkNode reads the UID of the Node of the Incident before an update. It sets the UID in an Incident with none. It
@@ -217,7 +242,7 @@ func (s *IncidentService) nodeUID(ctx context.Context, node string) (types.UID, 
 	metadata := &metav1.PartialObjectMetadata{}
 	metadata.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Node"))
 
-	err := s.client.Get(ctx, client.ObjectKey{Name: node}, metadata)
+	err := s.nodes.Get(ctx, client.ObjectKey{Name: node}, metadata)
 	if apierrors.IsNotFound(err) {
 		return "", ErrNoNode
 	}

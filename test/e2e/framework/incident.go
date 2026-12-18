@@ -123,20 +123,15 @@ func Step(scope incidentv1.ScopeType, action string) *incidentv1.RecoveryStep {
 	return &incidentv1.RecoveryStep{Scope: scope, SuggestedAction: action}
 }
 
-// ReportName returns the name that the apiserver gives to the IncidentReport of the incident, after the incident
-// service converts the incident: the first characters of the hash of the spec of the report.
+// ReportName returns the name that the incident service gives to the IncidentReport of the incident: the first
+// characters of the hash of the spec of the report.
 func ReportName(b *IncidentBuilder) (string, error) {
-	spec, err := convert.IncidentReportSpec(b.incident)
+	report, err := convert.IncidentReport(b.incident)
 	if err != nil {
 		return "", err
 	}
 
-	hash, err := v1alpha1.Hash(&spec)
-	if err != nil {
-		return "", err
-	}
-
-	return hash[:v1alpha1.NameLength], nil
+	return report.Name, nil
 }
 
 // Report sends the incidents to the incident gRPC API of the apiserver in one batch, and fails the spec when the API

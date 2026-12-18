@@ -13,7 +13,7 @@ import (
 )
 
 // WithWatchCache returns a generic.StorageDecorator that serves the storage of decorator through the watch cache of
-// k8s.io/apiserver, as for etcd3. The decorator must give a Store of this package over a Watcher. The cache lists the
+// k8s.io/apiserver, as for etcd3. The decorator must give a Store of this package. The cache lists the
 // store, and then watches it from the revision of the list. The store serves the writes, the consistent reads and the
 // lists that the cache cannot serve. The destroy function stops the delegator, the cacher, then the store.
 //

@@ -34,7 +34,7 @@ type faultyWatcher struct {
 	fail, gap atomic.Bool
 }
 
-// Watch implements mvcc.Watcher. A watch that starts while fail is set fails at once. Else it fails at its next event.
+// Watch implements mvcc.Driver. A watch that starts while fail is set fails at once. Else it fails at its next event.
 func (d *faultyWatcher) Watch(ctx context.Context, after int64) iter.Seq2[mvcc.Event, error] {
 	return func(yield func(mvcc.Event, error) bool) {
 		if d.fail.Load() {
@@ -148,8 +148,7 @@ var _ = Describe("The storage layer over a driver whose watch fails", func() {
 		})
 })
 
-// A new SQLite file on the empty directory of a new pod, or a new database of MongoDB, starts at the revision 1. The
-// clients keep the resourceVersions of the earlier database.
+// A new database of MongoDB starts at the revision 1. The clients keep the resourceVersions of the earlier database.
 var _ = Describe("The storage layer with a resourceVersion of an earlier database", func() {
 	It("ends a watch from a resourceVersion after the revision of the database with the error "+
 		"TooLargeResourceVersion, so the client lists again", func(ctx SpecContext) {
@@ -163,7 +162,7 @@ var _ = Describe("The storage layer with a resourceVersion of an earlier databas
 	})
 
 	It("refuses a list and a get with a resourceVersion after the revision of the database", func(ctx SpecContext) {
-		s := newSQLiteStore(ctx)
+		s := newStore(ctx)
 
 		Expect(storage.IsTooLargeResourceVersion(s.GetList(ctx, "/pods/", storage.ListOptions{ResourceVersion: "5000",
 			Predicate: storage.Everything, Recursive: true}, &example.PodList{}))).To(BeTrue())

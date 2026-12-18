@@ -92,7 +92,7 @@ func (tooLargeError) Code() codes.Code {
 	return codes.InvalidArgument
 }
 
-// Driver is an mvcc.Driver and an mvcc.Watcher on MongoDB for one resource. The client belongs to the caller: Close
+// Driver is an mvcc.Driver on MongoDB for one resource. The client belongs to the caller: Close
 // does not disconnect it.
 type Driver struct {
 	client *mongo.Client
@@ -114,10 +114,7 @@ type Driver struct {
 	shared int64
 }
 
-var (
-	_ mvcc.Driver  = &Driver{}
-	_ mvcc.Watcher = &Driver{}
-)
+var _ mvcc.Driver = &Driver{}
 
 // object is the document of the current entry of a key in <resource>_objects, or of the tombstone of a delete.
 type object struct {

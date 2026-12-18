@@ -24,11 +24,11 @@ const fieldManager = "apiserver-specs"
 // the apiserver of the creates, so each spec uses its own node, and thus its own report.
 func newReport(node string) *v1alpha1.IncidentReport {
 	return &v1alpha1.IncidentReport{Spec: v1alpha1.IncidentReportSpec{
-		Impact:         v1alpha1.ReportImpact{Scope: v1alpha1.ReportScopeNode, ComponentKind: "node", Name: node, Node: node},
+		Impact:         v1alpha1.ReportImpact{Scope: v1alpha1.ScopeNode, ComponentKind: "node", Name: node, Node: node},
 		Agent:          "health-check",
 		Reason:         "DeviceFellOffBus",
 		Status:         v1alpha1.ReportStatusCritical,
-		RecoveryLadder: []v1alpha1.ReportRecoveryStep{{Scope: v1alpha1.ReportScopeNode, SuggestedAction: "REBOOT"}},
+		RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: "REBOOT"}},
 		Measurements: map[string]runtime.RawExtension{
 			"xid": {Raw: []byte(`{"@type":"type.googleapis.com/google.protobuf.Int64Value","value":"79"}`)},
 		},
@@ -83,7 +83,7 @@ var _ = Describe("The apiserver, as the API that accepts the IncidentReports", f
 			Expect(code).To(Equal(http.StatusCreated))
 
 			hash := hashOf(report)
-			Expect(created.Name).To(HaveLen(7))
+			Expect(created.Name).To(HaveLen(12))
 			Expect(created.Name).To(Equal(hash[:v1alpha1.NameLength]))
 			Expect(created.Annotations).To(HaveKeyWithValue(v1alpha1.HashAnnotation, hash))
 			Expect(created.UID).NotTo(BeEmpty())
@@ -115,17 +115,14 @@ var _ = Describe("The apiserver, as the API that accepts the IncidentReports", f
 			"health-check", "DeviceFellOffBus", "CRITICAL", "0s", "node/node-read", "REBOOT"}))))
 	})
 
-	It("writes nothing for a heartbeat with another startTime: the reply is AlreadyExists", func(ctx SpecContext) {
+	It("writes nothing for a resend with the same startTime: the reply is AlreadyExists", func(ctx SpecContext) {
 		_, created, err := createReport(ctx, writer, newReport("node-heartbeat"), nil)
 		Expect(err).NotTo(HaveOccurred())
 
 		before, err := listReports(reader, nil)
 		Expect(err).NotTo(HaveOccurred())
 
-		heartbeat := newReport("node-heartbeat")
-		heartbeat.Spec.StartTime = &metav1.Time{Time: now}
-
-		code, _, err := createReport(ctx, writer, heartbeat, nil)
+		code, _, err := createReport(ctx, writer, newReport("node-heartbeat"), nil)
 		Expect(code).To(Equal(http.StatusConflict))
 		Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "%v", err)
 

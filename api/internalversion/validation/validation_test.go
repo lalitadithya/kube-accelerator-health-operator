@@ -32,14 +32,14 @@ func validReport() *v1alpha1.IncidentReport {
 			Annotations: map[string]string{v1alpha1.HashAnnotation: hash},
 		},
 		Spec: v1alpha1.IncidentReportSpec{
-			Impact: v1alpha1.ReportImpact{Scope: v1alpha1.ReportScopeDevice, ComponentKind: "GPU", ID: "gpu-1a2b",
+			Impact: v1alpha1.ReportImpact{Scope: v1alpha1.ScopeDevice, ComponentKind: "GPU", ID: "gpu-1a2b",
 				Node: "node-1"},
 			Agent:  "gpu-health-monitor",
 			Reason: "GpuDoubleBitEccError",
 			Status: v1alpha1.ReportStatusCritical,
-			RecoveryLadder: []v1alpha1.ReportRecoveryStep{
-				{Scope: v1alpha1.ReportScopeDevice, SuggestedAction: "COMPONENT_RESET"},
-				{Scope: v1alpha1.ReportScopeNode, SuggestedAction: "REBOOT"}},
+			RecoveryLadder: []v1alpha1.RecoveryStep{
+				{Scope: v1alpha1.ScopeDevice, Action: "COMPONENT_RESET"},
+				{Scope: v1alpha1.ScopeNode, Action: "REBOOT"}},
 			Measurements:    map[string]runtime.RawExtension{"xid": measurement(48)},
 			StartTime:       &metav1.Time{},
 			ValidationTests: []string{"dcgm-diag"},
@@ -59,7 +59,7 @@ var _ = Describe("The checks of a new IncidentReport", func() {
 
 	It("accept a report with only the agent, the status and the scope of the impact", func() {
 		report := &v1alpha1.IncidentReport{Spec: v1alpha1.IncidentReportSpec{
-			Impact: v1alpha1.ReportImpact{Scope: v1alpha1.ReportScopeNone},
+			Impact: v1alpha1.ReportImpact{Scope: v1alpha1.ScopeNone},
 			Agent:  "health-check",
 			Status: v1alpha1.ReportStatusResolved,
 		}}
@@ -71,10 +71,10 @@ var _ = Describe("The checks of a new IncidentReport", func() {
 		report := validReport()
 		report.Spec.Agent = long(MaxNameLength)
 		report.Spec.Reason = long(MaxReasonLength)
-		report.Spec.Impact = v1alpha1.ReportImpact{Scope: v1alpha1.ReportScopeNodeGroup, ComponentKind: long(MaxTokenLength),
+		report.Spec.Impact = v1alpha1.ReportImpact{Scope: v1alpha1.ScopeNodeGroup, ComponentKind: long(MaxTokenLength),
 			Label: long(MaxLabelLength), Node: strings.Repeat("a.", MaxNameLength/2) + "a"}
-		report.Spec.RecoveryLadder = slices.Repeat([]v1alpha1.ReportRecoveryStep{{Scope: v1alpha1.ReportScopeNode,
-			SuggestedAction: long(MaxTokenLength)}}, MaxSteps)
+		report.Spec.RecoveryLadder = slices.Repeat([]v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode,
+			Action: long(MaxTokenLength)}}, MaxSteps)
 		report.Spec.ValidationTests = slices.Repeat([]string{long(MaxNameLength)}, MaxTests)
 		report.Spec.Measurements = map[string]runtime.RawExtension{}
 
@@ -146,8 +146,8 @@ var _ = Describe("The checks of a new IncidentReport", func() {
 			r.Spec.RecoveryLadder[1].Scope = "CLUSTER"
 		}, field.ErrorTypeNotSupported, "spec.recoveryLadder[1].scope"),
 		Entry("a step with no action", func(r *v1alpha1.IncidentReport) {
-			r.Spec.RecoveryLadder[0].SuggestedAction = ""
-		}, field.ErrorTypeRequired, "spec.recoveryLadder[0].suggestedAction"),
+			r.Spec.RecoveryLadder[0].Action = ""
+		}, field.ErrorTypeRequired, "spec.recoveryLadder[0].action"),
 		Entry("a validation test with no name", func(r *v1alpha1.IncidentReport) {
 			r.Spec.ValidationTests = []string{""}
 		}, field.ErrorTypeRequired, "spec.validationTests[0]"),
@@ -188,8 +188,8 @@ var _ = Describe("The checks of a new IncidentReport", func() {
 			r.Spec.Impact.Node = long(MaxNameLength + 1)
 		}, field.ErrorTypeInvalid, "spec.impact.node"),
 		Entry("an action that is too long", func(r *v1alpha1.IncidentReport) {
-			r.Spec.RecoveryLadder[0].SuggestedAction = long(MaxTokenLength + 1)
-		}, field.ErrorTypeTooLong, "spec.recoveryLadder[0].suggestedAction"),
+			r.Spec.RecoveryLadder[0].Action = long(MaxTokenLength + 1)
+		}, field.ErrorTypeTooLong, "spec.recoveryLadder[0].action"),
 		Entry("a test name that is too long", func(r *v1alpha1.IncidentReport) {
 			r.Spec.ValidationTests = []string{long(MaxNameLength + 1)}
 		}, field.ErrorTypeTooLong, "spec.validationTests[0]"),
@@ -203,8 +203,8 @@ var _ = Describe("The checks of a new IncidentReport", func() {
 		}, field.ErrorTypeTooLong, "spec.measurements[message]"),
 
 		Entry("too many steps", func(r *v1alpha1.IncidentReport) {
-			r.Spec.RecoveryLadder = slices.Repeat([]v1alpha1.ReportRecoveryStep{{Scope: v1alpha1.ReportScopeNode,
-				SuggestedAction: "REBOOT"}}, MaxSteps+1)
+			r.Spec.RecoveryLadder = slices.Repeat([]v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode,
+				Action: "REBOOT"}}, MaxSteps+1)
 		}, field.ErrorTypeTooMany, "spec.recoveryLadder"),
 		Entry("too many validation tests", func(r *v1alpha1.IncidentReport) {
 			r.Spec.ValidationTests = slices.Repeat([]string{"dcgm-diag"}, MaxTests+1)

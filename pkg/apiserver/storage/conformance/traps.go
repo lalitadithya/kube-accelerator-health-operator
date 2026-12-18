@@ -192,8 +192,8 @@ func keyOrder(ctx context.Context, e *env) {
 	gomega.Expect(stats.ObjectCount).To(gomega.BeEquivalentTo(11))
 }
 
-// abortedWrite checks that a write that fails its compare or has no value writes nothing, and takes no revision. For a
-// driver that does not create only, it also checks an update and a delete.
+// abortedWrite checks that a write that fails its compare or has no value writes nothing, and takes no revision. It
+// also checks an update and a delete.
 func abortedWrite(ctx context.Context, e *env) {
 	before := e.current(ctx)
 
@@ -214,10 +214,6 @@ func abortedWrite(ctx context.Context, e *env) {
 	gomega.Expect(entry).To(gomega.Equal(&mvcc.Entry{Key: keyA, Value: []byte("1"), ModRevision: created,
 		CreateRevision: created}))
 	gomega.Expect(e.current(ctx)).To(gomega.Equal(created))
-
-	if e.options.CreateOnly {
-		return
-	}
 
 	_, err = e.driver.Write(ctx, keyA, []byte("2"), created+1)
 	gomega.Expect(err).To(gomega.MatchError(mvcc.ErrConflict))

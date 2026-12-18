@@ -1,9 +1,10 @@
+{{- if include "kube-accelerator-health-operator.mongoDB" . }}
 # The APIService tells the kube-apiserver to send the requests of the API group
 # api.accelerator-health.node.x-k8s.io/v1alpha1 to the Service of the
-# apiserver. It claims the whole group and version, and its name comes from
-# them, so only one release in a cluster can have it. The version priority is
-# the one of metrics-server. The group priority is above the CRD groups when
-# the apiserver serves the Incidents.
+# apiserver. Only the MongoDB mode has it: in the CRD mode, the apiserver
+# serves no API group. It claims the whole group and version, and its name
+# comes from them, so only one release in a cluster can have it. The version
+# priority is the one of metrics-server.
 apiVersion: apiregistration.k8s.io/v1
 kind: APIService
 metadata:
@@ -13,18 +14,13 @@ metadata:
 spec:
   group: api.accelerator-health.node.x-k8s.io
   version: v1alpha1
-  {{- if include "kube-accelerator-health-operator.incidentsInAPIServer" . }}
-  # The apiserver serves the Incidents. The CRD of the Incidents stays, so two
-  # groups have the resource incidents.
-  # kubectl (client-go restmapper.NewDiscoveryRESTMapper) ranks the groups of
-  # a resource in the order of discovery, and takes the first one. The
-  # aggregator sorts the groups by groupPriorityMinimum, the highest first,
-  # and each CRD group has 1000. With 1100, "kubectl get incidents" reads the
-  # Incidents of the apiserver.
+  # The CRDs of the Incidents and of the IncidentReports stay, so two groups
+  # have each resource. kubectl (client-go restmapper.NewDiscoveryRESTMapper)
+  # ranks the groups of a resource in the order of discovery, and takes the
+  # first one. The aggregator sorts the groups by groupPriorityMinimum, the
+  # highest first, and each CRD group has 1000. With 1100, "kubectl get
+  # incidents" reads the Incidents of the apiserver.
   groupPriorityMinimum: 1100
-  {{- else }}
-  groupPriorityMinimum: 100
-  {{- end }}
   versionPriority: 100
   service:
     name: apiserver
@@ -39,3 +35,4 @@ spec:
   # certificate of the apiserver. Never use this outside development.
   insecureSkipTLSVerify: true
   {{- end }}
+{{- end }}

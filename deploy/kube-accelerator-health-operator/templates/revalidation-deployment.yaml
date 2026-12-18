@@ -42,7 +42,7 @@ spec:
             - --health-probe-bind-address=:{{ .Values.revalidation.healthPort }}
             - --leader-elect-resource-namespace={{ .Release.Namespace }}
             - --v={{ .Values.revalidation.logLevel }}
-            {{- if include "kube-accelerator-health-operator.incidentsInAPIServer" . }}
+            {{- if include "kube-accelerator-health-operator.mongoDB" . }}
             # The Incidents of the apiserver, in place of the CRD.
             - --incidents-from-apiserver
             {{- end }}

@@ -21,7 +21,7 @@ import (
 )
 
 // The spec of the quarantine stage with --incidents-from-apiserver. The stage reads and records the Incidents of the
-// apiserver. The apiserver runs in process with --serve-incidents, and keeps the Incidents in MongoDB. That is the
+// apiserver. The apiserver runs in process in the MongoDB mode, and keeps the Incidents in MongoDB. That is the
 // replica set of MONGODB_URI, or a container that the spec starts with docker. The stage reads the policies, and reads
 // and patches the Nodes, in the API server of envtest, as it does in a cluster. envtest has no aggregator, so the
 // store connects to the apiserver directly.
@@ -37,7 +37,7 @@ var _ = Describe("The quarantine stage with the Incidents of the apiserver", fun
 		DeferCleanup(replicaSet.Stop)
 
 		server, err := apiservertesting.StartTestServer(ctx, kubeconfig, certDir,
-			apiservertesting.Options{MongoDB: replicaSet}, "--serve-incidents")
+			apiservertesting.Options{MongoDB: replicaSet})
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(server.Stop)
 

@@ -2,6 +2,8 @@ package testing
 
 import (
 	"context"
+	"errors"
+	"time"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
@@ -9,15 +11,27 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/registry/incidentreport"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/sqlite"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb/mongodbtest"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
-// SeedReports writes reports to the SQLite database at path, as the apiserver stores them, but with no check. The
-// reports keep their names, UIDs and creation times. The resourceVersion of each report is the revision of its write,
-// from 2 in a new database. An apiserver with --sqlite-path=path then serves them.
-func SeedReports(ctx context.Context, path string, reports ...*v1alpha1.IncidentReport) error {
-	opts := server.RESTOptions(incidentreport.Resource, sqlite.NewDecorator(path))
+// seedTimeout is the timeout of the client of SeedReports.
+const seedTimeout = 10 * time.Second
+
+// SeedReports writes reports to the database of MongoDB, as the apiserver stores them, but with no check. The reports
+// keep their names, UIDs and creation times. The resourceVersion of each report is the revision of its write, from 2
+// in a new database. An apiserver with --mongodb-database=database then serves them.
+func SeedReports(ctx context.Context, replicaSet *mongodbtest.Server, database string,
+	reports ...*v1alpha1.IncidentReport) (err error) {
+	client, err := mongodb.Connect(ctx, replicaSet.URI, seedTimeout)
+	if err != nil {
+		return err
+	}
+
+	defer func() { err = errors.Join(err, mongodb.Disconnect(client)) }()
+
+	opts := server.RESTOptions(incidentreport.Resource, mongodb.NewDecorator(client, database))
 
 	storage, destroy, err := opts.Decorator(opts.StorageConfig, "/"+opts.ResourcePrefix, nil,
 		func() runtime.Object { return &v1alpha1.IncidentReport{} }, nil, nil, nil, nil)

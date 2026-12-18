@@ -1,10 +1,10 @@
 # The apiserver: the front door of the pipeline. Each replica serves each API:
-# the incident gRPC API, the aggregated API of the IncidentReports, and the
-# preflight webhook. The kube-apiserver sends the requests of its API group to
-# the replicas. While no replica is available, the discovery of the
-# kube-apiserver is not complete, and the deletion of each namespace waits.
-{{- $ha := include "kube-accelerator-health-operator.apiserverHA" . }}
-{{- $incidents := include "kube-accelerator-health-operator.incidentsInAPIServer" . }}
+# the incident gRPC API and the preflight webhook, and in the MongoDB mode the
+# aggregated API of the Incidents and of the IncidentReports. The
+# kube-apiserver then sends the requests of its API group to the replicas.
+# While no replica is available, the discovery of the kube-apiserver is not
+# complete, and the deletion of each namespace waits.
+{{- $mongoDB := include "kube-accelerator-health-operator.mongoDB" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -14,22 +14,13 @@ metadata:
     {{- include "kube-accelerator-health-operator.apiserver.labels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.apiserver.replicas }}
-  {{- if $ha }}
-  # The replicas share MongoDB, so a rollout starts a new pod before it stops
-  # an old one. The APIs stay available.
+  # The apiserver keeps no state of its own, so a rollout starts a new pod
+  # before it stops an old one. The APIs stay available.
   strategy:
     type: RollingUpdate
     rollingUpdate:
       maxSurge: 1
       maxUnavailable: 0
-  {{- else }}
-  # One process writes the SQLite database of the reports. A rollout stops the
-  # old pod before it starts the new pod: two pods at the same time would be
-  # two writers of one database, or two stores behind one Service. The APIs
-  # are not available during the rollout.
-  strategy:
-    type: Recreate
-  {{- end }}
   selector:
     matchLabels:
       {{- include "kube-accelerator-health-operator.apiserver.selectorLabels" . | nindent 6 }}
@@ -55,9 +46,6 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      # The user of the apiserver can write the volume of the database.
-      securityContext:
-        fsGroup: 65532
       containers:
         - name: apiserver
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
@@ -78,23 +66,10 @@ spec:
             - --grpc-port={{ .Values.apiserver.grpcPort }}
             - --grpc-tls-insecure-development-mode
             - --history-enabled={{ .Values.apiserver.history.enabled }}
-            - --history-queue-size={{ .Values.apiserver.history.queueSize }}
-            - --history-workers={{ .Values.apiserver.history.workers }}
-            - --history-timeout={{ .Values.apiserver.history.timeout }}
-            - --history-cache-size={{ .Values.apiserver.history.cacheSize }}
             - --v={{ .Values.apiserver.logLevel }}
-            {{- if not $ha }}
-            # One replica keeps the IncidentReports in a SQLite file.
-            - --sqlite-path={{ required "apiserver.reports.sqlitePath is necessary with one replica: the apiserver keeps the IncidentReports in this SQLite file" .Values.apiserver.reports.sqlitePath }}
-            {{- if not (isAbs .Values.apiserver.reports.sqlitePath) }}
-            {{- fail "apiserver.reports.sqlitePath must be an absolute path: the chart mounts a volume at its folder" }}
-            {{- end }}
-            {{- end }}
-            {{- if $incidents }}
-            # The apiserver serves the Incidents too, from MongoDB. With more
-            # than one replica, it keeps the IncidentReports there too: no
-            # --sqlite-path.
-            - --serve-incidents
+            {{- if $mongoDB }}
+            # The MongoDB mode: the apiserver serves the Incidents and the
+            # IncidentReports from MongoDB.
             {{- with .Values.apiserver.mongodb }}
             - --mongodb-uri-file=/var/run/apiserver/mongodb/{{ required "apiserver.mongodb.uriSecret.key is necessary with MongoDB" .uriSecret.key }}
             - --mongodb-database={{ required "apiserver.mongodb.database is necessary with MongoDB" .database }}
@@ -139,11 +114,7 @@ spec:
               {{- if .Values.apiserver.tls.secretName }}
               readOnly: true
               {{- end }}
-            {{- if not $ha }}
-            - name: reports
-              mountPath: {{ dir .Values.apiserver.reports.sqlitePath }}
-            {{- end }}
-            {{- if $incidents }}
+            {{- if $mongoDB }}
             - name: mongodb
               mountPath: /var/run/apiserver/mongodb
               readOnly: true
@@ -162,27 +133,12 @@ spec:
           {{- else }}
           emptyDir: {}
           {{- end }}
-        {{- if not $ha }}
-        # The folder of the SQLite database of the IncidentReports, with its
-        # WAL file. An empty directory keeps the reports across a restart of
-        # the container. A claim keeps them across a new pod too.
-        - name: reports
-          {{- with .Values.apiserver.reports.persistence }}
-          {{- if .enabled }}
-          persistentVolumeClaim:
-            claimName: {{ .existingClaim | default "apiserver-reports" }}
-          {{- else }}
-          emptyDir:
-            sizeLimit: {{ .size }}
-          {{- end }}
-          {{- end }}
-        {{- end }}
-        {{- if $incidents }}
+        {{- if $mongoDB }}
         # The connection string of MongoDB. It can hold credentials, so it
         # comes from a Secret, never from a flag or an environment variable.
         - name: mongodb
           secret:
-            secretName: {{ required "apiserver.mongodb.uriSecret.name is necessary with apiserver.incidents.enabled or more than one replica" .Values.apiserver.mongodb.uriSecret.name }}
+            secretName: {{ required "apiserver.mongodb.uriSecret.name is necessary with apiserver.mongodb.enabled" .Values.apiserver.mongodb.uriSecret.name }}
             items:
               - key: {{ .Values.apiserver.mongodb.uriSecret.key }}
                 path: {{ .Values.apiserver.mongodb.uriSecret.key }}

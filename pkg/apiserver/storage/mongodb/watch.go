@@ -49,7 +49,7 @@ type change struct {
 	FullDocument *object `bson:"fullDocument"`
 }
 
-// Watch implements mvcc.Watcher with a change stream on <resource>_objects. The stream starts at a known cluster time
+// Watch implements mvcc.Driver with a change stream on <resource>_objects. The stream starts at a known cluster time
 // at or before the state of after: see clusterTimes. With no such time, the watch ends with an error that wraps
 // mvcc.ErrTooOld.
 //

@@ -66,7 +66,6 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.RemediationSection{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationSection(ref),
 		v1alpha1.RemediationStatus{}.OpenAPIModelName():        schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationStatus(ref),
 		v1alpha1.ReportImpact{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ReportImpact(ref),
-		v1alpha1.ReportRecoveryStep{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ReportRecoveryStep(ref),
 		v1alpha1.RevalidationSection{}.OpenAPIModelName():      schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RevalidationSection(ref),
 		v1alpha1.RevalidationStatus{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RevalidationStatus(ref),
 		v1alpha1.Rule{}.OpenAPIModelName():                     schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Rule(ref),
@@ -1157,7 +1156,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentR
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "IncidentReport is one report of an incident, as an agent sent it to the incident gRPC API. The apiserver keeps the history of the incidents as IncidentReports. A report does not change after the apiserver stores it. An Incident has only the open failures of a node.\n\nThe apiserver sets the name of a report. The name is the first 7 hexadecimal characters of the SHA-256 of the spec with no startTime, as a short hash of git. The annotation api.accelerator-health.node.x-k8s.io/hash holds the full hash. The hash reads the spec in a canonical form, so the order of the keys and the whitespace in the measurements do not change it.\n\nThus a heartbeat that sends the same incident again gets the same name, also with another startTime. The apiserver then writes nothing, and the reply is AlreadyExists. A new status, reason or measurement gives a new report. Two different specs can get the same name. The apiserver then keeps the first report, and refuses the second report with a Conflict.\n\nThis version serves create, get and list, with no watch.",
+				Description: "IncidentReport is one report of an incident, as an agent sent it to the incident gRPC API: the history of the incidents. A report does not change after its create. An Incident has only the open failures of a node. With the history on, the incident service of the apiserver creates a report for each incident of a node whose Incident it changed. The report is a custom resource, or a resource of the apiserver when it keeps the Incidents in MongoDB.\n\nThe name of a report is the first 12 hexadecimal characters of the SHA-256 of its spec, as a short hash of git. The annotation api.accelerator-health.node.x-k8s.io/hash holds the full hash. The hash reads the spec in a canonical form, so the order of the keys and the whitespace in the measurements do not change it. The start time is part of the hash: a resend of an incident keeps its name, and a new occurrence with a new start time gets a new report. A create of a stored report returns AlreadyExists.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -1182,7 +1181,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentR
 					},
 					"spec": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Spec is the incident, as the agent reported it.",
+							Description: "Spec is the incident, as the agent reported it. It does not change.",
 							Default:     map[string]interface{}{},
 							Ref:         ref(v1alpha1.IncidentReportSpec{}.OpenAPIModelName()),
 						},
@@ -1249,7 +1248,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentR
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "IncidentReportSpec is the incident, as the agent sent it: the Incident message of the incident gRPC API. The apiserver keeps the fields as they are. The lengths are in bytes.",
+				Description: "IncidentReportSpec is the incident, as the agent sent it: the Incident message of the incident gRPC API. The lengths are in bytes.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"impact": {
@@ -1288,12 +1287,12 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentR
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "RecoveryLadder is the recovery steps that the agent suggests, the preferred step first. It has at most 16 steps.",
+							Description: "RecoveryLadder is the recovery steps that the agent suggests, the preferred step first. It has at most 16 steps. Each step has a scope, and an action of at most 64 bytes.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(v1alpha1.ReportRecoveryStep{}.OpenAPIModelName()),
+										Ref: ref(v1alpha1.RecoveryStep{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -1301,7 +1300,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentR
 					},
 					"measurements": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Measurements are the measurements of the agent, such as an error code and its message. Each value is a google.protobuf.Any in its JSON form: a JSON object with the @type of its message, and at most 1024 bytes. There are at most 32 measurements, and each key has at most 64 bytes.",
+							Description: "Measurements are the measurements of the agent, such as an error code and its message. Each value is a google.protobuf.Any in its JSON form: a JSON object with the @type of its message, and at most 1024 bytes. There are at most 32 measurements, and each key has 1 to 64 bytes.",
 							Type:        []string{"object"},
 							AdditionalProperties: &spec.SchemaOrBool{
 								Allows: true,
@@ -1315,7 +1314,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentR
 					},
 					"startTime": {
 						SchemaProps: spec.SchemaProps{
-							Description: "StartTime is the start of the incident: start_timestamp_utc of the gRPC API. The name of the report does not include it.",
+							Description: "StartTime is the start of the incident: start_timestamp_utc of the gRPC API.",
 							Ref:         ref(v1.Time{}.OpenAPIModelName()),
 						},
 					},
@@ -1326,7 +1325,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentR
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "ValidationTests are the names of the tests that confirm the recovery. There are at most 16 tests, and each name has at most 253 bytes.",
+							Description: "ValidationTests are the names of the tests that confirm the recovery. There are at most 16 tests, and each name has 1 to 253 bytes.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -1343,7 +1342,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentR
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.ReportImpact{}.OpenAPIModelName(), v1alpha1.ReportRecoveryStep{}.OpenAPIModelName(), v1.Time{}.OpenAPIModelName(), runtime.RawExtension{}.OpenAPIModelName()},
+			v1alpha1.RecoveryStep{}.OpenAPIModelName(), v1alpha1.ReportImpact{}.OpenAPIModelName(), v1.Time{}.OpenAPIModelName(), runtime.RawExtension{}.OpenAPIModelName()},
 	}
 }
 
@@ -2246,9 +2245,10 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RecoveryS
 				Properties: map[string]spec.Schema{
 					"scope": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Scope is the scope of the recovery. It can differ from the scope of the impact.",
+							Description: "Scope is the scope of the recovery. It can differ from the scope of the impact.\n\nPossible enum values:\n - `\"DEVICE\"` is a single device of a node.\n - `\"NODE\"` is a whole node.\n - `\"NODE_GROUP\"` is a group of nodes that act together, such as a rack.\n - `\"NONE\"` is no entity.",
 							Type:        []string{"string"},
 							Format:      "",
+							Enum:        []interface{}{"DEVICE", "NODE", "NODE_GROUP", "NONE"},
 						},
 					},
 					"action": {
@@ -2588,35 +2588,6 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ReportImp
 					},
 				},
 				Required: []string{"scope"},
-			},
-		},
-	}
-}
-
-func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ReportRecoveryStep(ref common.ReferenceCallback) common.OpenAPIDefinition {
-	return common.OpenAPIDefinition{
-		Schema: spec.Schema{
-			SchemaProps: spec.SchemaProps{
-				Description: "ReportRecoveryStep is one step of a recovery ladder: the RecoveryStep message of the incident gRPC API.",
-				Type:        []string{"object"},
-				Properties: map[string]spec.Schema{
-					"scope": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Scope is the scope of the recovery. It can differ from the scope of the impact.\n\nPossible enum values:\n - `\"DEVICE\"` is a single device of a node.\n - `\"NODE\"` is a whole node.\n - `\"NODE_GROUP\"` is a group of nodes that act together, such as a rack.\n - `\"NONE\"` is no entity.",
-							Type:        []string{"string"},
-							Format:      "",
-							Enum:        []interface{}{"DEVICE", "NODE", "NODE_GROUP", "NONE"},
-						},
-					},
-					"suggestedAction": {
-						SchemaProps: spec.SchemaProps{
-							Description: "SuggestedAction is the recovery action that the agent suggests, such as REBOOT or COMPONENT_RESET. It has at most 64 bytes.",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-				},
-				Required: []string{"scope", "suggestedAction"},
 			},
 		},
 	}

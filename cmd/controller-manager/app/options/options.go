@@ -136,7 +136,8 @@ func (o *Options) Flags() (fss cliflag.NamedFlagSets) {
 	fs.IntVar(&o.KubeAPIBurst, "kube-api-burst", o.KubeAPIBurst, "The burst limit of the requests to the API server.")
 	fs.BoolVar(&o.IncidentsFromAPIServer, "incidents-from-apiserver", o.IncidentsFromAPIServer,
 		"Read, write and watch the Incidents in the API group of the apiserver, in place of the CRD. The "+
-			"apiserver must serve them: --serve-incidents. The client still connects to the API server.")
+			"apiserver must serve them: its MongoDB mode, with --mongodb-uri-file. The client still connects to the "+
+			"API server.")
 
 	fs = fss.FlagSet("serving")
 	fs.StringVar(&o.MetricsBindAddress, "metrics-bind-address", o.MetricsBindAddress,

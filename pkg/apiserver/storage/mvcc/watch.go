@@ -43,7 +43,7 @@ type watcher struct {
 // resourceVersion, in order. A DELETED event has the last state of the object, with the revision of the delete. The
 // watch refuses a label or field selector, and initial events: the cache serves them to the clients. It sends no
 // bookmark. A resourceVersion after the current revision gets TooLargeResourceVersion. Each error of the driver ends
-// the watch with Expired, so the cache lists again. A store over a driver that is not a Watcher refuses each watch.
+// the watch with Expired, so the cache lists again.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/watcher.go: watcher.Watch
 func (s *Store) Watch(ctx context.Context, key string, opts storage.ListOptions) (watch.Interface, error) {
 	// A watch with an ended context closes at once, as a watch of etcd3 does.
@@ -51,10 +51,6 @@ func (s *Store) Watch(ctx context.Context, key string, opts storage.ListOptions)
 	case <-ctx.Done():
 		return watch.NewEmptyWatch(), nil
 	default:
-	}
-
-	if s.watcher == nil {
-		return nil, apierrors.NewMethodNotSupported(s.groupResource, "watch")
 	}
 
 	preparedKey, err := storage.PrepareKey(s.resourcePrefix, key, opts.Recursive)
@@ -153,7 +149,7 @@ func (w *watcher) run(after int64, startErr error) {
 
 	next := after + 1
 
-	for e, err := range w.store.watcher.Watch(w.ctx, after) {
+	for e, err := range w.store.driver.Watch(w.ctx, after) {
 		switch {
 		case w.ctx.Err() != nil:
 			return

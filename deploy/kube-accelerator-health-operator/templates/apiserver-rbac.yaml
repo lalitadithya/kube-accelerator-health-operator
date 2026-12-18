@@ -49,9 +49,9 @@ subjects:
     name: apiserver
     namespace: {{ .Release.Namespace }}
 ---
-# The rights of the users that read the IncidentReports. The labels add them to
-# the ClusterRoles view, edit and admin, as for the
-# system:aggregated-metrics-reader of metrics-server. The API serves no watch.
+# The rights of the users that read the IncidentReports, in the group of the
+# mode. The labels add them to the ClusterRoles view, edit and admin, as for
+# the system:aggregated-metrics-reader of metrics-server.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -63,16 +63,16 @@ metadata:
     rbac.authorization.k8s.io/aggregate-to-admin: "true"
 rules:
   - apiGroups:
-      - api.accelerator-health.node.x-k8s.io
+      - {{ include "kube-accelerator-health-operator.reportsGroup" . }}
     resources:
       - incidentreports
     verbs:
       - get
       - list
 ---
-# The rights of the writers of the IncidentReports through the API. Machines
-# write the reports, so the role is not in the ClusterRoles edit and admin. The
-# history of the incident service writes in process, with no role.
+# The rights of the other writers of the IncidentReports, in the group of the
+# mode. Machines write the reports, so the role is not in the ClusterRoles edit
+# and admin. The chart binds it to no one.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -81,14 +81,16 @@ metadata:
     {{- include "kube-accelerator-health-operator.apiserver.labels" . | nindent 4 }}
 rules:
   - apiGroups:
-      - api.accelerator-health.node.x-k8s.io
+      - {{ include "kube-accelerator-health-operator.reportsGroup" . }}
     resources:
       - incidentreports
     verbs:
       - create
 ---
-# The rights of the incident service: the reads and the writes of the
-# Incidents, and the read of the UID of a Node.
+# The rights of the incident service: the read of the UID of a Node. In the
+# CRD mode, also the reads and the writes of the Incidents, and with the
+# history the creates of the IncidentReports. In the MongoDB mode, the service
+# writes them with the loopback client of the apiserver, which needs no rule.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -96,14 +98,24 @@ metadata:
   labels:
     {{- include "kube-accelerator-health-operator.apiserver.labels" . | nindent 4 }}
 rules:
+  {{- if not (include "kube-accelerator-health-operator.mongoDB" .) }}
   - apiGroups:
-      {{- include "kube-accelerator-health-operator.incidentGroups" . | nindent 6 }}
+      - accelerator-health.node.x-k8s.io
     resources:
       - incidents
     verbs:
       - get
       - create
       - update
+  {{- if .Values.apiserver.history.enabled }}
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - incidentreports
+    verbs:
+      - create
+  {{- end }}
+  {{- end }}
   - apiGroups:
       - ""
     resources:

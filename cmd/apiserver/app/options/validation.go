@@ -25,69 +25,32 @@ func (s CompletedOptions) Validate() []error {
 		errs = append(errs, fmt.Errorf("--kube-api-burst must be positive, got %d", s.KubeAPIBurst))
 	}
 
-	return append(errs, s.validateHistory()...)
-}
-
-// validateHistory checks the flags of the history, also when the history is off.
-func (s CompletedOptions) validateHistory() []error {
-	var errs []error
-
-	history := s.History
-
-	if history.Workers <= 0 {
-		errs = append(errs, fmt.Errorf("--history-workers must be positive, got %d", history.Workers))
-	}
-
-	if history.QueueSize <= 0 || history.QueueSize < history.Workers {
-		errs = append(errs, fmt.Errorf("--history-queue-size must be positive and at least --history-workers (%d), "+
-			"so that each worker has a place in the queue, got %d", history.Workers, history.QueueSize))
-	}
-
-	if history.Timeout <= 0 {
-		errs = append(errs, fmt.Errorf("--history-timeout must be positive, got %s", history.Timeout))
-	}
-
-	if history.CacheSize <= 0 {
-		errs = append(errs, fmt.Errorf("--history-cache-size must be positive, got %d", history.CacheSize))
-	}
-
 	return errs
 }
 
-// validateStorages checks the storages of the resources. The IncidentReports are in exactly one storage: the SQLite
-// file of --sqlite-path, or else MongoDB. The MongoDB flags with --sqlite-path are for --serve-incidents only. The
-// Incidents of --serve-incidents are in MongoDB.
+// validateStorages checks the flags of MongoDB. They need --mongodb-uri-file, which selects the MongoDB mode: in the
+// CRD mode, a flag with no effect stops the start. The timeout has a default, so only its value counts.
 func (s CompletedOptions) validateStorages() []error {
-	mongoDB := s.MongoDBURIFile != "" || s.MongoDBDatabase != ""
-
-	switch {
-	case s.ServeIncidents:
-		return s.validateMongoDB("with --serve-incidents")
-	case s.SQLitePath == "" && !mongoDB:
-		return []error{errors.New("the IncidentReports need a storage: --sqlite-path for a SQLite file, or else " +
-			"--mongodb-uri-file and --mongodb-database for MongoDB")}
-	case s.SQLitePath == "":
-		return s.validateMongoDB("for the IncidentReports with no --sqlite-path")
-	case mongoDB:
-		return []error{errors.New("the IncidentReports need exactly one storage, but --sqlite-path and the MongoDB " +
-			"flags are both set: with --sqlite-path, the MongoDB flags are only for --serve-incidents")}
-	default:
-		return nil
+	if s.MongoDB() {
+		return s.validateMongoDB()
 	}
+
+	if s.MongoDBDatabase != "" {
+		return []error{errors.New("--mongodb-database needs --mongodb-uri-file: with no file, the apiserver keeps " +
+			"nothing in MongoDB")}
+	}
+
+	return nil
 }
 
-// validateMongoDB checks the options of MongoDB. need tells why the apiserver needs MongoDB. A database name of
-// MongoDB has no character of /\. "$ and no NUL.
-func (s CompletedOptions) validateMongoDB(need string) []error {
+// validateMongoDB checks the options of the MongoDB mode. A database name of MongoDB has no character of /\. "$ and
+// no NUL.
+func (s CompletedOptions) validateMongoDB() []error {
 	var errs []error
-
-	if s.MongoDBURIFile == "" {
-		errs = append(errs, errors.New("--mongodb-uri-file is necessary "+need))
-	}
 
 	switch {
 	case s.MongoDBDatabase == "":
-		errs = append(errs, errors.New("--mongodb-database is necessary "+need))
+		errs = append(errs, errors.New("--mongodb-database is necessary with --mongodb-uri-file"))
 	case strings.ContainsAny(s.MongoDBDatabase, "/\\. \"$\x00") || len(s.MongoDBDatabase) > maxDatabaseName:
 		errs = append(errs, fmt.Errorf("--mongodb-database %q is not a database name of MongoDB: it must have at "+
 			"most %d bytes, and no character of /\\. \"$", s.MongoDBDatabase, maxDatabaseName))

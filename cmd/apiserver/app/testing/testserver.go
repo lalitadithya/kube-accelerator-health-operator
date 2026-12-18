@@ -4,9 +4,9 @@
 // The apiserver delegates its authentication and its authorization to the API
 // server of envtest, with the rights that the chart gives to it. envtest has
 // no aggregator, so the clients send their requests to the apiserver directly.
-// A test server keeps the reports in a SQLite file in a new temporary folder.
-// It keeps the Incidents of --serve-incidents in a new database of the
-// MongoDB of the tests.
+// A test server in the MongoDB mode keeps the Incidents and the reports in a
+// new database of the MongoDB of the tests. A test server in the CRD mode
+// serves no API group.
 package testing
 
 import (
@@ -129,11 +129,15 @@ func AddServerUser(ctx context.Context, env *testenv.Environment, dir string) (s
 	return path, os.WriteFile(path, kubeconfig, 0o600)
 }
 
-// incidentServiceRules are the rules of the ClusterRole of the apiserver in the chart for the incident service: the
-// reads and the writes of the Incidents of both groups, and the read of a Node.
+// incidentServiceRules are the rules of the ClusterRole of the apiserver in the chart for the incident service in the
+// CRD mode with the history on: the reads and the writes of the Incidents, the creates of the IncidentReports, and the
+// read of a Node. They have no rule on the group of the apiserver: in the MongoDB mode, the loopback client writes
+// there, and the chart has only the rule on the Nodes.
 var incidentServiceRules = []rbacv1.PolicyRule{
-	{APIGroups: []string{v1alpha1.GroupVersion.Group, v1alpha1.APIGroupName}, Resources: []string{"incidents"},
+	{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"incidents"},
 		Verbs: []string{"get", "create", "update"}},
+	{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"incidentreports"},
+		Verbs: []string{"create"}},
 	{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{"get"}},
 }
 
@@ -167,21 +171,17 @@ type Options struct {
 	// kubectl. A nil Clock is the real clock.
 	Clock clock.PassiveClock
 
-	// MongoDB is the replica set of the Incidents of --serve-incidents, and of
-	// the reports with ReportsInMongoDB. The apiserver keeps them in a new
-	// database of it, unless --mongodb-database names one: then two test
-	// servers can share a database, as two replicas do. It can be nil without
-	// --serve-incidents.
+	// MongoDB puts the apiserver in the MongoDB mode, on this replica set. The
+	// apiserver keeps the Incidents and the reports in a new database of it,
+	// unless --mongodb-database names one: then two test servers can share a
+	// database, as two replicas do. With no MongoDB, the apiserver is in the
+	// CRD mode, and serves no API group.
 	MongoDB *mongodbtest.Server
 
-	// ReportsInMongoDB keeps the reports in MongoDB, with no --sqlite-path, as
-	// the chart does with more than one replica.
-	ReportsInMongoDB bool
-
 	// Full runs the whole apiserver, as its command does: also the gRPC server
-	// of the incident service, which writes the Incidents with the kubeconfig
-	// of the test server. With no Full, the test server runs only the
-	// aggregated API server.
+	// of the incident service. In the CRD mode, the service writes the custom
+	// resources with the kubeconfig of the test server. With no Full, the test
+	// server runs only the generic API server.
 	Full bool
 }
 
@@ -189,8 +189,7 @@ type Options struct {
 // options of the command and its flags in customFlags. The apiserver
 // authenticates and authorizes its clients with the API server of
 // kubeconfig. It makes its self-signed certificate in certDir, or uses the
-// certificate there. With no --sqlite-path in customFlags, the reports are in
-// a new SQLite file. The gRPC API serves plaintext on a free port. The
+// certificate there. The gRPC API serves plaintext on a free port. The
 // apiserver runs until Stop, also after ctx ends.
 // Kubernetes: cmd/kube-apiserver/app/testing/testserver.go: StartTestServer
 func StartTestServer(ctx context.Context, kubeconfig, certDir string, testOptions Options,
@@ -211,7 +210,7 @@ func StartTestServer(ctx context.Context, kubeconfig, certDir string, testOption
 		return nil, err
 	}
 
-	if err := useFiles(opts, dir, testOptions); err != nil {
+	if err := useFiles(opts, dir, testOptions.MongoDB); err != nil {
 		return nil, errors.Join(err, os.RemoveAll(dir))
 	}
 
@@ -290,16 +289,10 @@ func closeAll(listeners []net.Listener) error {
 	return errors.Join(errs...)
 }
 
-// useFiles puts the files of the apiserver in dir. One is the SQLite file of
-// the reports, when no flag names one and the reports are not in MongoDB. The
-// other is the connection string of the replica set. With a replica set, the
-// resources are in a new database of it, unless a flag names one.
-func useFiles(opts *options.ServerRunOptions, dir string, testOptions Options) error {
-	if opts.SQLitePath == "" && !testOptions.ReportsInMongoDB {
-		opts.SQLitePath = filepath.Join(dir, "incidentreports.db")
-	}
-
-	replicaSet := testOptions.MongoDB
+// useFiles puts the file of the connection string of the replica set in dir.
+// The resources are in a new database of the replica set, unless a flag names
+// one.
+func useFiles(opts *options.ServerRunOptions, dir string, replicaSet *mongodbtest.Server) error {
 	if replicaSet == nil {
 		return nil
 	}
@@ -441,7 +434,7 @@ func (s *TestServer) WriterConfig(ctx context.Context, env *testenv.Environment,
 	}
 
 	report := &v1alpha1.IncidentReport{Spec: v1alpha1.IncidentReportSpec{
-		Impact: v1alpha1.ReportImpact{Scope: v1alpha1.ReportScopeNone}, Agent: "testing",
+		Impact: v1alpha1.ReportImpact{Scope: v1alpha1.ScopeNone}, Agent: "testing",
 		Status: v1alpha1.ReportStatusCritical}}
 
 	if err := wait.PollUntilContextTimeout(ctx, pollInterval, pollTimeout, true, func(ctx context.Context) (bool,

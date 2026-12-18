@@ -22,7 +22,7 @@ import (
 
 // The specs of the Kubernetes store with the Incidents of the apiserver. The store has a client and a cache with the
 // scheme of --incidents-from-apiserver, so it reads and writes the Incidents of the apiserver. The apiserver runs in
-// process with --serve-incidents, and keeps the Incidents in MongoDB. That is the replica set of MONGODB_URI, or a
+// process in the MongoDB mode, and keeps the Incidents in MongoDB. That is the replica set of MONGODB_URI, or a
 // container that the specs start with docker. envtest has no aggregator, so the client connects to the apiserver
 // directly.
 var _ = Describe("The Kubernetes store with the Incidents of the apiserver", Ordered, func() {
@@ -44,7 +44,7 @@ var _ = Describe("The Kubernetes store with the Incidents of the apiserver", Ord
 		DeferCleanup(replicaSet.Stop)
 
 		server, err := apiservertesting.StartTestServer(ctx, kubeconfig, certDir,
-			apiservertesting.Options{MongoDB: replicaSet}, "--serve-incidents")
+			apiservertesting.Options{MongoDB: replicaSet})
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(server.Stop)
 

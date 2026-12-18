@@ -112,17 +112,17 @@ func (in IncidentList) OpenAPIModelName() string {
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in IncidentReport) OpenAPIModelName() string {
-	return "io.x-k8s.node.accelerator-health.api.v1alpha1.IncidentReport"
+	return "io.x-k8s.node.accelerator-health.v1alpha1.IncidentReport"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in IncidentReportList) OpenAPIModelName() string {
-	return "io.x-k8s.node.accelerator-health.api.v1alpha1.IncidentReportList"
+	return "io.x-k8s.node.accelerator-health.v1alpha1.IncidentReportList"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in IncidentReportSpec) OpenAPIModelName() string {
-	return "io.x-k8s.node.accelerator-health.api.v1alpha1.IncidentReportSpec"
+	return "io.x-k8s.node.accelerator-health.v1alpha1.IncidentReportSpec"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
@@ -247,12 +247,7 @@ func (in RemediationStatus) OpenAPIModelName() string {
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in ReportImpact) OpenAPIModelName() string {
-	return "io.x-k8s.node.accelerator-health.api.v1alpha1.ReportImpact"
-}
-
-// OpenAPIModelName returns the OpenAPI model name for this type.
-func (in ReportRecoveryStep) OpenAPIModelName() string {
-	return "io.x-k8s.node.accelerator-health.api.v1alpha1.ReportRecoveryStep"
+	return "io.x-k8s.node.accelerator-health.v1alpha1.ReportImpact"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.

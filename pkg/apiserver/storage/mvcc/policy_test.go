@@ -2,8 +2,6 @@ package mvcc_test
 
 import (
 	"fmt"
-	"net/http"
-	"path/filepath"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -19,7 +17,7 @@ import (
 	"k8s.io/apiserver/pkg/storage/value/encrypt/identity"
 	"k8s.io/utils/ptr"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/sqlite"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 )
 
 var _ = Describe("The storage layer", func() {
@@ -45,16 +43,6 @@ var _ = Describe("The storage layer", func() {
 			// The reflector of the watch cache lists, and then watches: it never asks for a watch-list.
 			Expect(s.IsWatchListSemanticsUnSupported()).To(BeTrue())
 		})
-
-	It("refuses each watch over a driver that cannot watch, such as the SQLite driver, with 405", func(ctx SpecContext) {
-		s := newSQLiteStore(ctx)
-		last := create(ctx, s, "pod", 1)
-
-		_, err := s.Watch(ctx, "/pods/", storage.ListOptions{ResourceVersion: last, Recursive: true,
-			Predicate: storage.Everything})
-		Expect(apierrors.IsMethodNotSupported(err)).To(BeTrue(), "%v", err)
-		Expect(err).To(HaveField("ErrStatus.Code", BeEquivalentTo(http.StatusMethodNotAllowed)))
-	})
 
 	It("reads a continue token and a list at an older revision at a time of its state, and answers 410 for an older "+
 		"revision whose time is gone: the MongoDB driver keeps no older state", func(ctx SpecContext) {
@@ -107,7 +95,11 @@ var _ = Describe("The storage layer", func() {
 	})
 
 	It("refuses a value transformer: encryption at rest is a feature of the database or of the volume", func() {
-		decorator := sqlite.NewDecorator(filepath.Join(GinkgoT().TempDir(), "storage.db"))
+		decorator := mvcc.NewDecorator(func() (mvcc.Driver, error) {
+			Fail("the decorator opened the driver of a storage with a value transformer")
+
+			return nil, nil
+		})
 
 		_, _, err := decorator(&storagebackend.ConfigForResource{Config: storagebackend.Config{Codec: codec,
 			Transformer: identity.NewEncryptCheckTransformer()}, GroupResource: config.GroupResource}, "/pods/", nil,

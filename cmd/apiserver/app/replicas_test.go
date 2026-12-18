@@ -14,9 +14,9 @@ import (
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
 )
 
-// The chart runs more than one replica of the apiserver with MongoDB: then each replica keeps the Incidents and the
-// reports in one database of MongoDB, with no --sqlite-path. The aggregator of the kube-apiserver spreads the requests
-// over the replicas, so the pages of one list can reach different replicas.
+// The chart can run more than one replica of the apiserver in the MongoDB mode: then the replicas keep the Incidents
+// and the reports in one database of MongoDB. The aggregator of the kube-apiserver spreads the requests over the
+// replicas, so the pages of one list can reach different replicas.
 var _ = Describe("Two replicas of the apiserver on MongoDB", Ordered, func() {
 	// database is the database of the two replicas, and first and second are their clients of a user in the group
 	// system:masters.
@@ -32,7 +32,7 @@ var _ = Describe("Two replicas of the apiserver on MongoDB", Ordered, func() {
 
 		for i := range configs {
 			replica, err := apiservertesting.StartTestServer(ctx, serverKubeconfig, certDir, apiservertesting.Options{
-				MongoDB: replicaSet, ReportsInMongoDB: true}, "--serve-incidents", "--mongodb-database="+database)
+				MongoDB: replicaSet}, "--mongodb-database="+database)
 			Expect(err).NotTo(HaveOccurred())
 			DeferCleanup(replica.Stop)
 

@@ -22,26 +22,25 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcserver"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/sqlite"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 )
 
 // openAPITitle is the title of the OpenAPI documents of the apiserver.
 const openAPITitle = "API server of the accelerator health pipeline"
 
-// Config is the configuration of the apiserver: the aggregated API server, the gRPC server of the incident service,
-// and the client of the Incidents.
+// Config is the configuration of the apiserver: the generic API server, the gRPC server of the incident service, and
+// the client of the kube-apiserver.
 type Config struct {
 	Options options.CompletedOptions
 
-	// APIServer is the configuration of the aggregated API server.
+	// APIServer is the configuration of the generic API server.
 	APIServer *server.Config
 
 	// GRPC is the configuration of the gRPC server of the incident service.
 	GRPC *grpcserver.Config
 
-	// Client writes the Incidents. It reads the kube-apiserver, with no cache.
+	// Client reads the Nodes, and in the CRD mode it also writes the custom resources. It reads the kube-apiserver,
+	// with no cache.
 	Client client.Client
 }
 
@@ -71,9 +70,9 @@ func (c *Config) Complete() CompletedConfig {
 	}}
 }
 
-// NewConfig returns the configuration of the apiserver, but runs nothing. It makes the configuration of the
-// aggregated API server (see NewAPIServerConfig). It creates the client of the kube-apiserver, binds the listener of
-// the gRPC API, and loads its certificate.
+// NewConfig returns the configuration of the apiserver, but runs nothing. It makes the configuration of the generic
+// API server (see NewAPIServerConfig). It creates the client of the kube-apiserver, binds the listener of the gRPC
+// API, and loads its certificate.
 func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, error) {
 	apiServer, err := NewAPIServerConfig(ctx, opts)
 	if err != nil {
@@ -97,9 +96,9 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 	return c, nil
 }
 
-// newClient creates the client of the Incidents. Its scheme has the Incidents in the group of the apiserver with
-// --serve-incidents, else in the group of the CRD. It still connects to the kube-apiserver, which sends the requests of
-// the group of the apiserver to the replicas of the apiserver.
+// newClient creates the client of the kube-apiserver. Its scheme has the custom resources: the incident service uses
+// it for the Incidents and the IncidentReports in the CRD mode. In the MongoDB mode, it uses the loopback client of
+// the generic server for them (see CreateServer), and this client only reads the Nodes.
 func (c *Config) newClient(opts options.CompletedOptions) error {
 	restConfig, err := restConfig(opts.Kubeconfig)
 	if err != nil {
@@ -109,7 +108,7 @@ func (c *Config) newClient(opts options.CompletedOptions) error {
 	restConfig.QPS = opts.KubeAPIQPS
 	restConfig.Burst = opts.KubeAPIBurst
 
-	c.Client, err = client.New(restConfig, client.Options{Scheme: kubeclient.NewScheme(opts.ServeIncidents)})
+	c.Client, err = client.New(restConfig, client.Options{Scheme: kubeclient.NewScheme(false)})
 	if err != nil {
 		return fmt.Errorf("failed to create the client of the kube-apiserver: %w", err)
 	}
@@ -124,11 +123,10 @@ func disconnect(config *server.Config) {
 	}
 }
 
-// NewAPIServerConfig returns the configuration of the aggregated API server, but runs nothing. With no
-// --tls-cert-file, it makes a self-signed server certificate in --cert-dir. It binds the listener, and it reads the
-// configuration of the delegated authentication from the cluster. The IncidentReports are in the SQLite file of
-// --sqlite-path, or else in MongoDB. The Incidents of --serve-incidents are in MongoDB. The server opens each storage
-// when it starts. For MongoDB, NewAPIServerConfig connects to it.
+// NewAPIServerConfig returns the configuration of the generic API server, but runs nothing. With no --tls-cert-file,
+// it makes a self-signed server certificate in --cert-dir. It binds the listener, and it reads the configuration of
+// the delegated authentication from the cluster. In the MongoDB mode, it connects to MongoDB: the server keeps the
+// Incidents and the IncidentReports there, and opens the storage of each resource when it starts.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/cmd/server/start.go: WardleServerOptions.Config
 // metrics-server: cmd/metrics-server/app/options/options.go: Options.ApiserverConfig
 func NewAPIServerConfig(ctx context.Context, opts options.CompletedOptions) (*server.Config, error) {
@@ -157,29 +155,12 @@ func NewAPIServerConfig(ctx context.Context, opts options.CompletedOptions) (*se
 		return nil, err
 	}
 
-	extra := server.ExtraConfig{
-		Clock:          clock.RealClock{},
-		ServeIncidents: opts.ServeIncidents,
-	}
+	extra := server.ExtraConfig{Clock: clock.RealClock{}}
 
-	if opts.SQLitePath != "" {
-		extra.ReportsStorage = sqlite.NewDecorator(opts.SQLitePath)
-	}
-
-	if opts.ServeIncidents || opts.SQLitePath == "" {
-		storage, disconnect, err := mongoDBStorage(ctx, opts)
-		if err != nil {
+	if opts.MongoDB() {
+		var err error
+		if extra.Storage, extra.Disconnect, err = mongoDBStorage(ctx, opts); err != nil {
 			return nil, err
-		}
-
-		extra.Disconnect = disconnect
-
-		if opts.ServeIncidents {
-			extra.IncidentsStorage = mvcc.WithWatchCache(storage)
-		}
-
-		if opts.SQLitePath == "" {
-			extra.ReportsStorage = storage
 		}
 	}
 
@@ -187,8 +168,8 @@ func NewAPIServerConfig(ctx context.Context, opts options.CompletedOptions) (*se
 }
 
 // mongoDBStorage connects to MongoDB, and returns the storage of each resource there, in the collections of the
-// resource. The Incidents are behind the watch cache. The IncidentReports serve no watch, so they need no cache. It
-// also returns a function that disconnects the client. Each resource of the process on MongoDB shares this client.
+// resource. It also returns a function that disconnects the client. Each resource of the process on MongoDB shares
+// this client.
 func mongoDBStorage(ctx context.Context, opts options.CompletedOptions) (generic.StorageDecorator, func(), error) {
 	client, err := connectMongoDB(ctx, opts)
 	if err != nil {

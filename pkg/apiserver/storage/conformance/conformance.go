@@ -8,7 +8,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"iter"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -64,20 +63,8 @@ type Options struct {
 	// NewDriver returns a new, empty driver for one spec. It closes the driver at the end of the test.
 	NewDriver func(t T) mvcc.Driver
 
-	// Watch runs the specs that watch. It needs a driver that is an mvcc.Watcher.
-	Watch bool
-
-	// OlderReads runs the specs that list at an older revision after creates only. A driver that answers such a list
-	// exactly runs them. The SQLite driver reads each older revision. The MongoDB driver reads the revisions of its
-	// last writes, while MongoDB keeps their snapshots.
-	OlderReads bool
-
-	// CreateOnly leaves out the specs that update or delete an object. A driver of a resource that is never updated or
-	// deleted, as the SQLite driver of the IncidentReports, creates only.
-	CreateOnly bool
-
 	// Cacher runs the conformance tests through the watch cache of k8s.io/apiserver over the store, as the tests of
-	// the cacher do. Then the tests of the store and the traps do not run. It needs a driver that can watch.
+	// the cacher do. Then the tests of the store and the traps do not run.
 	Cacher bool
 }
 
@@ -113,16 +100,10 @@ type env struct {
 // newEnv returns the env of a test, and closes it at the end of the test.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store_test.go: testSetup
 func newEnv(t T, options Options) *env {
-	driver := options.NewDriver(t)
-	e := &env{driver: &countingDriver{Driver: driver}, codec: &countingCodec{Codec: codec}, options: options}
+	e := &env{driver: &countingDriver{Driver: options.NewDriver(t)}, codec: &countingCodec{Codec: codec},
+		options: options}
 
-	// The store watches only over a Watcher, so the countingDriver keeps the watch of the driver.
-	var storeDriver mvcc.Driver = e.driver
-	if watcher, ok := driver.(mvcc.Watcher); ok {
-		storeDriver = watchingDriver{countingDriver: e.driver, watcher: watcher}
-	}
-
-	store, err := mvcc.New(storeDriver, mvcc.Config{Codec: e.codec,
+	store, err := mvcc.New(e.driver, mvcc.Config{Codec: e.codec,
 		NewFunc: func() runtime.Object { return &example.Pod{} }, ResourcePrefix: resourcePrefix,
 		GroupResource: schema.GroupResource{Resource: "pods"}})
 	if err != nil {
@@ -147,18 +128,6 @@ type countingDriver struct {
 
 	mu   sync.Mutex
 	hook rangeHook
-}
-
-// watchingDriver is the countingDriver of a driver that is a Watcher.
-type watchingDriver struct {
-	*countingDriver
-
-	watcher mvcc.Watcher
-}
-
-// Watch implements mvcc.Watcher.
-func (d watchingDriver) Watch(ctx context.Context, after int64) iter.Seq2[mvcc.Event, error] {
-	return d.watcher.Watch(ctx, after)
 }
 
 func (d *countingDriver) Range(ctx context.Context, request mvcc.RangeRequest) (*mvcc.RangeResponse, error) {
@@ -353,15 +322,6 @@ type entry struct {
 	// name is the name of the function of the test.
 	name string
 
-	// watch tells that the test watches.
-	watch bool
-
-	// olderReads tells that the test lists at an older revision after creates only.
-	olderReads bool
-
-	// updates tells that the test updates or deletes an object.
-	updates bool
-
 	run func(ctx context.Context, t *testing.T, e *env)
 }
 
@@ -372,9 +332,7 @@ func describeConformance(options Options) {
 	var tableEntries []ginkgo.TableEntry
 
 	for _, e := range entries {
-		if (options.Watch || !e.watch) && (options.OlderReads || !e.olderReads) && (!options.CreateOnly || !e.updates) {
-			tableEntries = append(tableEntries, ginkgo.Entry(e.name, e))
-		}
+		tableEntries = append(tableEntries, ginkgo.Entry(e.name, e))
 	}
 
 	ginkgo.DescribeTable("passes the conformance tests of the storage of k8s.io/apiserver",

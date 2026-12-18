@@ -3,7 +3,6 @@ package incidentreport
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -60,41 +59,15 @@ func expectNoReport(storage *REST) {
 	Expect(list).To(HaveField("ResourceVersion", "1"))
 }
 
-// collision returns two new reports with different specs and the same name. A name has 7 hexadecimal characters, so
-// about 20,000 specs give two specs with the same name. The search reads the same specs each time, so it finds the
-// same two reports, in less than a second.
-func collision() (first, second *v1alpha1.IncidentReport) {
-	GinkgoHelper()
-
-	names := map[string]*v1alpha1.IncidentReport{}
-
-	for i := range 1_000_000 {
-		report := newReport("node-1")
-		report.Spec.Measurements = map[string]runtime.RawExtension{"sequence": {
-			Raw: fmt.Appendf(nil, `{"@type":"type.googleapis.com/google.protobuf.Int64Value","value":"%d"}`, i)}}
-
-		name := hashOf(report)[:v1alpha1.NameLength]
-		if other, ok := names[name]; ok {
-			return other, report
-		}
-
-		names[name] = report
-	}
-
-	Fail("no two specs have the same name")
-
-	return nil, nil
-}
-
 var _ = Describe("A create of an IncidentReport", func() {
-	It("names the report with the first 7 characters of the hash of its spec, and sets its metadata", func() {
+	It("names the report with the first 12 characters of the hash of its spec, and sets its metadata", func() {
 		storage := newStorage()
 
 		created, err := create(storage, newReport("node-1"), &metav1.CreateOptions{})
 		Expect(err).NotTo(HaveOccurred())
 
 		hash := hashOf(created)
-		Expect(created.Name).To(HaveLen(7))
+		Expect(created.Name).To(HaveLen(12))
 		Expect(created.Name).To(Equal(hash[:v1alpha1.NameLength]))
 		Expect(created.Annotations).To(HaveKeyWithValue(v1alpha1.HashAnnotation, hash))
 		Expect(created.UID).NotTo(BeEmpty())
@@ -157,7 +130,7 @@ var _ = Describe("A create of an IncidentReport", func() {
 		expectNoReport(storage)
 	})
 
-	It("writes nothing for a heartbeat with another startTime: the reply is AlreadyExists", func() {
+	It("writes nothing for a resend with the same startTime: the reply is AlreadyExists", func() {
 		storage := newStorage()
 		first := newReport("node-1")
 		first.Spec.StartTime = &metav1.Time{Time: now.Add(-time.Hour)}
@@ -165,31 +138,32 @@ var _ = Describe("A create of an IncidentReport", func() {
 		created, err := create(storage, first, &metav1.CreateOptions{})
 		Expect(err).NotTo(HaveOccurred())
 
-		heartbeat := newReport("node-1")
-		heartbeat.Spec.StartTime = &metav1.Time{Time: now}
+		resend := newReport("node-1")
+		resend.Spec.StartTime = &metav1.Time{Time: now.Add(-time.Hour)}
 
-		_, err = create(storage, heartbeat, &metav1.CreateOptions{})
+		_, err = create(storage, resend, &metav1.CreateOptions{})
 		Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "%v", err)
 
 		list, err := storage.List(requestContext(), nil)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(list).To(HaveField("ResourceVersion", "2"), "the revision moved")
-		Expect(list).To(HaveField("Items", ConsistOf(And(
-			HaveField("UID", created.UID),
-			HaveField("Spec.StartTime.Time", BeTemporally("==", first.Spec.StartTime.Time))))))
+		Expect(list).To(HaveField("Items", ConsistOf(HaveField("UID", created.UID))))
 	})
 
+	// A name has 12 hexadecimal characters, so the first collision is expected near 20 million reports. The spec
+	// stores a report under the name of another spec, with the annotation of its own hash, as a collision does.
 	It("refuses a report whose name collides with the name of a stored report: the reply is Conflict", func() {
-		first, second := collision()
-		Expect(second.Spec).NotTo(Equal(first.Spec))
+		first, second := newReport("node-1"), newReport("node-2")
+		Expect(first.SetHashName()).To(Succeed())
+		Expect(second.SetHashName()).To(Succeed())
 
-		storage := newStorage()
-		created, err := create(storage, first, &metav1.CreateOptions{})
-		Expect(err).NotTo(HaveOccurred())
+		stored := first.DeepCopy()
+		stored.Name = second.Name
+		storage := newStorage(stored)
 
-		_, err = create(storage, second, &metav1.CreateOptions{})
+		_, err := create(storage, newReport("node-2"), &metav1.CreateOptions{})
 		Expect(apierrors.IsConflict(err)).To(BeTrue(), "%v", err)
-		Expect(err).To(MatchError(And(ContainSubstring(created.Name), ContainSubstring(hashOf(first)),
+		Expect(err).To(MatchError(And(ContainSubstring(second.Name), ContainSubstring(hashOf(first)),
 			ContainSubstring(hashOf(second)))))
 
 		list, err := storage.List(requestContext(), nil)
@@ -203,7 +177,7 @@ var _ = Describe("A create of an IncidentReport", func() {
 
 		created, err := create(storage, newReport("node-1"), &metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(created.Name).To(HaveLen(7))
+		Expect(created.Name).To(HaveLen(12))
 		Expect(created.ResourceVersion).To(BeEmpty())
 		expectNoReport(storage)
 	})

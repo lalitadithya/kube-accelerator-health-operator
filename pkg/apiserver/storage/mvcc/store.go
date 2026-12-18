@@ -3,8 +3,8 @@
 // resourceVersion rules, the writes with preconditions and the lists with pages. It also has one watch from a revision
 // for the cache.
 //
-// A driver stores the entries and a counter of revisions. A Watcher driver also sends its writes to a watch. The store
-// keeps no history, and it refuses a TTL, a value transformer and an unsafe delete.
+// A driver stores the entries and a counter of revisions, and sends its writes to a watch. The store keeps no history,
+// and it refuses a TTL, a value transformer and an unsafe delete.
 package mvcc
 
 import (
@@ -54,9 +54,6 @@ type Store struct {
 	resourcePrefix string
 	groupResource  schema.GroupResource
 
-	// watcher is the driver when it can watch, else nil: then the store refuses each watch.
-	watcher Watcher
-
 	// ctx ends at Close, and ends the goroutines of the store.
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -79,7 +76,6 @@ func New(driver Driver, config Config) (*Store, error) {
 	}
 
 	versioner := storage.APIObjectVersioner{}
-	watcher, _ := driver.(Watcher)
 
 	s := &Store{
 		driver:         driver,
@@ -89,7 +85,6 @@ func New(driver Driver, config Config) (*Store, error) {
 		newFunc:        config.NewFunc,
 		resourcePrefix: config.ResourcePrefix,
 		groupResource:  config.GroupResource,
-		watcher:        watcher,
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 

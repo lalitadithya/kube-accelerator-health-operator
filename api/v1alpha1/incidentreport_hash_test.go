@@ -19,12 +19,12 @@ const (
 // fullSpec returns a spec with each field set: a double bit ECC error of a GPU.
 func fullSpec() *IncidentReportSpec {
 	return &IncidentReportSpec{
-		Impact: ReportImpact{Scope: ReportScopeDevice, ComponentKind: "GPU", ID: "gpu-1a2b", Node: "node-1"},
+		Impact: ReportImpact{Scope: ScopeDevice, ComponentKind: "GPU", ID: "gpu-1a2b", Node: "node-1"},
 		Agent:  "gpu-health-monitor",
 		Reason: "GpuDoubleBitEccError",
 		Status: ReportStatusCritical,
-		RecoveryLadder: []ReportRecoveryStep{{Scope: ReportScopeDevice, SuggestedAction: "COMPONENT_RESET"},
-			{Scope: ReportScopeNode, SuggestedAction: "REBOOT"}},
+		RecoveryLadder: []RecoveryStep{{Scope: ScopeDevice, Action: "COMPONENT_RESET"},
+			{Scope: ScopeNode, Action: "REBOOT"}},
 		Measurements: map[string]runtime.RawExtension{
 			"xid":     {Raw: []byte(xid48)},
 			"message": {Raw: []byte(message)},
@@ -55,7 +55,8 @@ func decodedSpec(body string) *IncidentReportSpec {
 }
 
 var _ = Describe("The hash that names an IncidentReport", func() {
-	It("reads the canonical form: the JSON of the spec with no startTime, no whitespace, and each key in order", func() {
+	It("reads the canonical form: the JSON of the spec, the startTime included, with no whitespace, and each key in "+
+		"order", func() {
 		body, err := canonical(fullSpec())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(string(body)).To(Equal(`{"agent":"gpu-health-monitor",` +
@@ -64,18 +65,17 @@ var _ = Describe("The hash that names an IncidentReport", func() {
 			`"message":{"@type":"type.googleapis.com/google.protobuf.StringValue","value":"DBE"},` +
 			`"xid":{"@type":"type.googleapis.com/google.protobuf.Int64Value","value":"48"}},` +
 			`"reason":"GpuDoubleBitEccError",` +
-			`"recoveryLadder":[{"scope":"DEVICE","suggestedAction":"COMPONENT_RESET"},` +
-			`{"scope":"NODE","suggestedAction":"REBOOT"}],` +
-			`"status":"CRITICAL","validationTests":["dcgm-diag"]}`))
+			`"recoveryLadder":[{"action":"COMPONENT_RESET","scope":"DEVICE"},{"action":"REBOOT","scope":"NODE"}],` +
+			`"startTime":"2026-12-17T12:00:00Z","status":"CRITICAL","validationTests":["dcgm-diag"]}`))
 	})
 
 	// The value pins the canonical form: each replica, each restart and each version of the apiserver must give it. A
 	// change of the value renames every report.
-	It("is the SHA-256 of the canonical form in 64 hexadecimal characters, and a name is its first 7", func() {
+	It("is the SHA-256 of the canonical form in 64 hexadecimal characters, and a name is its first 12", func() {
 		hash := hashOf(fullSpec())
-		Expect(hash).To(Equal("cd797b18038fbedd9f5127d811406b9adc9cfaf272cfb6991f80bc9e9798ebb5"))
-		Expect(NameLength).To(Equal(7))
-		Expect(hash[:NameLength]).To(Equal("cd797b1"))
+		Expect(hash).To(Equal("b30d213ca5496e0606ebb8f5440ec7e27c5c9386aef5449f75da597e70766f42"))
+		Expect(NameLength).To(Equal(12))
+		Expect(hash[:NameLength]).To(Equal("b30d213ca549"))
 	})
 
 	It("does not change with the order of the keys or the whitespace in a measurement", func() {
@@ -100,16 +100,31 @@ var _ = Describe("The hash that names an IncidentReport", func() {
 			Equal(hashOf(decodedSpec(`{"agent":"health-check"}`))))
 	})
 
-	It("ignores the startTime, so that a heartbeat gets the name of its report", func() {
+	// A resend of an incident has its start time, so it keeps its name. A new occurrence has a new start time.
+	It("includes the startTime, to its second: the same body with another start time gets another name", func() {
 		later := fullSpec()
 		later.StartTime = &metav1.Time{Time: later.StartTime.Add(time.Hour)}
 
 		none := fullSpec()
 		none.StartTime = nil
 
-		Expect(hashOf(later)).To(Equal(hashOf(fullSpec())))
-		Expect(hashOf(none)).To(Equal(hashOf(fullSpec())))
-		Expect(later.StartTime).NotTo(BeNil(), "the hash changed the spec")
+		sameSecond := fullSpec()
+		sameSecond.StartTime = &metav1.Time{Time: sameSecond.StartTime.Add(500 * time.Millisecond)}
+
+		Expect(hashOf(later)[:NameLength]).NotTo(Equal(hashOf(fullSpec())[:NameLength]))
+		Expect(hashOf(none)).NotTo(Equal(hashOf(fullSpec())))
+		Expect(hashOf(sameSecond)).To(Equal(hashOf(fullSpec())))
+	})
+
+	It("sets the name of a report and the annotation of its hash, and keeps a name that the report has", func() {
+		report := &IncidentReport{Spec: *fullSpec()}
+		Expect(report.SetHashName()).To(Succeed())
+		Expect(report.Name).To(Equal(hashOf(fullSpec())[:NameLength]))
+		Expect(report.Annotations).To(HaveKeyWithValue(HashAnnotation, hashOf(fullSpec())))
+
+		named := &IncidentReport{ObjectMeta: metav1.ObjectMeta{Name: "named"}, Spec: *fullSpec()}
+		Expect(named.SetHashName()).To(Succeed())
+		Expect(named.Name).To(Equal("named"))
 	})
 
 	DescribeTable("changes with each field of the body, the measurements included",
