@@ -222,11 +222,6 @@ make dev-env-clean
 - [`proto/v1/incident.proto`](proto/v1/incident.proto) has the gRPC API that
   health checks use to report incidents.
 - [`apis/apiserver/v1alpha1`](apis/apiserver/v1alpha1) has the `IncidentReport`
-  API for the history of the incidents. The apiserver serves it as an aggregated
-  API, so `kubectl get incidentreports` works. It keeps the reports in memory.
-  The name of a report is a short hash of its spec, so a heartbeat writes
-  nothing. The router sends each incident that it accepts to the apiserver, best
-  effort. With `apiserver.incidents.enabled=true` (off by default), the
-  apiserver also serves the Incidents from memory, and the router and the
-  stages use them there: a first step to one front door for the data.
+  API that the apiserver serves: the chart values `apiserver.reports` and
+  `apiserver.incidents` tell where it keeps the reports and the Incidents.
 - The [`Makefile`](Makefile) has the targets of the development environment.

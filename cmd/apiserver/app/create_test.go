@@ -176,8 +176,8 @@ var _ = Describe("The apiserver, as the API that accepts the IncidentReports", f
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
 	})
 
-	// The status of a report has no field. The decoder of the server removes the fields of a status, as other fields
-	// that the type does not have. With the field validation Strict, the default of kubectl, it refuses them.
+	// A report has no status. The decoder of the server removes a status, as other fields that the type does not have.
+	// With the field validation Strict, the default of kubectl, it refuses it.
 	It("drops a status, or refuses it with the field validation Strict", func(ctx SpecContext) {
 		report := newReport("node-status")
 		report.SetGroupVersionKind(v1alpha1.SchemeGroupVersion.WithKind("IncidentReport"))
@@ -199,12 +199,15 @@ var _ = Describe("The apiserver, as the API that accepts the IncidentReports", f
 
 		err = post(metav1.FieldValidationStrict).Error()
 		Expect(apierrors.IsBadRequest(err)).To(BeTrue(), "%v", err)
-		Expect(err).To(MatchError(ContainSubstring(`unknown field "status.phase"`)))
+		Expect(err).To(MatchError(ContainSubstring(`unknown field "status"`)))
 
-		created := &v1alpha1.IncidentReport{}
-		Expect(post(metav1.FieldValidationWarn).Into(created)).To(Succeed())
-		Expect(created.Name).To(Equal(hashOf(report)[:v1alpha1.NameLength]))
-		Expect(created.Status).To(BeZero())
+		raw, err := post(metav1.FieldValidationWarn).Raw()
+		Expect(err).NotTo(HaveOccurred())
+
+		var created map[string]any
+		Expect(json.Unmarshal(raw, &created)).To(Succeed())
+		Expect(created).To(HaveKeyWithValue("metadata", HaveKeyWithValue("name", hashOf(report)[:v1alpha1.NameLength])))
+		Expect(created).NotTo(HaveKey("status"))
 	})
 
 	It("forbids a create for a user with only the reader role", func(ctx SpecContext) {

@@ -2,18 +2,18 @@ package controller
 
 import (
 	"context"
+	"os"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/store"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb/mongodbtest"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
@@ -21,9 +21,10 @@ import (
 )
 
 // The spec of the quarantine stage with --incidents-from-apiserver. The stage reads and records the Incidents of the
-// apiserver, which runs in process with --serve-incidents. It reads the policies, and reads and patches the Nodes, in
-// the API server of envtest, as it does in a cluster. envtest has no aggregator, so the store connects to the apiserver
-// directly.
+// apiserver. The apiserver runs in process with --serve-incidents, and keeps the Incidents in MongoDB. That is the
+// replica set of MONGODB_URI, or a container that the spec starts with docker. The stage reads the policies, and reads
+// and patches the Nodes, in the API server of envtest, as it does in a cluster. envtest has no aggregator, so the
+// store connects to the apiserver directly.
 var _ = Describe("The quarantine stage with the Incidents of the apiserver", func() {
 	It("quarantines the node of an Incident of the apiserver, and records the quarantine in it", func(ctx SpecContext) {
 		certDir := GinkgoT().TempDir()
@@ -31,8 +32,12 @@ var _ = Describe("The quarantine stage with the Incidents of the apiserver", fun
 		kubeconfig, err := apiservertesting.AddServerUser(ctx, env, certDir)
 		Expect(err).NotTo(HaveOccurred())
 
-		server, err := apiservertesting.StartTestServer(ctx, kubeconfig, certDir, store.NewMemory(), clock.RealClock{},
-			"--serve-incidents")
+		replicaSet, err := mongodbtest.Start(ctx, mongodbtest.Options{URI: os.Getenv(mongodbtest.URIEnv)})
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(replicaSet.Stop)
+
+		server, err := apiservertesting.StartTestServer(ctx, kubeconfig, certDir,
+			apiservertesting.Options{MongoDB: replicaSet}, "--serve-incidents")
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(server.Stop)
 

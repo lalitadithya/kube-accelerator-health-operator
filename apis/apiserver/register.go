@@ -11,32 +11,11 @@ import (
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apis/wardle/register.go: GroupName
 const GroupName = "apiserver.accelerator-health.node.x-k8s.io"
 
-// SchemeGroupVersion is the group and the internal version of the types of
-// this package.
+// SchemeGroupVersion is the group and the internal version of the API. The
+// server decodes a request to this version.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apis/wardle/register.go: SchemeGroupVersion
 var SchemeGroupVersion = schema.GroupVersion{Group: GroupName, Version: runtime.APIVersionInternal}
 
 // IncidentReportsResource is the group and the resource of the
 // IncidentReports, as the errors of the API name them.
 var IncidentReportsResource = SchemeGroupVersion.WithResource("incidentreports").GroupResource()
-
-var (
-	// SchemeBuilder adds the internal types to a scheme.
-	// Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apis/wardle/register.go: SchemeBuilder
-	SchemeBuilder = runtime.NewSchemeBuilder(addKnownTypes)
-
-	// AddToScheme adds the internal types to a scheme.
-	// Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apis/wardle/register.go: AddToScheme
-	AddToScheme = SchemeBuilder.AddToScheme
-)
-
-// addKnownTypes adds the internal types to scheme.
-// Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apis/wardle/register.go: addKnownTypes
-func addKnownTypes(scheme *runtime.Scheme) error {
-	scheme.AddKnownTypes(SchemeGroupVersion,
-		&IncidentReport{},
-		&IncidentReportList{},
-	)
-
-	return nil
-}

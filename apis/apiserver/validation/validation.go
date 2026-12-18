@@ -12,13 +12,12 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver"
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
 )
 
-// The limits of a report. The apiserver keeps each report in memory, so the
-// limits keep the spec of a report below about 45 KiB. A writer can check its
-// reports against them before it sends them. The lengths are in bytes.
+// The limits of a report. They keep the spec of a report below about 45 KiB.
+// A writer can check its reports against them before it sends them. The
+// lengths are in bytes.
 const (
 	// MaxNameLength is the length of a DNS subdomain: the longest name of a
 	// Kubernetes object. It applies to the agent, to the ID and the name of
@@ -56,10 +55,10 @@ const (
 
 // The values of the enums.
 var (
-	statuses = []string{string(apiserver.IncidentStatusCritical), string(apiserver.IncidentStatusWarning),
-		string(apiserver.IncidentStatusResolved)}
-	scopes = []string{string(apiserver.ScopeDevice), string(apiserver.ScopeNode), string(apiserver.ScopeNodeGroup),
-		string(apiserver.ScopeNone)}
+	statuses = []string{string(v1alpha1.IncidentStatusCritical), string(v1alpha1.IncidentStatusWarning),
+		string(v1alpha1.IncidentStatusResolved)}
+	scopes = []string{string(v1alpha1.ScopeDevice), string(v1alpha1.ScopeNode), string(v1alpha1.ScopeNodeGroup),
+		string(v1alpha1.ScopeNone)}
 )
 
 // ValidateIncidentReport checks a new report. The storage sets the annotation
@@ -67,7 +66,7 @@ var (
 // v1alpha1.NameLength characters of that hash. The report must have no
 // generateName and no resourceVersion: the apiserver sets them.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apis/wardle/validation/validation.go: ValidateFlunder
-func ValidateIncidentReport(report *apiserver.IncidentReport) field.ErrorList {
+func ValidateIncidentReport(report *v1alpha1.IncidentReport) field.ErrorList {
 	allErrs := field.ErrorList{}
 	metadata := field.NewPath("metadata")
 
@@ -95,7 +94,7 @@ func ValidateIncidentReport(report *apiserver.IncidentReport) field.ErrorList {
 // scope of the impact are required. The lists are optional, but each item of
 // a list must be complete.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apis/wardle/validation/validation.go: ValidateFlunderSpec
-func validateSpec(spec *apiserver.IncidentReportSpec, path *field.Path) field.ErrorList {
+func validateSpec(spec *v1alpha1.IncidentReportSpec, path *field.Path) field.ErrorList {
 	allErrs := validateImpact(&spec.Impact, path.Child("impact"))
 
 	if spec.Agent == "" {
@@ -114,7 +113,7 @@ func validateSpec(spec *apiserver.IncidentReportSpec, path *field.Path) field.Er
 // validateImpact checks the impact of a report. At most one of id, name and
 // label identifies the entity, as the oneof of the incident gRPC API. The node
 // must be a node name, as the router requires.
-func validateImpact(impact *apiserver.Impact, path *field.Path) field.ErrorList {
+func validateImpact(impact *v1alpha1.Impact, path *field.Path) field.ErrorList {
 	allErrs := oneOf(string(impact.Scope), scopes, path.Child("scope"))
 	allErrs = append(allErrs, maxLength(impact.ComponentKind, MaxTokenLength, path.Child("componentKind"))...)
 	allErrs = append(allErrs, maxLength(impact.ID, MaxNameLength, path.Child("id"))...)
@@ -146,7 +145,7 @@ func validateImpact(impact *apiserver.Impact, path *field.Path) field.ErrorList 
 
 // validateRecoveryLadder checks each step of a recovery ladder: its scope and
 // its action are required.
-func validateRecoveryLadder(ladder []apiserver.RecoveryStep, path *field.Path) field.ErrorList {
+func validateRecoveryLadder(ladder []v1alpha1.RecoveryStep, path *field.Path) field.ErrorList {
 	allErrs := field.ErrorList{}
 
 	if len(ladder) > MaxSteps {

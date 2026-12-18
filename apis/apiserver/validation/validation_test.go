@@ -11,7 +11,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver"
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
 )
 
@@ -26,19 +25,19 @@ func measurement(value int) runtime.RawExtension {
 }
 
 // validReport returns a valid report with each field set: a double bit ECC error of a GPU.
-func validReport() *apiserver.IncidentReport {
-	return &apiserver.IncidentReport{
+func validReport() *v1alpha1.IncidentReport {
+	return &v1alpha1.IncidentReport{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        hash[:v1alpha1.NameLength],
 			Annotations: map[string]string{v1alpha1.HashAnnotation: hash},
 		},
-		Spec: apiserver.IncidentReportSpec{
-			Impact: apiserver.Impact{Scope: apiserver.ScopeDevice, ComponentKind: "GPU", ID: "gpu-1a2b", Node: "node-1"},
+		Spec: v1alpha1.IncidentReportSpec{
+			Impact: v1alpha1.Impact{Scope: v1alpha1.ScopeDevice, ComponentKind: "GPU", ID: "gpu-1a2b", Node: "node-1"},
 			Agent:  "gpu-health-monitor",
 			Reason: "GpuDoubleBitEccError",
-			Status: apiserver.IncidentStatusCritical,
-			RecoveryLadder: []apiserver.RecoveryStep{{Scope: apiserver.ScopeDevice, SuggestedAction: "COMPONENT_RESET"},
-				{Scope: apiserver.ScopeNode, SuggestedAction: "REBOOT"}},
+			Status: v1alpha1.IncidentStatusCritical,
+			RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeDevice, SuggestedAction: "COMPONENT_RESET"},
+				{Scope: v1alpha1.ScopeNode, SuggestedAction: "REBOOT"}},
 			Measurements:    map[string]runtime.RawExtension{"xid": measurement(48)},
 			StartTime:       &metav1.Time{},
 			ValidationTests: []string{"dcgm-diag"},
@@ -57,10 +56,10 @@ var _ = Describe("The checks of a new IncidentReport", func() {
 	})
 
 	It("accept a report with only the agent, the status and the scope of the impact", func() {
-		report := &apiserver.IncidentReport{Spec: apiserver.IncidentReportSpec{
-			Impact: apiserver.Impact{Scope: apiserver.ScopeNone},
+		report := &v1alpha1.IncidentReport{Spec: v1alpha1.IncidentReportSpec{
+			Impact: v1alpha1.Impact{Scope: v1alpha1.ScopeNone},
 			Agent:  "health-check",
-			Status: apiserver.IncidentStatusResolved,
+			Status: v1alpha1.IncidentStatusResolved,
 		}}
 
 		Expect(ValidateIncidentReport(report)).To(BeEmpty())
@@ -70,9 +69,9 @@ var _ = Describe("The checks of a new IncidentReport", func() {
 		report := validReport()
 		report.Spec.Agent = long(MaxNameLength)
 		report.Spec.Reason = long(MaxReasonLength)
-		report.Spec.Impact = apiserver.Impact{Scope: apiserver.ScopeNodeGroup, ComponentKind: long(MaxTokenLength),
+		report.Spec.Impact = v1alpha1.Impact{Scope: v1alpha1.ScopeNodeGroup, ComponentKind: long(MaxTokenLength),
 			Label: long(MaxLabelLength), Node: strings.Repeat("a.", MaxNameLength/2) + "a"}
-		report.Spec.RecoveryLadder = slices.Repeat([]apiserver.RecoveryStep{{Scope: apiserver.ScopeNode,
+		report.Spec.RecoveryLadder = slices.Repeat([]v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode,
 			SuggestedAction: long(MaxTokenLength)}}, MaxSteps)
 		report.Spec.ValidationTests = slices.Repeat([]string{long(MaxNameLength)}, MaxTests)
 		report.Spec.Measurements = map[string]runtime.RawExtension{}
@@ -102,113 +101,113 @@ var _ = Describe("The checks of a new IncidentReport", func() {
 	})
 
 	DescribeTable("refuse a report with one error",
-		func(change func(*apiserver.IncidentReport), errorType field.ErrorType, path string) {
+		func(change func(*v1alpha1.IncidentReport), errorType field.ErrorType, path string) {
 			report := validReport()
 			change(report)
 
 			Expect(ValidateIncidentReport(report)).To(ConsistOf(And(HaveField("Type", errorType),
 				HaveField("Field", path))))
 		},
-		Entry("a generateName: the apiserver sets the name", func(r *apiserver.IncidentReport) {
+		Entry("a generateName: the apiserver sets the name", func(r *v1alpha1.IncidentReport) {
 			r.GenerateName = "report-"
 		}, field.ErrorTypeForbidden, "metadata.generateName"),
-		Entry("a resourceVersion: the apiserver sets it", func(r *apiserver.IncidentReport) {
+		Entry("a resourceVersion: the apiserver sets it", func(r *v1alpha1.IncidentReport) {
 			r.ResourceVersion = "5"
 		}, field.ErrorTypeForbidden, "metadata.resourceVersion"),
 
-		Entry("no agent", func(r *apiserver.IncidentReport) { r.Spec.Agent = "" },
+		Entry("no agent", func(r *v1alpha1.IncidentReport) { r.Spec.Agent = "" },
 			field.ErrorTypeRequired, "spec.agent"),
-		Entry("no status", func(r *apiserver.IncidentReport) { r.Spec.Status = "" },
+		Entry("no status", func(r *v1alpha1.IncidentReport) { r.Spec.Status = "" },
 			field.ErrorTypeRequired, "spec.status"),
-		Entry("a status that the gRPC API does not have", func(r *apiserver.IncidentReport) {
+		Entry("a status that the gRPC API does not have", func(r *v1alpha1.IncidentReport) {
 			r.Spec.Status = "Critical"
 		}, field.ErrorTypeNotSupported, "spec.status"),
-		Entry("no scope of the impact", func(r *apiserver.IncidentReport) { r.Spec.Impact.Scope = "" },
+		Entry("no scope of the impact", func(r *v1alpha1.IncidentReport) { r.Spec.Impact.Scope = "" },
 			field.ErrorTypeRequired, "spec.impact.scope"),
-		Entry("a scope of the impact that the gRPC API does not have", func(r *apiserver.IncidentReport) {
+		Entry("a scope of the impact that the gRPC API does not have", func(r *v1alpha1.IncidentReport) {
 			r.Spec.Impact.Scope = "RACK"
 		}, field.ErrorTypeNotSupported, "spec.impact.scope"),
 
-		Entry("an ID and a name of the entity", func(r *apiserver.IncidentReport) { r.Spec.Impact.Name = "gpu-0" },
+		Entry("an ID and a name of the entity", func(r *v1alpha1.IncidentReport) { r.Spec.Impact.Name = "gpu-0" },
 			field.ErrorTypeForbidden, "spec.impact.name"),
-		Entry("an ID and a label of the entity", func(r *apiserver.IncidentReport) { r.Spec.Impact.Label = "rack=1" },
+		Entry("an ID and a label of the entity", func(r *v1alpha1.IncidentReport) { r.Spec.Impact.Label = "rack=1" },
 			field.ErrorTypeForbidden, "spec.impact.label"),
-		Entry("a name and a label of the entity", func(r *apiserver.IncidentReport) {
+		Entry("a name and a label of the entity", func(r *v1alpha1.IncidentReport) {
 			r.Spec.Impact.ID, r.Spec.Impact.Name, r.Spec.Impact.Label = "", "node-1", "rack=1"
 		}, field.ErrorTypeForbidden, "spec.impact.label"),
-		Entry("a node that is not a node name", func(r *apiserver.IncidentReport) { r.Spec.Impact.Node = "Node_1" },
+		Entry("a node that is not a node name", func(r *v1alpha1.IncidentReport) { r.Spec.Impact.Node = "Node_1" },
 			field.ErrorTypeInvalid, "spec.impact.node"),
 
-		Entry("a step with no scope", func(r *apiserver.IncidentReport) { r.Spec.RecoveryLadder[1].Scope = "" },
+		Entry("a step with no scope", func(r *v1alpha1.IncidentReport) { r.Spec.RecoveryLadder[1].Scope = "" },
 			field.ErrorTypeRequired, "spec.recoveryLadder[1].scope"),
-		Entry("a step with a scope that the gRPC API does not have", func(r *apiserver.IncidentReport) {
+		Entry("a step with a scope that the gRPC API does not have", func(r *v1alpha1.IncidentReport) {
 			r.Spec.RecoveryLadder[1].Scope = "CLUSTER"
 		}, field.ErrorTypeNotSupported, "spec.recoveryLadder[1].scope"),
-		Entry("a step with no action", func(r *apiserver.IncidentReport) {
+		Entry("a step with no action", func(r *v1alpha1.IncidentReport) {
 			r.Spec.RecoveryLadder[0].SuggestedAction = ""
 		}, field.ErrorTypeRequired, "spec.recoveryLadder[0].suggestedAction"),
-		Entry("a validation test with no name", func(r *apiserver.IncidentReport) {
+		Entry("a validation test with no name", func(r *v1alpha1.IncidentReport) {
 			r.Spec.ValidationTests = []string{""}
 		}, field.ErrorTypeRequired, "spec.validationTests[0]"),
 
-		Entry("a measurement that is not a JSON object", func(r *apiserver.IncidentReport) {
+		Entry("a measurement that is not a JSON object", func(r *v1alpha1.IncidentReport) {
 			r.Spec.Measurements["xid"] = runtime.RawExtension{Raw: []byte(`48`)}
 		}, field.ErrorTypeInvalid, "spec.measurements[xid]"),
-		Entry("a measurement that is null", func(r *apiserver.IncidentReport) {
+		Entry("a measurement that is null", func(r *v1alpha1.IncidentReport) {
 			r.Spec.Measurements["xid"] = runtime.RawExtension{}
 		}, field.ErrorTypeInvalid, "spec.measurements[xid]"),
-		Entry("a measurement with no @type", func(r *apiserver.IncidentReport) {
+		Entry("a measurement with no @type", func(r *v1alpha1.IncidentReport) {
 			r.Spec.Measurements["xid"] = runtime.RawExtension{Raw: []byte(`{"value":"48"}`)}
 		}, field.ErrorTypeRequired, "spec.measurements[xid].@type"),
-		Entry("a measurement with a @type that is not a string", func(r *apiserver.IncidentReport) {
+		Entry("a measurement with a @type that is not a string", func(r *v1alpha1.IncidentReport) {
 			r.Spec.Measurements["xid"] = runtime.RawExtension{Raw: []byte(`{"@type":5,"value":"48"}`)}
 		}, field.ErrorTypeRequired, "spec.measurements[xid].@type"),
-		Entry("a measurement with an empty key", func(r *apiserver.IncidentReport) {
+		Entry("a measurement with an empty key", func(r *v1alpha1.IncidentReport) {
 			r.Spec.Measurements[""] = measurement(1)
 		}, field.ErrorTypeInvalid, "spec.measurements"),
 
-		Entry("an agent that is too long", func(r *apiserver.IncidentReport) { r.Spec.Agent = long(MaxNameLength + 1) },
+		Entry("an agent that is too long", func(r *v1alpha1.IncidentReport) { r.Spec.Agent = long(MaxNameLength + 1) },
 			field.ErrorTypeTooLong, "spec.agent"),
-		Entry("a reason that is too long", func(r *apiserver.IncidentReport) {
+		Entry("a reason that is too long", func(r *v1alpha1.IncidentReport) {
 			r.Spec.Reason = long(MaxReasonLength + 1)
 		}, field.ErrorTypeTooLong, "spec.reason"),
-		Entry("a component kind that is too long", func(r *apiserver.IncidentReport) {
+		Entry("a component kind that is too long", func(r *v1alpha1.IncidentReport) {
 			r.Spec.Impact.ComponentKind = long(MaxTokenLength + 1)
 		}, field.ErrorTypeTooLong, "spec.impact.componentKind"),
-		Entry("an ID that is too long", func(r *apiserver.IncidentReport) { r.Spec.Impact.ID = long(MaxNameLength + 1) },
+		Entry("an ID that is too long", func(r *v1alpha1.IncidentReport) { r.Spec.Impact.ID = long(MaxNameLength + 1) },
 			field.ErrorTypeTooLong, "spec.impact.id"),
-		Entry("a name that is too long", func(r *apiserver.IncidentReport) {
+		Entry("a name that is too long", func(r *v1alpha1.IncidentReport) {
 			r.Spec.Impact.ID, r.Spec.Impact.Name = "", long(MaxNameLength+1)
 		}, field.ErrorTypeTooLong, "spec.impact.name"),
-		Entry("a label that is too long", func(r *apiserver.IncidentReport) {
+		Entry("a label that is too long", func(r *v1alpha1.IncidentReport) {
 			r.Spec.Impact.ID, r.Spec.Impact.Label = "", long(MaxLabelLength+1)
 		}, field.ErrorTypeTooLong, "spec.impact.label"),
-		Entry("a node that is too long", func(r *apiserver.IncidentReport) {
+		Entry("a node that is too long", func(r *v1alpha1.IncidentReport) {
 			r.Spec.Impact.Node = long(MaxNameLength + 1)
 		}, field.ErrorTypeInvalid, "spec.impact.node"),
-		Entry("an action that is too long", func(r *apiserver.IncidentReport) {
+		Entry("an action that is too long", func(r *v1alpha1.IncidentReport) {
 			r.Spec.RecoveryLadder[0].SuggestedAction = long(MaxTokenLength + 1)
 		}, field.ErrorTypeTooLong, "spec.recoveryLadder[0].suggestedAction"),
-		Entry("a test name that is too long", func(r *apiserver.IncidentReport) {
+		Entry("a test name that is too long", func(r *v1alpha1.IncidentReport) {
 			r.Spec.ValidationTests = []string{long(MaxNameLength + 1)}
 		}, field.ErrorTypeTooLong, "spec.validationTests[0]"),
-		Entry("a key of a measurement that is too long", func(r *apiserver.IncidentReport) {
+		Entry("a key of a measurement that is too long", func(r *v1alpha1.IncidentReport) {
 			r.Spec.Measurements[long(MaxTokenLength+1)] = measurement(1)
 		}, field.ErrorTypeInvalid, "spec.measurements"),
-		Entry("a measurement that is too large", func(r *apiserver.IncidentReport) {
+		Entry("a measurement that is too large", func(r *v1alpha1.IncidentReport) {
 			r.Spec.Measurements["message"] = runtime.RawExtension{
 				Raw: []byte(`{"@type":"type.googleapis.com/google.protobuf.StringValue","value":"` +
 					long(MaxMeasurementBytes) + `"}`)}
 		}, field.ErrorTypeTooLong, "spec.measurements[message]"),
 
-		Entry("too many steps", func(r *apiserver.IncidentReport) {
-			r.Spec.RecoveryLadder = slices.Repeat([]apiserver.RecoveryStep{{Scope: apiserver.ScopeNode,
+		Entry("too many steps", func(r *v1alpha1.IncidentReport) {
+			r.Spec.RecoveryLadder = slices.Repeat([]v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode,
 				SuggestedAction: "REBOOT"}}, MaxSteps+1)
 		}, field.ErrorTypeTooMany, "spec.recoveryLadder"),
-		Entry("too many validation tests", func(r *apiserver.IncidentReport) {
+		Entry("too many validation tests", func(r *v1alpha1.IncidentReport) {
 			r.Spec.ValidationTests = slices.Repeat([]string{"dcgm-diag"}, MaxTests+1)
 		}, field.ErrorTypeTooMany, "spec.validationTests"),
-		Entry("too many measurements", func(r *apiserver.IncidentReport) {
+		Entry("too many measurements", func(r *v1alpha1.IncidentReport) {
 			for i := range MaxMeasurements {
 				r.Spec.Measurements[fmt.Sprint(i)] = measurement(i)
 			}

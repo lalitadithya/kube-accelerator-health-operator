@@ -157,16 +157,6 @@ func apiServiceCondition(ctx context.Context, conditionType string) (map[string]
 	return nil, nil
 }
 
-// waitForAvailableAPIService waits until the kube-apiserver reaches the apiserver: the condition Available of its
-// APIService is True.
-func waitForAvailableAPIService(ctx context.Context) {
-	GinkgoHelper()
-
-	Eventually(ctx, func() (map[string]any, error) {
-		return apiServiceCondition(ctx, "Available")
-	}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(HaveKeyWithValue("status", "True"))
-}
-
 // getRaw sends a GET of path to the kube-apiserver with the Accept header, and returns the body. A label selector that
 // is not empty selects the items of a list.
 func getRaw(ctx context.Context, path, accept, labelSelector string) ([]byte, error) {

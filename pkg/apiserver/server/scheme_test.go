@@ -67,9 +67,10 @@ var _ = Describe("The scheme of the apiserver", func() {
 					"a change of the deep copy changed the original")
 			}
 		},
+		// The internal version and v1alpha1 of each kind are one Go type. A report uses the type of v1alpha1, and an
+		// Incident uses the type of the CRD.
 		Entry("IncidentReport", "IncidentReport"),
 		Entry("IncidentReportList", "IncidentReportList"),
-		// The internal version and v1alpha1 of an Incident are one Go type: the type of the CRD.
 		Entry("Incident", "Incident"),
 		Entry("IncidentList", "IncidentList"),
 	)

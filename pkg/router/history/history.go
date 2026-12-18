@@ -21,7 +21,6 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver"
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/validation"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
@@ -31,8 +30,8 @@ import (
 // cacheTTL is the time for which the cache keeps the hash of a report that
 // the apiserver has. A copy of the report after that time goes to the apiserver
 // again, which replies AlreadyExists. Thus the apiserver gets the reports of
-// open failures again after a restart empties its store, or after it deletes
-// old reports. A hit does not make the time longer.
+// open failures again when a new pod of it starts with an empty store. The
+// apiserver never deletes a report. A hit does not make the time longer.
 const cacheTTL = 10 * time.Minute
 
 // summaryInterval is the time between two summaries of the counts in the log.
@@ -71,7 +70,9 @@ const (
 	sent outcome = iota
 	// heartbeat is a report that the apiserver has: AlreadyExists.
 	heartbeat
-	// collision is a report with the name of another report: Conflict.
+	// collision is a report with the name of another report: Conflict. The
+	// history drops the report, and counts it. A fresh install rarely holds
+	// enough reports for a collision: see v1alpha1.NameLength.
 	collision
 	// cached is a report that the replica sent recently. It is not sent
 	// again.
@@ -218,14 +219,7 @@ func newEntry(node string, incident *incidentv1.Incident) (entry, error) {
 	}
 
 	report := &v1alpha1.IncidentReport{Spec: spec}
-
-	// The validation of the apiserver reads the internal version.
-	internal := &apiserver.IncidentReport{}
-	if err := v1alpha1.Convert_v1alpha1_IncidentReport_To_apiserver_IncidentReport(report, internal, nil); err != nil {
-		return entry{}, err
-	}
-
-	if errs := validation.ValidateIncidentReport(internal); len(errs) > 0 {
+	if errs := validation.ValidateIncidentReport(report); len(errs) > 0 {
 		return entry{}, errs.ToAggregate()
 	}
 

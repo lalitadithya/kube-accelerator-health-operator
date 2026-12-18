@@ -35,3 +35,6 @@ go.work.sum
 
 # The code-climate report of golangci-lint
 code-quality-report.json
+
+# The password and the key file of the MongoDB of the development environment
+/test/mongodb/.secrets/

@@ -25,33 +25,29 @@ func requestContext() context.Context {
 }
 
 // newReport returns a report of a failure of the node, as a writer sends it: a spec, and no metadata.
-func newReport(node string) *apiserver.IncidentReport {
-	return &apiserver.IncidentReport{Spec: nodeFailure("", node, 0).Spec}
+func newReport(node string) *v1alpha1.IncidentReport {
+	return &v1alpha1.IncidentReport{Spec: nodeFailure("", node, 0).Spec}
 }
 
-// hashOf returns the hash of the spec of report, in the version v1alpha1.
-func hashOf(report *apiserver.IncidentReport) string {
+// hashOf returns the hash of the spec of report.
+func hashOf(report *v1alpha1.IncidentReport) string {
 	GinkgoHelper()
 
-	spec := &v1alpha1.IncidentReportSpec{}
-	Expect(v1alpha1.Convert_apiserver_IncidentReportSpec_To_v1alpha1_IncidentReportSpec(&report.Spec, spec,
-		nil)).To(Succeed())
-
-	hash, err := v1alpha1.Hash(spec)
+	hash, err := v1alpha1.Hash(&report.Spec)
 	Expect(err).NotTo(HaveOccurred())
 
 	return hash
 }
 
 // create creates report in storage with the options, and returns the report that the storage returns.
-func create(storage *REST, report *apiserver.IncidentReport, opts *metav1.CreateOptions) (*apiserver.IncidentReport,
+func create(storage *REST, report *v1alpha1.IncidentReport, opts *metav1.CreateOptions) (*v1alpha1.IncidentReport,
 	error) {
 	created, err := storage.Create(requestContext(), report, rest.ValidateAllObjectFunc, opts)
 	if err != nil {
 		return nil, err
 	}
 
-	return created.(*apiserver.IncidentReport), nil
+	return created.(*v1alpha1.IncidentReport), nil
 }
 
 // expectNoReport checks that storage has no report, and that its store has written nothing.
@@ -67,10 +63,10 @@ func expectNoReport(storage *REST) {
 // collision returns two new reports with different specs and the same name. A name has 7 hexadecimal characters, so
 // about 20,000 specs give two specs with the same name. The search reads the same specs each time, so it finds the
 // same two reports, in less than a second.
-func collision() (first, second *apiserver.IncidentReport) {
+func collision() (first, second *v1alpha1.IncidentReport) {
 	GinkgoHelper()
 
-	names := map[string]*apiserver.IncidentReport{}
+	names := map[string]*v1alpha1.IncidentReport{}
 
 	for i := range 1_000_000 {
 		report := newReport("node-1")
@@ -102,7 +98,8 @@ var _ = Describe("A create of an IncidentReport", func() {
 		Expect(created.Name).To(Equal(hash[:v1alpha1.NameLength]))
 		Expect(created.Annotations).To(HaveKeyWithValue(v1alpha1.HashAnnotation, hash))
 		Expect(created.UID).NotTo(BeEmpty())
-		Expect(created.CreationTimestamp.Time).To(Equal(now))
+		// The storage keeps JSON, so a time comes back in the local time zone.
+		Expect(created.CreationTimestamp.Time).To(BeTemporally("==", now))
 		Expect(created.ResourceVersion).To(Equal("2"))
 
 		got, err := storage.Get(requestContext(), created.Name, &metav1.GetOptions{})
@@ -179,7 +176,7 @@ var _ = Describe("A create of an IncidentReport", func() {
 		Expect(list).To(HaveField("ResourceVersion", "2"), "the revision moved")
 		Expect(list).To(HaveField("Items", ConsistOf(And(
 			HaveField("UID", created.UID),
-			HaveField("Spec.StartTime", first.Spec.StartTime)))))
+			HaveField("Spec.StartTime.Time", BeTemporally("==", first.Spec.StartTime.Time))))))
 	})
 
 	It("refuses a report whose name collides with the name of a stored report: the reply is Conflict", func() {
@@ -225,7 +222,7 @@ var _ = Describe("A create of an IncidentReport", func() {
 	})
 
 	It("refuses an object that is not a report", func() {
-		_, err := newStorage().Create(requestContext(), &apiserver.IncidentReportList{}, rest.ValidateAllObjectFunc,
+		_, err := newStorage().Create(requestContext(), &v1alpha1.IncidentReportList{}, rest.ValidateAllObjectFunc,
 			&metav1.CreateOptions{})
 		Expect(apierrors.IsBadRequest(err)).To(BeTrue(), "%v", err)
 	})

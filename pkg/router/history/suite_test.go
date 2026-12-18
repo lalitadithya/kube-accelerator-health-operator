@@ -7,10 +7,8 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"k8s.io/client-go/rest"
-	"k8s.io/utils/clock"
 
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/store"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
@@ -26,8 +24,8 @@ var (
 	// env is the API server that the apiserver delegates to.
 	env *testenv.Environment
 
-	// reports is the store of the apiserver. The specs read the reports in it.
-	reports *store.Memory
+	// reports reads the reports of the apiserver through its API.
+	reports *apiservertesting.Reports
 
 	// writer is the client configuration of the apiserver for the user of the router. The user has a binding to the
 	// ClusterRole of the writers, as the service account of the router has in the chart.
@@ -49,12 +47,13 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	kubeconfig, err := apiservertesting.AddServerUser(ctx, env, certDir)
 	Expect(err).NotTo(HaveOccurred())
 
-	reports = store.NewMemory()
-
-	testServer, err := apiservertesting.StartTestServer(ctx, kubeconfig, certDir, reports, clock.RealClock{})
+	testServer, err := apiservertesting.StartTestServer(ctx, kubeconfig, certDir, apiservertesting.Options{})
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(testServer.Stop)
 
 	writer, err = testServer.WriterConfig(ctx, env, "router")
+	Expect(err).NotTo(HaveOccurred())
+
+	reports, err = testServer.Reports(ctx, env, "router-reports-reader")
 	Expect(err).NotTo(HaveOccurred())
 })

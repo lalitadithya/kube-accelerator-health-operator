@@ -39,12 +39,14 @@ requests of this group to the apiserver, as an APIService tells it. Thus
 "kubectl get incidentreports" works.
 
 The apiserver authenticates and authorizes each request with the kube-apiserver.
-It keeps the IncidentReports in memory. The name of a report is the hash of its
-spec, so a heartbeat of a stored report writes nothing. The API serves create,
-get and list, with no watch, no update and no delete.
+It keeps the IncidentReports in the SQLite file of --sqlite-path. The name of a
+report is the hash of its spec, so a heartbeat of a stored report writes
+nothing. The API serves create, get and list, with no watch, no update and no
+delete.
 
 With --serve-incidents, it also serves the Incidents of the pipeline in its
-group, from memory, with the semantics of their CRD.`,
+group, with the semantics of their CRD. It keeps them in the MongoDB of
+--mongodb-uri-file.`,
 
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -115,7 +117,7 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 	klog.InfoS("Golang settings", "GOGC", os.Getenv("GOGC"), "GOMAXPROCS", os.Getenv("GOMAXPROCS"),
 		"GOTRACEBACK", os.Getenv("GOTRACEBACK"))
 
-	config, err := NewConfig(opts)
+	config, err := NewConfig(ctx, opts)
 	if err != nil {
 		return err
 	}

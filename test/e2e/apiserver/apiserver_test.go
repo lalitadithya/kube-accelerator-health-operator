@@ -13,11 +13,14 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/restmapper"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	apiserverv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
@@ -43,7 +46,8 @@ var _ = Describe("The apiserver, through the kube-apiserver", func() {
 	})
 
 	// kubectl api-resources reads the preferred resources.
-	It("is in the discovery of the kube-apiserver: incidentreports, in its own API group", func() {
+	It("is in the discovery of the kube-apiserver: incidentreports, and the incidents when it serves them, in its own "+
+		"API group", func() {
 		resources, err := f.Clientset.Discovery().ServerPreferredResources()
 		if err != nil {
 			// Another aggregated API of the cluster can fail. The discovery of the apiserver must not.
@@ -52,16 +56,51 @@ var _ = Describe("The apiserver, through the kube-apiserver", func() {
 			Expect(failed.Groups).NotTo(HaveKey(apiserverv1alpha1.SchemeGroupVersion))
 		}
 
+		served := []any{And(
+			HaveField("Name", "incidentreports"),
+			HaveField("SingularName", "incidentreport"),
+			HaveField("Namespaced", false),
+			HaveField("Kind", "IncidentReport"),
+			HaveField("Verbs", ConsistOf("create", "get", "list")),
+			HaveField("ShortNames", ConsistOf("ir")))}
+
+		// The Incidents of the apiserver have the verbs of a CRD, and no short name, as the CRD.
+		if f.IncidentsFromAPIServer {
+			served = append(served, And(
+				HaveField("Name", "incidents"),
+				HaveField("SingularName", "incident"),
+				HaveField("Namespaced", false),
+				HaveField("Kind", "Incident"),
+				HaveField("Verbs", ConsistOf("create", "delete", "deletecollection", "get", "list", "patch", "update",
+					"watch")),
+				HaveField("ShortNames", BeEmpty())))
+		}
+
 		Expect(resources).To(ContainElement(And(
 			HaveField("GroupVersion", apiserverv1alpha1.SchemeGroupVersion.String()),
-			HaveField("APIResources", ConsistOf(And(
-				HaveField("Name", "incidentreports"),
-				HaveField("SingularName", "incidentreport"),
-				HaveField("Namespaced", false),
-				HaveField("Kind", "IncidentReport"),
-				HaveField("Verbs", ConsistOf("create", "get", "list")),
-				HaveField("ShortNames", ConsistOf("ir"))))))))
+			HaveField("APIResources", ConsistOf(served...)))))
 	})
+
+	// kubectl finds the group of a resource name with the RESTMapper of client-go: the first group of discovery that
+	// has the name. The APIService has a priority above the CRD groups when the apiserver serves the Incidents.
+	It("resolves incidents to the group of the mode, as kubectl does: the apiserver when it serves them, else the CRD",
+		func() {
+			groupResources, err := restmapper.GetAPIGroupResources(f.Clientset.Discovery())
+			if err != nil {
+				Expect(groupResources).NotTo(BeEmpty(), "%v", err)
+			}
+
+			resource, err := restmapper.NewDiscoveryRESTMapper(groupResources).ResourceFor(
+				schema.GroupVersionResource{Resource: "incidents"})
+			Expect(err).NotTo(HaveOccurred())
+
+			group := v1alpha1.GroupVersion.Group
+			if f.IncidentsFromAPIServer {
+				group = apiserverv1alpha1.SchemeGroupVersion.Group
+			}
+
+			Expect(resource.Group).To(Equal(group))
+		})
 
 	// Other specs create reports, and the apiserver keeps them while its pod runs. A label that no report has selects
 	// no report.

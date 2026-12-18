@@ -8,12 +8,15 @@ import (
 	"fmt"
 )
 
-// NameLength is the length of the name of an IncidentReport: the first
-// hexadecimal characters of the hash of its spec, as the short hash of a
-// commit in git. The apiserver deletes old reports, so it keeps few of them, and
-// 7 characters are sufficient. Unlike git, the apiserver never makes a name
-// longer to make it unique: then the name of a report would depend on the
-// reports before it.
+// NameLength is the length of the name of an IncidentReport. The name is the
+// first hexadecimal characters of the hash of its spec, as the short hash of a
+// commit in git. Unlike git, the apiserver never makes a name longer, because
+// then a name depends on the reports before it.
+//
+// The apiserver never deletes a report. A prototype is installed fresh each
+// time, so it rarely holds enough reports for a collision: the first is
+// expected near 20,000. A collision returns Conflict, and the router drops
+// that report from the history and counts it in the log.
 const NameLength = 7
 
 // HashAnnotation is the annotation that holds the full hash of the spec of an

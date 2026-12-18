@@ -4,6 +4,9 @@
 // The apiserver delegates its authentication and its authorization to the API
 // server of envtest, with the rights that the chart gives to it. envtest has
 // no aggregator, so the clients send their requests to the apiserver directly.
+// A test server keeps the reports in a SQLite file in a new temporary folder.
+// It keeps the Incidents of --serve-incidents in a new database of the
+// MongoDB of the tests.
 package testing
 
 import (
@@ -32,7 +35,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/store"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb/mongodbtest"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
@@ -125,17 +128,32 @@ type TestServer struct {
 
 	stop context.CancelFunc
 	done chan error
+
+	// dir is the temporary folder of the files of the apiserver. Stop removes
+	// it.
+	dir string
+}
+
+// Options are the options of a TestServer that are not flags of the command.
+type Options struct {
+	// Clock gives the creation time of a report, and its age in the table of
+	// kubectl. A nil Clock is the real clock.
+	Clock clock.PassiveClock
+
+	// MongoDB is the replica set of the Incidents of --serve-incidents. The
+	// apiserver keeps them in a new database of it. It can be nil without
+	// --serve-incidents.
+	MongoDB *mongodbtest.Server
 }
 
 // StartTestServer starts an apiserver on a free port of 127.0.0.1, with the
 // options of the command and its flags in customFlags. The apiserver
 // authenticates and authorizes its clients with the API server of
 // kubeconfig. It makes its self-signed certificate in certDir, or uses the
-// certificate there. It serves the reports of the store, and the clock gives
-// the creation time of a report. The apiserver runs until Stop, also after
-// ctx ends.
+// certificate there. With no --sqlite-path in customFlags, the reports are in
+// a new SQLite file. The apiserver runs until Stop, also after ctx ends.
 // Kubernetes: cmd/kube-apiserver/app/testing/testserver.go: StartTestServer
-func StartTestServer(ctx context.Context, kubeconfig, certDir string, reports store.Store, c clock.PassiveClock,
+func StartTestServer(ctx context.Context, kubeconfig, certDir string, testOptions Options,
 	customFlags ...string) (*TestServer, error) {
 	opts := options.NewServerRunOptions()
 
@@ -148,11 +166,20 @@ func StartTestServer(ctx context.Context, kubeconfig, certDir string, reports st
 		return nil, err
 	}
 
+	dir, err := os.MkdirTemp("", "apiserver-")
+	if err != nil {
+		return nil, err
+	}
+
+	if err := useFiles(opts, dir, testOptions.MongoDB); err != nil {
+		return nil, errors.Join(err, os.RemoveAll(dir))
+	}
+
 	var listenConfig net.ListenConfig
 
 	listener, err := listenConfig.Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, os.RemoveAll(dir))
 	}
 
 	opts.RecommendedOptions.SecureServing.Listener = listener
@@ -161,14 +188,16 @@ func StartTestServer(ctx context.Context, kubeconfig, certDir string, reports st
 	opts.RecommendedOptions.Authentication.RemoteKubeConfigFile = kubeconfig
 	opts.RecommendedOptions.Authorization.RemoteKubeConfigFile = kubeconfig
 
-	server, err := newServer(ctx, opts, reports, c)
+	server, err := newServer(ctx, opts, testOptions)
 	if err != nil {
-		return nil, errors.Join(err, listener.Close())
+		return nil, errors.Join(err, listener.Close(), os.RemoveAll(dir))
 	}
 
 	ca, err := os.ReadFile(filepath.Clean(filepath.Join(certDir, "apiserver.crt")))
 	if err != nil {
-		return nil, errors.Join(err, listener.Close())
+		server.Destroy()
+
+		return nil, errors.Join(err, listener.Close(), os.RemoveAll(dir))
 	}
 
 	runCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
@@ -176,12 +205,30 @@ func StartTestServer(ctx context.Context, kubeconfig, certDir string, reports st
 
 	go func() { done <- server.PrepareRun().RunWithContext(runCtx) }()
 
-	return &TestServer{URL: "https://" + listener.Addr().String(), CA: ca, stop: stop, done: done}, nil
+	return &TestServer{URL: "https://" + listener.Addr().String(), CA: ca, stop: stop, done: done, dir: dir}, nil
+}
+
+// useFiles puts the files of the apiserver in dir. They are the SQLite file
+// of the reports when no flag names one, and the connection string of the
+// replica set. With a replica set, the Incidents are in a new database of it.
+func useFiles(opts *options.ServerRunOptions, dir string, replicaSet *mongodbtest.Server) error {
+	if opts.SQLitePath == "" {
+		opts.SQLitePath = filepath.Join(dir, "incidentreports.db")
+	}
+
+	if replicaSet == nil {
+		return nil
+	}
+
+	opts.MongoDBURIFile = filepath.Join(dir, "mongodb-uri")
+	opts.MongoDBDatabase = replicaSet.NewDatabase()
+
+	return os.WriteFile(opts.MongoDBURIFile, []byte(replicaSet.URI), 0o600)
 }
 
 // newServer completes and checks the options, and returns the server of the
-// apiserver with the reports and the clock.
-func newServer(ctx context.Context, opts *options.ServerRunOptions, reports store.Store, c clock.PassiveClock) (
+// apiserver with the options of the test server.
+func newServer(ctx context.Context, opts *options.ServerRunOptions, testOptions Options) (
 	*genericapiserver.GenericAPIServer, error) {
 	completed, err := opts.Complete(ctx)
 	if err != nil {
@@ -192,25 +239,26 @@ func newServer(ctx context.Context, opts *options.ServerRunOptions, reports stor
 		return nil, utilerrors.NewAggregate(errs)
 	}
 
-	config, err := app.NewConfig(completed)
+	config, err := app.NewConfig(ctx, completed)
 	if err != nil {
 		return nil, err
 	}
 
-	config.ExtraConfig.Store = reports
-	config.ExtraConfig.Clock = c
+	if testOptions.Clock != nil {
+		config.ExtraConfig.Clock = testOptions.Clock
+	}
 
 	return config.Complete().New()
 }
 
 // Stop stops the apiserver, waits up to one minute for its end, and returns the
-// error of its run.
+// error of its run. Then it removes the files of the apiserver.
 func (s *TestServer) Stop() error {
 	s.stop()
 
 	select {
 	case err := <-s.done:
-		return err
+		return errors.Join(err, os.RemoveAll(s.dir))
 	case <-time.After(time.Minute):
 		return errors.New("the apiserver did not stop within one minute")
 	}

@@ -22,13 +22,11 @@ crds: ## Generate the CRDs of the API types in apis/ into the crds folder of the
 
 # The apiserver serves the IncidentReports as an aggregated API server, as the
 # sample-apiserver of Kubernetes does. Its types in apis/apiserver have no CRD.
-# "make deepcopy" makes their deepcopy functions. The generators of
-# code-generator and kube-openapi make the other code, as kube_codegen.sh of
-# code-generator does. KUBE_OPENAPI_VERSION is the version in go.mod.
-CODE_GENERATOR_VERSION ?= v0.37.4
+# "make deepcopy" makes their deepcopy functions. The Go types of v1alpha1 are
+# also the internal version, so the API has no conversions and no defaults.
+# openapi-gen of kube-openapi makes the OpenAPI definitions, as kube_codegen.sh
+# of code-generator does. KUBE_OPENAPI_VERSION is the version in go.mod.
 KUBE_OPENAPI_VERSION ?= v0.0.0-20260721132016-d427ff9ee9ad
-CONVERSION_GEN ?= go run k8s.io/code-generator/cmd/conversion-gen@$(CODE_GENERATOR_VERSION)
-DEFAULTER_GEN ?= go run k8s.io/code-generator/cmd/defaulter-gen@$(CODE_GENERATOR_VERSION)
 OPENAPI_GEN ?= go run k8s.io/kube-openapi/cmd/openapi-gen@$(KUBE_OPENAPI_VERSION)
 
 # The versions of the API of the apiserver that clients use.
@@ -41,15 +39,9 @@ PIPELINE_API_VERSIONS = $(MODULE)/apis/v1alpha1
 OPENAPI_BASE_PKGS := k8s.io/apimachinery/pkg/apis/meta/v1 k8s.io/apimachinery/pkg/runtime \
 	k8s.io/apimachinery/pkg/version k8s.io/apimachinery/pkg/api/resource
 
-.PHONY: apiserver-gen conversions defaults openapi
+.PHONY: apiserver-gen openapi
 
-apiserver-gen: deepcopy conversions defaults openapi ## Generate the deepcopy functions, conversions, defaults and OpenAPI definitions of the API of the apiserver
-
-conversions: ## Generate the conversions between the internal and the served versions of the API of the apiserver
-	$(CONVERSION_GEN) --go-header-file /dev/null --output-file zz_generated.conversion.go $(APISERVER_API_VERSIONS)
-
-defaults: ## Generate the defaulters of the served versions of the API of the apiserver
-	$(DEFAULTER_GEN) --go-header-file /dev/null --output-file zz_generated.defaults.go $(APISERVER_API_VERSIONS)
+apiserver-gen: deepcopy openapi ## Generate the deepcopy functions and the OpenAPI definitions of the API of the apiserver
 
 # The API linter of openapi-gen reports known violations of the types of
 # apimachinery. The target fails when it reports a type of this repository,
@@ -71,22 +63,41 @@ SETUP_ENVTEST_VERSION ?= v0.25.3
 ENVTEST_K8S_VERSION ?= 1.37.0
 SETUP_ENVTEST ?= go run sigs.k8s.io/controller-runtime/tools/setup-envtest@$(SETUP_ENVTEST_VERSION)
 
-.PHONY: test coverage
+# The tests that need MongoDB use the replica set of MONGODB_URI: the tests of
+# the storage layer, and of the apiserver with --serve-incidents. Without it,
+# each of these suites runs a container of MongoDB with docker, with this
+# label, and stops it at its end. The server is under the SSPL, so the chart
+# never includes it.
+MONGODB_TEST_LABEL := kube-accelerator-health-operator.test=mongodb
 
-test: ## Run the tests against the API server of envtest
-	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" go test ./...
+# The specs with the Ginkgo label benchmark measure, and check almost nothing.
+# The tests leave them out, and the target benchmark runs them.
+NO_BENCHMARK := -args -ginkgo.label-filter='!benchmark'
+
+.PHONY: test benchmark coverage mongodb-test-clean
+
+test: ## Run the tests against the API server of envtest, and the tests that need MongoDB against containers of MongoDB
+	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" go test ./... $(NO_BENCHMARK)
+
+benchmark: ## Run the benchmark of the MongoDB driver against a container of MongoDB, and print the writes per second
+	go test -count=1 -v ./pkg/apiserver/storage/mongodb/ -args -ginkgo.label-filter=benchmark -ginkgo.v
+
+mongodb-test-clean: ## Remove the containers of MongoDB that a killed test run left, and no other container
+	docker ps --all --quiet --filter "label=$(MONGODB_TEST_LABEL)" | xargs --no-run-if-empty docker rm --force
 
 # The coverage counts each statement of the module that any test runs, also
 # from the tests of another package. The report does not include the generated
 # code: the deepcopy functions and the Go code of the proto. It also does not
-# include the code that only the tests use: pkg/testenv and test/.
+# include the code that only the tests use. That code is pkg/testenv, test/,
+# the test harness of MongoDB and the test server of the apiserver.
 MODULE := $(shell go list -m)
 COVERAGE_PROFILE ?= coverage.out
+TEST_ONLY_PKGS := pkg/testenv|test|pkg/apiserver/storage/mongodb/mongodbtest|cmd/apiserver/app/testing
 
 coverage: ## Run the tests, print the coverage of each package and the total, and write coverage.html
 	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" \
-		go test ./... -coverpkg=./... -coverprofile=coverage.all.out
-	grep -vE 'zz_generated\.deepcopy\.go|\.pb\.go|$(MODULE)/(pkg/testenv|test)/' coverage.all.out > $(COVERAGE_PROFILE)
+		go test ./... -coverpkg=./... -coverprofile=coverage.all.out $(NO_BENCHMARK)
+	grep -vE 'zz_generated\.deepcopy\.go|\.pb\.go|$(MODULE)/($(TEST_ONLY_PKGS))/' coverage.all.out > $(COVERAGE_PROFILE)
 	@awk -F'[:, ]' -v module="$(MODULE)/" ' \
 		NR > 1 { block = $$1 ":" $$2 "," $$3; stmts[block] = $$4; pkg[block] = $$1; if ($$5 > 0) hit[block] = 1 } \
 		END { \

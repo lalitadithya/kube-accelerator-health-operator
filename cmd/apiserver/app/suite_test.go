@@ -4,6 +4,8 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -17,22 +19,20 @@ import (
 	testingclock "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver"
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/store"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb/mongodbtest"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
-// TestAPIServer runs the apiserver in process against the API server of envtest. The apiserver authenticates and
-// authorizes its clients with that API server, with the rights that the chart gives it. The specs send their requests
-// to the apiserver directly: envtest has no aggregator. The end-to-end tests in test/e2e/apiserver send them through
-// the kube-apiserver.
+// TestAPIServer runs the apiserver in process against envtest. The apiserver authenticates and authorizes its clients
+// with envtest, with the rights of the chart. The specs send their requests to the apiserver directly, because envtest
+// has no aggregator.
 //
-// The suite runs three apiservers, with the options of the command (cmd/apiserver/app/testing). The specs of get and
-// list read an apiserver with two reports. The specs of create write to a second apiserver, so that the reports of the
-// first apiserver do not change. The third apiserver serves the Incidents too (--serve-incidents).
+// The suite runs three apiservers with the options of the command. The specs of get and list read an apiserver with
+// two reports in a SQLite file. The specs of create write to a second apiserver with its own SQLite file, so the first
+// keeps its reports. The third also serves the Incidents (--serve-incidents), from MongoDB through the watch cache.
 func TestAPIServer(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "API Server Suite")
@@ -66,8 +66,8 @@ var (
 	// reader is viewerUser.
 	writer, reader *rest.Config
 
-	// incidentsServer is the apiserver that serves the Incidents, and incidentsAdmin is its client configuration for a
-	// user in the group system:masters.
+	// incidentsServer is the apiserver that serves the Incidents through the watch cache, and incidentsAdmin is its
+	// client configuration for a user in the group system:masters.
 	incidentsServer *apiservertesting.TestServer
 	incidentsAdmin  *rest.Config
 
@@ -76,19 +76,19 @@ var (
 )
 
 // nodeReport is a report of a failure of a node, with every field of the spec.
-var nodeReport = &apiserver.IncidentReport{
+var nodeReport = &v1alpha1.IncidentReport{
 	ObjectMeta: metav1.ObjectMeta{
 		Name:              "report-node",
 		UID:               types.UID("6b1d4e3c-0001-4c6a-9d7e-8f2a1b3c4d5e"),
 		Labels:            map[string]string{"example.com/pool": "training"},
 		CreationTimestamp: metav1.NewTime(now.Add(-5 * time.Minute)),
 	},
-	Spec: apiserver.IncidentReportSpec{
-		Impact:         apiserver.Impact{Scope: apiserver.ScopeNode, ComponentKind: "node", Name: "node-1", Node: "node-1"},
+	Spec: v1alpha1.IncidentReportSpec{
+		Impact:         v1alpha1.Impact{Scope: v1alpha1.ScopeNode, ComponentKind: "node", Name: "node-1", Node: "node-1"},
 		Agent:          "health-check",
 		Reason:         "DeviceFellOffBus",
-		Status:         apiserver.IncidentStatusCritical,
-		RecoveryLadder: []apiserver.RecoveryStep{{Scope: apiserver.ScopeNode, SuggestedAction: "REBOOT"}},
+		Status:         v1alpha1.IncidentStatusCritical,
+		RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, SuggestedAction: "REBOOT"}},
 		Measurements: map[string]runtime.RawExtension{
 			"xid": {Raw: []byte(`{"@type":"type.googleapis.com/google.protobuf.Int64Value","value":"79"}`)},
 		},
@@ -98,18 +98,18 @@ var nodeReport = &apiserver.IncidentReport{
 }
 
 // gpuReport is a report of a failure of a GPU.
-var gpuReport = &apiserver.IncidentReport{
+var gpuReport = &v1alpha1.IncidentReport{
 	ObjectMeta: metav1.ObjectMeta{
 		Name:              "report-gpu",
 		Labels:            map[string]string{"example.com/pool": "inference"},
 		CreationTimestamp: metav1.NewTime(now.Add(-3 * time.Hour)),
 	},
-	Spec: apiserver.IncidentReportSpec{
-		Impact: apiserver.Impact{Scope: apiserver.ScopeDevice, ComponentKind: "GPU", ID: "gpu-1a2b", Node: "node-2"},
+	Spec: v1alpha1.IncidentReportSpec{
+		Impact: v1alpha1.Impact{Scope: v1alpha1.ScopeDevice, ComponentKind: "GPU", ID: "gpu-1a2b", Node: "node-2"},
 		Agent:  "gpu-health-monitor",
 		Reason: "GpuDoubleBitEccError",
-		Status: apiserver.IncidentStatusWarning,
-		RecoveryLadder: []apiserver.RecoveryStep{{Scope: apiserver.ScopeDevice,
+		Status: v1alpha1.IncidentStatusWarning,
+		RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeDevice,
 			SuggestedAction: "COMPONENT_RESET"}},
 	},
 }
@@ -129,15 +129,20 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	kubeconfig, err := apiservertesting.AddServerUser(ctx, env, certDir)
 	Expect(err).NotTo(HaveOccurred())
 
-	clock := testingclock.NewFakePassiveClock(now)
+	clock := apiservertesting.Options{Clock: testingclock.NewFakePassiveClock(now)}
 
-	readServer, err := apiservertesting.StartTestServer(ctx, kubeconfig, certDir, store.NewMemory(nodeReport, gpuReport),
-		clock)
+	// The reports of the first apiserver are in a file, as with the persistence of the chart.
+	reportsPath := filepath.Join(GinkgoT().TempDir(), "incidentreports.db")
+	Expect(apiservertesting.SeedReports(ctx, reportsPath, nodeReport, gpuReport)).To(Succeed())
+
+	readServer, err := apiservertesting.StartTestServer(ctx, kubeconfig, certDir, clock, "--sqlite-path="+reportsPath)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(readServer.Stop)
 
-	// The second apiserver finds the certificate of the first apiserver in certDir, and uses it too.
-	writeServer, err := apiservertesting.StartTestServer(ctx, kubeconfig, certDir, store.NewMemory(), clock)
+	// The second apiserver finds the certificate of the first apiserver in certDir, and uses it too. Its reports are in
+	// a file, as with the chart, so that a list reads an earlier revision in SQLite.
+	writeServer, err := apiservertesting.StartTestServer(ctx, kubeconfig, certDir, clock,
+		"--sqlite-path="+filepath.Join(GinkgoT().TempDir(), "incidentreports.db"))
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(writeServer.Stop)
 
@@ -162,8 +167,13 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	writer, err = writeServer.WriterConfig(ctx, env, writerUser)
 	Expect(err).NotTo(HaveOccurred())
 
-	incidentsServer, err = apiservertesting.StartTestServer(ctx, kubeconfig, certDir, store.NewMemory(), clock,
-		"--serve-incidents")
+	// The MongoDB of the Incidents is the replica set of MONGODB_URI, or a container that the suite starts with docker.
+	replicaSet, err := mongodbtest.Start(ctx, mongodbtest.Options{URI: os.Getenv(mongodbtest.URIEnv)})
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(replicaSet.Stop)
+
+	incidentsServer, err = apiservertesting.StartTestServer(ctx, kubeconfig, certDir, apiservertesting.Options{
+		Clock: clock.Clock, MongoDB: replicaSet}, "--serve-incidents")
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(incidentsServer.Stop)
 

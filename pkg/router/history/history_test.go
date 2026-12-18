@@ -16,12 +16,10 @@ import (
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver"
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
@@ -87,9 +85,9 @@ func nameOf(incident *incidentv1.Incident) string {
 	return hashOf(incident)[:v1alpha1.NameLength]
 }
 
-// stored returns the report with the name from the store of the apiserver.
-func stored(ctx context.Context, name string) (*apiserver.IncidentReport, error) {
-	return reports.Get(ctx, name, &metav1.GetOptions{})
+// stored returns the report with the name from the apiserver.
+func stored(ctx context.Context, name string) (*v1alpha1.IncidentReport, error) {
+	return reports.Get(ctx, name)
 }
 
 // newSender returns a Sender with the client configuration and the options. Its summaries do not set the counts to
@@ -251,10 +249,7 @@ var _ = Describe("The history of the router", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(report.Annotations).To(HaveKeyWithValue(v1alpha1.HashAnnotation, hashOf(incident)))
 
-			spec := v1alpha1.IncidentReportSpec{}
-			Expect(v1alpha1.Convert_apiserver_IncidentReportSpec_To_v1alpha1_IncidentReportSpec(&report.Spec, &spec,
-				nil)).To(Succeed())
-			Expect(spec).To(BeComparableTo(specOf(incident)))
+			Expect(report.Spec).To(BeComparableTo(specOf(incident)))
 		})
 
 	It("sends a report once: a copy that the replica sent recently costs no request", func(ctx SpecContext) {
@@ -267,7 +262,7 @@ var _ = Describe("The history of the router", func() {
 		s.Enqueue(ctx, node, []*incidentv1.Incident{incident})
 		Eventually(countFunc(s, sent)).Should(BeEquivalentTo(1))
 
-		list, err := reports.List(ctx, nil)
+		list, err := reports.List(ctx)
 		Expect(err).NotTo(HaveOccurred())
 
 		// The cache answers in Enqueue, so no copy enters the queue.
@@ -275,7 +270,7 @@ var _ = Describe("The history of the router", func() {
 		Expect(count(s, cached)).To(BeEquivalentTo(1))
 		Expect(queued(s)).To(BeZero())
 
-		after, err := reports.List(ctx, nil)
+		after, err := reports.List(ctx)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(after.ResourceVersion).To(Equal(list.ResourceVersion))
 		Expect(count(s, heartbeat)).To(BeZero())

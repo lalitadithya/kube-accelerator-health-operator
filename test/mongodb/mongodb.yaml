@@ -1,0 +1,197 @@
+# The MongoDB of the development environment: a replica set of one member,
+# with SCRAM and a key file. It is for the Tiltfile only. The chart has no
+# MongoDB server: the server is under the SSPL, so a user brings it.
+# test/mongodb/secrets.sh prints the Secrets mongodb-auth, mongodb-keyfile and
+# mongodb-uri. The Job mongodb-init initiates the replica set once, and makes
+# the user of the apiserver. The image is also the image of the tests of the
+# MongoDB driver: Image in pkg/apiserver/storage/mongodb/mongodbtest. Change the
+# two together.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mongodb
+  namespace: kube-accelerator-health-operator
+  labels:
+    app.kubernetes.io/name: mongodb
+spec:
+  # The member mongodb-0.mongodb has a stable DNS name.
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: mongodb
+  ports:
+    - name: mongodb
+      port: 27017
+      targetPort: mongodb
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mongodb
+  namespace: kube-accelerator-health-operator
+  labels:
+    app.kubernetes.io/name: mongodb
+spec:
+  serviceName: mongodb
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mongodb
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mongodb
+    spec:
+      initContainers:
+        # mongod refuses a key file that other users can read. The volume of a
+        # Secret cannot set the owner, so this container copies the key file
+        # for the user mongodb of the image (999).
+        - name: keyfile
+          image: docker.io/library/mongo:8.0.17
+          command:
+            - install
+            - -m
+            - "0400"
+            - -o
+            - "999"
+            - -g
+            - "999"
+            - /etc/mongodb-keyfile/keyfile
+            - /var/run/mongodb/keyfile
+          volumeMounts:
+            - name: keyfile-secret
+              mountPath: /etc/mongodb-keyfile
+              readOnly: true
+            - name: keyfile
+              mountPath: /var/run/mongodb
+      containers:
+        # At the first start, the entrypoint of the image creates the user root
+        # with the password of the Secret.
+        - name: mongod
+          image: docker.io/library/mongo:8.0.17
+          args:
+            - --replSet
+            - rs0
+            - --bind_ip_all
+            - --keyFile
+            - /var/run/mongodb/keyfile
+            - --wiredTigerCacheSizeGB
+            - "0.25"
+          env:
+            - name: MONGO_INITDB_ROOT_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: mongodb-auth
+                  key: username
+            - name: MONGO_INITDB_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mongodb-auth
+                  key: password
+            # mongod 8.0 refuses to start on Linux 6.19 and later without this
+            # tunable of glibc. The nodes of kind have the kernel of the host.
+            - name: GLIBC_TUNABLES
+              value: glibc.pthread.rseq=1
+          ports:
+            - name: mongodb
+              containerPort: 27017
+          # ping needs no user.
+          readinessProbe:
+            exec:
+              command: ["mongosh", "--quiet", "--eval", "db.adminCommand({ping: 1})"]
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+          volumeMounts:
+            - name: data
+              mountPath: /data/db
+            - name: keyfile
+              mountPath: /var/run/mongodb
+              readOnly: true
+      volumes:
+        - name: keyfile-secret
+          secret:
+            secretName: mongodb-keyfile
+            defaultMode: 0400
+        - name: keyfile
+          emptyDir: {}
+  # The volume keeps the data, the user and the configuration of the replica
+  # set across a restart of the pod.
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi
+---
+# The Job initiates the replica set with its one member, when it has no
+# configuration. Then it makes the user apiserver, with the role readWrite on
+# the database of the chart values. That role has the action changeStream. The
+# apiserver connects as that user: the least privilege that the chart tells.
+# mongosh reads the passwords from its environment, not from its arguments,
+# which the list of the processes shows. The Job fails until mongod accepts the
+# user root, and the Job then starts it again.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: mongodb-init
+  namespace: kube-accelerator-health-operator
+spec:
+  backoffLimit: 30
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: init
+          image: docker.io/library/mongo:8.0.17
+          env:
+            - name: MONGODB_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: mongodb-auth
+                  key: username
+            - name: MONGODB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mongodb-auth
+                  key: password
+            - name: APISERVER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mongodb-auth
+                  key: apiserver-password
+          command:
+            - mongosh
+            - --quiet
+            - mongodb://mongodb-0.mongodb:27017/admin?directConnection=true
+            - --eval
+            - |
+              const admin = db.getSiblingDB("admin");
+              admin.auth(process.env.MONGODB_USERNAME, process.env.MONGODB_PASSWORD);
+              try {
+                rs.status();
+                print("The replica set rs0 has a configuration.");
+              } catch (e) {
+                if (e.codeName !== "NotYetInitialized") {
+                  throw e;
+                }
+                rs.initiate({_id: "rs0", members: [{_id: 0, host: "mongodb-0.mongodb:27017"}]});
+                print("The replica set rs0 is initiated.");
+              }
+              while (!admin.hello().isWritablePrimary) {
+                sleep(500);
+              }
+              const roles = [{role: "readWrite", db: "accelerator-health"}];
+              if (admin.getUser("apiserver") === null) {
+                admin.createUser({user: "apiserver", pwd: process.env.APISERVER_PASSWORD, roles: roles});
+                print("The user apiserver is created.");
+              } else {
+                admin.updateUser("apiserver", {pwd: process.env.APISERVER_PASSWORD, roles: roles});
+                print("The user apiserver is up to date.");
+              }

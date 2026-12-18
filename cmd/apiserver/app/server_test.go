@@ -19,7 +19,6 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver"
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
 )
 
 // The media types that the clients of the specs ask for.
@@ -32,16 +31,6 @@ const (
 	// incidentReportSchema is the name of the OpenAPI schema of an IncidentReport.
 	incidentReportSchema = "io.x-k8s.node.accelerator-health.apiserver.v1alpha1.IncidentReport"
 )
-
-// versioned returns report in the version v1alpha1, as the apiserver serves it.
-func versioned(report *apiserver.IncidentReport) *v1alpha1.IncidentReport {
-	GinkgoHelper()
-
-	out := &v1alpha1.IncidentReport{}
-	Expect(server.Scheme.Convert(report, out, nil)).To(Succeed())
-
-	return out
-}
 
 // listReports lists the reports as the user of config, with the query parameters.
 func listReports(config *rest.Config, params map[string]string) (*v1alpha1.IncidentReportList, error) {
@@ -127,7 +116,7 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 				Expect(err).NotTo(HaveOccurred())
 				Expect(reportNames(list)).To(Equal([]string{"report-gpu", "report-node"}))
 				Expect(list.ResourceVersion).To(Equal("3"))
-				Expect(list.Items[1].Spec).To(BeComparableTo(versioned(nodeReport).Spec))
+				Expect(list.Items[1].Spec).To(BeComparableTo(nodeReport.Spec))
 			})
 
 		DescribeTable("lists the reports that a selector selects",
@@ -178,10 +167,48 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 				Expect(table(body).Rows).To(BeEmpty())
 			})
 
-		It("rejects an exact resourceVersion that the store does not keep any more", func() {
-			_, err := listReports(admin, map[string]string{"resourceVersion": "2", "resourceVersionMatch": "Exact"})
-			Expect(apierrors.IsResourceExpired(err)).To(BeTrue(), "%v", err)
+		It("lists the reports at an exact resourceVersion of its history, as they were then", func() {
+			list, err := listReports(admin, map[string]string{"resourceVersion": "2", "resourceVersionMatch": "Exact"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(reportNames(list)).To(Equal([]string{"report-node"}))
+			Expect(list.ResourceVersion).To(Equal("2"))
 		})
+
+		It("lists the reports in pages: a page after a new report reads the revision of the first page",
+			func(ctx SpecContext) {
+				for _, node := range []string{"node-paged-1", "node-paged-2"} {
+					_, _, err := createReport(ctx, writer, newReport(node), nil)
+					Expect(err).NotTo(HaveOccurred())
+				}
+
+				first, err := listReports(reader, map[string]string{"limit": "1"})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(first.Items).To(HaveLen(1))
+				Expect(first.Continue).NotTo(BeEmpty())
+
+				// The router writes a report between two pages of kubectl.
+				_, created, err := createReport(ctx, writer, newReport("node-paged-3"), nil)
+				Expect(err).NotTo(HaveOccurred())
+
+				var names []string
+				for page := first; ; {
+					names = append(names, reportNames(page)...)
+					if page.Continue == "" {
+						break
+					}
+
+					page, err = listReports(reader, map[string]string{"limit": "1", "continue": page.Continue})
+					Expect(err).NotTo(HaveOccurred())
+					Expect(page.ResourceVersion).To(Equal(first.ResourceVersion))
+				}
+
+				Expect(names).NotTo(ContainElement(created.Name))
+
+				all, err := listReports(reader, nil)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(reportNames(all)).To(ContainElement(created.Name))
+				Expect(names).To(HaveLen(len(all.Items) - 1))
+			})
 	})
 
 	Describe("get", func() {
@@ -192,7 +219,7 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 			report := &v1alpha1.IncidentReport{}
 			Expect(json.Unmarshal(body, report)).To(Succeed())
 
-			want := versioned(nodeReport)
+			want := nodeReport
 			Expect(report.Kind).To(Equal("IncidentReport"))
 			Expect(report.APIVersion).To(Equal(v1alpha1.SchemeGroupVersion.String()))
 			Expect(report.UID).To(Equal(want.UID))
@@ -222,7 +249,15 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 	})
 
 	Describe("the verbs that it does not serve", func() {
-		It("refuses a watch, because it keeps no history of changes", func(ctx SpecContext) {
+		// The apiserver serves no profiles of the Go runtime and no debug flags, also to a user in system:masters.
+		It("serves no /debug/pprof and no /debug/flags path", func(ctx SpecContext) {
+			for _, path := range []string{"/debug/pprof/", "/debug/flags/"} {
+				code, body := get(ctx, admin, path, "")
+				Expect(code).To(Equal(http.StatusNotFound), "%s: %s", path, string(body))
+			}
+		})
+
+		It("refuses a watch: the resource serves no watch", func(ctx SpecContext) {
 			code, body := get(ctx, admin, groupVersionPath+"/incidentreports?watch=true", "")
 			Expect(code).To(Equal(http.StatusMethodNotAllowed), string(body))
 		})
@@ -230,7 +265,7 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 		It("refuses an update, a patch and a delete, because a report does not change", func(ctx SpecContext) {
 			client := groupClient(admin)
 
-			err := client.Put().Resource("incidentreports").Name("report-node").Body(versioned(nodeReport)).Do(ctx).
+			err := client.Put().Resource("incidentreports").Name("report-node").Body(nodeReport.DeepCopy()).Do(ctx).
 				Error()
 			Expect(apierrors.IsMethodNotSupported(err)).To(BeTrue(), "update: %v", err)
 

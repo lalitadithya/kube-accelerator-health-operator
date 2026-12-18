@@ -31,7 +31,7 @@ func TestAPIServer(t *testing.T) {
 var _ = BeforeSuite(func(ctx SpecContext) {
 	var err error
 
-	f, err = framework.New()
+	f, err = framework.New(ctx)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(f.Router.Close)
 
@@ -40,7 +40,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 		framework.Namespace, apiserverDeployment)
 
 	// The client of the reports discovers the API group of the apiserver when the kube-apiserver serves it.
-	waitForAvailableAPIService(ctx)
+	Expect(f.WaitForAPIService(ctx)).To(Succeed())
 
 	reports = newReportsClient(f.Config)
 })

@@ -26,11 +26,6 @@ func (in IncidentReportSpec) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
-func (in IncidentReportStatus) OpenAPIModelName() string {
-	return "io.x-k8s.node.accelerator-health.apiserver.v1alpha1.IncidentReportStatus"
-}
-
-// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in RecoveryStep) OpenAPIModelName() string {
 	return "io.x-k8s.node.accelerator-health.apiserver.v1alpha1.RecoveryStep"
 }

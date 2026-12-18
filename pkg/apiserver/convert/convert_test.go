@@ -1,6 +1,7 @@
 package convert
 
 import (
+	"path/filepath"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -21,7 +22,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/registry/incidentreport"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/store"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/sqlite"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 )
 
@@ -193,7 +194,12 @@ var _ = Describe("The conversion of an incident to the spec of an IncidentReport
 		decoded, _, err := server.Codecs.UniversalDecoder(apiserver.SchemeGroupVersion).Decode(body, nil, nil)
 		Expect(err).NotTo(HaveOccurred())
 
-		storage := incidentreport.NewREST(store.NewMemory(), server.Scheme, clock.RealClock{})
+		storage, err := incidentreport.NewREST(server.Scheme, server.RESTOptions(incidentreport.Resource,
+			sqlite.NewDecorator(filepath.Join(GinkgoT().TempDir(), "incidentreports.db"))),
+			clock.RealClock{})
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(storage.Destroy)
+
 		created, err := storage.Create(genericapirequest.WithNamespace(ctx, metav1.NamespaceNone), decoded,
 			rest.ValidateAllObjectFunc, &metav1.CreateOptions{})
 		Expect(err).NotTo(HaveOccurred())

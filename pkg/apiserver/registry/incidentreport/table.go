@@ -10,7 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/duration"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver"
+	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
 )
 
 // swaggerMetadataDescriptions are the descriptions of the metadata fields.
@@ -45,10 +45,10 @@ func (r *REST) ConvertToTable(_ context.Context, object runtime.Object, tableOpt
 	table := &metav1.Table{}
 
 	switch obj := object.(type) {
-	case *apiserver.IncidentReport:
+	case *v1alpha1.IncidentReport:
 		table.ResourceVersion = obj.ResourceVersion
 		table.Rows = []metav1.TableRow{r.row(obj)}
-	case *apiserver.IncidentReportList:
+	case *v1alpha1.IncidentReportList:
 		table.ResourceVersion = obj.ResourceVersion
 		table.Continue = obj.Continue
 		table.RemainingItemCount = obj.RemainingItemCount
@@ -72,7 +72,7 @@ func (r *REST) ConvertToTable(_ context.Context, object runtime.Object, tableOpt
 // the row is the report. The server replaces it with the metadata of the
 // report, or with the versioned report, as the client asks.
 // metrics-server: pkg/api/table.go: addNodeMetricsToTable
-func (r *REST) row(report *apiserver.IncidentReport) metav1.TableRow {
+func (r *REST) row(report *v1alpha1.IncidentReport) metav1.TableRow {
 	spec := &report.Spec
 
 	action := ""
@@ -100,7 +100,7 @@ func (r *REST) age(timestamp metav1.Time) string {
 
 // component returns the kind and the identifier of the entity of impact,
 // such as GPU/gpu-1a2b. The gRPC API sets at most one identifier.
-func component(impact *apiserver.Impact) string {
+func component(impact *v1alpha1.Impact) string {
 	id := cmp.Or(impact.ID, impact.Name, impact.Label)
 
 	switch {

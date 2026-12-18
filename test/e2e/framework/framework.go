@@ -2,14 +2,18 @@
 // tests of NVSentinel (tests/helpers).
 //
 // The tests run against the cluster of the development environment, after Tilt deployed it with E2E=1. The framework
-// uses only the kubeconfig context kind-accelerator-health, whatever the current context is, as the Tiltfile does. The
-// environment variable E2E_KUBE_CONTEXT selects another context.
+// uses only the kubeconfig context kind-accelerator-health, whatever the current context is, as the Tiltfile does.
+// E2E_KUBE_CONTEXT selects another context.
+//
+// The Incidents are in the CRD, or in MongoDB through the apiserver. The framework finds the mode in the flags of the
+// router, and reads and writes the Incidents in the group of the mode. INCIDENTS_STORAGE can force the mode.
 package framework
 
 import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,14 +21,14 @@ import (
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
-	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 )
 
 const (
@@ -61,6 +65,17 @@ const (
 
 	// breakerConfigMapPrefix is the prefix of the names of the ConfigMaps of the circuit breakers.
 	breakerConfigMapPrefix = "circuit-breaker-"
+
+	// IncidentsEnv is the environment variable of the Tiltfile with the storage of the Incidents: crd or mongodb. It
+	// forces the mode of the framework. With no value, the framework finds the mode in the flags of the router.
+	IncidentsEnv = "INCIDENTS_STORAGE"
+
+	// APIServer is the Deployment of the apiserver, and APIService is its APIService.
+	APIServer  = "apiserver"
+	APIService = "v1alpha1.apiserver.accelerator-health.node.x-k8s.io"
+
+	// incidentsFlag is the flag of the controllers that read and write the Incidents in the apiserver.
+	incidentsFlag = "--incidents-from-apiserver"
 )
 
 // The Deployments of the chart.
@@ -89,11 +104,15 @@ type Framework struct {
 
 	// Router sends incidents to the router.
 	Router *RouterClient
+
+	// IncidentsFromAPIServer tells that the apiserver serves the Incidents from MongoDB, and that the controllers use
+	// them there. Client then reads and writes the Incidents in the group of the apiserver.
+	IncidentsFromAPIServer bool
 }
 
 // New connects to the cluster of the context of [ContextEnv], or of [DefaultContext]. The kubeconfig is the one of
 // kubectl: $KUBECONFIG, or ~/.kube/config.
-func New() (*Framework, error) {
+func New(ctx context.Context) (*Framework, error) {
 	name := os.Getenv(ContextEnv)
 	if name == "" {
 		name = DefaultContext
@@ -116,31 +135,53 @@ func New() (*Framework, error) {
 		return nil, fmt.Errorf("load the context %s: %w", name, err)
 	}
 
-	scheme := runtime.NewScheme()
-	if err := clientgoscheme.AddToScheme(scheme); err != nil {
-		return nil, fmt.Errorf("add the Kubernetes types to the scheme: %w", err)
-	}
-
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
-		return nil, fmt.Errorf("add the types of this repository to the scheme: %w", err)
-	}
-
-	c, err := client.New(config, client.Options{Scheme: scheme})
-	if err != nil {
-		return nil, fmt.Errorf("create the client: %w", err)
-	}
-
 	clientset, err := kubernetes.NewForConfig(config)
 	if err != nil {
 		return nil, fmt.Errorf("create the clientset: %w", err)
 	}
 
+	fromAPIServer, err := incidentsFromAPIServer(ctx, clientset)
+	if err != nil {
+		return nil, err
+	}
+
+	// The scheme of the controllers: the types of Kubernetes and of this repository, with the Incidents in the group
+	// of the mode.
+	c, err := client.New(config, client.Options{Scheme: kubeclient.NewScheme(fromAPIServer)})
+	if err != nil {
+		return nil, fmt.Errorf("create the client: %w", err)
+	}
+
 	return &Framework{
-		Config:    config,
-		Client:    c,
-		Clientset: clientset,
-		Router:    &RouterClient{config: config, clientset: clientset},
+		Config:                 config,
+		Client:                 c,
+		Clientset:              clientset,
+		Router:                 &RouterClient{config: config, clientset: clientset},
+		IncidentsFromAPIServer: fromAPIServer,
 	}, nil
+}
+
+// incidentsFromAPIServer reports whether the controllers use the Incidents of the apiserver. IncidentsEnv forces the
+// answer. Else the answer is whether the router has the flag incidentsFlag. The Deployment of the router answers also
+// while the apiserver is not ready, unlike the discovery of its API group.
+func incidentsFromAPIServer(ctx context.Context, clientset kubernetes.Interface) (bool, error) {
+	switch mode := os.Getenv(IncidentsEnv); mode {
+	case "crd":
+		return false, nil
+	case "mongodb":
+		return true, nil
+	case "":
+	default:
+		return false, fmt.Errorf("%s must be crd or mongodb, not %q", IncidentsEnv, mode)
+	}
+
+	router, err := clientset.AppsV1().Deployments(Namespace).Get(ctx, Router, getOptions)
+	if err != nil {
+		return false, fmt.Errorf("read the Deployment %s/%s, to find where the Incidents are: %w; start the "+
+			"environment with \"make e2e-env\", or set %s to crd or mongodb", Namespace, Router, err, IncidentsEnv)
+	}
+
+	return slices.Contains(router.Spec.Template.Spec.Containers[0].Args, incidentsFlag), nil
 }
 
 // Setup connects to the cluster, and prepares it for the specs of a suite. Call it in BeforeSuite. It fails the suite
@@ -150,7 +191,7 @@ func New() (*Framework, error) {
 func Setup(ctx context.Context) *Framework {
 	ginkgo.GinkgoHelper()
 
-	f, err := New()
+	f, err := New(ctx)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	ginkgo.DeferCleanup(f.Router.Close)
 
@@ -202,11 +243,30 @@ func (f *Framework) deleteBreakerStates(ctx context.Context) error {
 }
 
 // Check returns an error when the cluster does not have what the tests need: the controllers of the chart, and KWOK.
+// When the apiserver serves the Incidents, the tests also need the apiserver, and an APIService that is Available. The
+// controllers must then use the Incidents of the apiserver too.
 func (f *Framework) Check(ctx context.Context) error {
-	for _, name := range append([]string{Router}, Controllers...) {
-		if _, err := f.Clientset.AppsV1().Deployments(Namespace).Get(ctx, name, getOptions); err != nil {
+	deployments := append([]string{Router}, Controllers...)
+	if f.IncidentsFromAPIServer {
+		deployments = append(deployments, APIServer)
+	}
+
+	for _, name := range deployments {
+		deployment, err := f.Clientset.AppsV1().Deployments(Namespace).Get(ctx, name, getOptions)
+		if err != nil {
 			return fmt.Errorf("the Deployment %s/%s of the chart: %w: start the environment with \"make e2e-env\"",
 				Namespace, name, err)
+		}
+
+		if name == Lifecycle || name == APIServer {
+			continue
+		}
+
+		if uses := slices.Contains(deployment.Spec.Template.Spec.Containers[0].Args, incidentsFlag); uses !=
+			f.IncidentsFromAPIServer {
+			return fmt.Errorf("the tests use the Incidents of the apiserver: %t, but %s has %s: %t. Deploy the "+
+				"chart with the value apiserver.incidents.enabled, or set %s", f.IncidentsFromAPIServer, name,
+				incidentsFlag, uses, IncidentsEnv)
 		}
 	}
 
@@ -214,5 +274,36 @@ func (f *Framework) Check(ctx context.Context) error {
 		return fmt.Errorf("the KWOK controller: %w: start Tilt with E2E=1, or run \"make e2e-env\"", err)
 	}
 
+	if f.IncidentsFromAPIServer {
+		return f.WaitForAPIService(ctx)
+	}
+
 	return nil
+}
+
+// WaitForAPIService waits until the kube-apiserver reaches the apiserver: the condition Available of its APIService
+// is True.
+func (f *Framework) WaitForAPIService(ctx context.Context) error {
+	return f.poll(ctx, Timeout, func() (bool, error) {
+		apiService := &unstructured.Unstructured{}
+		apiService.SetGroupVersionKind(schema.GroupVersionKind{Group: "apiregistration.k8s.io", Version: "v1",
+			Kind: "APIService"})
+
+		if err := f.Client.Get(ctx, client.ObjectKey{Name: APIService}, apiService); err != nil {
+			return false, client.IgnoreNotFound(err)
+		}
+
+		conditions, _, err := unstructured.NestedSlice(apiService.Object, "status", "conditions")
+		if err != nil {
+			return false, err
+		}
+
+		for _, condition := range conditions {
+			if fields, ok := condition.(map[string]any); ok && fields["type"] == "Available" {
+				return fields["status"] == "True", nil
+			}
+		}
+
+		return false, nil
+	}, "the APIService %s is not Available", APIService)
 }

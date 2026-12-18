@@ -48,13 +48,47 @@ docker_build(
     only=['Dockerfile', 'go.mod', 'go.sum', 'apis', 'cmd', 'pkg', 'proto'],
 )
 
-# The chart with its default values, which are the values of the development
-# environment: the controllers run on the control plane node, and the pod
-# device mapper records the GPUs of the example DRA driver.
+# INCIDENTS_STORAGE selects where the Incidents live: crd (in the CRD of the
+# kube-apiserver, the default) or mongodb (in a MongoDB, through the
+# apiserver). The CRD of the Incidents stays in each mode. The end-to-end tests
+# read the same variable.
+incidents_storage = os.getenv('INCIDENTS_STORAGE', 'crd')
+if incidents_storage not in ['crd', 'mongodb']:
+    fail('INCIDENTS_STORAGE must be crd or mongodb, not %s' % incidents_storage)
+
+chart_values = []
+
+# In the mode mongodb, the router and the four stages read and write the
+# Incidents of the apiserver, so they start after the apiserver.
+incidents_deps = ['apiserver'] if incidents_storage == 'mongodb' else []
+
+# In the mode mongodb, the apiserver serves the Incidents from MongoDB. Tilt
+# deploys the MongoDB of test/mongodb, a replica set of one member. The
+# apiserver reads the connection string in the Secret mongodb-uri, and starts
+# after the Job that initiates the replica set.
+if incidents_storage == 'mongodb':
+    chart_values = [
+        'apiserver.incidents.enabled=true',
+        'apiserver.incidents.mongodb.uriSecret.name=mongodb-uri',
+    ]
+    k8s_yaml(local('test/mongodb/secrets.sh', quiet=True, echo_off=True))
+    k8s_yaml('test/mongodb/mongodb.yaml')
+    k8s_resource(
+        'mongodb',
+        objects=['mongodb-auth:secret', 'mongodb-keyfile:secret', 'mongodb-uri:secret'],
+        resource_deps=['namespace'],
+    )
+    k8s_resource('mongodb-init', resource_deps=['mongodb'])
+
+# The chart with its default values. They are the values of the development
+# environment. The controllers run on the control plane node, and the pod
+# device mapper records the GPUs of the example DRA driver. The values of
+# INCIDENTS_STORAGE change only the storage of the Incidents.
 k8s_yaml(helm(
     'deploy/kube-accelerator-health-operator',
     name='kube-accelerator-health-operator',
     namespace=namespace,
+    set=chart_values,
 ))
 
 # One Tilt resource for all the CRDs of the chart. The resources that use the
@@ -72,8 +106,8 @@ k8s_resource(
 # namespace and the CRDs. Otherwise Tilt puts the object in a resource of its
 # own, with no dependency, and the apply can fail before the namespace exists.
 # Tilt forwards the incident gRPC API of one replica of the router to
-# localhost:50051. The router sends the history to the apiserver, but it does
-# not wait for the apiserver.
+# localhost:50051. The router sends the history to the apiserver. It waits for
+# the apiserver only in the mode mongodb, for the Incidents.
 k8s_resource(
     'router',
     port_forwards='50051:50051',
@@ -85,7 +119,7 @@ k8s_resource(
         'router:role',
         'router:rolebinding',
     ],
-    resource_deps=['namespace', 'crds'],
+    resource_deps=['namespace', 'crds'] + incidents_deps,
 )
 
 # The quarantine controller, with its RBAC.
@@ -98,7 +132,7 @@ k8s_resource(
         'quarantine:role',
         'quarantine:rolebinding',
     ],
-    resource_deps=['namespace', 'crds'],
+    resource_deps=['namespace', 'crds'] + incidents_deps,
 )
 
 # The drainer, with its RBAC. The drainer mounts the device kinds from the
@@ -112,7 +146,7 @@ k8s_resource(
         'drainer:role',
         'drainer:rolebinding',
     ],
-    resource_deps=['namespace', 'crds', 'pod-device-mapper'],
+    resource_deps=['namespace', 'crds', 'pod-device-mapper'] + incidents_deps,
 )
 
 # The remediation controller, with its RBAC.
@@ -125,7 +159,7 @@ k8s_resource(
         'remediation:role',
         'remediation:rolebinding',
     ],
-    resource_deps=['namespace', 'crds'],
+    resource_deps=['namespace', 'crds'] + incidents_deps,
 )
 
 # The revalidation controller, with its RBAC.
@@ -138,7 +172,7 @@ k8s_resource(
         'revalidation:role',
         'revalidation:rolebinding',
     ],
-    resource_deps=['namespace', 'crds'],
+    resource_deps=['namespace', 'crds'] + incidents_deps,
 )
 
 # The lifecycle controller, with its RBAC. The RBAC includes the aggregated
@@ -159,7 +193,8 @@ k8s_resource(
 
 # The apiserver, an aggregated API server, with its Service, its APIService and
 # its RBAC. One RoleBinding is in kube-system, with the authentication
-# configuration of the cluster. Tilt groups the Service with the Deployment.
+# configuration of the cluster. Tilt groups the Service with the Deployment. In
+# the mode mongodb, it waits for the replica set of MongoDB.
 k8s_resource(
     'apiserver',
     objects=[
@@ -170,7 +205,7 @@ k8s_resource(
         '%s-apiserver-writer:clusterrole' % namespace,
         'v1alpha1.apiserver.accelerator-health.node.x-k8s.io:apiservice',
     ],
-    resource_deps=['namespace', 'crds'],
+    resource_deps=['namespace', 'crds'] + (['mongodb-init'] if incidents_storage == 'mongodb' else []),
 )
 
 # The pod device mapper of NVSentinel, with its RBAC and its configuration.

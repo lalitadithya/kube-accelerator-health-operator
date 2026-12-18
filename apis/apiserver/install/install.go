@@ -12,16 +12,18 @@ import (
 )
 
 // Install adds the internal version and each served version of the API of
-// the apiserver to scheme, with their conversions and defaults. The first
-// version in the priority is the preferred version of the group.
+// the apiserver to scheme. The first version in the priority is the preferred
+// version of the group.
 //
-// The API also has the Go types of the Incidents of the CRDs, which the
-// apiserver can serve. They are the internal version and v1alpha1, so a
-// conversion between the two only sets the kind, and keeps each field.
+// Each Go type is the internal version and v1alpha1. The IncidentReports use
+// the types of v1alpha1. The Incidents, which the apiserver can serve, use the
+// types of the CRDs. Thus a conversion between the two versions only sets the
+// kind, and keeps each field.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apis/wardle/install/install.go: Install
 func Install(scheme *runtime.Scheme) {
-	utilruntime.Must(apiserver.AddToScheme(scheme))
 	utilruntime.Must(v1alpha1.AddToScheme(scheme))
+
+	scheme.AddKnownTypes(apiserver.SchemeGroupVersion, &v1alpha1.IncidentReport{}, &v1alpha1.IncidentReportList{})
 
 	for _, version := range []schema.GroupVersion{apiserver.SchemeGroupVersion, v1alpha1.SchemeGroupVersion} {
 		scheme.AddKnownTypes(version, &pipelinev1alpha1.Incident{}, &pipelinev1alpha1.IncidentList{})

@@ -2,6 +2,7 @@ package datastore
 
 import (
 	"context"
+	"os"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -9,20 +10,21 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/workqueue"
-	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/store"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb/mongodbtest"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 )
 
 // The specs of the Kubernetes store with the Incidents of the apiserver. The store has a client and a cache with the
 // scheme of --incidents-from-apiserver, so it reads and writes the Incidents of the apiserver. The apiserver runs in
-// process with --serve-incidents. envtest has no aggregator, so the client connects to the apiserver directly.
+// process with --serve-incidents, and keeps the Incidents in MongoDB. That is the replica set of MONGODB_URI, or a
+// container that the specs start with docker. envtest has no aggregator, so the client connects to the apiserver
+// directly.
 var _ = Describe("The Kubernetes store with the Incidents of the apiserver", Ordered, func() {
 	var (
 		// apiserverClient reads and writes the Incidents of the apiserver.
@@ -37,8 +39,12 @@ var _ = Describe("The Kubernetes store with the Incidents of the apiserver", Ord
 		kubeconfig, err := apiservertesting.AddServerUser(ctx, env, certDir)
 		Expect(err).NotTo(HaveOccurred())
 
-		server, err := apiservertesting.StartTestServer(ctx, kubeconfig, certDir, store.NewMemory(),
-			clock.RealClock{}, "--serve-incidents")
+		replicaSet, err := mongodbtest.Start(ctx, mongodbtest.Options{URI: os.Getenv(mongodbtest.URIEnv)})
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(replicaSet.Stop)
+
+		server, err := apiservertesting.StartTestServer(ctx, kubeconfig, certDir,
+			apiservertesting.Options{MongoDB: replicaSet}, "--serve-incidents")
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(server.Stop)
 

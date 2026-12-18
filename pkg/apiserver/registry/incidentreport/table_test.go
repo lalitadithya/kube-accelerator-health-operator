@@ -10,7 +10,7 @@ import (
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/utils/ptr"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver"
+	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
 )
 
 // columnNames returns the names of the columns of table, and their priorities.
@@ -28,7 +28,7 @@ func columnNames(table *metav1.Table) ([]string, []int32) {
 }
 
 // listOf returns the list of the reports of a storage with them.
-func listOf(reports ...*apiserver.IncidentReport) runtime.Object {
+func listOf(reports ...*v1alpha1.IncidentReport) runtime.Object {
 	GinkgoHelper()
 
 	list, err := newStorage(reports...).List(genericapirequest.NewContext(), nil)
@@ -62,12 +62,12 @@ var _ = Describe("The table of the IncidentReports", func() {
 			"5m", "node/node-1", "REBOOT"}))
 		Expect(table.Rows[1].Cells).To(Equal([]any{"report2", "node-2", "gpu-health-monitor", "GpuDoubleBitEccError",
 			"CRITICAL", "3h", "GPU/gpu-1a2b", "COMPONENT_RESET"}))
-		Expect(table.Rows[1].Object.Object).To(BeAssignableToTypeOf(&apiserver.IncidentReport{}))
+		Expect(table.Rows[1].Object.Object).To(BeAssignableToTypeOf(&v1alpha1.IncidentReport{}))
 		Expect(table.Rows[1].Object.Object).To(HaveField("Name", "report2"))
 	})
 
 	It("keeps the resourceVersion, the continue token and the remaining count of a list", func() {
-		list := &apiserver.IncidentReportList{ListMeta: metav1.ListMeta{ResourceVersion: "7", Continue: "next",
+		list := &v1alpha1.IncidentReportList{ListMeta: metav1.ListMeta{ResourceVersion: "7", Continue: "next",
 			RemainingItemCount: ptr.To[int64](3)}}
 
 		table, err := newStorage().ConvertToTable(genericapirequest.NewContext(), list, nil)
@@ -107,7 +107,7 @@ var _ = Describe("The table of the IncidentReports", func() {
 	})
 
 	DescribeTable("prints the kind and the identifier of the impacted entity as the component",
-		func(impact apiserver.Impact, want string) {
+		func(impact v1alpha1.Impact, want string) {
 			report := nodeFailure("report1", "node-1", time.Minute)
 			report.Spec.Impact = impact
 
@@ -115,19 +115,19 @@ var _ = Describe("The table of the IncidentReports", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(table.Rows[0].Cells[6]).To(Equal(want))
 		},
-		Entry("a device, by its ID", apiserver.Impact{ComponentKind: "GPU", ID: "gpu-1a2b"}, "GPU/gpu-1a2b"),
-		Entry("a node, by its name", apiserver.Impact{ComponentKind: "node", Name: "node-1"}, "node/node-1"),
-		Entry("a group of nodes, by a label", apiserver.Impact{ComponentKind: "NodeGroup", Label: "rack=rack-10"},
+		Entry("a device, by its ID", v1alpha1.Impact{ComponentKind: "GPU", ID: "gpu-1a2b"}, "GPU/gpu-1a2b"),
+		Entry("a node, by its name", v1alpha1.Impact{ComponentKind: "node", Name: "node-1"}, "node/node-1"),
+		Entry("a group of nodes, by a label", v1alpha1.Impact{ComponentKind: "NodeGroup", Label: "rack=rack-10"},
 			"NodeGroup/rack=rack-10"),
-		Entry("an identifier with no kind", apiserver.Impact{ID: "gpu-1a2b"}, "gpu-1a2b"),
-		Entry("a kind with no identifier", apiserver.Impact{ComponentKind: "GPU"}, "GPU"),
-		Entry("no kind and no identifier", apiserver.Impact{}, ""),
+		Entry("an identifier with no kind", v1alpha1.Impact{ID: "gpu-1a2b"}, "gpu-1a2b"),
+		Entry("a kind with no identifier", v1alpha1.Impact{ComponentKind: "GPU"}, "GPU"),
+		Entry("no kind and no identifier", v1alpha1.Impact{}, ""),
 	)
 
 	It("prints no action for a report with no recovery ladder", func() {
 		report := nodeFailure("report1", "node-1", time.Minute)
 		report.Spec.RecoveryLadder = nil
-		report.Spec.Status = apiserver.IncidentStatusResolved
+		report.Spec.Status = v1alpha1.IncidentStatusResolved
 
 		table, err := newStorage().ConvertToTable(genericapirequest.NewContext(), report, nil)
 		Expect(err).NotTo(HaveOccurred())

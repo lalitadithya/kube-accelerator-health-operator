@@ -16,24 +16,15 @@ const GroupName = "apiserver.accelerator-health.node.x-k8s.io"
 var SchemeGroupVersion = schema.GroupVersion{Group: GroupName, Version: "v1alpha1"}
 
 var (
-	// SchemeBuilder adds the types, the conversions and the defaults of this
-	// version to a scheme. The generated conversions add themselves to it.
+	// SchemeBuilder adds the types of this version to a scheme. The version
+	// has no conversions and no defaults.
 	// Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apis/wardle/v1alpha1/register.go: SchemeBuilder
-	SchemeBuilder      runtime.SchemeBuilder
-	localSchemeBuilder = &SchemeBuilder
+	SchemeBuilder = runtime.NewSchemeBuilder(addKnownTypes)
 
 	// AddToScheme adds this version to a scheme.
 	// Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apis/wardle/v1alpha1/register.go: AddToScheme
-	AddToScheme = localSchemeBuilder.AddToScheme
+	AddToScheme = SchemeBuilder.AddToScheme
 )
-
-// init adds the types and the generated defaults. No field has a default
-// yet: a SetDefaults_ function that a later version adds takes effect with
-// no other change.
-// Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apis/wardle/v1alpha1/register.go: init
-func init() {
-	localSchemeBuilder.Register(addKnownTypes, RegisterDefaults)
-}
 
 // addKnownTypes adds the types of this version to scheme, with the options
 // of get and list.

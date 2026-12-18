@@ -2,7 +2,10 @@
 package options
 
 import (
+	"time"
+
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/apiserver/pkg/features"
 	genericoptions "k8s.io/apiserver/pkg/server/options"
 	utilcompatibility "k8s.io/apiserver/pkg/util/compatibility"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
@@ -18,9 +21,12 @@ const defaultSecurePort = 10250
 
 // init adds the logging gates to the feature gate of k8s.io/apiserver, as
 // kube-apiserver does. Thus --feature-gates sets the gates of the generic
-// server and of the logs.
+// server and of the logs. It also turns off DetectCacheInconsistency by
+// default. Its check lists the storage at an exact past revision, which the
+// storage of the apiserver does not always serve.
 func init() {
 	utilruntime.Must(logsapi.AddFeatureGates(utilfeature.DefaultMutableFeatureGate))
+	utilruntime.Must(utilfeature.DefaultMutableFeatureGate.OverrideDefault(features.DetectCacheInconsistency, false))
 }
 
 // ServerRunOptions holds the options of the apiserver: the options of an
@@ -32,16 +38,37 @@ type ServerRunOptions struct {
 	GenericServerRunOptions *genericoptions.ServerRunOptions
 
 	// RecommendedOptions are the options of an aggregated API server: the
-	// secure port, the delegated authentication and authorization, the audit,
-	// the profiles of the Go runtime, and the traces.
+	// secure port, and the delegated authentication and authorization.
 	RecommendedOptions *genericoptions.RecommendedOptions
 
 	Logs *logsapi.LoggingConfiguration
 
+	// SQLitePath is the SQLite database file of the IncidentReports. It is
+	// necessary.
+	SQLitePath string
+
 	// ServeIncidents serves the Incidents in the group of the apiserver, from
-	// memory.
+	// MongoDB. The watch cache of k8s.io/apiserver is always in front of
+	// MongoDB.
 	ServeIncidents bool
+
+	// MongoDBURIFile is the file with the connection string of MongoDB, for
+	// ServeIncidents. The string can hold credentials, so it comes from a
+	// file, for example a key of a Secret, never from a flag.
+	MongoDBURIFile string
+
+	// MongoDBDatabase is the database of the Incidents in MongoDB.
+	MongoDBDatabase string
+
+	// MongoDBTimeout is the longest time of one operation on MongoDB, also of
+	// a transaction with its retries.
+	MongoDBTimeout time.Duration
 }
+
+// defaultMongoDBTimeout is the default of MongoDBTimeout. A write waits for
+// a majority of the replica set, and a transaction can run again after a
+// conflict with another apiserver.
+const defaultMongoDBTimeout = 10 * time.Second
 
 // NewServerRunOptions returns the ServerRunOptions with the default values.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/cmd/server/start.go: NewWardleServerOptions
@@ -68,10 +95,17 @@ func NewServerRunOptions() *ServerRunOptions {
 	// connects only to the kube-apiserver, so it needs no egress selector.
 	recommended.CoreAPI = nil
 	recommended.EgressSelector = nil
+	// Each request comes through the aggregator of the kube-apiserver, which
+	// audits and traces it. Thus the apiserver has no audit and no tracing.
+	recommended.Audit = nil
+	recommended.Traces = nil
 	// The kube-apiserver applies priority and fairness to a request before it
 	// sends the request to the apiserver, as for metrics-server. The apiserver
-	// only limits the requests in flight.
+	// only limits the requests in flight. It serves no profiles of the Go
+	// runtime: no /debug/pprof and no /debug/flags. The features have no flags.
 	recommended.Features.EnablePriorityAndFairness = false
+	recommended.Features.EnableProfiling = false
+	recommended.Features.EnableContentionProfiling = false
 	recommended.SecureServing.BindPort = defaultSecurePort
 	recommended.SecureServing.Required = true
 
@@ -80,6 +114,7 @@ func NewServerRunOptions() *ServerRunOptions {
 			registry),
 		RecommendedOptions: recommended,
 		Logs:               logsapi.NewLoggingConfiguration(),
+		MongoDBTimeout:     defaultMongoDBTimeout,
 	}
 }
 
@@ -90,14 +125,24 @@ func (s *ServerRunOptions) Flags() (fss cliflag.NamedFlagSets) {
 	s.RecommendedOptions.SecureServing.AddFlags(fss.FlagSet("secure serving"))
 	s.RecommendedOptions.Authentication.AddFlags(fss.FlagSet("authentication"))
 	s.RecommendedOptions.Authorization.AddFlags(fss.FlagSet("authorization"))
-	s.RecommendedOptions.Audit.AddFlags(fss.FlagSet("auditing"))
-	s.RecommendedOptions.Features.AddFlags(fss.FlagSet("features"))
-	s.RecommendedOptions.Traces.AddFlags(fss.FlagSet("traces"))
 	logsapi.AddFlags(s.Logs, fss.FlagSet("logs"))
+	fss.FlagSet("reports").StringVar(&s.SQLitePath, "sqlite-path", s.SQLitePath,
+		"The SQLite database file of the IncidentReports. It is necessary. One apiserver writes a file: two pods "+
+			"must not share it.")
 	fss.FlagSet("incidents").BoolVar(&s.ServeIncidents, "serve-incidents", s.ServeIncidents,
-		"Serve the Incidents and their status in the API group of the apiserver, from memory, with no aggregation: "+
-			"the apiserver stores each Incident as a client writes it. A restart loses them. The controllers use them "+
-			"with --incidents-from-apiserver. This is a first step to the apiserver as the front door of the data.")
+		"Serve the Incidents and their status in the API group of the apiserver, with no aggregation: the apiserver "+
+			"stores each Incident as a client writes it. The controllers use them with --incidents-from-apiserver. "+
+			"This is a first step to the apiserver as the front door of the data. The apiserver keeps the Incidents "+
+			"in the MongoDB of --mongodb-uri-file, in the database of --mongodb-database, behind the watch cache of "+
+			"k8s.io/apiserver. MongoDB must be a replica set.")
+	fss.FlagSet("mongodb").StringVar(&s.MongoDBURIFile, "mongodb-uri-file", s.MongoDBURIFile,
+		"The file with the connection string of MongoDB, for example a key of a Secret. The connection string "+
+			"sets the hosts, the replica set, the credentials, TLS and X.509. The apiserver sets the read and "+
+			"write concerns: majority, on the primary.")
+	fss.FlagSet("mongodb").StringVar(&s.MongoDBDatabase, "mongodb-database", s.MongoDBDatabase,
+		"The database of the Incidents in MongoDB. The apiserver creates its collections.")
+	fss.FlagSet("mongodb").DurationVar(&s.MongoDBTimeout, "mongodb-timeout", s.MongoDBTimeout,
+		"The longest time of one operation on MongoDB, also of a transaction with its retries.")
 
 	return fss
 }

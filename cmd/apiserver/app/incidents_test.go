@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"strconv"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -24,7 +23,6 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver"
 	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
 	pipelinev1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/apis/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/memory"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 )
 
@@ -273,33 +271,24 @@ var _ = Describe("The Incidents of the apiserver, with --serve-incidents", func(
 		Expect(event.Object).To(HaveField("ObjectMeta.Name", "watch"))
 	})
 
-	It("ends a watch from a resourceVersion before its history with the error 410 Expired, as etcd after a compaction",
-		func(ctx SpecContext) {
-			c := incidentsClient(incidentsAdmin)
-			incident := createIncident(ctx, c, "expired")
-			start := incident.ResourceVersion
+	// The cache serves this list from its snapshot. The storage reads an earlier revision only at a recorded time of
+	// its state. Else a list at an earlier revision that the cache does not hold gets 410 Expired.
+	It("serves a list at an exact earlier resourceVersion from the snapshot of the watch cache", func(ctx SpecContext) {
+		c := incidentsClient(incidentsAdmin)
+		incident := createIncident(ctx, c, "snapshot")
+		start := incident.ResourceVersion
 
-			// The history keeps the last memory.History events, so one more write drops the events after start.
-			for i := range memory.History + 1 {
-				patch := client.MergeFrom(incident.DeepCopy())
-				incident.Labels = map[string]string{"write": strconv.Itoa(i)}
-				Expect(c.Patch(ctx, incident, patch)).To(Succeed())
-			}
+		patch := client.MergeFrom(incident.DeepCopy())
+		incident.Labels = map[string]string{"write": "1"}
+		Expect(c.Patch(ctx, incident, patch)).To(Succeed())
 
-			event := nextEvent(watchFrom(ctx, c, "expired", start))
-			Expect(event.Type).To(Equal(watch.Error))
-			Expect(event.Object).To(And(HaveField("Code", BeEquivalentTo(http.StatusGone)),
-				HaveField("Reason", metav1.StatusReasonExpired)))
-
-			err := c.List(ctx, &pipelinev1alpha1.IncidentList{}, &client.ListOptions{Raw: &metav1.ListOptions{
-				ResourceVersion: start, ResourceVersionMatch: metav1.ResourceVersionMatchExact}})
-			Expect(apierrors.IsResourceExpired(err)).To(BeTrue(), "%v", err)
-
-			// A watch from a recent resourceVersion works.
-			recent := incident.ResourceVersion
-			Expect(c.Delete(ctx, incident)).To(Succeed())
-			Expect(nextEvent(watchFrom(ctx, c, "expired", recent)).Type).To(Equal(watch.Deleted))
-		})
+		list := &pipelinev1alpha1.IncidentList{}
+		Expect(c.List(ctx, list, &client.ListOptions{Raw: &metav1.ListOptions{ResourceVersion: start,
+			ResourceVersionMatch: metav1.ResourceVersionMatchExact}})).To(Succeed())
+		Expect(list.ResourceVersion).To(Equal(start))
+		Expect(list.Items).To(ContainElement(And(HaveField("ObjectMeta.Name", "snapshot"),
+			HaveField("ObjectMeta.Labels", BeEmpty()))))
+	})
 
 	// Server-side apply and kubectl explain find the model of a kind by its extension x-kubernetes-group-version-kind.
 	It("serves the OpenAPI v3 model of an Incident: the kind of its group, and the conditions as a list map by type",

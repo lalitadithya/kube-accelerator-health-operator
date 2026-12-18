@@ -212,13 +212,53 @@ apiserver:
     # kube-apiserver checks the certificate of the apiserver with it. It is
     # necessary with a secretName.
     caBundle: ""
+  # The storage of the IncidentReports.
+  reports:
+    # The SQLite database file of the reports. It is necessary. The chart
+    # mounts a volume at its folder.
+    sqlitePath: /var/lib/apiserver/incidentreports.db
+    # The volume of the folder of sqlitePath. By default, an empty directory
+    # keeps the reports across a restart of the container, but a new pod starts
+    # with no reports.
+    persistence:
+      # A PersistentVolumeClaim keeps the reports across a new pod too. The
+      # chart creates the claim, unless existingClaim names one.
+      enabled: false
+      # The size of the claim, or the size limit of the empty directory.
+      size: 1Gi
+      # The storage class of the claim. Empty uses the default storage class.
+      # SQLite needs a local file system: not NFS or another network file
+      # system.
+      storageClassName: ""
+      # A claim in the namespace of the release to use instead.
+      existingClaim: ""
   # A first step to the apiserver as the front door of the data of the
   # pipeline. Off by default.
   incidents:
-    # The apiserver serves the Incidents in its group too, from memory. The
-    # router and the stages then read and write them there, not in the CRD. A
-    # restart of the apiserver loses them.
+    # The apiserver serves the Incidents in its group too, and keeps them in
+    # MongoDB. The router and the stages then read and write them there, not
+    # in the CRD. kubectl then finds the Incidents of the apiserver first.
     enabled: false
+    # The MongoDB of the Incidents. Its values are necessary with enabled. A
+    # change stream of MongoDB feeds the watch cache of k8s.io/apiserver. The
+    # chart has no MongoDB server: the server is under the SSPL, so you bring
+    # it. The apiserver supports MongoDB 8.0 or later (Community or
+    # Enterprise), or Percona Server for MongoDB 8.0 or later. It must be a
+    # replica set, because only a replica set has transactions and change
+    # streams. The user of the apiserver needs the role readWrite and the
+    # action changeStream on the database: readWrite has that action.
+    mongodb:
+      # The Secret in the namespace of the release with the connection string
+      # of MongoDB, and its key. The connection string sets the hosts, the
+      # replica set, the credentials, TLS and X.509.
+      uriSecret:
+        name: ""
+        key: uri
+      # The database of the Incidents. The apiserver creates its collections.
+      database: accelerator-health
+      # The longest time of one operation on MongoDB, also of a transaction
+      # with its retries.
+      timeout: 10s
   # Where the apiserver runs: the control plane node of the development
   # environment.
   nodeSelector:

@@ -9,7 +9,6 @@ import (
 	. "github.com/onsi/gomega"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/client-go/rest"
 
@@ -69,7 +68,7 @@ func apiserverHas(ctx context.Context, incident *incidentv1.Incident) func() boo
 	Expect(err).NotTo(HaveOccurred())
 
 	return func() bool {
-		_, err := reports.Get(ctx, hash[:v1alpha1.NameLength], &metav1.GetOptions{})
+		_, err := reports.Get(ctx, hash[:v1alpha1.NameLength])
 
 		return err == nil
 	}

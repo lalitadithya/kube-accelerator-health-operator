@@ -22,7 +22,6 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.IncidentReport{}.OpenAPIModelName():               schema_kube_accelerator_health_operator_apis_apiserver_v1alpha1_IncidentReport(ref),
 		v1alpha1.IncidentReportList{}.OpenAPIModelName():           schema_kube_accelerator_health_operator_apis_apiserver_v1alpha1_IncidentReportList(ref),
 		v1alpha1.IncidentReportSpec{}.OpenAPIModelName():           schema_kube_accelerator_health_operator_apis_apiserver_v1alpha1_IncidentReportSpec(ref),
-		v1alpha1.IncidentReportStatus{}.OpenAPIModelName():         schema_kube_accelerator_health_operator_apis_apiserver_v1alpha1_IncidentReportStatus(ref),
 		v1alpha1.RecoveryStep{}.OpenAPIModelName():                 schema_kube_accelerator_health_operator_apis_apiserver_v1alpha1_RecoveryStep(ref),
 		apisv1alpha1.AppliedLabel{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_AppliedLabel(ref),
 		apisv1alpha1.AppliedTaint{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_apis_v1alpha1_AppliedTaint(ref),
@@ -234,19 +233,12 @@ func schema_kube_accelerator_health_operator_apis_apiserver_v1alpha1_IncidentRep
 							Ref:         ref(v1alpha1.IncidentReportSpec{}.OpenAPIModelName()),
 						},
 					},
-					"status": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Status is empty.",
-							Default:     map[string]interface{}{},
-							Ref:         ref(v1alpha1.IncidentReportStatus{}.OpenAPIModelName()),
-						},
-					},
 				},
 				Required: []string{"spec"},
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.IncidentReportSpec{}.OpenAPIModelName(), v1alpha1.IncidentReportStatus{}.OpenAPIModelName(), v1.ObjectMeta{}.OpenAPIModelName()},
+			v1alpha1.IncidentReportSpec{}.OpenAPIModelName(), v1.ObjectMeta{}.OpenAPIModelName()},
 	}
 }
 
@@ -398,17 +390,6 @@ func schema_kube_accelerator_health_operator_apis_apiserver_v1alpha1_IncidentRep
 		},
 		Dependencies: []string{
 			v1alpha1.Impact{}.OpenAPIModelName(), v1alpha1.RecoveryStep{}.OpenAPIModelName(), v1.Time{}.OpenAPIModelName(), runtime.RawExtension{}.OpenAPIModelName()},
-	}
-}
-
-func schema_kube_accelerator_health_operator_apis_apiserver_v1alpha1_IncidentReportStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
-	return common.OpenAPIDefinition{
-		Schema: spec.Schema{
-			SchemaProps: spec.SchemaProps{
-				Description: "IncidentReportStatus is empty. A report is a record: no controller acts on it. The apiserver removes a status from a new report.",
-				Type:        []string{"object"},
-			},
-		},
 	}
 }
 

@@ -40,16 +40,17 @@ starts. Its logs:
 
 The apiserver serves the history of the incidents as IncidentReports, in the
 aggregated API group apiserver.accelerator-health.node.x-k8s.io. It keeps them in
-memory.{{ if .Values.router.history.enabled }} The router sends each incident
+{{ if .Values.apiserver.reports.persistence.enabled }}a SQLite database on a PersistentVolumeClaim{{ else }}a SQLite database on an empty directory: a new pod starts with no reports{{ end }}.{{ if .Values.router.history.enabled }} The router sends each incident
 that it accepts to the apiserver.{{ end }} To list them:
 
   kubectl get incidentreports
 {{- if .Values.apiserver.incidents.enabled }}
 
-It also serves the Incidents in its group, from memory, and the router and the
-stages use them there. A restart of the apiserver loses them. To list them:
+It also serves the Incidents in its group, and the router and the stages use
+them there. It keeps them in the MongoDB database {{ .Values.apiserver.incidents.mongodb.database }}.
+kubectl finds them before the Incidents of the CRD. To list them:
 
-  kubectl get incidents.apiserver.accelerator-health.node.x-k8s.io
+  kubectl get incidents
 {{- end }}
 
 Its logs:

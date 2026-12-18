@@ -1,7 +1,7 @@
 # The apiserver: it keeps the history of the incidents as IncidentReports, and
 # serves them as an aggregated API server. The kube-apiserver sends the
-# requests of its API group to it. Each replica keeps its reports in memory,
-# so the chart runs one replica. While the apiserver is not available, the
+# requests of its API group to it. One process writes a SQLite database, so
+# the chart runs one replica. While the apiserver is not available, the
 # discovery of the kube-apiserver is not complete, and the deletion of each
 # namespace waits.
 apiVersion: apps/v1
@@ -13,13 +13,11 @@ metadata:
     {{- include "kube-accelerator-health-operator.apiserver.labels" . | nindent 4 }}
 spec:
   replicas: 1
-  # A rollout starts the new pod before it stops the old pod, as for
-  # metrics-server. Thus the API stays available.
+  # A rollout stops the old pod before it starts the new pod. Two pods at the
+  # same time would have two stores behind one Service, or two writers of one
+  # database. The API is not available during the rollout.
   strategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxSurge: 1
-      maxUnavailable: 0
+    type: Recreate
   selector:
     matchLabels:
       {{- include "kube-accelerator-health-operator.apiserver.selectorLabels" . | nindent 6 }}
@@ -43,6 +41,9 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      # The user of the apiserver can write the volume of the database.
+      securityContext:
+        fsGroup: 65532
       containers:
         - name: apiserver
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
@@ -60,9 +61,20 @@ spec:
             {{- end }}
             - --shutdown-delay-duration={{ .Values.apiserver.shutdownDelaySeconds }}s
             - --v={{ .Values.apiserver.logLevel }}
-            {{- if .Values.apiserver.incidents.enabled }}
-            # The apiserver serves the Incidents too, from memory.
+            - --sqlite-path={{ required "apiserver.reports.sqlitePath is necessary: the apiserver keeps the IncidentReports in this SQLite file" .Values.apiserver.reports.sqlitePath }}
+            {{- if not (isAbs .Values.apiserver.reports.sqlitePath) }}
+            {{- fail "apiserver.reports.sqlitePath must be an absolute path: the chart mounts a volume at its folder" }}
+            {{- end }}
+            {{- with .Values.apiserver.incidents }}
+            {{- if .enabled }}
+            # The apiserver serves the Incidents too, from MongoDB. The
+            # Incidents stay across a restart, but one process still writes
+            # the SQLite database of the reports.
             - --serve-incidents
+            - --mongodb-uri-file=/var/run/apiserver/mongodb/{{ required "apiserver.incidents.mongodb.uriSecret.key is necessary with apiserver.incidents.enabled" .mongodb.uriSecret.key }}
+            - --mongodb-database={{ required "apiserver.incidents.mongodb.database is necessary with apiserver.incidents.enabled" .mongodb.database }}
+            - --mongodb-timeout={{ required "apiserver.incidents.mongodb.timeout is necessary with apiserver.incidents.enabled" .mongodb.timeout }}
+            {{- end }}
             {{- end }}
           ports:
             - name: https
@@ -98,6 +110,13 @@ spec:
               {{- if .Values.apiserver.tls.secretName }}
               readOnly: true
               {{- end }}
+            - name: reports
+              mountPath: {{ dir .Values.apiserver.reports.sqlitePath }}
+            {{- if .Values.apiserver.incidents.enabled }}
+            - name: mongodb
+              mountPath: /var/run/apiserver/mongodb
+              readOnly: true
+            {{- end }}
           {{- with .Values.apiserver.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
@@ -112,3 +131,26 @@ spec:
           {{- else }}
           emptyDir: {}
           {{- end }}
+        # The folder of the SQLite database of the IncidentReports, with its
+        # WAL file. An empty directory keeps the reports across a restart of
+        # the container. A claim keeps them across a new pod too.
+        - name: reports
+          {{- with .Values.apiserver.reports.persistence }}
+          {{- if .enabled }}
+          persistentVolumeClaim:
+            claimName: {{ .existingClaim | default "apiserver-reports" }}
+          {{- else }}
+          emptyDir:
+            sizeLimit: {{ .size }}
+          {{- end }}
+          {{- end }}
+        {{- if .Values.apiserver.incidents.enabled }}
+        # The connection string of MongoDB. It can hold credentials, so it
+        # comes from a Secret, never from a flag or an environment variable.
+        - name: mongodb
+          secret:
+            secretName: {{ required "apiserver.incidents.mongodb.uriSecret.name is necessary with apiserver.incidents.enabled" .Values.apiserver.incidents.mongodb.uriSecret.name }}
+            items:
+              - key: {{ .Values.apiserver.incidents.mongodb.uriSecret.key }}
+                path: {{ .Values.apiserver.incidents.mongodb.uriSecret.key }}
+        {{- end }}

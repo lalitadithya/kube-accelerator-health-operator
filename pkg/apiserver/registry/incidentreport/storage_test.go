@@ -11,15 +11,15 @@ import (
 	"k8s.io/apimachinery/pkg/fields"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver"
+	"github.com/lalitadithya/kube-accelerator-health-operator/apis/apiserver/v1alpha1"
 )
 
 var _ = Describe("The storage of the IncidentReports", func() {
 	It("tells discovery the kind, the scope and the names of the resource", func() {
 		storage := newStorage()
 
-		Expect(storage.New()).To(BeAssignableToTypeOf(&apiserver.IncidentReport{}))
-		Expect(storage.NewList()).To(BeAssignableToTypeOf(&apiserver.IncidentReportList{}))
+		Expect(storage.New()).To(BeAssignableToTypeOf(&v1alpha1.IncidentReport{}))
+		Expect(storage.NewList()).To(BeAssignableToTypeOf(&v1alpha1.IncidentReportList{}))
 		Expect(storage.NamespaceScoped()).To(BeFalse())
 		Expect(storage.Kind()).To(Equal("IncidentReport"))
 		Expect(storage.GetSingularName()).To(Equal("incidentreport"))
@@ -51,9 +51,9 @@ var _ = Describe("The storage of the IncidentReports", func() {
 		got, err := storage.List(genericapirequest.NewContext(),
 			&metainternalversion.ListOptions{FieldSelector: fields.OneTermEqualSelector("metadata.name", "report2")})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(got).To(BeAssignableToTypeOf(&apiserver.IncidentReportList{}))
-		Expect(got.(*apiserver.IncidentReportList).Items).To(ConsistOf(HaveField("Name", "report2")))
-		Expect(got.(*apiserver.IncidentReportList).ResourceVersion).To(Equal("3"))
+		Expect(got).To(BeAssignableToTypeOf(&v1alpha1.IncidentReportList{}))
+		Expect(got.(*v1alpha1.IncidentReportList).Items).To(ConsistOf(HaveField("Name", "report2")))
+		Expect(got.(*v1alpha1.IncidentReportList).ResourceVersion).To(Equal("3"))
 	})
 
 	It("returns the error of the store, and no object", func() {

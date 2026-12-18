@@ -63,10 +63,6 @@ type IncidentReport struct {
 	// Spec is the incident, as the agent reported it.
 	// +required
 	Spec IncidentReportSpec `json:"spec,omitempty"`
-
-	// Status is empty.
-	// +optional
-	Status IncidentReportStatus `json:"status,omitempty"`
 }
 
 // IncidentReportSpec is the incident, as the agent sent it: the Incident
@@ -165,10 +161,6 @@ type RecoveryStep struct {
 	// +required
 	SuggestedAction string `json:"suggestedAction,omitempty"`
 }
-
-// IncidentReportStatus is empty. A report is a record: no controller acts on
-// it. The apiserver removes a status from a new report.
-type IncidentReportStatus struct{}
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
