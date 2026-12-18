@@ -100,10 +100,10 @@ type ExtraConfig struct {
 func RESTOptions(resource schema.GroupResource, decorator generic.StorageDecorator) generic.RESTOptions {
 	return generic.RESTOptions{
 		StorageConfig: &storagebackend.ConfigForResource{
-			Config: storagebackend.Config{Codec: Codecs.LegacyCodec(v1alpha1.SchemeGroupVersion),
-				EncodeVersioner:     v1alpha1.SchemeGroupVersion,
-				EventsHistoryWindow: storagebackend.DefaultEventsHistoryWindow},
-			GroupResource: resource,
+			Codec:               Codecs.LegacyCodec(v1alpha1.SchemeGroupVersion),
+			EncodeVersioner:     v1alpha1.SchemeGroupVersion,
+			EventsHistoryWindow: storagebackend.DefaultEventsHistoryWindow,
+			GroupResource:       resource,
 		},
 		Decorator:      decorator,
 		ResourcePrefix: resource.Resource,
