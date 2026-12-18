@@ -94,6 +94,18 @@ var _ = Describe("Two replicas of the apiserver on MongoDB", Ordered, func() {
 			Expect(reportNames(all)).To(Equal(names))
 		})
 
+	// A list with no resourceVersion is consistent. The watch cache of the replica serves it when it gets to the
+	// current revision of MongoDB, else MongoDB serves it after 3 seconds.
+	It("lists on one replica, with no resourceVersion, an Incident that the other replica wrote just before",
+		func(ctx SpecContext) {
+			created := createIncident(ctx, incidentsClient(first), "node-replicas-consistent-list")
+
+			list := &v1alpha1.IncidentList{}
+			Expect(incidentsClient(second).List(ctx, list)).To(Succeed())
+			Expect(list.Items).To(ContainElement(HaveField("ObjectMeta.Name", created.Name)))
+			Expect(revisionOf(list.ResourceVersion)).To(BeNumerically(">=", revisionOf(created.ResourceVersion)))
+		})
+
 	It("serves on each replica the Incidents that the other replica writes", func(ctx SpecContext) {
 		created := createIncident(ctx, incidentsClient(first), "node-replicas-incident")
 

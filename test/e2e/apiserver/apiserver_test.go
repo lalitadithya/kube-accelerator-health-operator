@@ -15,11 +15,14 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/uuid"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/restmapper"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
@@ -61,8 +64,34 @@ var _ = Describe("The IncidentReports of the mode, through the kube-apiserver", 
 			expectAggregatedDiscovery()
 		})
 
+	// client-go asks for a streamed list in place of a list. The kube-apiserver sends the request to the apiserver, and
+	// the watch cache of the apiserver serves it.
+	It("serves a streamed list of the Incidents through the kube-apiserver, whose initial events end with a BOOKMARK "+
+		"with the annotation k8s.io/initial-events-end", func(ctx SpecContext) {
+		mongoDBOnly()
+
+		incidents, err := client.NewWithWatch(f.Config, client.Options{Scheme: kubeclient.NewScheme(true)})
+		Expect(err).NotTo(HaveOccurred())
+
+		w, err := incidents.Watch(ctx, &v1alpha1.IncidentList{}, &client.ListOptions{Raw: &metav1.ListOptions{
+			SendInitialEvents: ptr.To(true), AllowWatchBookmarks: true,
+			ResourceVersionMatch: metav1.ResourceVersionMatchNotOlderThan}})
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(w.Stop)
+
+		var event watch.Event
+
+		for event.Type == "" || event.Type == watch.Added {
+			Eventually(ctx, w.ResultChan()).WithTimeout(time.Minute).Should(Receive(&event))
+		}
+
+		Expect(event.Type).To(Equal(watch.Bookmark), "%v", event.Object)
+		Expect(event.Object).To(HaveField("ObjectMeta.Annotations",
+			HaveKeyWithValue(metav1.InitialEventsAnnotationKey, "true")))
+	})
+
 	// kubectl finds the group of a resource name with the RESTMapper of client-go: the first group of discovery that
-	// has the name. The APIService has a priority above the CRD groups.
+	// has the name. In the MongoDB mode, the chart has no CRD of the Incidents and of the IncidentReports.
 	It("resolves incidents and incidentreports to the group of the mode, as kubectl does: the apiserver in the "+
 		"MongoDB mode, else the CRD", func() {
 		groupResources, err := restmapper.GetAPIGroupResources(f.Clientset.Discovery())

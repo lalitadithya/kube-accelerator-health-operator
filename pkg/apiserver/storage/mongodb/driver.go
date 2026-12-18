@@ -102,8 +102,9 @@ type Driver struct {
 	// counter reads the counter of the revisions with the read concern linearizable.
 	counter *mongo.Collection
 
-	// writeMu serializes the writes of the process, so that the process does not abort its own transactions. The
-	// transactions of other processes still conflict on the counter, and MongoDB runs them again.
+	// writeMu serializes the writes of the resource in the process: each resource has its own Driver. Thus the
+	// process does not abort its own transactions on the counter of the resource. The transactions of other processes
+	// still conflict on the counter, and MongoDB runs them again.
 	writeMu sync.Mutex
 
 	// times are the cluster times of the last revisions that the driver saw. A watch starts its change stream there.

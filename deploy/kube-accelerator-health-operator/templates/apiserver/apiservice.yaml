@@ -14,12 +14,13 @@ metadata:
 spec:
   group: api.accelerator-health.node.x-k8s.io
   version: v1alpha1
-  # The CRDs of the Incidents and of the IncidentReports stay, so two groups
-  # have each resource. kubectl (client-go restmapper.NewDiscoveryRESTMapper)
-  # ranks the groups of a resource in the order of discovery, and takes the
-  # first one. The aggregator sorts the groups by groupPriorityMinimum, the
-  # highest first, and each CRD group has 1000. With 1100, "kubectl get
-  # incidents" reads the Incidents of the apiserver.
+  # The MongoDB mode has no CRD of the Incidents and of the IncidentReports,
+  # but a CRD of an earlier install can stay. Then two groups have each
+  # resource. kubectl (client-go restmapper.NewDiscoveryRESTMapper) ranks the
+  # groups of a resource in the order of discovery, and takes the first one.
+  # The aggregator sorts the groups by groupPriorityMinimum, the highest
+  # first, and each CRD group has 1000. With 1100, "kubectl get incidents"
+  # reads the Incidents of the apiserver.
   groupPriorityMinimum: 1100
   versionPriority: 100
   service:

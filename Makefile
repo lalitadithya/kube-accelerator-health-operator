@@ -3,8 +3,13 @@
 CONTROLLER_GEN_VERSION ?= v0.23.0
 CONTROLLER_GEN ?= go run sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_GEN_VERSION)
 
-# Helm installs the CRDs in the crds folder of the chart before the templates.
+# Helm installs the CRDs in the crds folder of the chart before the templates,
+# in each mode. The CRDs of the Incidents and of the IncidentReports are only
+# for the CRD mode, so they are in CRD_FILES_DIR: templates of the chart render
+# them when the mode needs them.
 CRD_DIR ?= deploy/kube-accelerator-health-operator/crds
+CRD_FILES_DIR ?= deploy/kube-accelerator-health-operator/files/crds
+CRD_FILES := accelerator-health.node.x-k8s.io_incidents.yaml accelerator-health.node.x-k8s.io_incidentreports.yaml
 
 .PHONY: gen deepcopy crds
 
@@ -18,10 +23,12 @@ deepcopy: ## Generate the deepcopy functions of the API types in api/
 	$(CONTROLLER_GEN) object paths=./api/...
 
 # controller-gen writes a CRD for each kind of api/v1alpha1: 8 CRDs. The target
-# writes the CRDs into a temporary folder, and copies only the CRDs of the
-# group of the pipeline into CRD_DIR.
-crds: ## Generate the CRDs of the API types in api/ into the crds folder of the Helm chart
+# writes the CRDs into a temporary folder. It moves the CRD_FILES into
+# CRD_FILES_DIR, and copies the other CRDs of the group of the pipeline into
+# CRD_DIR.
+crds: ## Generate the CRDs of the API types in api/ into the crds and files/crds folders of the Helm chart
 	tmp=$$(mktemp -d) && $(CONTROLLER_GEN) crd paths=./api/... output:crd:dir="$$tmp" && \
+	mv $(addprefix "$$tmp"/,$(CRD_FILES)) $(CRD_FILES_DIR)/ && \
 	cp "$$tmp"/accelerator-health.node.x-k8s.io_*.yaml $(CRD_DIR)/; status=$$?; rm -rf "$$tmp"; exit $$status
 
 # In the MongoDB mode, the apiserver serves the Incidents and the

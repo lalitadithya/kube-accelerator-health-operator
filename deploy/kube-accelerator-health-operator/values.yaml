@@ -212,11 +212,12 @@ apiserver:
   # The history of the incidents: the IncidentReports.
   history:
     # The incident service creates an IncidentReport for each incident of a
-    # node whose Incident it changed, after all the writes of the batch. A
-    # batch that changes no Incident, such as a heartbeat, creates no report.
-    # A failed report goes to the log, and does not change the reply. The
+    # node whose Incident it changed, after the writes of the batch. A batch
+    # that changes no Incident, such as a heartbeat, creates no report. A
+    # failed report goes to the log, and does not change the reply. The
     # reports are custom resources, or resources of the apiserver in MongoDB
-    # with mongodb.enabled. Off by default.
+    # with mongodb.enabled. In the CRD mode, the chart installs the CRD of the
+    # IncidentReports only with enabled. Off by default.
     enabled: false
   # The server certificate of the API. The kube-apiserver connects to the
   # apiserver at apiserver.<namespace>.svc. With no secretName, the chart is in
@@ -235,10 +236,16 @@ apiserver:
     # certificate. The chart has no MutatingWebhookConfiguration yet. A future
     # one must use this CA bundle, and the Service of the apiserver.
     caBundle: ""
-  # The mode of the apiserver. Off: the Incidents and the IncidentReports are
-  # custom resources, and the apiserver serves no API group. On: the apiserver
-  # serves them in its own group, from MongoDB, and the incident service and
-  # the controllers use them there. kubectl then finds them there first.
+  # The mode of the apiserver. Off (the CRD mode): the Incidents and the
+  # IncidentReports are custom resources, and the apiserver serves no API
+  # group. The chart installs the CRD of the Incidents, and with
+  # history.enabled the CRD of the IncidentReports. On: the apiserver serves
+  # them in its own group, from MongoDB, and the incident service and the
+  # controllers use them there. The chart then installs neither CRD.
+  #
+  # Templates render these two CRDs, so helm uninstall deletes them with all
+  # their objects. Helm installs the other CRDs in each mode, and helm
+  # uninstall keeps them.
   mongodb:
     # The chart has no MongoDB server: the server is under the SSPL, so you
     # bring it. The apiserver supports MongoDB 8.0 or later (Community or

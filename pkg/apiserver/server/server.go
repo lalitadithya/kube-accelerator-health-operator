@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"sync/atomic"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -208,12 +209,15 @@ func (c completedConfig) disconnect() {
 
 // restStorage returns the storage of each resource of the API group: the
 // IncidentReports, the Incidents and their status. The Incidents are behind
-// the watch cache. The IncidentReports serve no watch, so they need no cache.
-// With no storage in the configuration, it returns none.
+// the watch cache, which also serves the streamed lists and the consistent
+// lists (see useStoreFeatures). The IncidentReports serve no watch, so they
+// need no cache. With no storage in the configuration, it returns none.
 func (c completedConfig) restStorage() (map[string]rest.Storage, error) {
 	if c.ExtraConfig.Storage == nil {
 		return nil, nil
 	}
+
+	useStoreFeatures()
 
 	reports, err := incidentreport.NewREST(Scheme, RESTOptions(incidentreport.Resource, c.ExtraConfig.Storage),
 		c.ExtraConfig.Clock)
@@ -238,16 +242,34 @@ func (c completedConfig) restStorage() (map[string]rest.Storage, error) {
 }
 
 // readinessChecks returns the checks of /readyz of the storages behind the watch cache: the storage of the Incidents.
-// The check is the readiness of the cache. The cache is not ready until its first list, and from each error of its
-// watch until its next list. The reports have no cache, so they have no check.
-// Kubernetes: staging/src/k8s.io/apiserver/pkg/server/genericapiserver.go: registerStorageReadinessCheck
+// The check fails until the first list of the cache, and then it stays ready, as the storage readiness hook of the
+// kube-apiserver does. The reports have no cache, so they have no check.
+//
+// After an error of its watch, for example at a failover of MongoDB, the cache lists again. A check that follows the
+// cache all the time then takes each replica out of its Service at the same time. While the cache lists again, a
+// watch and a streamed list get 429, and the clients try again. A consistent list with a selector or with no limit
+// also gets 429. A consistent list with a limit and no selector, and each get, go to MongoDB.
+// Kubernetes: staging/src/k8s.io/apiserver/pkg/server/storage_readiness_hook.go: StorageReadinessHook.Hook
+// Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/cacher/delegator.go: shouldDelegateListOnNotReadyCache
 func readinessChecks(storage map[string]rest.Storage) []healthz.HealthChecker {
 	incidents, ok := storage["incidents"].(rest.StorageWithReadiness)
 	if !ok {
 		return nil
 	}
 
+	var listed atomic.Bool
+
 	return []healthz.HealthChecker{healthz.NamedCheck("storage-incidents", func(*http.Request) error {
-		return incidents.ReadinessCheck()
+		if listed.Load() {
+			return nil
+		}
+
+		if err := incidents.ReadinessCheck(); err != nil {
+			return err
+		}
+
+		listed.Store(true)
+
+		return nil
 	})}
 }

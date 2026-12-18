@@ -23,6 +23,11 @@ import (
 //
 // Else an older revision is ErrTooOld, also when MongoDB no longer keeps that snapshot. The driver records the time of
 // the snapshot for the revision of the read. The watch cache lists, then watches from the revision of the list.
+//
+// A recorded time can be older than the snapshot window of MongoDB (minSnapshotHistoryWindowInSeconds), for example
+// after a time with no writes. MongoDB then refuses the read with SnapshotTooOld. Range then reads as with no recorded
+// time: the newest snapshot has the revision when it is current, and else the time in the document of the counter
+// can have it.
 func (d *Driver) Range(ctx context.Context, request mvcc.RangeRequest) (*mvcc.RangeResponse, error) {
 	var recorded *bson.Timestamp
 
@@ -33,6 +38,10 @@ func (d *Driver) Range(ctx context.Context, request mvcc.RangeRequest) (*mvcc.Ra
 	}
 
 	response, shared, at, err := d.rangeAt(ctx, request, recorded)
+	if recorded != nil && isSnapshotTooOld(err) {
+		response, shared, at, err = d.rangeAt(ctx, request, nil)
+	}
+
 	if err == nil && shared != nil {
 		response, _, at, err = d.rangeAt(ctx, request, shared)
 	}
@@ -131,10 +140,17 @@ func (d *Driver) readRevision(ctx context.Context, requested, current int64, rec
 	return revision, nil, err
 }
 
+// isSnapshotTooOld reports whether err is the error SnapshotTooOld of MongoDB: a read at a cluster time that is older
+// than the snapshot window.
+func isSnapshotTooOld(err error) bool {
+	var serverErr mongo.ServerError
+
+	return errors.As(err, &serverErr) && serverErr.HasErrorCode(codeSnapshotTooOld)
+}
+
 // snapshotTooOld wraps mvcc.ErrTooOld around the error SnapshotTooOld of MongoDB. It returns each other error as it is.
 func snapshotTooOld(err error) error {
-	var serverErr mongo.ServerError
-	if errors.As(err, &serverErr) && serverErr.HasErrorCode(codeSnapshotTooOld) {
+	if isSnapshotTooOld(err) {
 		return fmt.Errorf("%w: %w", mvcc.ErrTooOld, err)
 	}
 

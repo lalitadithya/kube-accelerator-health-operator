@@ -50,8 +50,9 @@ type Environment struct {
 	env *envtest.Environment
 }
 
-// Start starts an API server and etcd, and installs the CRDs of the chart. It finds the binaries in KUBEBUILDER_ASSETS,
-// which "make test" sets, or in the directory where setup-envtest installs DefaultKubernetesVersion.
+// Start starts an API server and etcd, and installs the CRDs of the chart: the CRDs of the folder crds, and the CRDs of
+// the CRD mode in the folder files/crds. It finds the binaries in KUBEBUILDER_ASSETS, which "make test" sets, or in
+// the directory where setup-envtest installs DefaultKubernetesVersion.
 func Start() (*Environment, error) {
 	root, err := repositoryRoot()
 	if err != nil {
@@ -62,8 +63,9 @@ func Start() (*Environment, error) {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(v1alpha1.AddToScheme(scheme))
 
+	chart := filepath.Join(root, "deploy", "kube-accelerator-health-operator")
 	env := &envtest.Environment{
-		CRDDirectoryPaths:     []string{filepath.Join(root, "deploy", "kube-accelerator-health-operator", "crds")},
+		CRDDirectoryPaths:     []string{filepath.Join(chart, "crds"), filepath.Join(chart, "files", "crds")},
 		ErrorIfCRDPathMissing: true,
 		Scheme:                scheme,
 	}

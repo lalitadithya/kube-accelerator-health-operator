@@ -16,6 +16,10 @@ metadata:
 spec:
   # The member mongodb-0.mongodb has a stable DNS name.
   clusterIP: None
+  # The name must resolve before the pod is ready. After a restart, the member
+  # finds itself by this name in its stored replica set configuration. With no
+  # name, it does not find itself, and the replica set has no primary.
+  publishNotReadyAddresses: true
   selector:
     app.kubernetes.io/name: mongodb
   ports:

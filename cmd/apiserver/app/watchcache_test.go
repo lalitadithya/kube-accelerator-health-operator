@@ -15,20 +15,31 @@ import (
 )
 
 var _ = Describe("The Incidents of the apiserver, through the watch cache", func() {
-	It("refuses a watch-list with an ERROR event, so that client-go lists and then watches", func(ctx SpecContext) {
+	// client-go asks for a streamed list in place of a list, and lists only when the apiserver refuses it.
+	It("serves a streamed list: an ADDED event for each Incident, then a BOOKMARK with the annotation "+
+		"k8s.io/initial-events-end", func(ctx SpecContext) {
 		c := incidentsClient(incidentsAdmin)
-		createIncident(ctx, c, "watch-list")
+		for _, name := range []string{"streamed-list-a", "streamed-list-b"} {
+			createIncident(ctx, c, name)
+		}
 
-		// The feature checker of k8s.io/apiserver does not know the storage, so the cache serves no watch-list.
 		w, err := c.Watch(ctx, &v1alpha1.IncidentList{}, &client.ListOptions{Raw: &metav1.ListOptions{
 			SendInitialEvents: ptr.To(true), AllowWatchBookmarks: true,
 			ResourceVersionMatch: metav1.ResourceVersionMatchNotOlderThan}})
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(w.Stop)
 
+		var added []string
+
 		event := nextEvent(w)
-		Expect(event.Type).To(Equal(watch.Error), "%v", event.Object)
-		Expect(event.Object).To(HaveField("Message", ContainSubstring("RequestWatchProgress")))
+		for ; event.Type == watch.Added; event = nextEvent(w) {
+			added = append(added, event.Object.(*v1alpha1.Incident).Name)
+		}
+
+		Expect(added).To(ContainElements("streamed-list-a", "streamed-list-b"))
+		Expect(event.Type).To(Equal(watch.Bookmark), "%v", event.Object)
+		Expect(event.Object).To(HaveField("ObjectMeta.Annotations",
+			HaveKeyWithValue(metav1.InitialEventsAnnotationKey, "true")))
 	})
 
 	It("lists with no resourceVersion: the list has an Incident at once after its write", func(ctx SpecContext) {

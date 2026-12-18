@@ -21,11 +21,11 @@ them:
 The MongoDB mode is on: the apiserver serves the Incidents and the
 IncidentReports in the aggregated API group api.accelerator-health.node.x-k8s.io,
 from the MongoDB database {{ .Values.apiserver.mongodb.database }}, and the incident
-service and the controllers use them there. kubectl finds them before the
-custom resources.
+service and the controllers use them there. The chart has no CRD of them.
 {{- else }}
 
-The Incidents and the IncidentReports are custom resources.
+The Incidents{{ if .Values.apiserver.history.enabled }} and the IncidentReports{{ end }} are custom resources. helm uninstall
+deletes their CRDs, with all their objects.
 {{- end }}
 
 Its logs:

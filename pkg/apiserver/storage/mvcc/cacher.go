@@ -17,8 +17,9 @@ import (
 // store, and then watches it from the revision of the list. The store serves the writes, the consistent reads and the
 // lists that the cache cannot serve. The destroy function stops the delegator, the cacher, then the store.
 //
-// The feature checker of k8s.io/apiserver does not know the store. Thus the cache sends each consistent read to the
-// store, and it refuses each watch-list request.
+// The cache serves the streamed lists and the consistent reads only when the feature checker of k8s.io/apiserver
+// reports RequestWatchProgress. With no etcd in the process, the checker reports false: the apiserver changes the
+// checker for its stores before it builds the caches.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/registry/generic/registry/storage_factory.go: StorageWithCacher
 func WithWatchCache(decorator generic.StorageDecorator) generic.StorageDecorator {
 	return func(config *storagebackend.ConfigForResource, resourcePrefix string,

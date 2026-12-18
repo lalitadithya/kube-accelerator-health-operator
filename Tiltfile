@@ -49,8 +49,8 @@ docker_build(
 
 # INCIDENTS_STORAGE selects where the Incidents and the IncidentReports live:
 # crd (custom resources of the kube-apiserver, the default) or mongodb (in a
-# MongoDB, through two replicas of the apiserver). The CRDs stay in each mode.
-# The end-to-end tests read the same variable.
+# MongoDB, through two replicas of the apiserver). The mode mongodb has no CRD
+# of them. The end-to-end tests read the same variable.
 incidents_storage = os.getenv('INCIDENTS_STORAGE', 'crd')
 if incidents_storage not in ['crd', 'mongodb']:
     fail('INCIDENTS_STORAGE must be crd or mongodb, not %s' % incidents_storage)
@@ -94,14 +94,16 @@ k8s_yaml(helm(
 ))
 
 # One Tilt resource for all the CRDs of the chart. The resources that use the
-# CRDs depend on it.
+# CRDs depend on it. The chart has the CRDs of the Incidents and of the
+# IncidentReports only in the mode crd, with the history on as above.
+crd_plurals = ['pipelinepolicies', 'drainrequests', 'remediationrequests', 'validationtests', 'validationrequests',
+               'lifecyclepolicies']
+if incidents_storage == 'crd':
+    crd_plurals += ['incidents', 'incidentreports']
+
 k8s_resource(
     new_name='crds',
-    objects=[
-        '%s.accelerator-health.node.x-k8s.io:customresourcedefinition' % plural
-        for plural in ['incidents', 'incidentreports', 'pipelinepolicies', 'drainrequests', 'remediationrequests',
-                       'validationtests', 'validationrequests', 'lifecyclepolicies']
-    ],
+    objects=['%s.accelerator-health.node.x-k8s.io:customresourcedefinition' % plural for plural in crd_plurals],
 )
 
 # Each object of the chart must be in a Tilt resource that depends on the

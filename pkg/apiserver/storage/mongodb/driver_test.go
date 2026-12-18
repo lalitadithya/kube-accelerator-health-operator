@@ -108,6 +108,29 @@ func nextEvent(w watch.Interface) watch.Event {
 	return event
 }
 
+// snapshotWindow sets minSnapshotHistoryWindowInSeconds of the server of the suite, and sets the old value again at the
+// end of the spec.
+func snapshotWindow(ctx context.Context, seconds int32) {
+	GinkgoHelper()
+
+	admin := server.Admin().Database("admin")
+
+	var old struct {
+		Window int32 `bson:"minSnapshotHistoryWindowInSeconds"`
+	}
+
+	Expect(admin.RunCommand(ctx, bson.D{{Key: "getParameter", Value: 1},
+		{Key: "minSnapshotHistoryWindowInSeconds", Value: 1}}).Decode(&old)).To(Succeed())
+
+	set := func(ctx context.Context, value int32) error {
+		return admin.RunCommand(ctx, bson.D{{Key: "setParameter", Value: 1},
+			{Key: "minSnapshotHistoryWindowInSeconds", Value: value}}).Err()
+	}
+
+	Expect(set(ctx, seconds)).To(Succeed())
+	DeferCleanup(func(ctx SpecContext) { Expect(set(ctx, old.Window)).To(Succeed()) })
+}
+
 // podNames returns the names of the Pods of a list, in order.
 func podNames(list *example.PodList) []string {
 	names := []string{}
@@ -272,27 +295,81 @@ var _ = Describe("The MongoDB driver in the traps of MongoDB", func() {
 				&example.PodList{})).To(Succeed())
 		})
 
-	It("answers 410 when MongoDB no longer keeps the snapshot of a continue token: SnapshotTooOld (239)",
-		func(ctx SpecContext) {
-			s, _ := newStore(ctx, client, server.NewDatabase())
+	// After SnapshotTooOld at its recorded time, a read uses the newest snapshot and the document of the counter.
+	It("answers a continue token after SnapshotTooOld (239) at its recorded time: the next page while its revision "+
+		"is current, and 410 when it is older and the counter has no time of it", func(ctx SpecContext) {
+		s, d := newStore(ctx, client, server.NewDatabase())
+		// Two slots: the slot of a revision holds a later revision after two more writes.
+		d.shared = 2
 
-			for _, name := range []string{"a", "b"} {
-				createPod(ctx, s, name)
-			}
+		for _, name := range []string{"a", "b"} {
+			createPod(ctx, s, name)
+		}
 
-			pred := storage.Everything
-			pred.Limit = 1
+		pred := storage.Everything
+		pred.Limit = 1
 
-			first := &example.PodList{}
-			Expect(s.GetList(ctx, "/pods/", storage.ListOptions{Recursive: true, Predicate: pred}, first)).To(Succeed())
-			createPod(ctx, s, "c")
+		first := &example.PodList{}
+		Expect(s.GetList(ctx, "/pods/", storage.ListOptions{Recursive: true, Predicate: pred}, first)).To(Succeed())
 
-			failCommand(ctx, 1, []string{"find"}, bson.D{{Key: "errorCode", Value: codeSnapshotTooOld}})
+		failCommand(ctx, 1, []string{"find"}, bson.D{{Key: "errorCode", Value: codeSnapshotTooOld}})
 
-			pred.Continue = first.Continue
-			err := s.GetList(ctx, "/pods/", storage.ListOptions{Recursive: true, Predicate: pred}, &example.PodList{})
-			Expect(apierrors.IsResourceExpired(err)).To(BeTrue(), "%v", err)
-		})
+		pred.Continue = first.Continue
+		second := &example.PodList{}
+		Expect(s.GetList(ctx, "/pods/", storage.ListOptions{Recursive: true, Predicate: pred}, second)).To(Succeed())
+		Expect(podNames(second)).To(Equal([]string{"b"}))
+		Expect(second.ResourceVersion).To(Equal(first.ResourceVersion))
+
+		for _, name := range []string{"c", "d", "e"} {
+			createPod(ctx, s, name)
+		}
+
+		failCommand(ctx, 1, []string{"find"}, bson.D{{Key: "errorCode", Value: codeSnapshotTooOld}})
+
+		err := s.GetList(ctx, "/pods/", storage.ListOptions{Recursive: true, Predicate: pred}, &example.PodList{})
+		Expect(apierrors.IsResourceExpired(err)).To(BeTrue(), "%v", err)
+	})
+
+	// MongoDB keeps the snapshots of minSnapshotHistoryWindowInSeconds, 300 by default. The spec sets a window of one
+	// second. The parameter is for the whole server, so the spec needs the container of the suite.
+	It("reads the current revision exactly after the snapshot window with no writes, and answers 410 for an older "+
+		"revision", func(ctx SpecContext) {
+		if server.Container() == "" {
+			Skip("the snapshot window is a parameter of the whole server, so the spec needs the container of the suite")
+		}
+
+		s, d := newStore(ctx, client, server.NewDatabase())
+		older := createPod(ctx, s, "a")
+		listAll(ctx, s)
+		current := createPod(ctx, s, "b")
+		listAll(ctx, s)
+
+		snapshotWindow(ctx, 1)
+
+		// The window passes the recorded time of the current revision: MongoDB refuses a read at that time.
+		recorded, ok := d.times.exact(current)
+		Expect(ok).To(BeTrue())
+		Eventually(ctx, func() bool {
+			_, _, _, err := d.rangeAt(ctx, mvcc.RangeRequest{Start: "/pods/", End: "/pods0", Revision: current},
+				&recorded)
+
+			return isSnapshotTooOld(err)
+		}).Should(BeTrue())
+
+		exact := func(revision int64) (*example.PodList, error) {
+			list := &example.PodList{}
+
+			return list, s.GetList(ctx, "/pods/", storage.ListOptions{Recursive: true, Predicate: storage.Everything,
+				ResourceVersion: fmt.Sprint(revision), ResourceVersionMatch: metav1.ResourceVersionMatchExact}, list)
+		}
+
+		list, err := exact(current)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(podNames(list)).To(Equal([]string{"a", "b"}))
+
+		_, err = exact(older)
+		Expect(apierrors.IsResourceExpired(err)).To(BeTrue(), "%v", err)
+	})
 
 	It("replaces the whole document at an update, and leaves no tombstone after a delete", func(ctx SpecContext) {
 		database := server.NewDatabase()
