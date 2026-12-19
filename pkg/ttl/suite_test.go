@@ -11,7 +11,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
@@ -28,8 +27,6 @@ var (
 	// cached is the client of the passes: it reads the cache, and deletes with the API server, as the client of the
 	// manager does. A spec can wrap it in an interceptor.
 	cached client.WithWatch
-	// stages writes what the stages of the pipeline write: the quarantine section, with its condition.
-	stages datastore.IncidentStore
 	// stopInformers stops the informer cache.
 	stopInformers context.CancelFunc
 )
@@ -64,8 +61,6 @@ var _ = BeforeSuite(func() {
 	cached, err = client.NewWithWatch(env.Config, client.Options{Scheme: env.Scheme,
 		Cache: &client.CacheOptions{Reader: informers}})
 	Expect(err).NotTo(HaveOccurred())
-
-	stages = datastore.NewKubernetesStore(nil, env.Client)
 })
 
 var _ = AfterSuite(func() {
@@ -78,7 +73,11 @@ var _ = AfterSuite(func() {
 	}
 })
 
-// cacheOptions are the options of the cache of the manager of the TTL controller in the controller-manager.
+// cacheOptions are the options of the cache of the manager of the TTL controller in the controller-manager, with the
+// scheme of the suite.
 func cacheOptions() cache.Options {
-	return cache.Options{Scheme: env.Scheme, DefaultTransform: cache.TransformStripManagedFields()}
+	options := CacheOptions()
+	options.Scheme = env.Scheme
+
+	return options
 }

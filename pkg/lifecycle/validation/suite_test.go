@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
@@ -26,14 +27,17 @@ func TestValidation(t *testing.T) {
 var (
 	// env is the API server of the suite.
 	env *testenv.Environment
-	// informers is the informer cache that the passes read, as the controller reads the cache of its manager. It holds
-	// the index of the requests by node, which SetupWithManager registers in the controller-manager. It is also the cache
-	// of the test resources: each spec has its own test namespace.
+	// informers is the informer cache that the passes read, with the options of the cache of the manager of the
+	// lifecycle controller. It holds the index of the requests by node, which SetupWithManager registers in the
+	// controller-manager.
 	informers cache.Cache
+	// testObjects is the cache of the test resources, with the options of the cache of the test resources of the
+	// lifecycle controller. It watches each namespace: each spec has its own test namespace.
+	testObjects cache.Cache
 	// cached is the client of the passes: it reads the cache, and writes to the API server, as the client of the
 	// manager does.
 	cached client.Client
-	// stopInformers stops the informer cache.
+	// stopInformers stops the informer caches.
 	stopInformers context.CancelFunc
 )
 
@@ -58,22 +62,31 @@ var _ = BeforeSuite(func() {
 	})
 	Expect(err).NotTo(HaveOccurred())
 
-	informers, err = cache.New(env.Config, cache.Options{Scheme: env.Scheme})
+	options := lifecycle.CacheOptions()
+	options.Scheme = env.Scheme
+	informers, err = cache.New(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())
 
 	Expect(stage.IndexValidationRequestsByNode(context.Background(), informers)).To(Succeed())
+
+	testOptions := lifecycle.TestCacheOptions("")
+	testOptions.Scheme = env.Scheme
+	testObjects, err = cache.New(env.Config, testOptions)
+	Expect(err).NotTo(HaveOccurred())
 
 	var ctx context.Context
 
 	ctx, stopInformers = context.WithCancel(context.Background())
 
-	go func() {
-		defer GinkgoRecover()
+	for _, c := range []cache.Cache{informers, testObjects} {
+		go func() {
+			defer GinkgoRecover()
 
-		Expect(informers.Start(ctx)).To(Succeed())
-	}()
+			Expect(c.Start(ctx)).To(Succeed())
+		}()
 
-	Expect(informers.WaitForCacheSync(ctx)).To(BeTrue())
+		Expect(c.WaitForCacheSync(ctx)).To(BeTrue())
+	}
 
 	cached, err = client.New(env.Config, client.Options{Scheme: env.Scheme, Cache: &client.CacheOptions{Reader: informers}})
 	Expect(err).NotTo(HaveOccurred())

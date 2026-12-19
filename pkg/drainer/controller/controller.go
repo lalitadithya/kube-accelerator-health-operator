@@ -10,14 +10,15 @@ import (
 
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/informers"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
@@ -29,32 +30,36 @@ const Name = "drainer"
 // Reconciler reconciles the Incidents for the drain stage.
 // NVSentinel: node-drainer/pkg/reconciler/reconciler.go: Reconciler
 type Reconciler struct {
-	store     datastore.IncidentStore
+	// client reads the Incidents from the cache of the manager, and writes the status of the stage.
+	client client.Client
+	// writes holds the replies of the last writes of the stage, for a cache that lags them.
+	writes    *stage.LastWrites
 	informers *informers.Informers
 	evaluator *evaluator.NodeDrainEvaluator
 }
 
-// NewReconciler returns a Reconciler that reads the Incidents from store, the pods and the nodes with informers, and
-// decides the drains with evaluator.
+// NewReconciler returns a Reconciler that reads the Incidents with c, the client of the manager, and writes them with
+// c. It reads the pods and the nodes with informers, and decides the drains with evaluator.
 // NVSentinel: node-drainer/pkg/reconciler/reconciler.go: NewReconciler
-func NewReconciler(store datastore.IncidentStore, informers *informers.Informers,
+func NewReconciler(c client.Client, informers *informers.Informers,
 	evaluator *evaluator.NodeDrainEvaluator) *Reconciler {
 	return &Reconciler{
-		store:     store,
+		client:    c,
+		writes:    stage.NewLastWrites(cachedIncident),
 		informers: informers,
 		evaluator: evaluator,
 	}
 }
 
-// SetupWithManager registers the controller with mgr. The Incidents come from the source of the store, so the
-// controller works the same with every store. Each write of the status queues the next pass. A new Node queues its
-// Incident, because a pass waits until the cache has the Node. A change of a pod queues the Incident of its node while
-// the drain of the node runs. So a drain that waits for its pods needs no poll, unlike node-drainer.
+// SetupWithManager registers the controller with mgr. Each change of an Incident queues the Incident, so each write of
+// the status queues the next pass. A new Node queues its Incident, because a pass waits until the cache has the Node.
+// A change of a pod queues the Incident of its node while the drain of the node runs. So a drain that waits for its
+// pods needs no poll, unlike node-drainer.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.RunNodeStore
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
-		WatchesRawSource(r.store.Source()).
+		For(&v1alpha1.Incident{}).
 		Watches(&v1.Node{}, handler.Funcs{
 			CreateFunc: stage.QueueNewNode,
 		}).
@@ -65,7 +70,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 // Reconcile runs one pass on the Incident of req, in the five steps of package stage.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.drainNode
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
-	incident, err := r.store.Get(ctx, req.Name)
+	incident, err := r.getIncident(ctx, req.Name)
 	if err != nil || incident == nil {
 		return reconcile.Result{}, err
 	}
@@ -113,6 +118,23 @@ func conditionChanged(incident *v1alpha1.Incident, condition metav1.Condition) b
 		current.Reason != condition.Reason || current.Message != condition.Message)
 }
 
+// getIncident reads the Incident named name from the cache of the manager. While the cache has an older version, it
+// returns the reply of the last write of the stage. It returns nil when the cache has no such Incident.
+func (r *Reconciler) getIncident(ctx context.Context, name string) (*v1alpha1.Incident, error) {
+	incident := &v1alpha1.Incident{}
+	if err := r.client.Get(ctx, client.ObjectKey{Name: name}, incident); err != nil {
+		if apierrors.IsNotFound(err) {
+			r.writes.Forget(name)
+
+			return nil, nil
+		}
+
+		return nil, err
+	}
+
+	return r.writes.Latest(incident), nil
+}
+
 // persistDecision is step 3. It records the decision with the current condition Drained: an apply that leaves out the
 // condition removes it.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.recordDecisions
@@ -123,12 +145,24 @@ func (r *Reconciler) persistDecision(ctx context.Context, incident *v1alpha1.Inc
 		current = *condition
 	}
 
-	return r.store.RecordDrain(ctx, incident, decision, current)
+	return r.record(ctx, incident, decision, current)
 }
 
 // persistCondition is step 5. It records the condition with the recorded drain section.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.finishDrains
 func (r *Reconciler) persistCondition(ctx context.Context, incident *v1alpha1.Incident,
 	condition metav1.Condition) error {
-	return r.store.RecordDrain(ctx, incident, incident.Status.Drain, condition)
+	return r.record(ctx, incident, incident.Status.Drain, condition)
+}
+
+// record applies the drain section and the condition Drained, and no other field.
+// NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.RecordDrain
+func (r *Reconciler) record(ctx context.Context, incident *v1alpha1.Incident, drain *v1alpha1.DrainStatus,
+	condition metav1.Condition) error {
+	reply, err := stage.Record(ctx, r.client, incident, Name, &v1alpha1.IncidentStatus{Drain: drain}, condition)
+	if err != nil {
+		return err
+	}
+
+	return r.writes.Remember(reply)
 }

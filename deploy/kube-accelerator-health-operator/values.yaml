@@ -13,6 +13,11 @@ quarantine:
   # The log verbosity of the quarantine controller (--v). At 2 it logs each
   # Incident that it reconciles.
   logLevel: 2
+  # The number of passes that the controller runs at the same time
+  # (--concurrent-reconciles). It must be 1: the circuit breaker checks its
+  # limit, cordons the node and records the quarantine in separate calls, so
+  # the controller refuses a higher number.
+  concurrentReconciles: 1
   # The ports of the metrics endpoint, and of the /healthz and /readyz
   # endpoints.
   metricsPort: 8080
@@ -38,6 +43,9 @@ drainer:
   # The log verbosity of the drainer (--v). At 2 it logs each Incident that it
   # reconciles.
   logLevel: 2
+  # The number of passes that the controller runs at the same time, each on
+  # another object (--concurrent-reconciles). 1 runs one pass at a time.
+  concurrentReconciles: 1
   # The ports of the metrics endpoint, and of the /healthz and /readyz
   # endpoints.
   metricsPort: 8080
@@ -63,6 +71,9 @@ remediation:
   # The log verbosity of the remediation controller (--v). At 2 it logs each
   # Incident that it reconciles.
   logLevel: 2
+  # The number of passes that the controller runs at the same time, each on
+  # another object (--concurrent-reconciles). 1 runs one pass at a time.
+  concurrentReconciles: 1
   # The ports of the metrics endpoint, and of the /healthz and /readyz
   # endpoints.
   metricsPort: 8080
@@ -88,6 +99,9 @@ revalidation:
   # The log verbosity of the revalidation controller (--v). At 2 it logs each
   # Incident that it reconciles.
   logLevel: 2
+  # The number of passes that the controller runs at the same time, each on
+  # another object (--concurrent-reconciles). 1 runs one pass at a time.
+  concurrentReconciles: 1
   # The ports of the metrics endpoint, and of the /healthz and /readyz
   # endpoints.
   metricsPort: 8080
@@ -113,6 +127,11 @@ lifecycle:
   # The log verbosity of the lifecycle controller (--v). At 2 it logs each
   # ValidationRequest, new Node and gang pod that it reconciles.
   logLevel: 2
+  # The number of passes that each reconciler runs at the same time
+  # (--concurrent-reconciles). It must be 1: the gang reconciler works on single
+  # pods, so the passes of the pods of one gang can run at the same time. The
+  # controller refuses a higher number.
+  concurrentReconciles: 1
   # The ports of the metrics endpoint, and of the /healthz and /readyz
   # endpoints.
   metricsPort: 8080
@@ -143,6 +162,9 @@ ttl:
   # The log verbosity of the TTL controller (--v). At 2 it logs each Incident
   # that it deletes.
   logLevel: 2
+  # The number of passes that the controller runs at the same time, each on
+  # another object (--concurrent-reconciles). 1 runs one pass at a time.
+  concurrentReconciles: 1
   # The ports of the metrics endpoint, and of the /healthz and /readyz
   # endpoints.
   metricsPort: 8080
@@ -168,6 +190,9 @@ nodeConditions:
   # The log verbosity of the node condition controller (--v). At 2 it logs each
   # change of its finalizer.
   logLevel: 2
+  # The number of passes that the controller runs at the same time, each on
+  # another object (--concurrent-reconciles). 1 runs one pass at a time.
+  concurrentReconciles: 1
   # The ports of the metrics endpoint, and of the /healthz and /readyz
   # endpoints.
   metricsPort: 8080
@@ -207,8 +232,42 @@ apiserver:
   logLevel: 2
   # The port of the incident gRPC API, on the container and on the Service.
   # The knowledge plugins report incidents to apiserver.<namespace>.svc at this
-  # port. It serves plaintext: the chart is in development mode.
+  # port. It serves TLS with the certificate of tls.secretName.
   grpcPort: 50051
+  # The callers of the incident gRPC API.
+  grpc:
+    # The audiences of the tokens of the callers. Each request needs the token
+    # of a service account, as Bearer <token> in the metadata authorization.
+    # The apiserver checks the token with a TokenReview, and the token must be
+    # for one of these audiences. A health check gets such a token from a
+    # projected volume of its pod.
+    tokenAudiences:
+      - incident-service.accelerator-health.node.x-k8s.io
+    # The service accounts that may report for each node, as
+    # <namespace>:<name>, for example a monitor of the switches of a rack.
+    # Such an account must send the token of a scheduled pod: the projected
+    # token of a pod on a node. A token with no pod, such as the token of
+    # kubectl create token, gets PermissionDenied. Each other caller is
+    # node-local: it may report only for the node of its pod, with the token of
+    # that pod.
+    privilegedServiceAccounts: []
+    # The rate limits of the design. Each replica of the apiserver keeps its
+    # own limits. Thus the limit of the cluster is up to the number of the
+    # replicas times each limit. Over a limit, the reply is
+    # ResourceExhausted, the apiserver writes nothing of the batch, and the
+    # plugin sends it again later.
+    rateLimits:
+      # The primary limits: the requests of each node in a minute, and their
+      # burst. A request of a privileged caller counts for each node of its
+      # batch.
+      requestsPerNodePerMinute: 2
+      requestBurstPerNode: 2
+      # The secondary limits: the state changes of each impact of a node in
+      # the window. A report changes the state of an impact when it opens a
+      # resolved impact, or resolves an open impact. While an impact has no
+      # change left, the apiserver refuses each report of it.
+      stateChangesPerImpact: 2
+      stateChangeWindow: 5m
   # The history of the incidents: the IncidentReports.
   history:
     # The incident service creates an IncidentReport for each incident of a
@@ -219,22 +278,24 @@ apiserver:
     # with mongodb.enabled. In the CRD mode, the chart installs the CRD of the
     # IncidentReports only with enabled. Off by default.
     enabled: false
-  # The server certificate of the API. The kube-apiserver connects to the
-  # apiserver at apiserver.<namespace>.svc. With no secretName, the chart is in
-  # development mode: the apiserver makes a self-signed certificate, and the
-  # APIService skips the check of the certificate. Do not use the development
-  # mode outside development.
+  # The server certificate of the apiserver: one certificate for each port.
+  # The secure port serves the API and the preflight webhook of the lifecycle
+  # stage at /preflight/mutate, and the gRPC port serves the incident gRPC
+  # API. Both values are necessary. In the development environment,
+  # test/tls/secrets.sh makes a CA and the certificate. In production, bring
+  # your own Secret, for example from a Certificate of cert-manager.
   tls:
     # The name of a Secret of type kubernetes.io/tls in the namespace of the
     # release, with the server certificate and its key. The certificate must
-    # have the DNS name apiserver.<namespace>.svc.
+    # have the DNS names apiserver, apiserver.<namespace>,
+    # apiserver.<namespace>.svc and apiserver.<namespace>.svc.cluster.local.
+    # The apiserver loads it again when it changes.
     secretName: ""
     # The PEM bundle of the CA that signed the certificate of secretName. The
-    # kube-apiserver checks the certificate of the apiserver with it. It is
-    # necessary with a secretName. The apiserver also serves the preflight
-    # webhook of the lifecycle stage at /preflight/mutate, with the same
-    # certificate. The chart has no MutatingWebhookConfiguration yet. A future
-    # one must use this CA bundle, and the Service of the apiserver.
+    # kube-apiserver checks the certificate of the apiserver with it, and the
+    # ConfigMap apiserver-ca gives it to the clients of the gRPC API. The
+    # chart has no MutatingWebhookConfiguration yet. A future one must use
+    # this CA bundle, and the Service of the apiserver.
     caBundle: ""
   # The mode of the apiserver. Off (the CRD mode): the Incidents and the
   # IncidentReports are custom resources, and the apiserver serves no API

@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -32,9 +33,15 @@ const (
 	// resourcePrefix is the start of the keys of the example Pods of the tests.
 	resourcePrefix = "/pods/"
 
+	// labelTrue is the value of the labels that the tests set.
+	labelTrue = "true"
+
 	// maxLimit is the largest page that the store reads when a selector drops objects.
 	maxLimit = 10000
 )
+
+// pods is the resource of the example Pods of the tests.
+var pods = schema.GroupResource{Resource: "pods"}
 
 // The scheme of the tests: the example types of k8s.io/apiserver, as the tests of etcd3 have them.
 var (
@@ -66,6 +73,11 @@ type Options struct {
 	// Cacher runs the conformance tests through the watch cache of k8s.io/apiserver over the store, as the tests of
 	// the cacher do. Then the tests of the store and the traps do not run.
 	Cacher bool
+
+	// StoreFeatures runs the tests through the watch cache with the feature checker of the apiserver: see
+	// UseStoreFeatures. The cache then serves the consistent reads and the streamed lists, and the tests of the
+	// streamed lists run too. It needs Cacher.
+	StoreFeatures bool
 }
 
 // Describe adds the specs of a driver to the container of the caller. They are the conformance tests and the traps,
@@ -105,7 +117,7 @@ func newEnv(t T, options Options) *env {
 
 	store, err := mvcc.New(e.driver, mvcc.Config{Codec: e.codec,
 		NewFunc: func() runtime.Object { return &example.Pod{} }, ResourcePrefix: resourcePrefix,
-		GroupResource: schema.GroupResource{Resource: "pods"}})
+		GroupResource: pods})
 	if err != nil {
 		t.Fatalf("failed to create the store: %v", err)
 	}
@@ -120,11 +132,13 @@ func newEnv(t T, options Options) *env {
 type rangeHook func(ctx context.Context, entries []mvcc.Entry) error
 
 // countingDriver counts the reads of ranges, for the tests of the pages of a list. A test can also set a hook that
-// runs after each range, before the store decodes the entries.
+// runs after each range, before the store decodes the entries. The compaction of RunTestList sets a floor: the driver
+// then refuses a range at an older revision.
 type countingDriver struct {
 	mvcc.Driver
 
 	ranges atomic.Uint64
+	floor  atomic.Int64
 
 	mu   sync.Mutex
 	hook rangeHook
@@ -132,6 +146,10 @@ type countingDriver struct {
 
 func (d *countingDriver) Range(ctx context.Context, request mvcc.RangeRequest) (*mvcc.RangeResponse, error) {
 	d.ranges.Add(1)
+
+	if floor := d.floor.Load(); request.Revision > 0 && request.Revision < floor {
+		return nil, fmt.Errorf("%w: the test compacted the revisions before %d", mvcc.ErrTooOld, floor)
+	}
 
 	response, err := d.Driver.Range(ctx, request)
 	if err != nil {
@@ -282,12 +300,30 @@ func (e *env) increaseRV(name string) storagetesting.IncreaseRVFunc {
 	return func(ctx context.Context, t *testing.T) int64 {
 		key := fmt.Sprintf("/increaseRV/%s/%d", name, calls.Add(1))
 
-		revision, err := e.driver.Write(ctx, key, []byte("ok"), 0)
+		revision, err := e.driver.Write(ctx, key, []byte("ok"), 0, mvcc.Previous{})
 		if err != nil {
 			t.Fatalf("Could not update increaseRV: %v", err)
 		}
 
 		return revision
+	}
+}
+
+// compaction returns the Compaction of RunTestList. As the compaction of etcd3, it adds one revision: a key outside the
+// prefix of the Pods. Then the driver refuses each range before the revision of the compaction with mvcc.ErrTooOld, as
+// MongoDB does after its snapshot window.
+// Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store_test.go: compactStorage
+func (e *env) compaction() storagetesting.Compaction {
+	increase := e.increaseRV("compact")
+
+	return func(ctx context.Context, t *testing.T, resourceVersion string) {
+		revision, err := strconv.ParseInt(resourceVersion, 10, 64)
+		if err != nil {
+			t.Fatalf("the compaction got the resourceVersion %q: %v", resourceVersion, err)
+		}
+
+		increase(ctx, t)
+		e.driver.floor.Store(revision)
 	}
 }
 
@@ -325,6 +361,19 @@ type entry struct {
 	run func(ctx context.Context, t *testing.T, e *env)
 }
 
+// checkSkip fails the spec of a conformance test that skipped, unless its entry gives the reason of the skip. Then it
+// reports the skip. t.Run reports a skipped test as passed, so a new skip of k8s.io/apiserver would pass with no check.
+func checkSkip(name string, skipped bool, reason string) {
+	ginkgo.GinkgoHelper()
+
+	switch {
+	case skipped && reason == "":
+		ginkgo.Fail(fmt.Sprintf("the conformance test %q skipped, and its entry gives no reason to skip", name))
+	case skipped:
+		ginkgo.AddReportEntry("skipped", name+": "+reason)
+	}
+}
+
 // describeConformance adds a table: each entry runs one conformance test against a new store, with the arguments that
 // the tests of etcd3 give it. The entry runs the test as a subtest of the suite, and fails when the subtest fails: the
 // log of the subtest tells why.
@@ -337,7 +386,10 @@ func describeConformance(options Options) {
 
 	ginkgo.DescribeTable("passes the conformance tests of the storage of k8s.io/apiserver",
 		func(e entry) {
+			skipped := false
+
 			test := func(t *testing.T) {
+				t.Cleanup(func() { skipped = t.Skipped() })
 				e.run(t.Context(), t, newEnv(t, options))
 			}
 
@@ -351,6 +403,7 @@ func describeConformance(options Options) {
 
 			gomega.Expect(passed).To(gomega.BeTrue(), "the conformance test %q failed: see the log of the subtest",
 				e.name)
+			checkSkip(e.name, skipped, "")
 		},
 		tableEntries)
 }

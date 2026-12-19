@@ -11,7 +11,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
@@ -23,15 +22,12 @@ func TestController(t *testing.T) {
 var (
 	// env is the API server of the suite.
 	env *testenv.Environment
-	// informers is the informer cache that the passes read, as the revalidation controller reads the cache of its
-	// manager.
+	// informers is the informer cache that the passes read, with the options of the cache of the manager of the
+	// revalidation controller.
 	informers cache.Cache
 	// cached is the client of the passes: it reads the cache, and writes to the API server, as the client of the
 	// manager does.
 	cached client.Client
-	// stages writes what the other stages of the pipeline write: the quarantine, the drain and the remediation
-	// sections, with their conditions. A spec also writes with it the revalidation that it starts from.
-	stages datastore.IncidentStore
 	// stopInformers stops the informer cache.
 	stopInformers context.CancelFunc
 )
@@ -48,7 +44,9 @@ var _ = BeforeSuite(func() {
 	env, err = testenv.Start()
 	Expect(err).NotTo(HaveOccurred())
 
-	informers, err = cache.New(env.Config, cache.Options{Scheme: env.Scheme})
+	options := CacheOptions()
+	options.Scheme = env.Scheme
+	informers, err = cache.New(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())
 
 	var ctx context.Context
@@ -65,8 +63,6 @@ var _ = BeforeSuite(func() {
 
 	cached, err = client.New(env.Config, client.Options{Scheme: env.Scheme, Cache: &client.CacheOptions{Reader: informers}})
 	Expect(err).NotTo(HaveOccurred())
-
-	stages = datastore.NewKubernetesStore(nil, env.Client)
 })
 
 var _ = AfterSuite(func() {

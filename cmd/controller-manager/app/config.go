@@ -13,6 +13,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
@@ -100,15 +101,17 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 }
 
 // newManager creates the manager of the controller with the options of its cache, and its health and readiness
-// checks. Its replicas elect a leader, and only the leader runs the controller.
+// checks. Its replicas elect a leader, and only the leader runs the controller. The builder of each reconciler of the
+// controller takes the number of its concurrent passes from the options of the manager: --concurrent-reconciles.
 func newManager(restConfig *rest.Config, scheme *runtime.Scheme, opts options.CompletedOptions,
 	cacheOptions cache.Options) (ctrl.Manager, error) {
 	leaderElection := opts.LeaderElection
 	shutdownTimeout := gracefulShutdownTimeout
 
 	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
-		Scheme: scheme,
-		Cache:  cacheOptions,
+		Scheme:     scheme,
+		Cache:      cacheOptions,
+		Controller: config.Controller{MaxConcurrentReconciles: opts.ConcurrentReconciles},
 		Metrics: metricsserver.Options{
 			BindAddress: opts.MetricsBindAddress,
 		},

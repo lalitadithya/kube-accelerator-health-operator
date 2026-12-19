@@ -7,7 +7,6 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
@@ -74,12 +73,11 @@ var _ = AfterSuite(func() {
 	}
 })
 
-// cacheOptions are the options of the cache of the manager of the controller in the controller-manager: the Nodes keep
-// only what the controller reads.
+// cacheOptions are the options of the cache of the manager of the controller in the controller-manager, with the
+// scheme of the suite: the Incidents and the Nodes keep only what the controller reads.
 func cacheOptions() cache.Options {
-	return cache.Options{
-		Scheme:           env.Scheme,
-		DefaultTransform: cache.TransformStripManagedFields(),
-		ByObject:         map[client.Object]cache.ByObject{&corev1.Node{}: {Transform: TransformNode}},
-	}
+	options := CacheOptions()
+	options.Scheme = env.Scheme
+
+	return options
 }

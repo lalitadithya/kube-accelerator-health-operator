@@ -160,7 +160,7 @@ var _ = Describe("The storage layer", func() {
 				Name: "other"}})
 			Expect(err).NotTo(HaveOccurred())
 
-			revision, err := openDriver(ctx, database).Write(ctx, "/pods/ns/other", data, 0)
+			revision, err := openDriver(ctx, database).Write(ctx, "/pods/ns/other", data, 0, mvcc.Previous{})
 			Expect(err).NotTo(HaveOccurred())
 
 			var event watch.Event

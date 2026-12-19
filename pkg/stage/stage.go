@@ -35,7 +35,8 @@
 // exception, such as the taints of a Node, an atomic list, and the evictions of the drain.
 //
 // The package also has the watch handlers of the Nodes, and the index of the ValidationRequests by node. It also has
-// the name of the requests of an Incident, and the names of the devices of a drain for the messages.
+// the name of the requests of an Incident, and the names of the devices of a drain for the messages. The code of the
+// Incidents that the four stages share is in incidents.go.
 package stage
 
 import (

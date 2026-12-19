@@ -14,7 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 var _ = Describe("The writes of the controller", func() {
@@ -32,10 +32,11 @@ var _ = Describe("The writes of the controller", func() {
 			Expect(counted.nodes.Load()).To(BeEquivalentTo(1))
 			version := getNode(ctx, name).ResourceVersion
 
-			Expect(datastore.NewKubernetesStore(nil, env.Client).RecordQuarantine(ctx, incident,
-				&v1alpha1.QuarantineStatus{Cordoned: true}, v1alpha1.StageCondition(incident,
-					v1alpha1.ConditionQuarantined, metav1.ConditionTrue, v1alpha1.ReasonSucceeded, "set by the spec"))).
-				To(Succeed())
+			_, err := stage.Record(ctx, env.Client, incident, "quarantine",
+				&v1alpha1.IncidentStatus{Quarantine: &v1alpha1.QuarantineStatus{Cordoned: true}},
+				v1alpha1.StageCondition(incident, v1alpha1.ConditionQuarantined, metav1.ConditionTrue,
+					v1alpha1.ReasonSucceeded, "set by the spec"))
+			Expect(err).NotTo(HaveOccurred())
 			pass(ctx, r, name)
 			pass(ctx, r, name)
 

@@ -12,6 +12,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/informers"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // stateLabelStop is a stop rule that reads a label that the quarantine sets on the node.
@@ -373,9 +374,11 @@ var _ = Describe("The decision of a drain", func() {
 		waitForCache(ctx, stale)
 
 		remediation := &v1alpha1.RemediationStatus{RuleSet: "remediation/default", Action: "REBOOT"}
-		Expect(store().RecordRemediation(ctx, getIncident(ctx, node.Name), remediation,
+		_, err := stage.Record(ctx, env.Client, getIncident(ctx, node.Name), "remediation",
+			&v1alpha1.IncidentStatus{Remediation: remediation},
 			v1alpha1.StageCondition(stale, v1alpha1.ConditionRemediated, metav1.ConditionFalse,
-				v1alpha1.ReasonInProgress, "set by the spec"))).To(Succeed())
+				v1alpha1.ReasonInProgress, "set by the spec"))
+		Expect(err).NotTo(HaveOccurred())
 
 		Expect(runPass(ctx, r, stale)).To(Equal(reconcile.Result{}))
 

@@ -87,10 +87,13 @@ rules:
     verbs:
       - create
 ---
-# The rights of the incident service: the read of the UID of a Node. In the
-# CRD mode, also the reads and the writes of the Incidents, and with the
-# history the creates of the IncidentReports. In the MongoDB mode, the service
-# writes them with the loopback client of the apiserver, which needs no rule.
+# The rights of the incident service: the reads of the UIDs of the Nodes. The
+# authorization of the gRPC API also lists and watches the metadata of the
+# Nodes. In the CRD mode, also the reads and the writes of the Incidents, and
+# with the history the creates of the IncidentReports. In the MongoDB mode,
+# the service writes them with the loopback client of the apiserver, which
+# needs no rule. The TokenReviews of the callers come from the binding to
+# system:auth-delegator.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -122,6 +125,8 @@ rules:
       - nodes
     verbs:
       - get
+      - list
+      - watch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

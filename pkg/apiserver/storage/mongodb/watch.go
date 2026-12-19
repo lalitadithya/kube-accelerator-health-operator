@@ -214,7 +214,8 @@ func (s *changeStream) write(c *change) (mvcc.Event, bool, error) {
 		return mvcc.Event{}, true, nil
 	}
 
-	return mvcc.Event{Type: eventType, Revision: doc.Rev, Key: key, Value: nonNil(doc.Value)}, false, nil
+	return mvcc.Event{Type: eventType, Revision: doc.Rev, Key: key, Value: nonNil(doc.Value),
+		CreateRevision: doc.CreateRev}, false, nil
 }
 
 // The sources of the cluster times of a driver.
@@ -230,8 +231,8 @@ const (
 const keptTimes = 64
 
 // clusterTimes keeps in memory the cluster times of the last keptTimes revisions of each source. The time of a list or
-// of an event is the state at its revision. The time of a write is the snapshot of its transaction, so it is before
-// the commit of the write.
+// of an event is the state at its revision. The time of a write is the operation time of its increment: after the
+// snapshot of its transaction, and before the commit of the write.
 //
 // The rule for a watch from R is to start at the newest known time at or before the state of R. The stream drops the
 // writes up to R, so it misses no write. For one revision, the time of an event wins, then the time of a list.

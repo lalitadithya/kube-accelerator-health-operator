@@ -15,7 +15,7 @@ import (
 
 // The specs of the release of a node after its validation. The specs do the part of the revalidation stage, which
 // creates the ValidationRequest and records Revalidated. They also do the part of the lifecycle stage, which sets the
-// phase of the requests. The quarantine stage reads only the condition Revalidated and the revalidation section.
+// phase of the requests. The quarantine stage reads only the condition Revalidated.
 
 var memoryTaint = corev1.Taint{Key: "nvidia.com/gpu-memory-error", Value: "true", Effect: corev1.TaintEffectNoSchedule}
 
@@ -76,10 +76,6 @@ var _ = Describe("The release of a node", func() {
 		validated          = "The failures of the node are resolved, and the node passed its validation"
 	)
 
-	waitsFor := func(request string) string {
-		return "The failures of the node are resolved: the quarantine waits for the ValidationRequest " + request
-	}
-
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestSkippedWhenValidationDisabled
 	// The revalidation stage keeps the tests (see its controller).
 	It("lifts the whole quarantine when the node gets no validation", func(ctx context.Context) {
@@ -126,6 +122,55 @@ var _ = Describe("The release of a node", func() {
 		expectReleased(ctx, name)
 	})
 
+	// The cache keeps the labels of the policies, and the labels that the field manager of the stage owns. The label of
+	// this spec is in neither after the change of the policy, but the record still names it.
+	It("removes a label of an earlier policy that another field manager changed, with no Node patch before the "+
+		"release", func(ctx context.Context) {
+		name := uniqueName("stale-label")
+		key := "example.com/" + uniqueName("earlier")
+		policy := pipelinePolicy(uniqueName("gpu"), labelRule("earlier", checkMatch("GpuXidError"), key, "active"))
+		earlier := newStage(ctx, policy)
+		createNode(ctx, name)
+		failure := checkFailure("GpuXidError", "gpu-0", true)
+		createIncident(ctx, name, failure)
+		earlier.settle(ctx, name)
+		Expect(getNode(ctx, name).Labels).To(HaveKeyWithValue(key, "active"))
+
+		// Another field manager changes the label and sets it back, so it owns the label now.
+		updateNode(ctx, name, func(node *corev1.Node) { node.Labels[key] = "changed" })
+		updateNode(ctx, name, func(node *corev1.Node) { node.Labels[key] = "active" })
+		Expect(ownLabels(getNode(ctx, name).ManagedFields)).NotTo(ContainElement(key))
+
+		// The rule cordons the node now, and no longer sets the label. The stage reads the policies when it starts.
+		setRules(ctx, policy, cordonRule("cordon", checkMatch("GpuXidError")))
+		requests := &nodeRequests{}
+		s := startStageWithNodes(ctx, nil, nil, countingNodes(name, requests))
+		s.settle(ctx, name)
+		Expect(requests.patches.Load()).To(BeEquivalentTo(1), "the cordon of the rule, and no patch with no change")
+		Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
+
+		requests.patches.Store(0)
+		requests.reads.Store(0)
+
+		const passes = 3
+		for range passes {
+			s.mustPass(ctx, name)
+		}
+
+		Expect(requests.patches.Load()).To(BeZero(), "a pass with no change sends no Node patch")
+		Expect(requests.reads.Load()).To(BeEquivalentTo(passes), "a pass reads the Node once for the label")
+		expectQuarantined(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+
+		setFailures(ctx, name, resolvedFailure(failure))
+		s.recordNoValidation(ctx, name)
+		s.settle(ctx, name)
+
+		node := getNode(ctx, name)
+		Expect(node.Labels).NotTo(HaveKey(key))
+		Expect(node.Spec.Unschedulable).To(BeFalse())
+		expectReleased(ctx, name)
+	})
+
 	Context("with a validation of the node", func() {
 		var (
 			name   string
@@ -157,7 +202,8 @@ var _ = Describe("The release of a node", func() {
 			setFailures(ctx, name, resolvedFailure(xid), resolvedFailure(memory))
 			request := s.startValidation(ctx, name, tests...)
 			s.settle(ctx, name)
-			expectHeld(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonPaused, waitsFor(request), xidTaint, memoryTaint)
+			expectHeld(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonPaused, waitsForValidation, xidTaint,
+				memoryTaint)
 
 			return request
 		}
@@ -234,8 +280,7 @@ var _ = Describe("The release of a node", func() {
 		It("holds a node that failed its validation, and cordons it again when an operator uncordons it",
 			func(ctx context.Context) {
 				request := resolve(ctx)
-				held := "The node failed its validation in the ValidationRequest " + request +
-					": the quarantine holds until someone deletes the Incident"
+				held := "The node failed its validation: the quarantine holds until someone deletes the Incident"
 
 				s.endValidation(ctx, name, request, v1alpha1.ValidationPhaseFailed, tests...)
 				s.settle(ctx, name)
@@ -263,7 +308,8 @@ var _ = Describe("The release of a node", func() {
 				later := uniqueName(name + "-again")
 				createValidationRequest(ctx, later, []string{name}, "nccl-test", "dcgm-diag-test")
 				s.settle(ctx, name)
-				expectHeld(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonPaused, waitsFor(later), xidTaint, memoryTaint)
+				expectHeld(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonPaused, waitsForValidation, xidTaint,
+					memoryTaint)
 
 				setValidationPhase(ctx, later, v1alpha1.ValidationPhaseSucceeded)
 				s.settle(ctx, name)
@@ -284,7 +330,7 @@ var _ = Describe("The release of a node", func() {
 				createValidationRequest(ctx, request, []string{name}, tests...)
 				s.recordRevalidation(ctx, name, v1alpha1.ReasonInProgress, request, tests...)
 				s.settle(ctx, name)
-				expectHeld(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonPaused, waitsFor(request), xidTaint,
+				expectHeld(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonPaused, waitsForValidation, xidTaint,
 					memoryTaint)
 
 				s.endValidation(ctx, name, request, v1alpha1.ValidationPhaseSucceeded, tests...)
@@ -309,7 +355,7 @@ var _ = Describe("The release of a node", func() {
 				s.recordRevalidation(ctx, name, v1alpha1.ReasonInProgress, request, tests...)
 				s.settle(ctx, name)
 
-				expectHeld(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonPaused, waitsFor(request), xidTaint,
+				expectHeld(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonPaused, waitsForValidation, xidTaint,
 					memoryTaint)
 			})
 
@@ -331,7 +377,7 @@ var _ = Describe("The release of a node", func() {
 				createValidationRequest(ctx, request, []string{name}, tests...)
 				s.recordRevalidation(ctx, name, v1alpha1.ReasonInProgress, request, tests...)
 				s.settle(ctx, name)
-				expectHeld(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonPaused, waitsFor(request), xidTaint,
+				expectHeld(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonPaused, waitsForValidation, xidTaint,
 					memoryTaint)
 
 				s.endValidation(ctx, name, request, v1alpha1.ValidationPhaseSucceeded, tests...)
@@ -507,8 +553,9 @@ var _ = Describe("The deletion of an Incident", func() {
 		expectFullQuarantine(ctx, name)
 
 		deleteIncident(ctx, name)
-		syncInformers(ctx)
-		incident, node := getIncident(ctx, name), getNode(ctx, name)
+		s.syncInformers(ctx)
+		// The steps get the part of the Incident that the cache keeps.
+		incident, node := cachedIncident(getIncident(ctx, name)), getNode(ctx, name)
 
 		// The format: steps 1 and 2 change nothing in the cluster. The release is a decision that step 4 executes.
 		proceed, finalizer, err := s.checkPreconditions(ctx, incident)

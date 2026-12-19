@@ -6,10 +6,13 @@ import (
 	"net"
 	"os"
 	"strings"
+	"time"
 
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"k8s.io/apiserver/pkg/registry/generic"
 	genericapiserver "k8s.io/apiserver/pkg/server"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/metadata"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/klog/v2"
@@ -42,6 +45,12 @@ type Config struct {
 	// Client reads the Nodes, and in the CRD mode it also writes the custom resources. It reads the kube-apiserver,
 	// with no cache.
 	Client client.Client
+
+	// Clientset creates the TokenReviews of the callers of the incident gRPC API.
+	Clientset kubernetes.Interface
+
+	// Metadata lists and watches the metadata of the Nodes, for the authorization of the callers.
+	Metadata metadata.Interface
 }
 
 type completedConfig struct {
@@ -52,6 +61,10 @@ type completedConfig struct {
 	GRPC grpcserver.CompletedConfig
 
 	Client client.Client
+
+	Clientset kubernetes.Interface
+
+	Metadata metadata.Interface
 }
 
 // CompletedConfig is the Config after Complete.
@@ -67,12 +80,14 @@ func (c *Config) Complete() CompletedConfig {
 		APIServer: c.APIServer.Complete(),
 		GRPC:      c.GRPC.Complete(),
 		Client:    c.Client,
+		Clientset: c.Clientset,
+		Metadata:  c.Metadata,
 	}}
 }
 
 // NewConfig returns the configuration of the apiserver, but runs nothing. It makes the configuration of the generic
-// API server (see NewAPIServerConfig). It creates the client of the kube-apiserver, binds the listener of the gRPC
-// API, and loads its certificate.
+// API server (see NewAPIServerConfig). It creates the clients of the kube-apiserver, binds the listener of the gRPC
+// API, and loads its certificate: the certificate of the secure port.
 func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, error) {
 	apiServer, err := NewAPIServerConfig(ctx, opts)
 	if err != nil {
@@ -87,6 +102,13 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 		return nil, err
 	}
 
+	// The gRPC API serves the certificate of the secure port, with its cipher suites and its minimum version: one
+	// certificate for each port of the apiserver. NewAPIServerConfig set the self-signed certificate of --cert-dir
+	// when no --tls-cert-file is set.
+	secure := opts.RecommendedOptions.SecureServing
+	opts.GRPC.CertFile, opts.GRPC.KeyFile = secure.ServerCert.CertKey.CertFile, secure.ServerCert.CertKey.KeyFile
+	opts.GRPC.CipherSuites, opts.GRPC.MinTLSVersion = secure.CipherSuites, secure.MinTLSVersion
+
 	if err := opts.GRPC.ApplyTo(ctx, &c.GRPC.SecureServing); err != nil {
 		disconnect(apiServer)
 
@@ -96,9 +118,16 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 	return c, nil
 }
 
-// newClient creates the client of the kube-apiserver. Its scheme has the custom resources: the incident service uses
-// it for the Incidents and the IncidentReports in the CRD mode. In the MongoDB mode, it uses the loopback client of
-// the generic server for them (see CreateServer), and this client only reads the Nodes.
+// tokenReviewTimeout is the longest time of one TokenReview call. client-go sets no timeout, and a kube-apiserver that
+// does not answer would else hold the request of the caller open.
+// NVSentinel: platform-connectors/pkg/auth/validator.go: tokenReviewTimeout
+const tokenReviewTimeout = 10 * time.Second
+
+// newClient creates the clients of the kube-apiserver. The scheme of the client has the custom resources: the incident
+// service uses it for the Incidents and the IncidentReports in the CRD mode. In the MongoDB mode, it uses the loopback
+// client of the generic server for them (see CreateServer), and this client only reads the Nodes. The clientset
+// creates the TokenReviews, with a timeout. The metadata client has no timeout, because it watches the Nodes.
+// NVSentinel: platform-connectors/pkg/auth/validator.go: NewTokenReviewValidator
 func (c *Config) newClient(opts options.CompletedOptions) error {
 	restConfig, err := restConfig(opts.Kubeconfig)
 	if err != nil {
@@ -111,6 +140,17 @@ func (c *Config) newClient(opts options.CompletedOptions) error {
 	c.Client, err = client.New(restConfig, client.Options{Scheme: kubeclient.NewScheme(false)})
 	if err != nil {
 		return fmt.Errorf("failed to create the client of the kube-apiserver: %w", err)
+	}
+
+	reviews := rest.CopyConfig(restConfig)
+	reviews.Timeout = tokenReviewTimeout
+
+	if c.Clientset, err = kubernetes.NewForConfig(reviews); err != nil {
+		return fmt.Errorf("failed to create the clientset of the TokenReviews: %w", err)
+	}
+
+	if c.Metadata, err = metadata.NewForConfig(restConfig); err != nil {
+		return fmt.Errorf("failed to create the metadata client of the Nodes: %w", err)
 	}
 
 	return nil

@@ -27,13 +27,7 @@ spec:
     name: apiserver
     namespace: {{ .Release.Namespace }}
     port: 443
-  {{- if .Values.apiserver.tls.secretName }}
   # The kube-apiserver checks the server certificate of the apiserver with
   # this CA bundle.
-  caBundle: {{ required "apiserver.tls.caBundle is necessary with apiserver.tls.secretName" .Values.apiserver.tls.caBundle | b64enc }}
-  {{- else }}
-  # Development mode only: the kube-apiserver does not check the self-signed
-  # certificate of the apiserver. Never use this outside development.
-  insecureSkipTLSVerify: true
-  {{- end }}
+  caBundle: {{ required "apiserver.tls.caBundle is necessary: the CA of the certificate of the apiserver" .Values.apiserver.tls.caBundle | b64enc }}
 {{- end }}

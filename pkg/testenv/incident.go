@@ -1,0 +1,79 @@
+package testenv
+
+import (
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+)
+
+// fullRuleSet is the rule set of the sections of FullIncident.
+const fullRuleSet = "gpu/default"
+
+// FullIncident returns an Incident with a value in each field: the metadata, two failures with impacts and recovery
+// ladders, the four sections of the status, and the four conditions of the stages. The specs of the cache of each
+// controller give it to the transform of the controller, and check what stays.
+func FullIncident() *v1alpha1.Incident {
+	at := metav1.NewTime(time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC))
+	condition := func(conditionType string) metav1.Condition {
+		return metav1.Condition{Type: conditionType, Status: metav1.ConditionTrue, ObservedGeneration: 3,
+			LastTransitionTime: at, Reason: v1alpha1.ReasonSucceeded, Message: conditionType + " by the spec"}
+	}
+	gpu := v1alpha1.EntitySelector{Kind: "GPU", Match: "GPU-0"}
+
+	return &v1alpha1.Incident{
+		TypeMeta: metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Incident"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "node-full",
+			UID:               "incident-uid",
+			ResourceVersion:   "42",
+			Generation:        3,
+			CreationTimestamp: at,
+			DeletionTimestamp: &at,
+			Labels:            map[string]string{"example.com/pool": "training"},
+			Annotations:       map[string]string{"example.com/note": "large"},
+			Finalizers:        []string{v1alpha1.QuarantineFinalizer, v1alpha1.NodeConditionsFinalizer},
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "v1", Kind: "Node", Name: "node-full",
+				UID: "node-uid"}},
+			ManagedFields: []metav1.ManagedFieldsEntry{{Manager: "incident-service",
+				Operation: metav1.ManagedFieldsOperationUpdate, FieldsType: "FieldsV1",
+				FieldsV1: metav1.NewFieldsV1(`{"f:spec":{"f:incidents":{}}}`)}},
+		},
+		Spec: v1alpha1.IncidentSpec{
+			NodeUID: "node-uid",
+			Incidents: []v1alpha1.IncidentEntry{
+				{
+					Type: v1alpha1.IncidentTypeDeviceFailed, Status: metav1.ConditionTrue, Message: "XID 79 on GPU-0",
+					Impact: []v1alpha1.Impact{{Selector: gpu, Reasons: []string{"GpuXidError"},
+						RecoveryLadder: []v1alpha1.RecoveryStep{
+							{Scope: v1alpha1.ScopeDevice, Action: "COMPONENT_RESET"},
+							{Scope: v1alpha1.ScopeNode, Action: "RESTART_BM"},
+						}}},
+				},
+				{
+					Type: v1alpha1.IncidentTypeNodeDegraded, Status: metav1.ConditionFalse, Message: "NIC flap",
+					Impact: []v1alpha1.Impact{{Selector: v1alpha1.EntitySelector{Kind: "NIC", Match: "mlx5_0"},
+						Reasons:        []string{"NicLinkDown"},
+						RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNone, Action: "CONTACT_SUPPORT"}}}},
+				},
+			},
+		},
+		Status: v1alpha1.IncidentStatus{
+			Conditions: []metav1.Condition{condition(v1alpha1.ConditionQuarantined),
+				condition(v1alpha1.ConditionDrained), condition(v1alpha1.ConditionRemediated),
+				condition(v1alpha1.ConditionRevalidated)},
+			Quarantine: &v1alpha1.QuarantineStatus{Cordoned: true,
+				Taints: []v1alpha1.AppliedTaint{{Key: "example.com/quarantined", Value: "true",
+					Effect: corev1.TaintEffectNoSchedule}},
+				Labels: []v1alpha1.AppliedLabel{{Key: "example.com/state", Value: "quarantined", Priority: 10}}},
+			Drain: &v1alpha1.DrainStatus{RuleSet: fullRuleSet, StartTime: &at, Devices: []v1alpha1.EntitySelector{gpu},
+				ObservedGeneration: 3},
+			Remediation: &v1alpha1.RemediationStatus{RuleSet: fullRuleSet, Action: "COMPONENT_RESET", Target: &gpu,
+				Request: "node-full-a1", StartTime: &at, ObservedGeneration: 3},
+			Revalidation: &v1alpha1.RevalidationStatus{Request: "node-full-a1", RuleSet: fullRuleSet,
+				Tests: []string{"dcgm-diag"}, StartTime: &at, ObservedGeneration: 3},
+		},
+	}
+}

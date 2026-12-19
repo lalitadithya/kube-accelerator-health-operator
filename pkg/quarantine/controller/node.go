@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
@@ -36,27 +37,18 @@ type nodeClient struct {
 	cache       client.Reader
 	nodeLocks   sync.Map // map[string]*semaphore.Weighted, with one permit for each node
 	nodePatcher kubeclient.NodePatcher
-}
-
-// TransformNode is the transform of the Node informer. It removes the status, which holds most of the bytes of a Node,
-// and the managed fields. The rules cannot read them. It keeps all the labels and the annotations.
-// NVSentinel: fault-quarantine/pkg/nodecache/nodecache.go: Keys.Transform
-func TransformNode(obj any) (any, error) {
-	node, ok := obj.(*v1.Node)
-	if !ok {
-		return nil, fmt.Errorf("expected node object, got %T", obj)
-	}
-
-	nodecache.StripForRules(node)
-
-	return node, nil
+	// keys are the label and annotation keys that the cache keeps (see NodeKeys). A Node from the API server keeps the
+	// same keys, so a rule sees the same Node from both.
+	keys nodecache.Keys
 }
 
 // UpdateNode patches the Node with updateFn, one update at a time for each Node. The patch starts from the Node of the
-// cache, or from the live Node while the cache lags a write of the stage. It sends one patch: a conflict returns the
-// error, and the next pass reads the live Node.
+// cache, or from the live Node while the cache lags a write of the stage. It also starts from the live Node when the
+// Node of the cache lacks a label of labels, the label keys of a record: updateFn can remove such a label (see
+// withRecordedLabels). It sends one patch: a conflict returns the error, and the next pass reads the live Node.
 // NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.UpdateNode
-func (c *nodeClient) UpdateNode(ctx context.Context, nodeName string, updateFn func(*v1.Node) error) error {
+func (c *nodeClient) UpdateNode(ctx context.Context, nodeName string, labels []string,
+	updateFn func(*v1.Node) error) error {
 	value, _ := c.nodeLocks.LoadOrStore(nodeName, semaphore.NewWeighted(1))
 	lock := value.(*semaphore.Weighted)
 
@@ -69,7 +61,7 @@ func (c *nodeClient) UpdateNode(ctx context.Context, nodeName string, updateFn f
 		ctx,
 		c.nodes,
 		nodeName,
-		c.cachedNodeForPatch(ctx, nodeName),
+		c.cachedNodeForPatch(ctx, nodeName, labels),
 		updateFn,
 	)
 	if err != nil {
@@ -84,7 +76,8 @@ func (c *nodeClient) UpdateNode(ctx context.Context, nodeName string, updateFn f
 }
 
 // GetNode returns the Node of the cache for the decisions of a pass. When the patcher cannot confirm that the cache
-// has its last write, GetNode reads the Node from the API server. It strips that Node as the informer does.
+// has its last write, GetNode reads the Node from the API server. It keeps the part of that Node that the informer
+// keeps.
 // NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.GetNode
 func (c *nodeClient) GetNode(ctx context.Context, nodeName string) (*v1.Node, error) {
 	value, found := c.nodeLocks.Load(nodeName)
@@ -112,14 +105,14 @@ func (c *nodeClient) GetNode(ctx context.Context, nodeName string) (*v1.Node, er
 	}
 
 	if node != cached {
-		nodecache.StripForRules(node)
+		node = cachedNode(node, c.keys)
 	}
 
 	return node, nil
 }
 
-// GetNodeDirect reads the Node from the API server. It strips the status and the managed fields as the informer does,
-// so a rule sees the same Node from both.
+// GetNodeDirect reads the Node from the API server. It keeps the part of the Node that the informer keeps, so a rule
+// sees the same Node from both.
 // NVSentinel: fault-quarantine/pkg/informer/node_informer.go: NodeInformer.GetNodeDirect
 func (c *nodeClient) GetNodeDirect(ctx context.Context, name string) (*v1.Node, error) {
 	node, err := c.nodes.Get(ctx, name, metav1.GetOptions{})
@@ -127,10 +120,7 @@ func (c *nodeClient) GetNodeDirect(ctx context.Context, name string) (*v1.Node, 
 		return nil, err
 	}
 
-	node = node.DeepCopy()
-	nodecache.StripForRules(node)
-
-	return node, nil
+	return cachedNode(node, c.keys), nil
 }
 
 // cachedNode returns a copy of the Node of the informer cache.
@@ -144,15 +134,63 @@ func (c *nodeClient) cachedNode(ctx context.Context, nodeName string) (*v1.Node,
 	return node, nil
 }
 
-// cachedNodeForPatch returns the Node of the cache, or nil when the cache does not have it.
+// cachedNodeForPatch returns the Node of the cache, or nil when the cache does not have it, or when it lacks a label of
+// labels. For nil, the patcher reads the Node from the API server.
 // NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.cachedNodeForPatch
-func (c *nodeClient) cachedNodeForPatch(ctx context.Context, nodeName string) *v1.Node {
+func (c *nodeClient) cachedNodeForPatch(ctx context.Context, nodeName string, labels []string) *v1.Node {
 	node, err := c.cachedNode(ctx, nodeName)
-	if err != nil {
+	if err != nil || lacksLabel(node, labels) {
 		return nil
 	}
 
 	return node
+}
+
+// withRecordedLabels returns node with the labels of keys, the label keys of a record, that the Node has. The cache
+// keeps the labels of the policies and the labels that the field manager of the stage owns. A record can name a label
+// that is in neither: an earlier policy set it, and another field manager changed it later. When node lacks a label of
+// keys, withRecordedLabels reads the Node from the API server. Else it reads nothing. It returns a nil Node and no
+// error when the Node is gone.
+//
+// The cache gets no event for a change of such a label, so the next pass of another cause repairs it.
+func (c *nodeClient) withRecordedLabels(ctx context.Context, node *v1.Node, keys []string) (*v1.Node, error) {
+	if !lacksLabel(node, keys) {
+		return node, nil
+	}
+
+	live, err := c.nodes.Get(ctx, node.Name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to read node %s: %w", node.Name, err)
+	}
+
+	return cachedNode(live, c.keys, keys...), nil
+}
+
+// lacksLabel reports whether node has no label with a key of keys.
+func lacksLabel(node *v1.Node, keys []string) bool {
+	return slices.ContainsFunc(keys, func(key string) bool {
+		_, found := node.Labels[key]
+
+		return !found
+	})
+}
+
+// recordedLabels returns the keys of the labels of the quarantine q, or nil for a nil q.
+func recordedLabels(q *v1alpha1.QuarantineStatus) []string {
+	if q == nil {
+		return nil
+	}
+
+	keys := make([]string, 0, len(q.Labels))
+	for _, label := range q.Labels {
+		keys = append(keys, label.Key)
+	}
+
+	return keys
 }
 
 // nodeForPass returns the Node from the cache. It reads a Node that the cache does not have yet, such as a new Node,
@@ -181,6 +219,18 @@ func (r *Reconciler) nodeForPass(ctx context.Context, name string) (node *v1.Nod
 	}
 
 	return node, true, nil
+}
+
+// nodeForExecute returns the Node of step 4: the Node of nodeForPass, with the labels of the recorded quarantine that
+// the Node has. The repair and the release compare these labels with the record (see withRecordedLabels). It returns a
+// nil Node and no error when the Node is gone.
+func (r *Reconciler) nodeForExecute(ctx context.Context, incident *v1alpha1.Incident) (*v1.Node, error) {
+	node, _, err := r.nodeForPass(ctx, incident.Name)
+	if err != nil || node == nil {
+		return nil, err
+	}
+
+	return r.nodes.withRecordedLabels(ctx, node, recordedLabels(incident.Status.Quarantine))
 }
 
 // queueDeletedNode queues the Incident of a deleted Node: a deleted Incident with no Node needs no finalizer.

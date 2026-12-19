@@ -115,7 +115,7 @@ func decideWithNoChange(incident *v1alpha1.Incident) *v1alpha1.QuarantineStatus 
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.runSteps2And3
 func (r *Reconciler) execute(ctx context.Context, incident *v1alpha1.Incident,
 	decision *v1alpha1.QuarantineStatus) (metav1.Condition, time.Duration, error) {
-	node, _, err := r.nodeForPass(ctx, incident.Name)
+	node, err := r.nodeForExecute(ctx, incident)
 	if err != nil || node == nil {
 		return metav1.Condition{}, 0, err
 	}
@@ -235,7 +235,7 @@ func (r *Reconciler) applyQuarantine(ctx context.Context, incident *v1alpha1.Inc
 		return nil
 	}
 
-	err := r.nodes.UpdateNode(ctx, node.Name, func(n *v1.Node) error {
+	err := r.nodes.UpdateNode(ctx, node.Name, recordedLabels(recorded), func(n *v1.Node) error {
 		return nodequarantine.Apply(ctx, n, q)
 	})
 	if err != nil {

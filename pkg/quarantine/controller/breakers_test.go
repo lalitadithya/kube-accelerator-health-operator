@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/breaker"
 )
 
@@ -477,10 +478,13 @@ var _ = Describe("The circuit breakers", func() {
 		// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestBreakerStops_IsTrippedError_StopsSteps2And3/a failed count of the nodes
 		Entry("a count of the nodes that fails", func(ctx context.Context, _ *v1alpha1.PipelinePolicy) *quarantineStage {
 			// The breaker counts the nodes of informers that do not run, so each count fails.
-			stopped, err := cache.New(env.Config, managerCacheOptions())
+			policies, err := pipelinepolicy.Load(ctx, env.Client)
 			Expect(err).NotTo(HaveOccurred())
 
-			return startStageWith(ctx, informers, stopped)
+			stopped, err := cache.New(env.Config, withScheme(CacheOptions(NodeKeys(policies))))
+			Expect(err).NotTo(HaveOccurred())
+
+			return startStageWith(ctx, nil, stopped)
 		}),
 	)
 })

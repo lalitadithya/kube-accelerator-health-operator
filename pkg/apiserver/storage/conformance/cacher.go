@@ -8,14 +8,17 @@ import (
 
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/apiserver/pkg/apis/example"
 	"k8s.io/apiserver/pkg/features"
 	"k8s.io/apiserver/pkg/storage"
 	cacherstorage "k8s.io/apiserver/pkg/storage/cacher"
+	"k8s.io/apiserver/pkg/storage/cacher/consistency"
 	storagetesting "k8s.io/apiserver/pkg/storage/testing"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	"k8s.io/client-go/tools/cache"
@@ -109,7 +112,7 @@ func newCacheEnv(t *testing.T, options Options, cacheOptions ...cacheOption) *ca
 	cacher, err := cacherstorage.NewCacherFromConfig(cacherstorage.Config{
 		Storage:             c.store,
 		Versioner:           storage.APIObjectVersioner{},
-		GroupResource:       schema.GroupResource{Resource: "pods"},
+		GroupResource:       pods,
 		EventsHistoryWindow: cacherstorage.DefaultEventFreshDuration,
 		ResourcePrefix:      resourcePrefix,
 		KeyFunc:             setup.keyFunc,
@@ -180,37 +183,164 @@ type cacheEntry struct {
 	// options are the options of the cacher of the test.
 	options []cacheOption
 
+	// watchList tells that the test needs streamed lists, so it runs only with the feature checker of the apiserver.
+	watchList bool
+
+	// skip is the reason why the test skips a part, or empty for a test that must not skip.
+	skip string
+
 	run func(ctx context.Context, t *testing.T, c *cacheEnv)
 }
 
 // describeCacher adds a table. Each entry runs one conformance test through the watch cache over a new store, with
 // the arguments that the tests of the cacher give it. As describeConformance, it runs the test as a subtest of the
-// suite. The gate DetectCacheInconsistency is off, as in the apiserver.
+// suite. The gate DetectCacheInconsistency is off, as in the apiserver. With StoreFeatures, the table runs in an
+// ordered container that sets the feature checker of the apiserver for its specs only.
 func describeCacher(options Options) {
 	tableEntries := make([]ginkgo.TableEntry, 0, len(cacheEntries))
+
 	for _, e := range cacheEntries {
-		tableEntries = append(tableEntries, ginkgo.Entry(e.name, e))
+		if !e.watchList || options.StoreFeatures {
+			tableEntries = append(tableEntries, ginkgo.Entry(e.name, e))
+		}
 	}
 
-	ginkgo.DescribeTable("passes the conformance tests of the storage of k8s.io/apiserver through the watch cache",
-		func(e cacheEntry) {
-			test := func(t *testing.T) {
-				featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate,
-					features.DetectCacheInconsistency, false)
+	table := func() {
+		ginkgo.DescribeTable("passes the conformance tests of the storage of k8s.io/apiserver through the watch cache",
+			func(e cacheEntry) {
+				skipped := false
 
-				for gate, enabled := range e.gates {
-					featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, gate, enabled)
+				test := func(t *testing.T) {
+					t.Cleanup(func() { skipped = t.Skipped() })
+
+					featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate,
+						features.DetectCacheInconsistency, false)
+
+					for gate, enabled := range e.gates {
+						featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, gate, enabled)
+					}
+
+					e.run(t.Context(), t, newCacheEnv(t, options, e.options...))
 				}
 
-				e.run(t.Context(), t, newCacheEnv(t, options, e.options...))
+				passed := options.Suite().Run(options.Name, func(t *testing.T) { t.Run(e.name, test) })
+
+				gomega.Expect(passed).To(gomega.BeTrue(), "the conformance test %q failed: see the log of the subtest",
+					e.name)
+				checkSkip(e.name, skipped, e.skip)
+			},
+			tableEntries)
+	}
+
+	if !options.StoreFeatures {
+		table()
+
+		return
+	}
+
+	ginkgo.Describe("with the feature checker of the apiserver", ginkgo.Ordered, ginkgo.ContinueOnFailure, func() {
+		ginkgo.BeforeAll(func() {
+			ginkgo.DeferCleanup(UseStoreFeatures())
+		})
+
+		table()
+	})
+}
+
+// cacheCreate waits after each create until the watch cache has the object. The tests of the cacher do this for the
+// tests of the streamed lists.
+// Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go: createWrapper
+type cacheCreate struct {
+	*cacherstorage.CacheDelegator
+}
+
+// Create implements storage.Interface.
+func (c cacheCreate) Create(ctx context.Context, key string, obj, out runtime.Object, ttl uint64) error {
+	if err := c.CacheDelegator.Create(ctx, key, obj, out, ttl); err != nil {
+		return err
+	}
+
+	return wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, wait.ForeverTestTimeout, true,
+		func(ctx context.Context) (bool, error) {
+			current := &example.Pod{}
+
+			err := c.Get(ctx, key, storage.GetOptions{ResourceVersion: "0"}, current)
+
+			switch {
+			case storage.IsNotFound(err):
+				return false, nil
+			case err != nil:
+				return false, err
+			default:
+				return apiequality.Semantic.DeepEqual(current, out), nil
+			}
+		})
+}
+
+// checkDigests writes Pods through the watch cache: creates, an update and a delete. When the cache has the last
+// write, the consistency checker of the cache compares the cache with the store at the revision of the cache. The gate
+// DetectCacheInconsistency does the same in an apiserver.
+// Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/cacher/consistency/checker.go: Checker.check
+func checkDigests(ctx context.Context, t *testing.T, c *cacheEnv) {
+	t.Helper()
+
+	last := writePods(ctx, t, c)
+
+	if err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, wait.ForeverTestTimeout, true,
+		func(ctx context.Context) (bool, error) {
+			list := &example.PodList{}
+			err := c.cacher.GetList(ctx, resourcePrefix, storage.ListOptions{ResourceVersion: "0", Recursive: true,
+				Predicate: storage.Everything}, list)
+
+			return err == nil && list.ResourceVersion == last, err
+		}); err != nil {
+		t.Fatalf("the cache did not get the revision %s: %v", last, err)
+	}
+
+	digests, err := consistency.NewChecker(resourcePrefix, pods, func() runtime.Object { return &example.PodList{} },
+		c.cacher, c.store).CalculateDigests(ctx)
+	if err != nil {
+		t.Fatalf("CalculateDigests failed: %v", err)
+	}
+
+	if digests.CacheDigest != digests.EtcdDigest || digests.DiffDetail != nil {
+		t.Fatalf("the cache differs from the store at the revision %s: %+v", digests.ResourceVersion, digests)
+	}
+}
+
+// writePods creates five Pods through the watch cache, updates one and deletes one. It returns the resourceVersion of
+// the delete: the last write.
+func writePods(ctx context.Context, t *testing.T, c *cacheEnv) string {
+	t.Helper()
+
+	for i := range 5 {
+		pod := &example.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: fmt.Sprintf("pod-%d", i)}}
+		if err := c.delegator.Create(ctx, "/pods/ns/"+pod.Name, pod, &example.Pod{}, 0); err != nil {
+			t.Fatalf("Create failed: %v", err)
+		}
+	}
+
+	if err := c.delegator.GuaranteedUpdate(ctx, "/pods/ns/pod-0", &example.Pod{}, false, nil,
+		storage.SimpleUpdate(func(obj runtime.Object) (runtime.Object, error) {
+			pod, ok := obj.(*example.Pod)
+			if !ok {
+				return nil, fmt.Errorf("not a Pod: %T", obj)
 			}
 
-			passed := options.Suite().Run(options.Name, func(t *testing.T) { t.Run(e.name, test) })
+			pod.Labels = map[string]string{"updated": labelTrue}
 
-			gomega.Expect(passed).To(gomega.BeTrue(), "the conformance test %q failed: see the log of the subtest",
-				e.name)
-		},
-		tableEntries)
+			return pod, nil
+		}), nil); err != nil {
+		t.Fatalf("GuaranteedUpdate failed: %v", err)
+	}
+
+	deleted := &example.Pod{}
+	if err := c.delegator.Delete(ctx, "/pods/ns/pod-1", deleted, nil, storage.ValidateAllObjectFunc, nil,
+		storage.DeleteOptions{}); err != nil {
+		t.Fatalf("Delete failed: %v", err)
+	}
+
+	return deleted.ResourceVersion
 }
 
 // snapshots sets the gate ListFromCacheSnapshot, which lets the cache serve the lists at an earlier revision.
@@ -218,18 +348,22 @@ func snapshots(enabled bool) map[featuregate.Feature]bool {
 	return map[featuregate.Feature]bool{features.ListFromCacheSnapshot: enabled}
 }
 
+// skipWatchFromZero is the reason why RunTestWatchFromZero skips its second half. The tests of the cacher give it a
+// compaction of the history of the watch cache. That compaction needs the state that the cacher does not export. The
+// half checks the watch cache, not the store.
+const skipWatchFromZero = "no compaction of the history of the watch cache: it needs the unexported state of the cacher"
+
 // cacheEntries are the conformance tests that the tests of the cacher run, with their arguments. The parts with a codec
-// that fails, or with the internal state of the cacher, are not here. RunTestWatchFromZero gets no compaction, because
-// the store compacts nothing. RunTestConsistentList gets consistentReadsSupported false, because the feature checker
-// of k8s.io/apiserver does not know the store. The other tests need:
+// that fails, or with the internal state of the cacher, are not here. RunTestWatchFromZero gets no compaction: see
+// skipWatchFromZero. RunTestConsistentList gets consistentReadsSupported false: the store sends no progress
+// notification, so the cache never gets to the revision of a write outside its prefix. In the apiserver, each revision
+// is an event of the cache. The tests of the streamed lists need the feature checker of the apiserver. The other tests
+// need:
 //
 //   - a TTL: RunTestCreateWithTTL, RunTestGuaranteedUpdateWithTTL.
-//   - history: RunTestCompactRevision.
+//   - history: RunTestCompactRevision, RunTestList.
 //   - an unsafe delete: RunTestDeleteWithConflictAndMissingExpectedTransformOrDecodeError,
 //     RunTestDeleteExpectedTransformOrDecodeError.
-//   - a list at an older revision that the cache does not keep: RunTestList, RunTestListPaging,
-//     RunTestGetListNonRecursive.
-//   - a watch-list: RunWatchSemantics, RunWatchSemanticInitialEventsExtended, RunWatchListMatchSingle.
 //
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go
 var cacheEntries = []cacheEntry{
@@ -285,8 +419,20 @@ var cacheEntries = []cacheEntry{
 		run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
 			storagetesting.RunTestConsistentList(ctx, t, c.delegator, c.increaseRV("increase-rv"), true, false, false)
 		}},
+	{name: "RunTestGetListNonRecursive with ListFromCacheSnapshot", gates: snapshots(true),
+		run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
+			storagetesting.RunTestGetListNonRecursive(ctx, t, c.increaseRV("increase-rv"), c.delegator)
+		}},
+	{name: "RunTestGetListNonRecursive without ListFromCacheSnapshot", gates: snapshots(false),
+		run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
+			storagetesting.RunTestGetListNonRecursive(ctx, t, c.increaseRV("increase-rv"), c.delegator)
+		}},
 	{name: "RunTestGetListRecursivePrefix", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
 		storagetesting.RunTestGetListRecursivePrefix(ctx, t, c.delegator)
+	}},
+	// A snapshot of the cache, or the store at the time of the first page, serves the pages after the first one.
+	{name: "RunTestListPaging", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
+		storagetesting.RunTestListPaging(ctx, t, c.delegator)
 	}},
 	{name: "RunTestListContinuation", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
 		storagetesting.RunTestListContinuation(ctx, t, c.delegator, noCalls)
@@ -301,6 +447,12 @@ var cacheEntries = []cacheEntry{
 		run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
 			storagetesting.RunTestNamespaceScopedList(ctx, t, c.delegator)
 		}},
+	// The tests of the cacher do not run it. Through the cache, each update gets the object of the cache as a
+	// suggestion.
+	{name: "RunTestGuaranteedUpdate", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
+		storagetesting.RunTestGuaranteedUpdate(ctx, t, transformerStore{Interface: c.delegator, driver: c.driver},
+			c.keyValidation())
+	}},
 	{name: "RunTestGuaranteedUpdateWithConflict", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
 		storagetesting.RunTestGuaranteedUpdateWithConflict(ctx, t, c.delegator)
 	}},
@@ -317,7 +469,7 @@ var cacheEntries = []cacheEntry{
 	{name: "RunTestWatch", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
 		storagetesting.RunTestWatch(ctx, t, c.delegator)
 	}},
-	{name: "RunTestWatchFromZero", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
+	{name: "RunTestWatchFromZero", skip: skipWatchFromZero, run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
 		storagetesting.RunTestWatchFromZero(ctx, t, c.delegator, nil)
 	}},
 	{name: "RunTestDeleteTriggerWatch", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
@@ -356,4 +508,17 @@ var cacheEntries = []cacheEntry{
 	{name: "RunSendInitialEventsBackwardCompatibility", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
 		storagetesting.RunSendInitialEventsBackwardCompatibility(ctx, t, c.delegator)
 	}},
+	{name: "RunWatchSemantics", watchList: true, run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
+		storagetesting.RunWatchSemantics(ctx, t, cacheCreate{c.delegator})
+	}},
+	{name: "RunWatchSemanticInitialEventsExtended", watchList: true,
+		run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
+			storagetesting.RunWatchSemanticInitialEventsExtended(ctx, t, cacheCreate{c.delegator})
+		}},
+	{name: "RunWatchListMatchSingle", watchList: true, run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
+		storagetesting.RunWatchListMatchSingle(ctx, t, cacheCreate{c.delegator})
+	}},
+	// Not a conformance test of k8s.io/apiserver: the consistency checker of the cache, which the gate
+	// DetectCacheInconsistency runs in an apiserver.
+	{name: "consistency.Checker", run: checkDigests},
 }

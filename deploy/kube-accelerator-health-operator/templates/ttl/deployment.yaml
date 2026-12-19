@@ -44,6 +44,7 @@ spec:
             - --leader-elect-resource-namespace={{ .Release.Namespace }}
             - --incident-ttl={{ .Values.ttl.incidentTTL }}
             - --v={{ .Values.ttl.logLevel }}
+            - --concurrent-reconciles={{ .Values.ttl.concurrentReconciles }}
             {{- if include "kube-accelerator-health-operator.mongoDB" . }}
             # The Incidents of the apiserver, in place of the CRD.
             - --incidents-from-apiserver

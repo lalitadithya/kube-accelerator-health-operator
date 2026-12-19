@@ -35,17 +35,17 @@ func (s noTTL) GuaranteedUpdate(ctx context.Context, key string, destination run
 //     RunTestGetListWithoutErrorAggregation.
 //   - an unsafe delete: RunTestDeleteExpectedTransformOrDecodeError,
 //     RunTestDeleteWithConflictAndMissingExpectedTransformOrDecodeError, RunTestWatchWithUnsafeDelete.
-//   - a list at the revision of an older write, or an inconsistent continue token: RunTestList,
-//     RunTestGetListNonRecursive, RunTestListInconsistentContinuation.
+//   - an inconsistent continue token: RunTestListInconsistentContinuation.
 //   - a watch with a selector: RunTestWatch, RunTestClusterScopedWatch, RunTestNamespaceScopedWatch.
 //   - initial events, or a watch from 0: RunTestWatchFromZero, RunTestKeySchema,
 //     RunSendInitialEventsBackwardCompatibility, RunWatchSemantics, RunWatchSemanticInitialEventsExtended,
 //     RunWatchListMatchSingle.
-//   - bookmarks: RunOptionalTestProgressNotify, RunTestWatchDispatchBookmarkEvents,
+//   - bookmarks or progress notifications: RunOptionalTestProgressNotify,
 //     RunTestOptionalWatchBookmarksWithCorrectResourceVersion.
 //   - history: RunTestCompactRevision.
 //
-// A create-only driver skips the entries that update or delete.
+// The tests through the watch cache run the tests of the watches with a selector, with initial events and with
+// bookmarks.
 var entries = []entry{
 	{name: "RunTestCreate", run: func(ctx context.Context, t *testing.T, e *env) {
 		storagetesting.RunTestCreate(ctx, t, e.store, e.keyValidation())
@@ -91,6 +91,14 @@ var entries = []entry{
 		run: func(ctx context.Context, t *testing.T, e *env) {
 			storagetesting.RunTestDeleteWithSuggestionAndMissingExpectedTransformOrDecodeError(ctx, t, e.store)
 		}},
+	// The compaction adds a revision and sets a floor in the driver: see env.compaction.
+	{name: "RunTestList", run: func(ctx context.Context, t *testing.T, e *env) {
+		storagetesting.RunTestList(ctx, t, e.store, e.compaction(), false, nil)
+	}},
+	// It lists one key at the revisions of the last writes: the slots of the counter serve them.
+	{name: "RunTestGetListNonRecursive", run: func(ctx context.Context, t *testing.T, e *env) {
+		storagetesting.RunTestGetListNonRecursive(ctx, t, e.increaseRV("increase-rv"), e.store)
+	}},
 	// It continues a list after a create: the store reads the older revision of the list.
 	{name: "RunTestListPaging", run: func(ctx context.Context, t *testing.T, e *env) {
 		storagetesting.RunTestListPaging(ctx, t, e.store)
@@ -153,5 +161,9 @@ var entries = []entry{
 	}},
 	{name: "RunTestWatchInitializationSignal", run: func(ctx context.Context, t *testing.T, e *env) {
 		storagetesting.RunTestWatchInitializationSignal(ctx, t, e.store)
+	}},
+	// The store sends no bookmark, as etcd3 with no progress notification.
+	{name: "RunTestWatchDispatchBookmarkEvents", run: func(ctx context.Context, t *testing.T, e *env) {
+		storagetesting.RunTestWatchDispatchBookmarkEvents(ctx, t, e.store, false)
 	}},
 }

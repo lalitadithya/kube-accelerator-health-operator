@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"sync/atomic"
 	"time"
 
@@ -16,6 +17,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/client-go/kubernetes"
+	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -25,9 +29,15 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
+)
+
+// The field managers of the other stages, as their controllers name them. The specs record the sections of these
+// stages as they do.
+const (
+	drainStage        = "drainer"
+	revalidationStage = "revalidation"
 )
 
 var nameCounter atomic.Int64
@@ -98,37 +108,148 @@ func createPolicies(ctx context.Context, policies ...client.Object) {
 }
 
 // quarantineStage is the quarantine controller of a spec, as newQuarantineController of cmd/controller-manager/app
-// builds it. The informers of the suite are the cache of its manager. The specs call its passes in place of the
-// workqueue.
+// builds it. The cache of the stage has the options of the cache of production for the policies of the spec. The specs
+// call its passes in place of the workqueue.
 type quarantineStage struct {
 	*Reconciler
-	store datastore.IncidentStore
+	// informers is the cache of the manager of the stage.
+	informers cache.Cache
 }
 
-// startStage reads the policies and their circuit breakers, as the controller does when it starts.
+// startStage reads the policies and their circuit breakers, as the controller does when it starts. It starts the cache
+// of the stage with the options of production for the policies.
 func startStage(ctx context.Context) *quarantineStage {
 	GinkgoHelper()
 
-	return startStageWith(ctx, informers, informers)
+	return startStageWith(ctx, nil, nil)
 }
 
 // startStageWith starts the stage with the informers nodeInformers for the Nodes. Its circuit breakers count the nodes
-// and the Incidents of breakerInformers. The Incidents of the passes come from the informers of the suite.
+// and the Incidents of breakerInformers. A nil reader is the cache of the stage, which also holds the Incidents of the
+// passes.
 func startStageWith(ctx context.Context, nodeInformers, breakerInformers client.Reader) *quarantineStage {
+	GinkgoHelper()
+
+	return startStageWithNodes(ctx, nodeInformers, breakerInformers, env.Clientset.CoreV1().Nodes())
+}
+
+// startStageWithNodes starts the stage as startStageWith does. The stage reads the Nodes from the API server and
+// patches them with nodes.
+func startStageWithNodes(ctx context.Context, nodeInformers, breakerInformers client.Reader,
+	nodes typedcorev1.NodeInterface) *quarantineStage {
 	GinkgoHelper()
 
 	policies, err := pipelinepolicy.Load(ctx, env.Client)
 	Expect(err).NotTo(HaveOccurred())
 
+	stageInformers := startCache(ctx, CacheOptions(NodeKeys(policies)))
+	if nodeInformers == nil {
+		nodeInformers = stageInformers
+	}
+
+	if breakerInformers == nil {
+		breakerInformers = stageInformers
+	}
+
 	breakers, err := LoadCircuitBreakers(ctx, policies, breakerInformers, env.Clientset, breakerNamespace)
 	Expect(err).NotTo(HaveOccurred())
 
-	store := datastore.NewKubernetesStore(informers, env.Client)
-
 	return &quarantineStage{
-		Reconciler: NewReconciler(store, nodeInformers, env.Clientset.CoreV1().Nodes(), policies, breakers),
-		store:      store,
+		Reconciler: NewReconciler(cachedClient(stageInformers), nodeInformers, nodes, policies, breakers),
+		informers:  stageInformers,
 	}
+}
+
+// nodeRequests counts the requests of a client to one Node: the reads and the patches.
+type nodeRequests struct {
+	reads, patches atomic.Int32
+}
+
+// roundTripperFunc is an http.RoundTripper of a function.
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(request *http.Request) (*http.Response, error) {
+	return f(request)
+}
+
+// countingNodes returns a client of the Nodes of the API server of the suite. It counts its requests to the Node name
+// in requests.
+func countingNodes(name string, requests *nodeRequests) typedcorev1.NodeInterface {
+	GinkgoHelper()
+
+	config := rest.CopyConfig(env.Config)
+	config.Wrap(func(next http.RoundTripper) http.RoundTripper {
+		return roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+			if request.URL.Path == "/api/v1/nodes/"+name {
+				switch request.Method {
+				case http.MethodGet:
+					requests.reads.Add(1)
+				case http.MethodPatch:
+					requests.patches.Add(1)
+				}
+			}
+
+			return next.RoundTrip(request)
+		})
+	})
+
+	clientset, err := kubernetes.NewForConfig(config)
+	Expect(err).NotTo(HaveOccurred())
+
+	return clientset.CoreV1().Nodes()
+}
+
+// setRules replaces the rules of the policy.
+func setRules(ctx context.Context, policy *v1alpha1.PipelinePolicy, rules ...v1alpha1.PipelineRule) {
+	GinkgoHelper()
+
+	Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		current := &v1alpha1.PipelinePolicy{}
+		if err := env.Client.Get(ctx, client.ObjectKeyFromObject(policy), current); err != nil {
+			return err
+		}
+
+		current.Spec.Rules = rules
+
+		return env.Client.Update(ctx, current)
+	})).To(Succeed())
+}
+
+// startCache starts a cache of the API server with options, the options of a cache of production. It waits until the
+// cache has the Nodes and the Incidents. The cache stops when the spec ends.
+func startCache(ctx context.Context, options cache.Options) cache.Cache {
+	GinkgoHelper()
+
+	started, err := cache.New(env.Config, withScheme(options))
+	Expect(err).NotTo(HaveOccurred())
+
+	cacheCtx, stop := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+
+	go func() {
+		done <- started.Start(cacheCtx)
+	}()
+
+	DeferCleanup(func() {
+		stop()
+		Eventually(done).WithTimeout(30 * time.Second).Should(Receive(Not(HaveOccurred())))
+	})
+
+	Expect(started.WaitForCacheSync(cacheCtx)).To(BeTrue())
+	syncCache(ctx, started)
+
+	return started
+}
+
+// cachedClient returns a client that reads from c, as the client of a manager reads its cache, and writes to the API
+// server.
+func cachedClient(c cache.Cache) client.Client {
+	GinkgoHelper()
+
+	cl, err := client.New(env.Config, client.Options{Scheme: env.Scheme, Cache: &client.CacheOptions{Reader: c}})
+	Expect(err).NotTo(HaveOccurred())
+
+	return cl
 }
 
 // newStage creates the policies, and starts the stage with them.
@@ -145,14 +266,24 @@ func newStage(ctx context.Context, policies ...client.Object) *quarantineStage {
 func (s *quarantineStage) pass(ctx context.Context, name string) (reconcile.Result, error) {
 	GinkgoHelper()
 
-	syncInformers(ctx)
+	s.syncInformers(ctx)
 
 	return s.Reconcile(ctx, stage.IncidentRequest(name))
 }
 
+// syncInformers waits until the cache of the stage holds the Nodes and the Incidents of the API server.
+func (s *quarantineStage) syncInformers(ctx context.Context) {
+	GinkgoHelper()
+
+	syncCache(ctx, s.informers)
+}
+
 // runPass runs the steps of one pass of the stage on incident, which can be older than the Incident of the
-// informers. It is the block of Reconcile after the read of the Incident.
+// informers. It is the block of Reconcile after the read of the Incident. The steps get the part of incident that the
+// cache keeps.
 func (s *quarantineStage) runPass(ctx context.Context, incident *v1alpha1.Incident) error {
+	incident = cachedIncident(incident.DeepCopy())
+
 	proceed, finalizer, err := s.checkPreconditions(ctx, incident)
 	if !proceed {
 		if finalizer != controllerutil.ContainsFinalizer(incident, v1alpha1.QuarantineFinalizer) {
@@ -216,13 +347,20 @@ func objectVersions(ctx context.Context, name string) string {
 	return versions
 }
 
-// syncInformers waits until the informers hold the Nodes and the Incidents of the API server.
+// syncInformers waits until the informers of the suite hold the Nodes and the Incidents of the API server.
 func syncInformers(ctx context.Context) {
+	GinkgoHelper()
+
+	syncCache(ctx, informers)
+}
+
+// syncCache waits until c holds the Nodes and the Incidents of the API server.
+func syncCache(ctx context.Context, c client.Reader) {
 	GinkgoHelper()
 
 	for _, list := range []client.ObjectList{&corev1.NodeList{}, &v1alpha1.IncidentList{}} {
 		Eventually(func(g Gomega) {
-			g.Expect(listVersions(ctx, g, informers, list)).To(Equal(listVersions(ctx, g, env.Client, list)))
+			g.Expect(listVersions(ctx, g, c, list)).To(Equal(listVersions(ctx, g, env.Client, list)))
 		}).Should(Succeed())
 	}
 }
@@ -253,22 +391,21 @@ func listVersions(ctx context.Context, g Gomega, reader client.Reader, list clie
 func runController() (stop func()) {
 	GinkgoHelper()
 
-	options := env.ManagerOptions()
-	options.Cache = managerCacheOptions()
-
-	mgr, err := ctrl.NewManager(env.Config, options)
-	Expect(err).NotTo(HaveOccurred())
-
 	ctx, cancel := context.WithCancel(context.Background())
 
-	policies, err := pipelinepolicy.Load(ctx, mgr.GetAPIReader())
+	policies, err := pipelinepolicy.Load(ctx, env.Client)
+	Expect(err).NotTo(HaveOccurred())
+
+	options := env.ManagerOptions()
+	options.Cache = withScheme(CacheOptions(NodeKeys(policies)))
+
+	mgr, err := ctrl.NewManager(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())
 
 	breakers, err := LoadCircuitBreakers(ctx, policies, mgr.GetCache(), env.Clientset, breakerNamespace)
 	Expect(err).NotTo(HaveOccurred())
 
-	store := datastore.NewKubernetesStore(mgr.GetCache(), mgr.GetClient())
-	r := NewReconciler(store, mgr.GetCache(), env.Clientset.CoreV1().Nodes(), policies, breakers)
+	r := NewReconciler(mgr.GetClient(), mgr.GetCache(), env.Clientset.CoreV1().Nodes(), policies, breakers)
 	Expect(r.SetupWithManager(mgr)).To(Succeed())
 
 	done := make(chan error, 1)
@@ -525,9 +662,11 @@ func (s *quarantineStage) recordFullDrain(ctx context.Context, name string) {
 	GinkgoHelper()
 
 	incident := getIncident(ctx, name)
-	Expect(s.store.RecordDrain(ctx, incident, &v1alpha1.DrainStatus{RuleSet: "drain/all"},
+	_, err := stage.Record(ctx, env.Client, incident, drainStage,
+		&v1alpha1.IncidentStatus{Drain: &v1alpha1.DrainStatus{RuleSet: "drain/all"}},
 		v1alpha1.StageCondition(incident, v1alpha1.ConditionDrained, metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
-			"Drained the node"))).To(Succeed())
+			"Drained the node"))
+	Expect(err).NotTo(HaveOccurred())
 }
 
 // recordRevalidation records the revalidation of the node, as the revalidation stage does: the reason of the condition
@@ -547,9 +686,10 @@ func (s *quarantineStage) recordRevalidation(ctx context.Context, name, reason, 
 		revalidation = &v1alpha1.RevalidationStatus{Request: request, Tests: tests}
 	}
 
-	Expect(s.store.RecordRevalidation(ctx, incident, revalidation,
-		v1alpha1.StageCondition(incident, v1alpha1.ConditionRevalidated, status, reason,
-			"Recorded by the spec"))).To(Succeed())
+	_, err := stage.Record(ctx, env.Client, incident, revalidationStage,
+		&v1alpha1.IncidentStatus{Revalidation: revalidation},
+		v1alpha1.StageCondition(incident, v1alpha1.ConditionRevalidated, status, reason, "Recorded by the spec"))
+	Expect(err).NotTo(HaveOccurred())
 }
 
 // ValidationRequests.
@@ -604,7 +744,18 @@ func deleteObject(ctx context.Context, obj client.Object) {
 func frozenInformers(ctx context.Context) cache.Cache {
 	GinkgoHelper()
 
-	frozen, err := cache.New(env.Config, managerCacheOptions())
+	policies, err := pipelinepolicy.Load(ctx, env.Client)
+	Expect(err).NotTo(HaveOccurred())
+
+	return frozenCache(ctx, CacheOptions(NodeKeys(policies)))
+}
+
+// frozenCache returns a cache with options that has the objects of the API server as they are now, and then stops, as
+// frozenInformers does.
+func frozenCache(ctx context.Context, options cache.Options) cache.Cache {
+	GinkgoHelper()
+
+	frozen, err := cache.New(env.Config, withScheme(options))
 	Expect(err).NotTo(HaveOccurred())
 
 	cacheCtx, stop := context.WithCancel(context.Background())

@@ -15,6 +15,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/informers"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // withGrace sets the termination grace period of the pod.
@@ -409,11 +410,12 @@ var _ = Describe("A drain that runs", func() {
 			namespace := createNamespace(ctx)
 			createPod(ctx, namespace, "batch", node.Name)
 			incident := createIncident(ctx, node.Name, nodeFailure(node.Name))
-			Expect(store().RecordQuarantine(ctx, incident,
-				&v1alpha1.QuarantineStatus{Cordoned: true}, metav1.Condition{
+			_, err := stage.Record(ctx, env.Client, incident, quarantineStage,
+				&v1alpha1.IncidentStatus{Quarantine: &v1alpha1.QuarantineStatus{Cordoned: true}}, metav1.Condition{
 					Type: v1alpha1.ConditionQuarantined, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonSucceeded,
 					Message: "set by the spec", LastTransitionTime: metav1.NewTime(time.Now().Add(-2 * time.Hour)),
-				})).To(Succeed())
+				})
+			Expect(err).NotTo(HaveOccurred())
 			r := newDrainer(ctx, nil)
 
 			before := time.Now().Add(-time.Second).Truncate(time.Second)

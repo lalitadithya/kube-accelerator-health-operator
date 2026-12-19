@@ -107,6 +107,16 @@ var _ = Describe("The MongoDB driver under the watch cache", func() {
 	})
 })
 
+var _ = Describe("The MongoDB driver under the watch cache of the apiserver", func() {
+	conformance.Describe(conformance.Options{
+		Suite:         func() *testing.T { return suite },
+		Name:          "cacher-apiserver",
+		NewDriver:     openDriver,
+		Cacher:        true,
+		StoreFeatures: true,
+	})
+})
+
 // The example types of k8s.io/apiserver, as in the conformance tests.
 var (
 	scheme = runtime.NewScheme()

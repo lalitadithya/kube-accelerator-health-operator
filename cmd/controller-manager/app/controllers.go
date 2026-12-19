@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
@@ -16,11 +15,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/options"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	drainercontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/informers"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/gang"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/newnode"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/validation"
@@ -53,7 +52,8 @@ type ControllerContext struct {
 // Controller is a controller of the controller-manager: the options of the cache of its manager, and the setup of its
 // reconcilers.
 type Controller struct {
-	// Cache holds the options of the cache of the manager: the transforms of the objects that the controller reads.
+	// Cache holds the options of the cache of the manager: the transforms of the objects that the controller reads. The
+	// package of each controller says what its cache keeps, in a function CacheOptions next to its reconcilers.
 	Cache cache.Options
 
 	// Setup registers the reconcilers of the controller with the manager, and the other parts that run with them.
@@ -81,10 +81,6 @@ func NewControllerDescriptors() map[string]ControllerConstructor {
 	}
 }
 
-// stripManagedFields is the cache of a controller with no other transform: only the API server reads the managed
-// fields, so the informers drop them.
-var stripManagedFields = cache.Options{DefaultTransform: cache.TransformStripManagedFields()}
-
 // newQuarantineController returns the quarantine stage. It reads the PipelinePolicies once, at the start, as
 // fault-quarantine of NVSentinel reads its configuration. The circuit breakers count the nodes and the Incidents in
 // the cache after it starts. They keep their state in ConfigMaps in the namespace of the controller, as the circuit
@@ -101,13 +97,8 @@ func newQuarantineController(ctx context.Context, cc ControllerContext) (*Contro
 	}
 
 	return &Controller{
-		// [quarantinecontroller.TransformNode] also drops the status of a Node, which the rules cannot read.
-		Cache: cache.Options{
-			DefaultTransform: cache.TransformStripManagedFields(),
-			ByObject: map[client.Object]cache.ByObject{
-				&corev1.Node{}: {Transform: quarantinecontroller.TransformNode},
-			},
-		},
+		// The Nodes keep the label and annotation keys that the quarantine sections and their Node rules read.
+		Cache: quarantinecontroller.CacheOptions(quarantinecontroller.NodeKeys(policies)),
 		Setup: func(ctx context.Context, mgr ctrl.Manager) error {
 			breakers, err := quarantinecontroller.LoadCircuitBreakers(ctx, policies, mgr.GetCache(), clientset,
 				cc.Options.LeaderElection.ResourceNamespace)
@@ -115,10 +106,8 @@ func newQuarantineController(ctx context.Context, cc ControllerContext) (*Contro
 				return err
 			}
 
-			store := datastore.NewKubernetesStore(mgr.GetCache(), mgr.GetClient())
-
-			return setup(mgr, quarantinecontroller.Name, quarantinecontroller.NewReconciler(store, mgr.GetCache(),
-				clientset.CoreV1().Nodes(), policies, breakers))
+			return setup(mgr, quarantinecontroller.Name, quarantinecontroller.NewReconciler(mgr.GetClient(),
+				mgr.GetCache(), clientset.CoreV1().Nodes(), policies, breakers))
 		},
 	}, nil
 }
@@ -147,14 +136,7 @@ func newDrainerController(ctx context.Context, cc ControllerContext) (*Controlle
 	}
 
 	return &Controller{
-		Cache: cache.Options{
-			DefaultTransform: cache.TransformStripManagedFields(),
-			ByObject: map[client.Object]cache.ByObject{
-				&corev1.Pod{}:               {Transform: informers.PodTransform(sections.PodLabelKeys()...)},
-				&corev1.Node{}:              {Transform: informers.NodeTransform(sections.NodeFields())},
-				&resourcev1.ResourceClaim{}: {Transform: informers.ResourceClaimTransform},
-			},
-		},
+		Cache: drainercontroller.CacheOptions(sections),
 		Setup: func(ctx context.Context, mgr ctrl.Manager) error {
 			if err := informers.SetupIndexes(ctx, mgr.GetFieldIndexer()); err != nil {
 				return fmt.Errorf("failed to add the index of the pods by node: %w", err)
@@ -172,9 +154,8 @@ func newDrainerController(ctx context.Context, cc ControllerContext) (*Controlle
 			}
 
 			podInformers := informers.NewInformers(mgr.GetCache(), clientset, kinds)
-			store := datastore.NewKubernetesStore(mgr.GetCache(), mgr.GetClient())
 
-			return setup(mgr, drainercontroller.Name, drainercontroller.NewReconciler(store, podInformers,
+			return setup(mgr, drainercontroller.Name, drainercontroller.NewReconciler(mgr.GetClient(), podInformers,
 				evaluator.NewNodeDrainEvaluator(policies, sections, podInformers)))
 		},
 	}, nil
@@ -188,13 +169,12 @@ func newRemediationController(ctx context.Context, cc ControllerContext) (*Contr
 	}
 
 	return &Controller{
-		Cache: stripManagedFields,
+		Cache: remediationcontroller.CacheOptions(),
 		Setup: func(_ context.Context, mgr ctrl.Manager) error {
-			store := datastore.NewKubernetesStore(mgr.GetCache(), mgr.GetClient())
 			requests := remediationrequests.NewClient(mgr.GetClient(), mgr.GetAPIReader(), cc.Scheme)
 
-			return setup(mgr, remediationcontroller.Name, remediationcontroller.NewReconciler(store, policies,
-				requests, mgr.GetAPIReader()))
+			return setup(mgr, remediationcontroller.Name, remediationcontroller.NewReconciler(mgr.GetClient(),
+				policies, requests, mgr.GetAPIReader()))
 		},
 	}, nil
 }
@@ -207,41 +187,34 @@ func newRevalidationController(ctx context.Context, cc ControllerContext) (*Cont
 	}
 
 	return &Controller{
-		Cache: stripManagedFields,
+		Cache: revalidationcontroller.CacheOptions(),
 		Setup: func(_ context.Context, mgr ctrl.Manager) error {
-			store := datastore.NewKubernetesStore(mgr.GetCache(), mgr.GetClient())
 			validations := revalidationrequests.NewClient(mgr.GetClient(), mgr.GetAPIReader(), cc.Scheme)
 
-			return setup(mgr, revalidationcontroller.Name, revalidationcontroller.NewReconciler(store, policies,
-				validations, mgr.GetAPIReader()))
+			return setup(mgr, revalidationcontroller.Name, revalidationcontroller.NewReconciler(mgr.GetClient(),
+				policies, validations, mgr.GetAPIReader()))
 		},
 	}, nil
 }
 
 // newLifecycleController returns the lifecycle stage: its three reconcilers run together. It reads the
 // ValidationTests once, at the start, and fails when a test is not correct. The pods keep only what the gang
-// reconciler reads.
+// reconciler reads, and the Nodes only what the validation and the newnode reconcilers read.
 func newLifecycleController(_ context.Context, cc ControllerContext) (*Controller, error) {
 	return &Controller{
-		Cache: cache.Options{
-			DefaultTransform: cache.TransformStripManagedFields(),
-			ByObject: map[client.Object]cache.ByObject{
-				&corev1.Pod{}: {Transform: gang.TransformPod()},
-			},
-		},
+		Cache: lifecycle.CacheOptions(),
 		Setup: func(ctx context.Context, mgr ctrl.Manager) error {
 			namespace := cc.Options.Lifecycle.TestNamespace
 
 			// The validation reconciler creates the resources of the tests in one namespace, so their informers
 			// watch only that namespace. They have a cache of their own. The cache of the manager watches the pods of
 			// all namespaces, but with only the fields that the gang reconciler reads.
-			testCache, err := cache.New(cc.RESTConfig, cache.Options{
-				HTTPClient:        mgr.GetHTTPClient(),
-				Scheme:            cc.Scheme,
-				Mapper:            mgr.GetRESTMapper(),
-				DefaultNamespaces: map[string]cache.Config{namespace: {}},
-				DefaultTransform:  cache.TransformStripManagedFields(),
-			})
+			testCacheOptions := lifecycle.TestCacheOptions(namespace)
+			testCacheOptions.HTTPClient = mgr.GetHTTPClient()
+			testCacheOptions.Scheme = cc.Scheme
+			testCacheOptions.Mapper = mgr.GetRESTMapper()
+
+			testCache, err := cache.New(cc.RESTConfig, testCacheOptions)
 			if err != nil {
 				return fmt.Errorf("failed to create the cache of the test resources: %w", err)
 			}
@@ -273,7 +246,7 @@ func newLifecycleController(_ context.Context, cc ControllerContext) (*Controlle
 // Nodes. A read from the API server confirms each delete of an Incident.
 func newTTLController(_ context.Context, cc ControllerContext) (*Controller, error) {
 	return &Controller{
-		Cache: stripManagedFields,
+		Cache: ttl.CacheOptions(),
 		Setup: func(_ context.Context, mgr ctrl.Manager) error {
 			return setup(mgr, ttl.Name, ttl.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(),
 				cc.Options.TTL.IncidentTTL, clock.RealClock{}))
@@ -286,12 +259,7 @@ func newTTLController(_ context.Context, cc ControllerContext) (*Controller, err
 // finalizer of the controller.
 func newNodeConditionsController(context.Context, ControllerContext) (*Controller, error) {
 	return &Controller{
-		Cache: cache.Options{
-			DefaultTransform: cache.TransformStripManagedFields(),
-			ByObject: map[client.Object]cache.ByObject{
-				&corev1.Node{}: {Transform: nodeconditions.TransformNode},
-			},
-		},
+		Cache: nodeconditions.CacheOptions(),
 		Setup: func(_ context.Context, mgr ctrl.Manager) error {
 			return setup(mgr, nodeconditions.Name, nodeconditions.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(),
 				clock.RealClock{}))

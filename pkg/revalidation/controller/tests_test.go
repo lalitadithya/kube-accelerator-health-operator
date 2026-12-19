@@ -225,9 +225,9 @@ var _ = Describe("The tests of a node", func() {
 			r := newReconciler(loadTests(ctx, testsRule("nccl", checkMatch("GpuXidError"), ncclTest)))
 			name := drainedNode(ctx, rebootFailure, dcgmDiag)
 			incident := getIncident(ctx, name)
-			Expect(stages.RecordRevalidation(ctx, incident, &v1alpha1.RevalidationStatus{RuleSet: keptRule,
-				Tests: []string{dcgmDiag}}, v1alpha1.StageCondition(incident, v1alpha1.ConditionRevalidated,
-				metav1.ConditionFalse, reason, "set by the spec"))).To(Succeed())
+			Expect(record(ctx, incident, Name, &v1alpha1.IncidentStatus{Revalidation: &v1alpha1.RevalidationStatus{
+				RuleSet: keptRule, Tests: []string{dcgmDiag}}}, v1alpha1.StageCondition(incident,
+				v1alpha1.ConditionRevalidated, metav1.ConditionFalse, reason, "set by the spec"))).To(Succeed())
 
 			// A failure opens again: the quarantine holds the node again.
 			setEntries(ctx, name, nodeFailure(name, reboot), checkFailure("GpuXidError", "GPU-0"))
@@ -254,8 +254,8 @@ var _ = Describe("The tests of a node", func() {
 			incident := getIncident(ctx, name)
 			running := v1alpha1.StageCondition(incident, v1alpha1.ConditionRevalidated, metav1.ConditionFalse,
 				v1alpha1.ReasonInProgress, "set by the spec")
-			Expect(stages.RecordRevalidation(ctx, incident, &v1alpha1.RevalidationStatus{RuleSet: keptRule,
-				Tests: []string{dcgmDiag}}, running)).To(Succeed())
+			Expect(record(ctx, incident, Name, &v1alpha1.IncidentStatus{Revalidation: &v1alpha1.RevalidationStatus{
+				RuleSet: keptRule, Tests: []string{dcgmDiag}}}, running)).To(Succeed())
 			// The end of the quarantine stops the revalidation with no record. Then the quarantine holds the node again.
 			endQuarantine(ctx, name, v1alpha1.ReasonUnquarantined)
 			quarantine(ctx, name)

@@ -9,6 +9,7 @@ import (
 
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
@@ -20,7 +21,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
@@ -31,35 +31,40 @@ const Name = "quarantine"
 
 // Reconciler reconciles the Incidents for the quarantine stage.
 type Reconciler struct {
-	store    datastore.IncidentStore
+	// client reads the Incidents from the cache of the manager, and writes the status and the finalizer of the stage.
+	client client.Client
+	// writes holds the replies of the last writes of the stage, for a cache that lags them.
+	writes   *stage.LastWrites
 	nodes    *nodeClient
 	policies *pipelinepolicy.Policies
 	breakers CircuitBreakers
 }
 
-// NewReconciler returns a Reconciler for the Incidents of store. It reads the Nodes from reader, the cache of the
-// manager, and from the API server with nodes where the cache can lag. It patches the Nodes with nodes. It applies the
-// quarantine sections of policies, and the circuit breakers stop it.
-func NewReconciler(store datastore.IncidentStore, reader client.Reader, nodes typedcorev1.NodeInterface,
+// NewReconciler returns a Reconciler that reads the Incidents with c, the client of the manager, and writes them with
+// c. It reads the Nodes from reader, the cache of the manager, and from the API server with nodes where the cache can
+// lag. It patches the Nodes with nodes. It applies the quarantine sections of policies, and the circuit breakers stop
+// it.
+func NewReconciler(c client.Client, reader client.Reader, nodes typedcorev1.NodeInterface,
 	policies *pipelinepolicy.Policies, breakers CircuitBreakers) *Reconciler {
 	return &Reconciler{
-		store:    store,
-		nodes:    &nodeClient{nodes: nodes, cache: reader, nodePatcher: kubeclient.NodePatcher{FieldManager: Name}},
+		client: c,
+		writes: stage.NewLastWrites(cachedIncident),
+		nodes: &nodeClient{nodes: nodes, cache: reader, nodePatcher: kubeclient.NodePatcher{FieldManager: Name},
+			keys: NodeKeys(policies)},
 		policies: policies,
 		breakers: breakers,
 	}
 }
 
-// SetupWithManager registers the controller with mgr. The Incidents come from the source of the store, so the
-// controller works the same with each store. Each write of the status queues the next pass, and so does the condition
-// Revalidated, which allows the release. A new Node can need a quarantine. A Node that lost a part of a quarantine
-// needs a repair. A deleted Node lets a deleted Incident go. These Node events queue the Incident of the node. The
-// controller reads the PipelinePolicies only when it starts.
+// SetupWithManager registers the controller with mgr. Each change of an Incident queues the Incident. Thus each write
+// of the status queues the next pass, and so does the condition Revalidated, which allows the release. A new Node can
+// need a quarantine. A Node that lost a part of a quarantine needs a repair. A deleted Node lets a deleted Incident go.
+// These Node events queue the Incident of the node. The controller reads the PipelinePolicies only when it starts.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.setupNodeTriggers
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
-		WatchesRawSource(r.store.Source()).
+		For(&v1alpha1.Incident{}).
 		Watches(&v1.Node{}, handler.Funcs{
 			CreateFunc: stage.QueueNewNode,
 			UpdateFunc: queueChangedNode,
@@ -71,10 +76,16 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 // Reconcile runs one pass on the Incident of req, in the five steps of package stage.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.reconcile
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
-	incident, err := r.store.Get(ctx, req.Name)
-	if err != nil || incident == nil {
-		return reconcile.Result{}, err
+	incident := &v1alpha1.Incident{}
+	if err := r.client.Get(ctx, req.NamespacedName, incident); err != nil {
+		if apierrors.IsNotFound(err) {
+			r.writes.Forget(req.Name)
+		}
+
+		return reconcile.Result{}, client.IgnoreNotFound(err)
 	}
+
+	incident = r.writes.Latest(incident)
 
 	// Step 1: check the preconditions. A pass that stops can change the finalizer of the stage: the pass ends with the
 	// write of the finalizer.
@@ -135,7 +146,7 @@ func (r *Reconciler) persistFinalizer(ctx context.Context, incident *v1alpha1.In
 		action, done = "remove the finalizer from", "Removed the finalizer: no quarantine holds the node"
 	}
 
-	if err := r.store.SetQuarantineFinalizer(ctx, incident, finalizer); err != nil {
+	if err := r.applyFinalizer(ctx, incident, finalizer); err != nil {
 		return fmt.Errorf("failed to %s Incident %s: %w", action, incident.Name, err)
 	}
 
@@ -144,8 +155,15 @@ func (r *Reconciler) persistFinalizer(ctx context.Context, incident *v1alpha1.In
 	return nil
 }
 
-// persistCondition is step 5. It records the decision and the condition Quarantined in one write.
+// persistCondition is step 5. It records the decision and the condition Quarantined in one write: the quarantine
+// section and the condition of the stage, and no other field.
+// NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.RecordQuarantine
 func (r *Reconciler) persistCondition(ctx context.Context, incident *v1alpha1.Incident,
 	decision *v1alpha1.QuarantineStatus, condition metav1.Condition) error {
-	return r.store.RecordQuarantine(ctx, incident, decision, condition)
+	reply, err := stage.Record(ctx, r.client, incident, Name, &v1alpha1.IncidentStatus{Quarantine: decision}, condition)
+	if err != nil {
+		return err
+	}
+
+	return r.writes.Remember(reply)
 }

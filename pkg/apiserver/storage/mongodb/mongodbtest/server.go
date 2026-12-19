@@ -139,6 +139,11 @@ func (s *Server) run(ctx context.Context, image string) error {
 
 // command runs the docker CLI with args, and returns its output.
 func (s *Server) command(ctx context.Context, args ...string) (string, error) {
+	return docker(ctx, args...)
+}
+
+// docker runs the docker CLI with args, and returns its output.
+func docker(ctx context.Context, args ...string) (string, error) {
 	var stdout, stderr bytes.Buffer
 
 	cmd := exec.CommandContext(ctx, dockerCLI, args...)
@@ -178,8 +183,8 @@ func (s *Server) initiate(ctx context.Context) error {
 
 	admin := s.admin.Database("admin")
 
-	err := admin.RunCommand(ctx, bson.D{{Key: "replSetInitiate", Value: bson.D{{Key: "_id", Value: replicaSet},
-		{Key: "members", Value: bson.A{bson.D{{Key: "_id", Value: 0}, {Key: "host", Value: member}}}}}}}).Err()
+	err := admin.RunCommand(ctx, bson.D{{Key: "replSetInitiate", Value: bson.D{{Key: fieldID, Value: replicaSet},
+		{Key: "members", Value: bson.A{bson.D{{Key: fieldID, Value: 0}, {Key: "host", Value: member}}}}}}}).Err()
 
 	var commandErr mongo.CommandError
 	if err != nil && (!errors.As(err, &commandErr) || commandErr.Code != codeAlreadyInitialized) {

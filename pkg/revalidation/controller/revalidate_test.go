@@ -11,10 +11,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/revalidation/requests"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
@@ -350,9 +350,13 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 		name := drainedNode(ctx, rebootFailure, dcgmDiag)
 		resolveAll(ctx, name)
 
-		unstarted, err := cache.New(env.Config, cache.Options{Scheme: env.Scheme})
+		options := CacheOptions()
+		options.Scheme = env.Scheme
+		unstarted, err := cache.New(env.Config, options)
 		Expect(err).NotTo(HaveOccurred())
-		r.store = datastore.NewKubernetesStore(unstarted, cached)
+		r.client, err = client.New(env.Config, client.Options{Scheme: env.Scheme,
+			Cache: &client.CacheOptions{Reader: unstarted}})
+		Expect(err).NotTo(HaveOccurred())
 
 		// The format: the pass reads the Incident once, in Reconcile, and a failed read fails the pass.
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})

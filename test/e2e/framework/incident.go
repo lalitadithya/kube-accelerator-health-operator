@@ -154,6 +154,17 @@ func (f *Framework) TryReport(ctx context.Context, incidents ...*IncidentBuilder
 	return f.Incidents.Report(ctx, batch...)
 }
 
+// TryReportAs sends the incidents in one batch with the token, or with no token for an empty token, and returns the
+// error of the API.
+func (f *Framework) TryReportAs(ctx context.Context, token string, incidents ...*IncidentBuilder) error {
+	batch := make([]*incidentv1.Incident, 0, len(incidents))
+	for _, b := range incidents {
+		batch = append(batch, b.incident)
+	}
+
+	return f.Incidents.ReportAs(ctx, token, batch...)
+}
+
 // ResolveNode reports the end of each open failure in the Incident of the node: one RESOLVED incident for each
 // impact, with no reason, so that the incident service removes the full impact. It does nothing when the node has no
 // Incident.

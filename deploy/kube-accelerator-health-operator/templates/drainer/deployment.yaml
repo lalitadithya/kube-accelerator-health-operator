@@ -41,6 +41,7 @@ spec:
             - --health-probe-bind-address=:{{ .Values.drainer.healthPort }}
             - --leader-elect-resource-namespace={{ .Release.Namespace }}
             - --v={{ .Values.drainer.logLevel }}
+            - --concurrent-reconciles={{ .Values.drainer.concurrentReconciles }}
             {{- if include "kube-accelerator-health-operator.mongoDB" . }}
             # The Incidents of the apiserver, in place of the CRD.
             - --incidents-from-apiserver

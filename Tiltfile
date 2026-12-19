@@ -59,6 +59,61 @@ if incidents_storage not in ['crd', 'mongodb']:
 # that the demo shows it.
 chart_values = ['apiserver.history.enabled=true']
 
+# The apiserver serves one certificate on each port: the API, the preflight
+# webhook and the incident gRPC API. test/tls/secrets.sh makes a CA and the
+# certificate once, and prints their Secret. It also writes the values of the
+# chart with the name of the Secret and the CA bundle.
+k8s_yaml(local('test/tls/secrets.sh', quiet=True, echo_off=True))
+chart_values_files = ['test/tls/.secrets/values.yaml']
+
+# The end-to-end tests report for the KWOK nodes and the worker nodes as a
+# service account that the chart allowlists. The apiserver takes a privileged
+# account only with the token of a scheduled pod. Thus the tests use a token
+# that is bound to the pause pod e2e-incident-reporter of the account. The pod
+# runs on the control plane node, which no test quarantines or drains. The
+# tests also raise the rate limits of the apiserver, so that the functional
+# tests are not throttled. Their specs of the limits run in the unit tests.
+e2e = os.getenv('E2E', '') == '1'
+e2e_reporter = 'e2e-incident-reporter'
+if e2e:
+    chart_values += [
+        'apiserver.grpc.privilegedServiceAccounts={%s:%s}' % (namespace, e2e_reporter),
+        'apiserver.grpc.rateLimits.requestsPerNodePerMinute=6000',
+        'apiserver.grpc.rateLimits.requestBurstPerNode=1000',
+        'apiserver.grpc.rateLimits.stateChangesPerImpact=1000',
+    ]
+    k8s_yaml(blob('''
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: %s
+  namespace: %s
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  serviceAccountName: %s
+  automountServiceAccountToken: false
+  terminationGracePeriodSeconds: 1
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: ""
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
+  containers:
+    - name: pause
+      image: registry.k8s.io/pause:3.10
+''' % (e2e_reporter, namespace, e2e_reporter, namespace, e2e_reporter)))
+    k8s_resource(
+        e2e_reporter,
+        objects=['%s:serviceaccount' % e2e_reporter],
+        resource_deps=['namespace'],
+    )
+
 # In the mode mongodb, the controllers that read and write the Incidents use the
 # Incidents of the apiserver, so they start after the apiserver.
 incidents_deps = ['apiserver'] if incidents_storage == 'mongodb' else []
@@ -90,6 +145,7 @@ k8s_yaml(helm(
     'deploy/kube-accelerator-health-operator',
     name='kube-accelerator-health-operator',
     namespace=namespace,
+    values=chart_values_files,
     set=chart_values,
 ))
 
@@ -204,11 +260,12 @@ k8s_resource(
     resource_deps=['namespace', 'crds'] + incidents_deps,
 )
 
-# The apiserver, the front door, with its Service and its RBAC, and in the mode
-# mongodb its APIService. One RoleBinding is in kube-system, with the
-# authentication configuration of the cluster. Tilt groups the Service with the
-# Deployment, and forwards the incident gRPC API of one replica to
-# localhost:50051. In the mode mongodb, it waits for the replica set of MongoDB.
+# The apiserver, the front door, with its Service, its RBAC, its certificate
+# and its CA bundle, and in the mode mongodb its APIService. One RoleBinding is
+# in kube-system, with the authentication configuration of the cluster. Tilt
+# groups the Service with the Deployment, and forwards the incident gRPC API of
+# one replica to localhost:50051. In the mode mongodb, it waits for the replica
+# set of MongoDB.
 k8s_resource(
     'apiserver',
     port_forwards='50051:50051',
@@ -220,6 +277,8 @@ k8s_resource(
         '%s-apiserver-writer:clusterrole' % namespace,
         '%s-apiserver-incident-service:clusterrole' % namespace,
         '%s-apiserver-incident-service:clusterrolebinding' % namespace,
+        'apiserver-tls:secret',
+        'apiserver-ca:configmap',
     ] + (['v1alpha1.api.accelerator-health.node.x-k8s.io:apiservice'] if incidents_storage == 'mongodb' else []),
     resource_deps=['namespace', 'crds'] + (['mongodb-init'] if incidents_storage == 'mongodb' else []),
 )
@@ -237,7 +296,8 @@ k8s_resource(
 )
 
 # The health check client: a DaemonSet on the worker nodes that reports the
-# health-check-client/incident annotation of its node to the apiserver.
+# health-check-client/incident annotation of its node to the apiserver. It
+# sends the token of its pod, over TLS with the CA bundle of the chart.
 docker_build(
     'health-check-client',
     '.',
@@ -261,7 +321,7 @@ k8s_resource(
 # of each fake node. Set E2E=1 to install KWOK and to create the fake nodes, as
 # in the development environment of NVSentinel. E2E_KWOK_NODES sets the number
 # of fake nodes. The demo does not need them.
-if os.getenv('E2E', '') == '1':
+if e2e:
     kwok_dir = 'test/e2e/framework/kwok'
 
     # Helm downloads the KWOK chart from GitHub, which can take more than the

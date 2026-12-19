@@ -51,6 +51,8 @@ func transformed(pod *corev1.Pod) *corev1.Pod {
 
 var _ = Describe("The Pod cache of the gang controller", func() {
 	// NVSentinel: preflight/pkg/controller/cache_test.go: TestTransformPodForCacheRetainsRequiredFields
+	// A deliberate difference: the scaffold has no gang discovery yet. So the cache drops the labels, the annotations,
+	// the phase and the deletion time that the gang discovery of NVSentinel reads.
 	It("keeps only the fields that the gang controller reads of a gang pod", func() {
 		deletionTime := metav1.NewTime(time.Now())
 		podGroup := "training"
@@ -96,13 +98,10 @@ var _ = Describe("The Pod cache of the gang controller", func() {
 		Expect(got).To(BeIdenticalTo(original))
 		Expect(got).To(Equal(&corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:              "worker-0",
-				Namespace:         "team-a",
-				UID:               "pod-uid",
-				ResourceVersion:   "42",
-				DeletionTimestamp: &deletionTime,
-				Annotations:       map[string]string{"scheduler.example/group": "training"},
-				Labels:            map[string]string{"job": "training"},
+				Name:            "worker-0",
+				Namespace:       "team-a",
+				UID:             "pod-uid",
+				ResourceVersion: "42",
 			},
 			Spec: corev1.PodSpec{
 				NodeName: "node-a",
@@ -116,7 +115,6 @@ var _ = Describe("The Pod cache of the gang controller", func() {
 			},
 			Status: corev1.PodStatus{
 				PodIP: "10.0.0.1",
-				Phase: corev1.PodRunning,
 			},
 		}))
 	})
@@ -179,9 +177,8 @@ var _ = Describe("The Pod cache of the gang controller", func() {
 	})
 
 	// NVSentinel: preflight/pkg/controller/cache_test.go: TestManagerCacheOptionsKeepsPodCacheClusterWide
-	// The lifecycle controller watches the pods of all namespaces with TransformPod
-	// (cmd/controller-manager/app/controllers.go). The spec builds the same informer cache, and reads from it the pods of
-	// two namespaces.
+	// The lifecycle controller watches the pods of all namespaces with TransformPod (lifecycle.CacheOptions). The spec
+	// builds an informer cache with the same transform, and reads from it the pods of two namespaces.
 	It("keeps the gang pods of every namespace in a cluster-wide Pod cache", func(ctx SpecContext) {
 		suffix := utilrand.String(6)
 		namespaces := []string{"team-a-" + suffix, "team-b-" + suffix}
@@ -242,8 +239,8 @@ var _ = Describe("The Pod cache of the gang controller", func() {
 			Eventually(func(g Gomega) {
 				gang := &corev1.Pod{}
 				g.Expect(pods.Get(ctx, types.NamespacedName{Namespace: namespace, Name: "worker-0"}, gang)).To(Succeed())
-				g.Expect(gang.Labels).To(Equal(map[string]string{"job": "training"}))
-				g.Expect(gang.Annotations).To(Equal(map[string]string{"scheduler.example/group": "training"}))
+				g.Expect(gang.Labels).To(BeEmpty())
+				g.Expect(gang.Annotations).To(BeEmpty())
 				g.Expect(gang.Spec).To(Equal(corev1.PodSpec{
 					NodeName: "node-a",
 					Volumes: []corev1.Volume{{
@@ -253,7 +250,7 @@ var _ = Describe("The Pod cache of the gang controller", func() {
 						}},
 					}},
 				}))
-				g.Expect(gang.Status).To(Equal(corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.0.1"}))
+				g.Expect(gang.Status).To(Equal(corev1.PodStatus{PodIP: "10.0.0.1"}))
 
 				plain := &corev1.Pod{}
 				g.Expect(pods.Get(ctx, types.NamespacedName{Namespace: namespace, Name: "web-0"}, plain)).To(Succeed())

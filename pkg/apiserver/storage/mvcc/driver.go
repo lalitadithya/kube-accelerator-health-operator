@@ -36,6 +36,23 @@ type Event struct {
 
 	// Value is the value after the write. For a delete, it is the last value before the delete.
 	Value []byte
+
+	// CreateRevision is the create revision of the entry of the write. For a delete, it is the create revision of the
+	// deleted entry.
+	CreateRevision int64
+}
+
+// Previous is what the store knows of the entry that a write replaces: the entry at the expected revision, as a read
+// gave it. With it, a driver can write with no read of its own. A zero field tells the driver nothing: the driver then
+// reads the entry itself.
+type Previous struct {
+	// CreateRevision is the create revision of the entry, or 0 when the store does not know it.
+	CreateRevision int64
+
+	// Value is the value of the entry, or nil when the store does not know it. A delete keeps it in its tombstone, so
+	// the event of the delete has it. It can be the same object in other bytes, such as an object of the watch cache
+	// that the store encoded again.
+	Value []byte
 }
 
 // RangeRequest selects the keys from Start, included, to End, excluded, in the byte order of the keys.
@@ -104,8 +121,14 @@ type Driver interface {
 
 	// Write writes value at key when expected is the mod revision of key, and returns the revision of the write. An
 	// expected revision of 0 means that the key has no entry: the write creates it. A nil value deletes the entry. The
-	// error is ErrConflict when the mod revision of key is not expected, and then the driver writes nothing.
-	Write(ctx context.Context, key string, value []byte, expected int64) (int64, error)
+	// error is ErrConflict when the mod revision of key is not expected, and then the driver writes nothing. previous
+	// is the entry at expected, as far as the store knows it. A driver that uses its create revision also compares it,
+	// so a create revision of another entry gives ErrConflict.
+	Write(ctx context.Context, key string, value []byte, expected int64, previous Previous) (int64, error)
+
+	// Locate names the place of the entry of key in the database, such as the collection and the ID of its
+	// document. The store puts it in an error that tells the operator to repair or remove the entry.
+	Locate(key string) string
 
 	// Close releases the resources of the driver.
 	Close() error

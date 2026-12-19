@@ -21,7 +21,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/revalidation/requests"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
@@ -115,8 +114,7 @@ func loadTests(ctx context.Context, rules ...v1alpha1.PipelineRule) *pipelinepol
 // newReconciler returns the reconciler of the revalidation stage with policies, wired as the revalidation controller
 // wires it: it reads the Incidents and the requests from the cache, and the Nodes from the API server.
 func newReconciler(policies *pipelinepolicy.Policies) *Reconciler {
-	return NewReconciler(datastore.NewKubernetesStore(informers, cached), policies,
-		requests.NewClient(cached, env.Client, env.Scheme), env.Client)
+	return NewReconciler(cached, policies, requests.NewClient(cached, env.Client, env.Scheme), env.Client)
 }
 
 // revalidating returns a reconciler with no rule: the specs record the decision of the tests that the stage kept.
@@ -139,10 +137,13 @@ func refusedWritesClient() client.Client {
 // startManager runs the revalidation controller with policies in a manager, as the controller-manager does, and stops
 // it after the spec.
 func startManager(policies *pipelinepolicy.Policies) {
-	mgr, err := ctrl.NewManager(env.Config, env.ManagerOptions())
+	options := env.ManagerOptions()
+	options.Cache = CacheOptions()
+
+	mgr, err := ctrl.NewManager(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())
 
-	r := NewReconciler(datastore.NewKubernetesStore(mgr.GetCache(), mgr.GetClient()), policies,
+	r := NewReconciler(mgr.GetClient(), policies,
 		requests.NewClient(mgr.GetClient(), mgr.GetAPIReader(), mgr.GetScheme()), mgr.GetAPIReader())
 	Expect(r.SetupWithManager(mgr)).To(Succeed())
 
@@ -272,13 +273,29 @@ func getIncident(ctx context.Context, name string) *v1alpha1.Incident {
 // The other stages, which write their sections of the status as the quarantine, the drain and the remediation stages
 // do.
 
+// The field managers of the other stages, as their controllers name them.
+const (
+	quarantineStage  = "quarantine"
+	drainStage       = "drainer"
+	remediationStage = "remediation"
+)
+
+// record records section, the section of the stage of fieldOwner, and the condition of the stage, as that stage does.
+func record(ctx context.Context, incident *v1alpha1.Incident, fieldOwner string, section *v1alpha1.IncidentStatus,
+	condition metav1.Condition) error {
+	_, err := stage.Record(ctx, env.Client, incident, fieldOwner, section, condition)
+
+	return err
+}
+
 // recordQuarantine records the quarantine of the Incident named name, as the quarantine stage does: the condition
 // Quarantined with status and reason, and the quarantine section.
 func recordQuarantine(ctx context.Context, name string, quarantine *v1alpha1.QuarantineStatus,
 	status metav1.ConditionStatus, reason string) {
 	incident := getIncident(ctx, name)
-	Expect(stages.RecordQuarantine(ctx, incident, quarantine, v1alpha1.StageCondition(incident,
-		v1alpha1.ConditionQuarantined, status, reason, "set by the spec"))).To(Succeed())
+	Expect(record(ctx, incident, quarantineStage, &v1alpha1.IncidentStatus{Quarantine: quarantine},
+		v1alpha1.StageCondition(incident, v1alpha1.ConditionQuarantined, status, reason, "set by the spec"))).
+		To(Succeed())
 }
 
 // quarantine records a quarantine that cordons the node.
@@ -331,11 +348,11 @@ func markDeleted(ctx context.Context, name string) {
 func recordDrain(ctx context.Context, name string, start time.Time, status metav1.ConditionStatus, reason string,
 	devices ...v1alpha1.EntitySelector) {
 	incident := getIncident(ctx, name)
-	Expect(stages.RecordDrain(ctx, incident, &v1alpha1.DrainStatus{
+	Expect(record(ctx, incident, drainStage, &v1alpha1.IncidentStatus{Drain: &v1alpha1.DrainStatus{
 		RuleSet:   "gpu-nodes/default",
 		StartTime: ptr.To(metav1.NewTime(start)),
 		Devices:   devices,
-	}, v1alpha1.StageCondition(incident, v1alpha1.ConditionDrained, status, reason, "set by the spec"))).To(Succeed())
+	}}, v1alpha1.StageCondition(incident, v1alpha1.ConditionDrained, status, reason, "set by the spec"))).To(Succeed())
 }
 
 // drain records a drain that succeeded: of the whole node with no devices, else of the devices.
@@ -360,8 +377,8 @@ func recordRemediation(ctx context.Context, name, reason string) {
 		remediated = v1alpha1.StageCondition(incident, v1alpha1.ConditionRemediated, status, reason, "set by the spec")
 	}
 
-	Expect(stages.RecordRemediation(ctx, incident, &v1alpha1.RemediationStatus{RuleSet: "gpu-nodes/default",
-		Action: reboot, Request: stage.RequestName(name)}, remediated)).To(Succeed())
+	Expect(record(ctx, incident, remediationStage, &v1alpha1.IncidentStatus{Remediation: &v1alpha1.RemediationStatus{
+		RuleSet: "gpu-nodes/default", Action: reboot, Request: stage.RequestName(name)}}, remediated)).To(Succeed())
 }
 
 // keptRule is the rule of the decisions that keepTests records.
@@ -370,8 +387,8 @@ const keptRule = "gpu-nodes/default"
 // keepTests records the decision of the rule keptRule with the tests in the revalidation section, with no condition. A
 // pass of the stage records such a decision while the quarantine holds the node.
 func keepTests(ctx context.Context, name string, tests ...string) {
-	Expect(stages.RecordRevalidation(ctx, getIncident(ctx, name),
-		&v1alpha1.RevalidationStatus{RuleSet: keptRule, Tests: tests}, metav1.Condition{})).To(Succeed())
+	Expect(record(ctx, getIncident(ctx, name), Name, &v1alpha1.IncidentStatus{
+		Revalidation: &v1alpha1.RevalidationStatus{RuleSet: keptRule, Tests: tests}}, metav1.Condition{})).To(Succeed())
 }
 
 // drainedNode creates a Node, and its Incident with entries, quarantined and drained as the whole node, with the tests

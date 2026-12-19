@@ -1,0 +1,241 @@
+package grpcratelimit
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	clocktesting "k8s.io/utils/clock/testing"
+
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
+	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
+)
+
+// reportMethod is the method of the interceptors in the specs.
+const reportMethod = "/incident.IncidentServiceV1/Report"
+
+// keysOf is the NodesOf and the ImpactsOf of the specs: the request is the list of its keys, or an error.
+func keysOf(req any) ([]string, error) {
+	if err, ok := req.(error); ok {
+		return nil, err
+	}
+
+	keys, _ := req.([]string)
+
+	return keys, nil
+}
+
+// nodeLocal is a caller of the token of a pod on node-a.
+var nodeLocal = &grpcauth.Caller{Identity: grpcauth.Identity{Username: "system:serviceaccount:health:check",
+	NodeName: "node-a", NodeUID: "uid-a"}}
+
+// privileged is a caller in the allowlist.
+var privileged = &grpcauth.Caller{Identity: grpcauth.Identity{Username: "system:serviceaccount:monitoring:switch"},
+	Privileged: true}
+
+// beCode succeeds for a gRPC error with the code, and with message in its message.
+func beCode(code codes.Code, message string) OmegaMatcher {
+	return And(
+		WithTransform(status.Code, Equal(code)),
+		WithTransform(func(err error) string { return status.Convert(err).Message() }, ContainSubstring(message)),
+	)
+}
+
+// call runs the interceptor for a request of the caller. Its handler counts its calls, and runs handle with its
+// context.
+func call(interceptor grpc.UnaryServerInterceptor, caller *grpcauth.Caller, req any, calls *int,
+	handle func(ctx context.Context)) error {
+	ctx := context.Background()
+	if caller != nil {
+		ctx = grpcauth.ContextWithCaller(ctx, caller)
+	}
+
+	_, err := interceptor(ctx, req, &grpc.UnaryServerInfo{FullMethod: reportMethod},
+		func(ctx context.Context, _ any) (any, error) {
+			*calls++
+
+			if handle != nil {
+				handle(ctx)
+			}
+
+			return nil, nil
+		})
+
+	return err
+}
+
+var _ = Describe("The interceptor of the primary limits", func() {
+	var (
+		clock *clocktesting.FakePassiveClock
+		calls int
+	)
+
+	BeforeEach(func() {
+		clock = clocktesting.NewFakePassiveClock(time.Now())
+		calls = 0
+	})
+
+	It("refuses the third request of a node in a minute with ResourceExhausted, before the handler; the node gets a "+
+		"request again in 30 seconds", func() {
+		interceptor := NewRequestInterceptor(reportMethod, keysOf, DefaultRequestLimits, clock)
+
+		Expect(call(interceptor, nodeLocal, []string{"node-a"}, &calls, nil)).To(Succeed())
+		Expect(call(interceptor, nodeLocal, []string{"node-a"}, &calls, nil)).To(Succeed())
+		Expect(call(interceptor, nodeLocal, []string{"node-a"}, &calls, nil)).To(beCode(codes.ResourceExhausted,
+			"the node node-a has no request left: the limit is 2 requests a minute with a burst of 2; try again in 30s"))
+		Expect(calls).To(Equal(2))
+
+		clock.SetTime(clock.Now().Add(30 * time.Second))
+		Expect(call(interceptor, nodeLocal, []string{"node-a"}, &calls, nil)).To(Succeed())
+	})
+
+	It("counts a request of a node-local caller for the node of its token", func() {
+		interceptor := NewRequestInterceptor(reportMethod, keysOf, DefaultRequestLimits, clock)
+
+		// The authorization refuses another node before this interceptor. The node of the token is the key.
+		Expect(call(interceptor, nodeLocal, []string{"node-b"}, &calls, nil)).To(Succeed())
+		Expect(call(interceptor, nodeLocal, []string{"node-c"}, &calls, nil)).To(Succeed())
+		Expect(call(interceptor, nodeLocal, []string{"node-a"}, &calls, nil)).
+			To(beCode(codes.ResourceExhausted, "the node node-a has no request left"))
+	})
+
+	It("counts a request of a privileged caller for each node of its batch, and takes no token when one node has none",
+		func() {
+			interceptor := NewRequestInterceptor(reportMethod, keysOf, DefaultRequestLimits, clock)
+
+			Expect(call(interceptor, privileged, []string{"busy"}, &calls, nil)).To(Succeed())
+			Expect(call(interceptor, privileged, []string{"busy"}, &calls, nil)).To(Succeed())
+			Expect(call(interceptor, privileged, []string{"busy", "idle"}, &calls, nil)).
+				To(beCode(codes.ResourceExhausted, "the node busy has no request left"))
+
+			// The refused batch took no token of the other node.
+			Expect(call(interceptor, privileged, []string{"idle"}, &calls, nil)).To(Succeed())
+			Expect(call(interceptor, privileged, []string{"idle"}, &calls, nil)).To(Succeed())
+			Expect(calls).To(Equal(4))
+		})
+
+	It("refuses a request with no caller, and a batch with no valid node; it lets another method through", func() {
+		interceptor := NewRequestInterceptor(reportMethod, keysOf, DefaultRequestLimits, clock)
+
+		Expect(call(interceptor, nil, []string{"node-a"}, &calls, nil)).
+			To(beCode(codes.Unauthenticated, "no authenticated caller"))
+		Expect(call(interceptor, privileged, errors.New("incident 0: no node"), &calls, nil)).
+			To(beCode(codes.InvalidArgument, "incident 0: no node"))
+
+		_, err := interceptor(context.Background(), nil, &grpc.UnaryServerInfo{FullMethod: "/other/Method"},
+			func(context.Context, any) (any, error) { return "handled", nil })
+		Expect(err).NotTo(HaveOccurred())
+	})
+
+	// The proto has no status INFO yet, so each batch is of the critical tier.
+	It("give each batch of the statuses of the proto the critical tier", func() {
+		Expect(tierOf(nil)).To(Equal(criticalTier))
+		Expect(tierOf(&incidentv1.Incidents{Incidents: []*incidentv1.Incident{
+			{Status: incidentv1.IncidentStatus_WARNING}, {Status: incidentv1.IncidentStatus_RESOLVED}}})).
+			To(Equal(criticalTier))
+		Expect(tierOf(&incidentv1.Incidents{Incidents: []*incidentv1.Incident{{Status: 9}}})).To(Equal(criticalTier))
+	})
+})
+
+var _ = Describe("The interceptor of the secondary limits", func() {
+	var (
+		clock *clocktesting.FakePassiveClock
+		calls int
+	)
+
+	BeforeEach(func() {
+		clock = clocktesting.NewFakePassiveClock(time.Now())
+		calls = 0
+	})
+
+	// commit keeps the tokens of all the impacts of the request, as a handler that changes the state of each.
+	commit := func(keys ...string) func(ctx context.Context) {
+		return func(ctx context.Context) { ReservationsFromContext(ctx).Commit(keys...) }
+	}
+
+	It("refuses the third change of an impact in 5 minutes with ResourceExhausted, before the handler", func() {
+		interceptor := NewStateInterceptor(reportMethod, keysOf, DefaultStateLimits, clock)
+		impact := []string{"node-a/Node/node-a"}
+
+		Expect(call(interceptor, nodeLocal, impact, &calls, commit(impact...))).To(Succeed())
+		Expect(call(interceptor, nodeLocal, impact, &calls, commit(impact...))).To(Succeed())
+		Expect(call(interceptor, nodeLocal, impact, &calls, commit(impact...))).To(beCode(codes.ResourceExhausted,
+			"the impact node-a/Node/node-a has no state change left: the limit is 2 state changes in 5m0s"))
+		Expect(calls).To(Equal(2))
+
+		// The bucket gets 2 tokens in 5 minutes: one in 2.5 minutes.
+		clock.SetTime(clock.Now().Add(150 * time.Second))
+		Expect(call(interceptor, nodeLocal, impact, &calls, commit(impact...))).To(Succeed())
+	})
+
+	It("takes no token from the other impacts of a refused batch", func() {
+		interceptor := NewStateInterceptor(reportMethod, keysOf, DefaultStateLimits, clock)
+
+		for range 2 {
+			Expect(call(interceptor, privileged, []string{"node-a/Node/node-a"}, &calls,
+				commit("node-a/Node/node-a"))).To(Succeed())
+		}
+
+		Expect(call(interceptor, privileged, []string{"node-b/GPU/gpu-0", "node-a/Node/node-a"}, &calls,
+			commit("node-b/GPU/gpu-0", "node-a/Node/node-a"))).
+			To(beCode(codes.ResourceExhausted, "the impact node-a/Node/node-a"))
+
+		for range 2 {
+			Expect(call(interceptor, privileged, []string{"node-b/GPU/gpu-0"}, &calls, commit("node-b/GPU/gpu-0"))).
+				To(Succeed())
+		}
+	})
+
+	It("gives back the token of an impact that the handler does not commit, also with no settle of the handler",
+		func() {
+			interceptor := NewStateInterceptor(reportMethod, keysOf, DefaultStateLimits, clock)
+			impact := []string{"node-a/Node/node-a"}
+
+			// A handler that changes nothing commits nothing: many resends take no token. The time moves in the
+			// handler, as for a real write.
+			for range 5 {
+				Expect(call(interceptor, nodeLocal, impact, &calls, func(ctx context.Context) {
+					clock.SetTime(clock.Now().Add(time.Millisecond))
+					ReservationsFromContext(ctx).Settle()
+				})).To(Succeed())
+			}
+
+			// A handler that does not know the reservations, such as a handler that fails early, also takes no token.
+			for range 5 {
+				Expect(call(interceptor, nodeLocal, impact, &calls, nil)).To(Succeed())
+			}
+
+			for range 2 {
+				Expect(call(interceptor, nodeLocal, impact, &calls, commit(impact...))).To(Succeed())
+			}
+
+			Expect(call(interceptor, nodeLocal, impact, &calls, nil)).To(beCode(codes.ResourceExhausted, "node-a"))
+		})
+
+	It("does nothing for a nil Reservations, and finds none in a context with none", func() {
+		var reservations *Reservations
+
+		reservations.Commit("node-a/Node/node-a")
+		reservations.Settle()
+		Expect(ReservationsFromContext(context.Background())).To(BeNil())
+	})
+
+	It("drops the buckets with no use for the time that fills them", func() {
+		b := newBuckets(DefaultStateLimits.limit(), DefaultStateLimits.Changes)
+		start := time.Now()
+
+		_, _, _, ok := b.reserve(start, []string{"node-a/Node/node-a", "node-b/Node/node-b"})
+		Expect(ok).To(BeTrue())
+		Expect(b.entries).To(HaveLen(2))
+
+		// 2 changes in 5 minutes fill a burst of 2 in 5 minutes.
+		_, _, _, ok = b.reserve(start.Add(5*time.Minute), []string{"node-c/Node/node-c"})
+		Expect(ok).To(BeTrue())
+		Expect(b.entries).To(HaveLen(1))
+	})
+})

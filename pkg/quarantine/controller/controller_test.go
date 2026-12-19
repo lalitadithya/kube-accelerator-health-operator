@@ -9,10 +9,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
 )
 
-// The specs of the controller in a manager, with its watches: the Incidents of the store and the Nodes.
+// The specs of the controller in a manager, with its watches: the Incidents and the Nodes.
 
 // eventuallyQuarantined waits until the controller quarantines the node, with the condition Quarantined and the
 // cordon.
@@ -92,7 +91,7 @@ var _ = Describe("The controller", func() {
 
 		// The spec does the part of the other stages. The condition Revalidated is Succeeded while the request still
 		// runs.
-		others := &quarantineStage{store: datastore.NewKubernetesStore(nil, env.Client)}
+		others := &quarantineStage{}
 		others.recordFullDrain(ctx, name)
 		setFailures(ctx, name, resolvedFailure(failure))
 		request := others.startValidation(ctx, name, "dcgm-diag-test")

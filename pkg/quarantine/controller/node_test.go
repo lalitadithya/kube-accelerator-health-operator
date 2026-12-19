@@ -9,25 +9,36 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodequarantine"
 )
 
 // The specs of nodeClient. It writes a quarantine to its Node with nodequarantine.Apply and unquarantineNode, and reads
 // the Nodes from the informers. A spec of a quarantine annotation of NVSentinel is a spec of a quarantine label here.
 
-// newNodeClient returns the Node client of the stage, which reads the Nodes from nodeInformers.
+// newNodeClient returns the Node client of the stage, which reads the Nodes from nodeInformers. The informers and the
+// client keep the label keys of nodeClientKeys, as the cache of the stage keeps the label keys of its rules.
 func newNodeClient(nodeInformers client.Reader) *nodeClient {
-	return &nodeClient{nodes: env.Clientset.CoreV1().Nodes(), cache: nodeInformers}
+	return &nodeClient{nodes: env.Clientset.CoreV1().Nodes(), cache: nodeInformers, keys: nodeClientKeys()}
+}
+
+// frozenNodeClientInformers returns informers of the Nodes that lag, as frozenInformers does, with the keys of
+// nodeClientKeys.
+func frozenNodeClientInformers(ctx context.Context) cache.Cache {
+	GinkgoHelper()
+
+	return frozenCache(ctx, CacheOptions(nodeClientKeys()))
 }
 
 // applyQuarantine applies the quarantine q to the Node with the Node client of the stage.
 func applyQuarantine(ctx context.Context, c *nodeClient, name string, q *v1alpha1.QuarantineStatus) error {
 	syncInformers(ctx)
 
-	return c.UpdateNode(ctx, name, func(node *corev1.Node) error {
+	return c.UpdateNode(ctx, name, nil, func(node *corev1.Node) error {
 		return nodequarantine.Apply(ctx, node, q)
 	})
 }
@@ -36,7 +47,7 @@ func applyQuarantine(ctx context.Context, c *nodeClient, name string, q *v1alpha
 func liftQuarantine(ctx context.Context, c *nodeClient, name string, q *v1alpha1.QuarantineStatus) error {
 	syncInformers(ctx)
 
-	return c.UpdateNode(ctx, name, func(node *corev1.Node) error {
+	return c.UpdateNode(ctx, name, recordedLabels(q), func(node *corev1.Node) error {
 		return unquarantineNode(ctx, node, q)
 	})
 }
@@ -164,6 +175,35 @@ var _ = Describe("The Node client of the stage", func() {
 		Expect(node.Spec.Unschedulable).To(BeFalse())
 	})
 
+	// The label of a record that is neither a label of the policies nor a label of the field manager of the stage: see
+	// withRecordedLabels.
+	It("reads a label of a record that the cache does not keep from the API server, and removes it at the release",
+		func(ctx context.Context) {
+			name := uniqueName("record-label")
+			createNode(ctx, name, withLabels(map[string]string{"example.com/earlier-policy": "active"}))
+			syncInformers(ctx)
+			requests := &nodeRequests{}
+			c := &nodeClient{nodes: countingNodes(name, requests), cache: informers, keys: nodeClientKeys()}
+			q := &v1alpha1.QuarantineStatus{Labels: []v1alpha1.AppliedLabel{
+				{Key: "example.com/earlier-policy", Value: "active"}}}
+
+			cached, err := c.cachedNode(ctx, name)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(cached.Labels).NotTo(HaveKey("example.com/earlier-policy"))
+
+			node, err := c.withRecordedLabels(ctx, cached, recordedLabels(q))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(node.Labels).To(HaveKeyWithValue("example.com/earlier-policy", "active"))
+			Expect(missingParts(node, q)).To(BeEmpty())
+
+			_, err = c.withRecordedLabels(ctx, node, recordedLabels(q))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(requests.reads.Load()).To(BeEquivalentTo(1), "a Node with the labels of the record needs no read")
+
+			Expect(liftQuarantine(ctx, c, name, q)).To(Succeed())
+			Expect(getNode(ctx, name).Labels).NotTo(HaveKey("example.com/earlier-policy"))
+		})
+
 	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestTaintAndCordonNode_AlreadyTaintedCordoned
 	It("does not duplicate a taint or a cordon that the Node already has", func(ctx context.Context) {
 		name := uniqueName("already")
@@ -266,7 +306,7 @@ var _ = Describe("The Node client of the stage", func() {
 		func(ctx context.Context) {
 			name := uniqueName("conflict")
 			createNode(ctx, name)
-			lagging := frozenInformers(ctx)
+			lagging := frozenNodeClientInformers(ctx)
 			otherTaint := corev1.Taint{Key: "other-controller", Value: "updated", Effect: corev1.TaintEffectNoExecute}
 			updateNode(ctx, name, withTaints(otherTaint))
 
@@ -281,8 +321,8 @@ var _ = Describe("The Node client of the stage", func() {
 			}
 
 			// The format: the conflict fails the update, and the next update starts from the live Node.
-			Expect(apierrors.IsConflict(c.UpdateNode(ctx, name, addOwnTaint))).To(BeTrue())
-			Expect(c.UpdateNode(ctx, name, addOwnTaint)).To(Succeed())
+			Expect(apierrors.IsConflict(c.UpdateNode(ctx, name, nil, addOwnTaint))).To(BeTrue())
+			Expect(c.UpdateNode(ctx, name, nil, addOwnTaint)).To(Succeed())
 
 			Expect(calls).To(Equal(2))
 			Expect(taintsOf(getNode(ctx, name))).To(ConsistOf(otherTaint, ownTaint))
@@ -296,7 +336,7 @@ var _ = Describe("The Node client of the stage", func() {
 			name := uniqueName("own-write")
 			createNode(ctx, name, cordoned, withLabels(map[string]string{"example.com/quarantined": "true"}))
 			setNodeReady(ctx, name)
-			c := newNodeClient(frozenInformers(ctx))
+			c := newNodeClient(frozenNodeClientInformers(ctx))
 
 			cached, err := c.GetNode(ctx, name)
 			Expect(err).NotTo(HaveOccurred())
@@ -328,34 +368,75 @@ var _ = Describe("The Node client of the stage", func() {
 
 	Describe("the transform of the Node informer", func() {
 		// NVSentinel: fault-quarantine/pkg/informer/node_informer_cache_test.go: TestNodeCacheTransform_RetainAll_StripsOnlyStatus
-		It("clears the status and the managed fields of a Node in place, and keeps the rest", func() {
-			// The rules of the PipelinePolicies cannot read the managed fields, so StripForRules always removes them.
-			node := fullNode()
-			want := node.DeepCopy()
-			want.Status = corev1.NodeStatus{}
-			want.ManagedFields = nil
+		It("drops the status and the managed fields of a Node, and keeps the rest for a rule that reads all of metadata",
+			func() {
+				// The rules of the PipelinePolicies cannot read the managed fields, so the transform always drops
+				// them, as nodecache.StripForRules does.
+				keys := nodecache.NewPruningKeys()
+				keys.AddNodeExpression("size(node.metadata) > 0")
+				node := fullNode()
+				want := node.DeepCopy()
+				want.Status = corev1.NodeStatus{}
+				want.ManagedFields = nil
 
-			transformed, err := TransformNode(node)
+				transformed, err := NodeTransform(keys)(node)
+
+				Expect(err).NotTo(HaveOccurred())
+				Expect(transformed).To(Equal(want))
+			})
+
+		It("keeps the identity, the spec, the labels and the annotations that the stage reads, and the labels that "+
+			"its field manager owns", func() {
+			keys := nodecache.NewPruningKeys()
+			keys.AddLabel(faultLabelKey)
+			keys.AddNodeExpression(`'pool' in node.metadata.annotations && node.metadata.labels["zone"] == "a"`)
+
+			node := fullNode()
+			node.Labels = map[string]string{faultLabelKey: "critical", "zone": "a", "earlier-policy": "set",
+				"other": "value"}
+			node.Annotations = map[string]string{"pool": "training", "other": "value"}
+			node.ManagedFields = append(node.ManagedFields, metav1.ManagedFieldsEntry{Manager: Name,
+				Operation: metav1.ManagedFieldsOperationUpdate, FieldsType: "FieldsV1", FieldsV1: metav1.NewFieldsV1(
+					`{"f:metadata":{"f:labels":{"f:earlier-policy":{}}},"f:spec":{"f:unschedulable":{}}}`)})
+
+			want := node.DeepCopy()
+			want.Labels = map[string]string{faultLabelKey: "critical", "zone": "a", "earlier-policy": "set"}
+			want.Annotations = map[string]string{"pool": "training"}
+			want.ManagedFields = nil
+			want.Status = corev1.NodeStatus{}
+
+			transformed, err := NodeTransform(keys)(node)
 
 			Expect(err).NotTo(HaveOccurred())
-			Expect(transformed).To(BeIdenticalTo(node))
-			Expect(node).To(Equal(want))
+			Expect(transformed).To(Equal(want), "a Node rule keeps the other metadata, such as the owner references")
+		})
+
+		It("keeps only the identity and the spec of a Node with no Node rule", func() {
+			keys := nodecache.NewPruningKeys()
+			keys.AddLabel(faultLabelKey)
+
+			transformed, err := NodeTransform(keys)(fullNode())
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(transformed).To(Equal(&corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{Name: "full-node", UID: "full-node-uid"},
+				Spec:       fullNode().Spec,
+			}))
 		})
 
 		// NVSentinel: fault-quarantine/pkg/nodecache/nodecache_test.go: TestTransform_NilMaps_StayNil
 		It("keeps the missing labels and annotations of a Node missing", func() {
-			node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "no-maps"}}
-
-			_, err := TransformNode(node)
+			transformed, err := NodeTransform(nodecache.NewPruningKeys())(
+				&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "no-maps"}})
 
 			Expect(err).NotTo(HaveOccurred())
-			Expect(node.Labels).To(BeNil())
-			Expect(node.Annotations).To(BeNil())
+			Expect(transformed.(*corev1.Node).Labels).To(BeNil())
+			Expect(transformed.(*corev1.Node).Annotations).To(BeNil())
 		})
 
 		// NVSentinel: fault-quarantine/pkg/nodecache/nodecache_test.go: TestTransform_NonNodeObject_ReturnsError
 		It("rejects an object that is not a Node", func() {
-			_, err := TransformNode(&corev1.Pod{})
+			_, err := NodeTransform(nodecache.NewPruningKeys())(&corev1.Pod{})
 
 			Expect(err).To(HaveOccurred())
 		})

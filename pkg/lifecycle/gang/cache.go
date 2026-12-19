@@ -18,7 +18,9 @@ const GangConfigVolumeName = "accelerator-health-gang-config"
 // keeps only the fields that the gang controller reads. Any other pod keeps
 // only the identity fields that the informer needs. The gang volume, which
 // only the webhook adds, marks a gang pod. NVSentinel uses the namespaces that
-// enable preflight in its place.
+// enable preflight in its place. The gang discovery of NVSentinel also reads
+// the labels, the annotations, the phase and the deletion time of a gang pod.
+// This scaffold has no gang discovery yet, so the cache drops them.
 // NVSentinel: preflight/pkg/controller/cache.go: podTransformForCache
 func TransformPod() cache.TransformFunc {
 	return func(obj any) (any, error) {
@@ -43,13 +45,10 @@ func transformTypedPod(pod *corev1.Pod) *corev1.Pod {
 
 	pod.TypeMeta = metav1.TypeMeta{}
 	pod.ObjectMeta = metav1.ObjectMeta{
-		Name:              objectMeta.Name,
-		Namespace:         objectMeta.Namespace,
-		UID:               objectMeta.UID,
-		ResourceVersion:   objectMeta.ResourceVersion,
-		DeletionTimestamp: objectMeta.DeletionTimestamp,
-		Annotations:       objectMeta.Annotations,
-		Labels:            objectMeta.Labels,
+		Name:            objectMeta.Name,
+		Namespace:       objectMeta.Namespace,
+		UID:             objectMeta.UID,
+		ResourceVersion: objectMeta.ResourceVersion,
 	}
 	pod.Spec = corev1.PodSpec{
 		NodeName:        spec.NodeName,
@@ -57,7 +56,6 @@ func transformTypedPod(pod *corev1.Pod) *corev1.Pod {
 		SchedulingGroup: spec.SchedulingGroup,
 	}
 	pod.Status = corev1.PodStatus{
-		Phase: status.Phase,
 		PodIP: status.PodIP,
 	}
 

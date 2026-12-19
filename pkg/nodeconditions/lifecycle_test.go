@@ -16,7 +16,6 @@ import (
 	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -507,7 +506,7 @@ func startTTLManager() {
 	GinkgoHelper()
 
 	options := env.ManagerOptions()
-	options.Cache = cache.Options{DefaultTransform: cache.TransformStripManagedFields()}
+	options.Cache = ttl.CacheOptions()
 
 	mgr, err := ctrl.NewManager(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())

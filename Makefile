@@ -83,10 +83,25 @@ SETUP_ENVTEST ?= go run sigs.k8s.io/controller-runtime/tools/setup-envtest@$(SET
 MONGODB_TEST_LABEL := kube-accelerator-health-operator.test=mongodb
 
 # The specs with the Ginkgo label benchmark measure, and check almost nothing.
-# The tests leave them out, and the target benchmark runs them.
-NO_BENCHMARK := -args -ginkgo.label-filter='!benchmark'
+# The specs with the Ginkgo label robustness run the storage layer on a replica
+# set of three containers of MongoDB, and inject failures. A run takes minutes.
+# The tests leave out both labels. The targets benchmark and robustness run them.
+NO_BENCHMARK := -args -ginkgo.label-filter='!benchmark && !robustness'
 
-.PHONY: test benchmark coverage mongodb-test-clean
+# ROBUSTNESS_ROUNDS is the number of the rounds of failures of each robustness
+# run. A round takes about a minute. It has a step-down, a paused primary,
+# killed change streams, and a restart of a secondary and of the primary. It
+# also has a transaction that a dead process leaves.
+ROBUSTNESS_ROUNDS ?= 1
+
+# ROBUSTNESS_TIMEOUT is the longest time of the run for Ginkgo. go test gets 10
+# minutes more, so Ginkgo stops the run first and removes the containers. A
+# duration such as 2h10m can repeat a unit, so the timeout of go test is the
+# timeout of Ginkgo with 10m. The value 0 turns off both timeouts.
+ROBUSTNESS_TIMEOUT ?= 2h
+ROBUSTNESS_GO_TIMEOUT = $(if $(filter 0 0s 0m 0h,$(ROBUSTNESS_TIMEOUT)),0,$(ROBUSTNESS_TIMEOUT)10m)
+
+.PHONY: test benchmark robustness coverage mongodb-test-clean
 
 test: ## Run the tests against the API server of envtest, and the tests that need MongoDB against containers of MongoDB
 	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" go test ./... $(NO_BENCHMARK)
@@ -94,8 +109,13 @@ test: ## Run the tests against the API server of envtest, and the tests that nee
 benchmark: ## Run the benchmark of the MongoDB driver against a container of MongoDB, and print the writes per second
 	go test -count=1 -v ./pkg/apiserver/storage/mongodb/ -args -ginkgo.label-filter=benchmark -ginkgo.v
 
-mongodb-test-clean: ## Remove the containers of MongoDB that a killed test run left, and no other container
-	docker ps --all --quiet --filter "label=$(MONGODB_TEST_LABEL)" | xargs --no-run-if-empty docker rm --force
+robustness: ## Run the storage layer on three containers of MongoDB with failures, and check the history of each run
+	ROBUSTNESS_ROUNDS=$(ROBUSTNESS_ROUNDS) go test -count=1 -v -timeout $(ROBUSTNESS_GO_TIMEOUT) \
+		./pkg/apiserver/storage/robustness/ -args -ginkgo.label-filter=robustness -ginkgo.v \
+		-ginkgo.timeout=$(ROBUSTNESS_TIMEOUT)
+
+mongodb-test-clean: ## Remove the containers of MongoDB that a killed test run left, with their volumes, and no other container
+	docker ps --all --quiet --filter "label=$(MONGODB_TEST_LABEL)" | xargs --no-run-if-empty docker rm --force --volumes
 
 # The coverage counts each statement of the module that any test runs, also
 # from the tests of another package. The report does not include the generated

@@ -45,6 +45,7 @@ spec:
             - --leader-elect-resource-namespace={{ .Release.Namespace }}
             - --test-namespace={{ .Release.Namespace }}
             - --v={{ .Values.lifecycle.logLevel }}
+            - --concurrent-reconciles={{ .Values.lifecycle.concurrentReconciles }}
           ports:
             - name: metrics
               containerPort: {{ .Values.lifecycle.metricsPort }}

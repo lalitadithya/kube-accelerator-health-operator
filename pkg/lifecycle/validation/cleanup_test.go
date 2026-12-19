@@ -135,7 +135,7 @@ var _ = Describe("ValidationRequest test resource cleanup", func() {
 		h.passUntil(ctx, vrName, v1alpha1.ValidationPhaseSucceeded, maxPasses)
 
 		Expect(env.Client.Delete(ctx, jobTest("basic"))).To(Succeed())
-		restarted := NewReconciler(cached, env.Client, informers, env.Scheme, loadTests(ctx), h.namespace)
+		restarted := NewReconciler(cached, env.Client, testObjects, env.Scheme, loadTests(ctx), h.namespace)
 		_, unsupported := restarted.Tests.get("basic")
 		Expect(unsupported).NotTo(BeEmpty())
 

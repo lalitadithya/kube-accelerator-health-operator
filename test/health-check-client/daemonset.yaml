@@ -1,7 +1,9 @@
 # The health check client of the development environment: a DaemonSet on the
 # worker nodes that reports the health-check-client/incident annotation of its
-# node to the incident gRPC API of the apiserver. It reads its own Node, so its ClusterRole gives get,
-# list and watch on the Nodes.
+# node to the incident gRPC API of the apiserver. It reads its own Node, so its
+# ClusterRole gives get, list and watch on the Nodes. It sends the token of its
+# pod for the audience of the apiserver: a node-local caller, which may report
+# only for the node of its pod.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -63,6 +65,8 @@ spec:
             - /health-check-client
           args:
             - --address=apiserver.kube-accelerator-health-operator.svc:50051
+            - --ca-file=/var/run/incident-service/ca.crt
+            - --token-file=/var/run/incident-service/token
             - --v=2
           env:
             - name: NODE_NAME
@@ -85,3 +89,22 @@ spec:
               memory: 32Mi
             limits:
               memory: 128Mi
+          volumeMounts:
+            - name: incident-service
+              mountPath: /var/run/incident-service
+              readOnly: true
+      volumes:
+        # The token of the pod for the audience of the apiserver, which the
+        # kubelet renews, and the CA bundle of the certificate of the apiserver.
+        - name: incident-service
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: incident-service.accelerator-health.node.x-k8s.io
+                  expirationSeconds: 3600
+                  path: token
+              - configMap:
+                  name: apiserver-ca
+                  items:
+                    - key: ca.crt
+                      path: ca.crt

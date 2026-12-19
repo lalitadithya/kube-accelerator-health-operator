@@ -40,33 +40,15 @@ const incidentDeleted = "The Incident is deleted: the stage lifted the quarantin
 //     when someone else removes a part of it.
 //   - No condition yet, or InProgress: the release waits.
 //
-// It also returns the message of the condition Quarantined. The message names the ValidationRequest of the
-// revalidation section, when the section has one.
+// It also returns the message of the condition Quarantined. The condition Revalidated names the ValidationRequest.
 func decideRelease(incident *v1alpha1.Incident) (releaseStep, string) {
-	var request string
-	if revalidation := incident.Status.Revalidation; revalidation != nil {
-		request = revalidation.Request
-	}
-
 	switch v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionRevalidated) {
 	case v1alpha1.ReasonSucceeded:
 		return releaseNow, "The failures of the node are resolved, and the node passed its validation"
 	case v1alpha1.ReasonStopped:
 		return releaseNow, "The failures of the node are resolved, and the node gets no validation"
 	case v1alpha1.ReasonFailed:
-		message := "The node failed its validation"
-		if request != "" {
-			message += " in the ValidationRequest " + request
-		}
-
-		return releaseHold, message + ": the quarantine holds until someone deletes the Incident"
-	case v1alpha1.ReasonInProgress:
-		if request != "" {
-			return releasePause, "The failures of the node are resolved: the quarantine waits for the " +
-				"ValidationRequest " + request
-		}
-
-		fallthrough
+		return releaseHold, "The node failed its validation: the quarantine holds until someone deletes the Incident"
 	default:
 		return releasePause, "The failures of the node are resolved: the quarantine waits for the validation of " +
 			"the node"
@@ -106,7 +88,7 @@ func (r *Reconciler) unquarantine(ctx context.Context, node *v1.Node, q *v1alpha
 		return nil
 	}
 
-	err := r.nodes.UpdateNode(ctx, node.Name, func(n *v1.Node) error {
+	err := r.nodes.UpdateNode(ctx, node.Name, recordedLabels(q), func(n *v1.Node) error {
 		return unquarantineNode(ctx, n, q)
 	})
 	if err != nil {

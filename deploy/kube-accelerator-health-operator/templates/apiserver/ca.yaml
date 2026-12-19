@@ -1,0 +1,13 @@
+# The CA bundle of the certificate of the apiserver. A client of the incident
+# gRPC API in the namespace of the release mounts it, and checks the
+# certificate of the apiserver with it. An example is a health check.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: apiserver-ca
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.apiserver.labels" . | nindent 4 }}
+data:
+  ca.crt: |
+    {{- required "apiserver.tls.caBundle is necessary: the CA of the certificate of the apiserver" .Values.apiserver.tls.caBundle | trim | nindent 4 }}

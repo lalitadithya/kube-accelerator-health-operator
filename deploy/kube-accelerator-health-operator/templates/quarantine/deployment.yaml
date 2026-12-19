@@ -42,6 +42,7 @@ spec:
             - --health-probe-bind-address=:{{ .Values.quarantine.healthPort }}
             - --leader-elect-resource-namespace={{ .Release.Namespace }}
             - --v={{ .Values.quarantine.logLevel }}
+            - --concurrent-reconciles={{ .Values.quarantine.concurrentReconciles }}
             {{- if include "kube-accelerator-health-operator.mongoDB" . }}
             # The Incidents of the apiserver, in place of the CRD.
             - --incidents-from-apiserver

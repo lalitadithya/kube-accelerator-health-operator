@@ -365,10 +365,11 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 		createIncident(ctx, name, failure)
 		s.settle(ctx, name)
 		setFailures(ctx, name, resolvedFailure(failure))
-		request := s.startValidation(ctx, name, "dcgm-diag-test")
+		s.startValidation(ctx, name, "dcgm-diag-test")
 		s.settle(ctx, name)
 		paused := expectQuarantined(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonPaused)
-		Expect(quarantinedMessage(paused)).To(ContainSubstring(request))
+		Expect(quarantinedMessage(paused)).To(Equal(
+			"The failures of the node are resolved: the quarantine waits for the validation of the node"))
 
 		updateNode(ctx, name, func(node *corev1.Node) {
 			uncordon(node)

@@ -12,7 +12,6 @@ import (
 	gomegatypes "github.com/onsi/gomega/types"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
-	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -21,17 +20,20 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/informers"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
+
+// quarantineStage is the field manager of the quarantine stage, as its controller names it. The specs record the
+// quarantine as it does.
+const quarantineStage = "quarantine"
 
 // names counts the objects that the specs create, so each object has a name of its own.
 var names atomic.Int64
@@ -50,10 +52,16 @@ func gpuKinds() devices.Kinds {
 	}}}
 }
 
-// store returns the Incident store of the drainer, on the cache of the suite. The specs also record the sections of
-// the other stages with it.
-func store() datastore.IncidentStore {
-	return datastore.NewKubernetesStore(incidentCache, env.Client)
+// cachedClient returns a client that reads the Incidents from the cache of the suite, and writes them to the API
+// server. The client of the manager of the drainer does the same with its cache.
+func cachedClient() client.Client {
+	GinkgoHelper()
+
+	c, err := client.New(env.Config, client.Options{Scheme: env.Scheme,
+		Cache: &client.CacheOptions{Reader: incidentCache}})
+	Expect(err).NotTo(HaveOccurred())
+
+	return c
 }
 
 // loadPolicies reads the PipelinePolicies once, and compiles their drain sections, as the drainer does when it starts.
@@ -74,7 +82,8 @@ func newDrainer(ctx context.Context, kinds devices.Kinds) *Reconciler {
 	policies, sections := loadPolicies(ctx)
 	podInformers := informers.NewInformers(env.Client, env.Clientset, kinds)
 
-	return NewReconciler(store(), podInformers, evaluator.NewNodeDrainEvaluator(policies, sections, podInformers))
+	return NewReconciler(cachedClient(), podInformers, evaluator.NewNodeDrainEvaluator(policies, sections,
+		podInformers))
 }
 
 // startManager runs the drainer in a manager with the cache of production, and stops it at the end of the spec.
@@ -82,21 +91,14 @@ func startManager(ctx context.Context, kinds devices.Kinds) {
 	policies, sections := loadPolicies(ctx)
 
 	options := env.ManagerOptions()
-	options.Cache = cache.Options{
-		DefaultTransform: cache.TransformStripManagedFields(),
-		ByObject: map[client.Object]cache.ByObject{
-			&corev1.Pod{}:               {Transform: informers.PodTransform(sections.PodLabelKeys()...)},
-			&corev1.Node{}:              {Transform: informers.NodeTransform(sections.NodeFields())},
-			&resourcev1.ResourceClaim{}: {Transform: informers.ResourceClaimTransform},
-		},
-	}
+	options.Cache = CacheOptions(sections)
 
 	mgr, err := ctrl.NewManager(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(informers.SetupIndexes(ctx, mgr.GetFieldIndexer())).To(Succeed())
 
 	podInformers := informers.NewInformers(mgr.GetCache(), env.Clientset, kinds)
-	reconciler := NewReconciler(datastore.NewKubernetesStore(mgr.GetCache(), mgr.GetClient()), podInformers,
+	reconciler := NewReconciler(mgr.GetClient(), podInformers,
 		evaluator.NewNodeDrainEvaluator(policies, sections, podInformers))
 	Expect(reconciler.SetupWithManager(mgr)).To(Succeed())
 
@@ -429,7 +431,9 @@ func recordQuarantine(ctx context.Context, name string, q *v1alpha1.QuarantineSt
 	status metav1.ConditionStatus, reason string) {
 	incident := getIncident(ctx, name)
 	condition := v1alpha1.StageCondition(incident, v1alpha1.ConditionQuarantined, status, reason, "set by the spec")
-	Expect(store().RecordQuarantine(ctx, incident, q, condition)).To(Succeed())
+	_, err := stage.Record(ctx, env.Client, incident, quarantineStage, &v1alpha1.IncidentStatus{Quarantine: q},
+		condition)
+	Expect(err).NotTo(HaveOccurred())
 }
 
 // quarantine records the quarantine of the node of the Incident: the quarantine stage cordoned the node.
@@ -469,7 +473,8 @@ func seedDrain(ctx context.Context, name string, drain *v1alpha1.DrainStatus, st
 
 	incident := getIncident(ctx, name)
 	condition := v1alpha1.StageCondition(incident, v1alpha1.ConditionDrained, status, reason, message)
-	Expect(store().RecordDrain(ctx, incident, drain, condition)).To(Succeed())
+	_, err := stage.Record(ctx, env.Client, incident, Name, &v1alpha1.IncidentStatus{Drain: drain}, condition)
+	Expect(err).NotTo(HaveOccurred())
 }
 
 // drainedOf returns the condition Drained of the Incident, or nil when it has none.
@@ -488,8 +493,8 @@ func haveDrained(status metav1.ConditionStatus, reason, message string) OmegaMat
 		HaveField("Message", ContainSubstring(message)))
 }
 
-// waitForCache waits until the cache of the store has the Incident as the API server has it. Then a check that reads
-// the store sees the Incident of the pass.
+// waitForCache waits until the cache of the suite has the Incident as the API server has it. Then a check that reads
+// the cache sees the Incident of the pass.
 func waitForCache(ctx context.Context, incident *v1alpha1.Incident) {
 	Eventually(func(g Gomega) {
 		cached := &v1alpha1.Incident{}
@@ -499,8 +504,10 @@ func waitForCache(ctx context.Context, incident *v1alpha1.Incident) {
 }
 
 // runPass runs the steps of one pass of the drainer on incident, which can be older than the Incident of the cache. It
-// is the block of Reconcile after the read of the Incident.
+// is the block of Reconcile after the read of the Incident. The steps get the part of incident that the cache keeps.
 func runPass(ctx context.Context, r *Reconciler, incident *v1alpha1.Incident) (reconcile.Result, error) {
+	incident = cachedIncident(incident.DeepCopy())
+
 	proceed, err := r.checkPreconditions(ctx, incident)
 	if err != nil || !proceed {
 		return reconcile.Result{}, err
@@ -529,13 +536,12 @@ func runPass(ctx context.Context, r *Reconciler, incident *v1alpha1.Incident) (r
 	return reconcile.Result{RequeueAfter: requeueAfter}, nil
 }
 
-// pass runs one pass of the drainer for the Incident name, on the Incident of the API server. The controller does the
-// same after the cache catches up.
+// pass runs one pass of the drainer for the Incident name, as the controller does, after the cache has the Incident
+// of the API server.
 func pass(ctx context.Context, r *Reconciler, name string) (reconcile.Result, error) {
-	incident := getIncident(ctx, name)
-	waitForCache(ctx, incident)
+	waitForCache(ctx, getIncident(ctx, name))
 
-	return runPass(ctx, r, incident)
+	return r.Reconcile(ctx, stage.IncidentRequest(name))
 }
 
 // mustPass runs one pass that must not fail.

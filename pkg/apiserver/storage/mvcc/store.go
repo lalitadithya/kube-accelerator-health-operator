@@ -12,10 +12,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"reflect"
 	"sync"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/conversion"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -53,6 +55,9 @@ type Store struct {
 	newFunc        func() runtime.Object
 	resourcePrefix string
 	groupResource  schema.GroupResource
+
+	// versions gives the create revisions of the suggestions of the watch cache to the writes of the driver.
+	versions versions
 
 	// ctx ends at Close, and ends the goroutines of the store.
 	ctx    context.Context
@@ -115,13 +120,20 @@ func (s *Store) spawn(fn func()) bool {
 	return true
 }
 
-// objState is the state of an object for an update or a delete. rev is 0 when the key has no object.
+// objState is the state of an object for an update or a delete. rev is 0 when the key has no object. created is the
+// create revision of the entry, or 0 when the store does not know it.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: objState
 type objState struct {
-	obj  runtime.Object
-	meta *storage.ResponseMeta
-	rev  int64
-	data []byte
+	obj     runtime.Object
+	meta    *storage.ResponseMeta
+	rev     int64
+	created int64
+	data    []byte
+}
+
+// previous returns what the state tells the driver of the entry that a write replaces.
+func (st *objState) previous() Previous {
+	return Previous{CreateRevision: st.created, Value: st.data}
 }
 
 // Versioner implements storage.Interface.
@@ -154,7 +166,7 @@ func (s *Store) Create(ctx context.Context, key string, obj, out runtime.Object,
 		return err
 	}
 
-	revision, err := s.driver.Write(ctx, preparedKey, data, 0)
+	revision, err := s.driver.Write(ctx, preparedKey, data, 0, Previous{})
 	if errors.Is(err, ErrConflict) {
 		return storage.NewKeyExistsError(preparedKey, 0)
 	}
@@ -162,6 +174,8 @@ func (s *Store) Create(ctx context.Context, key string, obj, out runtime.Object,
 	if err != nil {
 		return err
 	}
+
+	s.versions.record(preparedKey, revision, revision)
 
 	if out == nil {
 		return nil
@@ -171,7 +185,8 @@ func (s *Store) Create(ctx context.Context, key string, obj, out runtime.Object,
 }
 
 // Delete implements storage.Interface. A delete with ExpectTransformOrDecodeError never deletes: the store has no
-// unsafe delete of a corrupt object.
+// unsafe delete of a corrupt object. A stored object that does not decode gives a corrupt-object error (see
+// decodeStored), and stays.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: store.Delete
 func (s *Store) Delete(ctx context.Context, key string, out runtime.Object, preconditions *storage.Preconditions,
 	validateDeletion storage.ValidateObjectFunc, cachedExistingObject runtime.Object, opts storage.DeleteOptions) error {
@@ -189,6 +204,14 @@ func (s *Store) Delete(ctx context.Context, key string, out runtime.Object, prec
 		return s.refuseUnsafeDelete(ctx, preparedKey, v)
 	}
 
+	// A suggestion with no resourceVersion matches no stored object. So the store reads the object, as etcd3 does
+	// after its compare of the mod revision 0 fails.
+	if cachedExistingObject != nil {
+		if rv, err := s.versioner.ObjectResourceVersion(cachedExistingObject); err == nil && rv == 0 {
+			cachedExistingObject = nil
+		}
+	}
+
 	a, err := s.newAttempt(ctx, preparedKey, v, false, cachedExistingObject)
 	if err != nil {
 		return err
@@ -199,15 +222,36 @@ func (s *Store) Delete(ctx context.Context, key string, out runtime.Object, prec
 
 // refuseUnsafeDelete answers an unsafe delete of a corrupt object, which the store does not have. It reads the current
 // object in the driver, also when the caller gives a suggestion. A key with no object gives NotFound, and an object
-// that does not decode gives the error of the read. An object that decodes is InvalidObj, with the words of etcd3.
+// that decodes is InvalidObj, with the words of etcd3. An object that does not decode gives noUnsafeDelete. It calls
+// no validation, so a dry run gets the same answer.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: store.getState
 func (s *Store) refuseUnsafeDelete(ctx context.Context, key string, v reflect.Value) error {
-	if _, err := s.currentState(ctx, key, v, false)(); err != nil {
+	_, err := s.currentState(ctx, key, v, false)()
+
+	switch {
+	case storage.IsCorruptObject(err):
+		return noUnsafeDelete(s.groupResource, key, s.driver.Locate(key), err)
+	case err != nil:
 		return err
 	}
 
 	return storage.NewInvalidObjError(key,
 		"unsafe deletion is not allowed because the object is decodable from storage")
+}
+
+// noUnsafeDelete returns the answer to an unsafe delete of the corrupt object of key: MethodNotAllowed (405), with the
+// fix. place is the document of the key in the database (see Driver.Locate). The registry and the API send the error
+// as it is, so it must not be wrapped. The corrupt-object error of a get asks for an unsafe delete, so a 500 again
+// would send the operator back to the same request.
+func noUnsafeDelete(resource schema.GroupResource, key, place string, err error) error {
+	return &apierrors.StatusError{ErrStatus: metav1.Status{
+		Status: metav1.StatusFailure,
+		Code:   http.StatusMethodNotAllowed,
+		Reason: metav1.StatusReasonMethodNotAllowed,
+		Message: fmt.Sprintf("this storage of %s has no unsafe delete of a corrupt object: repair or remove the "+
+			"document of the key %q (%s), then delete again (%v)", resource.String(), key, place, errors.Unwrap(err)),
+		Details: &metav1.StatusDetails{Group: resource.Group, Kind: resource.Resource},
+	}}
 }
 
 // conditionalDelete checks the object of the attempt, and deletes it when no other write changed it since the read.
@@ -232,7 +276,7 @@ func (s *Store) conditionalDelete(ctx context.Context, key string, out runtime.O
 			return err
 		}
 
-		revision, err := s.driver.Write(ctx, key, nil, a.state.rev)
+		revision, err := s.driver.Write(ctx, key, nil, a.state.rev, a.state.previous())
 		if errors.Is(err, ErrConflict) {
 			klog.V(4).Infof("deletion of %s failed because of a conflict, going to retry", key)
 
@@ -247,13 +291,16 @@ func (s *Store) conditionalDelete(ctx context.Context, key string, out runtime.O
 			return err
 		}
 
+		s.versions.forget(key, revision)
+
 		return s.decoder.Decode(a.state.data, out, revision)
 	}
 }
 
 // GuaranteedUpdate implements storage.Interface. It calls tryUpdate, and writes the result when no other write changed
 // the object since the read. Else it reads the object again and calls tryUpdate again. A result with the bytes of the
-// stored object writes nothing. A TTL of tryUpdate is an internal error.
+// stored object writes nothing. A TTL of tryUpdate is an internal error. A stored object that does not decode gives a
+// corrupt-object error (see decodeStored), with no call of tryUpdate.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: store.GuaranteedUpdate
 func (s *Store) GuaranteedUpdate(ctx context.Context, key string, destination runtime.Object, ignoreNotFound bool,
 	preconditions *storage.Preconditions, tryUpdate storage.UpdateFunc, cachedExistingObject runtime.Object) error {
@@ -299,7 +346,7 @@ func (s *Store) updateOnce(ctx context.Context, key string, a *attempt, precondi
 		return 0, nil, err
 	}
 
-	revision, err := s.driver.Write(ctx, key, data, a.state.rev)
+	revision, err := s.driver.Write(ctx, key, data, a.state.rev, a.state.previous())
 	if errors.Is(err, ErrConflict) {
 		klog.V(4).Infof("GuaranteedUpdate of %s failed because of a conflict, going to retry", key)
 
@@ -313,6 +360,14 @@ func (s *Store) updateOnce(ctx context.Context, key string, a *attempt, precondi
 	if err != nil {
 		return 0, nil, err
 	}
+
+	// An update keeps the create revision of the entry. A create has the revision of the write.
+	created := a.state.created
+	if a.state.rev == 0 {
+		created = revision
+	}
+
+	s.versions.record(key, revision, created)
 
 	return revision, data, nil
 }
@@ -376,9 +431,14 @@ func (s *Store) newAttempt(ctx context.Context, key string, v reflect.Value, ign
 
 	var err error
 
-	a.state, err = s.stateFromObject(cachedExistingObject)
+	if a.state, err = s.stateFromObject(cachedExistingObject); err != nil {
+		return a, err
+	}
 
-	return a, err
+	// The object of the watch cache has no create revision: the store gives the one of its version when it knows it.
+	a.state.created = s.versions.createRevision(key, a.state.rev)
+
+	return a, nil
 }
 
 // attempt is the object of an update or a delete: a suggestion of the caller, or the current object in the driver.
@@ -430,13 +490,26 @@ func (a *attempt) check(fn func(runtime.Object) error) error {
 func (s *Store) currentState(ctx context.Context, key string, v reflect.Value, ignoreNotFound bool) func() (*objState,
 	error) {
 	return func() (*objState, error) {
-		entry, _, err := s.driver.Get(ctx, key)
+		entry, revision, err := s.driver.Get(ctx, key)
 		if err != nil {
 			return nil, err
 		}
 
+		s.remember(key, entry, revision)
+
 		return s.getState(entry, key, v, ignoreNotFound)
 	}
+}
+
+// remember keeps the version of key that a read of the driver at revision gave: entry, or no entry for nil.
+func (s *Store) remember(key string, entry *Entry, revision int64) {
+	if entry == nil {
+		s.versions.forget(key, revision)
+
+		return
+	}
+
+	s.versions.record(key, entry.ModRevision, entry.CreateRevision)
 }
 
 // getState returns the state of an entry, or the zero object for no entry with ignoreNotFound.
@@ -462,14 +535,26 @@ func (s *Store) getState(entry *Entry, key string, v reflect.Value, ignoreNotFou
 		return state, nil
 	}
 
-	state.rev, state.data = entry.ModRevision, entry.Value
+	state.rev, state.created, state.data = entry.ModRevision, entry.CreateRevision, entry.Value
 	state.meta.ResourceVersion = resourceVersion(state.rev)
 
-	if err := s.decoder.Decode(state.data, state.obj, state.rev); err != nil {
+	if err := s.decodeStored(key, state.data, state.obj, state.rev); err != nil {
 		return nil, err
 	}
 
 	return state, nil
+}
+
+// decodeStored decodes the stored value of key into out, with rev as its resourceVersion. A value that does not
+// decode is a corrupt object: storage.IsCorruptObject is true, and the API answers InternalError. etcd3 answers a get
+// of such a value the same way when the feature AllowUnsafeMalformedObjectDeletion is on, as it is by default.
+// Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/corrupt_obj_deleter.go: corruptObjectDeleter.Get
+func (s *Store) decodeStored(key string, value []byte, out runtime.Object, rev int64) error {
+	if err := s.decoder.Decode(value, out, rev); err != nil {
+		return storage.NewCorruptObjError(key, err)
+	}
+
+	return nil
 }
 
 // stateFromObject returns the state of a suggestion of the caller: an object that the caller read before.
@@ -517,7 +602,8 @@ func (s *Store) updateState(st *objState, userUpdate storage.UpdateFunc) (runtim
 	return ret, nil
 }
 
-// Get implements storage.Interface. It reads the current object, which is at least as new as each resourceVersion.
+// Get implements storage.Interface. It reads the current object, which is at least as new as each resourceVersion. A
+// stored object that does not decode gives a corrupt-object error (see decodeStored).
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: store.Get
 func (s *Store) Get(ctx context.Context, key string, opts storage.GetOptions, out runtime.Object) error {
 	preparedKey, err := storage.PrepareKey(s.resourcePrefix, key, false)
@@ -529,6 +615,8 @@ func (s *Store) Get(ctx context.Context, key string, opts storage.GetOptions, ou
 	if err != nil {
 		return err
 	}
+
+	s.remember(preparedKey, entry, revision)
 
 	if err := s.validateMinimumResourceVersion(opts.ResourceVersion, resourceVersion(revision)); err != nil {
 		return err
@@ -542,7 +630,7 @@ func (s *Store) Get(ctx context.Context, key string, opts storage.GetOptions, ou
 		return storage.NewKeyNotFoundError(preparedKey, 0)
 	}
 
-	return s.decoder.Decode(entry.Value, out, entry.ModRevision)
+	return s.decodeStored(preparedKey, entry.Value, out, entry.ModRevision)
 }
 
 // Stats implements storage.Interface. It counts the objects, with no estimate of their size.

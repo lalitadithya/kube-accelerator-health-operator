@@ -130,15 +130,16 @@ func AddServerUser(ctx context.Context, env *testenv.Environment, dir string) (s
 }
 
 // incidentServiceRules are the rules of the ClusterRole of the apiserver in the chart for the incident service in the
-// CRD mode with the history on: the reads and the writes of the Incidents, the creates of the IncidentReports, and the
-// read of a Node. They have no rule on the group of the apiserver: in the MongoDB mode, the loopback client writes
-// there, and the chart has only the rule on the Nodes.
+// CRD mode with the history on. They give the reads and the writes of the Incidents, and the creates of the
+// IncidentReports. They also give the reads of the Nodes, which the authorization of the gRPC API also lists and
+// watches. They have no rule on the group of the apiserver: in the MongoDB mode, the loopback client writes there, and
+// the chart has only the rule on the Nodes.
 var incidentServiceRules = []rbacv1.PolicyRule{
 	{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"incidents"},
 		Verbs: []string{"get", "create", "update"}},
 	{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"incidentreports"},
 		Verbs: []string{"create"}},
-	{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{"get"}},
+	{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{"get", "list", "watch"}},
 }
 
 // TestServer is an apiserver that runs in process.
@@ -146,11 +147,13 @@ type TestServer struct {
 	// URL is the URL of the apiserver, on 127.0.0.1.
 	URL string
 
-	// GRPCAddress is the address of the incident gRPC API, on 127.0.0.1, in
-	// plaintext. It is empty with no Full in the options.
+	// GRPCAddress is the address of the incident gRPC API, on 127.0.0.1. It
+	// serves TLS with the certificate of the secure port. It is empty with no
+	// Full in the options.
 	GRPCAddress string
 
-	// CA is the self-signed certificate of the apiserver. Its clients trust it.
+	// CA is the self-signed certificate of the apiserver, for both ports. Its
+	// clients trust it.
 	CA []byte
 
 	stop context.CancelFunc
@@ -189,8 +192,8 @@ type Options struct {
 // options of the command and its flags in customFlags. The apiserver
 // authenticates and authorizes its clients with the API server of
 // kubeconfig. It makes its self-signed certificate in certDir, or uses the
-// certificate there. The gRPC API serves plaintext on a free port. The
-// apiserver runs until Stop, also after ctx ends.
+// certificate there. The gRPC API serves the same certificate on a free port.
+// The apiserver runs until Stop, also after ctx ends.
 // Kubernetes: cmd/kube-apiserver/app/testing/testserver.go: StartTestServer
 func StartTestServer(ctx context.Context, kubeconfig, certDir string, testOptions Options,
 	customFlags ...string) (*TestServer, error) {
@@ -225,7 +228,6 @@ func StartTestServer(ctx context.Context, kubeconfig, certDir string, testOption
 	opts.RecommendedOptions.Authentication.RemoteKubeConfigFile = kubeconfig
 	opts.RecommendedOptions.Authorization.RemoteKubeConfigFile = kubeconfig
 	opts.Kubeconfig = kubeconfig
-	opts.GRPC.InsecureDevelopmentMode = true
 
 	testServer := &TestServer{URL: "https://" + listeners[0].Addr().String(), dir: dir}
 

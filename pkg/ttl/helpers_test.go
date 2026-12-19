@@ -131,8 +131,9 @@ func recordQuarantine(ctx context.Context, name string, status metav1.ConditionS
 	}
 
 	incident := getIncident(ctx, name)
-	Expect(stages.RecordQuarantine(ctx, incident, section, v1alpha1.StageCondition(incident,
-		v1alpha1.ConditionQuarantined, status, reason, "set by the spec"))).To(Succeed())
+	_, err := stage.Record(ctx, env.Client, incident, "quarantine", &v1alpha1.IncidentStatus{Quarantine: section},
+		v1alpha1.StageCondition(incident, v1alpha1.ConditionQuarantined, status, reason, "set by the spec"))
+	Expect(err).NotTo(HaveOccurred())
 }
 
 // getIncident reads the Incident named name from the API server.

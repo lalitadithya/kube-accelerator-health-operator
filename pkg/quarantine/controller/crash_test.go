@@ -226,7 +226,7 @@ var _ = Describe("A pass whose write fails", func() {
 			s, failure := quarantineWithXid(ctx, name)
 			setFailures(ctx, name, resolvedFailure(failure))
 			s.recordNoValidation(ctx, name)
-			syncInformers(ctx)
+			s.syncInformers(ctx)
 
 			// The pass gets the Incident from the informers before they deliver the failure that opens again.
 			lagging := getIncident(ctx, name)

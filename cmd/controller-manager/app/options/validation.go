@@ -31,6 +31,8 @@ func (o CompletedOptions) Validate() []error {
 		errs = append(errs, fmt.Errorf("--kube-api-burst must be positive, got %d", o.KubeAPIBurst))
 	}
 
+	errs = append(errs, o.validateConcurrentReconciles()...)
+
 	errs = append(errs, validateBindAddress("--metrics-bind-address", o.MetricsBindAddress)...)
 	errs = append(errs, validateBindAddress("--health-probe-bind-address", o.HealthProbeBindAddress)...)
 
@@ -78,6 +80,27 @@ func (o CompletedOptions) validateController() []error {
 	}
 
 	return errs
+}
+
+// validateConcurrentReconciles checks --concurrent-reconciles: at least 1, and only 1 for the controllers whose passes
+// are not safe at the same time. The circuit breaker of the quarantine checks its limit, cordons and records in
+// separate calls, so two passes can both pass the check. The gang reconciler of the lifecycle controller works on
+// single pods. Thus the passes of two pods of one gang can run at the same time.
+func (o CompletedOptions) validateConcurrentReconciles() []error {
+	n := o.ConcurrentReconciles
+
+	switch {
+	case n < 1:
+		return []error{fmt.Errorf("--concurrent-reconciles must be at least 1, got %d", n)}
+	case n > 1 && o.Controller() == Quarantine:
+		return []error{fmt.Errorf("--concurrent-reconciles must be 1 for the quarantine controller, got %d: its "+
+			"circuit breaker checks the limit, cordons the node and records the quarantine in separate calls", n)}
+	case n > 1 && o.Controller() == Lifecycle:
+		return []error{fmt.Errorf("--concurrent-reconciles must be 1 for the lifecycle controller, got %d: its gang "+
+			"reconciler works on single pods, so the passes of the pods of one gang can run at the same time", n)}
+	default:
+		return nil
+	}
 }
 
 // validateTestNamespace checks the namespace of the resources of the tests of the lifecycle controller. Outside a

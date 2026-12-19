@@ -10,6 +10,12 @@
 //	  "reason": "DeviceFellOffBus", "status": "CRITICAL",
 //	  "recoveryLadder": [{"scope": "NODE", "suggestedAction": "REBOOT"}]}'
 //
+// The client checks the certificate of the apiserver with --ca-file, and sends
+// the token of --token-file with each report: the token of its pod for the
+// audience of the apiserver, from a projected volume. Its pod runs on the node
+// that it reports for, as the apiserver requires of a caller that is not
+// privileged.
+//
 // When the incident has no agent, the client sets the agent
 // health-check-client. When the incident has no impact, the client reports a
 // fault of the node: the impact has the component kind node, and the node name
@@ -24,14 +30,18 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"flag"
+	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/protobuf/encoding/protojson"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -56,6 +66,10 @@ func main() {
 		"The node annotation that holds the incident, as JSON.")
 	address := flag.String("address", "apiserver.kube-accelerator-health-operator.svc:50051",
 		"The address of the incident gRPC API of the apiserver.")
+	caFile := flag.String("ca-file", "/var/run/incident-service/ca.crt",
+		"The CA bundle that checks the certificate of the apiserver.")
+	tokenFile := flag.String("token-file", "/var/run/incident-service/token",
+		"The file of the token of the pod for the audience of the apiserver. The kubelet renews it.")
 
 	flag.Parse()
 
@@ -73,8 +87,13 @@ func main() {
 		klog.Fatalf("Failed to load the in-cluster config: %v", err)
 	}
 
-	// The apiserver serves the gRPC API in plaintext in development mode.
-	conn, err := grpc.NewClient(*address, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	transport, err := transportCredentials(*caFile)
+	if err != nil {
+		klog.Fatalf("Failed to load the CA bundle of the apiserver: %v", err)
+	}
+
+	conn, err := grpc.NewClient(*address, grpc.WithTransportCredentials(transport),
+		grpc.WithPerRPCCredentials(tokenFromFile(*tokenFile)))
 	if err != nil {
 		klog.Fatalf("Failed to create the client of the gRPC API: %v", err)
 	}
@@ -106,6 +125,41 @@ func main() {
 	factory.Start(ctx.Done())
 	<-ctx.Done()
 	factory.Shutdown()
+}
+
+// transportCredentials returns the TLS credentials that check the certificate of the apiserver with the CA bundle of
+// the file. The name of the server is the host of the address: a DNS name of the certificate.
+func transportCredentials(caFile string) (credentials.TransportCredentials, error) {
+	bundle, err := os.ReadFile(caFile)
+	if err != nil {
+		return nil, err
+	}
+
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(bundle) {
+		return nil, fmt.Errorf("the file %s has no PEM certificate", caFile)
+	}
+
+	return credentials.NewTLS(&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}), nil
+}
+
+// tokenFromFile is the token of a file, as gRPC credentials of each call. It reads the file at each call, because the
+// kubelet renews the token of a projected volume.
+type tokenFromFile string
+
+// GetRequestMetadata returns the authorization header of the token.
+func (f tokenFromFile) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
+	token, err := os.ReadFile(string(f))
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the token: %w", err)
+	}
+
+	return map[string]string{"authorization": "Bearer " + strings.TrimSpace(string(token))}, nil
+}
+
+// RequireTransportSecurity tells gRPC to send the token only over TLS.
+func (tokenFromFile) RequireTransportSecurity() bool {
+	return true
 }
 
 // reporter reports the incident annotation of a node to the incident gRPC API.

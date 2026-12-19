@@ -9,8 +9,10 @@ import (
 	"os"
 
 	"github.com/spf13/cobra"
+	corev1 "k8s.io/api/core/v1"
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+	"k8s.io/client-go/metadata/metadatainformer"
 	cliflag "k8s.io/component-base/cli/flag"
 	"k8s.io/component-base/cli/globalflag"
 	"k8s.io/component-base/logs"
@@ -23,6 +25,8 @@ import (
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcratelimit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/incidentservice"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
@@ -181,6 +185,16 @@ func CreateServer(config CompletedConfig) (*server.Server, error) {
 // the custom resources with the client of the kube-apiserver. In the MongoDB mode, it writes the Incidents and the
 // IncidentReports with the loopback client of the generic server: the requests stay in the process, and the loopback
 // user has every right in its own server. The client of the kube-apiserver still reads the Nodes.
+//
+// A chain of interceptors runs before the service, in this order. A request that one interceptor refuses does not
+// reach the next one. Thus a request that fails the authentication or the authorization uses no budget of a node:
+//
+//   - The authentication checks the token of the caller with a TokenReview, and puts the caller in the context.
+//   - The authorization checks the nodes of the batch against the caller. It reads the UIDs of the Nodes from a
+//     metadata informer of the Nodes, so that it makes no call to the kube-apiserver for each request.
+//   - The primary limits count the request for each node.
+//   - The secondary limits take a token for each impact of the batch. The service keeps the tokens of the impacts
+//     whose state it changes, and gives back the other tokens.
 func addIncidentService(config CompletedConfig, s *server.Server) error {
 	resources := config.Client
 
@@ -194,7 +208,26 @@ func addIncidentService(config CompletedConfig, s *server.Server) error {
 		}
 	}
 
-	var err error
+	validator, err := grpcauth.NewValidator(config.Clientset, config.Options.TokenAudiences,
+		grpcauth.WithCacheSize(config.Options.TokenCacheSize))
+	if err != nil {
+		return fmt.Errorf("failed to create the token validator of the gRPC API: %w", err)
+	}
+
+	privileged, err := grpcauth.PrivilegedUsernames(config.Options.PrivilegedServiceAccounts)
+	if err != nil {
+		return err
+	}
+
+	uids := watchNodes(config)
+	report := incidentv1.IncidentServiceV1_Report_FullMethodName
+
+	config.GRPC.UnaryInterceptors = append(config.GRPC.UnaryInterceptors,
+		grpcauth.NewUnaryServerInterceptor(validator, privileged),
+		grpcauth.NewAuthorizationInterceptor(report, incidentservice.RequestNodes, uids),
+		grpcratelimit.NewRequestInterceptor(report, incidentservice.RequestNodes, config.Options.RequestLimits, nil),
+		grpcratelimit.NewStateInterceptor(report, incidentservice.RequestImpacts, config.Options.StateLimits, nil))
+
 	if s.GRPC, err = config.GRPC.New(); err != nil {
 		return err
 	}
@@ -203,4 +236,24 @@ func addIncidentService(config CompletedConfig, s *server.Server) error {
 		config.Options.HistoryEnabled))
 
 	return nil
+}
+
+// watchNodes returns the UIDs of the Nodes for the authorization, from a metadata informer of the Nodes. The informer
+// runs with the gRPC server: it starts with the server, and stops at its shutdown. Until the informer syncs, the
+// authorization reads each Node from the kube-apiserver.
+func watchNodes(config CompletedConfig) *grpcauth.NodeUIDs {
+	factory := metadatainformer.NewSharedInformerFactory(config.Metadata, 0)
+	nodes := factory.ForResource(corev1.SchemeGroupVersion.WithResource("nodes"))
+	informer := nodes.Informer()
+
+	config.GRPC.SecureServing.Background = append(config.GRPC.SecureServing.Background,
+		func(ctx context.Context) error {
+			factory.Start(ctx.Done())
+			<-ctx.Done()
+			factory.Shutdown()
+
+			return nil
+		})
+
+	return grpcauth.NewNodeUIDs(nodes.Lister(), informer.HasSynced, config.Client)
 }

@@ -521,7 +521,10 @@ func configWithChartRules(ctx context.Context) *rest.Config {
 func startManager(cfg *rest.Config) {
 	GinkgoHelper()
 
-	mgr, err := ctrl.NewManager(cfg, env.ManagerOptions())
+	options := env.ManagerOptions()
+	options.Cache = CacheOptions()
+
+	mgr, err := ctrl.NewManager(cfg, options)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), testTTL, clock.RealClock{}).SetupWithManager(mgr)).
 		To(Succeed())

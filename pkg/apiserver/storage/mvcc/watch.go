@@ -166,6 +166,8 @@ func (w *watcher) run(after int64, startErr error) {
 
 		next++
 
+		w.remember(e)
+
 		if !w.selects(e.Key) {
 			continue
 		}
@@ -185,6 +187,18 @@ func (w *watcher) run(after int64, startErr error) {
 	if w.ctx.Err() == nil {
 		w.sendError(expired(errors.New("the watch of the driver ended")))
 	}
+}
+
+// remember keeps the version of the key of an event. Then a write with a suggestion of that version needs no read of
+// the driver.
+func (w *watcher) remember(e Event) {
+	if e.Type == watch.Deleted {
+		w.store.versions.forget(e.Key, e.Revision)
+
+		return
+	}
+
+	w.store.versions.record(e.Key, e.Revision, e.CreateRevision)
 }
 
 // selects reports whether the watch sends the events of key.

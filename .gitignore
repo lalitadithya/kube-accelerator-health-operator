@@ -38,3 +38,6 @@ code-quality-report.json
 
 # The password and the key file of the MongoDB of the development environment
 /test/mongodb/.secrets/
+
+# The CA and the certificate of the apiserver of the development environment
+/test/tls/.secrets/

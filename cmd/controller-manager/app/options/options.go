@@ -52,6 +52,9 @@ type Options struct {
 	KubeAPIBurst int
 	// IncidentsFromAPIServer reads and writes the Incidents in the group of the apiserver, in place of the CRD.
 	IncidentsFromAPIServer bool
+	// ConcurrentReconciles is the number of passes that each reconciler of the controller runs at the same time, each on
+	// another object: the MaxConcurrentReconciles of controller-runtime.
+	ConcurrentReconciles int
 
 	// MetricsBindAddress is the address of the metrics endpoint. 0 disables it.
 	MetricsBindAddress string
@@ -102,6 +105,7 @@ func NewOptions() *Options {
 		FeatureGate:            featureGate,
 		KubeAPIQPS:             20,
 		KubeAPIBurst:           30,
+		ConcurrentReconciles:   1,
 		MetricsBindAddress:     ":8080",
 		HealthProbeBindAddress: ":8081",
 		// The leader election has the defaults of the core components. Complete names the lease after the
@@ -138,6 +142,11 @@ func (o *Options) Flags() (fss cliflag.NamedFlagSets) {
 		"Read, write and watch the Incidents in the API group of the apiserver, in place of the CRD. The "+
 			"apiserver must serve them: its MongoDB mode, with --mongodb-uri-file. The client still connects to the "+
 			"API server.")
+	fs.IntVar(&o.ConcurrentReconciles, "concurrent-reconciles", o.ConcurrentReconciles,
+		"The number of passes that each reconciler of the controller runs at the same time, each on another object. "+
+			"It must be at least 1. The quarantine and lifecycle controllers accept only 1: the circuit breaker of the "+
+			"quarantine checks, cordons and records in separate calls, and the gang reconciler of the lifecycle "+
+			"controller works on single pods, so the passes of the pods of one gang can run at the same time.")
 
 	fs = fss.FlagSet("serving")
 	fs.StringVar(&o.MetricsBindAddress, "metrics-bind-address", o.MetricsBindAddress,

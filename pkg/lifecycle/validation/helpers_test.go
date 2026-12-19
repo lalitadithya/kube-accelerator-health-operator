@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle"
 )
 
 // maxPasses bounds the passes of a spec that runs a request to its end, as maxReconcileIterations does in the suite of
@@ -235,7 +236,7 @@ func newHarness(ctx context.Context, tests ...*v1alpha1.ValidationTest) *harness
 	}
 
 	h.tests = loadTests(ctx)
-	h.r = NewReconciler(cached, env.Client, informers, env.Scheme, h.tests, h.namespace)
+	h.r = NewReconciler(cached, env.Client, testObjects, env.Scheme, h.tests, h.namespace)
 
 	return h
 }
@@ -510,7 +511,7 @@ func (h *harness) sync(ctx context.Context) {
 			To(Equal(versions(ctx, g, env.Client, &corev1.NodeList{})))
 
 		for _, gvk := range h.tests.gvks() {
-			g.Expect(versions(ctx, g, informers, listOf(gvk), client.InNamespace(h.namespace))).
+			g.Expect(versions(ctx, g, testObjects, listOf(gvk), client.InNamespace(h.namespace))).
 				To(Equal(versions(ctx, g, env.Client, listOf(gvk), client.InNamespace(h.namespace))))
 		}
 	}).Should(Succeed())
@@ -950,19 +951,21 @@ func (h *harness) setJobsUsed(ctx context.Context, used int64) {
 func (h *harness) startController(ctx context.Context) {
 	GinkgoHelper()
 
-	mgr, err := ctrl.NewManager(env.Config, env.ManagerOptions())
+	options := env.ManagerOptions()
+	options.Cache = lifecycle.CacheOptions()
+
+	mgr, err := ctrl.NewManager(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())
 
-	testObjects, err := cache.New(env.Config, cache.Options{
-		HTTPClient:        mgr.GetHTTPClient(),
-		Scheme:            env.Scheme,
-		Mapper:            mgr.GetRESTMapper(),
-		DefaultNamespaces: map[string]cache.Config{h.namespace: {}},
-	})
+	testOptions := lifecycle.TestCacheOptions(h.namespace)
+	testOptions.HTTPClient = mgr.GetHTTPClient()
+	testOptions.Scheme = env.Scheme
+	testOptions.Mapper = mgr.GetRESTMapper()
+	managerTestObjects, err := cache.New(env.Config, testOptions)
 	Expect(err).NotTo(HaveOccurred())
-	Expect(mgr.Add(testObjects)).To(Succeed())
+	Expect(mgr.Add(managerTestObjects)).To(Succeed())
 
-	r := NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), testObjects, mgr.GetScheme(), h.tests, h.namespace)
+	r := NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), managerTestObjects, mgr.GetScheme(), h.tests, h.namespace)
 	Expect(r.SetupWithManager(ctx, mgr)).To(Succeed())
 
 	runCtx, cancel := context.WithCancel(context.Background())

@@ -24,7 +24,7 @@ func (r *Reconciler) drainOfPod(ctx context.Context, obj client.Object) []reconc
 		return nil
 	}
 
-	incident, err := r.store.Get(ctx, pod.Spec.NodeName)
+	incident, err := r.getIncident(ctx, pod.Spec.NodeName)
 	if err != nil {
 		klog.FromContext(ctx).Error(err, "Failed to read the Incident of the node of a pod", "node",
 			pod.Spec.NodeName)

@@ -46,14 +46,19 @@ func open(ctx context.Context, c *mongo.Client, database string) *Driver {
 func write(ctx context.Context, d *Driver, key string, value []byte, expected int64) int64 {
 	GinkgoHelper()
 
-	revision, err := d.Write(ctx, key, value, expected)
+	revision, err := d.Write(ctx, key, value, expected, mvcc.Previous{})
 	Expect(err).NotTo(HaveOccurred())
 
 	return revision
 }
 
+// heldWriteAttempts is the number of the attempts of the transaction of heldWrite.
+const heldWriteAttempts = 5
+
 // heldWrite starts the transaction of a create of key by another process on c, as the driver writes it, but does not
-// commit it. It returns the session of the transaction, and the revision of the create.
+// commit it. It returns the session of the transaction, and the revision of the create. The timer of the slots of an
+// earlier write can update the counter at the same time. Then the transaction fails with a transient error, and
+// heldWrite starts it again, as WithTransaction does.
 func heldWrite(ctx context.Context, c *mongo.Client, database, key string) (*mongo.Session, int64) {
 	GinkgoHelper()
 
@@ -63,16 +68,28 @@ func heldWrite(ctx context.Context, c *mongo.Client, database, key string) (*mon
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(session.EndSession, context.Background())
 
-	Expect(session.StartTransaction(transactionOptions)).To(Succeed())
-
 	data, err := k8sruntime.Encode(codec, &example.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "held"}})
 	Expect(err).NotTo(HaveOccurred())
 
-	w, err := other.write(mongo.NewSessionContext(ctx, session), encodeKey(key), data, 0)
-	Expect(err).NotTo(HaveOccurred())
+	for attempt := 1; ; attempt++ {
+		Expect(session.StartTransaction(transactionOptions)).To(Succeed())
 
-	return session, w.revision
+		w, err := other.write(mongo.NewSessionContext(ctx, session), encodeKey(key), data, 0, mvcc.Previous{}, nil)
+		if err == nil {
+			return session, w.revision
+		}
+
+		Expect(session.AbortTransaction(ctx)).To(Succeed())
+
+		var serverErr mongo.ServerError
+		Expect(errors.As(err, &serverErr) && serverErr.HasErrorLabel(labelTransientTransaction) &&
+			attempt < heldWriteAttempts).To(BeTrue(), "the transaction of the held write failed: %v", err)
+	}
 }
+
+// labelTransientTransaction is the error label of MongoDB for an error after which the whole transaction can run
+// again.
+const labelTransientTransaction = "TransientTransactionError"
 
 // listAll lists all the Pods of the store, and returns the revision of the list. The driver then knows the cluster
 // time of that revision, as after the list of the watch cache.
@@ -168,8 +185,10 @@ var _ = Describe("The MongoDB driver in the traps of MongoDB", func() {
 		"write recorded; else the range is ErrTooOld", func(ctx SpecContext) {
 		database := server.NewDatabase()
 		d := open(ctx, client, database)
-		// Two slots: the slot of a revision holds a later revision after two more writes.
+		// Two slots: the slot of a revision holds a later revision after two more writes. The slot of the last write
+		// stays pending, so it does not take the slot of updated.
 		d.shared = 2
+		d.delay = time.Hour
 
 		created := write(ctx, d, "/pods/ns/a", []byte("a"), 0)
 		updated := write(ctx, d, "/pods/ns/a", []byte("b"), created)
@@ -494,7 +513,7 @@ var _ = Describe("The MongoDB driver in the traps of MongoDB", func() {
 		"managedFields", func(ctx SpecContext) {
 		d := open(ctx, client, server.NewDatabase())
 
-		_, err := d.Write(ctx, "/pods/ns/large", make([]byte, MaxValueSize+1), 0)
+		_, err := d.Write(ctx, "/pods/ns/large", make([]byte, MaxValueSize+1), 0, mvcc.Previous{})
 		Expect(err).To(MatchError(errTooLarge))
 		Expect(err.Error()).To(Equal("etcdserver: request is too large"))
 
@@ -513,6 +532,24 @@ var _ = Describe("The MongoDB driver in the traps of MongoDB", func() {
 		Expect(client.Database(database).Collection("pods"+objectsSuffix).FindOne(ctx, bson.D{}).Decode(&o)).
 			To(Succeed())
 		Expect(o.Key).To(Equal("2f706f64732f61ff"))
+	})
+
+	It("names the collection and the _id of a corrupt object in the answer to an unsafe delete: the operator finds "+
+		"the document there", func(ctx SpecContext) {
+		database := server.NewDatabase()
+		s, d := newStore(ctx, client, database)
+		write(ctx, d, "/pods/ns/corrupt", []byte("corrupt"), 0)
+
+		err := s.Delete(ctx, "/pods/ns/corrupt", &example.Pod{}, nil, storage.ValidateAllObjectFunc, nil,
+			storage.DeleteOptions{ExpectTransformOrDecodeError: true})
+		Expect(apierrors.IsMethodNotSupported(err)).To(BeTrue(), "%v", err)
+		Expect(err).To(MatchError(ContainSubstring(`the document of the key "/pods/ns/corrupt" (the _id `+
+			`"2f706f64732f6e732f636f7272757074" in the MongoDB collection "%s.pods_objects")`, database)))
+
+		var o object
+		Expect(client.Database(database).Collection("pods_objects").FindOne(ctx,
+			bson.D{{Key: fieldID, Value: "2f706f64732f6e732f636f7272757074"}}).Decode(&o)).To(Succeed())
+		Expect(o.Value).To(Equal([]byte("corrupt")))
 	})
 
 	It("opens a resource in several processes at the same time: one counter", func(ctx SpecContext) {

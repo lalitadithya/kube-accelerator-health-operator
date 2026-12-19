@@ -267,7 +267,7 @@ var _ = Describe("A stage whose informers lag", func() {
 	It("reads a Node that its informers do not have from the API server, and quarantines it", func(ctx context.Context) {
 		name := uniqueName("missing-from-cache")
 		createPolicies(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
-		s := startStageWith(ctx, frozenInformers(ctx), informers)
+		s := startStageWith(ctx, frozenInformers(ctx), nil)
 		createNode(ctx, name)
 		createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", true))
 
@@ -282,7 +282,7 @@ var _ = Describe("A stage whose informers lag", func() {
 		name := uniqueName("lagging-release")
 		createPolicies(ctx, pipelinePolicy(uniqueName("gpu"), cordonRule("all", matchAll())))
 		createNode(ctx, name)
-		s := startStageWith(ctx, frozenInformers(ctx), informers)
+		s := startStageWith(ctx, frozenInformers(ctx), nil)
 		failure := checkFailure("GpuDcgmConnectivityFailure", "gpu-0", true)
 		createIncident(ctx, name, failure)
 		s.settle(ctx, name)
@@ -301,7 +301,7 @@ var _ = Describe("A stage whose informers lag", func() {
 		name := uniqueName("conflict")
 		createPolicies(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
 		createNode(ctx, name)
-		s := startStageWith(ctx, frozenInformers(ctx), informers)
+		s := startStageWith(ctx, frozenInformers(ctx), nil)
 		updateNode(ctx, name, withLabels(map[string]string{"example.com/pool": "a"}))
 		createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", true))
 		s.mustPass(ctx, name) // the finalizer comes first
@@ -333,7 +333,7 @@ var _ = Describe("A stage whose informers lag", func() {
 			createIncident(ctx, name, failure)
 			earlier.settle(ctx, name)
 
-			s = startStageWith(ctx, frozenInformers(ctx), informers)
+			s = startStageWith(ctx, frozenInformers(ctx), nil)
 			setFailures(ctx, name, resolvedFailure(failure))
 			s.recordNoValidation(ctx, name)
 			s.settle(ctx, name)

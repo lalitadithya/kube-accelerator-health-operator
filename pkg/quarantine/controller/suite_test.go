@@ -10,8 +10,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
@@ -25,8 +25,9 @@ const breakerNamespace = "quarantine-test"
 
 var (
 	env *testenv.Environment
-	// informers is the informer cache of the suite, with the transforms of the manager of the controller. The
-	// Reconcilers of the specs use it as the cache of the manager.
+	// informers is the informer cache of the specs of the Node client. It has the options of the cache of the stage
+	// for the labels of these specs. Each stage of a spec has a cache of its own, with the options of the policies of
+	// the spec (see startStage).
 	informers      cache.Cache
 	stopInformers  context.CancelFunc
 	informersError = make(chan error, 1)
@@ -41,7 +42,7 @@ var _ = BeforeSuite(func() {
 	env, err = testenv.Start()
 	Expect(err).NotTo(HaveOccurred())
 
-	informers, err = cache.New(env.Config, managerCacheOptions())
+	informers, err = cache.New(env.Config, withScheme(CacheOptions(nodeClientKeys())))
 	Expect(err).NotTo(HaveOccurred())
 
 	var ctx context.Context
@@ -69,14 +70,21 @@ var _ = AfterSuite(func() {
 	}
 })
 
-// managerCacheOptions returns the options of the cache of the manager of the quarantine controller
-// (newQuarantineController of cmd/controller-manager/app): no managed fields, and the transform of the Nodes.
-func managerCacheOptions() cache.Options {
-	return cache.Options{
-		Scheme:           env.Scheme,
-		DefaultTransform: cache.TransformStripManagedFields(),
-		ByObject: map[client.Object]cache.ByObject{
-			&corev1.Node{}: {Transform: TransformNode},
-		},
+// withScheme returns options, the options of a cache of production, with the scheme of the suite.
+func withScheme(options cache.Options) cache.Options {
+	options.Scheme = env.Scheme
+
+	return options
+}
+
+// nodeClientKeys returns the keys of the Nodes that the cache of the specs of the Node client keeps: the keys of the
+// labels of their quarantines. In production, the label sections of the rules give them.
+func nodeClientKeys() nodecache.Keys {
+	keys := nodecache.NewPruningKeys()
+	for _, key := range []string{"example.com/cordon-reason", faultLabelKey, "nvidia.com/network-fault", "label1",
+		"existing-key", "recovery-marker", "example.com/quarantined"} {
+		keys.AddLabel(key)
 	}
+
+	return keys
 }

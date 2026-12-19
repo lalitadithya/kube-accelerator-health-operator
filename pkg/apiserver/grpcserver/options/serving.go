@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/spf13/pflag"
@@ -17,7 +16,6 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
 	cliflag "k8s.io/component-base/cli/flag"
-	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/certwatcher"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcserver"
@@ -25,7 +23,9 @@ import (
 
 // SecureServingOptions are the options of the gRPC listener. Their flags are
 // the flags of the secure port of kube-apiserver, with the prefix grpc-: the
-// HTTPS port of the API has the flags with no prefix.
+// HTTPS port of the API has the flags with no prefix. The TLS options have no
+// flags: the gRPC port serves the certificate and the TLS settings of the
+// secure port, so the apiserver has one certificate for all its ports.
 // NVSentinel: platform-connectors/pkg/central/config.go: Options
 // NVSentinel: platform-connectors/pkg/central/config.go: settings
 type SecureServingOptions struct {
@@ -39,19 +39,16 @@ type SecureServingOptions struct {
 	// Kubernetes: staging/src/k8s.io/apiserver/pkg/server/options/serving.go: SecureServingOptions.Listener
 	Listener net.Listener
 
-	// CertFile and KeyFile are the certificate of the server and its key. The
-	// server loads them again when they change, for example when cert-manager
-	// rotates them. Validate requires them when InsecureDevelopmentMode is
-	// false, because the token of a plugin crosses the pod network.
+	// CertFile and KeyFile are the certificate of the server and its key: the
+	// files of the secure port. The server loads them again when they change,
+	// for example when cert-manager rotates them. ApplyTo requires them,
+	// because the token of a plugin crosses the pod network.
 	CertFile string
 	KeyFile  string
-	// CipherSuites and MinTLSVersion limit the TLS handshake. They take the
-	// names that kube-apiserver takes.
+	// CipherSuites and MinTLSVersion limit the TLS handshake. They are the
+	// settings of the secure port, with the names that kube-apiserver takes.
 	CipherSuites  []string
 	MinTLSVersion string
-	// InsecureDevelopmentMode serves plaintext. Never use it outside
-	// development.
-	InsecureDevelopmentMode bool
 
 	// MaxConnectionAge and MaxConnectionIdle close the connections, so that a
 	// rollout spreads the plugins over the new replicas. gRPC changes the age
@@ -89,23 +86,8 @@ func (s *SecureServingOptions) AddFlags(fs *pflag.FlagSet) {
 	fs.IPVar(&s.BindAddress, "grpc-bind-address", s.BindAddress,
 		"The IP address on which to listen for the --grpc-port port. An unspecified address (0.0.0.0 or ::) "+
 			"listens on all interfaces.")
-	fs.IntVar(&s.BindPort, "grpc-port", s.BindPort, "The port on which to serve the incident gRPC API.")
-	fs.StringVar(&s.CertFile, "grpc-tls-cert-file", s.CertFile,
-		"The file of the x509 certificate for TLS of the gRPC API. The server loads it again when it changes. "+
-			"It is necessary unless --grpc-tls-insecure-development-mode is set.")
-	fs.StringVar(&s.KeyFile, "grpc-tls-private-key-file", s.KeyFile,
-		"The file of the x509 private key of --grpc-tls-cert-file.")
-	fs.StringSliceVar(&s.CipherSuites, "grpc-tls-cipher-suites", s.CipherSuites,
-		"Comma-separated list of cipher suites for the gRPC API. If you omit it, the server uses the default Go "+
-			"cipher suites.\n"+
-			"Preferred values: "+strings.Join(cliflag.PreferredTLSCipherNames(), ", ")+".\n"+
-			"Insecure values: "+strings.Join(cliflag.InsecureTLSCipherNames(), ", ")+".")
-	fs.StringVar(&s.MinTLSVersion, "grpc-tls-min-version", s.MinTLSVersion,
-		"The minimum TLS version of the gRPC API. Possible values: "+
-			strings.Join(cliflag.TLSPossibleVersions(), ", "))
-	// NVSentinel: platform-connectors/main.go: parseFlags
-	fs.BoolVar(&s.InsecureDevelopmentMode, "grpc-tls-insecure-development-mode", s.InsecureDevelopmentMode,
-		"Serve the incident gRPC API in plaintext. Never use this outside development.")
+	fs.IntVar(&s.BindPort, "grpc-port", s.BindPort, "The port on which to serve the incident gRPC API. It serves "+
+		"TLS with the certificate, the cipher suites and the minimum version of the secure port.")
 	fs.DurationVar(&s.MaxConnectionAge, "grpc-max-connection-age", s.MaxConnectionAge,
 		"How long a connection lives before the server closes it, so that a rollout spreads the plugins "+
 			"over the new replicas.")
@@ -129,34 +111,7 @@ func (s *SecureServingOptions) Validate() []error {
 		errs = append(errs, fmt.Errorf("--grpc-port %v must be between 1 and 65535, inclusive", s.BindPort))
 	}
 
-	errs = append(errs, s.validateTLS()...)
-
 	return append(errs, s.validateConnections()...)
-}
-
-// validateTLS checks the TLS options.
-func (s *SecureServingOptions) validateTLS() []error {
-	var errs []error
-
-	if (s.CertFile == "") != (s.KeyFile == "") {
-		errs = append(errs, errors.New("--grpc-tls-cert-file and --grpc-tls-private-key-file must be set together"))
-	}
-
-	// NVSentinel: platform-connectors/pkg/central/role.go: New
-	if s.CertFile == "" && !s.InsecureDevelopmentMode {
-		errs = append(errs, errors.New("--grpc-tls-cert-file is required unless --grpc-tls-insecure-development-mode "+
-			"is set: the caller token crosses the pod network"))
-	}
-
-	if _, err := cliflag.TLSCipherSuites(s.CipherSuites); err != nil {
-		errs = append(errs, fmt.Errorf("--grpc-tls-cipher-suites: %w", err))
-	}
-
-	if _, err := cliflag.TLSVersion(s.MinTLSVersion); err != nil {
-		errs = append(errs, fmt.Errorf("--grpc-tls-min-version: %w", err))
-	}
-
-	return errs
 }
 
 // validateConnections checks the lifetimes and the buffer sizes of the
@@ -197,12 +152,19 @@ func (s *SecureServingOptions) validateConnections() []error {
 // ApplyTo binds the listener, unless Listener is set, and fills in config: the
 // connection lifetimes, the buffers and the TLS credentials. It loads the
 // certificate now, so that a bad certificate stops the start, and not the
-// first handshake.
+// first handshake. The gRPC API always serves TLS: the token of a plugin
+// crosses the pod network.
+// NVSentinel: platform-connectors/pkg/central/role.go: New
 // NVSentinel: platform-connectors/pkg/central/role.go: role.Server
 // NVSentinel: platform-connectors/pkg/central/role.go: role.serverOptions
 func (s *SecureServingOptions) ApplyTo(ctx context.Context, config **grpcserver.SecureServingInfo) error {
 	if s == nil {
 		return nil
+	}
+
+	if s.CertFile == "" || s.KeyFile == "" {
+		return errors.New("the gRPC API needs the files of the certificate and of the key of the secure port: set " +
+			"--tls-cert-file and --tls-private-key-file, or --cert-dir")
 	}
 
 	info := &grpcserver.SecureServingInfo{
@@ -216,10 +178,7 @@ func (s *SecureServingOptions) ApplyTo(ctx context.Context, config **grpcserver.
 		},
 	}
 
-	if s.CertFile == "" {
-		klog.FromContext(ctx).Info("WARNING: the gRPC API serves PLAINTEXT because " +
-			"--grpc-tls-insecure-development-mode is set; never use this outside development")
-	} else if err := s.applyTLS(info); err != nil {
+	if err := s.applyTLS(info); err != nil {
 		return err
 	}
 
@@ -252,12 +211,12 @@ func (s *SecureServingOptions) ApplyTo(ctx context.Context, config **grpcserver.
 func (s *SecureServingOptions) applyTLS(info *grpcserver.SecureServingInfo) error {
 	cipherSuites, err := cliflag.TLSCipherSuites(s.CipherSuites)
 	if err != nil {
-		return fmt.Errorf("--grpc-tls-cipher-suites: %w", err)
+		return fmt.Errorf("--tls-cipher-suites: %w", err)
 	}
 
 	minTLSVersion, err := cliflag.TLSVersion(s.MinTLSVersion)
 	if err != nil {
-		return fmt.Errorf("--grpc-tls-min-version: %w", err)
+		return fmt.Errorf("--tls-min-version: %w", err)
 	}
 
 	cw, err := certwatcher.New(s.CertFile, s.KeyFile)

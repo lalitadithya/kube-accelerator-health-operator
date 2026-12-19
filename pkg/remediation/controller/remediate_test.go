@@ -15,7 +15,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/requests"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
@@ -513,8 +512,8 @@ var _ = Describe("The remediation of a node", func() {
 		It("creates no request when it cannot record the decision", func(ctx SpecContext) {
 			r, _ := remediating(ctx)
 			name := drainedNode(ctx, rebootFailure)
-			store := r.store
-			r.store = datastore.NewKubernetesStore(informers, refusedWritesClient())
+			stageClient := r.client
+			r.client = refusedWritesClient()
 
 			_, err := reconcileOnce(ctx, r, name)
 
@@ -524,7 +523,7 @@ var _ = Describe("The remediation of a node", func() {
 			Expect(incident.Status.Remediation).To(BeNil(), "no decision")
 			Expect(remediationRequest(ctx, stage.RequestName(name))).To(BeNil())
 
-			r.store = store
+			r.client = stageClient
 
 			decideOnce(ctx, r, name)
 			Expect(remediationRequest(ctx, stage.RequestName(name))).To(BeNil(), "the request comes in the pass after")
@@ -729,7 +728,7 @@ var _ = Describe("The remediation of a node", func() {
 				r, _ := remediating(ctx)
 				name := drainedNode(ctx, rebootFailure)
 				decideOnce(ctx, r, name)
-				stale := cachedIncident(ctx, name)
+				stale := readCachedIncident(ctx, name)
 
 				change(ctx, name)
 				synced(ctx, name)
@@ -762,7 +761,7 @@ var _ = Describe("The remediation of a node", func() {
 			r, _ := remediating(ctx)
 			name := drainedNode(ctx, rebootFailure)
 			decideOnce(ctx, r, name)
-			stale := cachedIncident(ctx, name)
+			stale := readCachedIncident(ctx, name)
 
 			uncordon(ctx, name)
 			synced(ctx, name)
@@ -780,7 +779,7 @@ var _ = Describe("The remediation of a node", func() {
 				name := drainedNode(ctx, rebootFailure)
 				prepare(ctx, r, name)
 				before := remediatedOf(ctx, name)
-				stale := cachedIncident(ctx, name)
+				stale := readCachedIncident(ctx, name)
 
 				markDeleted(ctx, name)
 				synced(ctx, name)

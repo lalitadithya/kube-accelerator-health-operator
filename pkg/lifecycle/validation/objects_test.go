@@ -130,7 +130,7 @@ var _ = Describe("The test resource of an example ValidationTest", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(t.unsupported).To(BeEmpty())
 
-			r := NewReconciler(cached, env.Client, informers, env.Scheme, &Tests{tests: map[string]*test{t.name: t}},
+			r := NewReconciler(cached, env.Client, testObjects, env.Scheme, &Tests{tests: map[string]*test{t.name: t}},
 				namespace)
 			vr := &v1alpha1.ValidationRequest{ObjectMeta: metav1.ObjectMeta{Name: "vr-chart-template"}}
 			group := &v1alpha1.TestGroupStatus{

@@ -23,7 +23,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/requests"
@@ -34,6 +33,13 @@ import (
 const (
 	reboot = "REBOOT"
 	reset  = "COMPONENT_RESET"
+)
+
+// The field managers of the other stages, as their controllers name them. The specs record the sections of these
+// stages as they do.
+const (
+	quarantineStage = "quarantine"
+	drainStage      = "drainer"
 )
 
 // uniqueName returns a name for an object of one spec: the specs share the API server.
@@ -120,8 +126,7 @@ func loadPoliciesNamed(ctx context.Context, name string, rules ...v1alpha1.Pipel
 // newReconciler returns the reconciler of the remediation stage with policies, wired as the remediation controller
 // wires it: it reads the Incidents and the requests from the cache, and the Nodes from the API server.
 func newReconciler(policies *pipelinepolicy.Policies) *Reconciler {
-	return NewReconciler(datastore.NewKubernetesStore(informers, cached), policies,
-		requests.NewClient(cached, env.Client, env.Scheme), env.Client)
+	return NewReconciler(cached, policies, requests.NewClient(cached, env.Client, env.Scheme), env.Client)
 }
 
 // remediating returns a reconciler whose one rule remediates every failure, and the name of its rule set.
@@ -160,9 +165,17 @@ func refusedWritesClient() client.Client {
 // blindToRequests returns a started cache that never has a RemediationRequest, as a cache that lags each of them, and
 // stops it after the spec.
 func blindToRequests() cache.Cache {
-	blind, err := cache.New(env.Config, cache.Options{Scheme: env.Scheme, ByObject: map[client.Object]cache.ByObject{
-		&v1alpha1.RemediationRequest{}: {Label: labels.SelectorFromSet(labels.Set{"example.com/never": "set"})},
-	}})
+	options := CacheOptions()
+	options.Scheme = env.Scheme
+
+	for obj, byObject := range options.ByObject {
+		if _, ok := obj.(*v1alpha1.RemediationRequest); ok {
+			byObject.Label = labels.SelectorFromSet(labels.Set{"example.com/never": "set"})
+			options.ByObject[obj] = byObject
+		}
+	}
+
+	blind, err := cache.New(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -188,10 +201,13 @@ func blindToRequests() cache.Cache {
 // startManager runs the remediation controller with policies in a manager, as the controller-manager does, and stops
 // it after the spec.
 func startManager(policies *pipelinepolicy.Policies) {
-	mgr, err := ctrl.NewManager(env.Config, env.ManagerOptions())
+	options := env.ManagerOptions()
+	options.Cache = CacheOptions()
+
+	mgr, err := ctrl.NewManager(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())
 
-	r := NewReconciler(datastore.NewKubernetesStore(mgr.GetCache(), mgr.GetClient()), policies,
+	r := NewReconciler(mgr.GetClient(), policies,
 		requests.NewClient(mgr.GetClient(), mgr.GetAPIReader(), mgr.GetScheme()), mgr.GetAPIReader())
 	Expect(r.SetupWithManager(mgr)).To(Succeed())
 
@@ -324,9 +340,9 @@ func getIncident(ctx context.Context, name string) *v1alpha1.Incident {
 	return incident
 }
 
-// cachedIncident reads the Incident named name from the cache, once the cache has the live Incident: the Incident
+// readCachedIncident reads the Incident named name from the cache, once the cache has the live Incident: the Incident
 // that a pass reads.
-func cachedIncident(ctx context.Context, name string) *v1alpha1.Incident {
+func readCachedIncident(ctx context.Context, name string) *v1alpha1.Incident {
 	synced(ctx, name)
 
 	incident := &v1alpha1.Incident{}
@@ -340,8 +356,9 @@ func cachedIncident(ctx context.Context, name string) *v1alpha1.Incident {
 func recordQuarantine(ctx context.Context, name string, quarantine *v1alpha1.QuarantineStatus,
 	status metav1.ConditionStatus, reason string) {
 	incident := getIncident(ctx, name)
-	Expect(stages.RecordQuarantine(ctx, incident, quarantine, v1alpha1.StageCondition(incident,
-		v1alpha1.ConditionQuarantined, status, reason, "set by the spec"))).To(Succeed())
+	_, err := stage.Record(ctx, env.Client, incident, quarantineStage, &v1alpha1.IncidentStatus{Quarantine: quarantine},
+		v1alpha1.StageCondition(incident, v1alpha1.ConditionQuarantined, status, reason, "set by the spec"))
+	Expect(err).NotTo(HaveOccurred())
 }
 
 // quarantine records a quarantine that cordons the node.
@@ -388,11 +405,12 @@ func markDeleted(ctx context.Context, name string) {
 func recordDrain(ctx context.Context, name string, start time.Time, status metav1.ConditionStatus, reason string,
 	devices ...v1alpha1.EntitySelector) {
 	incident := getIncident(ctx, name)
-	Expect(stages.RecordDrain(ctx, incident, &v1alpha1.DrainStatus{
+	_, err := stage.Record(ctx, env.Client, incident, drainStage, &v1alpha1.IncidentStatus{Drain: &v1alpha1.DrainStatus{
 		RuleSet:   "gpu-nodes/default",
 		StartTime: ptr.To(metav1.NewTime(start)),
 		Devices:   devices,
-	}, v1alpha1.StageCondition(incident, v1alpha1.ConditionDrained, status, reason, "set by the spec"))).To(Succeed())
+	}}, v1alpha1.StageCondition(incident, v1alpha1.ConditionDrained, status, reason, "set by the spec"))
+	Expect(err).NotTo(HaveOccurred())
 }
 
 // drain records a drain that succeeded: of the whole node with no devices, else of the devices.
@@ -442,8 +460,10 @@ func reconcileOnce(ctx context.Context, r *Reconciler, name string) (reconcile.R
 }
 
 // runPass runs the steps of one pass of the stage on incident, which can be older than the Incident of the cache. It is
-// the block of Reconcile after the read of the Incident.
+// the block of Reconcile after the read of the Incident. The steps get the part of incident that the cache keeps.
 func runPass(ctx context.Context, r *Reconciler, incident *v1alpha1.Incident) (reconcile.Result, error) {
+	incident = cachedIncident(incident.DeepCopy())
+
 	proceed, err := r.checkPreconditions(ctx, incident)
 	if err != nil || !proceed {
 		return reconcile.Result{}, err

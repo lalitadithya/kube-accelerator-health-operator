@@ -14,9 +14,19 @@ import (
 	basecompatibility "k8s.io/component-base/compatibility"
 	logsapi "k8s.io/component-base/logs/api/v1"
 
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcratelimit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcserver/options"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/preflight"
 )
+
+// DefaultTokenAudience is the default audience of the tokens of the callers of the incident gRPC API. The chart has
+// the same default, and the health check client of the development environment uses it.
+const DefaultTokenAudience = "incident-service.accelerator-health.node.x-k8s.io"
+
+// defaultTokenCacheSize is the default number of the verdicts of the TokenReviews that the apiserver keeps. The
+// apiserver authenticates the callers of all the nodes, so the default is larger than the default of NVSentinel for
+// the callers of one node.
+const defaultTokenCacheSize = 16384
 
 // defaultSecurePort is the port of the API. metrics-server uses it too: the
 // firewall of some managed clusters lets the control plane reach the pods only
@@ -78,6 +88,21 @@ type ServerRunOptions struct {
 	// HistoryEnabled turns on the history: the incident service creates the
 	// IncidentReports of the incidents that change an Incident.
 	HistoryEnabled bool
+
+	// TokenAudiences are the audiences of the tokens of the callers of the
+	// incident gRPC API. A token must be for one of them.
+	TokenAudiences []string
+	// PrivilegedServiceAccounts are the service accounts that may report for
+	// each node, as <namespace>:<name>, with the token of a scheduled pod.
+	PrivilegedServiceAccounts []string
+	// TokenCacheSize is the number of the verdicts of the TokenReviews that
+	// the apiserver keeps.
+	TokenCacheSize int
+
+	// RequestLimits and StateLimits are the primary and the secondary rate
+	// limits of the reports of each replica.
+	RequestLimits grpcratelimit.RequestLimits
+	StateLimits   grpcratelimit.StateLimits
 }
 
 // MongoDB reports whether the apiserver is in the MongoDB mode: it has the file
@@ -144,6 +169,10 @@ func NewServerRunOptions() *ServerRunOptions {
 		GRPC:               options.NewSecureServingOptions(),
 		KubeAPIQPS:         20,
 		KubeAPIBurst:       30,
+		TokenAudiences:     []string{DefaultTokenAudience},
+		TokenCacheSize:     defaultTokenCacheSize,
+		RequestLimits:      grpcratelimit.DefaultRequestLimits,
+		StateLimits:        grpcratelimit.DefaultStateLimits,
 	}
 }
 
@@ -170,10 +199,47 @@ func (s *ServerRunOptions) Flags() (fss cliflag.NamedFlagSets) {
 		"The longest time of one operation on MongoDB, also of a transaction with its retries.")
 
 	s.GRPC.AddFlags(fss.FlagSet("grpc serving"))
+	s.addAuthFlags(fss.FlagSet("grpc authentication"))
+	s.addLimitFlags(fss.FlagSet("grpc rate limits"))
 	s.addKubeFlags(fss.FlagSet("kubernetes"))
 	s.addHistoryFlags(fss.FlagSet("history"))
 
 	return fss
+}
+
+// addAuthFlags adds the flags of the authentication and of the authorization of the incident gRPC API to fs.
+func (s *ServerRunOptions) addAuthFlags(fs *pflag.FlagSet) {
+	fs.StringSliceVar(&s.TokenAudiences, "grpc-token-audiences", s.TokenAudiences,
+		"The audiences of the tokens of the callers of the incident gRPC API. Each request needs the token of a service "+
+			"account in the metadata authorization, as Bearer <token>. The apiserver checks the token with a "+
+			"TokenReview, and the token must be for one of these audiences.")
+	fs.StringSliceVar(&s.PrivilegedServiceAccounts, "grpc-privileged-service-accounts", s.PrivilegedServiceAccounts,
+		"The service accounts that may report for each node, as <namespace>:<name>, for example a monitor of the "+
+			"switches of a rack. Such an account must send the token of a scheduled pod, such as a projected token: "+
+			"a token with no pod, or of a pod with no node, gets PermissionDenied. Each other caller may report only "+
+			"for the node of its pod: its token must be the token of a pod on that node.")
+	fs.IntVar(&s.TokenCacheSize, "grpc-token-cache-size", s.TokenCacheSize,
+		"The number of the verdicts of the TokenReviews that the apiserver keeps, each for 2 minutes. Set it larger "+
+			"than the number of the tokens of the callers.")
+}
+
+// addLimitFlags adds the flags of the rate limits of the incident gRPC API to fs.
+func (s *ServerRunOptions) addLimitFlags(fs *pflag.FlagSet) {
+	fs.Float64Var(&s.RequestLimits.RequestsPerMinute, "grpc-requests-per-node-per-minute",
+		s.RequestLimits.RequestsPerMinute,
+		"The primary limit: the requests of each node in a minute. A request of a node-local caller counts for the "+
+			"node of its token. A request of a privileged caller counts for each node of its batch. Over the limit, "+
+			"the reply is ResourceExhausted. Each replica has its own limits, so the limit of the cluster is up to the "+
+			"number of the replicas times the limit.")
+	fs.IntVar(&s.RequestLimits.Burst, "grpc-request-burst-per-node", s.RequestLimits.Burst,
+		"The burst of the requests of each node.")
+	fs.IntVar(&s.StateLimits.Changes, "grpc-state-changes-per-impact", s.StateLimits.Changes,
+		"The secondary limit: the state changes of each impact of a node in --grpc-state-change-window, as a token "+
+			"bucket with this burst. A report changes the state of an impact when it opens a resolved impact, or "+
+			"resolves an open impact. Each report of an impact needs a token, and the apiserver gives the token "+
+			"back when the report changes no state. Over the limit, the reply is ResourceExhausted.")
+	fs.DurationVar(&s.StateLimits.Window, "grpc-state-change-window", s.StateLimits.Window,
+		"The window of --grpc-state-changes-per-impact.")
 }
 
 // addKubeFlags adds the flags of the client of the kube-apiserver to fs.

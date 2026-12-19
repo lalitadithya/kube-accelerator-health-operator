@@ -1,7 +1,13 @@
 The apiserver is the front door of the pipeline. Its incident service serves
-the incident gRPC API in plaintext (development mode) at:
+the incident gRPC API over TLS at:
 
   apiserver.{{ .Release.Namespace }}.svc:{{ .Values.apiserver.grpcPort }}
+
+Each caller sends the token of a service account for the audience
+{{ first .Values.apiserver.grpc.tokenAudiences }}, and checks the certificate with the
+CA in the ConfigMap apiserver-ca. A caller may report only for the node of its
+pod, unless apiserver.grpc.privilegedServiceAccounts lists its account. Such a
+privileged account must send the projected token of a pod on a node.
 
 It writes the incidents of each node to the Incident of the node, which is
 named after the node:

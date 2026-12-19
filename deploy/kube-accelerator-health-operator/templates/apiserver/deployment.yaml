@@ -54,17 +54,22 @@ spec:
             - /apiserver
           args:
             - --secure-port={{ .Values.apiserver.port }}
-            {{- if .Values.apiserver.tls.secretName }}
+            # One certificate for each port: the secure port, with the API and
+            # the preflight webhook, and the gRPC port.
             - --tls-cert-file=/var/run/apiserver/tls/tls.crt
             - --tls-private-key-file=/var/run/apiserver/tls/tls.key
-            {{- else }}
-            # Development mode: the apiserver makes a self-signed certificate.
-            - --cert-dir=/var/run/apiserver/tls
-            {{- end }}
             - --shutdown-delay-duration={{ .Values.apiserver.shutdownDelaySeconds }}s
-            # Development mode: the incident gRPC API serves plaintext.
             - --grpc-port={{ .Values.apiserver.grpcPort }}
-            - --grpc-tls-insecure-development-mode
+            {{- with .Values.apiserver.grpc }}
+            - --grpc-token-audiences={{ required "apiserver.grpc.tokenAudiences needs at least one audience" (join "," .tokenAudiences) }}
+            {{- with .privilegedServiceAccounts }}
+            - --grpc-privileged-service-accounts={{ join "," . }}
+            {{- end }}
+            - --grpc-requests-per-node-per-minute={{ .rateLimits.requestsPerNodePerMinute }}
+            - --grpc-request-burst-per-node={{ .rateLimits.requestBurstPerNode | int }}
+            - --grpc-state-changes-per-impact={{ .rateLimits.stateChangesPerImpact | int }}
+            - --grpc-state-change-window={{ .rateLimits.stateChangeWindow }}
+            {{- end }}
             - --history-enabled={{ .Values.apiserver.history.enabled }}
             - --v={{ .Values.apiserver.logLevel }}
             {{- if $mongoDB }}
@@ -111,9 +116,7 @@ spec:
           volumeMounts:
             - name: tls
               mountPath: /var/run/apiserver/tls
-              {{- if .Values.apiserver.tls.secretName }}
               readOnly: true
-              {{- end }}
             {{- if $mongoDB }}
             - name: mongodb
               mountPath: /var/run/apiserver/mongodb
@@ -124,15 +127,11 @@ spec:
             {{- toYaml . | nindent 12 }}
           {{- end }}
       volumes:
-        # The server certificate: the Secret of the values, or an empty
-        # directory where the apiserver writes its self-signed certificate.
+        # The server certificate of each port: the Secret of the values. The
+        # apiserver loads it again when it changes.
         - name: tls
-          {{- if .Values.apiserver.tls.secretName }}
           secret:
-            secretName: {{ .Values.apiserver.tls.secretName }}
-          {{- else }}
-          emptyDir: {}
-          {{- end }}
+            secretName: {{ required "apiserver.tls.secretName is necessary: the Secret of the certificate of the apiserver" .Values.apiserver.tls.secretName }}
         {{- if $mongoDB }}
         # The connection string of MongoDB. It can hold credentials, so it
         # comes from a Secret, never from a flag or an environment variable.

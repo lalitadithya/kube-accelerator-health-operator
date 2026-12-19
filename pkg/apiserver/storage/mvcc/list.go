@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -40,6 +41,14 @@ type listing struct {
 
 	// paging tells that the client set a limit.
 	paging bool
+
+	// current tells that the list reads the current revision, with no continue token: the store keeps the versions
+	// that it reads. A page of a continue token keeps none. So after a list in pages, only the keys of its first page
+	// have a version. A write to another key reads in its transaction, until an event, a get or a write records the
+	// key. seen holds the keys that a list of the whole resource read, or nil for another list. Such a list can be a
+	// page of a continue token, or read an older revision.
+	current bool
+	seen    map[string]struct{}
 }
 
 // GetList implements storage.Interface. It reads the driver in pages at one revision: the current revision, or the
@@ -69,13 +78,17 @@ func (s *Store) GetList(ctx context.Context, key string, opts storage.ListOption
 		return err
 	}
 
-	l := &listing{pred: opts.Predicate, items: v, newItem: newItemFunc(listObj, v), paging: opts.Predicate.Limit > 0}
+	l := s.newListing(keyPrefix, withRev, continueKey, opts)
+	l.items, l.newItem = v, newItemFunc(listObj, v)
 	request := listRequest(keyPrefix, continueKey, withRev, opts)
+	start := request.Start
 
 	lastKey, hasMore, count, err := s.readPages(ctx, l, &request, opts.ResourceVersion)
 	if err != nil {
 		return s.listError(ctx, err, withRev, len(opts.Predicate.Continue) > 0)
 	}
+
+	s.pruneVersions(l, request.Revision, start, readEnd(request, lastKey, hasMore))
 
 	continueValue, remainingItemCount, err := storage.PrepareContinueToken(lastKey, keyPrefix, request.Revision, count,
 		hasMore, opts)
@@ -89,6 +102,36 @@ func (s *Store) GetList(ctx context.Context, key string, opts storage.ListOption
 	}
 
 	return s.versioner.UpdateList(listObj, resourceVersion(request.Revision), continueValue, remainingItemCount)
+}
+
+// newListing returns the state of a list with no items. A list with no revision and no continue token reads the
+// current revision. A list of each key of the resource also keeps the keys that it reads.
+func (s *Store) newListing(keyPrefix string, withRev int64, continueKey string, opts storage.ListOptions) *listing {
+	l := &listing{pred: opts.Predicate, paging: opts.Predicate.Limit > 0, current: withRev == 0 && continueKey == ""}
+
+	if opts.Recursive && strings.TrimSuffix(keyPrefix, "/") == strings.TrimSuffix(s.resourcePrefix, "/") {
+		l.seen = map[string]struct{}{}
+	}
+
+	return l
+}
+
+// readEnd returns the end of the keys that a list read: the end of its range, or the key after its last key when the
+// range has more keys.
+func readEnd(request RangeRequest, lastKey string, hasMore bool) string {
+	if hasMore {
+		return lastKey + "\x00"
+	}
+
+	return request.End
+}
+
+// pruneVersions removes the versions of the keys that a list of the whole resource does not have. It does that only
+// in the keys from start to end, which the list read (see versions.prune).
+func (s *Store) pruneVersions(l *listing, revision int64, start, end string) {
+	if l.seen != nil {
+		s.versions.prune(revision, l.seen, start, end)
+	}
 }
 
 // listRequest returns the request of the first page of a list. A recursive list reads the keys with the prefix, and
@@ -168,7 +211,7 @@ func (s *Store) readPage(ctx context.Context, l *listing, request *RangeRequest,
 
 // appendEntries decodes the entries of a page, and appends the objects that the predicate selects to the items. It
 // returns the key of the last entry that it read, and whether the list reached its limit before the end of the page.
-// The first entry that does not decode ends the list with its error.
+// The first entry that does not decode ends the list with a corrupt-object error (see decodeStored).
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: store.appendChunk
 func (s *Store) appendEntries(ctx context.Context, l *listing, entries []Entry) (string, bool, error) {
 	var lastKey string
@@ -196,9 +239,17 @@ func (s *Store) appendEntry(ctx context.Context, l *listing, entry *Entry) error
 		return storage.NewTimeoutError(entry.Key, "request did not complete within requested timeout")
 	}
 
+	if l.current {
+		s.versions.record(entry.Key, entry.ModRevision, entry.CreateRevision)
+	}
+
+	if l.seen != nil {
+		l.seen[entry.Key] = struct{}{}
+	}
+
 	obj, err := s.decoder.DecodeListItem(ctx, entry.Value, resourceVersion(entry.ModRevision), l.newItem)
 	if err != nil {
-		return err
+		return storage.NewCorruptObjError(entry.Key, err)
 	}
 
 	// A selector that cannot read the object does not select it.

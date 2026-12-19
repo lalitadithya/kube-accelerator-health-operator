@@ -39,7 +39,7 @@ func parse(args ...string) CompletedOptions {
 // chartFlags returns the flags of the chart for the controller, with the flags of the controller.
 func chartFlags(controller string, own ...string) []string {
 	return append([]string{"--controller=" + controller, "--metrics-bind-address=:8080",
-		"--health-probe-bind-address=:8081", lease, "--v=2"}, own...)
+		"--health-probe-bind-address=:8081", lease, "--v=2", "--concurrent-reconciles=1"}, own...)
 }
 
 var _ = Describe("The options of the controller-manager", func() {
@@ -50,6 +50,7 @@ var _ = Describe("The options of the controller-manager", func() {
 		Expect(o.MetricsBindAddress).To(Equal(":8080"))
 		Expect(o.HealthProbeBindAddress).To(Equal(":8081"))
 		Expect(o.IncidentsFromAPIServer).To(BeFalse())
+		Expect(o.ConcurrentReconciles).To(Equal(1))
 		Expect(o.LeaderElection.LeaderElect).To(BeTrue())
 		Expect(o.LeaderElection.ResourceLock).To(Equal("leases"))
 
@@ -120,6 +121,42 @@ var _ = Describe("The options of the controller-manager", func() {
 			"--test-namespace is a flag of the controller lifecycle, which this process does not run"),
 		Entry("the TTL in the node condition controller", NodeConditions, "--incident-ttl=1h",
 			"--incident-ttl is a flag of the controller ttl, which this process does not run"),
+	)
+
+	It("take the number of the concurrent passes of each controller, and refuse a number below one", func() {
+		own := map[string][]string{Lifecycle: {"--test-namespace=kube-accelerator-health-operator"}}
+
+		for _, name := range ControllerNames {
+			Expect(parse(chartFlags(name, own[name]...)...).ConcurrentReconciles).To(Equal(1), name)
+
+			for _, n := range []string{"0", "-1"} {
+				Expect(parse(chartFlags(name, append(own[name], "--concurrent-reconciles="+n)...)...).Validate()).
+					To(ConsistOf(MatchError(ContainSubstring("--concurrent-reconciles must be at least 1, got "+n))),
+						name)
+			}
+
+			if name == Quarantine || name == Lifecycle {
+				continue
+			}
+
+			completed := parse(chartFlags(name, append(own[name], "--concurrent-reconciles=8")...)...)
+			Expect(completed.Validate()).To(BeEmpty(), name)
+			Expect(completed.ConcurrentReconciles).To(Equal(8), name)
+		}
+	})
+
+	// The circuit breaker of the quarantine checks, cordons and records in separate calls, and the gang reconciler of
+	// the lifecycle controller works on single pods.
+	DescribeTable("refuse more than one concurrent pass for the controllers whose passes are not safe at the same time",
+		func(controller, message string, own ...string) {
+			Expect(parse(chartFlags(controller, append(own, "--concurrent-reconciles=2")...)...).Validate()).
+				To(ConsistOf(MatchError(ContainSubstring(message))))
+		},
+		Entry("the quarantine controller", Quarantine,
+			"--concurrent-reconciles must be 1 for the quarantine controller, got 2: its circuit breaker"),
+		Entry("the lifecycle controller", Lifecycle,
+			"--concurrent-reconciles must be 1 for the lifecycle controller, got 2: its gang reconciler",
+			"--test-namespace=kube-accelerator-health-operator"),
 	)
 
 	// The apiserver serves the preflight webhook. The lifecycle controller opens no webhook port.

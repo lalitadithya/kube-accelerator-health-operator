@@ -48,8 +48,9 @@ The demo has no remediation plugin. You do the work of the plugin with
 
 Install [Docker](https://docs.docker.com/get-docker/),
 [kind](https://kind.sigs.k8s.io/), [ctlptl](https://github.com/tilt-dev/ctlptl),
-[Tilt](https://tilt.dev/), [Helm](https://helm.sh/), and
-[kubectl](https://kubernetes.io/docs/tasks/tools/).
+[Tilt](https://tilt.dev/), [Helm](https://helm.sh/),
+[kubectl](https://kubernetes.io/docs/tasks/tools/), and
+[OpenSSL](https://www.openssl.org/), which makes the certificate of the apiserver.
 
 ### 1. Start the environment
 
@@ -204,6 +205,7 @@ The name of a report is a short hash of its body and its start time. A report th
 
 ```bash
 # Reset the demo. The deletion of an Incident ends the quarantine of its node, and deletes the requests of the Incident. Then you can do it again from step 2.
+# Each failure can change its state twice in 5 minutes. When you start again sooner, the health check client tries again every 30 seconds until the apiserver accepts its report.
 kubectl annotate node accelerator-health-worker accelerator-health-worker2 health-check-client/incident-
 kubectl delete incident accelerator-health-worker accelerator-health-worker2 --ignore-not-found
 kubectl label node accelerator-health-worker accelerator-health-worker2 example.com/pool-
@@ -222,7 +224,13 @@ make dev-env-clean
   APIs. Each Deployment of a controller runs the `controller-manager` with one
   controller.
 - [`proto/v1/incident.proto`](proto/v1/incident.proto) has the gRPC API of the
-  apiserver that health checks use to report incidents.
+  apiserver that health checks use to report incidents. The apiserver serves it
+  over TLS. Each health check sends the token of its pod, and may report only
+  for its own node, unless the chart value
+  `apiserver.grpc.privilegedServiceAccounts` lists its service account. Such a
+  privileged service account must send the projected token of a pod on a node.
+  Each replica of the apiserver allows 2 reports a minute for each node, and 2
+  changes of each failure in 5 minutes.
 - The chart value `apiserver.history.enabled` turns on the history of step 5.
   The chart default is off, and the development environment turns it on.
 - The chart value `apiserver.mongodb.enabled` keeps the `Incident` and the

@@ -9,6 +9,7 @@ import (
 	"context"
 
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -17,9 +18,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/datastore"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/revalidation/requests"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // Name is the name of the controller in the logs and the metrics, and the field manager of its writes.
@@ -27,7 +28,10 @@ const Name = "revalidation"
 
 // Reconciler reconciles the Incidents for the revalidation stage.
 type Reconciler struct {
-	store       datastore.IncidentStore
+	// client reads the Incidents from the cache of the manager, and writes the status of the stage.
+	client client.Client
+	// writes holds the replies of the last writes of the stage, for a cache that lags them.
+	writes      *stage.LastWrites
 	policies    *pipelinepolicy.Policies
 	validations *requests.Client
 	// nodes reads the Nodes from the API server. The controller keeps no Node cache, as the remediation controller: it
@@ -38,21 +42,23 @@ type Reconciler struct {
 	hasRules bool
 }
 
-// NewReconciler returns the Reconciler of the revalidation stage. It decides with the revalidation sections of
-// policies. nodes must read the Nodes from the API server.
-func NewReconciler(store datastore.IncidentStore, policies *pipelinepolicy.Policies, validations *requests.Client,
+// NewReconciler returns the Reconciler of the revalidation stage. It reads the Incidents with c, the client of the
+// manager, and writes them with c. It decides with the revalidation sections of policies. nodes must read the Nodes
+// from the API server.
+func NewReconciler(c client.Client, policies *pipelinepolicy.Policies, validations *requests.Client,
 	nodes client.Reader) *Reconciler {
-	return &Reconciler{store: store, policies: policies, validations: validations, nodes: nodes,
+	return &Reconciler{client: c, writes: stage.NewLastWrites(cachedIncident), policies: policies,
+		validations: validations, nodes: nodes,
 		hasRules: len(pipelinepolicy.Rules(policies, pipelinepolicy.Revalidation)) > 0}
 }
 
-// SetupWithManager registers the controller with mgr. The Incidents come from the source of the store, so the
-// controller works the same with every store. Each write of the status queues the next pass. A change of a
-// ValidationRequest queues the Incident that controls it. So a request in progress needs no poll.
+// SetupWithManager registers the controller with mgr. Each change of an Incident queues the Incident, so each write of
+// the status queues the next pass. A change of a ValidationRequest queues the Incident that controls it. So a request
+// in progress needs no poll.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
-		WatchesRawSource(r.store.Source()).
+		For(&v1alpha1.Incident{}).
 		Watches(&v1alpha1.ValidationRequest{}, handler.EnqueueRequestForOwner(mgr.GetScheme(), mgr.GetRESTMapper(),
 			&v1alpha1.Incident{}, handler.OnlyControllerOwner())).
 		Complete(r)
@@ -60,10 +66,16 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 // Reconcile runs one pass on the Incident of req, in the five steps of package stage.
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
-	incident, err := r.store.Get(ctx, req.Name)
-	if err != nil || incident == nil {
-		return reconcile.Result{}, err
+	incident := &v1alpha1.Incident{}
+	if err := r.client.Get(ctx, req.NamespacedName, incident); err != nil {
+		if apierrors.IsNotFound(err) {
+			r.writes.Forget(req.Name)
+		}
+
+		return reconcile.Result{}, client.IgnoreNotFound(err)
 	}
+
+	incident = r.writes.Latest(incident)
 
 	// Step 1: check the preconditions.
 	proceed, err := r.checkPreconditions(ctx, incident)
@@ -128,11 +140,23 @@ func (r *Reconciler) persistDecision(ctx context.Context, incident *v1alpha1.Inc
 		current = *condition
 	}
 
-	return r.store.RecordRevalidation(ctx, incident, decision, current)
+	return r.record(ctx, incident, decision, current)
 }
 
 // persistCondition is step 5. It records the condition with the recorded revalidation section.
 func (r *Reconciler) persistCondition(ctx context.Context, incident *v1alpha1.Incident,
 	condition metav1.Condition) error {
-	return r.store.RecordRevalidation(ctx, incident, incident.Status.Revalidation, condition)
+	return r.record(ctx, incident, incident.Status.Revalidation, condition)
+}
+
+// record applies the revalidation section and the condition Revalidated, and no other field.
+func (r *Reconciler) record(ctx context.Context, incident *v1alpha1.Incident,
+	revalidation *v1alpha1.RevalidationStatus, condition metav1.Condition) error {
+	reply, err := stage.Record(ctx, r.client, incident, Name, &v1alpha1.IncidentStatus{Revalidation: revalidation},
+		condition)
+	if err != nil {
+		return err
+	}
+
+	return r.writes.Remember(reply)
 }

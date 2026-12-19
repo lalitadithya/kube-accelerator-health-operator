@@ -26,6 +26,10 @@ type Config struct {
 
 	// StopTimeout is the longest wait for the requests in flight at shutdown.
 	StopTimeout time.Duration
+
+	// UnaryInterceptors run in order before the handler of each unary request, for example the authentication of the
+	// caller.
+	UnaryInterceptors []grpc.UnaryServerInterceptor
 }
 
 // SecureServingInfo is the bound listener of the gRPC server, and the options that secure and tune its connections.
@@ -74,8 +78,13 @@ func (c completedConfig) New() (*Server, error) {
 		return nil, errors.New("grpcserver: SecureServing.Listener is required")
 	}
 
+	options := slices.Clone(c.SecureServing.ServerOptions)
+	if len(c.UnaryInterceptors) > 0 {
+		options = append(options, grpc.ChainUnaryInterceptor(c.UnaryInterceptors...))
+	}
+
 	return &Server{
-		grpcServer:    grpc.NewServer(c.SecureServing.ServerOptions...),
+		grpcServer:    grpc.NewServer(options...),
 		secureServing: c.SecureServing,
 		background:    slices.Clone(c.SecureServing.Background),
 		stopTimeout:   c.StopTimeout,

@@ -2,7 +2,10 @@
 // ports the request handler of the deployment platform connector of
 // NVSentinel. It writes the incidents of a batch to the Incidents of their
 // nodes, and replies after the writes. With the history on, it then creates
-// the IncidentReports of the nodes whose Incident changed.
+// the IncidentReports of the nodes whose Incident changed. The interceptors of
+// the gRPC server authenticate and authorize the caller, and apply the rate
+// limits, before the service. The service keeps the tokens of the secondary
+// limits of the impacts whose state it changes.
 package incidentservice
 
 import (
@@ -24,6 +27,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcratelimit"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 )
 
@@ -76,6 +81,14 @@ func NewIncidentService(c client.Client, nodes client.Reader, history bool) *Inc
 // batch. When a write fails, the reply is Unavailable, and the plugin sends the
 // batch again. A second write of an incident does not change the Incident.
 //
+// The interceptor of the secondary limits took a token for each impact of the
+// batch. Report keeps the token of each impact whose state its write changed:
+// it opened a resolved impact, or resolved an open impact. It gives back each
+// other token, on each return path: the impacts that did not change, and all
+// the impacts of a batch that fails or writes nothing. A batch that fails
+// after the write of earlier nodes keeps the tokens of their changed impacts,
+// because those changes took place.
+//
 // With the history on, Report creates the IncidentReports at the end, after
 // the writes. A node gets reports when the write changed its Incident: the
 // reports of its incidents, in the order of the nodes and of the batch. A
@@ -87,7 +100,15 @@ func NewIncidentService(c client.Client, nodes client.Reader, history bool) *Inc
 // NVSentinel: platform-connectors/pkg/server/platform_connector_server.go: PlatformConnectorServer.handle
 // NVSentinel: platform-connectors/pkg/server/platform_connector_server.go: batchFailure
 func (s *IncidentService) Report(ctx context.Context, incidents *incidentv1.Incidents) (*emptypb.Empty, error) {
+	reservations := grpcratelimit.ReservationsFromContext(ctx)
+	defer reservations.Settle()
+
 	logger := klog.FromContext(ctx)
+	if caller := grpcauth.CallerFromContext(ctx); caller != nil {
+		logger = logger.WithValues("caller", caller.Username)
+		ctx = klog.NewContext(ctx, logger)
+	}
+
 	logger.V(4).Info("Incidents received", "count", len(incidents.GetIncidents()))
 
 	nodes, err := byNode(incidents.GetIncidents())
@@ -100,7 +121,7 @@ func (s *IncidentService) Report(ctx context.Context, incidents *incidentv1.Inci
 	// The writes follow the order of the node names, so that a batch that
 	// comes again takes the same path.
 	for _, node := range slices.Sorted(maps.Keys(nodes)) {
-		written, err := s.write(ctx, node, nodes[node])
+		written, impacts, err := s.write(ctx, node, nodes[node])
 		if err != nil {
 			// An ended request can create no report.
 			if ctx.Err() != nil {
@@ -115,6 +136,8 @@ func (s *IncidentService) Report(ctx context.Context, incidents *incidentv1.Inci
 
 		if written {
 			changed = append(changed, node)
+
+			reservations.Commit(impacts...)
 		}
 	}
 
@@ -125,34 +148,39 @@ func (s *IncidentService) Report(ctx context.Context, incidents *incidentv1.Inci
 
 // write applies the incidents of a node to the Incident with the name of the
 // node. It creates the Incident, or updates its spec, and reports whether it
-// wrote. After a conflict with another write, such as the write of another
-// replica, it reads the Incident again and applies the incidents again: the
-// result of that attempt counts. Incidents that change nothing write nothing
-// and read no Node, so a recovery creates no Incident.
+// wrote, and the keys of the impacts whose state the write changed. After a
+// conflict with another write, such as the write of another replica, it reads
+// the Incident again and applies the incidents again: the result of that
+// attempt counts. Incidents that change nothing write nothing and read no
+// Node, so a recovery creates no Incident.
 //
 // A write reads the UID of the Node first. A new Incident gets it, and so
 // does an Incident with no UID. The write fails for a Node that does not
 // exist, and for an Incident of an earlier Node with the same name. It also
 // fails when the batch opens a failure in a deleted Incident.
-func (s *IncidentService) write(ctx context.Context, node string, incidents []*incidentv1.Incident) (bool, error) {
-	var written bool
+func (s *IncidentService) write(ctx context.Context, node string, incidents []*incidentv1.Incident) (bool,
+	[]string, error) {
+	var (
+		written bool
+		impacts []string
+	)
 
 	err := retry.OnError(retry.DefaultRetry, func(err error) bool {
 		return apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err)
 	}, func() error {
 		var err error
 
-		written, err = s.writeOnce(ctx, node, incidents)
+		written, impacts, err = s.writeOnce(ctx, node, incidents)
 
 		return err
 	})
 
-	return written, err
+	return written, impacts, err
 }
 
-// writeOnce is one attempt of write. It reports whether it wrote the Incident.
+// writeOnce is one attempt of write. It reports whether it wrote the Incident, and the impacts whose state changed.
 func (s *IncidentService) writeOnce(ctx context.Context, node string, incidents []*incidentv1.Incident) (bool,
-	error) {
+	[]string, error) {
 	incident := &v1alpha1.Incident{}
 
 	err := s.client.Get(ctx, client.ObjectKey{Name: node}, incident)
@@ -161,56 +189,58 @@ func (s *IncidentService) writeOnce(ctx context.Context, node string, incidents 
 	}
 
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 
 	// A deleted Incident waits for its finalizers. A batch that opens a failure needs a new Incident, so the batch
 	// applies to an empty spec.
 	if incident.DeletionTimestamp != nil {
 		if !apply(&v1alpha1.IncidentSpec{}, node, incidents) {
-			return false, nil
+			return false, nil, nil
 		}
 
-		return false, ErrDeleted
+		return false, nil, ErrDeleted
 	}
 
+	before := incident.Spec.DeepCopy()
 	if !apply(&incident.Spec, node, incidents) {
-		return false, nil
+		return false, nil, nil
 	}
 
 	if err := s.checkNode(ctx, incident); err != nil {
-		return false, err
+		return false, nil, err
 	}
 
 	if err := s.client.Update(ctx, incident); err != nil {
-		return false, err
+		return false, nil, err
 	}
 
 	klog.FromContext(ctx).V(2).Info("Updated Incident", "incident", node, "entries", summary(&incident.Spec))
 
-	return true, nil
+	return true, changedImpacts(before, &incident.Spec, node, incidents), nil
 }
 
-// create creates the Incident of the node with the incidents and the UID of the Node, and reports whether it created
-// it. Incidents that open no failure create no Incident and read no Node.
-func (s *IncidentService) create(ctx context.Context, node string, incidents []*incidentv1.Incident) (bool, error) {
+// create creates the Incident of the node with the incidents and the UID of the Node. It reports whether it created
+// it, and the impacts that it opened. Incidents that open no failure create no Incident and read no Node.
+func (s *IncidentService) create(ctx context.Context, node string, incidents []*incidentv1.Incident) (bool, []string,
+	error) {
 	incident := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node}}
 	if !apply(&incident.Spec, node, incidents) {
-		return false, nil
+		return false, nil, nil
 	}
 
 	var err error
 	if incident.Spec.NodeUID, err = s.nodeUID(ctx, node); err != nil {
-		return false, err
+		return false, nil, err
 	}
 
 	if err := s.client.Create(ctx, incident); err != nil {
-		return false, err
+		return false, nil, err
 	}
 
 	klog.FromContext(ctx).V(2).Info("Created Incident", "incident", node, "entries", summary(&incident.Spec))
 
-	return true, nil
+	return true, changedImpacts(&v1alpha1.IncidentSpec{}, &incident.Spec, node, incidents), nil
 }
 
 // checkNode reads the UID of the Node of the Incident before an update. It sets the UID in an Incident with none. It
