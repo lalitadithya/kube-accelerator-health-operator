@@ -9,6 +9,8 @@
 package server
 
 import (
+	"time"
+
 	"fmt"
 	"net/http"
 	"sync"
@@ -86,7 +88,17 @@ type ExtraConfig struct {
 	// the client of MongoDB. The server calls it after it closes the
 	// storages. It can be nil.
 	Disconnect func()
+
+	// CountMetricPollPeriod is the period of the count of the objects of
+	// each resource, for the metric apiserver_storage_objects. Complete sets
+	// the default of the kube-apiserver, one minute, when it is zero.
+	CountMetricPollPeriod time.Duration
 }
+
+// defaultCountMetricPollPeriod is the period of the count of the objects of
+// each resource of the kube-apiserver.
+// Kubernetes: staging/src/k8s.io/apiserver/pkg/server/options/etcd.go: NewEtcdOptions
+const defaultCountMetricPollPeriod = time.Minute
 
 // RESTOptions returns the options of the generic registry of a resource of
 // the apiserver. The storage keeps the JSON of v1alpha1, under the prefix of
@@ -130,6 +142,10 @@ type CompletedConfig struct {
 func (cfg *Config) Complete() CompletedConfig {
 	if cfg.ExtraConfig.Clock == nil {
 		cfg.ExtraConfig.Clock = clock.RealClock{}
+	}
+
+	if cfg.ExtraConfig.CountMetricPollPeriod <= 0 {
+		cfg.ExtraConfig.CountMetricPollPeriod = defaultCountMetricPollPeriod
 	}
 
 	return CompletedConfig{&completedConfig{
@@ -219,8 +235,12 @@ func (c completedConfig) restStorage() (map[string]rest.Storage, error) {
 
 	useStoreFeatures()
 
-	reports, err := incidentreport.NewREST(Scheme, RESTOptions(incidentreport.Resource, c.ExtraConfig.Storage),
-		c.ExtraConfig.Clock)
+	// The generic registry counts the objects of each resource for apiserver_storage_objects, as in the
+	// kube-apiserver.
+	reportOptions := RESTOptions(incidentreport.Resource, c.ExtraConfig.Storage)
+	reportOptions.CountMetricPollPeriod = c.ExtraConfig.CountMetricPollPeriod
+
+	reports, err := incidentreport.NewREST(Scheme, reportOptions, c.ExtraConfig.Clock)
 	if err != nil {
 		return nil, err
 	}
@@ -229,6 +249,7 @@ func (c completedConfig) restStorage() (map[string]rest.Storage, error) {
 	// finalizer of the garbage collector.
 	options := RESTOptions(incident.Resource, mvcc.WithWatchCache(c.ExtraConfig.Storage))
 	options.EnableGarbageCollection = true
+	options.CountMetricPollPeriod = c.ExtraConfig.CountMetricPollPeriod
 
 	incidents, status, err := incident.NewREST(Scheme, options)
 	if err != nil {

@@ -37,14 +37,36 @@ helm_resource(
     ],
 )
 
+# build_value returns the value of the environment variable name when it is
+# set. Else it returns the output of the git command. A source tree with no
+# .git, such as a git archive, needs the variable. When neither gives a value,
+# Tilt stops with an error: an image gets no default version or commit.
+def build_value(name, command):
+    value = os.getenv(name, '')
+    if value:
+        return value
+    value = str(local(command + ' 2>/dev/null || true', quiet=True)).strip()
+    if not value:
+        fail('Set the environment variable %s, or start Tilt in a git repository with a commit: "%s" gave no value.'
+             % (name, command))
+    return value
+
 # The image of a release has the apiserver and the controller-manager, which
 # runs each controller. Tilt builds it with the Dockerfile at the root of the
 # repository. Tilt pushes the image to the registry of the cluster, and sets it
-# as the image of the chart.
+# as the image of the chart. The build arguments give the version, the git
+# commit and the build date to the start line of each log. The environment
+# variables VERSION and GIT_COMMIT set the version and the commit, else git
+# gives them (see build_value).
 docker_build(
     'kube-accelerator-health-operator',
     '.',
     only=['Dockerfile', 'go.mod', 'go.sum', 'api', 'cmd', 'pkg', 'proto'],
+    build_args={
+        'VERSION': build_value('VERSION', 'git describe --tags --always --dirty'),
+        'GIT_COMMIT': build_value('GIT_COMMIT', 'git rev-parse HEAD'),
+        'BUILD_DATE': str(local('date -u +%Y-%m-%dT%H:%M:%SZ', quiet=True)).strip(),
+    },
 )
 
 # INCIDENTS_STORAGE selects where the Incidents and the IncidentReports live:
@@ -84,6 +106,17 @@ if e2e:
         'apiserver.grpc.secondaryRateLimit.enabled=false',
         'apiserver.panicOnCacheInconsistency=true',
     ]
+
+    # The tests read the trace of a report in Jaeger. Each Report call starts
+    # a trace, and the apiserver and the controllers send their spans to
+    # Jaeger.
+    chart_values += [
+        'tracing.enabled=true',
+        'tracing.endpoint=jaeger.%s.svc:4317' % namespace,
+        'tracing.samplingRatePerMillion=1000000',
+    ]
+    k8s_yaml('test/e2e/framework/jaeger/jaeger.yaml')
+    k8s_resource('jaeger', resource_deps=['namespace'])
     k8s_yaml(blob('''
 apiVersion: v1
 kind: ServiceAccount
@@ -167,6 +200,18 @@ k8s_resource(
 # Each object of the chart must be in a Tilt resource that depends on the
 # namespace and the CRDs. Otherwise Tilt puts the object in a resource of its
 # own, with no dependency, and the apply can fail before the namespace exists.
+# The RBAC of the metrics: the reviews of the scrapes of the controllers, and
+# the ClusterRole of the readers of /metrics.
+k8s_resource(
+    new_name='metrics',
+    objects=[
+        '%s-metrics-auth:clusterrole' % namespace,
+        '%s-metrics-auth:clusterrolebinding' % namespace,
+        '%s-metrics-reader:clusterrole' % namespace,
+    ],
+    resource_deps=['namespace'],
+)
+
 # The quarantine controller, with its RBAC.
 k8s_resource(
     'quarantine',
@@ -267,7 +312,7 @@ k8s_resource(
 # in kube-system, with the authentication configuration of the cluster. Tilt
 # groups the Service with the Deployment, and forwards the incident gRPC API of
 # one replica to localhost:50051. In the mode mongodb, it waits for the replica
-# set of MongoDB.
+# set of MongoDB. With E2E=1, it has the tracing configuration of the chart.
 k8s_resource(
     'apiserver',
     port_forwards='50051:50051',
@@ -283,7 +328,8 @@ k8s_resource(
         'apiserver-circuit-breakers:rolebinding',
         'apiserver-tls:secret',
         'apiserver-ca:configmap',
-    ] + (['v1alpha1.api.accelerator-health.node.x-k8s.io:apiservice'] if incidents_storage == 'mongodb' else []),
+    ] + (['v1alpha1.api.accelerator-health.node.x-k8s.io:apiservice'] if incidents_storage == 'mongodb' else []) +
+    (['tracing:configmap'] if e2e else []),
     resource_deps=['namespace', 'crds'] + (['mongodb-init'] if incidents_storage == 'mongodb' else []),
 )
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -13,6 +14,8 @@ import (
 	"k8s.io/apimachinery/pkg/conversion"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apiserver/pkg/storage"
+	etcd3metrics "k8s.io/apiserver/pkg/storage/etcd3/metrics"
+	storagemetrics "k8s.io/apiserver/pkg/storage/metrics"
 )
 
 // maxLimit is the largest page that GetList reads from the driver when a selector drops objects. A larger limit of a
@@ -49,6 +52,10 @@ type listing struct {
 	// page of a continue token, or read an older revision.
 	current bool
 	seen    map[string]struct{}
+
+	// fetched counts the entries that the list read from the driver, and evaluated the entries that decoded, for the
+	// list metrics of k8s.io/apiserver.
+	fetched, evaluated int
 }
 
 // GetList implements storage.Interface. It reads the driver in pages at one revision: the current revision, or the
@@ -82,6 +89,13 @@ func (s *Store) GetList(ctx context.Context, key string, opts storage.ListOption
 	l.items, l.newItem = v, newItemFunc(listObj, v)
 	request := listRequest(keyPrefix, continueKey, withRev, opts)
 	start := request.Start
+
+	// The list metrics of k8s.io/apiserver, as the etcd3 store records them.
+	startTime := time.Now()
+	defer func() {
+		etcd3metrics.RecordListLatency(s.groupResource, false, startTime)
+		storagemetrics.RecordStorageListMetrics(s.groupResource, s.backend, "", l.fetched, l.evaluated, v.Len())
+	}()
 
 	lastKey, hasMore, count, err := s.readPages(ctx, l, &request, opts.ResourceVersion)
 	if err != nil {
@@ -247,10 +261,16 @@ func (s *Store) appendEntry(ctx context.Context, l *listing, entry *Entry) error
 		l.seen[entry.Key] = struct{}{}
 	}
 
+	l.fetched++
+
 	obj, err := s.decoder.DecodeListItem(ctx, entry.Value, resourceVersion(entry.ModRevision), l.newItem)
 	if err != nil {
+		etcd3metrics.RecordDecodeError(s.groupResource)
+
 		return storage.NewCorruptObjError(entry.Key, err)
 	}
+
+	l.evaluated++
 
 	// A selector that cannot read the object does not select it.
 	if matched, err := l.pred.Matches(obj); err == nil && matched {

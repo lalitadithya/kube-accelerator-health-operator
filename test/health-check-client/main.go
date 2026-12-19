@@ -33,7 +33,11 @@
 //	kubectl annotate node accelerator-health-worker --overwrite health-check-client/incident='{
 //	  "reason": "GpuTemperatureHigh", "status": "INFO"}'
 //	kubectl annotate node accelerator-health-worker --overwrite health-check-client/incident='{
-//	  "reason": "DeviceFellOffBus", "status": "CRITICAL", "dryRun": true}'
+//	  "reason": "DeviceFellOffBus", "status": "CRITICAL", "dryRun": true,
+//	  "recoveryLadder": [{"scope": "NODE", "suggestedAction": "REBOOT"}]}'
+//
+// The apiserver refuses a CRITICAL or WARNING incident with no recovery step
+// that has an action. Report an incident that needs no remediation as INFO.
 package main
 
 import (

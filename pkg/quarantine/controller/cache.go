@@ -36,6 +36,7 @@ func CacheOptions(keys nodecache.Keys) cache.Options {
 
 // cachedIncident returns the part of incident that the stage reads. Each cache keeps the part of stage.CachedIncident.
 // The stage also reads:
+//   - the creation time, for the metrics of the recovery at the release;
 //   - its own finalizer;
 //   - the failures of the spec: a rule of a policy can read each field of a failure;
 //   - the quarantine section, its own section of the status.
@@ -44,6 +45,7 @@ func CacheOptions(keys nodecache.Keys) cache.Options {
 // the revalidation stage only through the condition Revalidated.
 func cachedIncident(incident *v1alpha1.Incident) *v1alpha1.Incident {
 	kept := stage.CachedIncident(incident)
+	kept.CreationTimestamp = incident.CreationTimestamp
 	kept.Finalizers = stage.OwnFinalizer(incident.Finalizers, v1alpha1.QuarantineFinalizer)
 	kept.Spec.Incidents = incident.Spec.Incidents
 	kept.Status.Quarantine = incident.Status.Quarantine

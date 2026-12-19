@@ -72,16 +72,3 @@ func ConditionReason(conditions []metav1.Condition, conditionType string) string
 
 	return ""
 }
-
-// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.fullyDrainedInSession
-
-// FullDrain reports whether the drain of the Incident with status moved the pods of the whole node. Then the reason of
-// Drained is Succeeded, and the drain has no device. A partial or stopped drain, or a drain that did not end, is not a
-// full drain. The core validates a node only after a full drain.
-func FullDrain(status *IncidentStatus) bool {
-	if ConditionReason(status.Conditions, ConditionDrained) != ReasonSucceeded {
-		return false
-	}
-
-	return status.Drain == nil || len(status.Drain.Devices) == 0
-}

@@ -46,6 +46,9 @@ var pipelineControllers = []string{framework.Quarantine, framework.Drainer, fram
 // node or of a device, as `basic-matching-configmap.yaml` of NVSentinel. The drain rule evicts the pods of the
 // workloads of the specs, as `nd-all-modes.yaml`. The remediation rule remediates the same failures, as the
 // configuration of fault-remediation that Tilt deploys.
+//
+// The revalidation rule names no test, so the quarantine stage releases the node after the remediation and the end of
+// the failures.
 func pipelinePolicies() []client.Object {
 	failed := v1alpha1.Rule{Kind: v1alpha1.RuleKindIncident, Expression: "incident.type in ['NodeFailed', 'DeviceFailed']"}
 
@@ -74,6 +77,11 @@ func pipelinePolicies() []client.Object {
 				Match:       v1alpha1.Match{All: []v1alpha1.Rule{failed}},
 				Remediation: &v1alpha1.RemediationSection{Enabled: true},
 			},
+			{
+				Name:         "release",
+				Match:        v1alpha1.Match{All: []v1alpha1.Rule{failed}},
+				Revalidation: &v1alpha1.RevalidationSection{Enabled: true},
+			},
 		}},
 	}}
 }
@@ -81,9 +89,6 @@ func pipelinePolicies() []client.Object {
 // stopLabel is the node label that the stop rule of [stopPolicy] matches, as the label
 // e2e.nvsentinel.nvidia.com/remediation-stop of `fr-stop-rule-set.toml` of NVSentinel.
 const stopLabel = framework.TestLabelPrefix + "remediation-stop"
-
-// stopRuleSet is the name of the rule of [stopPolicy].
-var stopRuleSet = v1alpha1.RuleSetName(policyName+"-stop", "remediation-stop")
 
 // stopPolicy returns the PipelinePolicy of `fr-stop-rule-set.toml` of NVSentinel. Its rule turns the remediation off
 // for each node with [stopLabel]. Its priority is higher than the priority of the default rule of the suite.

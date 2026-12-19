@@ -10,7 +10,6 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -68,7 +67,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&v1alpha1.Incident{}).
 		Watches(&v1alpha1.RemediationRequest{}, handler.EnqueueRequestForOwner(mgr.GetScheme(), mgr.GetRESTMapper(),
 			&v1alpha1.Incident{}, handler.OnlyControllerOwner())).
-		Complete(r)
+		Complete(stage.Traced[v1alpha1.Incident](Name, mgr.GetCache(), r))
 }
 
 // Reconcile runs one pass on the Incident of req, in the five steps of package stage.
@@ -97,48 +96,44 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, err
 	}
 
-	// Step 3: persist the decision when it changed. The write ends the pass, and its event queues the next pass.
-	if !equality.Semantic.DeepEqual(decision, incident.Status.Remediation) {
+	// Step 3: persist the decision when it changed. The write ends the pass, and its event queues the next pass. A
+	// decision that cannot go on ends the pass with its failure, also with no write.
+	if decisionChanged(incident, decision) || decision.failure != nil {
 		return reconcile.Result{}, r.persistDecision(ctx, incident, decision)
 	}
 
-	// Step 4: execute the decision.
+	// Step 4: execute the decision as it is. A step that fails returns no condition.
 	condition, requeueAfter, err := r.execute(ctx, incident, decision)
-	if err != nil {
-		return reconcile.Result{}, err
-	}
 
-	// Step 5: persist the condition when it changed.
-	if conditionChanged(incident, condition) {
+	// Step 5: persist the condition when it changed, or when it has an older generation. The pass then returns the
+	// error of step 4, and the rate limiter runs it again.
+	if stage.ConditionChanged(incident, condition) {
 		if err := r.persistCondition(ctx, incident, condition); err != nil {
 			return reconcile.Result{}, err
 		}
 	}
 
-	return reconcile.Result{RequeueAfter: requeueAfter}, nil
+	return reconcile.Result{RequeueAfter: requeueAfter}, err
 }
 
-// conditionChanged reports whether condition differs from the current condition of its type: in its status, its
-// reason or its message. A condition with no type changes nothing. A function of its own keeps Reconcile under the
-// complexity limit of the linter.
-func conditionChanged(incident *v1alpha1.Incident, condition metav1.Condition) bool {
-	current := meta.FindStatusCondition(incident.Status.Conditions, condition.Type)
-
-	return condition.Type != "" && (current == nil || current.Status != condition.Status ||
-		current.Reason != condition.Reason || current.Message != condition.Message)
+// decisionChanged reports whether step 3 records the decision: its remediation section differs from the recorded one,
+// or its condition changed. A function of its own keeps Reconcile under the complexity limit of the linter.
+func decisionChanged(incident *v1alpha1.Incident, d decision) bool {
+	return !equality.Semantic.DeepEqual(d.remediation, incident.Status.Remediation) ||
+		stage.ConditionChanged(incident, d.condition)
 }
 
-// persistDecision is step 3. It records the decision with the current condition Remediated: an apply that leaves out
-// the condition removes it.
+// persistDecision is step 3. It records the remediation section of the decision with the condition of the decision,
+// when either changed. Then it returns the failure of a decision that cannot go on, so the pass fails.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.recordRemediation
-func (r *Reconciler) persistDecision(ctx context.Context, incident *v1alpha1.Incident,
-	decision *v1alpha1.RemediationStatus) error {
-	var current metav1.Condition
-	if condition := meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionRemediated); condition != nil {
-		current = *condition
+func (r *Reconciler) persistDecision(ctx context.Context, incident *v1alpha1.Incident, d decision) error {
+	if decisionChanged(incident, d) {
+		if err := r.record(ctx, incident, d.remediation, d.condition); err != nil {
+			return err
+		}
 	}
 
-	return r.record(ctx, incident, decision, current)
+	return d.failure
 }
 
 // persistCondition is step 5. It records the condition with the recorded remediation section.

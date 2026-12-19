@@ -31,8 +31,11 @@ spec:
           stage decides. The `enabled` field of its section turns the stage on or off.
           A rule with no section of a stage lets the next rule decide for that stage.
           For equal priorities, the first rule wins, in the order of the policy names
-          and of the rules in each policy. When no rule decides, the stage does
-          nothing, and records the reason Stopped.
+          and of the rules in each policy.
+
+          When no rule decides, or the section has `enabled: false`, the stage writes
+          nothing. The pipeline then stops at that stage for the Incident, until a
+          new report changes the Incident.
 
           The rules and the circuit breakers of all the PipelinePolicies apply
           together. Each controller reads the PipelinePolicies only when it starts. A
@@ -255,8 +258,8 @@ spec:
                         enabled:
                           description: |-
                             Enabled is true when the stage drains the node. It is false when the
-                            rule stops the drain. The core then does not remediate the node, and
-                            the node stays quarantined.
+                            rule stops the pipeline at the drain. The core then does not remediate
+                            the node, and the node stays quarantined.
                           type: boolean
                         onlyPodRequestingDevices:
                           description: |-
@@ -581,10 +584,10 @@ spec:
                         enabled:
                           description: |-
                             Enabled is true when the stage remediates the node. It is false when
-                            the rule stops the remediation, for example to keep a node for an
-                            investigation. The core then creates no RemediationRequest. The node
-                            stays quarantined until its Incident is resolved, or until someone
-                            deletes the Incident.
+                            the rule stops the pipeline at the remediation, for example to keep a
+                            node for an investigation. The core then creates no RemediationRequest.
+                            The node stays quarantined until a new report changes the Incident, or
+                            until someone deletes the Incident.
                           type: boolean
                         parameters:
                           additionalProperties:
@@ -608,7 +611,7 @@ spec:
                         enabled:
                           description: |-
                             Enabled is true when the stage validates the node. It is false when the
-                            rule releases the node with no validation.
+                            rule stops the pipeline at the validation: the node is not released.
                           type: boolean
                         tests:
                           description: |-
@@ -635,9 +638,8 @@ spec:
                       - enabled
                       type: object
                       x-kubernetes-validations:
-                      - message: an enabled revalidation names at least one test,
-                          and a disabled revalidation names none
-                        rule: self.enabled == has(self.tests)
+                      - message: a disabled revalidation names no test
+                        rule: self.enabled || !has(self.tests)
                   required:
                   - match
                   - name

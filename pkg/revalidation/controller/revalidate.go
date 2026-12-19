@@ -19,63 +19,81 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// decideRevalidation is step 2 after the failures are resolved. A decided ValidationRequest keeps its section. A node
-// with no test, or with no full drain, gets no validation: the decision has no request, and step 4 gives Stopped. Then
-// the quarantine stage releases the node. Else the decision is the request with the tests that the stage kept, its
-// name and the time of the decision.
+// decideRevalidation is step 2. Step 1 lets it decide only after the resolution of the failures, when the
+// remediation is done for the generation. A revalidation that ended keeps its condition, which gets the new
+// generation: the stages run only the first step of the recovery ladder yet. A revalidation in progress follows its
+// ValidationRequest (see decideRequest).
+//
+// Else the rule that decides on all the failures of the spec gives the policy. When no rule with a revalidation
+// section matches, or the rule turns the revalidation off, the stage writes nothing: the node is not released. With a
+// rule that turns it on, the condition Remediated decides:
+//   - Succeeded: the node gets the tests of the rule, in one ValidationRequest that the next pass creates. A rule that
+//     names no test passes the node at once: Succeeded, with no request.
+//   - Skipped: Skipped. A validation follows only a remediation that succeeded.
+//   - Failed: Failed. The node gets no validation, and the quarantine holds it.
+//
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.triggerValidationOnUnquarantine
 // NVSentinel: fault-quarantine/pkg/validation/validation.go: ValidationClient.FetchValidationTestsFromQuarantineSession
-func decideRevalidation(incident *v1alpha1.Incident) *v1alpha1.RevalidationStatus {
+func (r *Reconciler) decideRevalidation(ctx context.Context, incident *v1alpha1.Incident) (decision, error) {
 	current := incident.Status.Revalidation
-	if current == nil || current.Request != "" || len(current.Tests) == 0 || !v1alpha1.FullDrain(&incident.Status) {
-		return current
+	condition := stage.CurrentCondition(incident, v1alpha1.ConditionRevalidated)
+
+	switch {
+	case condition.Type != "" && condition.Reason != v1alpha1.ReasonInProgress:
+		return decision{revalidation: current, condition: condition}, nil
+	case current != nil && current.Request != "":
+		return r.decideRequest(ctx, incident, current)
 	}
 
-	revalidation := current.DeepCopy()
+	rule, on, err := r.decideRule(ctx, incident)
+	if err != nil || !on {
+		return decision{}, err
+	}
+
+	switch v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionRemediated) {
+	case v1alpha1.ReasonSkipped:
+		return decision{condition: revalidatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonSkipped,
+			"The failures of the node were resolved before their repair: the node gets no validation")}, nil
+	case v1alpha1.ReasonFailed:
+		return decision{condition: revalidatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonFailed,
+			"The remediation of the node failed: it gets no validation, and the quarantine holds it")}, nil
+	}
+
+	revalidation := &v1alpha1.RevalidationStatus{RuleSet: rule.Name, Tests: testNames(rule),
+		ObservedGeneration: incident.Generation}
+	if len(revalidation.Tests) == 0 {
+		message := "The rule " + rule.Name + " names no test: the node passes with no validation"
+
+		return decision{revalidation: revalidation, condition: revalidatedCondition(incident, metav1.ConditionTrue,
+			v1alpha1.ReasonSucceeded, message)}, nil
+	}
+
 	revalidation.Request = stage.RequestName(incident.Name)
 	revalidation.StartTime = new(metav1.Now())
-	revalidation.ObservedGeneration = incident.Generation
 
-	return revalidation
+	return decision{revalidation: revalidation, condition: running(incident, revalidation)}, nil
 }
 
-// execute is step 4. After the resolution of the failures, it creates the ValidationRequest of a new decision, and it
-// follows the request of a revalidation in progress. It returns the condition Revalidated, or Stopped for a decision
-// with no request. While a failure is open, it does nothing.
+// remediationDone reports whether the remediation of the node is done for the generation: the condition Remediated is
+// Succeeded, Skipped or Failed. Step 1 checks that the condition has the generation of the Incident.
+func remediationDone(incident *v1alpha1.Incident) bool {
+	switch v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionRemediated) {
+	case v1alpha1.ReasonSucceeded, v1alpha1.ReasonSkipped, v1alpha1.ReasonFailed:
+		return true
+	default:
+		return false
+	}
+}
+
+// execute is step 4. It applies the decision as it is. A decision to create creates the ValidationRequest of the
+// revalidation in progress, and returns InProgress. A decision that creates nothing returns its condition.
 func (r *Reconciler) execute(ctx context.Context, incident *v1alpha1.Incident,
-	decision *v1alpha1.RevalidationStatus) (metav1.Condition, time.Duration, error) {
-	if !v1alpha1.IncidentResolved(&incident.Spec) {
-		return metav1.Condition{}, 0, nil
+	d decision) (metav1.Condition, time.Duration, error) {
+	if !d.create {
+		return d.condition, 0, nil
 	}
 
-	switch {
-	case decision == nil || decision.Request == "":
-		return revalidatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonStopped, stopMessage(incident)), 0,
-			nil
-	case v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionRevalidated) == v1alpha1.ReasonInProgress:
-		return r.advanceRevalidation(ctx, incident, decision)
-	default:
-		// The decision is new: the stage has no condition.
-		return r.createValidationRequestIfRequested(ctx, incident, decision)
-	}
-}
-
-// stopMessage says why the node gets no validation: no rule with a revalidation section matched, the rule turns the
-// revalidation off, or the drain did not move the pods of the whole node.
-func stopMessage(incident *v1alpha1.Incident) string {
-	revalidation, drain := incident.Status.Revalidation, incident.Status.Drain
-
-	switch {
-	case revalidation == nil:
-		return "No rule of the PipelinePolicies with a revalidation section matched a failure of the quarantine: the " +
-			"node gets no validation"
-	case len(revalidation.Tests) == 0:
-		return "The rule " + revalidation.RuleSet + " turns the revalidation off: the node gets no validation"
-	case drain != nil && len(drain.Devices) > 0:
-		return "The drain moved only the pods of " + stage.DeviceNames(drain.Devices) + ": the node gets no validation"
-	default:
-		return "The drain of the node did not complete: it gets no validation"
-	}
+	return r.createValidationRequestIfRequested(ctx, incident, d.revalidation)
 }
 
 // createValidationRequestIfRequested creates the ValidationRequest of the decision, with the tests that the stage
@@ -93,33 +111,38 @@ func (r *Reconciler) createValidationRequestIfRequested(ctx context.Context, inc
 	klog.FromContext(ctx).Info("Created ValidationRequest", "node", incident.Name, "request", request.Name,
 		"tests", decision.Tests)
 
-	return revalidatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonInProgress,
-		fmt.Sprintf("Waiting for the ValidationRequest %s to run %s on the node", request.Name,
-			strings.Join(decision.Tests, ", "))), 0, nil
+	return running(incident, decision), 0, nil
 }
 
-// advanceRevalidation reads the ValidationRequest of a revalidation in progress, and returns its end. A request that
-// is gone runs again: the stage creates it again with the same tests. The lifecycle-manager removes a deleted request
-// from the validation session of the node instead. After a failure, the design document tries the next step of the
-// recovery ladder, which the stages do not do yet.
+// running returns the condition Revalidated InProgress of the ValidationRequest of revalidation.
+func running(incident *v1alpha1.Incident, revalidation *v1alpha1.RevalidationStatus) metav1.Condition {
+	return revalidatedCondition(incident, metav1.ConditionFalse, v1alpha1.ReasonInProgress,
+		fmt.Sprintf("Waiting for the ValidationRequest %s to run %s on the node", revalidation.Request,
+			strings.Join(revalidation.Tests, ", ")))
+}
+
+// decideRequest reads the ValidationRequest of a revalidation in progress, and returns the decision with its condition:
+// InProgress while the request runs, then its end. A request that is gone runs again: step 4 creates it again with
+// the same tests. The lifecycle-manager removes a deleted request from the validation session of the node instead.
+// After a failure, the design document tries the next step of the recovery ladder, which the stages do not do yet.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.advanceRunning
-func (r *Reconciler) advanceRevalidation(ctx context.Context, incident *v1alpha1.Incident,
-	current *v1alpha1.RevalidationStatus) (metav1.Condition, time.Duration, error) {
+func (r *Reconciler) decideRequest(ctx context.Context, incident *v1alpha1.Incident,
+	current *v1alpha1.RevalidationStatus) (decision, error) {
 	state, message, err := r.validations.State(ctx, incident, current.Request)
 	if err != nil {
-		return metav1.Condition{}, 0, err
+		return decision{}, err
 	}
 
 	var revalidated metav1.Condition
 
 	switch state {
 	case requests.StateInProgress:
-		return metav1.Condition{}, 0, nil
+		return decision{revalidation: current, condition: running(incident, current)}, nil
 	case requests.StateNotFound:
 		klog.FromContext(ctx).Info("The ValidationRequest of the revalidation in progress is gone: the stage "+
 			"creates it again", "node", incident.Name, "request", current.Request)
 
-		return r.createValidationRequestIfRequested(ctx, incident, current)
+		return decision{revalidation: current, create: true}, nil
 	case requests.StateSucceeded:
 		revalidated = revalidatedCondition(incident, metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
 			fmt.Sprintf("The node passed %s in the ValidationRequest %s", strings.Join(current.Tests, ", "),
@@ -131,7 +154,7 @@ func (r *Reconciler) advanceRevalidation(ctx context.Context, incident *v1alpha1
 	klog.FromContext(ctx).V(2).Info("The ValidationRequest of a revalidation ended", "node", incident.Name,
 		"request", current.Request, "requestState", state, "reason", revalidated.Reason)
 
-	return revalidated, 0, nil
+	return decision{revalidation: current, condition: revalidated}, nil
 }
 
 // revalidatedCondition returns the condition Revalidated of the Incident.

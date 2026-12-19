@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"golang.org/x/time/rate"
+	"k8s.io/component-base/metrics"
 )
 
 // buckets keeps a token bucket for each key. It drops the bucket of a key with no use for the time that fills an empty
@@ -22,6 +23,8 @@ type buckets struct {
 	burst int
 	// idle is the time that fills an empty bucket.
 	idle time.Duration
+	// size is the gauge of the number of the buckets.
+	size metrics.GaugeMetric
 
 	mu        sync.Mutex
 	entries   map[string]*bucket
@@ -34,12 +37,13 @@ type bucket struct {
 	last    time.Time
 }
 
-// newBuckets returns the buckets of limit tokens a second, with a burst.
-func newBuckets(limit rate.Limit, burst int) *buckets {
+// newBuckets returns the buckets of limit tokens a second, with a burst. The gauge size gets their number.
+func newBuckets(limit rate.Limit, burst int, size metrics.GaugeMetric) *buckets {
 	return &buckets{
 		limit:   limit,
 		burst:   burst,
 		idle:    time.Duration(float64(burst) / float64(limit) * float64(time.Second)),
+		size:    size,
 		entries: make(map[string]*bucket),
 	}
 }
@@ -60,6 +64,7 @@ func (b *buckets) reserve(now time.Time, keys []string) ([]*rate.Reservation, st
 		if !ok {
 			entry = &bucket{limiter: rate.NewLimiter(b.limit, b.burst)}
 			b.entries[key] = entry
+			b.size.Set(float64(len(b.entries)))
 		}
 
 		entry.last = now
@@ -93,5 +98,6 @@ func (b *buckets) sweep(now time.Time) {
 		}
 	}
 
+	b.size.Set(float64(len(b.entries)))
 	b.lastSweep = now
 }

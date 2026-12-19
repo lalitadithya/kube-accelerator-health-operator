@@ -10,7 +10,11 @@ import (
 	"slices"
 	"time"
 
+	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
+
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 // defaultStopTimeout is the longest wait for the requests in flight at shutdown, so that one client that does not
@@ -28,8 +32,11 @@ type Config struct {
 	StopTimeout time.Duration
 
 	// UnaryInterceptors run in order before the handler of each unary request, for example the authentication of the
-	// caller.
+	// caller. The metrics and the log of the calls run before them.
 	UnaryInterceptors []grpc.UnaryServerInterceptor
+
+	// TracerProvider starts the span of each call, before the interceptors. Nil starts no span.
+	TracerProvider trace.TracerProvider
 }
 
 // SecureServingInfo is the bound listener of the gRPC server, and the options that secure and tune its connections.
@@ -78,9 +85,22 @@ func (c completedConfig) New() (*Server, error) {
 		return nil, errors.New("grpcserver: SecureServing.Listener is required")
 	}
 
-	options := slices.Clone(c.SecureServing.ServerOptions)
-	if len(c.UnaryInterceptors) > 0 {
-		options = append(options, grpc.ChainUnaryInterceptor(c.UnaryInterceptors...))
+	RegisterMetrics()
+
+	// The metrics and the log of the calls are first. Thus they also count and log a call that an interceptor refuses,
+	// with its gRPC code.
+	interceptors := append([]grpc.UnaryServerInterceptor{serverMetrics.UnaryServerInterceptor(), logCalls},
+		c.UnaryInterceptors...)
+	options := append(slices.Clone(c.SecureServing.ServerOptions), grpc.ChainUnaryInterceptor(interceptors...),
+		grpc.StatsHandler(connectionStats{}))
+
+	// gRPC calls a stats handler before the interceptors, so the span of a call also covers a refusal, with its gRPC
+	// code. The endpoint is public: the span of a call starts a new trace, and the context that a caller sends is only
+	// a link. Thus a caller cannot choose the trace, or make the apiserver record it.
+	if c.TracerProvider != nil {
+		options = append(options, grpc.StatsHandler(otelgrpc.NewServerHandler(
+			otelgrpc.WithTracerProvider(c.TracerProvider), otelgrpc.WithPropagators(tracing.Propagator()),
+			otelgrpc.WithPublicEndpoint())))
 	}
 
 	return &Server{

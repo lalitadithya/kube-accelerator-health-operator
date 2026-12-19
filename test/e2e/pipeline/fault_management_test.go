@@ -8,6 +8,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -74,8 +75,10 @@ var _ = Describe("A node that someone deletes during its drain", Ordered, func()
 })
 
 // NVSentinel: fault_management_test.go: TestNodeRecoveryDuringDrain
-// After the release, the TTL controller deletes the Incident. The specs after the release read the last
-// version of the Incident from the record of its states.
+// The prototype differs on purpose: the end of the failure does not stop the drain. The drain runs to its end. The
+// failure ended before the remediation, so the remediation and the validation are Skipped, and the quarantine stage
+// releases the node. After the release, the TTL controller deletes the Incident. The specs after the release read the
+// last version of the Incident from the record of its states.
 var _ = Describe("A node whose failure ends during its drain", Ordered, func() {
 	var (
 		node, namespace string
@@ -118,28 +121,39 @@ var _ = Describe("A node whose failure ends during its drain", Ordered, func() {
 		f.Report(ctx, gpuFailure(node, gpu0, reboot).Resolved())
 	})
 
-	// NVSentinel: fault_management_test.go: TestNodeRecoveryDuringDrain: node gets uncordoned after healthy event
-	It("releases the node, and deletes the Incident", func(ctx SpecContext) {
-		waitForCordon(ctx, node, false)
-
-		released = states.WaitForDeletion(ctx)
-		Expect(v1alpha1.ConditionReason(released.Status.Conditions, v1alpha1.ConditionQuarantined)).To(
-			Equal(v1alpha1.ReasonUnquarantined))
-	})
-
 	// NVSentinel: fault_management_test.go: TestNodeRecoveryDuringDrain: pods remain after drain abort
-	It("leaves the pods on the node", func(ctx SpecContext) {
-		f.ConsistentlyPodsExist(ctx, namespace, pods)
+	// The drain goes on after the end of the failure: it deletes the pods after the timeout, and ends.
+	It("goes on with the drain, and deletes the pods after the timeout", func(ctx SpecContext) {
+		f.WaitForPodsDeleted(ctx, namespace, pods)
+		Expect(time.Now()).To(BeTemporally(">=", start.Add(deleteAfterTimeout)))
 	})
+
+	// NVSentinel: fault_management_test.go: TestNodeRecoveryDuringDrain: node gets uncordoned after healthy event
+	// The failure ended before the remediation: Remediated is Skipped, and Revalidated is Skipped. The node gets no
+	// RemediationRequest and no test, and the quarantine stage releases it.
+	It("skips the remediation and the validation, then releases the node, and deletes the Incident",
+		func(ctx SpecContext) {
+			released = states.WaitForDeletion(ctx)
+			waitForCordon(ctx, node, false)
+
+			Expect(v1alpha1.ConditionReason(released.Status.Conditions, v1alpha1.ConditionRemediated)).To(
+				Equal(v1alpha1.ReasonSkipped))
+			Expect(v1alpha1.ConditionReason(released.Status.Conditions, v1alpha1.ConditionRevalidated)).To(
+				Equal(v1alpha1.ReasonSkipped))
+			Expect(released.Status.Remediation).To(BeNil(), "no remediation")
+			Expect(released.Status.Revalidation).To(BeNil(), "no test")
+			Expect(meta.FindStatusCondition(released.Status.Conditions, v1alpha1.ConditionQuarantined)).To(And(
+				HaveField("Reason", v1alpha1.ReasonUnquarantined),
+				HaveField("Message", "The failures of the node were resolved before their repair: the node gets no "+
+					"validation")))
+			Expect(remediationRequestsOfNode(ctx, node)).To(BeEmpty())
+		})
 
 	// NVSentinel: fault_management_test.go: TestNodeRecoveryDuringDrain: drain label cleared after recovery
-	// The drain stage records no cancel, so it clears nothing: the drain stops, and keeps its condition until the
-	// Incident goes.
-	It("stops the drain, and keeps its condition", func(ctx SpecContext) {
+	// The drain stage records no cancel: the drain ends with Succeeded before the validation.
+	It("records the end of the drain", func(ctx SpecContext) {
 		Expect(v1alpha1.ConditionReason(released.Status.Conditions, v1alpha1.ConditionDrained)).To(
-			Equal(v1alpha1.ReasonInProgress))
-
-		Expect(f.DeletePods(ctx, namespace, pods)).To(Succeed())
+			Equal(v1alpha1.ReasonSucceeded))
 	})
 })
 

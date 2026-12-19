@@ -641,7 +641,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainSect
 				Properties: map[string]spec.Schema{
 					"enabled": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Enabled is true when the stage drains the node. It is false when the rule stops the drain. The core then does not remediate the node, and the node stays quarantined.",
+							Description: "Enabled is true when the stage drains the node. It is false when the rule stops the pipeline at the drain. The core then does not remediate the node, and the node stays quarantined.",
 							Default:     false,
 							Type:        []string{"boolean"},
 							Format:      "",
@@ -690,7 +690,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainStat
 				Properties: map[string]spec.Schema{
 					"ruleSet": {
 						SchemaProps: spec.SchemaProps{
-							Description: "RuleSet is the rule of the PipelinePolicies whose drain section decided the drain: the name of the policy and of the rule, such as gpu-nodes/default. It is empty when no rule matched.",
+							Description: "RuleSet is the rule of the PipelinePolicies whose drain section decided the drain: the name of the policy and of the rule, such as gpu-nodes/default.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -1007,7 +1007,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Incident(
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "Incident is the open failures of an entity: a node or a node group. The incident service of the apiserver writes its spec from the reports of the health checks, the analyzers and the validators. The stages of the pipeline write their progress to its status. The node condition controller applies each type of failure to a condition of the Node with the same type, such as NodeFailed.\n\nAn entity has at most one Incident. The type of a failure follows the scope of its recovery. For example, a device failure whose first recovery step acts on the whole node is a failure of the node. The incident service does not support node groups yet.\n\nWhen someone deletes an Incident, the quarantine stage lifts its quarantine from the Node. The node condition controller removes the conditions of the Incident from the Node. Each then removes its finalizer. The garbage collector then deletes the requests of the Incident. The TTL controller deletes an Incident whose Node is gone or replaced. It also deletes a resolved Incident whose node no quarantine holds, and an Incident that is older than the TTL.",
+				Description: "Incident is the open failures of an entity: a node or a node group. The incident service of the apiserver writes its spec from the reports of the health checks, the analyzers and the validators. The stages of the pipeline write their progress to its status. The node condition controller applies each type of failure to a condition of the Node with the same type, such as NodeFailed.\n\nAn entity has at most one Incident. The type of a failure follows the scope of its recovery. For example, a device failure whose first recovery step acts on the whole node is a failure of the node. The incident service does not support node groups yet.\n\nWhen someone deletes an Incident, the quarantine stage lifts its quarantine from the Node. The node condition controller removes the conditions of the Incident from the Node. Each then removes its finalizer. The garbage collector then deletes the requests of the Incident. The TTL controller deletes an Incident whose Node is gone or replaced. It also deletes a resolved Incident whose quarantine was released or Skipped, and an Incident that is older than the TTL.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -1069,10 +1069,16 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentE
 					},
 					"status": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Status is True while the failure is open, False after it is resolved, and Unknown when its state is not known.",
+							Description: "Status is True while the failure is open, False after it is resolved, and Unknown when its state is not known. A resolved entry keeps the impact of its last failure: the entity, the reasons and the recovery ladder.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
+						},
+					},
+					"lastTransitionTime": {
+						SchemaProps: spec.SchemaProps{
+							Description: "LastTransitionTime is the last time that the status changed, as in a condition. The incident service sets it only when it changes the status: when the failure opens, and when it is resolved. Thus it gives the age of an open failure. The rules of the policies do not read it: a pass runs after a change, not at a time, so a rule on the time would not run again when the time passes.",
+							Ref:         ref(v1.Time{}.OpenAPIModelName()),
 						},
 					},
 					"message": {
@@ -1100,7 +1106,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentE
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.Impact{}.OpenAPIModelName()},
+			v1alpha1.Impact{}.OpenAPIModelName(), v1.Time{}.OpenAPIModelName()},
 	}
 }
 
@@ -1755,7 +1761,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelineP
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "PipelinePolicy decides what the stages of the pipeline do with the failures of a node: the quarantine, the drain, the remediation and the revalidation. It also limits how many nodes the quarantine stage quarantines.\n\nA rule has a section for each stage that it decides. For each stage, the rule with the highest priority that matches and that has the section of the stage decides. The `enabled` field of its section turns the stage on or off. A rule with no section of a stage lets the next rule decide for that stage. For equal priorities, the first rule wins, in the order of the policy names and of the rules in each policy. When no rule decides, the stage does nothing, and records the reason Stopped.\n\nThe rules and the circuit breakers of all the PipelinePolicies apply together. Each controller reads the PipelinePolicies only when it starts. A change of a policy takes effect after a restart of the controllers. A controller does not start when a rule does not compile.",
+				Description: "PipelinePolicy decides what the stages of the pipeline do with the failures of a node: the quarantine, the drain, the remediation and the revalidation. It also limits how many nodes the quarantine stage quarantines.\n\nA rule has a section for each stage that it decides. For each stage, the rule with the highest priority that matches and that has the section of the stage decides. The `enabled` field of its section turns the stage on or off. A rule with no section of a stage lets the next rule decide for that stage. For equal priorities, the first rule wins, in the order of the policy names and of the rules in each policy.\n\nWhen no rule decides, or the section has `enabled: false`, the stage writes nothing. The pipeline then stops at that stage for the Incident, until a new report changes the Incident.\n\nThe rules and the circuit breakers of all the PipelinePolicies apply together. Each controller reads the PipelinePolicies only when it starts. A change of a policy takes effect after a restart of the controllers. A controller does not start when a rule does not compile.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -2275,7 +2281,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "RemediationRequest is one remediation attempt on an entity, with one recovery action. The remediation stage creates it, and the Incident of the entity owns it. A remediation plugin that supports the action accepts the request, does the action, and reports the result in the conditions Accepted and Succeeded. More than one plugin can run in a cluster, but only one accepts a request. The plugin owns the status. Nobody can change the spec.\n\nIt replaces the maintenance resources of fault-remediation of NVSentinel, such as the RebootNode of janitor. The core fills it from the Incident and the PipelinePolicies, with no template.",
+				Description: "RemediationRequest is one remediation attempt on an entity, with one recovery action. The remediation stage creates it, and the Incident of the entity owns it. A remediation plugin that supports the action accepts the request, does the action, and reports the result in the conditions Accepted and Succeeded. More than one plugin can run in a cluster, but only one accepts a request. The plugin owns the status. Nobody can change the spec.\n\nIt replaces the maintenance resources of fault-remediation of NVSentinel, such as the RebootNode of janitor. The core fills it from the Incident and the PipelinePolicies, with no template. With tracing, the annotation accelerator-health.node.x-k8s.io/traceparent holds the trace context of the pass that created the request (see TraceparentAnnotation).",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -2460,7 +2466,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 				Properties: map[string]spec.Schema{
 					"enabled": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Enabled is true when the stage remediates the node. It is false when the rule stops the remediation, for example to keep a node for an investigation. The core then creates no RemediationRequest. The node stays quarantined until its Incident is resolved, or until someone deletes the Incident.",
+							Description: "Enabled is true when the stage remediates the node. It is false when the rule stops the pipeline at the remediation, for example to keep a node for an investigation. The core then creates no RemediationRequest. The node stays quarantined until a new report changes the Incident, or until someone deletes the Incident.",
 							Default:     false,
 							Type:        []string{"boolean"},
 							Format:      "",
@@ -2497,7 +2503,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 				Properties: map[string]spec.Schema{
 					"ruleSet": {
 						SchemaProps: spec.SchemaProps{
-							Description: "RuleSet is the rule of the PipelinePolicies whose remediation section decided the remediation: the name of the policy and of the rule, such as gpu-nodes/default. It is empty when no rule matched.",
+							Description: "RuleSet is the rule of the PipelinePolicies whose remediation section decided the remediation: the name of the policy and of the rule, such as gpu-nodes/default.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -2530,7 +2536,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 					},
 					"observedGeneration": {
 						SchemaProps: spec.SchemaProps{
-							Description: "ObservedGeneration is the generation of the Incident when the stage decided the remediation. After a stop with no rule set, the stage decides again only for a newer generation of the Incident.",
+							Description: "ObservedGeneration is the generation of the Incident when the stage decided the remediation. A later generation keeps the decision.",
 							Type:        []string{"integer"},
 							Format:      "int64",
 						},
@@ -2604,12 +2610,12 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Revalidat
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "RevalidationSection is the validation of the node after its failures are resolved. While the quarantine holds the node, the revalidation stage keeps the section of the rule that decides. A later failure can replace it with the section of a rule with a higher priority. A rule with a lower priority does not replace it, also after the failures of the first rule end.\n\nAfter a drain of the whole node, the stage runs the tests in one ValidationRequest with the trigger Revalidation, when the failures are resolved. The node returns to service when it passes the tests.",
+				Description: "RevalidationSection is the validation of the node after its failures are resolved. After a remediation that succeeded, the rule that matches all the failures of the spec, the resolved ones too, decides. The stage runs the tests in one ValidationRequest with the trigger Revalidation, and the node returns to service only when it passes the tests. An enabled section with no test passes the node at once. A section with `enabled: false` stops the pipeline: the node stays quarantined.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"enabled": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Enabled is true when the stage validates the node. It is false when the rule releases the node with no validation.",
+							Description: "Enabled is true when the stage validates the node. It is false when the rule stops the pipeline at the validation: the node is not released.",
 							Default:     false,
 							Type:        []string{"boolean"},
 							Format:      "",
@@ -2649,19 +2655,19 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Revalidat
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "RevalidationStatus is the validation of the node of an Incident after its failures are resolved. While the quarantine holds the node, the revalidation stage keeps the decision of a rule of the PipelinePolicies. After a drain of the whole node, it runs the tests in one ValidationRequest. A node with no test, or with no drain of the whole node, gets no validation. The quarantine stage releases the node when the condition Revalidated is Succeeded or Stopped. It replaces the ValidationRequest of fault-quarantine of NVSentinel at the end of a quarantine. The condition Revalidated is its state.",
+				Description: "RevalidationStatus is the validation of the node of an Incident after its failures are resolved. After a remediation that succeeded, the revalidation stage decides once, from the rule of the PipelinePolicies that matches all the failures of the spec. It runs the tests of the rule in one ValidationRequest. A rule that names no test passes the node at once. The quarantine stage releases the node only when the condition Revalidated is Succeeded or Skipped. It replaces the ValidationRequest of fault-quarantine of NVSentinel at the end of a quarantine. The condition Revalidated is its state.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"request": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Request is the name of the ValidationRequest of the revalidation. It is empty when the node gets no validation.",
+							Description: "Request is the name of the ValidationRequest of the revalidation. It is empty when the rule names no test: the node passes with no validation.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
 					},
 					"ruleSet": {
 						SchemaProps: spec.SchemaProps{
-							Description: "RuleSet is the rule of the PipelinePolicies whose revalidation section decided the tests: the name of the policy and of the rule, such as gpu-nodes/default. It is the rule with the highest priority that matched an open failure while the quarantine held the node. Its decision stays after its failures are resolved.",
+							Description: "RuleSet is the rule of the PipelinePolicies whose revalidation section decided the tests: the name of the policy and of the rule, such as gpu-nodes/default. It is the rule with the highest priority that matches a failure of the spec after the resolution, a resolved failure too.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -2673,7 +2679,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Revalidat
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Tests are the ValidationTests of the revalidation: the tests of the revalidation section of the rule. They are empty when the section has `enabled: false`. They replace the validation annotation of the Node in NVSentinel.",
+							Description: "Tests are the ValidationTests of the revalidation: the tests of the revalidation section of the rule. They are empty when the rule names no test. They replace the validation annotation of the Node in NVSentinel.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{

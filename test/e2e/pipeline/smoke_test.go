@@ -248,8 +248,8 @@ var _ = Describe("A fatal failure of a GPU of a real node with an action that no
 		pods = f.CreateGPUPods(ctx, namespace, node, gpusPerNode, framework.PodOptions{})
 		f.WaitForPodsRunning(ctx, namespace, pods)
 
-		// The release comes at once after the end of the failure, and then the TTL controller deletes
-		// the Incident. The record keeps the last version of the Incident.
+		// The quarantine holds the node after the end of the failure, until the last spec deletes the Incident. The
+		// record keeps the last version of the Incident.
 		states = f.RecordStates(ctx, node)
 	})
 
@@ -293,14 +293,22 @@ var _ = Describe("A fatal failure of a GPU of a real node with an action that no
 	})
 
 	// NVSentinel: smoke_test.go: TestFatalUnsupportedHealthEvent: Node is uncordoned
-	It("releases the node with no test, and deletes the Incident", func(ctx SpecContext) {
-		released := states.WaitForDeletion(ctx)
-		expectReleased(ctx, node, released, "The failures of the node are resolved, and the node gets no validation")
-		expectResolved(Default, released)
-
-		Expect(v1alpha1.ConditionReason(released.Status.Conditions, v1alpha1.ConditionRevalidated)).To(
-			Equal(v1alpha1.ReasonStopped))
+	// The prototype differs on purpose: a remediation that failed gives no validation and no release. The quarantine
+	// holds the node until someone deletes the Incident, and the deletion lifts the quarantine.
+	It("holds the node with no test, and releases it when someone deletes the Incident", func(ctx SpecContext) {
+		f.WaitForCondition(ctx, node, v1alpha1.ConditionRevalidated, metav1.ConditionFalse, v1alpha1.ReasonFailed)
+		held := f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionTrue,
+			v1alpha1.ReasonSucceeded)
+		Expect(held.Message).To(Equal("The node did not pass its validation (Revalidated is Failed): the quarantine " +
+			"holds until someone deletes the Incident"))
 		Expect(f.ValidationRequestsOfNode(ctx, node)).To(BeEmpty())
+		waitForCordon(ctx, node, true)
+
+		Expect(f.DeleteAndWait(ctx, &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node}})).To(Succeed())
+
+		released := states.WaitForDeletion(ctx)
+		expectReleased(ctx, node, released, "The Incident is deleted: the stage lifted the quarantine")
+		expectResolved(Default, released)
 	})
 })
 

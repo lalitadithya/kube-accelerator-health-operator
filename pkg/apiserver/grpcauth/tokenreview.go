@@ -169,7 +169,11 @@ func NewValidator(client kubernetes.Interface, audience string, opts ...Validato
 // NVSentinel: commons/pkg/grpcauth/tokenreview.go: Validator.Authenticate
 func (v *Validator) Authenticate(ctx context.Context, token string) (*Identity, error) {
 	identity, cached := v.cache.get(token)
-	if !cached {
+	if cached {
+		tokenCacheRequests.WithLabelValues(cacheHit).Inc()
+	} else {
+		tokenCacheRequests.WithLabelValues(cacheMiss).Inc()
+
 		var err error
 
 		identity, err = v.authenticateUncached(ctx, token)
@@ -196,7 +200,7 @@ func (v *Validator) authenticateUncached(ctx context.Context, token string) (*Id
 
 	result, err := CreateTokenReview(ctx, v.client, review, v.retryWindow, v.backoff)
 	if err != nil {
-		return nil, err
+		return nil, refuse(validatorReason(err), err)
 	}
 
 	logger := klog.FromContext(ctx)
@@ -204,15 +208,16 @@ func (v *Validator) authenticateUncached(ctx context.Context, token string) (*Id
 	if !result.Status.Authenticated {
 		logger.V(2).Info("Token not authenticated", "error", result.Status.Error)
 
-		return nil, status.Errorf(codes.Unauthenticated, "token not authenticated: %s", result.Status.Error)
+		return nil, refuse(reasonInvalid, status.Errorf(codes.Unauthenticated, "token not authenticated: %s",
+			result.Status.Error))
 	}
 
 	if !slices.Contains(result.Status.Audiences, v.audience) {
 		logger.V(2).Info("Token audience mismatch", "user", result.Status.User.Username,
 			"tokenAudiences", result.Status.Audiences, "audience", v.audience)
 
-		return nil, status.Errorf(codes.Unauthenticated, "the token audiences %v do not include the audience %q",
-			result.Status.Audiences, v.audience)
+		return nil, refuse(reasonAudienceMismatch, status.Errorf(codes.Unauthenticated, "the token audiences %v "+
+			"do not include the audience %q", result.Status.Audiences, v.audience))
 	}
 
 	identity := &Identity{
@@ -234,13 +239,29 @@ func (v *Validator) authenticateUncached(ctx context.Context, token string) (*Id
 		if err != nil {
 			logger.Error(err, "Rejecting an ambiguous TokenReview", "user", result.Status.User.Username)
 
-			return nil, status.Errorf(codes.Unauthenticated, "the token review is ambiguous: %v", err)
+			return nil, refuse(reasonReviewAmbiguous, status.Errorf(codes.Unauthenticated, "the token review is "+
+				"ambiguous: %v", err))
 		}
 
 		*field.dst = value
 	}
 
 	return identity, nil
+}
+
+// validatorReason returns the reason of a refusal after a failed TokenReview, from the gRPC code of the error: the end
+// of the request of the caller, an error that can go away, or a permanent error.
+func validatorReason(err error) string {
+	code := status.Code(err)
+	if code == codes.DeadlineExceeded || code == codes.Canceled {
+		return reasonValidatorTimeout
+	}
+
+	if code == codes.Unavailable {
+		return reasonValidatorUnavailable
+	}
+
+	return reasonValidatorError
 }
 
 // CreateTokenReview sends a TokenReview. It tries again with a backoff after an error that can go away, and returns a

@@ -17,20 +17,32 @@ import (
 )
 
 // cordonPolicy is a PipelinePolicy whose rule cordons the node of each failure with the default reason of the tests.
-// The rule has no section of the other stages, so the release comes at once after the end of the failures.
+// The rule turns each later stage on: a stage with no rule stops the pipeline, and the node gets no release. The drain
+// selects no pod, and the revalidation names no test. So the release comes after the remediation and the end of the
+// failures. Its priority puts it before the rule of the suite, whose remediation is off.
 func cordonPolicy() *v1alpha1.PipelinePolicy {
 	return &v1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "e2e-ttl"},
 		Spec: v1alpha1.PipelinePolicySpec{Rules: []v1alpha1.PipelineRule{{
-			Name: "cordon",
+			Name:     "cordon",
+			Priority: 100,
 			Match: v1alpha1.Match{All: []v1alpha1.Rule{{
 				Kind:       v1alpha1.RuleKindIncident,
 				Expression: "incident.impact.exists(i, '" + framework.DefaultReason + "' in i.reasons)",
 			}}},
 			Quarantine: &v1alpha1.QuarantineSection{Enabled: true, Cordon: &v1alpha1.Cordon{}},
+			Drain: &v1alpha1.DrainSection{Enabled: true, Policies: []v1alpha1.PodPolicy{{
+				Namespaces: []string{"e2e-ttl-*"}, Mode: v1alpha1.DrainModeEvict,
+			}}},
+			Remediation:  &v1alpha1.RemediationSection{Enabled: true},
+			Revalidation: &v1alpha1.RevalidationSection{Enabled: true},
 		}}},
 	}
 }
+
+// pipelineControllers are the controllers that read cordonPolicy.
+var pipelineControllers = []string{framework.Quarantine, framework.Drainer, framework.Remediation,
+	framework.Revalidation}
 
 // quarantine reports a failure of the node, and waits until the quarantine holds the node. It returns the Incident.
 func quarantine(ctx context.Context, node string) *v1alpha1.Incident {
@@ -56,7 +68,12 @@ func waitForIncidentGone(ctx context.Context, node string) {
 // to 3. Rule 4, the TTL of 14 days, is too long for a test.
 var _ = Describe("The TTL controller", Ordered, func() {
 	BeforeAll(func(ctx SpecContext) {
-		f.UsePolicies(ctx, []string{framework.Quarantine}, cordonPolicy())
+		// The controllers keep a policy until they start again. Thus the cleanup restarts them after the deletion of
+		// the policy, and the other specs of the suite run with no policy of a stage.
+		DeferCleanup(func(ctx context.Context) {
+			Expect(f.RestartControllers(ctx, pipelineControllers...)).To(Succeed())
+		})
+		f.UsePolicies(ctx, pipelineControllers, cordonPolicy())
 	})
 
 	It("writes the UID of the Node in the Incident of the node", func(ctx SpecContext) {
@@ -118,11 +135,16 @@ var _ = Describe("The TTL controller", Ordered, func() {
 		Expect(f.GetIncident(ctx, node)).To(HaveField("Spec.NodeUID", replacement.UID))
 	})
 
-	// Rule 3.
+	// Rule 3. The spec does the work of the remediation plugin. The release comes after the end of the failure.
 	It("deletes the Incident of a node after the release of its quarantine", func(ctx SpecContext) {
 		node := f.SelectNode(ctx, framework.KWOK)
 		states := f.RecordStates(ctx, node)
 		quarantine(ctx, node)
+
+		request := framework.RemediationRequestName(node, 1)
+		f.WaitForRemediationRequest(ctx, request)
+		Expect(f.CompleteRemediationRequest(ctx, request, true, "The node rebooted")).To(Succeed())
+		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
 
 		f.Report(ctx, framework.NewIncident(node).Resolved())
 

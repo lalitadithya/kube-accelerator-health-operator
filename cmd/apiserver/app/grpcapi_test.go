@@ -21,6 +21,7 @@ import (
 	apiserveroptions "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // servedCertificate returns the certificate that the address serves, after a TLS handshake that checks it with the
@@ -90,7 +91,8 @@ func expectNoIncident(ctx context.Context, node string) {
 	Expect(apierrors.IsNotFound(env.Client.Get(ctx, client.ObjectKey{Name: node}, &v1alpha1.Incident{}))).To(BeTrue())
 }
 
-// incidentReasons returns the reasons of the Incident of the node in the API server of envtest.
+// incidentReasons returns the reasons of the open failures of the Incident of the node in the API server of envtest.
+// A resolved failure keeps the impact of its last failure, so the helper skips it.
 func incidentReasons(ctx context.Context, node string) []string {
 	GinkgoHelper()
 
@@ -99,7 +101,7 @@ func incidentReasons(ctx context.Context, node string) []string {
 
 	var reasons []string
 
-	for _, entry := range incident.Spec.Incidents {
+	for _, entry := range stage.OpenEntries(&incident.Spec) {
 		for _, impact := range entry.Impact {
 			reasons = append(reasons, impact.Reasons...)
 		}
@@ -167,6 +169,58 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 
 			Expect(full.reportAs(ctx, full.reporter, nodeFailure(node.Name))).To(Succeed())
 		})
+
+	// A CRITICAL or WARNING incident must suggest at least one remediation action. An incident that needs no
+	// remediation goes as INFO, or the policy turns the remediation off.
+	It("refuses a critical or warning incident with no action with InvalidArgument, and accepts it as INFO or "+
+		"RESOLVED", func(ctx SpecContext) {
+		node := newNode(ctx)
+		noAction := nodeFailure(node.Name)
+		noAction.RecoveryLadder = nil
+
+		err := full.report(ctx, noAction)
+		Expect(err).To(haveCode(codes.InvalidArgument))
+		Expect(status.Convert(err).Message()).To(ContainSubstring("report an incident that needs no remediation as " +
+			"INFO, or turn the remediation off in the policy"))
+
+		noAction.Status = incidentv1.IncidentStatus_WARNING
+		noAction.RecoveryLadder = []*incidentv1.RecoveryStep{{Scope: incidentv1.ScopeType_NODE}}
+		Expect(full.report(ctx, noAction)).To(haveCode(codes.InvalidArgument))
+		expectNoIncident(ctx, node.Name)
+
+		noAction.RecoveryLadder = nil
+		for _, accepted := range []incidentv1.IncidentStatus{incidentv1.IncidentStatus_INFO,
+			incidentv1.IncidentStatus_RESOLVED} {
+			noAction.Status = accepted
+			Expect(full.report(ctx, noAction)).To(Succeed())
+		}
+	})
+
+	// The incident service keeps the entity, the reasons and the recovery ladder of a failure after its resolution,
+	// and sets only its status to False. A later report of the end changes nothing.
+	It("keeps the impact of a failure after its resolution, with the status False", func(ctx SpecContext) {
+		node := newNode(ctx)
+		Expect(full.report(ctx, nodeFailure(node.Name))).To(Succeed())
+
+		open := &v1alpha1.Incident{}
+		Expect(env.Client.Get(ctx, client.ObjectKey{Name: node.Name}, open)).To(Succeed())
+
+		recovered := nodeFailure(node.Name)
+		recovered.Status = incidentv1.IncidentStatus_RESOLVED
+		Expect(full.report(ctx, recovered)).To(Succeed())
+
+		resolved := &v1alpha1.Incident{}
+		Expect(env.Client.Get(ctx, client.ObjectKey{Name: node.Name}, resolved)).To(Succeed())
+		Expect(resolved.Spec.Incidents).To(HaveExactElements(And(HaveField("Status", metav1.ConditionFalse),
+			HaveField("Message", "Resolved"), HaveField("Impact", open.Spec.Incidents[0].Impact))))
+		Expect(incidentReasons(ctx, node.Name)).To(BeEmpty())
+
+		Expect(full.report(ctx, recovered)).To(Succeed())
+
+		again := &v1alpha1.Incident{}
+		Expect(env.Client.Get(ctx, client.ObjectKey{Name: node.Name}, again)).To(Succeed())
+		Expect(again.ResourceVersion).To(Equal(resolved.ResourceVersion), "a resolved failure does not change")
+	})
 
 	// The flags turn off each limit: no interceptor counts the requests, or takes a token.
 	It("has no rate limit when the limits are off: a node sends more than 2 requests in a minute, and an impact "+

@@ -51,7 +51,9 @@ func NewSecondaryInterceptor(method string, impactsOf ImpactsOf, limits Secondar
 		c = clock.RealClock{}
 	}
 
-	impacts := newBuckets(limits.limit(), limits.Changes)
+	RegisterMetrics()
+
+	impacts := newBuckets(limits.limit(), limits.Changes, bucketCount.WithLabelValues(limitSecondary, ""))
 
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		if info.FullMethod != method {
@@ -67,6 +69,8 @@ func NewSecondaryInterceptor(method string, impactsOf ImpactsOf, limits Secondar
 
 		taken, key, wait, ok := impacts.reserve(now, keys)
 		if !ok {
+			refusals.WithLabelValues(limitSecondary, "").Inc()
+
 			return nil, status.Errorf(codes.ResourceExhausted, "the impact %s has no state change left: the "+
 				"secondary limit is %d state changes in %s; try again in %s", key, limits.Changes, limits.Window,
 				wait.Round(time.Second))

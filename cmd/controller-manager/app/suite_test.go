@@ -34,6 +34,13 @@ const (
 	leaseNamespace           = "default"
 )
 
+// The version data that the suite gives to the binary with linker flags, as the Dockerfile does.
+const (
+	versionPackage = "github.com/lalitadithya/kube-accelerator-health-operator/pkg/version"
+	testVersion    = "v0.0.1-test"
+	testCommit     = "0123456789abcdef"
+)
+
 var (
 	// env is the API server of the replicas.
 	env *testenv.Environment
@@ -62,7 +69,9 @@ var _ = BeforeSuite(func() {
 	kubeconfig = filepath.Join(GinkgoT().TempDir(), "kubeconfig")
 	Expect(os.WriteFile(kubeconfig, config, 0o600)).To(Succeed())
 
-	binary, err = gexec.Build(controllerManagerPackage)
+	// The linker flags of the Dockerfile give the version data to the binary.
+	binary, err = gexec.Build(controllerManagerPackage, "-ldflags", "-X "+versionPackage+".version="+testVersion+
+		" -X k8s.io/component-base/version.gitCommit="+testCommit)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(gexec.CleanupBuildArtifacts)
 })
@@ -75,12 +84,13 @@ type replica struct {
 }
 
 // startReplica runs the controller-manager with the flags args, and waits until it is ready. The replica serves its
-// metrics and its health checks on free ports of the loopback address. The process stops at the end of the spec.
+// metrics and its health checks on free ports of the loopback address. The metrics are plain HTTP, unless args turn
+// the secure metrics on. The process stops at the end of the spec.
 func startReplica(args ...string) *replica {
 	GinkgoHelper()
 
 	r := &replica{metricsPort: freePort(), healthPort: freePort()}
-	flags := append([]string{"--kubeconfig=" + kubeconfig,
+	flags := append([]string{"--kubeconfig=" + kubeconfig, "--metrics-secure=false",
 		fmt.Sprintf("--metrics-bind-address=127.0.0.1:%d", r.metricsPort),
 		fmt.Sprintf("--health-probe-bind-address=127.0.0.1:%d", r.healthPort)}, args...)
 

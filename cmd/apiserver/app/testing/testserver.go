@@ -206,6 +206,10 @@ type Options struct {
 	// resources with the kubeconfig of the test server. With no Full, the test
 	// server runs only the generic API server.
 	Full bool
+
+	// CountMetricPollPeriod is the period of the count of the objects for the
+	// metric apiserver_storage_objects. Zero is the default of the apiserver.
+	CountMetricPollPeriod time.Duration
 }
 
 // StartTestServer starts an apiserver on a free port of 127.0.0.1, with the
@@ -363,6 +367,8 @@ func newAPIServer(ctx context.Context, completed options.CompletedOptions, testO
 		config.ExtraConfig.Clock = testOptions.Clock
 	}
 
+	config.ExtraConfig.CountMetricPollPeriod = testOptions.CountMetricPollPeriod
+
 	s, err := config.Complete().New()
 	if err != nil {
 		return nil, nil, err
@@ -382,6 +388,8 @@ func newFullServer(ctx context.Context, completed options.CompletedOptions, test
 	if testOptions.Clock != nil {
 		config.APIServer.ExtraConfig.Clock = testOptions.Clock
 	}
+
+	config.APIServer.ExtraConfig.CountMetricPollPeriod = testOptions.CountMetricPollPeriod
 
 	s, err := app.CreateServer(config.Complete())
 	if err != nil {

@@ -118,6 +118,9 @@ func (tooLargeError) Code() codes.Code {
 type Driver struct {
 	client *mongo.Client
 
+	// resource is the resource of the driver, in the labels of the metrics.
+	resource string
+
 	meta, objects *mongo.Collection
 
 	// counter reads the counter of the revisions with the read concern linearizable.
@@ -269,11 +272,14 @@ func NewDecorator(client *mongo.Client, database string) generic.StorageDecorato
 // Open returns the driver of resource in the database. It creates the collections and the document of the counter
 // when they do not exist. Two processes can open a resource at the same time.
 func Open(ctx context.Context, client *mongo.Client, database, resource string) (*Driver, error) {
+	RegisterMetrics()
+
 	db := client.Database(database)
 	d := &Driver{
-		client:  client,
-		meta:    db.Collection(resource + metaSuffix),
-		objects: db.Collection(resource + objectsSuffix),
+		client:   client,
+		resource: resource,
+		meta:     db.Collection(resource + metaSuffix),
+		objects:  db.Collection(resource + objectsSuffix),
 		counter: db.Collection(resource+metaSuffix,
 			options.Collection().SetReadConcern(readconcern.Linearizable())),
 		shared: sharedTimes,
@@ -396,7 +402,17 @@ func (d *Driver) Get(ctx context.Context, key string) (*mvcc.Entry, int64, error
 // must not be older than a write that a client saw. A majority read on a primary that lost its role can be older, so
 // the driver reads the counter with the read concern linearizable.
 func (d *Driver) Revision(ctx context.Context) (int64, error) {
-	return readCounter(ctx, d.counter)
+	current, err := readCounter(ctx, d.counter)
+	if err == nil {
+		revision.WithLabelValues(d.resource).Set(float64(current))
+	}
+
+	return current, err
+}
+
+// Backend names MongoDB in the list metrics of the store.
+func (d *Driver) Backend() string {
+	return subsystemMongoDB
 }
 
 // transactionOptions are the options of a write: snapshot reads, majority writes, on the primary.
@@ -422,8 +438,12 @@ func (d *Driver) Write(ctx context.Context, key string, value []byte, expected i
 		return 0, errTooLarge
 	}
 
+	locked := time.Now()
+
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
+
+	d.observeLockWait(locked)
 
 	session, err := d.client.StartSession()
 	if err != nil {
@@ -433,9 +453,9 @@ func (d *Driver) Write(ctx context.Context, key string, value []byte, expected i
 
 	pending := d.pending
 
-	result, err := session.WithTransaction(ctx, func(ctx context.Context) (any, error) {
+	result, err := d.withTransaction(ctx, session, func(ctx context.Context) (any, error) {
 		return d.write(ctx, encodeKey(key), value, expected, previous, pending)
-	}, transactionOptions)
+	})
 	sentCommits := commits.take(session.ID())
 
 	if err != nil {
@@ -448,6 +468,7 @@ func (d *Driver) Write(ctx context.Context, key string, value []byte, expected i
 	}
 
 	d.times.add(writeTimes, w.revision, w.from)
+	revision.WithLabelValues(d.resource).Set(float64(w.revision))
 
 	var slots []slotTime
 	if !w.from.IsZero() {
@@ -461,6 +482,25 @@ func (d *Driver) Write(ctx context.Context, key string, value []byte, expected i
 	d.setPending(slots)
 
 	return w.revision, nil
+}
+
+// withTransaction runs fn in a transaction of the session with the options of a write, and counts each run of fn
+// after the first one: MongoDB runs the transaction again after a conflict with a transaction of another process.
+func (d *Driver) withTransaction(ctx context.Context, session *mongo.Session,
+	fn func(ctx context.Context) (any, error)) (any, error) {
+	runs := 0
+
+	result, err := session.WithTransaction(ctx, func(ctx context.Context) (any, error) {
+		runs++
+
+		return fn(ctx)
+	}, transactionOptions)
+
+	if runs > 1 {
+		transactionRetries.WithLabelValues(d.resource).Add(float64(runs - 1))
+	}
+
+	return result, err
 }
 
 // setPending makes slots the pending slots, and starts the timer that records them after delay. writeMu must be held.
@@ -508,6 +548,7 @@ func (d *Driver) flushPending() {
 	case !slices.Equal(d.pending, slots):
 		// A write recorded these slots in its increment, and started the timer of its own slots.
 	case err != nil:
+		slotRecordFailures.WithLabelValues(d.resource).Inc()
 		klog.V(2).InfoS("Failed to record the cluster times of revisions", "slots", len(slots), "err", err)
 		d.startFlush(slotRetryDelay)
 	default:
@@ -522,6 +563,7 @@ func (d *Driver) recordPending() bool {
 	defer cancel()
 
 	if err := d.recordSlots(ctx, d.pending); err != nil {
+		slotRecordFailures.WithLabelValues(d.resource).Inc()
 		klog.V(2).InfoS("Failed to record the cluster times of revisions", "slots", len(d.pending), "err", err)
 
 		return false

@@ -36,12 +36,29 @@ import (
 // Name is the name of the controller in the logs and the metrics, and the field manager of its writes.
 const Name = "validation"
 
-// decision is the decision of step 2: the ValidationRequest with its decided status. err is the error of a test group
-// whose test resource step 2 could not read. The decision then keeps the recorded status. Step 4 deletes the test
-// resources of the finished attempts, and returns err.
+// decision is the decision of step 2: the ValidationRequest with its decided status, and the actions of step 4. err is
+// the error of a test group whose test resource step 2 could not read. The decision then keeps the recorded status.
+// Step 4 deletes the test resources of cleanup, and returns err. Step 4 applies the decision as it is, and checks
+// nothing again.
 type decision struct {
 	request *v1alpha1.ValidationRequest
 	err     error
+	// cleanup are the test resources of the finished attempts that the cache still has: step 4 deletes them.
+	cleanup []testObject
+	// starts are the attempts that step 4 starts: one test resource for each.
+	starts []attemptStart
+}
+
+// testObject is a test resource: the test of its kind, and its name.
+type testObject struct {
+	test *test
+	name string
+}
+
+// attemptStart is an attempt that step 4 starts: the index of its test group in the status, and its test resource.
+type attemptStart struct {
+	group  int
+	object testObject
 }
 
 // Reconciler reconciles the ValidationRequests.
@@ -110,7 +127,7 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) err
 				&v1alpha1.ValidationRequest{}, handler.OnlyControllerOwner())))
 	}
 
-	return controllerManager.Complete(r)
+	return controllerManager.Complete(stage.Traced[v1alpha1.ValidationRequest](Name, mgr.GetCache(), r))
 }
 
 // nodeToValidationRequest queues the unfinished requests that target the deleted node by name. The lifecycle-manager
@@ -280,6 +297,7 @@ func (r *Reconciler) applyStatus(ctx context.Context, validationRequest *v1alpha
 		return fmt.Errorf("apply the status of ValidationRequest %q: %w", validationRequest.Name, err)
 	}
 
+	countPhase(&validationRequest.Status, status)
 	logger.V(2).Info("Recorded the status", "phase", status.Phase)
 
 	return nil

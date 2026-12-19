@@ -57,12 +57,24 @@ func (c *nodeClient) UpdateNode(ctx context.Context, nodeName string, labels []s
 	}
 	defer lock.Release(1)
 
+	// The patch keeps the Node before and after updateFn, for the metrics of the changes.
+	var before, after *v1.Node
+
 	changed, err := c.nodePatcher.Patch(
 		ctx,
 		c.nodes,
 		nodeName,
 		c.cachedNodeForPatch(ctx, nodeName, labels),
-		updateFn,
+		func(node *v1.Node) error {
+			before = node.DeepCopy()
+			if err := updateFn(node); err != nil {
+				return err
+			}
+
+			after = node
+
+			return nil
+		},
 	)
 	if err != nil {
 		return err
@@ -70,6 +82,10 @@ func (c *nodeClient) UpdateNode(ctx context.Context, nodeName string, labels []s
 
 	if changed {
 		klog.FromContext(ctx).V(4).Info("Patched node", "node", nodeName)
+
+		if before != nil && after != nil {
+			countNodeChanges(before, after)
+		}
 	}
 
 	return nil
@@ -219,18 +235,6 @@ func (r *Reconciler) nodeForPass(ctx context.Context, name string) (node *v1.Nod
 	}
 
 	return node, true, nil
-}
-
-// nodeForExecute returns the Node of step 4: the Node of nodeForPass, with the labels of the recorded quarantine that
-// the Node has. The repair and the release compare these labels with the record (see withRecordedLabels). It returns a
-// nil Node and no error when the Node is gone.
-func (r *Reconciler) nodeForExecute(ctx context.Context, incident *v1alpha1.Incident) (*v1.Node, error) {
-	node, _, err := r.nodeForPass(ctx, incident.Name)
-	if err != nil || node == nil {
-		return nil, err
-	}
-
-	return r.nodes.withRecordedLabels(ctx, node, recordedLabels(incident.Status.Quarantine))
 }
 
 // queueDeletedNode queues the Incident of a deleted Node: a deleted Incident with no Node needs no finalizer.

@@ -5,7 +5,6 @@ package drainer
 import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
@@ -65,14 +64,8 @@ var _ = Describe("A stop rule set", Ordered, func() {
 			g.Expect(n.Labels).To(HaveKeyWithValue(drainStopLabel, "true"))
 		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
 
-		stopRuleSet := v1alpha1.RuleSetName(policyName, stopRuleName)
-
-		condition := f.WaitForCondition(ctx, node, v1alpha1.ConditionDrained, metav1.ConditionFalse,
-			v1alpha1.ReasonStopped)
-		Expect(condition.Message).To(Equal("The rule " + stopRuleSet + " turns the drain off: the node is not drained"))
-		Expect(drainOf(ctx, node).RuleSet).To(Equal(stopRuleSet))
-
-		// The RemediationRequest replaces the RebootNode CR of NVSentinel.
+		// The pipeline stops at the drain: the drain stage and the remediation stage write nothing. The
+		// RemediationRequest replaces the RebootNode CR of NVSentinel.
 		Consistently(ctx, func(g Gomega) {
 			for _, name := range pods {
 				pod, err := f.GetPod(ctx, namespace, name)
@@ -84,6 +77,13 @@ var _ = Describe("A stop rule set", Ordered, func() {
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(requests).To(BeEmpty(), "a node with a stopped drain must not get a RemediationRequest")
 		}).WithTimeout(framework.NeverTimeout).WithPolling(framework.Interval).Should(Succeed())
+
+		incident, err := f.GetIncident(ctx, node)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(v1alpha1.QuarantineHolds(incident.Status.Conditions)).To(BeTrue())
+		Expect(f.Condition(ctx, node, v1alpha1.ConditionDrained)).To(BeNil(), "a stopped drain writes no condition")
+		Expect(incident.Status.Drain).To(BeNil(), "a stopped drain writes no section")
+		Expect(f.Condition(ctx, node, v1alpha1.ConditionRemediated)).To(BeNil())
 
 		expectPodsRunning(ctx, namespace, pods...)
 	})

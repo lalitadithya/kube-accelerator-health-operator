@@ -8,12 +8,15 @@ import (
 	"maps"
 	"slices"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 )
 
 // RequestNodes returns the nodes that a batch reports for, in order. A request that is not a batch has no node. A
-// batch with an incident that has no valid node is an error, as for Report.
+// batch with an incident that has no valid node, or a CRITICAL or WARNING incident with no action, is an error, as for
+// Report.
 func RequestNodes(req any) ([]string, error) {
 	batch, ok := req.(*incidentv1.Incidents)
 	if !ok {
@@ -29,8 +32,8 @@ func RequestNodes(req any) ([]string, error) {
 }
 
 // RequestImpacts returns the keys of the impacts of a batch, in the order of the nodes and of the batch, with no
-// repeat. A request that is not a batch has no impact. A batch with an incident that has no valid node is an error, as
-// for Report.
+// repeat. A request that is not a batch has no impact. A batch with an incident that has no valid node, or a CRITICAL
+// or WARNING incident with no action, is an error, as for Report.
 func RequestImpacts(req any) ([]string, error) {
 	batch, ok := req.(*incidentv1.Incidents)
 	if !ok {
@@ -60,10 +63,14 @@ func impactKey(node string, selector v1alpha1.EntitySelector) string {
 	return node + "/" + selector.Kind + "/" + selector.Match
 }
 
-// isOpen reports whether an entry of spec has an impact on the selected entity: the state of the impact is open, and
-// else it is resolved.
+// isOpen reports whether an open entry of spec has an impact on the selected entity: the state of the impact is open,
+// and else it is resolved. A resolved entry keeps the impact of its last failure, so it does not count.
 func isOpen(spec *v1alpha1.IncidentSpec, selector v1alpha1.EntitySelector) bool {
 	for _, entry := range spec.Incidents {
+		if entry.Status == metav1.ConditionFalse {
+			continue
+		}
+
 		for _, impact := range entry.Impact {
 			if impact.Selector == selector {
 				return true

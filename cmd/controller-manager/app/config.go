@@ -7,18 +7,22 @@ import (
 	"net/http"
 	"time"
 
+	"go.opentelemetry.io/otel"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+	componenttracing "k8s.io/component-base/tracing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/options"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 // gracefulShutdownTimeout is the longest wait for the reconciles in flight at shutdown. The termination grace period
@@ -34,6 +38,10 @@ type Config struct {
 
 	// Manager runs the controller, the metrics and health endpoints, and the leader election.
 	Manager ctrl.Manager
+
+	// TracerProvider records the spans of the passes and of their API calls in a sampled trace. It is also the global
+	// tracer provider of the process (see stage.Traced).
+	TracerProvider componenttracing.TracerProvider
 }
 
 type completedConfig struct {
@@ -42,6 +50,8 @@ type completedConfig struct {
 	Controller *Controller
 
 	Manager ctrl.Manager
+
+	TracerProvider componenttracing.TracerProvider
 }
 
 // CompletedConfig is the Config after Complete.
@@ -53,15 +63,19 @@ type CompletedConfig struct {
 // Complete fills in the fields that have no value.
 func (c *Config) Complete() CompletedConfig {
 	return CompletedConfig{&completedConfig{
-		Options:    c.Options,
-		Controller: c.Controller,
-		Manager:    c.Manager,
+		Options:        c.Options,
+		Controller:     c.Controller,
+		Manager:        c.Manager,
+		TracerProvider: c.TracerProvider,
 	}}
 }
 
 // NewConfig creates the resources of the controller of the process, but runs none of them. The constructor of the
 // controller reads what it needs at the start, such as its policies. Then NewConfig creates the manager, with its
 // client, the cache that the controller asks for, its endpoints and its leader election.
+//
+// The controller starts no trace. Its passes continue the traces of their objects, and its clients record the API
+// calls of a pass in its trace. NewConfig sets the global tracer provider of the process for the passes.
 func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, error) {
 	name := opts.Controller()
 
@@ -78,6 +92,14 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 	restConfig.QPS = opts.KubeAPIQPS
 	restConfig.Burst = opts.KubeAPIBurst
 	restConfig = rest.AddUserAgent(restConfig, name)
+
+	tracerProvider, err := tracing.NewProvider(ctx, opts.Tracing, "accelerator-health-"+name, tracing.ChildSampler())
+	if err != nil {
+		return nil, err
+	}
+
+	otel.SetTracerProvider(tracerProvider)
+	restConfig.Wrap(componenttracing.WrapperFor(tracerProvider))
 
 	scheme := kubeclient.NewScheme(opts.IncidentsFromAPIServer)
 
@@ -97,7 +119,7 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 		return nil, err
 	}
 
-	return &Config{Options: opts, Controller: controller, Manager: mgr}, nil
+	return &Config{Options: opts, Controller: controller, Manager: mgr, TracerProvider: tracerProvider}, nil
 }
 
 // newManager creates the manager of the controller with the options of its cache, and its health and readiness
@@ -109,12 +131,10 @@ func newManager(restConfig *rest.Config, scheme *runtime.Scheme, opts options.Co
 	shutdownTimeout := gracefulShutdownTimeout
 
 	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
-		Scheme:     scheme,
-		Cache:      cacheOptions,
-		Controller: config.Controller{MaxConcurrentReconciles: opts.ConcurrentReconciles},
-		Metrics: metricsserver.Options{
-			BindAddress: opts.MetricsBindAddress,
-		},
+		Scheme:                     scheme,
+		Cache:                      cacheOptions,
+		Controller:                 config.Controller{MaxConcurrentReconciles: opts.ConcurrentReconciles},
+		Metrics:                    metricsOptions(opts),
 		HealthProbeBindAddress:     opts.HealthProbeBindAddress,
 		LeaderElection:             leaderElection.LeaderElect,
 		LeaderElectionResourceLock: leaderElection.ResourceLock,
@@ -141,6 +161,17 @@ func newManager(restConfig *rest.Config, scheme *runtime.Scheme, opts options.Co
 	}
 
 	return mgr, nil
+}
+
+// metricsOptions returns the options of the metrics endpoint. A secure endpoint authenticates and authorizes each
+// request with the kube-apiserver, as the scaffold of kubebuilder does.
+func metricsOptions(opts options.CompletedOptions) metricsserver.Options {
+	metricsOptions := metricsserver.Options{BindAddress: opts.MetricsBindAddress, SecureServing: opts.MetricsSecure}
+	if opts.MetricsSecure {
+		metricsOptions.FilterProvider = filters.WithAuthenticationAndAuthorization
+	}
+
+	return metricsOptions
 }
 
 // informersSynced is a readiness check. It passes when the informers of c, such as the informer of the Incidents, hold

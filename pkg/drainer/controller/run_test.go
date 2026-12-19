@@ -117,6 +117,7 @@ var _ = Describe("A drain that runs", func() {
 		updateSpec(ctx, node.Name, func(spec *v1alpha1.IncidentSpec) {
 			spec.Incidents[0].Impact[0].Reasons = append(spec.Incidents[0].Impact[0].Reasons, "XidError")
 		})
+		catchUp(ctx, node.Name)
 
 		// The format: the pass asks for a requeue when the evicted pod counts as stuck (its deletion and grace), not a poll.
 		Expect(mustPass(ctx, r, node.Name)).To(deadlineResult(time.Minute))
@@ -154,6 +155,7 @@ var _ = Describe("A drain that runs", func() {
 		updateSpec(ctx, node.Name, func(spec *v1alpha1.IncidentSpec) {
 			spec.Incidents[0].Impact = []v1alpha1.Impact{gpuImpact("GPU-1")}
 		})
+		catchUp(ctx, node.Name)
 
 		expectRefusedEviction(ctx, r, node.Name)
 		Expect(drainSection(ctx, node.Name).Devices).To(Equal([]v1alpha1.EntitySelector{gpu("GPU-0"), gpu("GPU-1")}),
@@ -189,23 +191,28 @@ var _ = Describe("A drain that runs", func() {
 			spec.Incidents = append(spec.Incidents, nodeFailure(node.Name))
 		})
 
-		// The pass that widens the drain records the wider section with the generation of the new failure. It changes
-		// no condition. The next pass records the condition of the wider drain, with its first step.
+		// The drainer waits until the quarantine stage records the new generation.
+		recorded := getIncident(ctx, node.Name).ResourceVersion
+		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
+		Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(recorded), "the drainer waits for Quarantined")
+
+		catchUp(ctx, node.Name)
+
+		// The pass that widens the drain records the wider section with the generation of the new failure, and the
+		// condition InProgress of the wider drain. The next pass runs its first step.
 		generation := getIncident(ctx, node.Name).Generation
 
 		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
 		Expect(drainSection(ctx, node.Name)).To(Equal(&v1alpha1.DrainStatus{RuleSet: ruleSet, StartTime: started,
 			ObservedGeneration: generation}))
-		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
-			"Draining the pods of GPU GPU-0 with the rule "+ruleSet))
+		Expect(drainedOf(ctx, node.Name)).To(And(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
+			"Draining the node with the rule "+ruleSet), HaveField("ObservedGeneration", generation)))
 
 		for _, name := range []string{"gpu-0", "gpu-1", "cpu"} {
 			Expect(evicted(ctx, namespace, name)).To(BeFalse(), "the pass that widens the drain moves no pod")
 		}
 
 		mustPass(ctx, r, node.Name)
-		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
-			"Draining the node with the rule "+ruleSet))
 
 		for _, name := range []string{"gpu-0", "gpu-1", "cpu"} {
 			Expect(evicted(ctx, namespace, name)).To(BeTrue())
@@ -217,18 +224,30 @@ var _ = Describe("A drain that runs", func() {
 			wantWidened bool, wantDevices []v1alpha1.EntitySelector) {
 			r := &Reconciler{informers: informers.NewInformers(nil, nil, kinds)}
 			incident := &v1alpha1.Incident{
-				ObjectMeta: metav1.ObjectMeta{Name: "node-a"},
+				ObjectMeta: metav1.ObjectMeta{Name: "node-a", Generation: 2},
 				Spec:       v1alpha1.IncidentSpec{Incidents: failures},
+				Status: v1alpha1.IncidentStatus{Conditions: []metav1.Condition{{Type: v1alpha1.ConditionDrained,
+					Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonInProgress, ObservedGeneration: 1}}},
+			}
+			drain := &v1alpha1.DrainStatus{RuleSet: "policy/drain", Devices: recorded, ObservedGeneration: 1}
+
+			widened, err := r.widen(incident, drain)
+			Expect(err).NotTo(HaveOccurred())
+
+			if !wantWidened {
+				Expect(widened).To(BeNil(), "a drain that covers the failures goes on")
+
+				return
 			}
 
-			widened, ok := r.widenedDrain(GinkgoT().Context(), incident,
-				&v1alpha1.DrainStatus{RuleSet: "policy/drain", Devices: recorded})
-			Expect(ok).To(Equal(wantWidened))
-
-			if wantWidened {
-				Expect(widened.Devices).To(Equal(wantDevices))
-				Expect(widened.RuleSet).To(Equal("policy/drain"))
-			}
+			decision, err := r.decideStartedDrain(GinkgoT().Context(), incident, drain,
+				stage.CurrentCondition(incident, v1alpha1.ConditionDrained))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(decision.failure).NotTo(HaveOccurred())
+			Expect(decision.drain.Devices).To(Equal(wantDevices))
+			Expect(decision.drain.RuleSet).To(Equal("policy/drain"))
+			Expect(decision.drain.ObservedGeneration).To(Equal(int64(2)))
+			Expect(decision.condition).To(HaveField("Reason", v1alpha1.ReasonInProgress))
 		},
 		// NVSentinel: node-drainer/pkg/reconciler/nodestore_loop_test.go: TestJoinTarget_Records_PreferTheScopeThenTheWholeNode/a Running record of the scope
 		Entry("a failure of the GPU of the drain joins it", gpuKinds(), []v1alpha1.EntitySelector{gpu("GPU-0")},
@@ -236,18 +255,39 @@ var _ = Describe("A drain that runs", func() {
 		// NVSentinel: node-drainer/pkg/reconciler/nodestore_loop_test.go: TestJoinTarget_Records_PreferTheScopeThenTheWholeNode/a whole-node record for a scoped fault
 		Entry("a failure of a GPU joins a drain of the whole node", gpuKinds(), []v1alpha1.EntitySelector(nil),
 			[]v1alpha1.IncidentEntry{gpuFailure("GPU-0")}, false, nil),
+		Entry("a failure of a device that the pod device mapper does not record joins a drain of the whole node",
+			devices.Kinds{}, []v1alpha1.EntitySelector(nil), []v1alpha1.IncidentEntry{gpuFailure("GPU-0")}, false, nil),
 		// NVSentinel: node-drainer/pkg/reconciler/nodestore_loop_test.go: TestJoinTarget_Records_PreferTheScopeThenTheWholeNode/a whole-node fault and a scoped record
 		Entry("a failure of the node widens a partial drain to the whole node", gpuKinds(),
 			[]v1alpha1.EntitySelector{gpu("GPU-0")},
 			[]v1alpha1.IncidentEntry{gpuFailure("GPU-0"), nodeFailure("node-a")}, true,
 			[]v1alpha1.EntitySelector(nil)),
-		// NVSentinel: node-drainer/pkg/evaluator/custom_drain_test.go: TestEvaluateEventWithDatabase_RecordedDecision_KeepsRecordedScope/partial drain stays partial after partialDrainEnabled turns off
-		// The drainer differs on purpose: it has no partialDrainEnabled switch. When the pod device mapper no longer
-		// records the kind, the drain cannot find the pods of the devices and widens to the whole node.
-		Entry("a partial drain of a kind that the pod device mapper no longer records widens to the whole node",
-			devices.Kinds{}, []v1alpha1.EntitySelector{gpu("GPU-0")}, []v1alpha1.IncidentEntry{gpuFailure("GPU-0")},
-			true, []v1alpha1.EntitySelector(nil)),
+		Entry("a failure of another GPU adds the GPU to a partial drain", gpuKinds(),
+			[]v1alpha1.EntitySelector{gpu("GPU-1")}, []v1alpha1.IncidentEntry{gpuFailure("GPU-0", "GPU-1")}, true,
+			[]v1alpha1.EntitySelector{gpu("GPU-0"), gpu("GPU-1")}),
 	)
+
+	// NVSentinel: node-drainer/pkg/evaluator/custom_drain_test.go: TestEvaluateEventWithDatabase_RecordedDecision_KeepsRecordedScope/partial drain stays partial after partialDrainEnabled turns off
+	// The drainer differs on purpose: it has no partialDrainEnabled switch. When the pod device mapper no longer
+	// records the kind, the drain cannot find the pods of the devices. It stops with Failed, and does not widen to the
+	// whole node.
+	It("stops with Failed when the pod device mapper no longer records the kind of its devices", func() {
+		r := &Reconciler{informers: informers.NewInformers(nil, nil, devices.Kinds{})}
+		incident := &v1alpha1.Incident{
+			ObjectMeta: metav1.ObjectMeta{Name: "node-a", Generation: 2},
+			Spec:       v1alpha1.IncidentSpec{Incidents: []v1alpha1.IncidentEntry{gpuFailure("GPU-0")}},
+		}
+		drain := &v1alpha1.DrainStatus{RuleSet: "policy/drain", Devices: []v1alpha1.EntitySelector{gpu("GPU-0")}}
+
+		decision, err := r.decideStartedDrain(GinkgoT().Context(), incident, drain, metav1.Condition{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(decision.drain).To(BeIdenticalTo(drain))
+		Expect(decision.failure).To(MatchError(ContainSubstring(
+			"the pod device mapper records no device of the kind GPU, so a partial drain of node node-a")))
+		Expect(decision.condition).To(And(HaveField("Reason", v1alpha1.ReasonFailed),
+			HaveField("Message", HavePrefix(
+				"The drain stops: the pod device mapper records no device of the kind GPU"))))
+	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_DecisionWriteRefused_RunningDrainsStillEnd
 	// BUG: decide widens the drain before the next step, and the pass ends when the write of step 3 fails. Here the API

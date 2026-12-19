@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/apiserver/pkg/storage"
+	etcd3metrics "k8s.io/apiserver/pkg/storage/etcd3/metrics"
 	utilflowcontrol "k8s.io/apiserver/pkg/util/flowcontrol"
 	"k8s.io/klog/v2"
 )
@@ -172,8 +173,12 @@ func (w *watcher) run(after int64, startErr error) {
 			continue
 		}
 
+		// The events received metric of k8s.io/apiserver, as the etcd3 watcher records it.
+		etcd3metrics.RecordEtcdEvent(w.store.groupResource)
+
 		obj, err := w.decode(e.Value, e.Revision)
 		if err != nil {
+			etcd3metrics.RecordDecodeError(w.store.groupResource)
 			w.sendError(err)
 
 			return

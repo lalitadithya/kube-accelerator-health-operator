@@ -74,6 +74,10 @@ type Config struct {
 	// ConfigMapName is the name of the ConfigMap that keeps the state of the breaker.
 	ConfigMapName string
 
+	// Policy and Breaker are the PipelinePolicy of the breaker and its name in the policy, for the labels of the
+	// metrics.
+	Policy, Breaker string
+
 	// ConfigMapNamespace is the namespace of the ConfigMap.
 	ConfigMapNamespace string
 

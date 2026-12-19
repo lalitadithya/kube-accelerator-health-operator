@@ -1,0 +1,210 @@
+{{- if .Values.metrics.prometheusRule.enabled }}
+# The alerts of the pipeline, for a Prometheus of the Prometheus Operator. The
+# first group ports the alerts that the docs of NVSentinel suggest. The second
+# group watches the parts of this operator. The expressions read the metrics
+# of the pods in the namespace of the release, as the PodMonitor scrapes them.
+# Set the thresholds for your fleet.
+{{- $ns := printf "namespace=%q" .Release.Namespace }}
+{{- $mongoDB := include "kube-accelerator-health-operator.mongoDB" . }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.labels" . | nindent 4 }}
+    {{- with .Values.metrics.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: accelerator-health-nvsentinel
+      rules:
+        # A breaker of the quarantine stage is TRIPPED, so the stage starts no
+        # new quarantine. Only the leader of the quarantine controller checks
+        # the breakers: the other replicas can show an old state.
+        - alert: AcceleratorHealthCircuitBreakerTripped
+          expr: |
+            max by (namespace, policy, breaker) (
+              accelerator_health_quarantine_breaker_state{ {{- $ns }}, state="TRIPPED"}
+              and on (namespace, pod) leader_election_master_status{ {{- $ns }}, name="quarantine"} == 1
+            ) == 1
+          labels:
+            severity: critical
+          annotations:
+            summary: A circuit breaker of the quarantine stage is TRIPPED.
+            description: >-
+              The breaker {{`{{ $labels.breaker }}`}} of the PipelinePolicy
+              {{`{{ $labels.policy }}`}} is TRIPPED. The quarantine stage starts
+              no new quarantine until an operator closes the breaker.
+        # A drain waits longer than two hours for its pods.
+        - alert: AcceleratorHealthDrainTooLong
+          expr: |
+            max by (namespace) (accelerator_health_incident_condition_age_seconds{ {{- $ns }}, condition="Drained", status="False", reason="InProgress"}) > 7200
+          labels:
+            severity: warning
+          annotations:
+            summary: A drain waits for its pods for more than two hours.
+            description: >-
+              The oldest drain in progress started {{`{{ $value | humanizeDuration }}`}}
+              ago. A pod that does not end can block it.
+        # A failure is open for more than one day. A health check that stops
+        # can leave a failure that no recovery closes.
+        - alert: AcceleratorHealthOpenFailureOld
+          expr: |
+            max by (namespace, type) (accelerator_health_incident_open_failure_oldest_age_seconds{ {{- $ns }}}) > 86400
+          labels:
+            severity: warning
+          annotations:
+            summary: A failure of a node is open for more than one day.
+            description: >-
+              The oldest open failure of the type {{`{{ $labels.type }}`}} opened
+              {{`{{ $value | humanizeDuration }}`}} ago. Find its node with
+              "kubectl get incidents", and check that its health check runs.
+        # Refusals of the gRPC API that are not an outage of the TokenReviews:
+        # a caller with a bad token, or that reports for another node.
+        - alert: AcceleratorHealthCredentialAbuseSuspected
+          expr: |
+            sum by (namespace) (rate(accelerator_health_grpc_auth_refusals_total{ {{- $ns }}, reason!~"validator_.*"}[5m])) > 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: The gRPC API refuses the credentials of callers.
+            description: >-
+              The gRPC API refuses {{`{{ $value | humanize }}`}} requests each
+              second. The metric accelerator_health_grpc_auth_refusals_total
+              gives the reasons.
+        {{- if $mongoDB }}
+        # A change stream of the MongoDB storage is behind, so the watch cache
+        # of the apiserver is late.
+        - alert: AcceleratorHealthWatchBehind
+          expr: |
+            accelerator_health_storage_watch_lag_seconds{ {{- $ns }}} > 900
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: A change stream of the MongoDB storage is behind.
+            description: >-
+              The change stream of {{`{{ $labels.resource }}`}} on
+              {{`{{ $labels.pod }}`}} has no proof that it is caught up since
+              {{`{{ $value | humanizeDuration }}`}}.
+        # A change stream that never proved that it is caught up.
+        - alert: AcceleratorHealthWatchLagUnknown
+          expr: |
+            accelerator_health_storage_watch_lag_known{ {{- $ns }}} == 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: A change stream of the MongoDB storage has no known lag.
+            description: >-
+              The change stream of {{`{{ $labels.resource }}`}} on
+              {{`{{ $labels.pod }}`}} did not prove that it is caught up since
+              its start.
+        {{- end }}
+    - name: accelerator-health-operator
+      rules:
+        # A controller has no leader, so its stage does not run.
+        - alert: AcceleratorHealthNoLeader
+          expr: |
+            max by (namespace, name) (leader_election_master_status{ {{- $ns }}}) == 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: A controller has no leader.
+            description: >-
+              No replica of the controller {{`{{ $labels.name }}`}} holds its
+              lease, so the controller does not run.
+        # The passes of a controller fail. controller-runtime counts the
+        # errors, and the log of the pass gives the error.
+        - alert: AcceleratorHealthReconcileErrors
+          expr: |
+            sum by (namespace, controller) (rate(controller_runtime_reconcile_errors_total{ {{- $ns }}}[10m])) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: The passes of a controller fail.
+            description: >-
+              The controller {{`{{ $labels.controller }}`}} has
+              {{`{{ $value | humanize }}`}} failed passes each second.
+        # The queue of a controller grows: the controller is slower than the
+        # changes of the Incidents.
+        - alert: AcceleratorHealthWorkqueueBacklog
+          expr: |
+            max by (namespace, name) (workqueue_depth{ {{- $ns }}}) > 500
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: The queue of a controller is long.
+            description: >-
+              The queue {{`{{ $labels.name }}`}} holds {{`{{ $value }}`}} items.
+        # The rate limiter of a client delays the requests to the
+        # kube-apiserver, such as the evictions of a drain.
+        - alert: AcceleratorHealthClientThrottled
+          expr: |
+            histogram_quantile(0.99, sum by (namespace, pod, le) (rate(rest_client_rate_limiter_duration_seconds_bucket{ {{- $ns }}}[5m]))) > 1
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: The client rate limiter of a pod delays its requests.
+            description: >-
+              On {{`{{ $labels.pod }}`}}, the client rate limiter delays 1% of
+              the requests by more than {{`{{ $value | humanizeDuration }}`}}.
+              Increase --kube-api-qps and --kube-api-burst.
+        # The incident service fails to write the Incidents of nodes.
+        - alert: AcceleratorHealthIncidentWriteFailures
+          expr: |
+            sum by (namespace, result) (increase(accelerator_health_incident_service_incident_writes_total{ {{- $ns }}, result=~"error|invalid|too_large"}[10m])) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: The incident service fails to write Incidents.
+            description: >-
+              {{`{{ $value | humanize }}`}} writes of Incidents failed with the
+              result {{`{{ $labels.result }}`}} in 10 minutes. The log of the
+              apiserver gives the errors.
+        # The incident service did not create the IncidentReports of some
+        # incidents. The Incidents are correct, but the history has gaps.
+        - alert: AcceleratorHealthReportsLost
+          expr: |
+            sum by (namespace, reason) (increase(accelerator_health_incident_service_lost_reports_total{ {{- $ns }}}[10m])) > 0
+          labels:
+            severity: info
+          annotations:
+            summary: The history lost IncidentReports.
+            description: >-
+              {{`{{ $value | humanize }}`}} IncidentReports were lost with the
+              reason {{`{{ $labels.reason }}`}} in 10 minutes.
+        {{- if $mongoDB }}
+        # The kube-apiserver cannot reach the apiserver, so the API of the
+        # Incidents is unavailable.
+        - alert: AcceleratorHealthAPIServiceUnavailable
+          expr: |
+            max by (name) (aggregator_unavailable_apiservice{name="v1alpha1.api.accelerator-health.node.x-k8s.io"}) == 1
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: The API of the Incidents is unavailable.
+            description: >-
+              The kube-apiserver marks the APIService {{`{{ $labels.name }}`}}
+              as unavailable.
+        # The watch cache of the apiserver differs from the MongoDB storage.
+        - alert: AcceleratorHealthCacheInconsistent
+          expr: |
+            sum by (namespace, resource) (increase(apiserver_storage_consistency_checks_total{ {{- $ns }}, status="failure"}[10m])) > 0
+          labels:
+            severity: critical
+          annotations:
+            summary: The watch cache of the apiserver differs from its storage.
+            description: >-
+              A consistency check of {{`{{ $labels.resource }}`}} failed. The
+              apiserver serves lists and watches from a wrong cache.
+        {{- end }}
+{{- end }}

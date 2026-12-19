@@ -7,7 +7,10 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -18,11 +21,13 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 // CachedIncident returns the part of incident that the cache of each controller of the Incidents keeps: the name, the
-// UID, the resourceVersion, the generation, the deletion time, and all the conditions. The stages coordinate through
-// the conditions, so each cache keeps all of them. The keep function of a controller adds the fields that it reads.
+// UID, the resourceVersion, the generation, the deletion time, the annotation of the trace context, and all the
+// conditions. The stages coordinate through the conditions, so each cache keeps all of them. A pass continues the trace
+// of the annotation (see Traced). The keep function of a controller adds the fields that it reads.
 func CachedIncident(incident *v1alpha1.Incident) *v1alpha1.Incident {
 	return &v1alpha1.Incident{
 		TypeMeta: incident.TypeMeta,
@@ -32,6 +37,7 @@ func CachedIncident(incident *v1alpha1.Incident) *v1alpha1.Incident {
 			ResourceVersion:   incident.ResourceVersion,
 			Generation:        incident.Generation,
 			DeletionTimestamp: incident.DeletionTimestamp,
+			Annotations:       tracing.OnlyAnnotation(incident.Annotations),
 		},
 		Status: v1alpha1.IncidentStatus{Conditions: incident.Status.Conditions},
 	}
@@ -65,17 +71,21 @@ func TransformIncident(keep func(*v1alpha1.Incident) *v1alpha1.Incident) toolsca
 // Record applies section and condition to the status of incident. section is the section of the status that the stage
 // of fieldOwner owns, and condition is the condition of the stage. The write is a server-side apply of the field
 // manager fieldOwner. Record returns the reply of the API server, and does not try again: the controller runs the
-// pass again after an error.
+// pass again after an error. The span of the pass gets an event with the stage and the condition of the write.
 //
 // The apply has no resourceVersion, so it does not conflict with a write of the spec or of another stage. The
 // conditions are a list map by type, so the conditions of the other stages stay. The UID in the apply makes it fail on
 // another object with the same name. The apply also fails on an Incident that is gone. A condition with no type stays
 // out of the apply: the apply then removes the condition that the stage applied before. Thus a stage records its
 // section with its current condition.
+//
+// The observedGeneration of the condition is the generation of incident, the Incident on which the pass decided. The
+// stage after it reads this generation (see CaughtUp).
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.writeSection
 func Record(ctx context.Context, c client.Client, incident *v1alpha1.Incident, fieldOwner string,
 	section *v1alpha1.IncidentStatus, condition metav1.Condition) (*unstructured.Unstructured, error) {
 	if condition.Type != "" {
+		condition.ObservedGeneration = incident.Generation
 		section.Conditions = []metav1.Condition{condition}
 	}
 
@@ -85,7 +95,13 @@ func Record(ctx context.Context, c client.Client, incident *v1alpha1.Incident, f
 			incident.Name, err)
 	}
 
-	keysAndValues := []any{"node", incident.Name, "stage", fieldOwner}
+	observeRecord(fieldOwner, incident, section, condition, time.Now())
+	trace.SpanFromContext(ctx).AddEvent("stage.recorded", trace.WithAttributes(
+		attribute.String(labelStage, fieldOwner), attribute.String("condition.type", condition.Type),
+		attribute.String("condition.status", string(condition.Status)),
+		attribute.String("condition.reason", condition.Reason)))
+
+	keysAndValues := []any{"node", incident.Name, labelStage, fieldOwner}
 	for _, condition := range section.Conditions {
 		keysAndValues = append(keysAndValues, "condition", condition.Type, "status", condition.Status,
 			"reason", condition.Reason, "message", condition.Message)

@@ -16,6 +16,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcratelimit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcserver/options"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/preflight"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 // DefaultTokenAudience is the default audience of the tokens of the callers of the incident gRPC API. The chart has
@@ -123,6 +124,10 @@ type ServerRunOptions struct {
 	// limits of the reports of each replica.
 	PrimaryLimits   grpcratelimit.PrimaryLimits
 	SecondaryLimits grpcratelimit.SecondaryLimits
+
+	// TracingConfigFile is the file of the tracing configuration, in the format of the kube-apiserver. No file: no
+	// tracing.
+	TracingConfigFile string
 }
 
 // MongoDB reports whether the apiserver is in the MongoDB mode: it has the file
@@ -163,7 +168,9 @@ func NewServerRunOptions() *ServerRunOptions {
 	recommended.CoreAPI = nil
 	recommended.EgressSelector = nil
 	// Each request comes through the aggregator of the kube-apiserver, which
-	// audits and traces it. Thus the apiserver has no audit and no tracing.
+	// audits it. Thus the apiserver has no audit. --tracing-config-file of
+	// the apiserver replaces the generic tracing options: the generic server
+	// records spans only in the traces that the incident service starts.
 	recommended.Audit = nil
 	recommended.Traces = nil
 	// The kube-apiserver applies priority and fairness to a request before it
@@ -230,6 +237,12 @@ func (s *ServerRunOptions) Flags() (fss cliflag.NamedFlagSets) {
 		"The namespace of the ConfigMaps of the circuit breakers of the PipelinePolicies: the namespace of the "+
 			"quarantine controller. The incident service drops an incident when each policy of the rules that select "+
 			"it has a TRIPPED breaker. In a pod, the default is the namespace of the pod.")
+	fss.FlagSet("tracing").StringVar(&s.TracingConfigFile, "tracing-config-file", s.TracingConfigFile,
+		"The file of the tracing configuration: a TracingConfiguration of apiserver.config.k8s.io/v1, as for the "+
+			"kube-apiserver. The apiserver sends its spans to the endpoint with OTLP over gRPC, with no TLS. A Report "+
+			"call starts a trace at samplingRatePerMillion; a write that changes an Incident always starts one. The "+
+			"Incident keeps the trace context of the write in the annotation "+tracing.Annotation+", and the "+
+			"controllers continue that trace. With no file, the apiserver has no tracing.")
 
 	return fss
 }
@@ -304,5 +317,5 @@ func (s *ServerRunOptions) addHistoryFlags(fs *pflag.FlagSet) {
 			"same report name, so it adds no report. The reports are created next to the writes of the Incidents. "+
 			"After the write of an Incident, the reply does not wait: it stops the reports that are not created yet. "+
 			"A failed or a stopped report does not change the reply; the log and the metric "+
-			"incident_service_lost_reports_total tell of it.")
+			"accelerator_health_incident_service_lost_reports_total tell of it.")
 }

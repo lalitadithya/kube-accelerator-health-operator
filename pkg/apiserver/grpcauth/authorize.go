@@ -27,6 +27,8 @@ type NodesOf func(req any) ([]string, error)
 // it. The incident service reads the UID of the Node when it writes an Incident.
 // NVSentinel: platform-connectors/pkg/auth/nodebinding.go: nodeBinder.intercept
 func NewAuthorizationInterceptor(method string, nodesOf NodesOf) grpc.UnaryServerInterceptor {
+	RegisterMetrics()
+
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		if info.FullMethod != method {
 			return handler(ctx, req)
@@ -45,6 +47,13 @@ func NewAuthorizationInterceptor(method string, nodesOf NodesOf) grpc.UnaryServe
 		if err := authorizeNodes(caller, nodes); err != nil {
 			return nil, err
 		}
+
+		scope := scopeNodeLocal
+		if caller.Privileged {
+			scope = scopePrivileged
+		}
+
+		authDecisions.WithLabelValues(scope).Inc()
 
 		return handler(ctx, req)
 	}
@@ -65,9 +74,9 @@ func authorizeNodes(caller *Caller, nodes []string) error {
 
 	for _, node := range nodes {
 		if node != caller.NodeName {
-			return status.Errorf(codes.PermissionDenied, "the caller %q may report only for the node %q of its token, "+
-				"not for %q: only a privileged service account may report for other nodes", caller.Username,
-				caller.NodeName, node)
+			return refuse(reasonNodeMismatch, status.Errorf(codes.PermissionDenied, "the caller %q may report only "+
+				"for the node %q of its token, not for %q: only a privileged service account may report for other "+
+				"nodes", caller.Username, caller.NodeName, node))
 		}
 	}
 
@@ -87,7 +96,14 @@ func authorizeNodes(caller *Caller, nodes []string) error {
 func requireAttestedOrigin(caller *Caller) error {
 	crossNode := caller.Privileged
 
+	prefix := ""
+	if crossNode {
+		prefix = crossNodePrefix
+	}
+
 	if caller.PodUID == "" {
+		authRefusals.WithLabelValues(prefix + reasonUnboundToken).Inc()
+
 		if crossNode {
 			return status.Errorf(codes.PermissionDenied,
 				"service account %q may name other nodes only with a pod-bound token; "+
@@ -101,6 +117,8 @@ func requireAttestedOrigin(caller *Caller) error {
 	}
 
 	if caller.NodeName == "" {
+		authRefusals.WithLabelValues(prefix + reasonNodeClaimAbsent).Inc()
+
 		if crossNode {
 			return status.Errorf(codes.PermissionDenied,
 				"service account %q may name other nodes only with a token bound to a scheduled pod; "+

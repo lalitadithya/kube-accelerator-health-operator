@@ -13,6 +13,7 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/gang"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 // CacheOptions returns the options of the cache of the manager of the lifecycle controller. The cache keeps only what
@@ -66,7 +67,8 @@ func TransformNode(obj any) (any, error) {
 // TransformValidationRequest is the transform of the ValidationRequests in the cache of the lifecycle controller. The
 // validation reconciler is the controller of the requests: it reads their spec, and it writes their status. The
 // transform drops the labels, the annotations, the owner references and the managed fields, which the reconcilers do
-// not read.
+// not read. It keeps the annotation of the trace context: a pass continues the trace of the pass that created the
+// request (see stage.Traced).
 func TransformValidationRequest(obj any) (any, error) {
 	request, ok := obj.(*v1alpha1.ValidationRequest)
 	if !ok {
@@ -74,7 +76,7 @@ func TransformValidationRequest(obj any) (any, error) {
 	}
 
 	request.Labels = nil
-	request.Annotations = nil
+	request.Annotations = tracing.OnlyAnnotation(request.Annotations)
 	request.OwnerReferences = nil
 	request.ManagedFields = nil
 

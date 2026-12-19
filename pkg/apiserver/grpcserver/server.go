@@ -47,9 +47,11 @@ type preparedServer struct {
 	*Server
 }
 
-// PrepareRun does the work between the registration of the services and the start of the server. No work is
-// necessary yet.
+// PrepareRun does the work between the registration of the services and the start of the server: the metrics of
+// each method of the services start at zero.
 func (s *Server) PrepareRun() preparedServer {
+	serverMetrics.InitializeMetrics(s.grpcServer)
+
 	return preparedServer{s}
 }
 

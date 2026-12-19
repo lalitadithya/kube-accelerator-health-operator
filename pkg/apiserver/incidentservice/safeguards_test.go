@@ -6,6 +6,8 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -219,8 +221,48 @@ var _ = Describe("The safeguards of the incident path", func() {
 			Expect(incidentReasonsOf(getIncident(ctx, name))).To(ConsistOf("GpuXidError", "NvLinkDown"))
 		})
 
+	// A rule that fails to evaluate for an open incident is an error, not a match. The write of the node fails with
+	// FailedPrecondition, and the reply names the rule and the error of the evaluation. The nodes before it in the
+	// batch keep their writes, as for each failed write. The report path still creates the IncidentReport of each
+	// incident. The client sends the batch again, and the error repeats until the policy or the incident changes.
+	It("fail the write of a node with FailedPrecondition when a rule cannot be evaluated for its open incident",
+		func(ctx SpecContext) {
+			// CEL gives false for false && error, so the rule fails only for the failures of NvLinkDown.
+			broken := expressionRule("broken", "incident.impact.exists(i, 'NvLinkDown' in i.reasons) && "+
+				"incident.impact[3].selector.kind == 'GPU'")
+			policy := createPolicy(ctx, false, reasonRule("xid", "GpuXidError"), broken)
+			safeguards, _ := startSafeguards(ctx)
+
+			first, second := "a-"+uniqueName("rule-error"), "b-"+uniqueName("rule-error")
+			for _, name := range []string{first, second} {
+				createNode(ctx, name)
+				cleanupIncident(name)
+			}
+
+			ruleErrors := incidentWrites.WithLabelValues(writeRuleError)
+			before := counterOf(ruleErrors)
+			xid, nvlink := failure(first, "GpuXidError"), failure(second, "NvLinkDown")
+			service := NewIncidentService(env.Client, env.Client, true, safeguards)
+
+			for range 2 {
+				err := report(ctx, service, xid, nvlink)
+				Expect(status.Code(err)).To(Equal(codes.FailedPrecondition), "error: %v", err)
+				Expect(status.Convert(err).Message()).To(And(ContainSubstring("failed to write the Incident of node "+
+					second), ContainSubstring("a rule of the PipelinePolicies failed to evaluate"),
+					ContainSubstring(v1alpha1.RuleSetName(policy.Name, "broken"))))
+			}
+
+			Expect(incidentReasonsOf(getIncident(ctx, first))).To(ConsistOf("GpuXidError"),
+				"the write of the node before it stands")
+			expectNoIncident(ctx, second)
+			Expect(counterOf(ruleErrors)).To(Equal(before + 2))
+			expectReport(ctx, xid)
+			expectReport(ctx, nvlink)
+		})
+
 	// The service reads no Node: a Node condition counts as a match, so a rule that a Node could select keeps its
-	// incidents. Its Incident conditions still decide.
+	// incidents. Its Incident conditions still decide. The Node is not data of the service, so this is a design
+	// choice, not an error.
 	It("count a Node condition of a rule as a match, and keep only the incidents that its Incident conditions match",
 		func(ctx SpecContext) {
 			training := v1alpha1.PipelineRule{Name: "training",

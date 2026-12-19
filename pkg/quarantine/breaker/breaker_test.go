@@ -161,7 +161,7 @@ var _ = Describe("SlidingWindowBreaker", func() {
 		It("does not trip the breaker one below it", func(ctx SpecContext) {
 			b := newStandingBoundBreaker(ctx, 5, 0, 4)
 			createIncident(ctx, metav1.ConditionFalse, v1alpha1.ReasonUnquarantined)
-			createIncident(ctx, metav1.ConditionFalse, v1alpha1.ReasonStopped)
+			createIncident(ctx, metav1.ConditionFalse, v1alpha1.ReasonSkipped)
 
 			cordoned := createNode(ctx, uniqueName("cordoned-node"))
 			Expect(cordonNode(ctx, cordoned)).To(Succeed())

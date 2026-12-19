@@ -299,8 +299,8 @@ var _ = Describe("Precedes", func() {
 	)
 })
 
-// The incident service has no Node: a Node condition counts as a match. A rule that fails to evaluate counts as a match
-// too: it can match the failures of an Incident.
+// The incident service has no Node: a Node condition counts as a match. A rule that fails to evaluate is not a match:
+// the error names it, and the incident service writes nothing.
 var _ = Describe("MatchingPolicies", func() {
 	It("returns the policies with a rule of any stage that can select the failure, in the order of their names",
 		func(ctx context.Context) {
@@ -314,16 +314,18 @@ var _ = Describe("MatchingPolicies", func() {
 			policies := load(ctx)
 
 			matched, err := MatchingPolicies(policies, failure(v1alpha1.IncidentTypeNodeFailed))
-			Expect(matched).To(Equal([]string{second, broken}))
+			Expect(matched).To(Equal([]string{second}))
 
 			var evalErr *ruleset.EvaluationError
 			Expect(errors.As(err, &evalErr)).To(BeTrue(), "want *ruleset.EvaluationError, got %v", err)
+			Expect(evalErr.RuleSet).To(Equal(v1alpha1.RuleSetName(broken, "broken")))
 
 			matched, _ = MatchingPolicies(policies, failure(v1alpha1.IncidentTypeDeviceFailed))
-			Expect(matched).To(Equal([]string{first, broken}))
+			Expect(matched).To(Equal([]string{first}))
 
-			matched, _ = MatchingPolicies(policies, failure(v1alpha1.IncidentTypeNodeDegraded))
-			Expect(matched).To(Equal([]string{broken}))
+			matched, err = MatchingPolicies(policies, failure(v1alpha1.IncidentTypeNodeDegraded))
+			Expect(matched).To(BeEmpty())
+			Expect(err).To(MatchError(ContainSubstring(v1alpha1.RuleSetName(broken, "broken"))))
 		})
 
 	It("returns no policy when there is no PipelinePolicy", func(ctx context.Context) {
@@ -349,13 +351,15 @@ var _ = Describe("AggregatePolicies", func() {
 			policies := load(ctx)
 
 			aggregate, err := AggregatePolicies(policies, v1alpha1.IncidentTypeDeviceFailed)
-			Expect(aggregate).To(Equal([]string{count, broken}))
+			Expect(aggregate).To(Equal([]string{count}))
 
 			var evalErr *ruleset.EvaluationError
 			Expect(errors.As(err, &evalErr)).To(BeTrue(), "want *ruleset.EvaluationError, got %v", err)
+			Expect(evalErr.RuleSet).To(Equal(v1alpha1.RuleSetName(broken, "broken")))
 
-			aggregate, _ = AggregatePolicies(policies, v1alpha1.IncidentTypeNodeFailed)
-			Expect(aggregate).To(Equal([]string{broken}))
+			aggregate, err = AggregatePolicies(policies, v1alpha1.IncidentTypeNodeFailed)
+			Expect(aggregate).To(BeEmpty())
+			Expect(err).To(HaveOccurred())
 		})
 })
 

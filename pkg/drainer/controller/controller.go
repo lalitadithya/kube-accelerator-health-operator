@@ -11,7 +11,6 @@ import (
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -64,7 +63,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			CreateFunc: stage.QueueNewNode,
 		}).
 		Watches(&v1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.drainOfPod)).
-		Complete(r)
+		Complete(stage.Traced[v1alpha1.Incident](Name, mgr.GetCache(), r))
 }
 
 // Reconcile runs one pass on the Incident of req, in the five steps of package stage.
@@ -87,35 +86,30 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, err
 	}
 
-	// Step 3: persist the decision when it changed. The write ends the pass, and its event queues the next pass.
-	if !equality.Semantic.DeepEqual(decision, incident.Status.Drain) {
+	// Step 3: persist the decision when it changed. The write ends the pass, and its event queues the next pass. A
+	// drain that cannot start ends the pass with its failure, also with no write.
+	if decisionChanged(incident, decision) || decision.failure != nil {
 		return reconcile.Result{}, r.persistDecision(ctx, incident, decision)
 	}
 
-	// Step 4: execute the decision.
+	// Step 4: execute the decision as it is.
 	condition, requeueAfter, err := r.execute(ctx, incident, decision)
-	if err != nil {
-		return reconcile.Result{}, err
-	}
 
-	// Step 5: persist the condition when it changed.
-	if conditionChanged(incident, condition) {
+	// Step 5: persist the condition when it changed, or when it has an older generation. The pass then returns the
+	// error of step 4, and the rate limiter runs it again.
+	if stage.ConditionChanged(incident, condition) {
 		if err := r.persistCondition(ctx, incident, condition); err != nil {
 			return reconcile.Result{}, err
 		}
 	}
 
-	return reconcile.Result{RequeueAfter: requeueAfter}, nil
+	return reconcile.Result{RequeueAfter: requeueAfter}, err
 }
 
-// conditionChanged reports whether condition differs from the current condition of its type: in its status, its
-// reason or its message. A condition with no type changes nothing. Reconcile checks it in its own block, so it is
-// outside the cyclop limit of Reconcile.
-func conditionChanged(incident *v1alpha1.Incident, condition metav1.Condition) bool {
-	current := meta.FindStatusCondition(incident.Status.Conditions, condition.Type)
-
-	return condition.Type != "" && (current == nil || current.Status != condition.Status ||
-		current.Reason != condition.Reason || current.Message != condition.Message)
+// decisionChanged reports whether step 3 records the decision: its drain section differs from the recorded one, or its
+// condition changed. A function of its own keeps Reconcile under the complexity limit of the linter.
+func decisionChanged(incident *v1alpha1.Incident, d decision) bool {
+	return !equality.Semantic.DeepEqual(d.drain, incident.Status.Drain) || stage.ConditionChanged(incident, d.condition)
 }
 
 // getIncident reads the Incident named name from the cache of the manager. While the cache has an older version, it
@@ -135,17 +129,17 @@ func (r *Reconciler) getIncident(ctx context.Context, name string) (*v1alpha1.In
 	return r.writes.Latest(incident), nil
 }
 
-// persistDecision is step 3. It records the decision with the current condition Drained: an apply that leaves out the
-// condition removes it.
+// persistDecision is step 3. It records the drain section of the decision with the condition that the decision gives,
+// when the decision changed. Then it returns the failure of a drain that cannot start, so the pass fails.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.recordDecisions
-func (r *Reconciler) persistDecision(ctx context.Context, incident *v1alpha1.Incident,
-	decision *v1alpha1.DrainStatus) error {
-	var current metav1.Condition
-	if condition := meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionDrained); condition != nil {
-		current = *condition
+func (r *Reconciler) persistDecision(ctx context.Context, incident *v1alpha1.Incident, d decision) error {
+	if decisionChanged(incident, d) {
+		if err := r.record(ctx, incident, d.drain, d.condition); err != nil {
+			return err
+		}
 	}
 
-	return r.record(ctx, incident, decision, current)
+	return d.failure
 }
 
 // persistCondition is step 5. It records the condition with the recorded drain section.

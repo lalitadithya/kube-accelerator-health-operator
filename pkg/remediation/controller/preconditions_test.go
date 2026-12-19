@@ -27,10 +27,10 @@ var _ = Describe("The end of the quarantine of a remediated node", func() {
 		Expect(remediationRequest(ctx, stage.RequestName(name))).NotTo(BeNil())
 	})
 
-	// fault-remediation cancels the remediation. Here the stage stops with no record: the remediation keeps its
-	// section and the condition InProgress. As in fault-remediation, the stage does not delete the request, so a plugin
-	// that acts on it can finish.
-	DescribeTable("stops a remediation in progress with no record, and keeps its request",
+	// fault-remediation cancels the remediation. Here the stage reads only the condition Drained, so the end of the
+	// quarantine changes nothing: the remediation keeps its section, the condition InProgress and its request. As in
+	// fault-remediation, the stage does not delete the request, so a plugin that acts on it can finish.
+	DescribeTable("keeps a remediation in progress and its request when the quarantine ends",
 		func(ctx SpecContext, reason string) {
 			r, _ := remediating(ctx)
 			name := drainedNode(ctx, rebootFailure)
@@ -72,7 +72,7 @@ var _ = Describe("The end of the quarantine of a remediated node", func() {
 	})
 
 	// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestHandleCancellationEvent_StateLabelOwnership_ClearsOnlyFaultRemediationLabels/drain succeeded belongs to node drainer
-	// The stage stops with no record, so it changes no condition and no section.
+	// The stage records nothing, so it changes no condition and no section.
 	It("leaves the conditions and the sections of the other stages as they wrote them", func(ctx SpecContext) {
 		r, _ := remediating(ctx)
 		name := drainedNode(ctx, rebootFailure)
@@ -94,14 +94,14 @@ var _ = Describe("The end of the quarantine of a remediated node", func() {
 	})
 
 	// A remediation that ended keeps its condition and its section. fault-remediation clears its state label instead.
-	DescribeTable("writes nothing when no remediation is in progress",
-		func(ctx SpecContext, prepare func(ctx context.Context, r *Reconciler, name string), reason string) {
-			r, _ := remediating(ctx)
+	// The stage reads the quarantine only through the condition Drained, so the end of the quarantine changes nothing.
+	DescribeTable("writes nothing when the quarantine ends after the remediation",
+		func(ctx SpecContext, prepare func(ctx context.Context, name string) *Reconciler) {
 			name := drainedNode(ctx, rebootFailure)
-			prepare(ctx, r, name)
+			r := prepare(ctx, name)
 			kept := requestsOf(ctx, name)
 
-			endQuarantine(ctx, name, reason)
+			endQuarantine(ctx, name, v1alpha1.ReasonUnquarantined)
 			ended := getIncident(ctx, name)
 
 			pass(ctx, r, name)
@@ -111,34 +111,51 @@ var _ = Describe("The end of the quarantine of a remediated node", func() {
 			Expect(requestsOf(ctx, name)).To(Equal(kept))
 		},
 		// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestHandleCancellationEvent_StateLabelOwnership_ClearsOnlyFaultRemediationLabels/remediation succeeded
-		Entry("a remediation that succeeded", func(ctx context.Context, r *Reconciler, name string) {
+		Entry("a remediation that succeeded", func(ctx context.Context, name string) *Reconciler {
+			r, _ := remediating(ctx)
 			request := startedRemediation(ctx, r, name)
 			remediationSucceeded(ctx, request.Name)
 			pass(ctx, r, name)
 			Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionTrue, v1alpha1.ReasonSucceeded))
-		}, v1alpha1.ReasonUnquarantined),
+
+			return r
+		}),
 		// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestHandleCancellationEvent_StateLabelOwnership_ClearsOnlyFaultRemediationLabels/remediation failed
-		Entry("a remediation that failed", func(ctx context.Context, r *Reconciler, name string) {
+		Entry("a remediation that failed", func(ctx context.Context, name string) *Reconciler {
+			r, _ := remediating(ctx)
 			request := startedRemediation(ctx, r, name)
 			reportRemediation(ctx, request.Name,
 				requestCondition(v1alpha1.ConditionSucceeded, metav1.ConditionFalse, "Failed", "The BMC did not answer"))
 			pass(ctx, r, name)
 			Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonFailed))
-		}, v1alpha1.ReasonUnquarantined),
+
+			return r
+		}),
 		// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestHandleCancellationEvent_StateLabelOwnership_ClearsOnlyFaultRemediationLabels/remediation stopped
-		Entry("a remediation that a rule stopped", stoppedByRule, v1alpha1.ReasonUnquarantined),
+		Entry("a remediation that a rule stopped", stoppedByRule),
 		// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestHandleCancellationEvent_StateLabelOwnership_ClearsOnlyFaultRemediationLabels/state label absent
-		Entry("no remediation", func(context.Context, *Reconciler, string) {}, v1alpha1.ReasonUnquarantined),
+		Entry("no remediation: the failures were resolved before it",
+			func(ctx context.Context, name string) *Reconciler {
+				r, _ := remediating(ctx)
+				resolveAll(ctx, name)
+				catchUp(ctx, name)
+				pass(ctx, r, name)
+				Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonSkipped))
+				Expect(getIncident(ctx, name).Status.Remediation).To(BeNil())
+
+				return r
+			}),
 	)
 })
 
-// stoppedByRule runs two passes with a rule that stops the remediation of every failure, and checks the stop. The
-// first pass records the decision, and the second pass records the condition Stopped.
-func stoppedByRule(ctx context.Context, _ *Reconciler, name string) {
+// stoppedByRule returns a reconciler with a rule that stops the remediation of every failure, and checks the stop:
+// the pass of the Incident named name writes nothing.
+func stoppedByRule(ctx context.Context, name string) *Reconciler {
 	policies, _ := loadPolicies(ctx, stopRule("hold", matchAll()))
 	r := newReconciler(policies)
+	before := getIncident(ctx, name)
 	pass(ctx, r, name)
-	pass(ctx, r, name)
-	Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonStopped,
-		"turns the remediation off"))
+	Expect(getIncident(ctx, name).ResourceVersion).To(Equal(before.ResourceVersion))
+
+	return r
 }

@@ -1,22 +1,21 @@
 package controller
 
 // This file is step 1 of a pass: the preconditions of the drain. A pass that does not meet a prerequisite logs it and
-// ends, with no write. A drain in progress then stops, and keeps its section and its condition.
+// ends, with no write.
 
 import (
 	"context"
 
-	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/klog/v2"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// checkPreconditions is step 1. It reports whether the pass goes on to step 2. The stage drains only while the
-// quarantine holds the node, a failure is open, and the cache has the Node (see unmetPrerequisite). The step writes
-// nothing. The condition Drained is the state of the drain: a node with no condition has no decision, or a decision
-// that step 4 did not start yet. A drain that ended needs no pass. The conditions Quarantined and Drained replace the
-// quarantine session and the drain records of the view of node-drainer.
+// checkPreconditions is step 1. It reports whether the pass goes on to step 2. The stage acts only when the quarantine
+// holds the node for the generation of the Incident, and the cache has the Node (see unmetPrerequisite). The step
+// writes nothing. The condition Quarantined replaces the quarantine session of the view of node-drainer: the stage
+// trusts it, and reads no quarantine section and no Node to check it.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.startPass
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.drainNode
 func (r *Reconciler) checkPreconditions(ctx context.Context, incident *v1alpha1.Incident) (bool, error) {
@@ -35,27 +34,24 @@ func (r *Reconciler) checkPreconditions(ctx context.Context, incident *v1alpha1.
 		return false, nil
 	}
 
-	switch v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionDrained) {
-	case "", v1alpha1.ReasonInProgress:
-		return true, nil
-	default:
-		return false, nil // the drain ended
-	}
+	return true, nil
 }
 
-// unmetPrerequisite returns the prerequisite of a drain that the Incident does not meet, or an empty string. A deleted
-// Incident gets no new drain and no eviction: the quarantine stage lifts its quarantine. A drain also stops when the
-// quarantine no longer holds the node, or when the failures of the node are resolved. Unlike node-drainer, the stage
-// records no cancel: the drain keeps its section and its condition. The pods that left the node do not come back.
+// unmetPrerequisite returns the prerequisite of a pass that the Incident does not meet, or an empty string. A deleted
+// Incident gets no new drain and no eviction: the quarantine stage lifts its quarantine. The stage also waits until the
+// quarantine stage decided on the current spec, and acts only while the quarantine holds the node: Quarantined is
+// Succeeded, or Paused until the validation. Else the stage writes nothing. The record of the condition Quarantined
+// with the generation of the Incident queues the next pass. Unlike node-drainer, the stage records no cancel: a drain
+// that stops keeps its section.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.endOldSession
 func unmetPrerequisite(incident *v1alpha1.Incident) string {
 	switch {
 	case incident.DeletionTimestamp != nil:
 		return "the Incident is deleted"
-	case !meta.IsStatusConditionTrue(incident.Status.Conditions, v1alpha1.ConditionQuarantined):
+	case !stage.CaughtUp(incident, v1alpha1.ConditionQuarantined):
+		return "the condition Quarantined does not have the generation of the Incident"
+	case !v1alpha1.QuarantineHolds(incident.Status.Conditions):
 		return "the quarantine does not hold the node"
-	case v1alpha1.IncidentResolved(&incident.Spec):
-		return "the failures of the node are resolved"
 	default:
 		return ""
 	}

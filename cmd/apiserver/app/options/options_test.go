@@ -2,6 +2,8 @@ package options
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -168,17 +170,35 @@ var _ = Describe("The options of the apiserver", func() {
 		Expect(parse(append(chart, uriFile, database, "--mongodb-timeout=10s")...).Validate()).To(BeEmpty())
 	})
 
-	It("reject a secure port of 0, and have no flags of priority and fairness, profiling, audit and traces", func() {
+	It("reject a secure port of 0, and have no flags of priority and fairness, profiling and audit", func() {
 		Expect(parse("--secure-port=0").Validate()).To(ConsistOf(
 			MatchError(ContainSubstring("--secure-port 0 must be between 1 and 65535"))))
 
 		for _, flag := range []string{"--enable-priority-and-fairness=true", "--profiling=true",
-			"--contention-profiling=true", "--debug-socket-path=/tmp/debug.sock", "--audit-log-path=/tmp/audit.log",
-			"--tracing-config-file=/tmp/tracing.yaml"} {
+			"--contention-profiling=true", "--debug-socket-path=/tmp/debug.sock", "--audit-log-path=/tmp/audit.log"} {
 			Expect(flagSet(NewServerRunOptions()).Parse([]string{flag})).To(MatchError(ContainSubstring(
 				"unknown flag")), flag)
 		}
 	})
+
+	// The tracing of the apiserver is its own: the generic server only records the spans of its traces.
+	It("read the file of --tracing-config-file when they complete, and refuse a file that they cannot read",
+		func() {
+			Expect(parse().Tracing).To(BeNil())
+
+			path := filepath.Join(GinkgoT().TempDir(), "tracing.yaml")
+			Expect(os.WriteFile(path, []byte("apiVersion: apiserver.config.k8s.io/v1\nkind: TracingConfiguration\n"+
+				"endpoint: collector:4317\nsamplingRatePerMillion: 100\n"), 0o600)).To(Succeed())
+			Expect(parse("--tracing-config-file=" + path).Tracing).To(And(
+				HaveField("Endpoint", HaveValue(Equal("collector:4317"))),
+				HaveField("SamplingRatePerMillion", HaveValue(BeEquivalentTo(100)))))
+
+			s := NewServerRunOptions()
+			Expect(flagSet(s).Parse([]string{"--tracing-config-file=" + path + ".missing"})).To(Succeed())
+
+			_, err := s.Complete(context.Background())
+			Expect(err).To(MatchError(ContainSubstring("failed to read the tracing configuration")))
+		})
 
 	// The gRPC API serves the certificate and the TLS settings of the secure port. Thus it has no TLS flags of its own,
 	// and no plaintext.

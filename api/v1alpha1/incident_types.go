@@ -51,36 +51,74 @@ const QuarantineFinalizer = "accelerator-health.node.x-k8s.io/quarantine"
 // the Incident from the Node, or until the Node is gone.
 const NodeConditionsFinalizer = "accelerator-health.node.x-k8s.io/node-conditions"
 
+// TraceparentAnnotation holds a W3C trace context, as the value of the
+// traceparent header. On an Incident, it is the context of its last change by
+// the incident service. On a RemediationRequest, a ValidationRequest and the
+// resources of a validation test, it is the context of the pass that created
+// the object. A remediation plugin continues the trace of its request with
+// the W3C TraceContext propagator of an OpenTelemetry SDK. With no tracing,
+// the objects have no such annotation.
+const TraceparentAnnotation = "accelerator-health.node.x-k8s.io/traceparent"
+
 // An Incident has one condition type for each stage of the pipeline. The
 // condition of a stage is its state: its status and its reason. The section
-// of the stage in the status holds only the data of the stage.
+// of the stage in the status holds only the data of the stage. A stage reads
+// the other stages only through their conditions, never through their
+// sections.
+//
+// The observedGeneration of a condition is the generation of the Incident on
+// which the stage decided. A stage acts only when the stage before it is done
+// for the generation of the Incident. The drain acts while the quarantine
+// holds the node, and the remediation after Drained Succeeded or Skipped. The
+// validation acts after Remediated Succeeded, Skipped or Failed, and the
+// release after Revalidated. Else the stage writes nothing. A stage that is
+// done records its condition again for each new generation, with no new work.
+//
+// The policy of a stage is the section of the rule of the PipelinePolicies
+// that decides. When no rule with the section matches, or the section has
+// `enabled: false`, the stage writes nothing: no condition, no section, no
+// object. The stages after it then write nothing either.
 const (
 	// ConditionQuarantined reports the quarantine: the cordon, the taints and
 	// the labels that the quarantine stage applies to the Node. It is True
 	// with the reason Succeeded while the quarantine holds the node. While
 	// the quarantine holds, the stage applies again each part of it that
 	// someone else removes from the Node. It can also be False with the
-	// reason Paused, Unquarantined or Stopped. The deletion of the Incident
-	// lifts the quarantine in all cases: the condition is then False with the
-	// reason Unquarantined.
+	// reason Paused (the hold until the validation), Unquarantined or
+	// Skipped. The deletion of the Incident lifts the quarantine in all
+	// cases: the condition is then False with the reason Unquarantined.
 	ConditionQuarantined = "Quarantined"
-	// ConditionDrained reports the drain of the workloads. It is False with
-	// the reason InProgress while the drain runs, and True with the reason
-	// Succeeded after the drain. It can also be False with the reason
-	// Stopped. A drain that a prerequisite stops, such as the end of the
-	// quarantine, keeps its condition.
+	// ConditionDrained reports the drain of the workloads. The spec gives
+	// the scope of the drain: the whole node, or the pods of the failed
+	// devices. It is False with the reason InProgress while the drain runs.
+	// It is True with the reason Succeeded after the drain of its scope, for
+	// the generation of the condition.
+	//
+	// It is False with the reason Failed when the drain cannot run: for
+	// example, the pod device mapper does not record a device kind. The pass
+	// then fails and runs again. It can also be False with the reason
+	// Skipped. The resolution of the failures does not stop a drain: it runs
+	// to its end.
 	ConditionDrained = "Drained"
-	// ConditionRemediated reports the remediation. A decided remediation has
-	// no condition until the stage creates its RemediationRequest. It is
-	// False with the reason InProgress while the request runs, and True with
-	// the reason Succeeded after the request. It can also be False with the
-	// reason Failed or Stopped.
+	// ConditionRemediated reports the remediation. The stage acts only after
+	// the drain is done for the generation. It records False with the reason
+	// InProgress with its decision, before it creates the RemediationRequest,
+	// and until the request ends. It is True with the reason Succeeded after
+	// the request. It can also be False with the reason Failed or Skipped.
 	ConditionRemediated = "Remediated"
 	// ConditionRevalidated reports the validation of the node after its
-	// failures are resolved. It is False with the reason InProgress while the
-	// ValidationRequest runs, and True with the reason Succeeded when the
-	// node passes its tests. It can also be False with the reason Failed or
-	// Stopped.
+	// failures are resolved. The stage acts after the remediation, from the
+	// rule that decides on all the failures. With tests, it records False
+	// with the reason InProgress with its decision, before it creates the
+	// ValidationRequest, and until the request ends. It is True with the
+	// reason Succeeded when the node passes its tests, or at once when the
+	// rule names no test.
+	//
+	// It is False with the reason Failed when the node fails its tests, or
+	// when its remediation failed, and the quarantine then holds the node.
+	// It is False with the reason Skipped after a remediation that Skipped.
+	// The quarantine stage releases the node only after Succeeded or Skipped.
+	// The stage writes nothing while a failure is open.
 	ConditionRevalidated = "Revalidated"
 )
 
@@ -93,13 +131,9 @@ const (
 	// ReasonInProgress is the reason of a stage that runs: the drain moves
 	// the pods, or the RemediationRequest or the ValidationRequest runs.
 	ReasonInProgress = "InProgress"
-	// ReasonPending is the reason of Remediated in an earlier format, when
-	// the stage decided the remediation and created its RemediationRequest
-	// next. The stages read it as a decision with no request yet.
-	ReasonPending = "Pending"
-	// ReasonPaused is the reason of Quarantined when the Incident is resolved,
-	// but the quarantine stays until the validation of the node ends. The
-	// condition Revalidated of the revalidation stage tells the end.
+	// ReasonPaused is the reason of Quarantined when the Incident is
+	// resolved, and the quarantine holds the node until its validation ends.
+	// The condition Revalidated of the revalidation stage tells the end.
 	ReasonPaused = "Paused"
 	// ReasonUnquarantined is the reason of Quarantined after the removal of
 	// the quarantine: at the release, or after the deletion of the Incident.
@@ -107,21 +141,19 @@ const (
 	// ReasonReleased is the reason of Remediated after the core releases the
 	// node to the remediation plugin.
 	ReasonReleased = "Released"
-	// ReasonFailed is the reason of a stage that failed: the remediation
-	// plugin refused the RemediationRequest or reported a failure, the
-	// remediation cannot act on its target, or the validation failed.
+	// ReasonFailed is the reason of a stage that failed: the drain cannot
+	// run, or the validation failed. For the remediation, the remediation
+	// plugin refused the RemediationRequest or reported a failure, or the
+	// stage cannot act on its target or has no action. After a remediation
+	// that failed, the node gets no validation: Revalidated is Failed, and
+	// the quarantine holds the node.
 	ReasonFailed = "Failed"
-	// ReasonStopped is the reason of a stage that does not act. No rule of
-	// the PipelinePolicies with the section of the stage matches, or the
-	// section of the rule that decides has `enabled: false`. The message
-	// names that rule. Also:
-	//
-	//   - Remediated: no open failure in the drain has a recovery ladder that
-	//     starts with an action. The node stays quarantined. When no rule
-	//     stopped the remediation, the stage decides again after a change of
-	//     the failures of the node.
-	//   - Revalidated: the drain of the node was not a full drain.
-	ReasonStopped = "Stopped"
+	// ReasonSkipped is the reason of a stage whose policy turns it on, when
+	// the failures were resolved before its work started: before the
+	// quarantine applied, before the drain started, or before the stage
+	// decided a remediation. It is also the reason of Revalidated after a
+	// remediation that Skipped. The stage after it counts Skipped as done.
+	ReasonSkipped = "Skipped"
 )
 
 // +kubebuilder:object:root=true
@@ -145,8 +177,8 @@ const (
 // Incident from the Node. Each then removes its finalizer. The garbage
 // collector then deletes the requests of the Incident. The TTL controller
 // deletes an Incident whose Node is gone or replaced. It also deletes a
-// resolved Incident whose node no quarantine holds, and an Incident that is
-// older than the TTL.
+// resolved Incident whose quarantine was released or Skipped, and an
+// Incident that is older than the TTL.
 type Incident struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -187,10 +219,21 @@ type IncidentEntry struct {
 	Type IncidentType `json:"type"`
 
 	// Status is True while the failure is open, False after it is resolved,
-	// and Unknown when its state is not known.
+	// and Unknown when its state is not known. A resolved entry keeps the
+	// impact of its last failure: the entity, the reasons and the recovery
+	// ladder.
 	// +kubebuilder:validation:Enum=True;False;Unknown
 	// +required
 	Status metav1.ConditionStatus `json:"status"`
+
+	// LastTransitionTime is the last time that the status changed, as in a
+	// condition. The incident service sets it only when it changes the
+	// status: when the failure opens, and when it is resolved. Thus it gives
+	// the age of an open failure. The rules of the policies do not read it: a
+	// pass runs after a change, not at a time, so a rule on the time would not
+	// run again when the time passes.
+	// +optional
+	LastTransitionTime *metav1.Time `json:"lastTransitionTime,omitempty"`
 
 	// Message is a human-readable description of the failure.
 	// +optional
@@ -275,32 +318,31 @@ type IncidentStatus struct {
 }
 
 // RevalidationStatus is the validation of the node of an Incident after its
-// failures are resolved. While the quarantine holds the node, the
-// revalidation stage keeps the decision of a rule of the PipelinePolicies.
-// After a drain of the whole node, it runs the tests in one
-// ValidationRequest. A node with no test, or with no drain of the whole node,
-// gets no validation. The quarantine stage releases the node when the
-// condition Revalidated is Succeeded or Stopped. It replaces the
-// ValidationRequest of fault-quarantine of NVSentinel at the end of a
-// quarantine. The condition Revalidated is its state.
+// failures are resolved. After a remediation that succeeded, the
+// revalidation stage decides once, from the rule of the PipelinePolicies
+// that matches all the failures of the spec. It runs the tests of the rule in
+// one ValidationRequest. A rule that names no test passes the node at once.
+// The quarantine stage releases the node only when the condition Revalidated
+// is Succeeded or Skipped. It replaces the ValidationRequest of
+// fault-quarantine of NVSentinel at the end of a quarantine. The condition
+// Revalidated is its state.
 type RevalidationStatus struct {
 	// Request is the name of the ValidationRequest of the revalidation. It is
-	// empty when the node gets no validation.
+	// empty when the rule names no test: the node passes with no validation.
 	// +optional
 	Request string `json:"request,omitempty"`
 
 	// RuleSet is the rule of the PipelinePolicies whose revalidation section
 	// decided the tests: the name of the policy and of the rule, such as
 	// gpu-nodes/default. It is the rule with the highest priority that
-	// matched an open failure while the quarantine held the node. Its
-	// decision stays after its failures are resolved.
+	// matches a failure of the spec after the resolution, a resolved failure
+	// too.
 	// +optional
 	RuleSet string `json:"ruleSet,omitempty"`
 
 	// Tests are the ValidationTests of the revalidation: the tests of the
-	// revalidation section of the rule. They are empty when the section has
-	// `enabled: false`. They replace the validation annotation of the Node in
-	// NVSentinel.
+	// revalidation section of the rule. They are empty when the rule names no
+	// test. They replace the validation annotation of the Node in NVSentinel.
 	// +kubebuilder:validation:MaxItems=16
 	// +listType=atomic
 	// +optional
@@ -330,7 +372,7 @@ type RevalidationStatus struct {
 type RemediationStatus struct {
 	// RuleSet is the rule of the PipelinePolicies whose remediation section
 	// decided the remediation: the name of the policy and of the rule, such
-	// as gpu-nodes/default. It is empty when no rule matched.
+	// as gpu-nodes/default.
 	// +optional
 	RuleSet string `json:"ruleSet,omitempty"`
 
@@ -355,8 +397,7 @@ type RemediationStatus struct {
 	StartTime *metav1.Time `json:"startTime,omitempty"`
 
 	// ObservedGeneration is the generation of the Incident when the stage
-	// decided the remediation. After a stop with no rule set, the stage
-	// decides again only for a newer generation of the Incident.
+	// decided the remediation. A later generation keeps the decision.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 }
@@ -373,7 +414,7 @@ type RemediationStatus struct {
 type DrainStatus struct {
 	// RuleSet is the rule of the PipelinePolicies whose drain section decided
 	// the drain: the name of the policy and of the rule, such as
-	// gpu-nodes/default. It is empty when no rule matched.
+	// gpu-nodes/default.
 	// +optional
 	RuleSet string `json:"ruleSet,omitempty"`
 

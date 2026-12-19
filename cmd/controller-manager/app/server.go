@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/spf13/cobra"
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
@@ -20,7 +21,9 @@ import (
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/options"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/logfields"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/signals"
+	productversion "github.com/lalitadithya/kube-accelerator-health-operator/pkg/version"
 )
 
 // NewControllerManagerCommand returns the command of the controller-manager, with the default options.
@@ -65,7 +68,10 @@ does not compile.`,
 			fs := cmd.Flags()
 
 			// The logging configuration applies first, so that [cliflag.PrintFlags] logs the flags with the final
-			// configuration.
+			// configuration. Each line of the JSON format names the module, the controller of the process, and
+			// the version, as in NVSentinel.
+			logfields.Set("module", o.Controller(), "version", productversion.Get())
+
 			if err := logsapi.ValidateAndApply(o.Logs, o.FeatureGate); err != nil {
 				return err
 			}
@@ -113,14 +119,20 @@ does not compile.`,
 // Run runs the controller of the process until ctx ends. It returns nil after a clean shutdown: the leader releases
 // its lease at once.
 func Run(ctx context.Context, opts options.CompletedOptions) error {
-	// These first log lines help to find the cause of a problem.
-	klog.Infof("Version: %+v", version.Get())
+	// These first log lines help to find the cause of a problem. Only the start line has the commit and the date of
+	// the build.
+	// NVSentinel: fault-quarantine/main.go: run
+	build := version.Get()
+	klog.InfoS("Starting "+opts.Controller(), append(logfields.Unlogged(), "commit", build.GitCommit, "date",
+		build.BuildDate, "goVersion", build.GoVersion)...)
 
 	klog.InfoS("Golang settings", "GOGC", os.Getenv("GOGC"), "GOMAXPROCS", os.Getenv("GOMAXPROCS"),
 		"GOTRACEBACK", os.Getenv("GOTRACEBACK"))
 
 	// controller-runtime logs through this logger.
 	ctrllog.SetLogger(klog.NewKlogr())
+
+	registerMetrics()
 
 	config, err := NewConfig(ctx, opts)
 	if err != nil {
@@ -136,5 +148,14 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 	klog.InfoS("Starting the controller", "controller", opts.Controller(),
 		"lease", opts.LeaderElection.ResourceNamespace+"/"+opts.LeaderElection.ResourceName)
 
-	return completed.Manager.Start(ctx)
+	err = completed.Manager.Start(ctx)
+
+	// The provider exports the last spans before the process ends.
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tracerShutdownTimeout)
+	defer cancel()
+
+	return utilerrors.NewAggregate([]error{err, completed.TracerProvider.Shutdown(shutdownCtx)})
 }
+
+// tracerShutdownTimeout is the longest wait for the export of the last spans at the end of the process.
+const tracerShutdownTimeout = 5 * time.Second

@@ -8,7 +8,6 @@ import (
 	. "github.com/onsi/gomega"
 	gomegatypes "github.com/onsi/gomega/types"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -418,6 +417,16 @@ func drain(ctx context.Context, name string, devices ...v1alpha1.EntitySelector)
 	recordDrain(ctx, name, time.Now(), metav1.ConditionTrue, v1alpha1.ReasonSucceeded, devices...)
 }
 
+// catchUp records the condition Drained again with the generation of the Incident named name. The drain stage does so
+// after a change of the spec that the drain covers.
+func catchUp(ctx context.Context, name string) {
+	incident := getIncident(ctx, name)
+	_, err := stage.Record(ctx, env.Client, incident, drainStage,
+		&v1alpha1.IncidentStatus{Drain: incident.Status.Drain},
+		stage.CurrentCondition(incident, v1alpha1.ConditionDrained))
+	Expect(err).NotTo(HaveOccurred())
+}
+
 // synced waits until the cache has the live Incident named name and its live request, as before the pass that a
 // change queues.
 func synced(ctx context.Context, name string) {
@@ -474,22 +483,19 @@ func runPass(ctx context.Context, r *Reconciler, incident *v1alpha1.Incident) (r
 		return reconcile.Result{}, err
 	}
 
-	if !equality.Semantic.DeepEqual(decision, incident.Status.Remediation) {
+	if decisionChanged(incident, decision) || decision.failure != nil {
 		return reconcile.Result{}, r.persistDecision(ctx, incident, decision)
 	}
 
 	condition, requeueAfter, err := r.execute(ctx, incident, decision)
-	if err != nil {
-		return reconcile.Result{}, err
-	}
 
-	if conditionChanged(incident, condition) {
+	if stage.ConditionChanged(incident, condition) {
 		if err := r.persistCondition(ctx, incident, condition); err != nil {
 			return reconcile.Result{}, err
 		}
 	}
 
-	return reconcile.Result{RequeueAfter: requeueAfter}, nil
+	return reconcile.Result{RequeueAfter: requeueAfter}, err
 }
 
 // pass runs one pass of the stage for the Incident named name, which must succeed.
@@ -619,28 +625,41 @@ func drainedNode(ctx context.Context, entries func(node string) []v1alpha1.Incid
 	return name
 }
 
+// resolvedNode creates a Node, and its Incident with a failure that was resolved before the remediation started. The
+// failure keeps its impact, as the incident service keeps it. The quarantine stage pauses the quarantine.
+func resolvedNode(ctx context.Context) string {
+	name := uniqueName("node")
+	createNode(ctx, name, nil)
+	createIncident(ctx, name, resolved(nodeFailure(name, reboot)))
+	recordQuarantine(ctx, name, &v1alpha1.QuarantineStatus{Cordoned: true}, metav1.ConditionFalse,
+		v1alpha1.ReasonPaused)
+
+	return name
+}
+
 // rebootFailure is the failure of a node whose recovery ladder starts with a reboot of the node.
 func rebootFailure(node string) []v1alpha1.IncidentEntry {
 	return []v1alpha1.IncidentEntry{nodeFailure(node, reboot)}
 }
 
 // decideOnce runs the pass that decides the remediation of the drained Incident named name. The pass records the
-// remediation section with the name of its request and the generation of the Incident. The condition Remediated stays
-// as it is: the next pass creates the request and records InProgress. The titles of the specs call such a remediation
-// Pending, as fault-remediation does.
+// remediation section with the name of its request and the generation of the Incident. It records the condition
+// Remediated InProgress in the same write. The next pass creates the request. The titles of the specs call such a
+// remediation Pending, as fault-remediation does.
 func decideOnce(ctx context.Context, r *Reconciler, name string) {
-	before := remediatedOf(ctx, name)
-
 	pass(ctx, r, name)
 
 	incident := getIncident(ctx, name)
 	Expect(incident.Status.Remediation).To(And(HaveField("Request", stage.RequestName(name)),
 		HaveField("ObservedGeneration", incident.Generation)))
-	Expect(conditionOf(incident, v1alpha1.ConditionRemediated)).To(Equal(before), "the decision changes no condition")
+	Expect(conditionOf(incident, v1alpha1.ConditionRemediated)).To(And(
+		beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress, "Waiting for the RemediationRequest"),
+		HaveField("ObservedGeneration", incident.Generation)), "the decision records InProgress")
+	Expect(remediationRequest(ctx, stage.RequestName(name))).To(BeNil(), "the decision creates no request")
 }
 
-// startedRemediation runs the two passes that start the remediation of the drained Incident named name: the decision,
-// and the create of its RemediationRequest. It returns the request.
+// startedRemediation runs the two passes that start the remediation of the drained Incident named name: the decision
+// with InProgress, and the create of its RemediationRequest. It returns the request.
 func startedRemediation(ctx context.Context, r *Reconciler, name string) *v1alpha1.RemediationRequest {
 	decideOnce(ctx, r, name)
 
@@ -651,6 +670,17 @@ func startedRemediation(ctx context.Context, r *Reconciler, name string) *v1alph
 	Expect(request).NotTo(BeNil())
 
 	return request
+}
+
+// expectNoWrite runs one pass for the Incident named name. It checks that the pass writes nothing and creates no
+// request, as for a policy that stops the remediation.
+func expectNoWrite(ctx context.Context, r *Reconciler, name string) {
+	before := getIncident(ctx, name)
+
+	pass(ctx, r, name)
+
+	Expect(getIncident(ctx, name).ResourceVersion).To(Equal(before.ResourceVersion), "no write")
+	Expect(remediationRequest(ctx, stage.RequestName(name))).To(BeNil())
 }
 
 // waitRequeueResult matches the result of a pass that waits: a requeue after 30 seconds, behind the decisions.

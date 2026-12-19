@@ -1,3 +1,61 @@
+# The format of the logs of the apiserver and of the controllers
+# (--logging-format): json or text. Each JSON line has the module (apiserver,
+# or the controller) and the version of the product, as in NVSentinel. The
+# start line also has the git commit and the build date. The binaries write
+# text when the flag is not set.
+logFormat: json
+
+# The metrics of the apiserver and of the controllers. Each controller serves
+# /metrics over HTTPS on its port https-metrics, with a self-signed
+# certificate. The apiserver serves /metrics on its secure port. Both check
+# the token of a request with a TokenReview, and its right to get the URL
+# /metrics with a SubjectAccessReview. The ClusterRole
+# <namespace>-metrics-reader has this right.
+metrics:
+  # A PodMonitor of the Prometheus Operator, for the apiserver, the
+  # controllers and the pod device mapper. Its CRD must exist. The chart then
+  # also creates the service account metrics-reader with the ClusterRole, and
+  # a Secret with a token of it for the scrapes. Off by default.
+  podMonitor:
+    enabled: false
+    # The time between two scrapes of an endpoint.
+    interval: 30s
+    # More labels of the PodMonitor, such as the labels that the
+    # podMonitorSelector of the Prometheus selects.
+    labels: {}
+  # A PrometheusRule of the Prometheus Operator with the alerts of the
+  # pipeline: the alerts that the docs of NVSentinel suggest, and alerts on
+  # the parts of this operator. Its CRD must exist. Off by default.
+  prometheusRule:
+    enabled: false
+    # More labels of the PrometheusRule, such as the labels that the
+    # ruleSelector of the Prometheus selects.
+    labels: {}
+  # A service account that also gets the ClusterRole, such as the account of
+  # a Prometheus that scrapes with its own token. An empty name binds none.
+  # An empty namespace is the namespace of the release.
+  reader:
+    serviceAccount:
+      name: ""
+      namespace: ""
+
+# The traces of the pipeline, sent as the Kubernetes components send them:
+# OTLP over gRPC with no TLS, to a collector in the cluster. A Report call
+# starts a trace at samplingRatePerMillion, and a write that changes an
+# Incident always starts one. The Incident keeps the trace context of its
+# last change in the annotation accelerator-health.node.x-k8s.io/traceparent.
+# The controllers continue that trace: their passes, the API calls of the
+# passes, and the requests that they create. A remediation plugin reads the
+# trace context of its RemediationRequest from the same annotation, with the
+# W3C TraceContext propagator. Off by default.
+tracing:
+  enabled: false
+  # The endpoint of the collector, as host:port, such as
+  # jaeger.monitoring.svc:4317.
+  endpoint: ""
+  # The number of Report calls in one million that start a trace.
+  samplingRatePerMillion: 0
+
 # The image of the apiserver and of the controller-manager, which runs each
 # controller. "make dev-env" builds it with the Dockerfile at the root of the
 # repository, and deploys the chart.
@@ -18,9 +76,9 @@ quarantine:
   # limit, cordons the node and records the quarantine in separate calls, so
   # the controller refuses a higher number.
   concurrentReconciles: 1
-  # The ports of the metrics endpoint, and of the /healthz and /readyz
-  # endpoints.
-  metricsPort: 8080
+  # The ports of the metrics endpoint (HTTPS, see metrics), and of the
+  # /healthz and /readyz endpoints.
+  metricsPort: 8443
   healthPort: 8081
   # Where the quarantine controller runs: the control plane node of the
   # development environment.
@@ -46,9 +104,9 @@ drainer:
   # The number of passes that the controller runs at the same time, each on
   # another object (--concurrent-reconciles). 1 runs one pass at a time.
   concurrentReconciles: 1
-  # The ports of the metrics endpoint, and of the /healthz and /readyz
-  # endpoints.
-  metricsPort: 8080
+  # The ports of the metrics endpoint (HTTPS, see metrics), and of the
+  # /healthz and /readyz endpoints.
+  metricsPort: 8443
   healthPort: 8081
   # Where the drainer runs: the control plane node of the development
   # environment.
@@ -74,9 +132,9 @@ remediation:
   # The number of passes that the controller runs at the same time, each on
   # another object (--concurrent-reconciles). 1 runs one pass at a time.
   concurrentReconciles: 1
-  # The ports of the metrics endpoint, and of the /healthz and /readyz
-  # endpoints.
-  metricsPort: 8080
+  # The ports of the metrics endpoint (HTTPS, see metrics), and of the
+  # /healthz and /readyz endpoints.
+  metricsPort: 8443
   healthPort: 8081
   # Where the remediation controller runs: the control plane node of the
   # development environment.
@@ -102,9 +160,9 @@ revalidation:
   # The number of passes that the controller runs at the same time, each on
   # another object (--concurrent-reconciles). 1 runs one pass at a time.
   concurrentReconciles: 1
-  # The ports of the metrics endpoint, and of the /healthz and /readyz
-  # endpoints.
-  metricsPort: 8080
+  # The ports of the metrics endpoint (HTTPS, see metrics), and of the
+  # /healthz and /readyz endpoints.
+  metricsPort: 8443
   healthPort: 8081
   # Where the revalidation controller runs: the control plane node of the
   # development environment.
@@ -132,9 +190,9 @@ lifecycle:
   # pods, so the passes of the pods of one gang can run at the same time. The
   # controller refuses a higher number.
   concurrentReconciles: 1
-  # The ports of the metrics endpoint, and of the /healthz and /readyz
-  # endpoints.
-  metricsPort: 8080
+  # The ports of the metrics endpoint (HTTPS, see metrics), and of the
+  # /healthz and /readyz endpoints.
+  metricsPort: 8443
   healthPort: 8081
   # Where the lifecycle controller runs: the control plane node of the
   # development environment.
@@ -165,9 +223,9 @@ ttl:
   # The number of passes that the controller runs at the same time, each on
   # another object (--concurrent-reconciles). 1 runs one pass at a time.
   concurrentReconciles: 1
-  # The ports of the metrics endpoint, and of the /healthz and /readyz
-  # endpoints.
-  metricsPort: 8080
+  # The ports of the metrics endpoint (HTTPS, see metrics), and of the
+  # /healthz and /readyz endpoints.
+  metricsPort: 8443
   healthPort: 8081
   # Where the TTL controller runs: the control plane node of the development
   # environment.
@@ -193,9 +251,9 @@ nodeConditions:
   # The number of passes that the controller runs at the same time, each on
   # another object (--concurrent-reconciles). 1 runs one pass at a time.
   concurrentReconciles: 1
-  # The ports of the metrics endpoint, and of the /healthz and /readyz
-  # endpoints.
-  metricsPort: 8080
+  # The ports of the metrics endpoint (HTTPS, see metrics), and of the
+  # /healthz and /readyz endpoints.
+  metricsPort: 8443
   healthPort: 8081
   # Where the node condition controller runs: the control plane node of the
   # development environment.
@@ -299,11 +357,11 @@ apiserver:
     # receives, also for an incident that its safeguards drop. An identical
     # resend has the same report name, so it adds no report. After the write
     # of an Incident, the reply stops the reports that are not created yet.
-    # The metric incident_service_lost_reports_total counts the stopped and
-    # the failed reports. The reports are custom resources, or resources of
-    # the apiserver in MongoDB with mongodb.enabled. In the CRD mode, the chart
-    # installs the CRD of the IncidentReports only with enabled. Off by
-    # default.
+    # The metric accelerator_health_incident_service_lost_reports_total counts
+    # the stopped and the failed reports. The reports are custom resources, or
+    # resources of the apiserver in MongoDB with mongodb.enabled. In the CRD
+    # mode, the chart installs the CRD of the IncidentReports only with
+    # enabled. Off by default.
     enabled: false
   # The server certificate of the apiserver: one certificate for each port.
   # The secure port serves the API and the preflight webhook of the lifecycle
@@ -372,7 +430,11 @@ apiserver:
 
 # The pod device mapper of NVSentinel, which needs no GPU driver. On each node,
 # it writes the devices of each pod, from a device plugin or a DRA driver, to
-# the dgxc.nvidia.com/devices annotation of the pod.
+# the dgxc.nvidia.com/devices annotation of the pod. The drainer moves only the
+# pods of a failed device of a kind that the mapper records. For a device of
+# another kind, or with no mapper, the drain does not start: the condition
+# Drained is Failed, and the drainer tries again until the mapper records the
+# kind. It does not move the pods of the whole node in its place.
 podDeviceMapper:
   enabled: true
   image:

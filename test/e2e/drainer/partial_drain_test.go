@@ -72,9 +72,10 @@ var _ = Describe("A partial drain", Ordered, func() {
 
 		f.ConsistentlyPodsExist(ctx, namespace, otherPods)
 
-		// No rule with a remediation section matches, so the remediation stops. The next spec then needs the later
-		// failure to remediate the GPU, as NVSentinel needs the second event after it scales fault-remediation up.
-		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionFalse, v1alpha1.ReasonStopped)
+		// No rule with a remediation section matches, so the policy stops the remediation: the stage writes nothing.
+		// The next spec then needs the later failure to remediate the GPU, as NVSentinel needs the second event after
+		// it scales fault-remediation up.
+		Expect(f.Condition(ctx, node, v1alpha1.ConditionRemediated)).To(BeNil())
 
 		drain = drainOf(ctx, node)
 	})
@@ -108,5 +109,6 @@ var _ = Describe("A partial drain", Ordered, func() {
 	})
 
 	// NVSentinel: node_drainer_test.go: TestNodeDrainerPartialDrain: Partial drain is retried if the GPU UUID is missing
-	// N/A: the incident service refuses a failure of a device that does not name the device. The prototype has no metrics.
+	// N/A: the incident service refuses a failure of a device that does not name the device. The prototype has no
+	// metric of the partial drains: its entity label has no bound.
 })

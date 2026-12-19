@@ -29,27 +29,23 @@ func CacheOptions() cache.Options {
 // cachedIncident returns the part of incident that the stage reads. Each cache keeps the part of stage.CachedIncident.
 // The stage also reads:
 //   - the failures of the spec: a rule of a policy can read each field of a failure;
-//   - the remediation section, its own section of the status;
-//   - the devices of the drain section: an action outside a partial drain gets no request. This is a read of the
-//     section of another stage.
+//   - the remediation section, its own section of the status.
 //
-// The cache drops the labels, the annotations, the finalizers, the node UID and the other sections of the status.
+// The cache drops the labels, the annotations, the finalizers, the node UID and the sections of the other stages. The
+// stage reads the drain stage only through the condition Drained.
 func cachedIncident(incident *v1alpha1.Incident) *v1alpha1.Incident {
 	kept := stage.CachedIncident(incident)
 	kept.Spec.Incidents = incident.Spec.Incidents
 	kept.Status.Remediation = incident.Status.Remediation
 
-	if drain := incident.Status.Drain; drain != nil {
-		kept.Status.Drain = &v1alpha1.DrainStatus{Devices: drain.Devices}
-	}
-
 	return kept
 }
 
 // TransformRequest is the transform of the RemediationRequests in the cache of the stage. It keeps what the stage reads
-// of a request: its name, its UID, its resourceVersion, its owner references, and the conditions of its status. The
-// owner references give the Incident that controls the request. The stage reads the spec of a request only from the
-// API server. The cache drops the labels, the annotations, the spec and the other fields of the status.
+// of a request: its name, its UID, its resourceVersion, its owner references, its target, its action, and the
+// conditions of its status. The owner references give the Incident that controls the request. The target and the
+// action tell whether the request is the request of the decision. The cache drops the labels, the annotations, the
+// parameters and the other fields of the status.
 func TransformRequest(obj any) (any, error) {
 	request, ok := obj.(*v1alpha1.RemediationRequest)
 	if !ok {
@@ -65,6 +61,8 @@ func TransformRequest(obj any) (any, error) {
 			ResourceVersion: request.ResourceVersion,
 			OwnerReferences: request.OwnerReferences,
 		},
+		Spec: v1alpha1.RemediationRequestSpec{ImpactSelector: request.Spec.ImpactSelector,
+			RecoveryAction: request.Spec.RecoveryAction},
 		Status: v1alpha1.RemediationRequestStatus{Conditions: request.Status.Conditions},
 	}, nil
 }

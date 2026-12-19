@@ -15,6 +15,7 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // releaseStep is what the release does with the quarantine of a resolved Incident.
@@ -26,7 +27,8 @@ const (
 	// releasePause keeps the quarantine until the node completes its validation: the condition Quarantined is False,
 	// with the reason Paused.
 	releasePause
-	// releaseHold keeps the quarantine of a node that failed its validation: the condition Quarantined stays True.
+	// releaseHold keeps the quarantine of a node that did not pass its validation, also after a remediation that
+	// failed: the condition Quarantined stays True.
 	releaseHold
 )
 
@@ -34,21 +36,28 @@ const (
 const incidentDeleted = "The Incident is deleted: the stage lifted the quarantine"
 
 // decideRelease decides the release of the quarantine of a resolved Incident from the condition Revalidated, which the
-// revalidation stage records:
-//   - Succeeded or Stopped: the release comes now.
-//   - Failed: the quarantine holds the node until someone deletes the Incident. Step 4 applies the quarantine again
-//     when someone else removes a part of it.
-//   - No condition yet, or InProgress: the release waits.
+// revalidation stage records. No other path releases the node of an Incident that exists:
+//   - Succeeded, or Skipped (the failures were resolved before their repair): the release comes now.
+//   - Failed: the node failed its tests, or its remediation failed. The quarantine holds the node until someone
+//     deletes the Incident. Step 4 applies the quarantine again when someone else removes a part of it.
+//   - No condition yet, InProgress, or a condition with an older generation than the Incident: the release waits.
+//     The revalidation stage did not decide on the current spec yet, and its record queues the next pass.
 //
 // It also returns the message of the condition Quarantined. The condition Revalidated names the ValidationRequest.
 func decideRelease(incident *v1alpha1.Incident) (releaseStep, string) {
-	switch v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionRevalidated) {
+	reason := v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionRevalidated)
+	if !stage.CaughtUp(incident, v1alpha1.ConditionRevalidated) {
+		reason = ""
+	}
+
+	switch reason {
 	case v1alpha1.ReasonSucceeded:
 		return releaseNow, "The failures of the node are resolved, and the node passed its validation"
-	case v1alpha1.ReasonStopped:
-		return releaseNow, "The failures of the node are resolved, and the node gets no validation"
+	case v1alpha1.ReasonSkipped:
+		return releaseNow, "The failures of the node were resolved before their repair: the node gets no validation"
 	case v1alpha1.ReasonFailed:
-		return releaseHold, "The node failed its validation: the quarantine holds until someone deletes the Incident"
+		return releaseHold, "The node did not pass its validation (Revalidated is Failed): the quarantine holds " +
+			"until someone deletes the Incident"
 	default:
 		return releasePause, "The failures of the node are resolved: the quarantine waits for the validation of " +
 			"the node"

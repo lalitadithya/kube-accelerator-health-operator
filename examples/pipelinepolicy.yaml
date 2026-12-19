@@ -30,7 +30,7 @@ spec:
       enabled: true
       tests:
       - name: dcgm-diag-test
-  # When a node of the pool inference or one of its GPUs fails: cordon the node, evict the inference pods, and repair the node or the GPU. For the failure of a GPU, the drain moves only the pods that use the GPU. Do not test the node after the failure ends.
+  # When a node of the pool inference or one of its GPUs fails: cordon the node, evict the inference pods, and repair the node or the GPU. For the failure of a GPU, the drain moves only the pods that use the GPU. After the failure ends, release the node with no test.
   - name: inference
     match:
       all:
@@ -49,4 +49,4 @@ spec:
     remediation:
       enabled: true
     revalidation:
-      enabled: false
+      enabled: true

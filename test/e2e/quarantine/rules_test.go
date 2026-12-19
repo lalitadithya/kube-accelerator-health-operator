@@ -76,24 +76,26 @@ var _ = Describe("Quarantine rules", Ordered, func() {
 			}).WithTimeout(framework.NeverTimeout).WithPolling(framework.Interval).Should(Succeed())
 		})
 
-	It("quarantines a node for a failure that a rule matches, and releases it after the failure ends", func(ctx SpecContext) {
-		f.Report(ctx, framework.NewIncident(node))
+	// The policy has only a quarantine section, so the end of the failure pauses the quarantine, and no release comes.
+	// The deletion of the Incident lifts the quarantine.
+	It("quarantines a node for a failure that a rule matches, and lifts it at the deletion after the failure ends",
+		func(ctx SpecContext) {
+			f.Report(ctx, framework.NewIncident(node))
 
-		f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+			f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
 
-		n, err := f.GetNode(ctx, node)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(n.Spec.Unschedulable).To(BeTrue())
-		Expect(n.Spec.Taints).To(ContainElement(And(HaveField("Key", basicMatchTaint.Key),
-			HaveField("Value", basicMatchTaint.Value), HaveField("Effect", basicMatchTaint.Effect))))
-
-		f.Report(ctx, framework.NewIncident(node).Resolved())
-
-		Eventually(ctx, func(g Gomega) {
 			n, err := f.GetNode(ctx, node)
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(n.Spec.Unschedulable).To(BeFalse())
-			g.Expect(n.Spec.Taints).NotTo(ContainElement(HaveField("Key", basicMatchTaint.Key)))
-		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
-	})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(n.Spec.Unschedulable).To(BeTrue())
+			Expect(n.Spec.Taints).To(ContainElement(And(HaveField("Key", basicMatchTaint.Key),
+				HaveField("Value", basicMatchTaint.Value), HaveField("Effect", basicMatchTaint.Effect))))
+
+			f.Report(ctx, framework.NewIncident(node).Resolved())
+			liftAfterPause(ctx, node)
+
+			n, err = f.GetNode(ctx, node)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(n.Spec.Unschedulable).To(BeFalse())
+			Expect(n.Spec.Taints).NotTo(ContainElement(HaveField("Key", basicMatchTaint.Key)))
+		})
 })

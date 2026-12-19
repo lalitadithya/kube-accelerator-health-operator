@@ -641,6 +641,8 @@ func (i *Informers) sendEvictionRequestForPod(ctx context.Context, namespace str
 	}
 
 	err := i.clientset.PolicyV1().Evictions(pod.Namespace).Evict(ctx, eviction)
+	evictions.WithLabelValues(evictionResult(err)).Inc()
+
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil
@@ -766,6 +768,7 @@ func (i *Informers) forceDeletePods(ctx context.Context, pods []*v1.Pod) error {
 					mu.Unlock()
 				}
 			} else {
+				forceDeletions.WithLabelValues(p.Namespace).Inc()
 				logger.V(2).Info("Force deleted pod in namespace",
 					"pod", p.Name,
 					"namespace", p.Namespace)

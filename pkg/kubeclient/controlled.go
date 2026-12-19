@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"reflect"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -17,6 +19,8 @@ import (
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
+
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 // ErrOwnerMismatch reports that an object with the name exists, and that the owner does not control it. An example is
@@ -51,6 +55,10 @@ type Object[T any] interface {
 // because the cache can lag. It returns [ErrOwnerMismatch] when another object controls the name, and
 // [ErrUnverified] when it cannot read the object. The apply does not force: it fails on an object that another writer
 // creates after the read.
+//
+// A new object carries the trace context of the pass that creates it, in the annotation of package tracing. The span
+// of the pass gets an event. A remediation plugin continues the trace from a RemediationRequest. An adopted object
+// keeps its annotation, so a pass never writes it again.
 // NVSentinel: fault-remediation/pkg/remediation/remediation.go: FaultRemediationClient.createOrReuseMaintenanceCR
 // NVSentinel: fault-remediation/pkg/remediation/remediation.go: checkExistingMaintenanceCR
 func ApplyControlled[T Object[T]](ctx context.Context, c client.Client, live client.Reader, owner client.Object,
@@ -74,6 +82,11 @@ func ApplyControlled[T Object[T]](ctx context.Context, c client.Client, live cli
 		return false, fmt.Errorf("%w: reading %s %s: %w", ErrUnverified, kind, obj.GetName(), err)
 	}
 
+	span := trace.SpanFromContext(ctx)
+	if span.SpanContext().IsValid() {
+		tracing.SetAnnotation(ctx, obj)
+	}
+
 	apply, err := applyConfiguration(c, obj)
 	if err != nil {
 		return false, err
@@ -85,6 +98,8 @@ func ApplyControlled[T Object[T]](ctx context.Context, c client.Client, live cli
 	}
 
 	klog.FromContext(ctx).V(4).Info("Applied the object", "kind", kind, "name", obj.GetName())
+	span.AddEvent("object.created", trace.WithAttributes(attribute.String("k8s.object.kind", kind),
+		attribute.String("k8s.object.name", obj.GetName())))
 
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(apply.Object, obj); err != nil {
 		return true, fmt.Errorf("failed to read the %s %s that the apply created: %w", kind, obj.GetName(), err)

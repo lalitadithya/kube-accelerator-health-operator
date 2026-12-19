@@ -58,8 +58,12 @@ type change struct {
 // the client timeout of each operation does not end a stream with no writes.
 func (d *Driver) Watch(ctx context.Context, after int64) iter.Seq2[mvcc.Event, error] {
 	return func(yield func(mvcc.Event, error) bool) {
+		watchLags.start(d.resource)
+
 		start, ok := d.times.at(after)
 		if !ok {
+			tooOld.WithLabelValues(d.resource, tooOldNoClusterTime).Inc()
+			watchEnds.WithLabelValues(d.resource, endTooOld).Inc()
 			yield(mvcc.Event{}, fmt.Errorf("%w: the storage knows no cluster time at or before the revision %d",
 				mvcc.ErrTooOld, after))
 
@@ -69,6 +73,7 @@ func (d *Driver) Watch(ctx context.Context, after int64) iter.Seq2[mvcc.Event, e
 		stream, err := d.objects.Watch(ctx, mongo.Pipeline{}, options.ChangeStream().SetStartAtOperationTime(&start))
 		if err != nil {
 			if ctx.Err() == nil {
+				watchEnds.WithLabelValues(d.resource, endOpenFailed).Inc()
 				yield(mvcc.Event{}, fmt.Errorf("failed to open the change stream: %w", err))
 			}
 
@@ -76,7 +81,7 @@ func (d *Driver) Watch(ctx context.Context, after int64) iter.Seq2[mvcc.Event, e
 		}
 		defer closeStream(ctx, stream)
 
-		s := &changeStream{stream: stream, cursor: stream.ID(), after: after}
+		s := &changeStream{stream: stream, cursor: stream.ID(), after: after, resource: d.resource}
 
 		for {
 			e, at, err := s.next(ctx)
@@ -85,12 +90,14 @@ func (d *Driver) Watch(ctx context.Context, after int64) iter.Seq2[mvcc.Event, e
 			case ctx.Err() != nil:
 				return
 			case err != nil:
+				watchEnds.WithLabelValues(d.resource, endReason(err)).Inc()
 				yield(mvcc.Event{}, err)
 
 				return
 			}
 
 			d.times.add(eventTimes, e.Revision, at)
+			watchLags.prove(d.resource, time.Unix(int64(at.T), 0))
 
 			if !yield(e, nil) {
 				return
@@ -121,6 +128,21 @@ type changeStream struct {
 
 	// tombstone is the ID of the document of the last tombstone, until the delete that follows it.
 	tombstone string
+
+	// resource is the resource of the stream, in the metric of its lag.
+	resource string
+}
+
+// endReason returns the reason of the end of a change stream with err, for the metric watchEnds.
+func endReason(err error) string {
+	switch {
+	case errors.Is(err, errClosedCursor):
+		return endClosedCursor
+	case errors.Is(err, errNewCursor):
+		return endNewCursor
+	default:
+		return endStreamError
+	}
 }
 
 // next returns the next event after the revision after, and the cluster time of its write.
@@ -131,7 +153,9 @@ func (s *changeStream) next(ctx context.Context) (mvcc.Event, bson.Timestamp, er
 				return mvcc.Event{}, bson.Timestamp{}, err
 			}
 
-			// No write came before the await time of the server.
+			// No write came before the await time of the server: the stream is caught up.
+			watchLags.prove(s.resource, time.Now())
+
 			continue
 		}
 

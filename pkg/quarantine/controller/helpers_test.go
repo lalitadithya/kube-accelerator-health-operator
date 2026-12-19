@@ -298,12 +298,12 @@ func (s *quarantineStage) runPass(ctx context.Context, incident *v1alpha1.Incide
 		return err
 	}
 
-	condition, _, err := s.execute(ctx, incident, decision)
-	if err != nil || !recordChanged(incident, decision, condition) {
+	condition, _, err := s.execute(ctx, decision)
+	if err != nil || !recordChanged(incident, decision.quarantine, condition) {
 		return err
 	}
 
-	return s.persistCondition(ctx, incident, decision, condition)
+	return s.persistCondition(ctx, incident, decision.quarantine, condition)
 }
 
 // mustPass runs one pass that succeeds.
@@ -435,12 +435,14 @@ func runController() (stop func()) {
 // notReadyTaint is the taint that the admission plugin TaintNodesByCondition of the API server adds to a new Node.
 const notReadyTaint = "node.kubernetes.io/not-ready"
 
-// createNode creates a Node with the options. It removes the taint that the API server adds to a new Node. Thus the
-// Node has only the taints of the options, as a ready Node does.
+// createNode creates a Node with the options. The Node has the hostname label that the kubelet sets, so a rule that
+// reads the labels can evaluate. It removes the taint that the API server adds to a new Node. Thus the Node has only
+// the taints of the options, as a ready Node does.
 func createNode(ctx context.Context, name string, options ...func(*corev1.Node)) *corev1.Node {
 	GinkgoHelper()
 
-	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name,
+		Labels: map[string]string{corev1.LabelHostname: name}}}
 	for _, option := range options {
 		option(node)
 	}

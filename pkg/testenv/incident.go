@@ -7,13 +7,15 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 // fullRuleSet is the rule set of the sections of FullIncident.
 const fullRuleSet = "gpu/default"
 
-// FullIncident returns an Incident with a value in each field: the metadata, two failures with impacts and recovery
-// ladders, the four sections of the status, and the four conditions of the stages. The specs of the cache of each
+// FullIncident returns an Incident with a value in each field. It has the metadata with the annotation of a trace
+// context, and two failures with impacts and recovery ladders. It also has the four sections of the status, and the
+// four conditions of the stages. The specs of the cache of each
 // controller give it to the transform of the controller, and check what stays.
 func FullIncident() *v1alpha1.Incident {
 	at := metav1.NewTime(time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC))
@@ -33,8 +35,9 @@ func FullIncident() *v1alpha1.Incident {
 			CreationTimestamp: at,
 			DeletionTimestamp: &at,
 			Labels:            map[string]string{"example.com/pool": "training"},
-			Annotations:       map[string]string{"example.com/note": "large"},
-			Finalizers:        []string{v1alpha1.QuarantineFinalizer, v1alpha1.NodeConditionsFinalizer},
+			Annotations: map[string]string{"example.com/note": "large",
+				tracing.Annotation: "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"},
+			Finalizers: []string{v1alpha1.QuarantineFinalizer, v1alpha1.NodeConditionsFinalizer},
 			OwnerReferences: []metav1.OwnerReference{{APIVersion: "v1", Kind: "Node", Name: "node-full",
 				UID: "node-uid"}},
 			ManagedFields: []metav1.ManagedFieldsEntry{{Manager: "incident-service",
@@ -45,7 +48,8 @@ func FullIncident() *v1alpha1.Incident {
 			NodeUID: "node-uid",
 			Incidents: []v1alpha1.IncidentEntry{
 				{
-					Type: v1alpha1.IncidentTypeDeviceFailed, Status: metav1.ConditionTrue, Message: "XID 79 on GPU-0",
+					Type: v1alpha1.IncidentTypeDeviceFailed, Status: metav1.ConditionTrue, LastTransitionTime: &at,
+					Message: "XID 79 on GPU-0",
 					Impact: []v1alpha1.Impact{{Selector: gpu, Reasons: []string{"GpuXidError"},
 						RecoveryLadder: []v1alpha1.RecoveryStep{
 							{Scope: v1alpha1.ScopeDevice, Action: "COMPONENT_RESET"},
@@ -53,7 +57,8 @@ func FullIncident() *v1alpha1.Incident {
 						}}},
 				},
 				{
-					Type: v1alpha1.IncidentTypeNodeDegraded, Status: metav1.ConditionFalse, Message: "NIC flap",
+					Type: v1alpha1.IncidentTypeNodeDegraded, Status: metav1.ConditionFalse, LastTransitionTime: &at,
+					Message: "NIC flap",
 					Impact: []v1alpha1.Impact{{Selector: v1alpha1.EntitySelector{Kind: "NIC", Match: "mlx5_0"},
 						Reasons:        []string{"NicLinkDown"},
 						RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNone, Action: "CONTACT_SUPPORT"}}}},

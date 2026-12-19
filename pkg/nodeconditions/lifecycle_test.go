@@ -416,7 +416,14 @@ var _ = Describe("The node condition controller with the TTL controller", func()
 		deleteNode(ctx, deleted)
 		Eventually(func() bool { return gone(ctx, deleted) }).Should(BeTrue())
 
+		// The quarantine stage records its condition for the generation of the resolution: rule 3 of the TTL controller
+		// reads it.
 		setFailures(ctx, released, resolvedEntry(v1alpha1.IncidentTypeNodeFailed))
+		incident := getIncident(ctx, released)
+		_, err := stage.Record(ctx, env.Client, incident, "quarantine", &v1alpha1.IncidentStatus{},
+			v1alpha1.StageCondition(incident, v1alpha1.ConditionQuarantined, metav1.ConditionFalse,
+				v1alpha1.ReasonSkipped, "set by the spec"))
+		Expect(err).NotTo(HaveOccurred())
 		Eventually(func() bool { return gone(ctx, released) }).Should(BeTrue())
 		Expect(typesOf(ctx, released)).To(ConsistOf(corev1.NodeReady))
 	})

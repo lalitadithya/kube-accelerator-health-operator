@@ -11,6 +11,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
@@ -186,18 +187,33 @@ var _ = Describe("Quarantine circuit breaker at scale", Ordered, func() {
 	})
 
 	// NVSentinel: scale_test.go: TestScaleHealthEvents: Send healthy events and validate cordoned nodes are uncordoned
-	It("releases each node after its failure ends", func(ctx SpecContext) {
-		incidents := make([]*framework.IncidentBuilder, 0, len(nodes))
-		for _, node := range nodes {
-			incidents = append(incidents, framework.NewIncident(node).Resolved())
-		}
-
-		f.Report(ctx, incidents...)
-
-		Eventually(ctx, func(g Gomega) {
+	// The prototype differs on purpose: the policy has only a quarantine section, so the end of each failure pauses its
+	// quarantine, and no release comes. The deletion of each Incident lifts the quarantine.
+	It("lifts the quarantine of each node at the deletion of its Incident after its failure ends",
+		func(ctx SpecContext) {
+			incidents := make([]*framework.IncidentBuilder, 0, len(nodes))
 			for _, node := range nodes {
-				expectNotQuarantined(ctx, g, node)
+				incidents = append(incidents, framework.NewIncident(node).Resolved())
 			}
-		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
-	})
+
+			f.Report(ctx, incidents...)
+
+			for _, node := range nodes {
+				waitForPause(ctx, node)
+			}
+
+			for _, node := range nodes {
+				incident := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node}}
+				Expect(f.Client.Delete(ctx, incident)).To(Succeed())
+			}
+
+			Eventually(ctx, func(g Gomega) {
+				for _, node := range nodes {
+					expectNotQuarantined(ctx, g, node)
+
+					_, err := f.GetIncident(ctx, node)
+					g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the Incident of %s is not gone", node)
+				}
+			}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
+		})
 })

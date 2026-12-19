@@ -50,19 +50,25 @@ func NewClient(c client.Client, reader client.Reader, scheme *runtime.Scheme) *C
 	return &Client{client: c, reader: reader, scheme: scheme}
 }
 
-// GetCRState returns the state of the RemediationRequest named crName, with the condition that decides it. A request
-// that does not exist is CRStateNotFound: the remediation stage creates it again while a failure is open. A read error
-// that is not NotFound says nothing about the request, so GetCRState returns it. NotFound for such an error creates a
-// second request for a remediation that runs, and InProgress hides the error.
+// GetCRState returns the state of the RemediationRequest named crName of action on target for incident, with the
+// condition that decides it. A request that does not exist is CRStateNotFound: the remediation stage creates it while a
+// failure is open. A request with the name can be the request of another Incident, or of another target or action.
+// It is not the request of the remediation, so it is CRStateNotFound too. The stage then tries to create the request,
+// and fails until the name is free (see Create).
+//
+// A read error that is not NotFound says nothing about the request, so GetCRState returns it. NotFound for such an
+// error creates a second request for a remediation that runs, and InProgress hides the error.
 // NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRStatusChecker.GetCRState
-func (c *Client) GetCRState(ctx context.Context, crName string) (CRState, *metav1.Condition, error) {
+func (c *Client) GetCRState(ctx context.Context, incident *v1alpha1.Incident, crName string,
+	target v1alpha1.EntitySelector, action string) (CRState, *metav1.Condition, error) {
 	request, err := c.Get(ctx, crName)
 	if err != nil {
 		return "", nil, err
 	}
 
-	if request == nil {
-		klog.FromContext(ctx).V(2).Info("CR not found", "crName", crName)
+	if request == nil || !metav1.IsControlledBy(request, incident) || request.Spec.ImpactSelector != target ||
+		request.Spec.RecoveryAction != action {
+		klog.FromContext(ctx).V(2).Info("CR not found", "crName", crName, "exists", request != nil)
 
 		return CRStateNotFound, nil, nil
 	}
@@ -122,8 +128,10 @@ func findConditionStatus(conditions []metav1.Condition, completeConditionType st
 
 // Create creates the RemediationRequest named name of action on target, with the parameters of the rule, with a
 // server-side apply. The Incident controls the request: the request goes with the Incident, and a change of the request
-// queues the Incident. A request with the name that the Incident controls counts as created, with its creation time.
-// When another object holds the name, Create returns an error that [kubeclient.IsCollision] reports.
+// queues the Incident. A request with the name that the Incident controls counts as created, with its creation time,
+// when it has the target and the action. When another object holds the name, or a request of the Incident has another
+// target or action, Create returns an error that [kubeclient.IsCollision] reports: the request of another action is not
+// the request of the decision.
 // NVSentinel: fault-remediation/pkg/remediation/remediation.go: FaultRemediationClient.createMaintenanceCR
 // NVSentinel: fault-remediation/pkg/remediation/remediation.go: FaultRemediationClient.createOrReuseMaintenanceCR
 func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, name string, target v1alpha1.EntitySelector,
@@ -154,6 +162,12 @@ func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, name s
 	}
 
 	if !created {
+		if request.Spec.ImpactSelector != target || request.Spec.RecoveryAction != action {
+			return nil, fmt.Errorf("%w: RemediationRequest %s of Incident %s is for %s on %s %s, not for %s on %s %s",
+				kubeclient.ErrOwnerMismatch, name, incident.Name, request.Spec.RecoveryAction,
+				request.Spec.ImpactSelector.Kind, request.Spec.ImpactSelector.Match, action, target.Kind, target.Match)
+		}
+
 		logger.V(2).Info("RemediationRequest already exists for node, treating as success", "request", name,
 			"node", incident.Name)
 

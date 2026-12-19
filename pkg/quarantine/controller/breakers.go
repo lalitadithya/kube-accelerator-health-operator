@@ -98,6 +98,8 @@ func initializeCircuitBreaker(ctx context.Context, policy *v1alpha1.PipelinePoli
 		ConfigMapName:      breaker.ConfigMapName(policy.Name, cb.Name),
 		ConfigMapNamespace: namespace,
 		Owner:              owner,
+		Policy:             policy.Name,
+		Breaker:            cb.Name,
 	}
 
 	if errs := validation.IsDNS1123Subdomain(cfg.ConfigMapName); len(errs) > 0 {

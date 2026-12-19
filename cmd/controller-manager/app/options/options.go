@@ -16,6 +16,8 @@ import (
 	componentbaseoptions "k8s.io/component-base/config/options"
 	"k8s.io/component-base/featuregate"
 	logsapi "k8s.io/component-base/logs/api/v1"
+
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 // The names of the controllers, which --controller takes. Each is also the default name of the lease of the leader
@@ -58,8 +60,16 @@ type Options struct {
 
 	// MetricsBindAddress is the address of the metrics endpoint. 0 disables it.
 	MetricsBindAddress string
+
+	// MetricsSecure serves the metrics endpoint over HTTPS, with the authentication and the authorization of the
+	// kube-apiserver, as the scaffold of kubebuilder does. False serves plain HTTP with no check.
+	MetricsSecure bool
 	// HealthProbeBindAddress is the address of the /healthz and /readyz endpoints. 0 disables them.
 	HealthProbeBindAddress string
+
+	// TracingConfigFile is the file of the tracing configuration, in the format of the kube-apiserver. No file: no
+	// tracing.
+	TracingConfigFile string
 
 	// LeaderElection lets one replica at a time run the controller. The lease has the name of the controller, unless
 	// a flag sets it.
@@ -106,7 +116,8 @@ func NewOptions() *Options {
 		KubeAPIQPS:             20,
 		KubeAPIBurst:           30,
 		ConcurrentReconciles:   1,
-		MetricsBindAddress:     ":8080",
+		MetricsBindAddress:     ":8443",
+		MetricsSecure:          true,
 		HealthProbeBindAddress: ":8081",
 		// The leader election has the defaults of the core components. Complete names the lease after the
 		// controller.
@@ -150,12 +161,22 @@ func (o *Options) Flags() (fss cliflag.NamedFlagSets) {
 
 	fs = fss.FlagSet("serving")
 	fs.StringVar(&o.MetricsBindAddress, "metrics-bind-address", o.MetricsBindAddress,
-		"The address that the metrics endpoint binds to, such as :8080. 0 disables it.")
+		"The address that the metrics endpoint binds to, such as :8443. 0 disables it.")
+	fs.BoolVar(&o.MetricsSecure, "metrics-secure", o.MetricsSecure,
+		"Serve the metrics endpoint over HTTPS with a self-signed certificate. A request needs a token that a "+
+			"TokenReview authenticates, and the right to get the non-resource URL /metrics, which a "+
+			"SubjectAccessReview checks. With false, the endpoint is plain HTTP with no check.")
 	fs.StringVar(&o.HealthProbeBindAddress, "health-probe-bind-address", o.HealthProbeBindAddress,
 		"The address that the /healthz and /readyz endpoints bind to, such as :8081. 0 disables them.")
 
 	componentbaseoptions.BindLeaderElectionFlags(&o.LeaderElection, fss.FlagSet("leader election"))
 	logsapi.AddFlags(o.Logs, fss.FlagSet("logs"))
+	fss.FlagSet("tracing").StringVar(&o.TracingConfigFile, "tracing-config-file", o.TracingConfigFile,
+		"The file of the tracing configuration: a TracingConfiguration of apiserver.config.k8s.io/v1, as for the "+
+			"kube-apiserver. The controller sends its spans to the endpoint with OTLP over gRPC, with no TLS. It "+
+			"starts no trace: a pass continues the trace of the annotation "+tracing.Annotation+" of its object, and "+
+			"the objects that a pass creates carry the trace of the pass. Thus the controller reads only the "+
+			"endpoint. With no file, the controller has no tracing.")
 
 	o.controllerFlags = map[string]*pflag.FlagSet{
 		Drainer:   fss.FlagSet("drainer controller"),

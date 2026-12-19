@@ -31,10 +31,13 @@ func NewDecorator(open func() (Driver, error)) generic.StorageDecorator {
 				"codec encodes them: use the encryption at rest of the database or of the volume", config.GroupResource)
 		}
 
-		driver, err := open()
+		opened, err := open()
 		if err != nil {
 			return nil, nil, err
 		}
+
+		// Each request of the driver gets the metrics of the storage.
+		driver := instrument(opened, config.GroupResource)
 
 		store, err := New(driver, Config{Codec: config.Codec, NewFunc: newFunc, ResourcePrefix: resourcePrefix,
 			GroupResource: config.GroupResource})

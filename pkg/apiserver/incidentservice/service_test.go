@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -14,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
+	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -139,6 +141,35 @@ var _ = Describe("The writes of the incident service", func() {
 		incident := getIncident(ctx, name)
 		Expect(incident.Spec.NodeUID).To(Equal(node.UID))
 		Expect(incident.Spec.Incidents).To(HaveLen(1))
+	})
+
+	// The time of an entry gives the age of an open failure, and the time from the detection to the quarantine.
+	It("sets the lastTransitionTime of an entry only when its status changes", func(ctx SpecContext) {
+		name := uniqueName("transitions")
+		createNode(ctx, name)
+		cleanupIncident(name)
+
+		opened := time.Date(2026, time.December, 19, 10, 0, 0, 0, time.UTC)
+		fake := clocktesting.NewFakePassiveClock(opened)
+		service := newService(false)
+		service.clock = fake
+
+		Expect(report(ctx, service, failure(name, "DeviceFellOffBus"))).To(Succeed())
+		Expect(getIncident(ctx, name).Spec.Incidents).To(ConsistOf(HaveField("LastTransitionTime.Time",
+			BeTemporally("==", opened))))
+
+		// A second reason of the open failure changes no status.
+		fake.SetTime(opened.Add(time.Minute))
+		Expect(report(ctx, service, failure(name, "GpuXidError"))).To(Succeed())
+		Expect(getIncident(ctx, name).Spec.Incidents).To(ConsistOf(HaveField("LastTransitionTime.Time",
+			BeTemporally("==", opened))))
+
+		resolved := opened.Add(2 * time.Minute)
+		fake.SetTime(resolved)
+		Expect(report(ctx, service, recovery(name, ""))).To(Succeed())
+		Expect(getIncident(ctx, name).Spec.Incidents).To(ConsistOf(And(
+			HaveField("Status", metav1.ConditionFalse), HaveField("LastTransitionTime.Time",
+				BeTemporally("==", resolved)))))
 	})
 
 	It("sets the UID of the Node in an Incident that has none", func(ctx SpecContext) {

@@ -40,8 +40,13 @@ var _ = Describe("The remediation candidates of an Incident", func() {
 			Expect(candidatesOf(incidentOf(entries...))).To(Equal(want))
 		},
 		// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestShouldSkipEvent/Skip NONE action
-		Entry("a first step NONE recovers nothing", []v1alpha1.IncidentEntry{
+		// The prototype differs on purpose: NONE is an action as any other. The incident service refuses a CRITICAL or
+		// WARNING report with no action, so a failure that needs no remediation comes as INFO.
+		Entry("a first step NONE is an action as any other", []v1alpha1.IncidentEntry{
 			failure(v1alpha1.IncidentTypeNodeFailed, impact(onNode(), step(v1alpha1.ScopeNode, "NONE"))),
+		}, []candidate{{action: "NONE", target: onNode()}}),
+		Entry("a first step with no action is no candidate", []v1alpha1.IncidentEntry{
+			failure(v1alpha1.IncidentTypeNodeFailed, impact(onNode(), step(v1alpha1.ScopeNode, ""))),
 		}, nil),
 		// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestShouldSkipEvent/Process RESTART_VM action
 		Entry("a first step on the node acts on the node", []v1alpha1.IncidentEntry{
@@ -58,15 +63,14 @@ var _ = Describe("The remediation candidates of an Incident", func() {
 		}, nil),
 	)
 
-	DescribeTable("are decided on the first impacted device that the drain moved the pods of",
+	// The drain of the generation covers each candidate (see stage.DrainScope).
+	DescribeTable("are decided on the first impacted device of the failure",
 		func(ctx SpecContext, first, second string) {
 			policies := loadPolicies(ctx, policy(uniqueName("policy"), rule("all", 0, incidentMatch("true"))))
 			incident := incidentOf(failure(v1alpha1.IncidentTypeDeviceFailed,
 				impact(gpu(first), step(v1alpha1.ScopeDevice, "COMPONENT_RESET")),
 				impact(gpu(second), step(v1alpha1.ScopeDevice, "COMPONENT_RESET"))))
-			drain := &v1alpha1.DrainStatus{Devices: []v1alpha1.EntitySelector{gpu("GPU-a"), gpu("GPU-b")}}
-
-			decision, err := Decide(ctx, policies, InsideDrain(Candidates(incident), drain), liveNode(nil))
+			decision, err := Decide(ctx, policies, Candidates(incident), liveNode(nil))
 
 			Expect(err).NotTo(HaveOccurred())
 			Expect(decision.Stopped).To(BeFalse())
@@ -76,42 +80,6 @@ var _ = Describe("The remediation candidates of an Incident", func() {
 		Entry("two GPUs", "GPU-a", "GPU-b"),
 		// NVSentinel: fault-remediation/pkg/common/equivalence_groups_test.go: TestGetGroupConfigForEvent_PartialDrain_SelectsSameEntity/reversed GPUs
 		Entry("the same GPUs in the other order", "GPU-b", "GPU-a"),
-	)
-
-	DescribeTable("are inside the drain when the drain moved the pods of their target",
-		func(drain *v1alpha1.DrainStatus, target v1alpha1.EntitySelector, inside bool) {
-			entry := rebootOfTheNode()
-			candidates := []Candidate{{Entry: &entry, Step: step(v1alpha1.ScopeDevice, "COMPONENT_RESET"), Target: target}}
-
-			kept := InsideDrain(candidates, drain)
-
-			if inside {
-				Expect(kept).To(Equal(candidates))
-			} else {
-				Expect(kept).To(BeEmpty())
-			}
-
-			Expect(candidates).To(HaveLen(1), "the candidates of the caller stay")
-		},
-		// NVSentinel: fault-remediation/pkg/reconciler/drain_scope_test.go: TestDrainCoversAction/no drain decision is not checked
-		Entry("no drain decision", nil, onNode(), true),
-		// NVSentinel: fault-remediation/pkg/reconciler/drain_scope_test.go: TestDrainCoversAction/full drain covers an action on the full node
-		Entry("a full drain, and an action on the node", &v1alpha1.DrainStatus{}, onNode(), true),
-		// NVSentinel: fault-remediation/pkg/reconciler/drain_scope_test.go: TestDrainCoversAction/full drain covers a scoped action
-		Entry("a full drain, and an action on a device", &v1alpha1.DrainStatus{}, gpu("GPU-1"), true),
-		// NVSentinel: fault-remediation/pkg/reconciler/drain_scope_test.go: TestDrainCoversAction/partial drain covers the action on the same entity
-		Entry("a partial drain, and an action on its device",
-			&v1alpha1.DrainStatus{Devices: []v1alpha1.EntitySelector{gpu("GPU-1")}}, gpu("GPU-1"), true),
-		// NVSentinel: fault-remediation/pkg/reconciler/drain_scope_test.go: TestDrainCoversAction/partial drain does not cover an action on the full node
-		Entry("a partial drain, and an action on the node",
-			&v1alpha1.DrainStatus{Devices: []v1alpha1.EntitySelector{gpu("GPU-1")}}, onNode(), false),
-		// NVSentinel: fault-remediation/pkg/reconciler/drain_scope_test.go: TestDrainCoversAction/partial drain does not cover an action on another entity
-		Entry("a partial drain, and an action on another device",
-			&v1alpha1.DrainStatus{Devices: []v1alpha1.EntitySelector{gpu("GPU-1")}}, gpu("GPU-2"), false),
-		// NVSentinel: fault-remediation/pkg/reconciler/drain_scope_test.go: TestDrainCoversAction/partial drain does not cover an action scoped to another entity type
-		Entry("a partial drain, and an action on an entity of another kind",
-			&v1alpha1.DrainStatus{Devices: []v1alpha1.EntitySelector{gpu("GPU-1")}},
-			v1alpha1.EntitySelector{Kind: "NIC", Match: "GPU-1"}, false),
 	)
 
 	DescribeTable("still need the action of a Pending remediation while an open failure starts its ladder with it",

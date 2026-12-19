@@ -193,8 +193,8 @@ var _ = Describe("The node condition controller", func() {
 		waitForNodeCondition(ctx, node, corev1.NodeReady, corev1.ConditionTrue, "KubeletReady")
 	})
 
-	// With no quarantine that holds, the TTL controller deletes the Incident at once after the end of its failures.
-	// With one, it deletes the Incident after the release. Either way, the node keeps no condition of the Incident.
+	// The suite turns on no stage, so the pipeline stops at the quarantine, and the TTL controller keeps the resolved
+	// Incident. Its deletion is the exit: the node keeps no condition of the Incident.
 	It("leaves no condition on the node after the end of the failures and the deletion of the Incident",
 		func(ctx SpecContext) {
 			node := f.SelectNode(ctx, framework.KWOK)
@@ -203,8 +203,9 @@ var _ = Describe("The node condition controller", func() {
 			waitForNodeCondition(ctx, node, nodeFailed, corev1.ConditionTrue, nodeconditions.ReasonFailureOpen)
 
 			f.Report(ctx, framework.NewIncident(node).Resolved())
+			waitForNodeCondition(ctx, node, nodeFailed, corev1.ConditionFalse, nodeconditions.ReasonFailureResolved)
 
-			waitForIncidentGone(ctx, node)
+			Expect(f.DeleteAndWait(ctx, &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node}})).To(Succeed())
 			waitForNoNodeCondition(ctx, node)
 		})
 

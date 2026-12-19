@@ -7,6 +7,7 @@ import (
 	"context"
 	"slices"
 
+	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -17,12 +18,18 @@ import (
 // checkPreconditions is step 1. It reports whether the pass goes on to step 2, and whether the Incident must hold the
 // finalizer of the stage. It is the only step that handles the deletion of the Incident and the finalizer of the
 // stage. A pass that changes the finalizer ends: Reconcile writes the change. The step writes nothing, and it does not
-// go on after an error. The pass goes on while the Node exists and the stage can act on it.
+// go on after an error. The pass goes on while the Node exists. The quarantine is the first stage, so it waits for no
+// condition. Only its release waits for the condition Revalidated (see decideRelease).
 //
 // The finalizer comes in a pass of its own, before any change of the Node, when a failure is open or a quarantine
 // holds. So the deletion of the Incident leaves no quarantine on the Node. The finalizer goes when no quarantine holds,
 // and no failure is open or the Node is gone. A quarantine that holds keeps its finalizer while its Node is gone. The
 // TTL controller then deletes the Incident, and the pass of the deletion removes the finalizer.
+//
+// With no quarantine that holds, the stage needs the finalizer only for a quarantine that its policy turns on: the rule
+// that decides for an open failure has an enabled quarantine section. Else the pass goes on with no finalizer. It
+// records Skipped or the current condition for the generation of a resolved Incident, or nothing: a stage that its
+// policy stops writes nothing.
 func (r *Reconciler) checkPreconditions(ctx context.Context, incident *v1alpha1.Incident) (proceed, finalizer bool,
 	err error) {
 	finalizer = controllerutil.ContainsFinalizer(incident, v1alpha1.QuarantineFinalizer)
@@ -43,12 +50,36 @@ func (r *Reconciler) checkPreconditions(ctx context.Context, incident *v1alpha1.
 			"the Node of the quarantine is gone: the TTL controller deletes the Incident")
 
 		return false, finalizer, nil
-	case node == nil, !holds && !hasOpenFailure(incident):
+	case node == nil:
 		return false, false, nil
-	default:
-		// A pass that adds the finalizer ends with the write, before the first change of the Node.
+	case holds:
+		// A pass that adds the finalizer ends with the write.
 		return finalizer, true, nil
 	}
+
+	turnedOn, err := r.turnsOn(incident, node)
+	if err != nil {
+		return false, finalizer, err
+	}
+
+	// A pass that adds the finalizer ends with the write, before the first change of the Node. A pass that removes it
+	// also ends with the write.
+	return finalizer == turnedOn, turnedOn, nil
+}
+
+// turnsOn reports whether the policy of the stage turns a quarantine on for an open failure of the Incident on node:
+// the rule that decides has an enabled quarantine section.
+func (r *Reconciler) turnsOn(incident *v1alpha1.Incident, node *v1.Node) (bool, error) {
+	if !hasOpenFailure(incident) {
+		return false, nil
+	}
+
+	rule, err := r.decideRule(incident, node)
+	if err != nil {
+		return false, err
+	}
+
+	return rule.Section != nil && rule.Section.Enabled, nil
 }
 
 // hasOpenFailure reports whether the Incident has an open failure: an entry with the status True. Only an open failure

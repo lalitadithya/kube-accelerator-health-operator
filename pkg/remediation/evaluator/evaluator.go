@@ -15,9 +15,6 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 )
 
-// noAction is the action of a recovery step that recovers nothing, the NONE recommended action of NVSentinel.
-const noAction = "NONE"
-
 // Candidate is an open failure that a remediation can start from. Step is the first step of the recovery ladder of an
 // impacted entity, and Target is the entity that the step acts on: the node, or a device for a step at the scope of a
 // device. The stage runs only the first step of a ladder yet.
@@ -28,8 +25,8 @@ type Candidate struct {
 }
 
 // Candidates returns the candidates of incident: the open failures whose recovery ladder, on the node or on a device of
-// the node, starts with an action. A first step with no action, or with NONE, gives no candidate. The NodeFailed
-// failures come first, so their ladder wins when one rule matches several failures.
+// the node, starts with an action. A first step with no action gives no candidate. The NodeFailed failures come first,
+// so their ladder wins when one rule matches several failures.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.candidate
 func Candidates(incident *v1alpha1.Incident) []Candidate {
 	var candidates []Candidate
@@ -54,20 +51,6 @@ func Candidates(incident *v1alpha1.Incident) []Candidate {
 	return candidates
 }
 
-// InsideDrain returns the candidates whose target the drain moved the pods of: every candidate after a drain of the
-// whole node, else the candidates of a drained device. An action outside a partial drain stops pods that the drain did
-// not move, such as a reboot after the drain of one GPU.
-// NVSentinel: fault-remediation/pkg/reconciler/drain_scope.go: drainCoversAction
-func InsideDrain(candidates []Candidate, drain *v1alpha1.DrainStatus) []Candidate {
-	if drain == nil || len(drain.Devices) == 0 {
-		return candidates
-	}
-
-	return slices.DeleteFunc(slices.Clone(candidates), func(c Candidate) bool {
-		return !slices.Contains(drain.Devices, c.Target)
-	})
-}
-
 // NeedsAction reports whether an open failure of incident still starts its recovery ladder with action on target. A
 // Pending remediation creates its RemediationRequest only then. It checks only the action and the target.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.qualifyingFault
@@ -89,7 +72,7 @@ func firstStep(impact v1alpha1.Impact, node string) (v1alpha1.RecoveryStep, v1al
 	}
 
 	step := impact.RecoveryLadder[0]
-	if step.Action == "" || step.Action == noAction {
+	if step.Action == "" {
 		return v1alpha1.RecoveryStep{}, v1alpha1.EntitySelector{}, false
 	}
 

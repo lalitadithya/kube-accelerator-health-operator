@@ -61,6 +61,8 @@ func NewSlidingWindowBreaker(ctx context.Context, cfg Config) (*SlidingWindowBre
 		}
 	}
 
+	b.recordState(b.state)
+
 	return b, nil
 }
 
@@ -263,6 +265,8 @@ func (b *SlidingWindowBreaker) IsTripped(ctx context.Context) (bool, error) {
 
 	b.mu.RUnlock()
 
+	start := time.Now()
+
 	totalNodes, err := b.getTotalNodes(ctx)
 	if err != nil {
 		klog.FromContext(ctx).Error(err, "Failed to get total nodes")
@@ -308,6 +312,8 @@ func (b *SlidingWindowBreaker) IsTripped(ctx context.Context) (bool, error) {
 		}
 	}
 
+	b.recordCheck(recentCordonedNodes, threshold, bindingBound, start)
+
 	klog.FromContext(ctx).V(4).Info("Recent cordoned nodes status",
 		"configMap", b.cfg.ConfigMapName,
 		"recentCordonedNodes", recentCordonedNodes,
@@ -346,6 +352,8 @@ func (b *SlidingWindowBreaker) forceState(ctx context.Context, s State) error {
 	b.mu.Lock()
 	b.state = s
 	b.mu.Unlock()
+
+	b.recordState(s)
 
 	err := b.cfg.K8sClient.WriteCircuitBreakerState(
 		ctx, b.cfg.ConfigMapName, b.cfg.ConfigMapNamespace, s, b.cfg.Owner)

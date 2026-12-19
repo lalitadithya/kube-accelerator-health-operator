@@ -47,15 +47,11 @@ var conditionTypes = []v1alpha1.IncidentType{
 	v1alpha1.IncidentTypeNodeGroupFailed, v1alpha1.IncidentTypeNodeGroupDegraded,
 }
 
-// decision is the decision of a pass: the conditions that the Incident asks for, and the conditions that the
-// controller applied to the Node before.
+// decision is the decision of a pass: the conditions that the Incident asks for, which step 4 applies to the Node.
 type decision struct {
-	// node is the name of the Node. An empty name means that the Node is gone, and the pass writes nothing.
+	// node is the name of the Node. An empty name means that the pass writes nothing: the Node is gone, or it has the
+	// wanted conditions.
 	node string
-
-	// current are the conditions of the controller on the cached Node. They are empty when the field manager of the
-	// controller owns no condition of the Node.
-	current []corev1.NodeCondition
 
 	// wanted are the conditions that the Incident asks for. A deleted Incident asks for none.
 	wanted []corev1.NodeCondition
@@ -63,7 +59,9 @@ type decision struct {
 
 // decide is step 2. It reads the Node from the cache, and builds the conditions of the Incident: one for each type of
 // failure. A condition keeps the times of the Node while it does not change, so that an apply never changes only a
-// time. The step changes nothing in the cluster.
+// time. When the wanted conditions are the conditions of the controller on the cached Node, the decision writes
+// nothing: a difference of a time alone is no difference. The conditions of the controller are empty when its field
+// manager owns no condition of the Node. The step changes nothing in the cluster.
 // NVSentinel: platform-connectors/pkg/connectors/kubernetes/process_node_events.go: buildConditionEventsMap
 func (r *Reconciler) decide(ctx context.Context, incident *v1alpha1.Incident) (decision, error) {
 	// Step 1 found the Node. When it is gone since then, its delete event queues the next pass.
@@ -72,17 +70,21 @@ func (r *Reconciler) decide(ctx context.Context, incident *v1alpha1.Incident) (d
 		return decision{}, err
 	}
 
-	d := decision{node: node.Name}
+	var current, wanted []corev1.NodeCondition
 	if ownsConditions(node) {
-		d.current = ownConditions(node.Status.Conditions)
+		current = ownConditions(node.Status.Conditions)
 	}
 
 	if incident.DeletionTimestamp == nil {
-		d.wanted = wantedConditions(incident.Spec.Incidents, ownConditions(node.Status.Conditions),
+		wanted = wantedConditions(incident.Spec.Incidents, ownConditions(node.Status.Conditions),
 			metav1.NewTime(r.clock.Now()))
 	}
 
-	return d, nil
+	if sameConditions(current, wanted) {
+		return decision{}, nil
+	}
+
+	return decision{node: node.Name, wanted: wanted}, nil
 }
 
 // wantedConditions returns the condition of each type of failure in entries, in the order of conditionTypes. The
@@ -187,7 +189,7 @@ func reasonOf(status metav1.ConditionStatus) string {
 // such as a resolved failure, gives its own message. The message has at most MaxMessageLength bytes (see fit).
 // NVSentinel: platform-connectors/pkg/connectors/kubernetes/process_node_events.go: K8sConnector.constructHealthEventMessage
 func message(entry v1alpha1.IncidentEntry) string {
-	if len(entry.Impact) == 0 {
+	if len(entry.Impact) == 0 || entry.Status == metav1.ConditionFalse {
 		return fit([]string{entry.Message}, MaxMessageLength)
 	}
 

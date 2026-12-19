@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apiserver/pkg/storage"
 	"k8s.io/apiserver/pkg/storage/etcd3"
+	etcd3metrics "k8s.io/apiserver/pkg/storage/etcd3/metrics"
 	"k8s.io/klog/v2"
 )
 
@@ -55,6 +56,8 @@ type Store struct {
 	newFunc        func() runtime.Object
 	resourcePrefix string
 	groupResource  schema.GroupResource
+	// backend names the backend of the driver in the list metrics, such as mongodb.
+	backend string
 
 	// versions gives the create revisions of the suggestions of the watch cache to the writes of the driver.
 	versions versions
@@ -90,6 +93,7 @@ func New(driver Driver, config Config) (*Store, error) {
 		newFunc:        config.NewFunc,
 		resourcePrefix: config.ResourcePrefix,
 		groupResource:  config.GroupResource,
+		backend:        backendOf(driver),
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 
@@ -551,6 +555,8 @@ func (s *Store) getState(entry *Entry, key string, v reflect.Value, ignoreNotFou
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/corrupt_obj_deleter.go: corruptObjectDeleter.Get
 func (s *Store) decodeStored(key string, value []byte, out runtime.Object, rev int64) error {
 	if err := s.decoder.Decode(value, out, rev); err != nil {
+		etcd3metrics.RecordDecodeError(s.groupResource)
+
 		return storage.NewCorruptObjError(key, err)
 	}
 

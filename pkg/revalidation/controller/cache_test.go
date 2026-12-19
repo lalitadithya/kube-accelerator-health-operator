@@ -8,12 +8,15 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 var _ = Describe("The cache of the revalidation stage", func() {
 	// The passes of the other specs read the Incidents and the requests through the same transforms. Thus a read of a
 	// field that a transform drops fails them.
-	It("keeps each field of an Incident that the stage reads, and drops the others", func() {
+	// The stage reads the other stages only through the condition Remediated. Thus the cache drops the drain and the
+	// remediation sections, as the sections of the other stages.
+	It("keeps the spec, its own section and all the conditions, and drops the sections of the other stages", func() {
 		full := testenv.FullIncident()
 
 		kept, err := stage.TransformIncident(cachedIncident)(full.DeepCopy())
@@ -22,17 +25,16 @@ var _ = Describe("The cache of the revalidation stage", func() {
 		Expect(kept).To(Equal(&v1alpha1.Incident{
 			TypeMeta: full.TypeMeta,
 			ObjectMeta: metav1.ObjectMeta{Name: full.Name, UID: full.UID, ResourceVersion: full.ResourceVersion,
-				Generation: full.Generation, DeletionTimestamp: full.DeletionTimestamp},
+				Generation: full.Generation, DeletionTimestamp: full.DeletionTimestamp,
+				Annotations: tracing.OnlyAnnotation(full.Annotations)},
 			Spec: v1alpha1.IncidentSpec{Incidents: full.Spec.Incidents},
 			Status: v1alpha1.IncidentStatus{
 				Conditions:   full.Status.Conditions,
 				Revalidation: full.Status.Revalidation,
-				// Reads of the sections of other stages: only a full drain gets a validation, and a remediation section
-				// with no condition is a remediation that did not end.
-				Drain:       &v1alpha1.DrainStatus{Devices: full.Status.Drain.Devices},
-				Remediation: &v1alpha1.RemediationStatus{},
 			},
 		}))
+		Expect(full.Status.Drain).NotTo(BeNil(), "the full Incident has a drain section to drop")
+		Expect(full.Status.Remediation).NotTo(BeNil(), "the full Incident has a remediation section to drop")
 	})
 
 	It("keeps the owner references, the phase, the skipped nodes, the results and the conditions of a "+

@@ -18,14 +18,14 @@ var _ = Describe("The revalidation controller", func() {
 		createNode(ctx, name, nil)
 		createIncident(ctx, name, rebootFailure(name)...)
 		quarantine(ctx, name)
+		remediated(ctx, name)
 
 		startManager(policies)
-
-		Eventually(ctx, func() []string { return keptTests(ctx, name) }).Should(Equal([]string{dcgmDiag}))
 
 		drain(ctx, name)
 		recordRemediation(ctx, name, v1alpha1.ReasonSucceeded)
 		resolveAll(ctx, name)
+		remediated(ctx, name)
 		pauseQuarantine(ctx, name)
 
 		Eventually(ctx, func(g Gomega) {

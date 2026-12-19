@@ -25,8 +25,8 @@ func TestIncidents(t *testing.T) {
 }
 
 // allIncidentsPolicy is the PipelinePolicy of the suite: its rule selects each incident, so the safeguards of the
-// apiserver keep the incidents of the specs. It has only a remediation section that is off, and the suite restarts no
-// remediation controller. Thus it changes no stage.
+// apiserver keep the incidents of the specs. It has only a remediation section that is off, so it changes no stage. A
+// spec that needs a remediation gives its rule a higher priority.
 func allIncidentsPolicy() *v1alpha1.PipelinePolicy {
 	return &v1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "e2e-all-incidents"},

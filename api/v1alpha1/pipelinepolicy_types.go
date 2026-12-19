@@ -20,8 +20,11 @@ import (
 // stage decides. The `enabled` field of its section turns the stage on or off.
 // A rule with no section of a stage lets the next rule decide for that stage.
 // For equal priorities, the first rule wins, in the order of the policy names
-// and of the rules in each policy. When no rule decides, the stage does
-// nothing, and records the reason Stopped.
+// and of the rules in each policy.
+//
+// When no rule decides, or the section has `enabled: false`, the stage writes
+// nothing. The pipeline then stops at that stage for the Incident, until a
+// new report changes the Incident.
 //
 // The rules and the circuit breakers of all the PipelinePolicies apply
 // together. Each controller reads the PipelinePolicies only when it starts. A
@@ -194,8 +197,8 @@ type QuarantineLabel struct {
 //nolint:lll // kubebuilder marker must stay on one line
 type DrainSection struct {
 	// Enabled is true when the stage drains the node. It is false when the
-	// rule stops the drain. The core then does not remediate the node, and
-	// the node stays quarantined.
+	// rule stops the pipeline at the drain. The core then does not remediate
+	// the node, and the node stays quarantined.
 	// +required
 	Enabled bool `json:"enabled"`
 
@@ -311,10 +314,10 @@ const (
 //nolint:lll // kubebuilder marker must stay on one line
 type RemediationSection struct {
 	// Enabled is true when the stage remediates the node. It is false when
-	// the rule stops the remediation, for example to keep a node for an
-	// investigation. The core then creates no RemediationRequest. The node
-	// stays quarantined until its Incident is resolved, or until someone
-	// deletes the Incident.
+	// the rule stops the pipeline at the remediation, for example to keep a
+	// node for an investigation. The core then creates no RemediationRequest.
+	// The node stays quarantined until a new report changes the Incident, or
+	// until someone deletes the Incident.
 	// +required
 	Enabled bool `json:"enabled"`
 
@@ -328,20 +331,18 @@ type RemediationSection struct {
 // NVSentinel: fault-quarantine/pkg/config/config.go: ValidationRuleSet
 
 // RevalidationSection is the validation of the node after its failures are
-// resolved. While the quarantine holds the node, the revalidation stage keeps
-// the section of the rule that decides. A later failure can replace it with
-// the section of a rule with a higher priority. A rule with a lower priority
-// does not replace it, also after the failures of the first rule end.
-//
-// After a drain of the whole node, the stage runs the tests in one
-// ValidationRequest with the trigger Revalidation, when the failures are
-// resolved. The node returns to service when it passes the tests.
-// +kubebuilder:validation:XValidation:rule="self.enabled == has(self.tests)",message="an enabled revalidation names at least one test, and a disabled revalidation names none"
+// resolved. After a remediation that succeeded, the rule that matches all the
+// failures of the spec, the resolved ones too, decides. The stage runs the
+// tests in one ValidationRequest with the trigger Revalidation, and the node
+// returns to service only when it passes the tests. An enabled section with
+// no test passes the node at once. A section with `enabled: false` stops the
+// pipeline: the node stays quarantined.
+// +kubebuilder:validation:XValidation:rule="self.enabled || !has(self.tests)",message="a disabled revalidation names no test"
 //
 //nolint:lll // kubebuilder marker must stay on one line
 type RevalidationSection struct {
 	// Enabled is true when the stage validates the node. It is false when the
-	// rule releases the node with no validation.
+	// rule stops the pipeline at the validation: the node is not released.
 	// +required
 	Enabled bool `json:"enabled"`
 

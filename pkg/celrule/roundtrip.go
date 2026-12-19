@@ -162,9 +162,9 @@ func handleInterface(v reflect.Value) any {
 	return structToInterface(v.Elem())
 }
 
-// RoundTrip converts v to the map that an Incident rule reads as "incident".
-// The map has every field, also a zero value, under its JSON name. All numbers
-// are float64.
+// RoundTrip converts v to a map with every field, also a zero value, under its
+// JSON name. All numbers are float64. An Incident rule reads the map of a
+// failure as "incident", with no time (see IncidentRule.Evaluate).
 // NVSentinel: commons/pkg/celrule/roundtrip.go: RoundTrip
 func RoundTrip(v any) (map[string]any, error) {
 	val := reflect.ValueOf(v)

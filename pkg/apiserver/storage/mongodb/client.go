@@ -13,20 +13,56 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/readconcern"
 	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 	"go.mongodb.org/mongo-driver/v2/mongo/writeconcern"
+	"go.opentelemetry.io/contrib/instrumentation/go.mongodb.org/mongo-driver/v2/mongo/otelmongo"
+	metricnoop "go.opentelemetry.io/otel/metric/noop"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // appName is the name of the client in the logs and the metrics of MongoDB.
 const appName = "kube-accelerator-health-apiserver"
 
+// ConnectOption sets an option of Connect.
+type ConnectOption func(*connectOptions)
+
+// connectOptions are the options of Connect.
+type connectOptions struct {
+	tracerProvider trace.TracerProvider
+}
+
+// WithTracerProvider gives each command a span of the provider, as a child of the span of its context. With a
+// provider of tracing.ChildSampler, a command records a span only in a sampled trace, such as a write of the incident
+// service. The commands of the watch cache and of the change streams then record nothing.
+func WithTracerProvider(provider trace.TracerProvider) ConnectOption {
+	return func(o *connectOptions) {
+		o.tracerProvider = provider
+	}
+}
+
 // Connect returns a client of the MongoDB of uri for the drivers of this package, after a ping of the primary. A
 // process has one client, which all its drivers share. The URI sets the hosts, the replica set, the credentials, TLS
 // and X.509. Connect sets the read and write concerns that the drivers need: majority reads and majority writes, on
-// the primary. The timeout is the longest time of one operation, and of a transaction with its retries. The command
-// monitor of the client counts the commits of each transaction: see commitMonitor.
-func Connect(ctx context.Context, uri string, timeout time.Duration) (*mongo.Client, error) {
+// the primary. The timeout is the longest time of one operation, and of a transaction with its retries.
+//
+// The command monitor of the client counts the commits of each transaction (see commitMonitor), and times each
+// command for the metrics. With WithTracerProvider, it also gives each command a span. The pool monitor counts the
+// connections in use.
+func Connect(ctx context.Context, uri string, timeout time.Duration, opts ...ConnectOption) (*mongo.Client, error) {
+	o := &connectOptions{}
+	for _, opt := range opts {
+		opt(o)
+	}
+
+	monitors := []*event.CommandMonitor{metricsMonitor()}
+	if o.tracerProvider != nil {
+		// Our metrics of the commands are on /metrics, so the monitor records no OpenTelemetry metric.
+		monitors = append(monitors, otelmongo.NewMonitor(otelmongo.WithTracerProvider(o.tracerProvider),
+			otelmongo.WithMeterProvider(metricnoop.NewMeterProvider())))
+	}
+
 	client, err := mongo.Connect(options.Client().ApplyURI(uri).SetAppName(appName).SetTimeout(timeout).
 		SetReadPreference(readpref.Primary()).SetReadConcern(readconcern.Majority()).
-		SetWriteConcern(writeconcern.Majority()).SetMonitor(commitMonitor(nil)))
+		SetWriteConcern(writeconcern.Majority()).SetMonitor(commitMonitor(joinMonitors(monitors...))).
+		SetPoolMonitor(poolMonitor()))
 	if err != nil {
 		return nil, err
 	}
@@ -126,4 +162,31 @@ func Disconnect(client *mongo.Client) error {
 	defer cancel()
 
 	return client.Disconnect(ctx)
+}
+
+// joinMonitors returns a command monitor that calls each of monitors, in order.
+func joinMonitors(monitors ...*event.CommandMonitor) *event.CommandMonitor {
+	return &event.CommandMonitor{
+		Started: func(ctx context.Context, e *event.CommandStartedEvent) {
+			for _, monitor := range monitors {
+				if monitor.Started != nil {
+					monitor.Started(ctx, e)
+				}
+			}
+		},
+		Succeeded: func(ctx context.Context, e *event.CommandSucceededEvent) {
+			for _, monitor := range monitors {
+				if monitor.Succeeded != nil {
+					monitor.Succeeded(ctx, e)
+				}
+			}
+		},
+		Failed: func(ctx context.Context, e *event.CommandFailedEvent) {
+			for _, monitor := range monitors {
+				if monitor.Failed != nil {
+					monitor.Failed(ctx, e)
+				}
+			}
+		},
+	}
 }

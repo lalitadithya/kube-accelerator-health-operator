@@ -59,22 +59,26 @@ var _ = Describe("Quarantine of a node that is already cordoned", Ordered, func(
 	})
 
 	// NVSentinel: fault_quarantine_test.go: TestPreCordonedNodeHandling: FQ clears its taints on healthy event
-	It("removes its taint after the failure ends, and keeps the cordon that was on the node before", func(ctx SpecContext) {
-		// The TTL controller deletes the Incident after the release. The record keeps its last version.
-		states := f.RecordStates(ctx, node)
+	// The prototype differs on purpose: the policy has only a quarantine section, so the end of the failure pauses the
+	// quarantine, and no release comes. The deletion of the Incident lifts the quarantine, as a release does.
+	It("removes its taint at the lift after the failure ends, and keeps the cordon that was on the node before",
+		func(ctx SpecContext) {
+			// The record keeps the last version of the Incident.
+			states := f.RecordStates(ctx, node)
 
-		Expect(f.ResolveNode(ctx, node)).To(Succeed())
+			Expect(f.ResolveNode(ctx, node)).To(Succeed())
+			liftAfterPause(ctx, node)
 
-		// The release updates the Node before it records the condition.
-		released := states.WaitForDeletion(ctx)
-		Expect(v1alpha1.ConditionReason(released.Status.Conditions, v1alpha1.ConditionQuarantined)).To(
-			Equal(v1alpha1.ReasonUnquarantined))
-		Expect(released.Status.Quarantine).To(BeNil())
+			// The lift updates the Node before it records the condition.
+			lifted := states.WaitForDeletion(ctx)
+			Expect(v1alpha1.ConditionReason(lifted.Status.Conditions, v1alpha1.ConditionQuarantined)).To(
+				Equal(v1alpha1.ReasonUnquarantined))
+			Expect(lifted.Status.Quarantine).To(BeNil())
 
-		n, err := f.GetNode(ctx, node)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(n.Spec.Taints).NotTo(ContainElement(HaveField("Key", basicMatchTaint.Key)))
-		Expect(n.Spec.Taints).To(ContainElement(HaveField("Key", manualTaint.Key)))
-		Expect(n.Spec.Unschedulable).To(BeTrue(), "the release must keep the cordon that was on the node before")
-	})
+			n, err := f.GetNode(ctx, node)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(n.Spec.Taints).NotTo(ContainElement(HaveField("Key", basicMatchTaint.Key)))
+			Expect(n.Spec.Taints).To(ContainElement(HaveField("Key", manualTaint.Key)))
+			Expect(n.Spec.Unschedulable).To(BeTrue(), "the lift must keep the cordon that was on the node before")
+		})
 })

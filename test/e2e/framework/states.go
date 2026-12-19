@@ -46,8 +46,7 @@ func PipelineState(incident *v1alpha1.Incident) string {
 		return StateRemediationSucceeded
 	case reason(v1alpha1.ConditionRemediated) == v1alpha1.ReasonFailed:
 		return StateRemediationFailed
-	case reason(v1alpha1.ConditionRemediated) == v1alpha1.ReasonPending,
-		reason(v1alpha1.ConditionRemediated) == v1alpha1.ReasonInProgress:
+	case reason(v1alpha1.ConditionRemediated) == v1alpha1.ReasonInProgress:
 		return StateRemediating
 	case meta.IsStatusConditionTrue(conditions, v1alpha1.ConditionDrained):
 		return StateDrainSucceeded

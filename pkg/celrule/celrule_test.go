@@ -130,6 +130,15 @@ var _ = Describe("IncidentRule", func() {
 	})
 
 	// NVSentinel: commons/pkg/celrule/celrule_test.go: TestHealthEventRule_EvaluationError
+	It("does not read the time of a failure", func() {
+		opened := metav1.Now()
+		rule, err := NewIncidentRule("has(incident.lastTransitionTime)")
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(rule.Evaluate(&v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeNodeFailed,
+			Status: metav1.ConditionTrue, LastTransitionTime: &opened})).To(BeFalse())
+	})
+
 	It("reports an expression that fails on the failure as an EvaluationError", func() {
 		rule, err := NewIncidentRule(`incident.impact[0].selector["missing"].startsWith("value")`)
 		Expect(err).NotTo(HaveOccurred())
@@ -216,9 +225,10 @@ var _ = Describe("RoundTrip", func() {
 		result, err := RoundTrip(entry)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result).To(Equal(map[string]any{
-			"type":    "DeviceFailed",
-			"status":  "True",
-			"message": "test-message",
+			"type":               "DeviceFailed",
+			"status":             "True",
+			"lastTransitionTime": nil,
+			"message":            "test-message",
 			"impact": []any{
 				map[string]any{
 					"selector": map[string]any{"kind": "GPU", "match": "0000:3b:00.0"},

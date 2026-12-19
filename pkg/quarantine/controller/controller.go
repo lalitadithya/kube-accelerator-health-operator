@@ -10,7 +10,6 @@ import (
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/klog/v2"
@@ -70,7 +69,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			UpdateFunc: queueChangedNode,
 			DeleteFunc: queueDeletedNode,
 		}).
-		Complete(r)
+		Complete(stage.Traced[v1alpha1.Incident](Name, mgr.GetCache(), r))
 }
 
 // Reconcile runs one pass on the Incident of req, in the five steps of package stage.
@@ -109,15 +108,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// The record of a quarantine comes after its Node update, so a record never names a quarantine that the Node does
 	// not have.
 
-	// Step 4: execute the decision.
-	condition, requeueAfter, err := r.execute(ctx, incident, decision)
+	// Step 4: execute the decision as it is.
+	condition, requeueAfter, err := r.execute(ctx, decision)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
 
 	// Step 5: persist the decision and the condition together, when either changed.
-	if recordChanged(incident, decision, condition) {
-		if err := r.persistCondition(ctx, incident, decision, condition); err != nil {
+	if recordChanged(incident, decision.quarantine, condition) {
+		if err := r.persistCondition(ctx, incident, decision.quarantine, condition); err != nil {
 			return reconcile.Result{}, err
 		}
 	}
@@ -126,15 +125,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 }
 
 // recordChanged reports whether step 5 records. The condition must have a type. Then step 5 records when the decision
-// differs from the recorded quarantine, or when the status, the reason or the message of the condition changed. A
-// condition with no type records nothing, so a decision that a circuit breaker stops stays out of the status. A
-// function of its own keeps Reconcile under the complexity limit of the linter.
+// differs from the recorded quarantine, or when the condition changed or has an older generation. Thus the stage
+// records its condition for each new generation, and the drain stage goes on. A condition with no type records
+// nothing, so a decision that a circuit breaker stops stays out of the status. A function of its own keeps Reconcile
+// under the complexity limit of the linter.
 func recordChanged(incident *v1alpha1.Incident, decision *v1alpha1.QuarantineStatus, condition metav1.Condition) bool {
-	current := meta.FindStatusCondition(incident.Status.Conditions, condition.Type)
-
 	return condition.Type != "" && (!equality.Semantic.DeepEqual(decision, incident.Status.Quarantine) ||
-		current == nil || current.Status != condition.Status || current.Reason != condition.Reason ||
-		current.Message != condition.Message)
+		stage.ConditionChanged(incident, condition))
 }
 
 // persistFinalizer writes the finalizer of the stage that step 1 decided. It adds the finalizer before the first

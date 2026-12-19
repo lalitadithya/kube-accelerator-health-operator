@@ -137,14 +137,17 @@ var _ = Describe("The drain modes", Ordered, func() {
 
 	// NVSentinel: node_drainer_test.go: TestNodeDrainerEvictionModes: drainer resumes work after restart
 	// ResetNodeAndTriggerDrain of NVSentinel resolves the failures, and reports a new failure after the release.
-	// NVSentinel drains the node again in a new session. Here the TTL controller deletes the Incident
-	// after the release. So the new failure gets a new Incident, and the drain stage drains the node again.
-	It("drains the node again for a failure after the release of its quarantine", func(ctx SpecContext) {
+	// NVSentinel drains the node again in a new session. Here the policy has no remediation section, so the pipeline
+	// stops at the remediation: the end of the failures pauses the quarantine, and no release comes. The spec deletes
+	// the Incident, which lifts the quarantine. So the new failure gets a new Incident, and the drain stage drains the
+	// node again.
+	It("drains the node again for a failure after the end of its quarantine", func(ctx SpecContext) {
 		earlier, err := f.GetIncident(ctx, node)
 		Expect(err).NotTo(HaveOccurred())
 
 		Expect(f.ResolveNode(ctx, node)).To(Succeed())
-		Expect(f.WaitForGone(ctx, &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node}})).To(Succeed())
+		f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionFalse, v1alpha1.ReasonPaused)
+		Expect(f.DeleteAndWait(ctx, &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node}})).To(Succeed())
 
 		pods := f.CreatePods(ctx, immediate, node, 1, framework.PodOptions{})
 		f.WaitForPodsRunning(ctx, immediate, pods)

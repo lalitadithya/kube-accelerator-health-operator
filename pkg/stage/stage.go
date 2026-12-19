@@ -4,18 +4,22 @@
 //
 // The five steps of a pass, and the unexported method of each controller for each step:
 //
-//  1. checkPreconditions: read the status of the object, and stop when the pass cannot start. For example, the drain
-//     starts only while the quarantine holds the node. A pass that does not meet a prerequisite logs it and ends: the
-//     stage records no cancel. Only this step handles a finalizer: it decides a change, and Reconcile writes it.
+//  1. checkPreconditions: read the status of the object, and stop when the pass cannot start. A stage starts only when
+//     the condition of the stage before it has the generation of the Incident (see CaughtUp). A pass that does not
+//     meet a prerequisite logs it and ends: the stage records no cancel. Only this step handles a finalizer: it decides
+//     a change, and Reconcile writes it.
 //  2. decide: evaluate the policy in the business logic, and return the decision: the section of the stage in the
-//     status, such as the drain section. Return the recorded section when the stage has a decision. The decision has no
-//     condition.
-//  3. persistDecision: record a decision that differs from the recorded section, with server-side apply. The write
-//     ends the pass, and its event queues the next pass. A controller that needs a fast response, such as the
-//     quarantine, skips this step.
-//  4. execute: act on the decision in the business logic, and return the condition of the stage. A condition with no
-//     type means that there is nothing to record.
-//  5. persistCondition: record a condition whose status, reason or message changed, with server-side apply.
+//     status, such as the drain section. Return the recorded section when the stage has a decision. A new decision
+//     comes with the condition that it gives, such as InProgress for a drain that starts.
+//  3. persistDecision: record a decision that differs from the recorded section, with its condition, with server-side
+//     apply. The write ends the pass, and its event queues the next pass. A controller that needs a fast response, such
+//     as the quarantine, skips this step.
+//  4. execute: apply the decision as it is, and return the condition of the stage. Step 2 puts in the decision all
+//     that step 4 needs. Step 4 reads no spec, condition or other input again to check the decision: each check is in
+//     step 1 or 2, and a change after step 2 is for the next pass. A condition with no type means that there is
+//     nothing to record.
+//  5. persistCondition: record a condition whose status, reason or message changed, or whose generation is older than
+//     the generation of the Incident (see ConditionChanged), with server-side apply.
 //
 // Steps 1 and 2 change nothing in the cluster. Only the persist methods that Reconcile calls write the object of the
 // pass: persistDecision, persistCondition, and persistFinalizer of a controller with a finalizer, such as the
@@ -36,7 +40,7 @@
 //
 // The package also has the watch handlers of the Nodes, and the index of the ValidationRequests by node. It also has
 // the name of the requests of an Incident, and the names of the devices of a drain for the messages. The code of the
-// Incidents that the four stages share is in incidents.go.
+// Incidents that the four stages share is in incidents.go, and the code of the chain of the stages is in chain.go.
 package stage
 
 import (

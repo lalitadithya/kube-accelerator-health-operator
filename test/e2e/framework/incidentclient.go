@@ -256,7 +256,7 @@ func (r *IncidentClient) connect(ctx context.Context) (incidentv1.IncidentServic
 
 	stop := make(chan struct{})
 
-	local, err := r.forward(pod, port, stop)
+	local, err := forward(r.config, r.clientset, pod, port, stop)
 	if err != nil {
 		close(stop)
 		return nil, err
@@ -302,21 +302,23 @@ func (r *IncidentClient) readyPod(ctx context.Context) (string, int32, error) {
 	return "", 0, errors.New("no pod of the apiserver is ready")
 }
 
-// forward starts a port forward from a free local port to port of the pod, and returns the local port. The forward
-// stops when stop closes. It uses WebSockets, or SPDY when the API server does not support them, as kubectl does.
+// forward starts a port forward from a free local port to port of the pod in Namespace, and returns the local port.
+// The forward stops when stop closes. It uses WebSockets, or SPDY when the API server does not support them, as kubectl
+// does.
 // NVSentinel: tests/helpers/kube.go: PortForwardPod
-func (r *IncidentClient) forward(pod string, port int32, stop chan struct{}) (uint16, error) {
-	url := r.clientset.CoreV1().RESTClient().Post().Resource("pods").Namespace(Namespace).Name(pod).
+func forward(config *rest.Config, clientset kubernetes.Interface, pod string, port int32, stop chan struct{}) (uint16,
+	error) {
+	url := clientset.CoreV1().RESTClient().Post().Resource("pods").Namespace(Namespace).Name(pod).
 		SubResource("portforward").URL()
 
-	transport, upgrader, err := spdy.RoundTripperFor(r.config)
+	transport, upgrader, err := spdy.RoundTripperFor(config)
 	if err != nil {
 		return 0, fmt.Errorf("create the SPDY transport: %w", err)
 	}
 
 	dialer := spdy.NewDialer(upgrader, &http.Client{Transport: transport}, http.MethodPost, url)
 
-	websocket, err := portforward.NewSPDYOverWebsocketDialer(url, r.config)
+	websocket, err := portforward.NewSPDYOverWebsocketDialer(url, config)
 	if err != nil {
 		return 0, fmt.Errorf("create the WebSocket dialer: %w", err)
 	}

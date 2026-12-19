@@ -33,16 +33,14 @@ func CacheOptions(sections *evaluator.Sections) cache.Options {
 // cachedIncident returns the part of incident that the stage reads. Each cache keeps the part of stage.CachedIncident.
 // The stage also reads:
 //   - the failures of the spec: a rule of a policy can read each field of a failure;
-//   - the drain section, its own section of the status;
-//   - the quarantine section, which the stage applies to a copy of the Node before a Node rule reads it. This is a
-//     read of the section of another stage.
+//   - the drain section, its own section of the status.
 //
-// The cache drops the labels, the annotations, the finalizers, the node UID and the other sections of the status.
+// The cache drops the labels, the annotations, the finalizers, the node UID and the sections of the other stages. The
+// stage reads the quarantine stage only through the condition Quarantined.
 func cachedIncident(incident *v1alpha1.Incident) *v1alpha1.Incident {
 	kept := stage.CachedIncident(incident)
 	kept.Spec.Incidents = incident.Spec.Incidents
 	kept.Status.Drain = incident.Status.Drain
-	kept.Status.Quarantine = incident.Status.Quarantine
 
 	return kept
 }

@@ -168,7 +168,7 @@ func clockAt(ctx context.Context, name string, age time.Duration) *testingclock.
 }
 
 // newReconciler returns the reconciler of the TTL controller, wired as the controller-manager wires it: it reads and
-// deletes with c, which reads a cache, and confirms with reads from the API server. clk gives the time.
+// deletes with c, which reads a cache, and confirms a gone Node with reads from the API server. clk gives the time.
 func newReconciler(c client.Client, clk *testingclock.FakePassiveClock) *Reconciler {
 	return NewReconciler(c, env.Client, testTTL, clk)
 }

@@ -90,14 +90,17 @@ var _ = Describe("A quarantine that someone else changes on the node", Ordered, 
 		Expect(incident.Status.Quarantine).To(Equal(recorded))
 	})
 
-	It("lifts the whole quarantine after the failure ends, and the Incident goes", func(ctx SpecContext) {
-		// The TTL controller deletes the Incident after the release. The record keeps its last version.
+	// The policy has only a quarantine section, so the end of the failure pauses the quarantine, and no release comes.
+	// The deletion of the Incident lifts the whole quarantine, as a release does.
+	It("lifts the whole quarantine at the deletion of the Incident after the failure ends", func(ctx SpecContext) {
+		// The record keeps the last version of the Incident.
 		states := f.RecordStates(ctx, node)
 
 		f.Report(ctx, framework.NewIncident(node).Resolved())
+		liftAfterPause(ctx, node)
 
-		released := states.WaitForDeletion(ctx)
-		Expect(v1alpha1.ConditionReason(released.Status.Conditions, v1alpha1.ConditionQuarantined)).To(
+		lifted := states.WaitForDeletion(ctx)
+		Expect(v1alpha1.ConditionReason(lifted.Status.Conditions, v1alpha1.ConditionQuarantined)).To(
 			Equal(v1alpha1.ReasonUnquarantined))
 
 		n, err := f.GetNode(ctx, node)

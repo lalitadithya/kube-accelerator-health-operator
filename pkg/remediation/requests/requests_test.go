@@ -77,7 +77,7 @@ var _ = Describe("The state of a RemediationRequest", func() {
 
 	// NVSentinel: fault-remediation/pkg/crstatus/crstatus_test.go: TestGetCRState_GetError/not found allows create
 	It("is NotFound when the request does not exist", func(ctx SpecContext) {
-		state, condition, err := newClient().GetCRState(ctx, name)
+		state, condition, err := newClient().GetCRState(ctx, incident, name, nodeSelector(incident.Name), "REBOOT")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(state).To(Equal(CRStateNotFound))
 		Expect(condition).To(BeNil())
@@ -90,7 +90,7 @@ var _ = Describe("The state of a RemediationRequest", func() {
 				report(ctx, name, conditions...)
 			}
 
-			state, condition, err := newClient().GetCRState(ctx, name)
+			state, condition, err := newClient().GetCRState(ctx, incident, name, nodeSelector(incident.Name), "REBOOT")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(state).To(Equal(want))
 
@@ -120,13 +120,39 @@ var _ = Describe("The state of a RemediationRequest", func() {
 			CRStateInProgress, ""),
 	)
 
+	// A request with the name that another object controls is not the request of the Incident: it is NotFound, and the
+	// remediation stage does not take its state for its own. The create then waits for the name.
+	DescribeTable("is NotFound for a request with the name that is not the request of the remediation",
+		func(ctx SpecContext, owned bool, target func(node string) v1alpha1.EntitySelector, action string) {
+			var owner *v1alpha1.Incident
+			if owned {
+				owner = incident
+			}
+
+			createRequest(ctx, name, incident.Name, owner)
+			report(ctx, name, condition(v1alpha1.ConditionSucceeded, metav1.ConditionTrue, "Rebooted", "done"))
+
+			state, decidedBy, err := newClient().GetCRState(ctx, incident, name, target(incident.Name), action)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(state).To(Equal(CRStateNotFound))
+			Expect(decidedBy).To(BeNil())
+		},
+		Entry("a request that the Incident does not control", false, nodeSelector, "REBOOT"),
+		// NVSentinel: fault-remediation/pkg/crstatus/crstatus_test.go: TestGetCRState_EquivalenceGroupMarker/marker for another group
+		Entry("a request of the Incident for another target", true, func(string) v1alpha1.EntitySelector {
+			return v1alpha1.EntitySelector{Kind: "GPU", Match: "GPU-a"}
+		}, "REBOOT"),
+		Entry("a request of the Incident for another action", true, nodeSelector, "COMPONENT_RESET"),
+	)
+
 	DescribeTable("returns a read error that is not NotFound as the error, and not as a state",
 		func(ctx SpecContext, reader func(context.Context) (client.Client, context.Context)) {
 			createRequest(ctx, name, incident.Name, incident)
 
 			c, readCtx := reader(ctx)
 
-			state, _, err := NewClient(c, c, env.Scheme).GetCRState(readCtx, name)
+			state, _, err := NewClient(c, c, env.Scheme).GetCRState(readCtx, incident, name,
+				nodeSelector(incident.Name), "REBOOT")
 			Expect(err).To(HaveOccurred())
 			Expect(apierrors.IsNotFound(err)).To(BeFalse())
 			Expect(state).To(BeEmpty())
@@ -192,11 +218,9 @@ var _ = Describe("The create of a RemediationRequest", func() {
 	})
 
 	// NVSentinel: fault-remediation/pkg/remediation/remediation_test.go: TestCreateMaintenanceResource_ExistingCRWithSameName_ReusedOnlyForSameTarget/selected UUID only in an unrelated field
-	// BUG: Create reuses a request with its name that the Incident controls, whatever its target and action
-	// (kubeclient.ApplyControlled), and advancePending does the same. fault-remediation reuses a maintenance CR only for
-	// the same target, and else makes the caller wait. A fix: Create reports a collision for a request of another
-	// target or action.
-	PIt("does not reuse the request with its name that the Incident controls for another target", func(ctx SpecContext) {
+	// fault-remediation reuses a maintenance CR only for the same target, and else makes the caller wait. So does
+	// Create: a request of the Incident for another target or action is a collision.
+	It("does not reuse the request with its name that the Incident controls for another target", func(ctx SpecContext) {
 		existing := createRequest(ctx, stage.RequestName(incident.Name), incident.Name, incident)
 
 		_, err := newClient().Create(ctx, incident, stage.RequestName(incident.Name),

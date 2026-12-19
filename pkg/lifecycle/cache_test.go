@@ -11,6 +11,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 var _ = Describe("The cache of the lifecycle controller", func() {
@@ -40,11 +41,13 @@ var _ = Describe("The cache of the lifecycle controller", func() {
 		Expect(err).To(MatchError(ContainSubstring("expected node object")))
 	})
 
-	It("keeps the spec and the status of a ValidationRequest, and drops the labels, the annotations, the owner "+
-		"references and the managed fields", func() {
+	It("keeps the spec, the status and the trace context of a ValidationRequest, and drops the labels, the other "+
+		"annotations, the owner references and the managed fields", func() {
+		traceparent := "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
 		request := &v1alpha1.ValidationRequest{
 			ObjectMeta: metav1.ObjectMeta{Name: "node-a-a1", UID: "request-uid", ResourceVersion: "9",
-				Labels: map[string]string{"a": "b"}, Annotations: map[string]string{"c": "d"},
+				Labels:          map[string]string{"a": "b"},
+				Annotations:     map[string]string{"c": "d", tracing.Annotation: traceparent},
 				OwnerReferences: []metav1.OwnerReference{{Kind: "Incident", Name: "node-a"}},
 				ManagedFields:   []metav1.ManagedFieldsEntry{{Manager: "revalidation"}}},
 			Spec: v1alpha1.ValidationRequestSpec{Tests: []string{"dcgm-diag"},
@@ -52,7 +55,8 @@ var _ = Describe("The cache of the lifecycle controller", func() {
 			Status: v1alpha1.ValidationRequestStatus{Phase: v1alpha1.ValidationPhaseRunning},
 		}
 		want := request.DeepCopy()
-		want.Labels, want.Annotations, want.OwnerReferences, want.ManagedFields = nil, nil, nil, nil
+		want.Labels, want.OwnerReferences, want.ManagedFields = nil, nil, nil
+		want.Annotations = map[string]string{tracing.Annotation: traceparent}
 
 		kept, err := TransformValidationRequest(request)
 

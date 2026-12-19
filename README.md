@@ -12,11 +12,14 @@ When a node or a GPU fails, the pipeline does these steps:
 - **Drain**: it evicts the pods of the node, or only the pods of the failed GPU.
 - **Repair**: it asks a remediation plugin to reboot the node or to reset the
   GPU.
-- **Release**: when the failure ends, it tests a node that it fully drained.
-  Then it uncordons the node.
+- **Release**: when the failure ends after the repair, it tests the node with
+  the tests of its rule. It uncordons the node only when the node passes the
+  tests, or when the rule names no test. When the failure ends before the
+  repair, it uncordons the node with no test.
 
-Each step records its progress in the `Incident` resource of the node. The
-apiserver writes the `Incident` from the reports of the health checks. The TTL
+Each step records its progress in the `Incident` resource of the node. When
+the policy turns a step off, the pipeline stops at that step. The apiserver
+writes the `Incident` from the reports of the health checks. The TTL
 controller deletes the `Incident` of a released, deleted or replaced node, and
 each `Incident` after 14 days. The node condition controller writes each type
 of failure of an `Incident` as a condition of the node, such as `NodeFailed`.
@@ -173,7 +176,7 @@ status:
   - {type: Accepted, status: 'True', reason: Accepted, message: Resetting the GPU, lastTransitionTime: $(date -u +%FT%TZ)}
   - {type: Succeeded, status: 'True', reason: Reset, message: The GPU reset, lastTransitionTime: $(date -u +%FT%TZ)}"
 
-# Report the end of the failure, with the same impact. The rule of the pool inference turns off the test, so the pipeline uncordons the node. Then the TTL controller deletes the Incident.
+# Report the end of the failure, with the same impact. The rule of the pool inference names no test, so the pipeline uncordons the node. Then the TTL controller deletes the Incident.
 kubectl annotate node accelerator-health-worker2 --overwrite \
   health-check-client/incident='{"reason":"GpuDoubleBitEccError","status":"RESOLVED","impact":'"$IMPACT"'}'
 kubectl -n inference-demo rollout status deployment/inference-server

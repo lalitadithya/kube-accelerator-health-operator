@@ -33,8 +33,13 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/logfields"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/signals"
+	productversion "github.com/lalitadithya/kube-accelerator-health-operator/pkg/version"
 )
+
+// Module names the process in the start line, and in each line of the JSON log format.
+const Module = "apiserver"
 
 // NewAPIServerCommand returns the command of the apiserver, with the default
 // options.
@@ -91,6 +96,9 @@ request, also a later page of a list that another replica started.`,
 				return err
 			}
 
+			// Each line of the JSON format names the module and the version, as in NVSentinel.
+			logfields.Set("module", Module, "version", productversion.Get())
+
 			if err := logsapi.ValidateAndApply(s.Logs, utilfeature.DefaultFeatureGate); err != nil {
 				return err
 			}
@@ -141,8 +149,12 @@ request, also a later page of a list that another replica started.`,
 // nil after a clean shutdown.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/cmd/server/start.go: WardleServerOptions.RunWardleServer
 func Run(ctx context.Context, opts options.CompletedOptions) error {
-	// These first log lines help to find the cause of a problem.
-	klog.Infof("Version: %+v", version.Get())
+	// These first log lines help to find the cause of a problem. Only the start line has the commit and the date of
+	// the build.
+	// NVSentinel: fault-quarantine/main.go: run
+	build := version.Get()
+	klog.InfoS("Starting "+Module, append(logfields.Unlogged(), "commit", build.GitCommit, "date", build.BuildDate,
+		"goVersion", build.GoVersion)...)
 
 	klog.InfoS("Golang settings", "GOGC", os.Getenv("GOGC"), "GOMAXPROCS", os.Getenv("GOMAXPROCS"),
 		"GOTRACEBACK", os.Getenv("GOTRACEBACK"))
@@ -178,6 +190,14 @@ func CreateServer(config CompletedConfig) (*server.Server, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	// The generic server shuts its own tracer provider down. The provider of the traces flushes their last spans at
+	// the end of the server too.
+	s.GenericAPIServer.RegisterDestroyFunc(func() {
+		if err := config.Tracer.Shutdown(context.Background()); err != nil {
+			klog.ErrorS(err, "Failed to shut down the tracer provider of the incident service")
+		}
+	})
 
 	if err := addIncidentService(config, s); err != nil {
 		s.GenericAPIServer.Destroy()
@@ -243,7 +263,8 @@ func addIncidentService(config CompletedConfig, s *server.Server) error {
 	}
 
 	incidentv1.RegisterIncidentServiceV1Server(s.GRPC, incidentservice.NewIncidentService(resources, config.Client,
-		config.Options.HistoryEnabled, incidentservice.NewSafeguards(config.Policies, states)))
+		config.Options.HistoryEnabled, incidentservice.NewSafeguards(config.Policies, states),
+		incidentservice.WithTracerProvider(config.Tracer)))
 
 	return nil
 }

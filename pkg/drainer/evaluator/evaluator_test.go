@@ -116,22 +116,25 @@ var _ = Describe("The next step of a recorded drain", func() {
 		policies, sections := loadPolicies(ctx)
 		evaluator := NewNodeDrainEvaluator(policies, sections, directInformers())
 
-		action, err := evaluator.EvaluateRecordedDrain(ctx, uniqueName("node"),
-			v1alpha1.RuleSetName(policy.Name, "drain"), nil)
+		podPolicies, err := evaluator.RecordedPodPolicies(v1alpha1.RuleSetName(policy.Name, "drain"))
+		Expect(err).NotTo(HaveOccurred())
+
+		action, err := evaluator.EvaluateRecordedDrain(ctx, uniqueName("node"), podPolicies, nil)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(action.Action).To(Equal(ActionUpdateStatus))
 	})
 
 	// NVSentinel: node-drainer/pkg/evaluator/nodestore_test.go: TestEvaluateRecordedDrain_RecordedMethods_GiveTheNextStepOfTheRecord/a recorded custom drain with custom drain off waits and counts
 	// A recorded rule that the PipelinePolicies no longer have with a drain section replaces the recorded method that
-	// the configuration cannot run. The metric of NVSentinel has no counterpart.
-	It("waits when the PipelinePolicies no longer have the recorded rule set", func(ctx SpecContext) {
+	// the configuration cannot run. The drainer differs on purpose: the evaluation fails, where NVSentinel waits with
+	// no error. The error shows the cause until a start of the controller reads the rule again.
+	It("fails when the PipelinePolicies no longer have the recorded rule set", func(ctx SpecContext) {
 		_, evaluator := loadEvaluator(ctx)
 
-		action, err := evaluator.EvaluateRecordedDrain(ctx, uniqueName("node"), "gone/drain", nil)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(action.Action).To(Equal(ActionWait))
-		Expect(action.WaitDelay).To(Equal(time.Minute))
+		podPolicies, err := evaluator.RecordedPodPolicies("gone/drain")
+		Expect(err).To(MatchError(ErrRuleGone))
+		Expect(err).To(MatchError(ContainSubstring("gone/drain")))
+		Expect(podPolicies).To(BeNil())
 	})
 })
 
@@ -224,13 +227,11 @@ var _ = Describe("The pod policies of a drain", func() {
 		Entry("a pod that no pod policy selects does not hold up the end", []string{"unmatched"},
 			ActionUpdateStatus, time.Duration(0), nil),
 		// NVSentinel: node-drainer/pkg/evaluator/pod_policies_test.go: TestEvaluatePodPolicyActions_MixedModes_ListsEachNamespaceOnce/empty completes
+		// NVSentinel: node-drainer/pkg/evaluator/pod_policies_test.go: TestEvaluatePodPolicyActions_CacheChangesBeforeCompletion_WaitsThenDrains/new match after snapshot
+		// The drainer differs on purpose: the drain ends on the one read of the pass, with no second read of the
+		// scope. A pod that comes later is for a later pass.
 		Entry("a node with no pod ends the drain", nil, ActionUpdateStatus, time.Duration(0), nil),
 	)
-
-	// NVSentinel: node-drainer/pkg/evaluator/pod_policies_test.go: TestEvaluatePodPolicyActions_CacheChangesBeforeCompletion_WaitsThenDrains/new match after snapshot
-	// BLOCKED: the spec must change the cache between the two reads of one evaluation. The evaluator reads the
-	// concrete `*informers.Informers`, so the spec needs a hook or an interface in non-test code.
-	PIt("waits, and does not end the drain, when a pod comes into the scope after the observation")
 
 	// NVSentinel: node-drainer/pkg/evaluator/pod_policies_test.go: TestEvaluatePodPolicyActions_CacheChangesBeforeCompletion_WaitsThenDrains/mode changes during immediate deletion
 	// BLOCKED: the mode of a pod must change while CheckIfObservedPodsAreEvictedInImmediateMode force-deletes it. The

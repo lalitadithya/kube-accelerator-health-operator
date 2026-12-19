@@ -2,6 +2,8 @@ package options
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -38,8 +40,9 @@ func parse(args ...string) CompletedOptions {
 
 // chartFlags returns the flags of the chart for the controller, with the flags of the controller.
 func chartFlags(controller string, own ...string) []string {
-	return append([]string{"--controller=" + controller, "--metrics-bind-address=:8080",
-		"--health-probe-bind-address=:8081", lease, "--v=2", "--concurrent-reconciles=1"}, own...)
+	return append([]string{"--controller=" + controller, "--metrics-bind-address=:8443",
+		"--health-probe-bind-address=:8081", lease, "--v=2", "--logging-format=json", "--concurrent-reconciles=1"},
+		own...)
 }
 
 var _ = Describe("The options of the controller-manager", func() {
@@ -47,7 +50,8 @@ var _ = Describe("The options of the controller-manager", func() {
 		o := NewOptions()
 		Expect(o.KubeAPIQPS).To(BeEquivalentTo(20))
 		Expect(o.KubeAPIBurst).To(Equal(30))
-		Expect(o.MetricsBindAddress).To(Equal(":8080"))
+		Expect(o.MetricsBindAddress).To(Equal(":8443"))
+		Expect(o.MetricsSecure).To(BeTrue())
 		Expect(o.HealthProbeBindAddress).To(Equal(":8081"))
 		Expect(o.IncidentsFromAPIServer).To(BeFalse())
 		Expect(o.ConcurrentReconciles).To(Equal(1))
@@ -160,6 +164,24 @@ var _ = Describe("The options of the controller-manager", func() {
 	)
 
 	// The apiserver serves the preflight webhook. The lifecycle controller opens no webhook port.
+	It("read the file of --tracing-config-file when they complete, and refuse a file that they cannot read",
+		func() {
+			Expect(parse("--controller=quarantine", lease).Tracing).To(BeNil())
+
+			path := filepath.Join(GinkgoT().TempDir(), "tracing.yaml")
+			Expect(os.WriteFile(path, []byte("apiVersion: apiserver.config.k8s.io/v1\nkind: TracingConfiguration\n"+
+				"endpoint: collector:4317\n"), 0o600)).To(Succeed())
+			Expect(parse("--controller=quarantine", lease, "--tracing-config-file="+path).Tracing).To(
+				HaveField("Endpoint", HaveValue(Equal("collector:4317"))))
+
+			o := NewOptions()
+			Expect(flagSet(o).Parse([]string{"--controller=quarantine", lease,
+				"--tracing-config-file=" + path + ".missing"})).To(Succeed())
+
+			_, err := o.Complete(context.Background())
+			Expect(err).To(MatchError(ContainSubstring("failed to read the tracing configuration")))
+		})
+
 	It("have no flags of a webhook server", func() {
 		for _, flag := range []string{"--webhook-bind-address=:9443", "--webhook-tls-cert-file=/tls.crt",
 			"--webhook-tls-private-key-file=/tls.key", "--webhook-tls-min-version=VersionTLS12"} {

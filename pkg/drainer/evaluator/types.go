@@ -29,8 +29,8 @@ type DrainAction int
 // The steps of a drain.
 // NVSentinel: node-drainer/pkg/evaluator/types.go: ActionWait
 const (
-	// ActionWait waits for a change of the pods, or for a start of the controller. The drain stage does not wait
-	// for WaitDelay, the delay of node-drainer.
+	// ActionWait waits for a change of the pods. The drain stage does not wait for WaitDelay, the delay of
+	// node-drainer.
 	ActionWait DrainAction = iota
 	// ActionEvictImmediate evicts the pods of the mode Evict.
 	ActionEvictImmediate
@@ -56,6 +56,8 @@ type DrainActionResult struct {
 	// NextDeadline is the first time when a pod of the drain crosses a time limit, such as the end of its grace
 	// period. The drain then needs a pass, also when no pod changes. It is zero when no limit comes.
 	NextDeadline time.Time
+	// Pods are the selected pods of the step, as namespace/name, in their order. The step reads no pod again.
+	Pods []string
 }
 
 // NVSentinel: node-drainer/pkg/evaluator/types.go: drainActionNames

@@ -4,11 +4,18 @@ package incidentservice
 // write of a node decides after it reads the Incident of the node, so a rule reads the failures that the incidents
 // give together. A dropped incident writes nothing, and takes no token of the secondary limits: the settle gives the
 // token back. The reply is still a success, and the report path still creates its IncidentReport.
+//
+// A rule that fails to evaluate for an open incident is an error, not a match: the write of the node fails (see
+// ErrRuleEvaluation).
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 
@@ -41,6 +48,12 @@ type BreakerStates interface {
 	Tripped(configMap string) bool
 }
 
+// ErrRuleEvaluation means that a rule of the PipelinePolicies failed to evaluate for an open incident of the node. The
+// error names the rule as policy/rule, and the error of the evaluation. The service writes nothing for the node, and
+// the reply is FailedPrecondition: the state of a policy causes the error, and each retry fails in the same way until
+// the policy or the incident changes. The writes of the nodes before the node stand.
+var ErrRuleEvaluation = errors.New("a rule of the PipelinePolicies failed to evaluate")
+
 // Safeguards decide which incidents of a node the incident path drops (see keep). First, the service never processes
 // an incident with the status INFO or with the dry-run flag. Then it drops an open incident that no rule of any stage
 // of the PipelinePolicies can select. It also drops an incident whose policies all have a TRIPPED circuit breaker: the
@@ -54,13 +67,17 @@ type Safeguards struct {
 	// aggregate are the policies of each failure type with a rule that can need more than one incident of a failure
 	// (see pipelinepolicy.AggregatePolicies).
 	aggregate map[v1alpha1.IncidentType][]string
+	// aggregateErrors are the errors of the rules that failed to evaluate for a failure type, at the start. Each open
+	// incident of the type then fails.
+	aggregateErrors map[v1alpha1.IncidentType]error
 }
 
 // NewSafeguards returns the safeguards of the policies, with the states of their circuit breakers. It logs each
-// failure type with a rule that can need more than one incident of a failure of the type.
+// failure type with a rule that can need more than one incident of a failure of the type. It also logs each failure
+// type with a rule that fails to evaluate for it.
 func NewSafeguards(policies *pipelinepolicy.Policies, states BreakerStates) *Safeguards {
 	g := &Safeguards{policies: policies, states: states, breakers: map[string][]string{},
-		aggregate: map[v1alpha1.IncidentType][]string{}}
+		aggregate: map[v1alpha1.IncidentType][]string{}, aggregateErrors: map[v1alpha1.IncidentType]error{}}
 
 	for _, policy := range policies.Items() {
 		for _, cb := range policy.Spec.CircuitBreakers {
@@ -71,8 +88,9 @@ func NewSafeguards(policies *pipelinepolicy.Policies, states BreakerStates) *Saf
 	for _, incidentType := range failureTypes {
 		names, err := pipelinepolicy.AggregatePolicies(policies, incidentType)
 		if err != nil {
-			klog.InfoS("A rule failed to evaluate for a failure type: the rule counts as a match", "type", incidentType,
-				"err", err)
+			g.aggregateErrors[incidentType] = err
+			klog.ErrorS(err, "A rule of the PipelinePolicies failed to evaluate for a failure type: each open "+
+				"incident of the type fails", "type", incidentType)
 		}
 
 		if len(names) > 0 {
@@ -97,9 +115,10 @@ type droppedIncident struct {
 //
 // A rule can select an open incident in three ways. It matches the failure of the incident alone. It matches a
 // failure that the incident changes in the merged batch (see mergedPolicies). Or it can need more than one incident
-// of a failure of the type of the incident (see pipelinepolicy.AggregatePolicies).
-func (g *Safeguards) keep(ctx context.Context, node string, spec *v1alpha1.IncidentSpec,
-	incidents []*incidentv1.Incident) ([]*incidentv1.Incident, []droppedIncident) {
+// of a failure of the type of the incident (see pipelinepolicy.AggregatePolicies). A rule that fails to evaluate for
+// an open incident gives an error that wraps ErrRuleEvaluation, and keep keeps no incident.
+func (g *Safeguards) keep(node string, spec *v1alpha1.IncidentSpec,
+	incidents []*incidentv1.Incident) ([]*incidentv1.Incident, []droppedIncident, error) {
 	var (
 		kept    []*incidentv1.Incident
 		dropped []droppedIncident
@@ -109,13 +128,19 @@ func (g *Safeguards) keep(ctx context.Context, node string, spec *v1alpha1.Incid
 	for i, incident := range incidents {
 		reason := notProcessed(incident)
 		if reason == "" && g != nil {
-			reason = g.drop(ctx, node, incident, func() []string {
+			var err error
+
+			reason, err = g.drop(node, incident, func() ([]string, error) {
 				if merged == nil {
 					merged = mergeBatch(spec, node, incidents)
 				}
 
-				return g.mergedPolicies(ctx, node, merged, i)
+				return g.mergedPolicies(merged, i)
 			})
+			if err != nil {
+				return nil, dropped, fmt.Errorf("%w for the incident %s of node %s: %w", ErrRuleEvaluation,
+					incident.GetReason(), node, err)
+			}
 		}
 
 		if reason == "" {
@@ -127,7 +152,7 @@ func (g *Safeguards) keep(ctx context.Context, node string, spec *v1alpha1.Incid
 		dropped = append(dropped, droppedIncident{incident: incident, reason: reason})
 	}
 
-	return kept, dropped
+	return kept, dropped, nil
 }
 
 // notProcessed returns the reason to drop an incident that the service never processes, or "". These are an
@@ -145,25 +170,34 @@ func notProcessed(incident *incidentv1.Incident) string {
 }
 
 // drop returns the reason to drop the incident, or "" to keep it. It evaluates the failure of the incident alone
-// first. Only when that gives no policy with a closed breaker, it adds the policies of more, the merged batch.
-func (g *Safeguards) drop(ctx context.Context, node string, incident *incidentv1.Incident,
-	more func() []string) string {
+// first. Only when that gives no policy with a closed breaker, it adds the policies of more, the merged batch. It
+// returns the error of a rule that fails to evaluate.
+func (g *Safeguards) drop(node string, incident *incidentv1.Incident, more func() ([]string, error)) (string, error) {
 	if incident.GetStatus() == incidentv1.IncidentStatus_RESOLVED {
-		return ""
+		return "", nil
 	}
 
-	policies := append(g.matching(ctx, node, failureOf(node, incident)), g.aggregate[typeOf(incident)]...)
+	policies, err := g.selecting(failureOf(node, incident))
+	if err != nil {
+		return "", err
+	}
+
 	if !g.selectable(policies) {
-		policies = append(policies, more()...)
+		merged, err := more()
+		if err != nil {
+			return "", err
+		}
+
+		policies = append(policies, merged...)
 	}
 
 	switch {
 	case len(policies) == 0:
-		return dropNoRule
+		return dropNoRule, nil
 	case g.selectable(policies):
-		return ""
+		return "", nil
 	default:
-		return dropBreakerTripped
+		return dropBreakerTripped, nil
 	}
 }
 
@@ -173,31 +207,50 @@ func (g *Safeguards) drop(ctx context.Context, node string, incident *incidentv1
 //
 // A rule that reads one incident selects a failure only after the incident that it matches comes. An incident that
 // comes before that, and that no rule selects, is dropped: the failure does not get its impact later.
-func (g *Safeguards) mergedPolicies(ctx context.Context, node string, merged *mergedBatch, i int) []string {
-	policies := slices.Clone(merged.policiesAfter(ctx, g, node, typeOf(merged.incidents[i])))
+func (g *Safeguards) mergedPolicies(merged *mergedBatch, i int) ([]string, error) {
+	after, err := merged.policiesAfter(g, typeOf(merged.incidents[i]))
+	if err != nil {
+		return nil, err
+	}
+
+	policies := slices.Clone(after)
 
 	for j := range merged.moved[i] {
 		moved := &merged.moved[i][j]
 		if moved.Status == metav1.ConditionTrue {
-			policies = append(policies, g.matching(ctx, node, moved)...)
-			policies = append(policies, g.aggregate[moved.Type]...)
+			selecting, err := g.selecting(moved)
+			if err != nil {
+				return nil, err
+			}
+
+			policies = append(policies, selecting...)
 		}
 
-		policies = append(policies, merged.policiesAfter(ctx, g, node, moved.Type)...)
+		after, err := merged.policiesAfter(g, moved.Type)
+		if err != nil {
+			return nil, err
+		}
+
+		policies = append(policies, after...)
 	}
 
-	return policies
+	return policies, nil
 }
 
-// matching returns the policies with a rule that matches the failure, or that fails to evaluate for it.
-func (g *Safeguards) matching(ctx context.Context, node string, failure *v1alpha1.IncidentEntry) []string {
-	policies, err := pipelinepolicy.MatchingPolicies(g.policies, failure)
-	if err != nil {
-		klog.FromContext(ctx).V(2).Info("A rule failed to evaluate for a failure: the rule counts as a match",
-			"node", node, "type", failure.Type, "err", err)
+// selecting returns the policies with a rule that can select the failure: a rule that matches it, or a rule that can
+// need more than one incident of a failure of its type. It returns the error of a rule that fails to evaluate for the
+// failure, or for its type at the start.
+func (g *Safeguards) selecting(failure *v1alpha1.IncidentEntry) ([]string, error) {
+	if err := g.aggregateErrors[failure.Type]; err != nil {
+		return nil, err
 	}
 
-	return policies
+	policies, err := pipelinepolicy.MatchingPolicies(g.policies, failure)
+	if err != nil {
+		return nil, err
+	}
+
+	return append(policies, g.aggregate[failure.Type]...), nil
 }
 
 // selectable reports whether one of the policies has no TRIPPED circuit breaker.
@@ -267,28 +320,31 @@ func mergeBatch(spec *v1alpha1.IncidentSpec, node string, incidents []*incidentv
 
 // policiesAfter returns the policies of the rules that can select the failure of the type after the full batch: the
 // rules that match it, and the rules that can need more than one incident of the type. A failure that is not open
-// gives no policy. The caller must not change the result.
-func (m *mergedBatch) policiesAfter(ctx context.Context, g *Safeguards, node string,
-	incidentType v1alpha1.IncidentType) []string {
+// gives no policy. The caller must not change the result. It returns the error of a rule that fails to evaluate.
+func (m *mergedBatch) policiesAfter(g *Safeguards, incidentType v1alpha1.IncidentType) ([]string, error) {
 	policies, done := m.policies[incidentType]
 	if done {
-		return policies
+		return policies, nil
 	}
 
 	for i := range m.spec.Incidents {
 		failure := &m.spec.Incidents[i]
 		if failure.Type == incidentType && failure.Status == metav1.ConditionTrue {
-			policies = append(g.matching(ctx, node, failure), g.aggregate[incidentType]...)
+			var err error
+			if policies, err = g.selecting(failure); err != nil {
+				return nil, err
+			}
 		}
 	}
 
 	m.policies[incidentType] = policies
 
-	return policies
+	return policies, nil
 }
 
-// movedFrom returns copies of the failures of spec of another type than the incident, whose impact on its entity has
-// its reason. open moves the reason from them to the failure of the incident.
+// movedFrom returns copies of the open failures of spec of another type than the incident, whose impact on its entity
+// has its reason. open moves the reason from them to the failure of the incident. A resolved failure keeps the impact
+// of its last failure, so it does not count.
 func movedFrom(spec *v1alpha1.IncidentSpec, node string, incident *incidentv1.Incident) []v1alpha1.IncidentEntry {
 	reason := incident.GetReason()
 	if reason == "" {
@@ -304,7 +360,7 @@ func movedFrom(spec *v1alpha1.IncidentSpec, node string, incident *incidentv1.In
 		hasReason := slices.ContainsFunc(entry.Impact, func(impact v1alpha1.Impact) bool {
 			return impact.Selector == selector && slices.Contains(impact.Reasons, reason)
 		})
-		if entry.Type != incidentType && hasReason {
+		if entry.Type != incidentType && entry.Status != metav1.ConditionFalse && hasReason {
 			failures = append(failures, *entry.DeepCopy())
 		}
 	}
@@ -312,13 +368,17 @@ func movedFrom(spec *v1alpha1.IncidentSpec, node string, incident *incidentv1.In
 	return failures
 }
 
-// recordDrops counts the dropped incidents of the node in the metric of the drops, and logs them.
+// recordDrops counts the dropped incidents of the node in the metric of the drops, and logs them. Each drop is also an
+// event of the span of the Report: the trace tells why a report changed nothing.
 func recordDrops(ctx context.Context, node string, dropped []droppedIncident) {
 	logger := klog.FromContext(ctx)
+	span := trace.SpanFromContext(ctx)
 
 	for _, d := range dropped {
 		droppedIncidents.WithLabelValues(d.reason).Inc()
 		logger.V(2).Info("Dropped an incident", "node", node, "incident", d.incident.GetReason(), "dropReason",
 			d.reason)
+		span.AddEvent("incident.dropped", trace.WithAttributes(attribute.String("k8s.node.name", node),
+			attribute.String("incident.reason", d.incident.GetReason()), attribute.String("drop.reason", d.reason)))
 	}
 }

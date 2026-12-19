@@ -1,0 +1,58 @@
+{{- if .Values.metrics.podMonitor.enabled }}
+# The scrapes of the pods of the release by a Prometheus of the Prometheus
+# Operator. An endpoint scrapes each pod that has a port with its name:
+#   - https: the apiserver. The CA of the ConfigMap apiserver-ca signs its
+#     certificate.
+#   - https-metrics: the controllers. Each has a self-signed certificate, so
+#     the scrape does not check it.
+#   - metrics: the pod device mapper of NVSentinel, over plain HTTP.
+# The token of the service account metrics-reader authenticates the scrapes
+# of the apiserver and of the controllers.
+{{- $interval := .Values.metrics.podMonitor.interval }}
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.labels" . | nindent 4 }}
+    {{- with .Values.metrics.podMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "kube-accelerator-health-operator.selectorLabels" . | nindent 6 }}
+  podMetricsEndpoints:
+    - port: https
+      path: /metrics
+      scheme: https
+      interval: {{ $interval }}
+      authorization:
+        type: Bearer
+        credentials:
+          name: metrics-reader-token
+          key: token
+      tlsConfig:
+        ca:
+          configMap:
+            name: apiserver-ca
+            key: ca.crt
+        serverName: apiserver.{{ .Release.Namespace }}.svc
+    - port: https-metrics
+      path: /metrics
+      scheme: https
+      interval: {{ $interval }}
+      authorization:
+        type: Bearer
+        credentials:
+          name: metrics-reader-token
+          key: token
+      tlsConfig:
+        insecureSkipVerify: true
+    {{- if and .Values.podDeviceMapper.enabled .Values.podDeviceMapper.metricsPort }}
+    - port: metrics
+      path: /metrics
+      interval: {{ $interval }}
+    {{- end }}
+{{- end }}

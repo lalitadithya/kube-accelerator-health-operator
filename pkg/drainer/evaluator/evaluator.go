@@ -3,6 +3,7 @@ package evaluator
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -34,8 +35,8 @@ func NewNodeDrainEvaluator(policies *pipelinepolicy.Policies, sections *Sections
 //
 // A rule that fails to evaluate could have won. Thus EvaluateFault decides nothing, and returns the error.
 //
-// node is the cached Node, with the quarantine that the Incident records on top. failures are the open failures of
-// the Incident.
+// node is the cached Node. failures are the failures that the rules read: the open failures of the Incident, or all its
+// failures after the resolution.
 // NVSentinel: node-drainer/pkg/evaluator/nodestore.go: NodeDrainEvaluator.EvaluateFault
 // NVSentinel: node-drainer/pkg/evaluator/evaluator.go: NodeDrainEvaluator.evaluateStop
 func (e *NodeDrainEvaluator) EvaluateFault(ctx context.Context, failures []*v1alpha1.IncidentEntry,
@@ -65,29 +66,39 @@ func (e *NodeDrainEvaluator) EvaluateFault(ctx context.Context, failures []*v1al
 	return &Decision{RuleSet: winner.Name}, nil
 }
 
-// EvaluateRecordedDrain returns the next step of the drain of the node with the recorded rule and devices: an
-// eviction step of the pod policies, or ActionUpdateStatus when no selected pod stays. The evaluation can force-delete
-// overdue pods, so call it only after the status records the decision. The PipelinePolicies can lose the drain section
-// of the recorded rule. The drain then waits, as NVSentinel does for a recorded method that it cannot run. nil devices
-// is a drain of the whole node.
-// NVSentinel: node-drainer/pkg/evaluator/nodestore.go: NodeDrainEvaluator.EvaluateRecordedDrain
+// ErrRuleGone reports a recorded rule that the PipelinePolicies no longer have with a drain section.
+var ErrRuleGone = errors.New("the PipelinePolicies have no drain section in the recorded rule")
+
+// RecordedPodPolicies returns the pod policies of the drain section of the recorded rule ruleSet. Step 2 of the drain
+// stage reads them, and step 4 runs the drain with them.
+//
+// The PipelinePolicies can lose the drain section of the recorded rule. RecordedPodPolicies then returns ErrRuleGone:
+// the drain does not choose another rule, and the pass fails until a start of the controller reads the rule again.
+// NVSentinel waits with no error for a recorded method that it cannot run.
 // NVSentinel: node-drainer/pkg/evaluator/evaluator.go: NodeDrainEvaluator.guardRecordedDrainMethod
-func (e *NodeDrainEvaluator) EvaluateRecordedDrain(ctx context.Context, nodeName, ruleSet string,
-	devices []v1alpha1.EntitySelector) (*DrainActionResult, error) {
+func (e *NodeDrainEvaluator) RecordedPodPolicies(ruleSet string) (*PodPolicyMatcher, error) {
 	podPolicies, ok := e.sections.podPolicies[ruleSet]
 	if !ok {
-		klog.FromContext(ctx).Error(nil, "Recorded rule is not a rule with a drain section of the PipelinePolicies",
-			"node", nodeName, "ruleSet", ruleSet)
-
-		return &DrainActionResult{Action: ActionWait, WaitDelay: time.Minute}, nil
+		return nil, fmt.Errorf("%w %s", ErrRuleGone, ruleSet)
 	}
 
+	return podPolicies, nil
+}
+
+// EvaluateRecordedDrain returns the next step of the drain of the node with the pod policies of the recorded rule and
+// the recorded devices: an eviction step of the pod policies, or ActionUpdateStatus when no selected pod stays. The
+// evaluation can force-delete overdue pods, so call it only after the status records the decision. nil devices is a
+// drain of the whole node.
+// NVSentinel: node-drainer/pkg/evaluator/nodestore.go: NodeDrainEvaluator.EvaluateRecordedDrain
+func (e *NodeDrainEvaluator) EvaluateRecordedDrain(ctx context.Context, nodeName string, podPolicies *PodPolicyMatcher,
+	devices []v1alpha1.EntitySelector) (*DrainActionResult, error) {
 	return e.evaluatePodPolicyActions(ctx, nodeName, podPolicies, devices)
 }
 
 // evaluatePodPolicyActions reads each namespace once, and groups the selected pods by mode. It returns the step of
-// the first mode that has pods left. When no mode has pods left, it reads the whole drain scope again before it
-// reports the end. Each step has the next time limit of the pods of the drain.
+// the first mode that has pods left. When no mode has pods left, the drain ends on this read: a pod that comes later is
+// for a later pass. NVSentinel reads the drain scope again before the end. Each step has the next time limit of the
+// pods of the drain.
 //
 // The forced deletion of the overdue pods of the mode Evict is the one action of its pass: the step is then a wait.
 // The deletions of the pods queue the next pass, which goes on with the next mode.
@@ -121,22 +132,8 @@ func (e *NodeDrainEvaluator) evaluatePodPolicyActions(ctx context.Context, nodeN
 
 		return &DrainActionResult{
 			Action: candidate.action, Namespaces: allNamespaces, Timeout: candidate.mode.timeout, PodFilter: filter,
-			Devices: devices, NextDeadline: deadline,
+			Devices: devices, NextDeadline: deadline, Pods: podNames(pods),
 		}, nil
-	}
-
-	// A cache update can change the drain scope after the first read. Read the scope again before the end of the
-	// drain. The update that changed the scope queues the next pass.
-	selected := podModeFilter(podPolicies, nil)
-	for _, namespace := range allNamespaces {
-		pods, err := e.informers.FindEvictablePodsInNamespaceAndNode(ctx, namespace, nodeName, devices, selected)
-		if err != nil {
-			return nil, fmt.Errorf("check remaining selected pods: %w", err)
-		}
-
-		if len(pods) > 0 {
-			return &DrainActionResult{Action: ActionWait, WaitDelay: time.Second, NextDeadline: deadline}, nil
-		}
 	}
 
 	return &DrainActionResult{Action: ActionUpdateStatus}, nil
@@ -255,4 +252,16 @@ func podModeFilter(podPolicies *PodPolicyMatcher, mode *podMode) informers.PodFi
 
 		return matches && (mode == nil || selected == *mode)
 	}
+}
+
+// podNames returns the names of pods as namespace/name, in their order.
+func podNames(pods []*v1.Pod) []string {
+	names := make([]string, 0, len(pods))
+	for _, pod := range pods {
+		names = append(names, pod.Namespace+"/"+pod.Name)
+	}
+
+	slices.Sort(names)
+
+	return names
 }

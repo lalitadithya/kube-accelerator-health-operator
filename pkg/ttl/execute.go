@@ -19,13 +19,13 @@ import (
 // NVSentinel: janitor/pkg/ttl/ttl.go: maxRequeueInterval
 const maxRequeueInterval = time.Hour
 
-// execute is step 4. It deletes the Incident when the decision has a rule. When the pass deletes nothing, it returns
-// the wait until the time of rule 4, at most maxRequeueInterval. After that time, the event of the newer version of the
-// Incident queues the next pass.
+// execute is step 4. It applies the decision as it is: it deletes the Incident when the decision has a rule, and reads
+// nothing again to check the rule. When the pass deletes nothing, it returns the wait until the time of rule 4, at
+// most maxRequeueInterval. After that time, the event of the newer version of the Incident queues the next pass.
 // NVSentinel: janitor/pkg/ttl/ttl.go: Process
 func (r *Reconciler) execute(ctx context.Context, incident *v1alpha1.Incident, d decision) (time.Duration, error) {
 	if d.rule != noRule {
-		deleted, err := r.deleteIfMatches(ctx, incident, d)
+		deleted, err := r.deleteDecided(ctx, incident, d)
 		if err != nil || deleted {
 			return 0, err
 		}
@@ -34,22 +34,17 @@ func (r *Reconciler) execute(ctx context.Context, incident *v1alpha1.Incident, d
 	return min(max(d.expiry.Sub(r.clock.Now()), 0), maxRequeueInterval), nil
 }
 
-// deleteIfMatches deletes the Incident that the decision read, after a read from the API server confirms the decision
-// (see liveMatches). The delete is conditional on the UID and the resourceVersion of that version. Thus it fails when
-// the incident service or a stage wrote the Incident in between. A conflict or a NotFound ends the pass with no error:
-// the event of the write queues the next pass. With the default propagation, the garbage collector deletes the
-// requests that the Incident controls. It reports whether it deleted the Incident.
+// deleteDecided deletes the version of the Incident that the decision read. The delete is conditional on the UID and
+// the resourceVersion of that version. Thus the API server refuses it when the incident service or a stage wrote the
+// Incident after the read, also when the cache was behind. A conflict or a NotFound ends the pass with no error: the
+// event of the write queues the next pass, which decides again. With the default propagation, the garbage collector
+// deletes the requests that the Incident controls. It reports whether it deleted the Incident.
 // NVSentinel: janitor/pkg/ttl/nodehealth.go: nodeHealthReconciler.deleteIfIdle
-func (r *Reconciler) deleteIfMatches(ctx context.Context, cached *v1alpha1.Incident, d decision) (bool, error) {
-	confirmed, err := r.liveMatches(ctx, cached, d)
-	if err != nil || !confirmed {
-		return false, err
-	}
-
+func (r *Reconciler) deleteDecided(ctx context.Context, cached *v1alpha1.Incident, d decision) (bool, error) {
 	uid, resourceVersion := cached.UID, cached.ResourceVersion
 
 	// Exception to the server-side apply: a delete has no apply. Its preconditions keep it off a newer version.
-	err = r.client.Delete(ctx, cached, client.Preconditions{UID: &uid, ResourceVersion: &resourceVersion})
+	err := r.client.Delete(ctx, cached, client.Preconditions{UID: &uid, ResourceVersion: &resourceVersion})
 	if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
 		return false, nil
 	}
@@ -58,24 +53,8 @@ func (r *Reconciler) deleteIfMatches(ctx context.Context, cached *v1alpha1.Incid
 		return false, fmt.Errorf("failed to delete the Incident %s: %w", cached.Name, err)
 	}
 
+	deletions.WithLabelValues(ruleLabels[d.rule]).Inc()
 	klog.FromContext(ctx).V(2).Info("Deleted the Incident", "node", cached.Name, "uid", uid, "why", string(d.rule))
 
 	return true, nil
-}
-
-// liveMatches reads the Incident from the API server. It reports true when the API server has the version that the
-// decision read: the same UID and resourceVersion. The rule of the decision must also match that version. A newer
-// version stays: its event queues the next pass.
-// NVSentinel: janitor/pkg/ttl/nodehealth.go: nodeHealthReconciler.liveIsIdle
-func (r *Reconciler) liveMatches(ctx context.Context, cached *v1alpha1.Incident, d decision) (bool, error) {
-	live := &v1alpha1.Incident{}
-	if err := r.live.Get(ctx, client.ObjectKeyFromObject(cached), live); err != nil {
-		return false, client.IgnoreNotFound(err)
-	}
-
-	if live.UID != cached.UID || live.ResourceVersion != cached.ResourceVersion {
-		return false, nil
-	}
-
-	return d.matches(d.rule, live, r.clock.Now()), nil
 }

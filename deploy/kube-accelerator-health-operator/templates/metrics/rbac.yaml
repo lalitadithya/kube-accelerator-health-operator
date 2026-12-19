@@ -1,0 +1,105 @@
+# Each controller serves /metrics over HTTPS, as in the scaffold of
+# kubebuilder. A request needs a token that a TokenReview authenticates, and
+# the right to get the URL /metrics, which a SubjectAccessReview checks. Thus
+# the service account of each controller may create the two reviews. The
+# apiserver makes the same checks with its binding to system:auth-delegator.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-metrics-auth
+  labels:
+    {{- include "kube-accelerator-health-operator.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - authentication.k8s.io
+    resources:
+      - tokenreviews
+    verbs:
+      - create
+  - apiGroups:
+      - authorization.k8s.io
+    resources:
+      - subjectaccessreviews
+    verbs:
+      - create
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-metrics-auth
+  labels:
+    {{- include "kube-accelerator-health-operator.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-metrics-auth
+subjects:
+  {{- range list "quarantine" "drainer" "remediation" "revalidation" "lifecycle" "ttl" "nodeconditions" }}
+  - kind: ServiceAccount
+    name: {{ . }}
+    namespace: {{ $.Release.Namespace }}
+  {{- end }}
+---
+# The right to read /metrics of the apiserver and of the controllers. The
+# chart gives it to the service account of metrics.reader, and to the
+# service account metrics-reader of the PodMonitor.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-metrics-reader
+  labels:
+    {{- include "kube-accelerator-health-operator.labels" . | nindent 4 }}
+rules:
+  - nonResourceURLs:
+      - /metrics
+    verbs:
+      - get
+{{- $reader := .Values.metrics.reader.serviceAccount }}
+{{- if or .Values.metrics.podMonitor.enabled $reader.name }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-metrics-reader
+  labels:
+    {{- include "kube-accelerator-health-operator.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-metrics-reader
+subjects:
+  {{- if .Values.metrics.podMonitor.enabled }}
+  - kind: ServiceAccount
+    name: metrics-reader
+    namespace: {{ .Release.Namespace }}
+  {{- end }}
+  {{- if $reader.name }}
+  - kind: ServiceAccount
+    name: {{ $reader.name }}
+    namespace: {{ $reader.namespace | default .Release.Namespace }}
+  {{- end }}
+{{- end }}
+{{- if .Values.metrics.podMonitor.enabled }}
+---
+# The account of the scrapes of the PodMonitor. A PodMonitor reads a token
+# only from a Secret, so the Secret holds a token of the account, which the
+# control plane writes. The token gives only the right to get /metrics.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: metrics-reader
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.labels" . | nindent 4 }}
+---
+apiVersion: v1
+kind: Secret
+type: kubernetes.io/service-account-token
+metadata:
+  name: metrics-reader-token
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.labels" . | nindent 4 }}
+  annotations:
+    kubernetes.io/service-account.name: metrics-reader
+{{- end }}

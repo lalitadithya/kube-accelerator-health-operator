@@ -47,13 +47,13 @@ var _ = Describe("Quarantine rules that read the Node", Ordered, func() {
 	})
 
 	// NVSentinel: fault_quarantine_test.go: TestDontCordonNodeWithManagedByNVSentinelFalse
-	It("does not quarantine a node with the opt-out label", func(ctx SpecContext) {
+	// The pipeline stops at the quarantine: the stage writes no condition Quarantined.
+	It("does not quarantine a node with the opt-out label, and writes nothing", func(ctx SpecContext) {
 		f.Report(ctx, framework.NewIncident(optedOut))
-
-		f.WaitForCondition(ctx, optedOut, v1alpha1.ConditionQuarantined, metav1.ConditionFalse, v1alpha1.ReasonStopped)
 
 		Consistently(ctx, func(g Gomega) {
 			expectNotQuarantined(ctx, g, optedOut)
+			g.Expect(f.Condition(ctx, optedOut, v1alpha1.ConditionQuarantined)).To(BeNil())
 		}).WithTimeout(framework.NeverTimeout).WithPolling(framework.Interval).Should(Succeed())
 	})
 

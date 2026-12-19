@@ -1,84 +1,62 @@
 package controller
 
-// This file is the business logic of step 2 while a failure is open: it decides the tests of a node while the
-// quarantine holds it. The revalidation section keeps the decision, in place of the validation annotation of the Node.
+// This file is the decision of the tests of a node: the rule of the PipelinePolicies that decides the revalidation, on
+// all the failures of the spec. The stage decides once, after the resolution of the failures, when the remediation is
+// done. The revalidation section keeps the decision, in place of the validation annotation of the Node.
 
 import (
 	"context"
+	"fmt"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/klog/v2"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 )
 
-// decideTests decides the revalidation while a failure is open. The rule with the highest priority that matches an
-// open failure and its Node, and that has a revalidation section, decides: its tests, or no test for `enabled: false`.
-// A later decision replaces the recorded one only for a rule that comes first in the order of evaluation. Thus the
-// decision stays after its failures end, and the node gets the tests of the most important failure of the quarantine.
-// The stage decides only before the revalidation starts: the tests of a revalidation that started are the tests of its
-// ValidationRequest.
+// revalidationRule is the rule of the PipelinePolicies that decides the revalidation, with its revalidation section.
+type revalidationRule = pipelinepolicy.Decision[v1alpha1.RevalidationSection]
+
+// decideRule returns the rule with the highest priority that matches a failure of the Incident and its Node, and that
+// has a revalidation section. The rules read all the failures of the spec, the resolved ones too: the incident service
+// keeps the impact of a resolved failure. It reports whether the rule turns the revalidation on. A Node that does not
+// exist turns nothing on.
 //
-// A rule that fails to evaluate does not match, and a retry cannot fix it. Thus the stage logs the error, and the next
-// rule decides, as fault-quarantine does for its validation rules.
+// A rule that fails to evaluate could have won. The stage then decides nothing, and the pass returns the error: it
+// fails until the PipelinePolicies or the failures change. fault-quarantine lets the next rule decide instead.
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.updateValidationAnnotation
 // NVSentinel: fault-quarantine/pkg/validation/validation.go: ValidationClient.getTestsForHealthEvent
-func (r *Reconciler) decideTests(ctx context.Context, incident *v1alpha1.Incident) (*v1alpha1.RevalidationStatus,
-	error) {
-	recorded := incident.Status.Revalidation
-
-	if meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionRevalidated) != nil || !r.hasRules {
-		return recorded, nil
+func (r *Reconciler) decideRule(ctx context.Context, incident *v1alpha1.Incident) (revalidationRule, bool, error) {
+	if !r.hasRules {
+		return revalidationRule{}, false, nil
 	}
 
 	node, err := nodecache.ReadForRules(ctx, r.nodes, incident.Name)
 	if apierrors.IsNotFound(err) {
-		return recorded, nil // the Node of the quarantine is gone, and the rules cannot read it
+		return revalidationRule{}, false, nil
 	}
 
 	if err != nil {
-		return recorded, err
+		return revalidationRule{}, false, err
 	}
 
-	rule, err := pipelinepolicy.Decide(r.policies, pipelinepolicy.Revalidation, pipelinepolicy.OpenFailures(incident),
+	rule, err := pipelinepolicy.Decide(r.policies, pipelinepolicy.Revalidation, pipelinepolicy.AllFailures(incident),
 		node)
 	if err != nil {
-		klog.FromContext(ctx).Error(err, "Rule evaluation failed", "node", incident.Name)
+		return revalidationRule{}, false, fmt.Errorf("failed to decide the tests of node %s: %w", incident.Name, err)
 	}
 
-	if rule.Section == nil || (recorded != nil && recorded.RuleSet != "" &&
-		!r.policies.Precedes(rule.Name, recorded.RuleSet)) {
-		return recorded, nil
-	}
-
-	revalidation := withRule(recorded, rule)
-
-	klog.FromContext(ctx).V(2).Info("Decided the tests of the node", "node", incident.Name, "rule", rule.Name,
-		"tests", revalidation.Tests)
-
-	return revalidation, nil
+	return rule, rule.Section != nil && rule.Section.Enabled, nil
 }
 
-// withRule returns the recorded revalidation section with the decision of rule: its name, and its tests, or no test
-// for `enabled: false`. A nil recorded section gives a new section.
-func withRule(recorded *v1alpha1.RevalidationStatus,
-	rule pipelinepolicy.Decision[v1alpha1.RevalidationSection]) *v1alpha1.RevalidationStatus {
-	revalidation := &v1alpha1.RevalidationStatus{}
-	if recorded != nil {
-		revalidation = recorded.DeepCopy()
+// testNames returns the names of the tests of the revalidation section of rule.
+func testNames(rule revalidationRule) []string {
+	var tests []string
+
+	for _, test := range rule.Section.Tests {
+		tests = append(tests, test.Name)
 	}
 
-	revalidation.RuleSet = rule.Name
-	revalidation.Tests = nil
-
-	if rule.Section.Enabled {
-		for _, test := range rule.Section.Tests {
-			revalidation.Tests = append(revalidation.Tests, test.Name)
-		}
-	}
-
-	return revalidation
+	return tests
 }

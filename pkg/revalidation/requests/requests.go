@@ -105,11 +105,12 @@ func (c *Client) State(ctx context.Context, incident *v1alpha1.Incident, name st
 		return StateSucceeded, "", nil
 	case v1alpha1.ValidationPhaseFailed:
 		return StateFailed, failureMessage(request), nil
-	case v1alpha1.ValidationPhasePending, v1alpha1.ValidationPhaseRunning:
-		fallthrough
-	default:
-		// A request with no phase yet is in progress too.
+	case "", v1alpha1.ValidationPhasePending, v1alpha1.ValidationPhaseRunning:
+		// A request with no phase yet is in progress too: the lifecycle stage did not read it yet.
 		return StateInProgress, "", nil
+	default:
+		return "", "", fmt.Errorf("the ValidationRequest %s has the phase %q, which the stage does not know", name,
+			request.Status.Phase)
 	}
 }
 

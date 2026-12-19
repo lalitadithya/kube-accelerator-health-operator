@@ -33,7 +33,9 @@ const (
 //
 // It replaces the maintenance resources of fault-remediation of NVSentinel,
 // such as the RebootNode of janitor. The core fills it from the Incident and
-// the PipelinePolicies, with no template.
+// the PipelinePolicies, with no template. With tracing, the annotation
+// accelerator-health.node.x-k8s.io/traceparent holds the trace context of the
+// pass that created the request (see TraceparentAnnotation).
 type RemediationRequest struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

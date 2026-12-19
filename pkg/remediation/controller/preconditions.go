@@ -1,7 +1,7 @@
 package controller
 
 // This file is step 1 of a pass: the preconditions of the remediation. A pass that does not meet a prerequisite logs it
-// and ends, with no write. A remediation in progress then keeps its section and its condition.
+// and ends, with no write.
 
 import (
 	"context"
@@ -9,36 +9,29 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // checkPreconditions is step 1. It reports whether the pass goes on to step 2. The step writes nothing. The stage acts
-// only while the quarantine holds the node, also while its release waits for the validation (Paused). The remediation
-// needs a drain that succeeded (safety rule "Remediation only after a drain").
+// only when the drain is done for the generation of the Incident: the condition Drained has the generation, and the
+// reason Succeeded or Skipped (safety rule "Remediation only after a drain"). Else the stage writes nothing. The stage
+// trusts the drain that the condition reports, and reads no drain section. The record of the condition Drained queues
+// the next pass.
 //
-// After the resolution of the failures, the stage decides nothing new. A pass goes on only for a remediation that did
-// not end: step 4 records the end of its RemediationRequest, or Stopped for a decision with no request yet or a request
-// that is gone. The revalidation stage waits for that end. As in fault-remediation, the stage deletes no request, so a
-// plugin that acts on it can finish.
-//
-// A deleted Incident gets no new decision and no new request. The quarantine stage lifts its quarantine.
+// A deleted Incident gets no new decision and no new request. The quarantine stage lifts its quarantine. As in
+// fault-remediation, the stage deletes no request, so a plugin that acts on it can finish.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.checkSession
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.hasWork
 func (r *Reconciler) checkPreconditions(ctx context.Context, incident *v1alpha1.Incident) (bool, error) {
-	conditions := incident.Status.Conditions
-
 	var why string
 
 	switch {
-	case !v1alpha1.QuarantineHolds(conditions):
-		why = "the quarantine does not hold the node"
 	case incident.DeletionTimestamp != nil:
 		why = "the Incident is deleted"
-	case v1alpha1.IncidentResolved(&incident.Spec):
-		return decidedNotStarted(incident) ||
-			v1alpha1.ConditionReason(conditions, v1alpha1.ConditionRemediated) == v1alpha1.ReasonInProgress, nil
-	case v1alpha1.ConditionReason(conditions, v1alpha1.ConditionDrained) != v1alpha1.ReasonSucceeded:
-		// The drain stage writes the Incident at the end of the drain, and so queues the node again.
-		why = "the drain of the node did not succeed"
+	case !stage.CaughtUp(incident, v1alpha1.ConditionDrained):
+		why = "the condition Drained does not have the generation of the Incident"
+	case !drainDone(incident):
+		why = "the drain is not done: the condition Drained is not Succeeded or Skipped"
 	default:
 		return true, nil
 	}

@@ -29,25 +29,14 @@ func CacheOptions() cache.Options {
 // cachedIncident returns the part of incident that the stage reads. Each cache keeps the part of stage.CachedIncident.
 // The stage also reads:
 //   - the failures of the spec: a rule of a policy can read each field of a failure;
-//   - the revalidation section, its own section of the status;
-//   - the devices of the drain section: only a full drain gets a validation;
-//   - whether the remediation section exists: a section with no condition Remediated is a remediation that did not
-//     end. The cache keeps an empty section in its place.
+//   - the revalidation section, its own section of the status.
 //
-// The last two are reads of the sections of other stages. The cache drops the labels, the annotations, the finalizers,
-// the node UID and the other sections of the status.
+// The cache drops the labels, the annotations, the finalizers, the node UID and the sections of the other stages. The
+// stage reads the remediation stage only through the condition Remediated.
 func cachedIncident(incident *v1alpha1.Incident) *v1alpha1.Incident {
 	kept := stage.CachedIncident(incident)
 	kept.Spec.Incidents = incident.Spec.Incidents
 	kept.Status.Revalidation = incident.Status.Revalidation
-
-	if drain := incident.Status.Drain; drain != nil {
-		kept.Status.Drain = &v1alpha1.DrainStatus{Devices: drain.Devices}
-	}
-
-	if incident.Status.Remediation != nil {
-		kept.Status.Remediation = &v1alpha1.RemediationStatus{}
-	}
 
 	return kept
 }

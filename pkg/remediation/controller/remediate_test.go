@@ -21,19 +21,28 @@ import (
 
 var _ = Describe("The remediation of a node", func() {
 	Context("before the decision", func() {
-		DescribeTable("decides nothing while the quarantine does not hold the node",
-			func(ctx SpecContext, reason string) {
+		// The stage reads the quarantine only through the drain: the drain stage writes nothing while the quarantine
+		// does not hold the node, so the condition Drained does not have the generation of the Incident.
+		DescribeTable("decides nothing, and writes nothing, while the quarantine does not hold the node",
+			func(ctx SpecContext, reason string, entries func(node string) []v1alpha1.IncidentEntry) {
 				r, _ := remediating(ctx)
-				name := drainedNode(ctx, rebootFailure)
+				name := uniqueName("node")
+				createNode(ctx, name, nil)
+				createIncident(ctx, name, entries(name)...)
 				endQuarantine(ctx, name, reason)
+				before := getIncident(ctx, name)
 
 				pass(ctx, r, name)
 
-				Expect(remediatedOf(ctx, name)).To(BeNil())
+				Expect(getIncident(ctx, name).ResourceVersion).To(Equal(before.ResourceVersion))
 				Expect(remediationRequest(ctx, stage.RequestName(name))).To(BeNil())
 			},
 			// NVSentinel: fault-remediation/pkg/reconciler/nodestore_never_test.go: TestNodeStoreRemediation_UndrainedOrHealthy_NeverCreatesARequest/a released quarantine
-			Entry("the quarantine stage released the node", v1alpha1.ReasonUnquarantined),
+			Entry("the quarantine stage released the node", v1alpha1.ReasonUnquarantined, rebootFailure),
+			Entry("the failures were resolved before the quarantine applied", v1alpha1.ReasonSkipped,
+				func(node string) []v1alpha1.IncidentEntry {
+					return []v1alpha1.IncidentEntry{resolved(nodeFailure(node, reboot))}
+				}),
 		)
 
 		// NVSentinel: fault-remediation/pkg/reconciler/reconciler_e2e_test.go: TestReconcile_AlreadyDrainedEventWithStaleStateLabel_RemediatesOnlyActiveUnhealthyEvent/quarantine ended before the first attempt
@@ -47,61 +56,61 @@ var _ = Describe("The remediation of a node", func() {
 			decideOnce(ctx, r, name)
 		})
 
-		// The drain check runs before the rules, so a stop rule records nothing either.
-		DescribeTable("decides nothing before the drain succeeded",
-			func(ctx SpecContext, status metav1.ConditionStatus, reason string) {
-				policies, _ := loadPolicies(ctx, stopRule("hold", matchAll()))
-				r := newReconciler(policies)
+		// The drain check runs before the rules. The stage waits with no write while the drain runs, or retries after
+		// a failure. A policy that stops the drain gives no condition Drained: the stage then writes nothing either.
+		DescribeTable("decides nothing, and writes nothing, before the drain is done",
+			func(ctx SpecContext, drained func(ctx context.Context, name string)) {
+				r, _ := remediating(ctx)
 				name := uniqueName("node")
 				createNode(ctx, name, nil)
 				createIncident(ctx, name, rebootFailure(name)...)
 				quarantine(ctx, name)
-				recordDrain(ctx, name, time.Now(), status, reason)
+				drained(ctx, name)
+				before := getIncident(ctx, name)
 
 				pass(ctx, r, name)
 
-				Expect(remediatedOf(ctx, name)).To(BeNil())
+				Expect(getIncident(ctx, name).ResourceVersion).To(Equal(before.ResourceVersion))
 				Expect(remediationRequest(ctx, stage.RequestName(name))).To(BeNil())
 			},
 			// NVSentinel: fault-remediation/pkg/reconciler/nodestore_never_test.go: TestNodeStoreRemediation_UndrainedOrHealthy_NeverCreatesARequest/a drain that runs
+			Entry("a drain that runs", func(ctx context.Context, name string) {
+				recordDrain(ctx, name, time.Now(), metav1.ConditionFalse, v1alpha1.ReasonInProgress)
+			}),
 			// NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop_test.go: TestDrainOf_Views_NeedASucceededRecordOfTheSession/Failed record
-			// The drain stage has no Failed drain: a drain that a prerequisite stops keeps InProgress.
-			Entry("a drain that runs, or that a prerequisite stopped", metav1.ConditionFalse, v1alpha1.ReasonInProgress),
+			Entry("a drain that cannot run", func(ctx context.Context, name string) {
+				recordDrain(ctx, name, time.Now(), metav1.ConditionFalse, v1alpha1.ReasonFailed)
+			}),
 			// NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop_test.go: TestDrainOf_Views_NeedASucceededRecordOfTheSession/stopped
-			Entry("a drain that a rule stopped", metav1.ConditionFalse, v1alpha1.ReasonStopped),
+			Entry("a drain that the policy stops: no condition Drained", func(context.Context, string) {}),
 		)
 
 		// NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop_test.go: TestDrainOf_Views_NeedASucceededRecordOfTheSession/Succeeded record of an earlier session
-		// BUG: the drain of an earlier quarantine of the Incident counts for a new quarantine. checkPreconditions needs
-		// only Drained Succeeded, and decide decides again only after a stop with no rule set. The quarantine
-		// stage quarantines the node again on the same Incident, and the drain stage never drains again. So the stage
-		// requests a reboot of a node that nobody drained since its release, unlike drainOf of fault-remediation. A
-		// fix: ignore a drain that started before the last transition of Quarantined to True. The TTL controller
-		// deletes a released Incident, so the bug needs a failure before that delete.
+		// BUG: next iteration: drain escalation and multiple faults. The drain of an earlier quarantine of the Incident
+		// counts for a new quarantine. A remediation that the resolution skipped has no section, so a failure that
+		// opens again gets a new decision. The quarantine stage quarantines the node again on the same Incident, and
+		// the drain stage records its earlier drain again. So the stage requests a reboot of a node that nobody drained
+		// since its release, unlike drainOf of fault-remediation. The TTL controller deletes a released Incident, so
+		// the bug needs a failure before that delete.
 		PIt("does not count the drain of an earlier quarantine of the Incident", func(ctx SpecContext) {
 			r, _ := remediating(ctx)
-			name := uniqueName("node")
-			createNode(ctx, name, nil)
-			createIncident(ctx, name, nodeFailure(name, "NONE"))
-			quarantine(ctx, name)
-			recordDrain(ctx, name, time.Now().Add(-time.Hour), metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
-			pass(ctx, r, name)
-			pass(ctx, r, name)
-			Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonStopped))
+			name := drainedNode(ctx, rebootFailure)
 
-			// The incident service resolves the failure, and the quarantine stage releases the node.
+			// The failure is resolved before the remediation, and the quarantine stage releases the node.
 			resolveAll(ctx, name)
+			catchUp(ctx, name)
 			pass(ctx, r, name)
+			Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonSkipped))
 			endQuarantine(ctx, name, v1alpha1.ReasonUnquarantined)
 
 			// A new failure quarantines the node again, on the Incident that keeps the drain of the earlier failure.
 			setEntries(ctx, name, nodeFailure(name, reboot))
 			quarantine(ctx, name)
+			catchUp(ctx, name)
 
 			pass(ctx, r, name)
 			pass(ctx, r, name)
 
-			Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonStopped))
 			Expect(remediationRequest(ctx, stage.RequestName(name))).To(BeNil())
 		})
 	})
@@ -116,9 +125,11 @@ var _ = Describe("The remediation of a node", func() {
 
 				pass(ctx, r, name)
 
-				// The decision is the section only. Its start is the time of the decision.
+				// The decision is the section with the condition InProgress. Its start is the time of the decision.
 				incident := getIncident(ctx, name)
-				Expect(conditionOf(incident, v1alpha1.ConditionRemediated)).To(BeNil(), "the decision records no condition")
+				Expect(conditionOf(incident, v1alpha1.ConditionRemediated)).To(And(beCondition(metav1.ConditionFalse,
+					v1alpha1.ReasonInProgress, stage.RequestName(name), "REBOOT"),
+					HaveField("ObservedGeneration", incident.Generation)), "the decision records InProgress")
 				decision := incident.Status.Remediation
 				Expect(decision).NotTo(BeNil())
 				Expect(decision.StartTime).NotTo(BeNil())
@@ -171,6 +182,8 @@ var _ = Describe("The remediation of a node", func() {
 			Entry("a custom action", "REPLACE_DISK"),
 			// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestRecordRemediationDecision/records the custom action of a CUSTOM event
 			Entry("another custom action", "EXTERNAL_REPAIR"),
+			// The action NONE is not special: a remediation plugin that does not perform it refuses the request.
+			Entry("the action NONE", "NONE"),
 		)
 
 		// NVSentinel: fault-remediation/pkg/reconciler/nodestore_crash_test.go: TestNodeStoreRemediation_TaintOnlyQuarantine_CreatesTheRequest
@@ -188,82 +201,133 @@ var _ = Describe("The remediation of a node", func() {
 		})
 
 		// NVSentinel: fault-remediation/pkg/reconciler/nodestore_never_test.go: TestNodeStoreRemediation_UndrainedOrHealthy_NeverCreatesARequest/a drained fault whose recommended action is NONE
-		It("records Stopped, and never a request, when no open failure starts its recovery ladder with an action",
+		// The incident service refuses a CRITICAL or WARNING report with no action. Thus only a direct write of the
+		// spec gives such a failure. The condition shows the cause, and each pass fails, with no request.
+		It("fails, and fails each pass with no request, when no open failure starts its recovery ladder with an action",
 			func(ctx SpecContext) {
 				r, _ := remediating(ctx)
 				name := drainedNode(ctx, func(node string) []v1alpha1.IncidentEntry {
-					return []v1alpha1.IncidentEntry{nodeFailure(node, "NONE")}
+					return []v1alpha1.IncidentEntry{nodeFailure(node, "")}
 				})
 
-				// The decision is a stop with no rule set, and the next pass records Stopped.
-				pass(ctx, r, name)
+				_, err := reconcileOnce(ctx, r, name)
+				Expect(err).To(MatchError(ContainSubstring(
+					"no open failure of node " + name + " starts its recovery ladder with an action")))
 
 				incident := getIncident(ctx, name)
-				Expect(conditionOf(incident, v1alpha1.ConditionRemediated)).To(BeNil())
-				Expect(incident.Status.Remediation).To(Equal(&v1alpha1.RemediationStatus{
-					ObservedGeneration: incident.Generation,
-				}))
+				Expect(incident.Status.Remediation).To(BeNil())
+				Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonFailed,
+					"No open failure of the node starts its recovery ladder with an action: report a failure that "+
+						"needs no remediation as INFO, or turn the remediation off in the policy"))
 
-				pass(ctx, r, name)
-
-				Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonStopped,
-					"No open failure of the node starts its recovery ladder with an action"))
-
-				pass(ctx, r, name)
-
+				_, err = reconcileOnce(ctx, r, name)
+				Expect(err).To(HaveOccurred())
+				Expect(getIncident(ctx, name).ResourceVersion).To(Equal(incident.ResourceVersion),
+					"a pass that fails again writes nothing")
 				Expect(remediationRequest(ctx, stage.RequestName(name))).To(BeNil())
 			})
 
-		// NVSentinel retries such an event with an error instead.
-		DescribeTable("records Stopped, and never a request, when the partial drain does not cover the first step",
-			func(ctx SpecContext, failure v1alpha1.IncidentEntry) {
+		// A policy that stops the remediation writes nothing, also for a failure with no action.
+		It("writes nothing for a failure with no action when the policy stops the remediation", func(ctx SpecContext) {
+			policies, _ := loadPolicies(ctx, stopRule("hold", matchAll()))
+			r := newReconciler(policies)
+			name := drainedNode(ctx, func(node string) []v1alpha1.IncidentEntry {
+				return []v1alpha1.IncidentEntry{nodeFailure(node, "")}
+			})
+			before := getIncident(ctx, name)
+
+			pass(ctx, r, name)
+
+			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(before.ResourceVersion))
+		})
+
+		// NVSentinel: fault-remediation/pkg/reconciler/drain_scope_test.go: TestHandleRemediationEvent_PartialDrainDoesNotCoverAction_RetriesWithoutCR/action on the full node
+		// NVSentinel retries an action that the drain does not cover. Here the scope of the drain covers each action of
+		// the remediation (stage.DrainScope): a recovery of a GPU that starts with a reboot gets a drain of the whole
+		// node. Thus the stage trusts a drain of the generation, checks no scope, and requests the first step.
+		DescribeTable("requests the first step after a drain of the generation, with no check of the scope",
+			func(ctx SpecContext, failure v1alpha1.IncidentEntry, devices []v1alpha1.EntitySelector,
+				target func(node string) v1alpha1.EntitySelector, action string) {
 				r, _ := remediating(ctx)
 				name := uniqueName("node")
 				createNode(ctx, name, nil)
 				createIncident(ctx, name, failure)
 				quarantine(ctx, name)
-				drain(ctx, name, gpu("GPU-1"))
+				drain(ctx, name, devices...)
 
-				// The decision is a stop with no rule set, and the next pass records Stopped.
-				pass(ctx, r, name)
+				request := startedRemediation(ctx, r, name)
 
-				incident := getIncident(ctx, name)
-				Expect(conditionOf(incident, v1alpha1.ConditionRemediated)).To(BeNil())
-				Expect(incident.Status.Remediation).To(Equal(&v1alpha1.RemediationStatus{
-					ObservedGeneration: incident.Generation,
-				}))
-
-				pass(ctx, r, name)
-
-				Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonStopped,
-					"The drain moved only the pods of GPU GPU-1", "acts outside these devices"))
-
-				pass(ctx, r, name)
-
-				Expect(remediationRequest(ctx, stage.RequestName(name))).To(BeNil())
+				Expect(request.Spec.ImpactSelector).To(Equal(target(name)))
+				Expect(request.Spec.RecoveryAction).To(Equal(action))
 			},
-			// NVSentinel: fault-remediation/pkg/reconciler/drain_scope_test.go: TestHandleRemediationEvent_PartialDrainDoesNotCoverAction_RetriesWithoutCR/action on the full node
-			Entry("a reboot of the node", gpuFailure("GPU-1", v1alpha1.ScopeNode, reboot)),
+			Entry("a reboot of the node after the drain of the whole node",
+				gpuFailure("GPU-1", v1alpha1.ScopeNode, reboot), []v1alpha1.EntitySelector(nil), nodeSelector, reboot),
 			// NVSentinel: fault-remediation/pkg/reconciler/drain_scope_test.go: TestHandleRemediationEvent_PartialDrainDoesNotCoverAction_RetriesWithoutCR/scoped action on another GPU
-			Entry("a reset of another GPU", gpuFailure("GPU-2", v1alpha1.ScopeDevice, reset)),
+			Entry("a reset of a GPU after the drain of the GPU", gpuFailure("GPU-2", v1alpha1.ScopeDevice, reset),
+				[]v1alpha1.EntitySelector{gpu("GPU-2")}, func(string) v1alpha1.EntitySelector { return gpu("GPU-2") },
+				reset),
 		)
 
-		// NVSentinel: fault-remediation/pkg/reconciler/drain_scope_test.go: TestHandleRemediationEvent_PartialDrainDoesNotCoverAction_ConfigFixCreatesCR
-		// A change of the failures takes the place of the fix of the configuration: the scope comes from the recovery
-		// ladder.
-		It("decides again when the failures change after a partial drain that did not cover them", func(ctx SpecContext) {
-			r, _ := remediating(ctx)
+		// A failure of another GPU after a drain needs a drain of that GPU. While the condition Drained does not have
+		// the new generation, the stage waits. Then it requests the reset.
+		// BUG: next iteration: drain escalation and multiple faults. The top rule over the open failures decides. The
+		// stop rule of GPU-1 then also stops the reset of GPU-2, and the stage writes nothing.
+		PIt("waits while the condition Drained does not have the generation of a change of the spec, then requests "+
+			"the action on the new device", func(ctx SpecContext) {
+			policies, _ := loadPolicies(ctx,
+				withPriority(stopRule("hold-gpu-1", incidentMatch("incident.message.contains('GPU-1')")), 10),
+				remediateRule("all", matchAll()))
+			r := newReconciler(policies)
 			name := uniqueName("node")
 			createNode(ctx, name, nil)
-			createIncident(ctx, name, gpuFailure("GPU-1", v1alpha1.ScopeNode, reboot))
+			createIncident(ctx, name, gpuFailure("GPU-1", v1alpha1.ScopeDevice, reset))
 			quarantine(ctx, name)
 			drain(ctx, name, gpu("GPU-1"))
+			pass(ctx, r, name)
+			Expect(remediatedOf(ctx, name)).To(BeNil(), "a stop writes nothing")
+
+			setEntries(ctx, name, gpuFailure("GPU-1", v1alpha1.ScopeDevice, reset),
+				gpuFailure("GPU-2", v1alpha1.ScopeDevice, reset))
+			waiting := getIncident(ctx, name)
+
+			for range 2 {
+				pass(ctx, r, name)
+			}
+
+			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(waiting.ResourceVersion), "the stage waits")
+			Expect(remediationRequest(ctx, stage.RequestName(name))).To(BeNil())
+
+			// The drain stage widens the drain to GPU-2, and records Succeeded with the new generation.
+			drain(ctx, name, gpu("GPU-1"), gpu("GPU-2"))
+
+			request := startedRemediation(ctx, r, name)
+			Expect(request.Spec.ImpactSelector).To(Equal(gpu("GPU-2")))
+			Expect(request.Spec.RecoveryAction).To(Equal(reset))
+			Expect(remediatedOf(ctx, name)).To(HaveField("ObservedGeneration", waiting.Generation))
+		})
+
+		// NVSentinel: fault-remediation/pkg/reconciler/drain_scope_test.go: TestHandleRemediationEvent_PartialDrainDoesNotCoverAction_ConfigFixCreatesCR
+		// A change of the failure takes the place of the fix of the configuration. A stop records nothing, so the
+		// failure gets a decision at a newer generation.
+		It("decides when the failure changes after a stop", func(ctx SpecContext) {
+			policies, _ := loadPolicies(ctx,
+				withPriority(stopRule("hold-xid-13", incidentMatch("incident.message.contains('xid 13')")), 10),
+				remediateRule("all", matchAll()))
+			r := newReconciler(policies)
+			name := uniqueName("node")
+			createNode(ctx, name, nil)
+			held := gpuFailure("GPU-1", v1alpha1.ScopeDevice, reset)
+			held.Message = "xid 13"
+			createIncident(ctx, name, held)
+			quarantine(ctx, name)
+			drain(ctx, name, gpu("GPU-1"))
+			before := getIncident(ctx, name)
 
 			pass(ctx, r, name)
-			pass(ctx, r, name)
-			Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonStopped))
+			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(before.ResourceVersion), "a stop writes nothing")
 
 			setEntries(ctx, name, gpuFailure("GPU-1", v1alpha1.ScopeDevice, reset))
+			catchUp(ctx, name)
 
 			request := startedRemediation(ctx, r, name)
 			Expect(request.Spec.ImpactSelector).To(Equal(gpu("GPU-1")))
@@ -271,54 +335,49 @@ var _ = Describe("The remediation of a node", func() {
 		})
 
 		// NVSentinel: fault-remediation/pkg/reconciler/nodestore_never_test.go: TestNodeStoreRemediation_PartialDrainOtherAction_NeverReboots
-		It("remediates only the GPU of a partial drain, and never reboots the node", func(ctx SpecContext) {
+		// A partial drain never comes with a reboot: the failures with a reboot need a drain of the whole node. Thus
+		// the stage reboots a node only after a drain of the whole node, and checks no scope itself.
+		It("reboots a node only after a drain of the whole node", func(ctx SpecContext) {
 			r, ruleSet := remediating(ctx)
 			name := uniqueName("node")
 			createNode(ctx, name, nil)
-			createIncident(ctx, name, gpuFailure("GPU-1", v1alpha1.ScopeNode, reboot),
-				gpuFailure("GPU-1", v1alpha1.ScopeDevice, reset))
+			failures := []v1alpha1.IncidentEntry{gpuFailure("GPU-1", v1alpha1.ScopeNode, reboot),
+				gpuFailure("GPU-1", v1alpha1.ScopeDevice, reset)}
+			createIncident(ctx, name, failures...)
+
+			_, full, err := stage.DrainScope(failures)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(full).To(BeTrue(), "a recovery that starts with a reboot needs the whole node")
+
 			quarantine(ctx, name)
-			drain(ctx, name, gpu("GPU-1"))
+			drain(ctx, name)
 
 			request := startedRemediation(ctx, r, name)
 
-			Expect(request.Spec.ImpactSelector).To(Equal(gpu("GPU-1")))
-			Expect(request.Spec.RecoveryAction).To(Equal(reset))
+			Expect(request.Spec.ImpactSelector).To(Equal(nodeSelector(name)))
+			Expect(request.Spec.RecoveryAction).To(Equal(reboot))
 			Expect(getIncident(ctx, name).Status.Remediation).To(HaveField("RuleSet", ruleSet))
 			Expect(requestsOf(ctx, name)).To(HaveLen(1))
 		})
 
 		// NVSentinel: fault-remediation/pkg/reconciler/stop_e2e_test.go: TestStopRule_MatchStopsRemediation
-		It("records Stopped with the rule, and never a request, when the rule turns the remediation off",
-			func(ctx SpecContext) {
-				policies, policy := loadPolicies(ctx, stopRule("remediation-off", remediationOff()))
-				r := newReconciler(policies)
-				name := uniqueName("node")
-				createNode(ctx, name, map[string]string{"example.com/remediation": "off"})
-				createIncident(ctx, name, rebootFailure(name)...)
-				quarantine(ctx, name)
-				drain(ctx, name)
+		// The pipeline stops at the remediation: the stage writes no condition and no section.
+		It("writes nothing, and never a request, when the rule turns the remediation off", func(ctx SpecContext) {
+			policies, _ := loadPolicies(ctx, stopRule("remediation-off", remediationOff()))
+			r := newReconciler(policies)
+			name := uniqueName("node")
+			createNode(ctx, name, map[string]string{"example.com/remediation": "off"})
+			createIncident(ctx, name, rebootFailure(name)...)
+			quarantine(ctx, name)
+			drain(ctx, name)
 
-				// The decision is a stop with the rule set, and the next pass records Stopped.
-				pass(ctx, r, name)
+			expectNoWrite(ctx, r, name)
+			expectNoWrite(ctx, r, name)
 
-				ruleSet := v1alpha1.RuleSetName(policy, "remediation-off")
-				incident := getIncident(ctx, name)
-				Expect(conditionOf(incident, v1alpha1.ConditionRemediated)).To(BeNil())
-				Expect(incident.Status.Remediation).To(Equal(&v1alpha1.RemediationStatus{
-					RuleSet:            ruleSet,
-					ObservedGeneration: incident.Generation,
-				}))
-
-				pass(ctx, r, name)
-
-				Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonStopped,
-					"The rule "+ruleSet+" turns the remediation off: the node is not remediated"))
-
-				pass(ctx, r, name)
-
-				Expect(remediationRequest(ctx, stage.RequestName(name))).To(BeNil())
-			})
+			incident := getIncident(ctx, name)
+			Expect(conditionOf(incident, v1alpha1.ConditionRemediated)).To(BeNil())
+			Expect(incident.Status.Remediation).To(BeNil())
+		})
 
 		// NVSentinel remediates each fault that no stop rule set matches. The prototype needs a rule that remediates.
 		DescribeTable("remediates a node that a stop rule does not match only when another rule matches it",
@@ -342,13 +401,9 @@ var _ = Describe("The remediation of a node", func() {
 					return
 				}
 
-				// The decision is a stop with no rule set, and the next pass records Stopped.
-				pass(ctx, r, name)
-				pass(ctx, r, name)
-
-				Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonStopped,
-					"No rule of the PipelinePolicies with a remediation section matches the failures of the node"))
-				Expect(remediationRequest(ctx, stage.RequestName(name))).To(BeNil())
+				// With no rule that matches, the policy stops the remediation: the stage writes nothing.
+				expectNoWrite(ctx, r, name)
+				Expect(remediatedOf(ctx, name)).To(BeNil())
 			},
 			// NVSentinel: fault-remediation/pkg/reconciler/stop_e2e_test.go: TestStopRule_NoMatchRemediates
 			Entry("with no other rule, it is not remediated", false),
@@ -390,9 +445,9 @@ var _ = Describe("The remediation of a node", func() {
 		})
 
 		// NVSentinel: fault-remediation/pkg/reconciler/stop_e2e_test.go: TestStopRule_StopsUnsupportedAction
-		It("records Stopped, not Failed, when a stop rule matches a failure that the stage cannot remediate",
+		It("writes nothing, and does not fail, when a stop rule matches a failure that the stage cannot remediate",
 			func(ctx SpecContext) {
-				policies, policy := loadPolicies(ctx, withPriority(stopRule("remediation-off", remediationOff()), 10),
+				policies, _ := loadPolicies(ctx, withPriority(stopRule("remediation-off", remediationOff()), 10),
 					remediateRule("all", matchAll()))
 				r := newReconciler(policies)
 				name := uniqueName("node")
@@ -403,22 +458,8 @@ var _ = Describe("The remediation of a node", func() {
 				quarantine(ctx, name)
 				drain(ctx, name)
 
-				// The decision is a stop with the rule set and no action, and the next pass records Stopped.
-				pass(ctx, r, name)
-
-				ruleSet := v1alpha1.RuleSetName(policy, "remediation-off")
-				incident := getIncident(ctx, name)
-				Expect(conditionOf(incident, v1alpha1.ConditionRemediated)).To(BeNil())
-				Expect(incident.Status.Remediation).To(Equal(&v1alpha1.RemediationStatus{
-					RuleSet:            ruleSet,
-					ObservedGeneration: incident.Generation,
-				}))
-
-				pass(ctx, r, name)
-
-				Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonStopped,
-					"The rule "+ruleSet+" turns the remediation off"))
-				Expect(remediationRequest(ctx, stage.RequestName(name))).To(BeNil())
+				expectNoWrite(ctx, r, name)
+				Expect(remediatedOf(ctx, name)).To(BeNil())
 			})
 
 		DescribeTable("fails the remediation, with no request, when the stage cannot request the first step",
@@ -548,26 +589,18 @@ var _ = Describe("The remediation of a node", func() {
 		})
 
 		// NVSentinel: fault-remediation/pkg/reconciler/stop_e2e_test.go: TestStopRule_RecordedDecisionIsKept/recorded stop without rule sets
-		It("keeps a stop that a rule set recorded, also when the rule set is gone and the failures change",
-			func(ctx SpecContext) {
-				policies, policy := loadPolicies(ctx, stopRule("hold", matchAll()))
-				r := newReconciler(policies)
-				name := drainedNode(ctx, rebootFailure)
-				pass(ctx, r, name)
-				pass(ctx, r, name)
-				stopped := remediatedOf(ctx, name)
-				Expect(stopped).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonStopped,
-					v1alpha1.RuleSetName(policy, "hold")))
-				decision := getIncident(ctx, name).Status.Remediation
+		// fault-remediation keeps a recorded stop. Here a stop records nothing, so the rules of the next start of the
+		// controller decide.
+		It("records no stop, so a restart with a rule that remediates decides the remediation", func(ctx SpecContext) {
+			policy := uniqueName("policy")
+			r := newReconciler(loadPoliciesNamed(ctx, policy, stopRule("hold", matchAll())))
+			name := drainedNode(ctx, rebootFailure)
+			expectNoWrite(ctx, r, name)
 
-				restarted := newReconciler(loadPoliciesNamed(ctx, uniqueName("policy")))
-				setEntries(ctx, name, append(rebootFailure(name), degradedNode(name, reboot))...)
-				pass(ctx, restarted, name)
+			restarted := newReconciler(loadPoliciesNamed(ctx, policy, remediateRule("all", matchAll())))
 
-				Expect(remediatedOf(ctx, name)).To(Equal(stopped))
-				Expect(getIncident(ctx, name).Status.Remediation).To(Equal(decision), "no new decision")
-				Expect(remediationRequest(ctx, stage.RequestName(name))).To(BeNil())
-			})
+			decideOnce(ctx, restarted, name)
+		})
 	})
 
 	Context("a Pending remediation", func() {
@@ -620,12 +653,14 @@ var _ = Describe("The remediation of a node", func() {
 
 				holder := createRemediationRequest(ctx, stage.RequestName(name), gpu("GPU-B"), reset, owner)
 
+				decided := remediatedOf(ctx, name)
+
 				for range 2 {
 					// The format: the collision fails the pass, and the rate limiter retries it, in place of a 30 s requeue.
 					expectCollision(ctx, r, name)
-					// The remediation stays decided: its section, and no condition Remediated.
+					// The remediation stays decided: its section, and the condition InProgress of the decision.
 					current := getIncident(ctx, name)
-					Expect(conditionOf(current, v1alpha1.ConditionRemediated)).To(BeNil())
+					Expect(conditionOf(current, v1alpha1.ConditionRemediated)).To(Equal(decided))
 					Expect(current.Status.Remediation).To(Equal(decision))
 				}
 
@@ -642,13 +677,10 @@ var _ = Describe("The remediation of a node", func() {
 			// NVSentinel: fault-remediation/pkg/reconciler/cr_name_collision_e2e_test.go: TestReconcile_ReplayWithLegacyCRForAnotherGPU_WaitsWithoutUsingAttempts
 			Entry("a request that no object controls", false),
 			// NVSentinel: fault-remediation/pkg/reconciler/cr_name_collision_e2e_test.go: TestReconcile_ReplayWithLegacyCRForAnotherGPU_WaitsWithoutUsingAttempts
-			// BUG: a Pending remediation adopts a request with its name that the Incident controls, whatever its target
-			// and action (advancePending, and requests.Create through kubeclient.ApplyControlled). It then records the
-			// outcome of that request as its own.
 			// fault-remediation reuses a maintenance CR only for the same target (createOrReuseMaintenanceCR,
-			// ErrMaintenanceCRTargetMismatch). A fix: adopt only a request with the impactSelector and the
-			// recoveryAction of the decision, else wait as for a collision.
-			PEntry("a request of the Incident for another target", true),
+			// ErrMaintenanceCRTargetMismatch). So the stage adopts only a request with the target and the action of
+			// the decision, and else waits as for a collision.
+			Entry("a request of the Incident for another target", true),
 		)
 
 		// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestRunLogCollectorAndRemediate_UnverifiedCollision_LeavesEventUnresolved
@@ -712,6 +744,7 @@ var _ = Describe("The remediation of a node", func() {
 				decideOnce(ctx, r, name)
 
 				setEntries(ctx, name, nodeFailure(name, "RESTART_VM"))
+				catchUp(ctx, name)
 				pass(ctx, r, name)
 
 				incident := getIncident(ctx, name)
@@ -721,7 +754,7 @@ var _ = Describe("The remediation of a node", func() {
 				Expect(remediationRequest(ctx, stage.RequestName(name))).To(BeNil())
 			})
 
-		// The next pass writes nothing: the stage waits for the request in progress, or stops with no record.
+		// The next pass writes nothing: the stage waits until the condition Drained has the new generation.
 		DescribeTable("acts on the Incident of the pass when the Incident changes during the pass, and writes nothing "+
 			"in the next pass",
 			func(ctx SpecContext, change func(ctx context.Context, name string)) {
@@ -822,29 +855,34 @@ var _ = Describe("The remediation of a node", func() {
 		})
 
 		// NVSentinel: fault-remediation/pkg/reconciler/nodestore_never_test.go: TestNodeStoreRemediation_FaultClearsDuringPending_NeverCreatesTheRequest
-		// NVSentinel records Failed, with no fault-quarantine in the test. The prototype records Stopped, and keeps the
-		// section.
-		It("is stopped, with no request, when every failure is resolved", func(ctx SpecContext) {
-			r, _ := remediating(ctx)
-			name := drainedNode(ctx, rebootFailure)
-			decideOnce(ctx, r, name)
-			decision := getIncident(ctx, name).Status.Remediation
+		// NVSentinel records Failed, with no fault-quarantine in the test. Here the decision starts the work of the
+		// stage, and the resolution does not stop it: the stage creates the request, and records its end.
+		It("creates its request, and records its end, when every failure is resolved after the decision",
+			func(ctx SpecContext) {
+				r, _ := remediating(ctx)
+				name := drainedNode(ctx, rebootFailure)
+				decideOnce(ctx, r, name)
+				decision := getIncident(ctx, name).Status.Remediation
 
-			resolveAll(ctx, name)
-			pass(ctx, r, name)
+				resolveAll(ctx, name)
+				catchUp(ctx, name)
+				pass(ctx, r, name)
 
-			stopped := getIncident(ctx, name)
-			Expect(conditionOf(stopped, v1alpha1.ConditionRemediated)).To(And(
-				beCondition(metav1.ConditionFalse, v1alpha1.ReasonStopped),
-				HaveField("Message", "The failures of the node were resolved before its RemediationRequest: the node "+
-					"is not remediated")))
-			Expect(stopped.Status.Remediation).To(Equal(decision))
+				running := getIncident(ctx, name)
+				Expect(conditionOf(running, v1alpha1.ConditionRemediated)).To(And(
+					beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
+						"Waiting for the RemediationRequest "+stage.RequestName(name)),
+					HaveField("ObservedGeneration", running.Generation)))
+				Expect(running.Status.Remediation).To(Equal(decision))
+				request := remediationRequest(ctx, stage.RequestName(name))
+				Expect(request).NotTo(BeNil())
 
-			pass(ctx, r, name)
+				remediationSucceeded(ctx, request.Name)
+				pass(ctx, r, name)
 
-			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(stopped.ResourceVersion), "no write")
-			Expect(remediationRequest(ctx, stage.RequestName(name))).To(BeNil())
-		})
+				Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionTrue, v1alpha1.ReasonSucceeded))
+				Expect(requestsOf(ctx, name)).To(HaveLen(1))
+			})
 
 		DescribeTable("starts no second remediation for a failure that opens while it runs",
 			func(ctx SpecContext, inProgress bool, later func(node string) v1alpha1.IncidentEntry) {
@@ -857,6 +895,7 @@ var _ = Describe("The remediation of a node", func() {
 				}
 
 				setEntries(ctx, name, append(rebootFailure(name), later(name))...)
+				catchUp(ctx, name)
 				pass(ctx, r, name)
 
 				incident := getIncident(ctx, name)
@@ -943,18 +982,19 @@ var _ = Describe("The remediation of a node", func() {
 				v1alpha1.ReasonInProgress))
 		})
 
-		// Step 5 compares the status, the reason and the message of the condition. A new observedGeneration alone does
-		// not write the condition.
-		It("writes the condition only when its status, reason or message changes", func(ctx SpecContext) {
+		// Step 5 writes the condition when its status, its reason or its message changes, and when the Incident has a
+		// new generation. Then the revalidation stage goes on.
+		It("writes the condition when it changes, and once for each new generation", func(ctx SpecContext) {
 			r, _ := remediating(ctx)
 			name := drainedNode(ctx, rebootFailure)
 			request := startedRemediation(ctx, r, name)
 			inProgress := remediatedOf(ctx, name)
 
 			// The Incident gets a new generation, and the request is gone. Step 4 creates the request again, and
-			// returns InProgress with the same message.
+			// returns InProgress with the same message. Step 5 records it with the new generation.
 			setEntries(ctx, name, append(rebootFailure(name), degradedNode(name, reboot))...)
 			Expect(env.Client.Delete(ctx, request)).To(Succeed())
+			catchUp(ctx, name)
 			changed := getIncident(ctx, name)
 
 			pass(ctx, r, name)
@@ -963,16 +1003,23 @@ var _ = Describe("The remediation of a node", func() {
 			Expect(again).NotTo(BeNil())
 			Expect(again.UID).NotTo(Equal(request.UID))
 			incident := getIncident(ctx, name)
-			Expect(incident.ResourceVersion).To(Equal(changed.ResourceVersion), "no write")
-			Expect(conditionOf(incident, v1alpha1.ConditionRemediated)).To(Equal(inProgress))
+			Expect(incident.ResourceVersion).NotTo(Equal(changed.ResourceVersion), "one write")
+			Expect(conditionOf(incident, v1alpha1.ConditionRemediated)).To(And(
+				HaveField("Reason", inProgress.Reason), HaveField("Message", inProgress.Message),
+				HaveField("LastTransitionTime", inProgress.LastTransitionTime),
+				HaveField("ObservedGeneration", incident.Generation)))
 			Expect(inProgress.ObservedGeneration).To(BeNumerically("<", incident.Generation))
+
+			bumped := incident.ResourceVersion
+
+			pass(ctx, r, name)
+			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(bumped), "no second write for the generation")
 
 			// The request ends: the status and the reason change, so step 5 writes the condition.
 			remediationSucceeded(ctx, again.Name)
 			pass(ctx, r, name)
 
 			incident = getIncident(ctx, name)
-			Expect(incident.ResourceVersion).NotTo(Equal(changed.ResourceVersion))
 			Expect(conditionOf(incident, v1alpha1.ConditionRemediated)).To(And(
 				beCondition(metav1.ConditionTrue, v1alpha1.ReasonSucceeded),
 				HaveField("ObservedGeneration", incident.Generation)))
@@ -995,6 +1042,7 @@ var _ = Describe("The remediation of a node", func() {
 				"The RemediationRequest "+request.Name+" failed: The BMC did not answer"))
 
 			setEntries(ctx, name, append(rebootFailure(name), degradedNode(name, reboot))...)
+			catchUp(ctx, name)
 			pass(ctx, r, name)
 			pass(ctx, r, name)
 
@@ -1033,40 +1081,33 @@ var _ = Describe("The remediation of a node", func() {
 			Expect(requestsOf(ctx, name)).To(HaveLen(1))
 		})
 
-		It("is stopped, with no new request, when its request is gone after the failures are resolved",
+		// The decision of the stage stands after the resolution: the request runs to its end, also after its deletion.
+		It("creates its request again when the request is gone after the failures are resolved, and records its end",
 			func(ctx SpecContext) {
 				r, _ := remediating(ctx)
 				name := drainedNode(ctx, rebootFailure)
 				request := startedRemediation(ctx, r, name)
+				running := remediatedOf(ctx, name)
 
 				Expect(env.Client.Delete(ctx, request)).To(Succeed())
 				resolveAll(ctx, name)
+				catchUp(ctx, name)
 				pass(ctx, r, name)
 
-				Expect(remediatedOf(ctx, name)).To(And(beCondition(metav1.ConditionFalse, v1alpha1.ReasonStopped),
-					HaveField("Message", "The RemediationRequest "+request.Name+" is gone, and the failures of the "+
-						"node are resolved: it is not created again")))
-				Expect(remediationRequest(ctx, request.Name)).To(BeNil())
-			})
+				again := remediationRequest(ctx, request.Name)
+				Expect(again).NotTo(BeNil())
+				Expect(again.UID).NotTo(Equal(request.UID))
+				Expect(again.Spec).To(Equal(request.Spec))
+				Expect(remediatedOf(ctx, name)).To(And(HaveField("Reason", running.Reason),
+					HaveField("Message", running.Message), HaveField("LastTransitionTime", running.LastTransitionTime),
+					HaveField("ObservedGeneration", getIncident(ctx, name).Generation)))
 
-		// A stop is final: the next passes keep its condition, and write nothing. The stop is newer than the decision of
-		// the request, so decidedNotStarted does not count the stopped remediation as a decision that did not start.
-		It("keeps the message of its stop when its request is gone after the failures are resolved",
-			func(ctx SpecContext) {
-				r, _ := remediating(ctx)
-				name := drainedNode(ctx, rebootFailure)
-				request := startedRemediation(ctx, r, name)
-
-				Expect(env.Client.Delete(ctx, request)).To(Succeed())
-				resolveAll(ctx, name)
-				pass(ctx, r, name)
-				stopped := getIncident(ctx, name)
-
+				remediationSucceeded(ctx, again.Name)
 				pass(ctx, r, name)
 
-				Expect(remediatedOf(ctx, name)).To(Equal(conditionOf(stopped, v1alpha1.ConditionRemediated)))
-				Expect(getIncident(ctx, name).ResourceVersion).To(Equal(stopped.ResourceVersion), "no write")
-				Expect(remediationRequest(ctx, request.Name)).To(BeNil())
+				Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
+					"by the RemediationRequest "+again.Name))
+				Expect(requestsOf(ctx, name)).To(HaveLen(1))
 			})
 
 		// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestCRBasedDeduplication/CRSucceeded_FutureSession_AllowsRemediation
@@ -1081,10 +1122,13 @@ var _ = Describe("The remediation of a node", func() {
 			Expect(succeeded).To(beCondition(metav1.ConditionTrue, v1alpha1.ReasonSucceeded))
 
 			setEntries(ctx, name, append(rebootFailure(name), degradedNode(name, "RESTART_VM"))...)
+			catchUp(ctx, name)
 			pass(ctx, r, name)
 			pass(ctx, r, name)
 
-			Expect(remediatedOf(ctx, name)).To(Equal(succeeded))
+			Expect(remediatedOf(ctx, name)).To(And(HaveField("Reason", succeeded.Reason),
+				HaveField("Message", succeeded.Message), HaveField("LastTransitionTime", succeeded.LastTransitionTime),
+				HaveField("ObservedGeneration", getIncident(ctx, name).Generation)))
 			Expect(requestsOf(ctx, name)).To(HaveLen(1))
 		})
 
@@ -1123,9 +1167,11 @@ var _ = Describe("The remediation of a node", func() {
 			before := remediatedOf(ctx, name)
 
 			setEntries(ctx, name, nodeFailure(name, reboot), resolved(degradedNode(name, reboot)))
+			catchUp(ctx, name)
 
 			Expect(pass(ctx, r, name)).To(Equal(reconcile.Result{}))
-			Expect(remediatedOf(ctx, name)).To(Equal(before))
+			Expect(remediatedOf(ctx, name)).To(And(HaveField("Reason", before.Reason),
+				HaveField("Message", before.Message), HaveField("LastTransitionTime", before.LastTransitionTime)))
 			Expect(requestsOf(ctx, name)).To(HaveLen(1))
 		})
 
@@ -1142,6 +1188,7 @@ var _ = Describe("The remediation of a node", func() {
 
 			setEntries(ctx, name, gpuFailure("GPU-1", v1alpha1.ScopeDevice, reset), nodeFailure(name, reboot),
 				gpuFailure("GPU-2", v1alpha1.ScopeDevice, reset))
+			catchUp(ctx, name)
 			pass(ctx, r, name)
 			Expect(requestsOf(ctx, name)).To(HaveLen(1))
 
@@ -1153,13 +1200,71 @@ var _ = Describe("The remediation of a node", func() {
 			Expect(requestsOf(ctx, name)).To(HaveLen(1))
 		})
 
+		// The remediation does not choose another rule when the PipelinePolicies lose the remediation section of its
+		// rule. The condition shows the cause, and each pass fails, until a start of the controller reads the rule
+		// again.
+		It("waits, shows the cause and fails each pass while the PipelinePolicies lack the rule of its decision",
+			func(ctx SpecContext) {
+				policy := uniqueName("policy")
+				remediate := remediateRule("remediate", matchAll())
+				r := newReconciler(loadPoliciesNamed(ctx, policy, remediate))
+				name := drainedNode(ctx, rebootFailure)
+				decideOnce(ctx, r, name)
+
+				restarted := newReconciler(loadPoliciesNamed(ctx, policy, remediateRule("other", matchAll())))
+
+				_, err := reconcileOnce(ctx, restarted, name)
+				Expect(err).To(MatchError(ContainSubstring(
+					"the PipelinePolicies have no remediation section in the rule " +
+						v1alpha1.RuleSetName(policy, "remediate"))))
+				Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
+					"The RemediationRequest "+stage.RequestName(name)+
+						" waits: the PipelinePolicies have no remediation"))
+
+				shown := getIncident(ctx, name).ResourceVersion
+				_, err = reconcileOnce(ctx, restarted, name)
+				Expect(err).To(HaveOccurred())
+				Expect(getIncident(ctx, name).ResourceVersion).To(Equal(shown),
+					"a pass that fails again writes nothing")
+				Expect(remediationRequest(ctx, stage.RequestName(name))).To(BeNil())
+
+				pass(ctx, newReconciler(loadPoliciesNamed(ctx, policy, remediate)), name)
+				Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
+					"Waiting for the RemediationRequest "+stage.RequestName(name)))
+				Expect(remediationRequest(ctx, stage.RequestName(name))).NotTo(BeNil())
+			})
+
+		// The drain grew for a later failure, and the failures were resolved before the end of the wider drain. The
+		// resolution does not stop the drain. The request ends, but the stage records its end only after the drain of
+		// the generation: the revalidation stage then validates a drained node.
+		It("records the end of its request only after the drain of the resolved failures ends", func(ctx SpecContext) {
+			r, _ := remediating(ctx)
+			name := drainedNode(ctx, rebootFailure)
+			request := startedRemediation(ctx, r, name)
+
+			resolveAll(ctx, name)
+			recordDrain(ctx, name, time.Now(), metav1.ConditionFalse, v1alpha1.ReasonInProgress)
+			remediationSucceeded(ctx, request.Name)
+			waiting := getIncident(ctx, name)
+
+			pass(ctx, r, name)
+			pass(ctx, r, name)
+
+			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(waiting.ResourceVersion),
+				"the stage waits for the drain")
+			Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress))
+
+			recordDrain(ctx, name, time.Now(), metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+			pass(ctx, r, name)
+
+			Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionTrue, v1alpha1.ReasonSucceeded))
+		})
+
 		// NVSentinel: fault-remediation/pkg/crstatus/crstatus_test.go: TestGetCRState_EquivalenceGroupMarker/marker for another group
-		// BUG: the stage follows a request with its name that another object controls. advanceRunning reads the
-		// request with requests.GetCRState, which does not check what controls the request. The State of the
-		// ValidationRequests of the revalidation stage gives StateNotFound for such a request. GetCRState of
-		// fault-remediation ignores a CR of another equivalence group. A fix: GetCRState takes the Incident, and gives NotFound for a request that the Incident does not
-		// control. The stage then creates the request again, and waits for the name.
-		PIt("counts a request with its name that another object controls as gone, and waits for the name",
+		// GetCRState of fault-remediation ignores a CR of another equivalence group. Here GetCRState takes the
+		// Incident, and gives NotFound for a request that the Incident does not control. The stage then tries to create
+		// the request, and the pass fails until the other object frees the name.
+		It("counts a request with its name that another object controls as gone, and waits for the name",
 			func(ctx SpecContext) {
 				r, _ := remediating(ctx)
 				name := drainedNode(ctx, rebootFailure)
@@ -1169,31 +1274,102 @@ var _ = Describe("The remediation of a node", func() {
 				createRemediationRequest(ctx, request.Name, nodeSelector(name), reboot, nil)
 				remediationSucceeded(ctx, request.Name)
 
-				Expect(pass(ctx, r, name)).To(waitRequeueResult())
+				expectCollision(ctx, r, name)
 				Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress))
 			})
 	})
 
 	Context("after the resolution of its failures", func() {
+		// The failures were resolved before the remediation started. The rules read the resolved failures: when the
+		// policy turns the remediation on, the condition is Skipped, and the revalidation stage counts it as done.
+		DescribeTable("records Skipped, with no section and no request, when the failures were resolved before it",
+			func(ctx SpecContext, status metav1.ConditionStatus, reason string) {
+				r, _ := remediating(ctx)
+				name := resolvedNode(ctx)
+				recordDrain(ctx, name, time.Now(), status, reason)
+
+				pass(ctx, r, name)
+
+				incident := getIncident(ctx, name)
+				Expect(conditionOf(incident, v1alpha1.ConditionRemediated)).To(And(
+					beCondition(metav1.ConditionFalse, v1alpha1.ReasonSkipped,
+						"The failures of the node were resolved before the remediation"),
+					HaveField("ObservedGeneration", incident.Generation)))
+				Expect(incident.Status.Remediation).To(BeNil())
+
+				expectNoWrite(ctx, r, name)
+			},
+			Entry("the drain stage skipped the drain", metav1.ConditionFalse, v1alpha1.ReasonSkipped),
+			Entry("the drain ended after the resolution", metav1.ConditionTrue, v1alpha1.ReasonSucceeded),
+		)
+
+		// The pipeline stops at the remediation, also after the resolution: the quarantine holds the node until a new
+		// report, the deletion of the Incident or the TTL controller.
+		It("writes nothing when the failures were resolved before it and the policy stops the remediation",
+			func(ctx SpecContext) {
+				policies, _ := loadPolicies(ctx, stopRule("hold", matchAll()))
+				r := newReconciler(policies)
+				name := resolvedNode(ctx)
+				recordDrain(ctx, name, time.Now(), metav1.ConditionFalse, v1alpha1.ReasonSkipped)
+
+				expectNoWrite(ctx, r, name)
+				Expect(remediatedOf(ctx, name)).To(BeNil())
+			})
+
+		// The failures resolve after the remediation. The quarantine stage pauses the quarantine, and the drain stage
+		// records Succeeded again with the new generation. The stage then records Succeeded again with the new
+		// generation, with no new request, and the revalidation stage starts.
+		It("records Succeeded again for the generation of the resolution, with no new request", func(ctx SpecContext) {
+			r, _ := remediating(ctx)
+			name := drainedNode(ctx, rebootFailure)
+			request := startedRemediation(ctx, r, name)
+			remediationSucceeded(ctx, request.Name)
+			pass(ctx, r, name)
+			succeeded := remediatedOf(ctx, name)
+			Expect(succeeded).To(beCondition(metav1.ConditionTrue, v1alpha1.ReasonSucceeded))
+
+			resolveAll(ctx, name)
+			recordQuarantine(ctx, name, &v1alpha1.QuarantineStatus{Cordoned: true}, metav1.ConditionFalse,
+				v1alpha1.ReasonPaused)
+			resolvedIncident := getIncident(ctx, name)
+			pass(ctx, r, name)
+			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(resolvedIncident.ResourceVersion),
+				"the stage waits for the drain stage")
+
+			catchUp(ctx, name)
+			pass(ctx, r, name)
+
+			incident := getIncident(ctx, name)
+			Expect(conditionOf(incident, v1alpha1.ConditionRemediated)).To(And(
+				beCondition(metav1.ConditionTrue, v1alpha1.ReasonSucceeded, succeeded.Message),
+				HaveField("LastTransitionTime", succeeded.LastTransitionTime),
+				HaveField("ObservedGeneration", incident.Generation)))
+			Expect(succeeded.ObservedGeneration).To(BeNumerically("<", incident.Generation))
+			Expect(requestsOf(ctx, name)).To(HaveLen(1))
+			Expect(remediationRequest(ctx, request.Name).UID).To(Equal(request.UID))
+		})
+
 		// A failure that opens again gets exactly one new decision. The next passes keep the decision and its start
 		// time, and the stage creates the request of the decision.
-		// BUG: the removal of the Cancelled condition. The resolution stops the decided remediation with Stopped, and
-		// the section stays. When the quarantine holds the node again for the new failure, the stage goes on with the
-		// recorded decision, its start time and its request. The fix: decide again when the decision is older than the
-		// last change of Quarantined to True, with a new request name.
+		// BUG: next iteration: drain escalation and multiple faults. The decision of the stage stands after the
+		// resolution, and the section stays. The quarantine then holds the node again for the failure that opens
+		// again. The stage goes on with the recorded decision, its start time and its request. The fix: decide again
+		// when the decision is older than the last change of Quarantined to True, with a new request name.
 		PIt("decides exactly once more when a failure opens again, and then remediates the node", func(ctx SpecContext) {
 			r, _ := remediating(ctx)
 			name := drainedNode(ctx, rebootFailure)
 			decideOnce(ctx, r, name)
 			first := getIncident(ctx, name).Status.Remediation
 
-			// The quarantine stage pauses the quarantine of the resolved Incident.
+			// The quarantine stage pauses the quarantine of the resolved Incident. The stage creates the request of
+			// its decision.
 			resolveAll(ctx, name)
 			recordQuarantine(ctx, name, &v1alpha1.QuarantineStatus{Cordoned: true}, metav1.ConditionFalse,
 				v1alpha1.ReasonPaused)
+			catchUp(ctx, name)
 			pass(ctx, r, name)
-			Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonStopped,
-				"The failures of the node were resolved before its RemediationRequest"))
+			Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
+				"Waiting for the RemediationRequest "+stage.RequestName(name)))
 
 			// The quarantine stage holds the node again for the failure that opens again.
 			setEntries(ctx, name, rebootFailure(name)...)
@@ -1226,10 +1402,10 @@ var _ = Describe("The remediation of a node", func() {
 
 		// Step 3 records the new decision with the current condition. The condition of the earlier remediation stays
 		// until step 4 of the next pass starts the remediation, and step 5 records InProgress.
-		// BUG: the removal of the Cancelled condition. The resolution keeps the remediation in progress while its
-		// request runs. When the quarantine holds the node again for a new failure, the stage goes on with the recorded
-		// decision, its start time and its request. The fix: decide again when the decision is older than the last
-		// change of Quarantined to True, with a new request name.
+		// BUG: next iteration: drain escalation and multiple faults. The resolution keeps the remediation in progress
+		// while its request runs. When the quarantine holds the node again for a new failure, the stage goes on with
+		// the recorded decision, its start time and its request. The fix: decide again when the decision is older than
+		// the last change of Quarantined to True, with a new request name.
 		PIt("keeps the earlier condition in the write of the new decision, until the next pass records InProgress",
 			func(ctx SpecContext) {
 				r, _ := remediating(ctx)

@@ -1,7 +1,7 @@
 package nodeconditions
 
-// This file is step 4 of a pass: the apply of the conditions to the Node, and the comparisons that skip an apply that
-// changes nothing.
+// This file is step 4 of a pass: the apply of the conditions to the Node. It also holds the comparisons with which step
+// 2 skips an apply that changes nothing.
 
 import (
 	"context"
@@ -17,9 +17,8 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// execute is step 4. It applies the wanted conditions to the Node when they differ from the conditions of the
-// controller on the cached Node. A difference of a time alone is no difference: the pass then sends no request. Each
-// write of a Node goes to each watcher of the Nodes.
+// execute is step 4. It applies the decision as it is: the wanted conditions go to the Node. A decision with no Node
+// sends no request. Each write of a Node goes to each watcher of the Nodes.
 //
 // The write is a server-side apply to the status of the Node, with the field manager of the controller. The conditions
 // are a list map with the type as key. Thus the apply changes only the conditions of the controller, and keeps the
@@ -28,7 +27,7 @@ import (
 // NVSentinel: platform-connectors/pkg/connectors/kubernetes/process_node_events.go: K8sConnector.readAndUpdateNode
 // NVSentinel: platform-connectors/pkg/connectors/kubernetes/process_node_events.go: conditionsPatch
 func (r *Reconciler) execute(ctx context.Context, d decision) error {
-	if d.node == "" || sameConditions(d.current, d.wanted) {
+	if d.node == "" {
 		return nil
 	}
 

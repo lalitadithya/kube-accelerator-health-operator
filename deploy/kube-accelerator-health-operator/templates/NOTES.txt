@@ -22,8 +22,12 @@ when it matches the failure of the incident alone, or a failure that the
 incident changes in the Incident of its node. Each incident of a failure type
 that a rule with a count, such as size(incident.impact) >= 2, can match stays.
 The safeguards never drop a RESOLVED incident with no dry-run flag, which ends
-a failure. A dropped incident writes nothing, and the reply is a success. The
-apiserver reads the PipelinePolicies when it starts, as the controllers do.
+a failure. A dropped incident writes nothing, and the reply is a success. A
+rule that fails to evaluate for an open incident is an error, not a match: the
+service writes nothing for the node, and the reply is FailedPrecondition. The
+metric accelerator_health_incident_service_incident_writes_total counts it with
+the result rule_error. The apiserver reads the PipelinePolicies when it starts,
+as the controllers do.
 After a change of a policy, restart it with the controllers:
 
   kubectl --namespace {{ .Release.Namespace }} rollout restart deployment/apiserver
@@ -33,7 +37,8 @@ After a change of a policy, restart it with the controllers:
 The history is on: the incident service creates an IncidentReport for each
 incident that it receives, also for a dropped incident. After the write of an
 Incident, the reply stops the reports that are not created yet; the metric
-incident_service_lost_reports_total counts them. To list the reports:
+accelerator_health_incident_service_lost_reports_total counts them. To list
+the reports:
 
   kubectl get incidentreports
 {{- end }}
@@ -62,7 +67,7 @@ The controllers:
 
 - quarantine: quarantines the nodes of the open Incidents, and lifts the
   quarantine when an Incident is resolved and the node passed its
-  revalidation, or gets none.
+  revalidation, or when the failures ended before their repair.
 - drainer: moves the workloads off the quarantined nodes.
 - remediation: remediates the drained nodes with RemediationRequests.
 - revalidation: revalidates the nodes after their failures are resolved.
@@ -73,3 +78,22 @@ The controllers:
   and each Incident after {{ .Values.ttl.incidentTTL }}.
 - nodeconditions: applies each type of failure of an Incident to a condition of
   its Node.
+
+The metrics are on /metrics of the secure port of the apiserver, and of the
+port https-metrics of each controller. A scrape needs a token with the right
+of the ClusterRole {{ .Release.Namespace }}-metrics-reader.
+{{- if .Values.metrics.podMonitor.enabled }}
+The PodMonitor {{ .Release.Name }} scrapes them with a token of the service
+account metrics-reader.
+{{- end }}
+{{- if .Values.metrics.prometheusRule.enabled }}
+The PrometheusRule {{ .Release.Name }} has the alerts of the pipeline.
+{{- end }}
+{{- if .Values.tracing.enabled }}
+
+The traces go to {{ .Values.tracing.endpoint }}. A Report call starts a trace at
+{{ .Values.tracing.samplingRatePerMillion }} per million, and a write that changes an Incident always starts one.
+The Incident keeps the trace context of its last change in the annotation
+accelerator-health.node.x-k8s.io/traceparent, and so does each request that a
+stage creates for the pass that created it.
+{{- end }}

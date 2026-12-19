@@ -9,6 +9,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"k8s.io/klog/v2"
+
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcserver"
 )
 
 // serviceAccountPrefix starts the username of a service account: system:serviceaccount:<namespace>:<name>.
@@ -86,15 +88,17 @@ func PrivilegedUsernames(accounts []string) (map[string]struct{}, error) {
 // NVSentinel: platform-connectors/pkg/auth/nodebinding.go: nodeBinder.resolveScope
 func NewUnaryServerInterceptor(authenticator Authenticator,
 	privileged map[string]struct{}) grpc.UnaryServerInterceptor {
+	RegisterMetrics()
+
 	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		token, present, err := BearerTokenFromContext(ctx)
 		if err != nil {
-			return nil, err
+			return nil, refuse(reasonMalformed, err)
 		}
 
 		if !present {
-			return nil, status.Error(codes.Unauthenticated, "the request has no token: send the token of a service "+
-				"account in the metadata authorization, as Bearer <token>")
+			return nil, refuse(reasonMissing, status.Error(codes.Unauthenticated, "the request has no token: "+
+				"send the token of a service account in the metadata authorization, as Bearer <token>"))
 		}
 
 		identity, err := authenticator.Authenticate(ctx, token)
@@ -110,10 +114,15 @@ func NewUnaryServerInterceptor(authenticator Authenticator,
 
 		caller := newCaller(identity, privileged)
 
-		klog.FromContext(ctx).V(4).Info("Caller authenticated", "user", caller.Username,
-			"privileged", caller.Privileged, "node", caller.NodeName)
+		// Each later line of the call names the caller, and so does the log line of the call.
+		logger := klog.FromContext(ctx).WithValues("caller", caller.Username)
+		logger.V(4).Info("Caller authenticated", "privileged", caller.Privileged, "node", caller.NodeName)
 
-		return handler(ContextWithCaller(ctx, caller), req)
+		if record := grpcserver.CallRecordFromContext(ctx); record != nil {
+			record.Caller = caller.Username
+		}
+
+		return handler(ContextWithCaller(klog.NewContext(ctx, logger), caller), req)
 	}
 }
 

@@ -45,9 +45,13 @@ spec:
             - --leader-elect-resource-namespace={{ .Release.Namespace }}
             - --test-namespace={{ .Release.Namespace }}
             - --v={{ .Values.lifecycle.logLevel }}
+            - --logging-format={{ .Values.logFormat }}
+            {{- if .Values.tracing.enabled }}
+            - --tracing-config-file={{ include "kube-accelerator-health-operator.tracingFile" . }}
+            {{- end }}
             - --concurrent-reconciles={{ .Values.lifecycle.concurrentReconciles }}
           ports:
-            - name: metrics
+            - name: https-metrics
               containerPort: {{ .Values.lifecycle.metricsPort }}
               protocol: TCP
             - name: health
@@ -74,7 +78,15 @@ spec:
                 - ALL
             seccompProfile:
               type: RuntimeDefault
+          {{- if .Values.tracing.enabled }}
+          volumeMounts:
+            {{- include "kube-accelerator-health-operator.tracingMount" . | nindent 12 }}
+          {{- end }}
           {{- with .Values.lifecycle.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+      {{- if .Values.tracing.enabled }}
+      volumes:
+        {{- include "kube-accelerator-health-operator.tracingVolume" . | nindent 8 }}
+      {{- end }}

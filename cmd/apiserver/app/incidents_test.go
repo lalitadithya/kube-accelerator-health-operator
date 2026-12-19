@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -236,6 +237,26 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 		Expect(incident.Status.Drain).To(Equal(&v1alpha1.DrainStatus{RuleSet: "drain/all"}))
 		Expect(incident.Generation).To(BeEquivalentTo(2))
 	})
+
+	// The CRD has the format date-time for the time of an entry. The apiserver decodes it as a metav1.Time.
+	It("keeps the lastTransitionTime of each entry, and refuses a time that is not RFC 3339, as the CRD does",
+		func(ctx SpecContext) {
+			c := incidentsClient(incidentsAdmin)
+			incident := newIncident("transition-time")
+			opened := metav1.NewTime(time.Date(2026, time.December, 19, 10, 0, 0, 0, time.UTC))
+			incident.Spec.Incidents[0].LastTransitionTime = &opened
+			Expect(c.Create(ctx, incident)).To(Succeed())
+			DeferCleanup(c.Delete, newIncident("transition-time"))
+
+			Expect(getIncident(ctx, c, "transition-time").Spec.Incidents).To(ConsistOf(
+				HaveField("LastTransitionTime.Time", BeTemporally("==", opened.Time))))
+
+			body := `{"apiVersion": "` + v1alpha1.APIGroupVersion.String() + `", "kind": "Incident", ` +
+				`"metadata": {"name": "bad-transition-time"}, "spec": {"incidents": [{"type": "NodeFailed", ` +
+				`"status": "True", "lastTransitionTime": "yesterday"}]}}`
+			err := groupClient(incidentsAdmin).Post().Resource("incidents").Body([]byte(body)).Do(ctx).Error()
+			Expect(apierrors.IsBadRequest(err)).To(BeTrue(), "%v", err)
+		})
 
 	It("refuses a change of the nodeUID, as the rule of the CRD does", func(ctx SpecContext) {
 		c := incidentsClient(incidentsAdmin)

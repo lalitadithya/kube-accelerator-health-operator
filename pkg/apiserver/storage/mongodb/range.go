@@ -47,10 +47,13 @@ func (d *Driver) Range(ctx context.Context, request mvcc.RangeRequest) (*mvcc.Ra
 	}
 
 	if err != nil {
+		d.countTooOld(err)
+
 		return nil, snapshotTooOld(err)
 	}
 
 	d.times.add(listTimes, response.Revision, at)
+	revision.WithLabelValues(d.resource).Set(float64(response.Revision))
 
 	return response, nil
 }
@@ -138,6 +141,16 @@ func (d *Driver) readRevision(ctx context.Context, requested, current int64, rec
 	revision, err := mvcc.ReadRevision(requested, current, current)
 
 	return revision, nil, err
+}
+
+// countTooOld counts a read that is too old, by reason: the snapshot window of MongoDB, or no slot of the revision.
+func (d *Driver) countTooOld(err error) {
+	switch {
+	case isSnapshotTooOld(err):
+		tooOld.WithLabelValues(d.resource, tooOldSnapshotWindow).Inc()
+	case errors.Is(err, mvcc.ErrTooOld):
+		tooOld.WithLabelValues(d.resource, tooOldNoSlot).Inc()
+	}
 }
 
 // isSnapshotTooOld reports whether err is the error SnapshotTooOld of MongoDB: a read at a cluster time that is older

@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 // The specs of the records of the stages in the status of an Incident, and of the reads of a cache that lags them.
@@ -134,7 +135,7 @@ var _ = Describe("The record of a stage", func() {
 			Expect(meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionRevalidated)).To(BeNil())
 
 			stopped := v1alpha1.StageCondition(incident, v1alpha1.ConditionRevalidated, metav1.ConditionFalse,
-				v1alpha1.ReasonStopped, "The drain of the node did not complete: it gets no validation")
+				v1alpha1.ReasonSkipped, "The failures of the node were resolved before their repair")
 			_, err = Record(ctx, env.Client, incident, revalidationStage,
 				&v1alpha1.IncidentStatus{Revalidation: incident.Status.Revalidation}, stopped)
 			Expect(err).NotTo(HaveOccurred())
@@ -142,7 +143,7 @@ var _ = Describe("The record of a stage", func() {
 			incident = getIncident(ctx, incident.Name)
 			Expect(incident.Status.Revalidation).To(Equal(tests))
 			Expect(meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionRevalidated)).To(
-				HaveField("Reason", v1alpha1.ReasonStopped))
+				HaveField("Reason", v1alpha1.ReasonSkipped))
 		})
 
 	It("fails on an Incident that is gone, and creates none", func(ctx context.Context) {
@@ -383,31 +384,35 @@ var _ = Describe("The reads of a stage, with the replies of its last writes", fu
 		})
 })
 
-var _ = Describe("The part of an Incident that each cache keeps", func() {
-	It("keeps the identity, the generation, the deletion time and all the conditions, and nothing else",
-		func() {
-			deleted := metav1.NewTime(time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC))
-			conditions := []metav1.Condition{
-				{Type: v1alpha1.ConditionQuarantined, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonSucceeded},
-				{Type: v1alpha1.ConditionDrained, Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonInProgress},
-			}
-			incident := &v1alpha1.Incident{
-				ObjectMeta: metav1.ObjectMeta{Name: "node-a", UID: "uid-a", ResourceVersion: "7", Generation: 3,
-					DeletionTimestamp: &deleted, CreationTimestamp: deleted, Finalizers: []string{"a", "b"},
-					Labels: map[string]string{"a": "b"}, Annotations: map[string]string{"c": "d"},
-					ManagedFields: []metav1.ManagedFieldsEntry{{Manager: "quarantine"}}},
-				Spec: v1alpha1.IncidentSpec{NodeUID: "node-uid", Incidents: []v1alpha1.IncidentEntry{
-					{Type: v1alpha1.IncidentTypeNodeFailed, Status: metav1.ConditionTrue}}},
-				Status: v1alpha1.IncidentStatus{Conditions: conditions,
-					Quarantine: &v1alpha1.QuarantineStatus{Cordoned: true}},
-			}
+// traceparent is a W3C trace context of a sampled span.
+const traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
 
-			Expect(CachedIncident(incident)).To(Equal(&v1alpha1.Incident{
-				ObjectMeta: metav1.ObjectMeta{Name: "node-a", UID: "uid-a", ResourceVersion: "7", Generation: 3,
-					DeletionTimestamp: &deleted},
-				Status: v1alpha1.IncidentStatus{Conditions: conditions},
-			}))
-		})
+var _ = Describe("The part of an Incident that each cache keeps", func() {
+	It("keeps the identity, the generation, the deletion time, the trace context and all the conditions, and "+
+		"nothing else", func() {
+		deleted := metav1.NewTime(time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC))
+		conditions := []metav1.Condition{
+			{Type: v1alpha1.ConditionQuarantined, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonSucceeded},
+			{Type: v1alpha1.ConditionDrained, Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonInProgress},
+		}
+		incident := &v1alpha1.Incident{
+			ObjectMeta: metav1.ObjectMeta{Name: "node-a", UID: "uid-a", ResourceVersion: "7", Generation: 3,
+				DeletionTimestamp: &deleted, CreationTimestamp: deleted, Finalizers: []string{"a", "b"},
+				Labels: map[string]string{"a": "b"}, Annotations: map[string]string{"c": "d",
+					tracing.Annotation: traceparent},
+				ManagedFields: []metav1.ManagedFieldsEntry{{Manager: "quarantine"}}},
+			Spec: v1alpha1.IncidentSpec{NodeUID: "node-uid", Incidents: []v1alpha1.IncidentEntry{
+				{Type: v1alpha1.IncidentTypeNodeFailed, Status: metav1.ConditionTrue}}},
+			Status: v1alpha1.IncidentStatus{Conditions: conditions,
+				Quarantine: &v1alpha1.QuarantineStatus{Cordoned: true}},
+		}
+
+		Expect(CachedIncident(incident)).To(Equal(&v1alpha1.Incident{
+			ObjectMeta: metav1.ObjectMeta{Name: "node-a", UID: "uid-a", ResourceVersion: "7", Generation: 3,
+				DeletionTimestamp: &deleted, Annotations: map[string]string{tracing.Annotation: traceparent}},
+			Status: v1alpha1.IncidentStatus{Conditions: conditions},
+		}))
+	})
 
 	It("keeps only the finalizer of the controller", func() {
 		Expect(OwnFinalizer([]string{"a", "b"}, "b")).To(Equal([]string{"b"}))

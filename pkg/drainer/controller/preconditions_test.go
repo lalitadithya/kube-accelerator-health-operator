@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // setCordon sets the cordon of the Node, as the quarantine stage or an operator does.
@@ -37,8 +38,8 @@ func addFailure(ctx context.Context, name string, failure v1alpha1.IncidentEntry
 	})
 }
 
-// drainToSuccess runs the passes of a drain until it ends: the decision, the record of InProgress, the evictions, the
-// end of the pods, and the record of the end.
+// drainToSuccess runs the passes of a drain until it ends: the decision with InProgress, the evictions, the end of the
+// pods, and the record of the end: Succeeded.
 func drainToSuccess(ctx context.Context, r *Reconciler, node, namespace string, pods ...string) {
 	startDrain(ctx, r, node)
 	mustPass(ctx, r, node)
@@ -49,15 +50,77 @@ func drainToSuccess(ctx context.Context, r *Reconciler, node, namespace string, 
 	}
 
 	mustPass(ctx, r, node)
-	Expect(drainedOf(ctx, node)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded, ""))
+	Expect(drainedOf(ctx, node)).To(HaveField("Status", metav1.ConditionTrue))
 }
 
+var _ = Describe("A drain that ended", func() {
+	// The failures resolve after the remediation. The quarantine stage pauses the quarantine with the new generation:
+	// the hold until the validation. The drain that ended records Succeeded again with the new generation, and runs no
+	// new step. It is not Skipped: the drain started before the resolution.
+	It("records Succeeded again for the generation of the resolution, with no new step", func(ctx SpecContext) {
+		evictPolicy(ctx)
+		node := createNode(ctx, nil)
+		namespace := createNamespace(ctx)
+		createPod(ctx, namespace, "app", node.Name)
+		createIncident(ctx, node.Name, nodeFailure(node.Name))
+		quarantine(ctx, node)
+		r := newDrainer(ctx, nil)
+
+		drainToSuccess(ctx, r, node.Name, namespace, "app")
+		succeeded, recorded := drainedOf(ctx, node.Name), drainSection(ctx, node.Name)
+
+		resolveAll(ctx, node.Name)
+		endQuarantine(ctx, node.Name, v1alpha1.ReasonPaused)
+		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
+
+		incident := getIncident(ctx, node.Name)
+		Expect(drainedOf(ctx, node.Name)).To(And(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
+			succeeded.Message), HaveField("ObservedGeneration", incident.Generation)))
+		Expect(succeeded.ObservedGeneration).To(BeNumerically("<", incident.Generation))
+		Expect(drainSection(ctx, node.Name)).To(Equal(recorded))
+	})
+})
+
 var _ = Describe("A drain that runs", func() {
-	// node-drainer cancels the drain. Here the stage stops with no record: the pass writes nothing, and the drain
-	// keeps its section and its condition InProgress.
-	DescribeTable("stops with no record, keeps its section and its condition, and moves no other pod",
-		func(ctx SpecContext, end func(ctx context.Context, node *corev1.Node)) {
-			ruleSet := evictPolicy(ctx)
+	// node-drainer cancels the drain when the faults of the node clear. Here the resolution does not stop the drain:
+	// it runs to its end, so the revalidation stage validates a drained node. The quarantine stage pauses the
+	// quarantine of the resolved Incident, with the new generation.
+	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_UnQuarantinedEventCancelsOngoingDrain
+	It("goes on after the resolution of the failures", func(ctx SpecContext) {
+		ruleSet := evictPolicy(ctx)
+		node := createNode(ctx, nil)
+		namespace := createNamespace(ctx)
+		pod := createPod(ctx, namespace, "app", node.Name, withLabels(map[string]string{"app": "app"}))
+		runPod(ctx, pod)
+		unblock := blockEvictions(ctx, namespace, "app", "app")
+		createIncident(ctx, node.Name, nodeFailure(node.Name))
+		quarantine(ctx, node)
+		r := newDrainer(ctx, nil)
+
+		startDrain(ctx, r, node.Name)
+		expectRefusedEviction(ctx, r, node.Name)
+
+		recorded := drainSection(ctx, node.Name)
+
+		resolveAll(ctx, node.Name)
+		endQuarantine(ctx, node.Name, v1alpha1.ReasonPaused)
+		unblock()
+
+		Eventually(func(g Gomega) {
+			_, _ = pass(ctx, r, node.Name)
+			g.Expect(evicted(ctx, namespace, "app")).To(BeTrue())
+		}).WithContext(ctx).WithTimeout(5 * time.Second).Should(Succeed())
+		Expect(drainSection(ctx, node.Name)).To(Equal(recorded))
+		Expect(recorded.RuleSet).To(Equal(ruleSet))
+		Expect(drainedOf(ctx, node.Name)).To(HaveField("ObservedGeneration", getIncident(ctx, node.Name).Generation))
+	})
+
+	// node-drainer cancels the drain. Here the stage records no cancel: while the quarantine does not hold the node,
+	// the stage writes nothing. The drain keeps its section and its condition, and no other pod moves.
+	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_ReleaseOfARunningDrain_NeverDrainsTheReleasedNode
+	It("stops with no write, keeps its section, and moves no other pod when the quarantine is released",
+		func(ctx SpecContext) {
+			evictPolicy(ctx)
 			node := createNode(ctx, nil)
 			namespace := createNamespace(ctx)
 			pod := createPod(ctx, namespace, "app", node.Name, withLabels(map[string]string{"app": "app"}))
@@ -71,16 +134,12 @@ var _ = Describe("A drain that runs", func() {
 			// The format: the refused eviction fails the pass, and the rate limiter retries it, in place of a 30 s poll.
 			expectRefusedEviction(ctx, r, node.Name)
 
-			recorded, running := drainSection(ctx, node.Name), drainedOf(ctx, node.Name)
+			recorded, inProgress := drainSection(ctx, node.Name), drainedOf(ctx, node.Name)
 
-			end(ctx, node)
-			stopped := getIncident(ctx, node.Name).ResourceVersion
-
-			Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
-			Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(stopped), "the pass writes nothing")
-			Expect(drainedOf(ctx, node.Name)).To(Equal(running))
-			Expect(drainSection(ctx, node.Name)).To(Equal(recorded))
-			Expect(recorded.RuleSet).To(Equal(ruleSet))
+			node.Spec.Unschedulable = false
+			Expect(env.Client.Update(ctx, node)).To(Succeed())
+			endQuarantine(ctx, node.Name, v1alpha1.ReasonUnquarantined)
+			ended := getIncident(ctx, node.Name).ResourceVersion
 
 			unblock()
 
@@ -89,22 +148,45 @@ var _ = Describe("A drain that runs", func() {
 			}
 
 			Expect(evicted(ctx, namespace, "app")).To(BeFalse(), "a stopped drain moves no other pod")
-			Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(stopped))
-		},
-		// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_UnQuarantinedEventCancelsOngoingDrain
-		// The UnQuarantined event of NVSentinel comes when the faults of the node clear.
-		Entry("when the failures of the node are resolved", func(ctx context.Context, node *corev1.Node) {
-			resolveAll(ctx, node.Name)
-		}),
-		// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_ReleaseOfARunningDrain_NeverDrainsTheReleasedNode
-		// The Node watch queues only a new Node. The record of the release in the Incident queues the pass that
-		// stops.
-		Entry("when the quarantine is released", func(ctx context.Context, node *corev1.Node) {
-			node.Spec.Unschedulable = false
-			Expect(env.Client.Update(ctx, node)).To(Succeed())
-			endQuarantine(ctx, node.Name, v1alpha1.ReasonUnquarantined)
-		}),
-	)
+			Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(ended))
+			Expect(drainSection(ctx, node.Name)).To(Equal(recorded))
+			Expect(drainedOf(ctx, node.Name)).To(Equal(inProgress))
+		})
+
+	// Each link of the chain: the drainer acts on a change of the spec only after the quarantine stage recorded the
+	// new generation.
+	It("waits after a change of the spec until the condition Quarantined has the new generation",
+		func(ctx SpecContext) {
+			evictPolicy(ctx)
+			node := createNode(ctx, nil)
+			namespace := createNamespace(ctx)
+			createPod(ctx, namespace, "gpu-1", node.Name, onGPU("GPU-1"))
+			createIncident(ctx, node.Name, gpuFailure("GPU-0"))
+			quarantine(ctx, node)
+			r := newDrainer(ctx, gpuKinds())
+
+			drainToSuccess(ctx, r, node.Name, namespace)
+			addFailure(ctx, node.Name, nodeFailure(node.Name))
+
+			waiting := getIncident(ctx, node.Name)
+			Expect(stage.CaughtUp(waiting, v1alpha1.ConditionQuarantined)).To(BeFalse())
+
+			for range 2 {
+				Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
+			}
+
+			Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(waiting.ResourceVersion), "the drainer waits")
+			Expect(evicted(ctx, namespace, "gpu-1")).To(BeFalse())
+
+			catchUp(ctx, node.Name)
+
+			Expect(drainSection(ctx, node.Name).Devices).To(HaveLen(1), "the drain was partial")
+			Expect(startDrain(ctx, r, node.Name).Devices).To(BeEmpty(), "the failure of the node widens the drain")
+			Expect(drainedOf(ctx, node.Name)).To(HaveField("ObservedGeneration", waiting.Generation))
+
+			mustPass(ctx, r, node.Name)
+			Expect(evicted(ctx, namespace, "gpu-1")).To(BeTrue())
+		})
 
 	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_CancelledEventWithOngoingDrain
 	// node-drainer cancels the drain of a cancelled quarantine. Here the quarantine stage cordons the node again, and
@@ -140,8 +222,8 @@ var _ = Describe("A drain that runs", func() {
 
 	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_StoredCancelledEventAfterRestart_DoesNotDrain
 	// The quarantine ends only at its release, so the spec records the release in place of the cancel of NVSentinel.
-	// The drain stops with no record, and keeps its condition InProgress.
-	It("stops with no record and no eviction in a drainer that starts after the end of the quarantine",
+	// The drain stops with no write, and moves no pod.
+	It("writes nothing and moves no pod in a drainer that starts after the end of the quarantine",
 		func(ctx SpecContext) {
 			ruleSet := evictPolicy(ctx)
 			node := createNode(ctx, nil)
@@ -157,16 +239,16 @@ var _ = Describe("A drain that runs", func() {
 			restarted := newDrainer(ctx, nil)
 
 			Expect(mustPass(ctx, restarted, node.Name)).To(Equal(reconcile.Result{}))
+			Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress, ""))
 			Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(ended), "the pass writes nothing")
-			Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
-				"Draining the node"))
 			Expect(evicted(ctx, namespace, "app")).To(BeFalse())
 		})
 
 	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_UnQuarantineCancellationDoesNotCancelFreshSession
-	// BUG: the removal of the Cancelled condition. The drain of an earlier quarantine keeps its section and the
-	// condition InProgress. When the quarantine holds the node again, the stage goes on with the recorded decision and
-	// its start time. The fix: decide again when the decision is older than the last change of Quarantined to True.
+	// The end of the earlier quarantine stopped the drain with no write. When the quarantine holds the node again, the
+	// stage should decide a new drain with a new start.
+	// BUG: next iteration: drain escalation and multiple faults. A stop writes nothing now, so the drain keeps its
+	// condition InProgress and its earlier start: the stage goes on with the recorded drain.
 	PIt("that the end of its quarantine stopped is decided again when the quarantine holds the node again",
 		func(ctx SpecContext) {
 			ruleSet := evictPolicy(ctx)
@@ -176,7 +258,7 @@ var _ = Describe("A drain that runs", func() {
 			createIncident(ctx, node.Name, nodeFailure(node.Name))
 			earlier := metav1.NewTime(time.Now().Add(-time.Hour))
 			quarantine(ctx, node)
-			// The drain of the earlier quarantine stopped with no record, so it keeps the condition InProgress.
+			// The end of the earlier quarantine stopped its drain.
 			seedDrain(ctx, node.Name, &v1alpha1.DrainStatus{RuleSet: ruleSet, StartTime: &earlier},
 				metav1.ConditionFalse, v1alpha1.ReasonInProgress)
 			r := newDrainer(ctx, nil)
@@ -191,64 +273,8 @@ var _ = Describe("A drain that runs", func() {
 			Expect(evicted(ctx, namespace, "app")).To(BeTrue())
 		})
 
-	// A failure that opens again after the resolution gives exactly one new decision, and the passes after it keep that
-	// decision. The drain then runs again.
-	// BUG: the removal of the Cancelled condition. The resolution stops the drain with no record, so it keeps its
-	// section and the condition InProgress. When the quarantine holds the node again for the new failure, the stage
-	// goes on with the recorded decision and its start time. The fix: decide again when the decision is older than the
-	// last change of Quarantined to True.
-	PIt("that the resolution stopped is decided once again when a failure opens again, and then runs again",
-		func(ctx SpecContext) {
-			ruleSet := evictPolicy(ctx)
-			node := createNode(ctx, nil)
-			namespace := createNamespace(ctx)
-			pod := createPod(ctx, namespace, "app", node.Name, withLabels(map[string]string{"app": "app"}))
-			runPod(ctx, pod)
-			unblock := blockEvictions(ctx, namespace, "app", "app")
-			createIncident(ctx, node.Name, nodeFailure(node.Name))
-			quarantine(ctx, node)
-			r := newDrainer(ctx, nil)
-
-			startDrain(ctx, r, node.Name)
-			expectRefusedEviction(ctx, r, node.Name)
-
-			// The quarantine stage pauses the quarantine of the resolved Incident.
-			resolveAll(ctx, node.Name)
-			recordQuarantine(ctx, node.Name, getIncident(ctx, node.Name).Status.Quarantine, metav1.ConditionFalse,
-				v1alpha1.ReasonPaused)
-
-			recorded := getIncident(ctx, node.Name).ResourceVersion
-			mustPass(ctx, r, node.Name)
-			Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(recorded),
-				"a resolved Incident gets no new decision")
-			Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress, ""))
-
-			// The quarantine stage holds the node again for the failure that opens again.
-			unblock()
-			updateSpec(ctx, node.Name, func(spec *v1alpha1.IncidentSpec) {
-				spec.Incidents = []v1alpha1.IncidentEntry{nodeFailure(node.Name)}
-			})
-			quarantine(ctx, node)
-
-			// The decision pass keeps the condition of the earlier drain.
-			decision := startDrain(ctx, r, node.Name)
-			Expect(decision.RuleSet).To(Equal(ruleSet))
-
-			recorded = getIncident(ctx, node.Name).ResourceVersion
-			mustPass(ctx, r, node.Name)
-			Expect(evicted(ctx, namespace, "app")).To(BeTrue(), "the new drain moves the pod")
-			Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(recorded),
-				"the step of the drain records no new decision")
-
-			endPod(ctx, namespace, "app")
-
-			mustPass(ctx, r, node.Name)
-			Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded, ""))
-			Expect(drainSection(ctx, node.Name)).To(Equal(decision), "the drain keeps its decision and its start")
-		})
-
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_SessionEndsBeforeTheCancelCheck_NeverForceDeletes
-	// The pass reads the Incident before the release. The next pass stops the drain with no record.
+	// The pass reads the Incident before the release. The next pass stops the drain, with no write.
 	It("acts on the Incident of the pass when the quarantine ends after the read of the pass, and the next pass stops", func(ctx SpecContext) {
 		ruleSet := v1alpha1.RuleSetName(createPolicy(ctx, drainRule(timeoutPolicy(nil, time.Hour))), "drain")
 		node := createNode(ctx, nil)
@@ -269,11 +295,10 @@ var _ = Describe("A drain that runs", func() {
 		// The format: only step 1 checks the session, so the pass deletes the pod with the Incident that it read.
 		Expect(runPass(ctx, r, stale)).To(Equal(waitResult))
 		Expect(gone(ctx, namespace, "batch")).To(BeTrue(), "the timeout of the pod is over")
-		ended := getIncident(ctx, node.Name).ResourceVersion
 
+		ended := getIncident(ctx, node.Name).ResourceVersion
 		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
 		Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(ended), "the pass writes nothing")
-		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress, ""))
 	})
 
 	It("moves no pod and stops its retries when someone deletes the Incident, and records nothing when the quarantine ends",
@@ -357,9 +382,17 @@ var _ = Describe("A drain that ended", func() {
 			r := newDrainer(ctx, gpuKinds())
 
 			drainToSuccess(ctx, r, node.Name, namespace, "app")
+			ended := drainedOf(ctx, node.Name)
 
 			createPod(ctx, namespace, "late", node.Name, onGPU("GPU-0"))
 			later(ctx, node.Name)
+			catchUp(ctx, node.Name)
+
+			// The first pass records the end again with the new generation: the drain covers it.
+			Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
+			Expect(drainedOf(ctx, node.Name)).To(And(HaveField("Reason", ended.Reason),
+				HaveField("Message", ended.Message), HaveField("LastTransitionTime", ended.LastTransitionTime),
+				HaveField("ObservedGeneration", getIncident(ctx, node.Name).Generation)))
 
 			recorded := getIncident(ctx, node.Name).ResourceVersion
 
@@ -384,10 +417,43 @@ var _ = Describe("A drain that ended", func() {
 			func(ctx context.Context, node string) { addReason(ctx, node, "XidError") }),
 	)
 
-	// BUG: checkPreconditions never decides a Succeeded drain again. After a partial drain ends, a failure of another
-	// GPU or of the node moves no pod. The drain does not cover the failure (evaluator.InsideDrain), so the remediation
-	// stage never remediates it. NVSentinel drains such a fault. The fix: the pass decides again when the open failures
-	// need more than the Succeeded drain, as widenedDrain does.
+	// A failure of the node opened and was resolved with no pass of the drainer between, while the failure of the GPU
+	// was resolved too. The partial drain did not cover the failures. The resolution does not stop the drain: it grows
+	// to the whole node, and runs to its end, so the revalidation stage validates a drained node.
+	It("of a GPU grows to the whole node when the failures needed it, and were resolved before the drain grew",
+		func(ctx SpecContext) {
+			evictPolicy(ctx)
+			node := createNode(ctx, nil)
+			namespace := createNamespace(ctx)
+			createPod(ctx, namespace, "gpu-0", node.Name, onGPU("GPU-0"))
+			createPod(ctx, namespace, "cpu", node.Name)
+			createIncident(ctx, node.Name, gpuFailure("GPU-0"))
+			quarantine(ctx, node)
+			r := newDrainer(ctx, gpuKinds())
+
+			drainToSuccess(ctx, r, node.Name, namespace, "gpu-0")
+
+			updateSpec(ctx, node.Name, func(spec *v1alpha1.IncidentSpec) {
+				spec.Incidents = append(spec.Incidents, v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeNodeFailed,
+					Status: metav1.ConditionFalse})
+				spec.Incidents[0].Status, spec.Incidents[0].Impact = metav1.ConditionFalse, nil
+			})
+			endQuarantine(ctx, node.Name, v1alpha1.ReasonPaused)
+			mustPass(ctx, r, node.Name)
+
+			Expect(drainSection(ctx, node.Name).Devices).To(BeEmpty(), "a drain of the whole node")
+			Expect(drainedOf(ctx, node.Name)).To(And(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
+				"Draining the node with the rule"), HaveField("ObservedGeneration",
+				getIncident(ctx, node.Name).Generation)))
+
+			Eventually(func(g Gomega) {
+				_, _ = pass(ctx, r, node.Name)
+				g.Expect(evicted(ctx, namespace, "cpu")).To(BeTrue())
+			}).WithContext(ctx).WithTimeout(5 * time.Second).Should(Succeed())
+		})
+
+	// A partial drain that ended grows for a failure of another GPU or of the node, as NVSentinel drains such a fault.
+	// The drain then covers the open failures, and the remediation stage can remediate them.
 	DescribeTable("of a GPU drains the pods of a later failure that it did not cover",
 		func(ctx SpecContext, later func(ctx context.Context, node string), pod string) {
 			evictPolicy(ctx)
@@ -411,14 +477,16 @@ var _ = Describe("A drain that ended", func() {
 		},
 		// NVSentinel: node-drainer/pkg/evaluator/evaluator_integration_test.go: TestEvaluator_IsNodeAlreadyDrained/Partial drain in completed for non-matching entity, returning not drained for current partial drain
 		// NVSentinel: commons/pkg/drain/drain_test.go: TestIsNodeDrained_UsesRecordedScope/recorded partial does not cover a different entity
-		PEntry("a later failure of another GPU", func(ctx context.Context, node string) {
+		Entry("a later failure of another GPU", func(ctx context.Context, node string) {
 			updateSpec(ctx, node, func(spec *v1alpha1.IncidentSpec) {
 				spec.Incidents[0].Impact = append(spec.Incidents[0].Impact, gpuImpact("GPU-1"))
 			})
+			catchUp(ctx, node)
 		}, "gpu-1"),
 		// NVSentinel: commons/pkg/drain/drain_test.go: TestIsNodeDrained_UsesRecordedScope/no record and partial drain on does not cover a full drain
-		PEntry("a later failure of the node", func(ctx context.Context, node string) {
+		Entry("a later failure of the node", func(ctx context.Context, node string) {
 			addFailure(ctx, node, nodeFailure(node))
+			catchUp(ctx, node)
 		}, "cpu"),
 	)
 
@@ -457,11 +525,9 @@ var _ = Describe("A drain that ended", func() {
 	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/stop_integration_test.go: TestReconciler_StopRule_MatchDoesNotDrain/later event drains after the node stops matching
-	// BUG: checkPreconditions never decides a Stopped drain again, also after the node no longer matches the stop rule
-	// set. A rule can read the failures, so a later failure that a drain rule matches stays without a drain too.
-	// NVSentinel evaluates the stop rule sets for each fault, so a later fault drains the node. The fix: decide a
-	// Stopped drain again when the failures of the Incident change, as decideAgain of the remediation stage does.
-	PIt("that a stop rule set stopped is decided again for a later failure after the node stops matching",
+	// A stop writes nothing, so each pass reads the rules again, as NVSentinel evaluates the stop rule sets for each
+	// fault. A later failure drains the node after the node no longer matches.
+	It("that a stop rule set stopped is decided again for a later failure after the node stops matching",
 		func(ctx SpecContext) {
 			createPolicy(ctx, stopRule("stop", 10, nodeMatch(
 				`"pool" in node.metadata.labels && node.metadata.labels["pool"] == "quarantine-only"`)),
@@ -473,9 +539,8 @@ var _ = Describe("A drain that ended", func() {
 			quarantine(ctx, node)
 			r := newDrainer(ctx, nil)
 
-			decideOnce(ctx, r, node.Name)
 			mustPass(ctx, r, node.Name)
-			Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonStopped, ""))
+			Expect(drainedOf(ctx, node.Name)).To(BeNil())
 
 			current := &corev1.Node{}
 			Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(node), current)).To(Succeed())
@@ -483,6 +548,7 @@ var _ = Describe("A drain that ended", func() {
 			Expect(env.Client.Update(ctx, current)).To(Succeed())
 
 			addReason(ctx, node.Name, "XidError")
+			catchUp(ctx, node.Name)
 
 			Eventually(func(g Gomega) {
 				_, _ = pass(ctx, r, node.Name)

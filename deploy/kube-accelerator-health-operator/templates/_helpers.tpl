@@ -193,3 +193,29 @@ serves them.
 - api.accelerator-health.node.x-k8s.io
 {{- end }}
 {{- end }}
+
+{{/*
+The path of the tracing configuration in the pods of the apiserver and of the
+controllers, from the ConfigMap tracing.
+*/}}
+{{- define "kube-accelerator-health-operator.tracingFile" -}}
+/etc/accelerator-health/tracing/tracing.yaml
+{{- end }}
+
+{{/*
+The volume mount of the tracing configuration, in a list of volumeMounts.
+*/}}
+{{- define "kube-accelerator-health-operator.tracingMount" -}}
+- name: tracing
+  mountPath: /etc/accelerator-health/tracing
+  readOnly: true
+{{- end }}
+
+{{/*
+The volume of the tracing configuration, in a list of volumes.
+*/}}
+{{- define "kube-accelerator-health-operator.tracingVolume" -}}
+- name: tracing
+  configMap:
+    name: tracing
+{{- end }}

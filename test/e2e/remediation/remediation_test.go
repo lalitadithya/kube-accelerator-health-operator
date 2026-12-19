@@ -54,12 +54,13 @@ var _ = Describe("The remediation of a failed node", Ordered, func() {
 	})
 
 	// NVSentinel: fault_remediation_test.go: TestNewCRsAreCreatedAfterFaultsAreRemediated: new CR should be created on the same node after success
-	It("releases the node with no validation after the failure ends, and deletes the Incident", func(ctx SpecContext) {
+	// The revalidation rule of the suite names no test: the node passes at once.
+	It("releases the node with no test after the failure ends, and deletes the Incident", func(ctx SpecContext) {
 		Expect(f.ResolveNode(ctx, node)).To(Succeed())
 
 		released := waitForRelease(ctx, node, states)
 		Expect(v1alpha1.ConditionReason(released.Status.Conditions, v1alpha1.ConditionRevalidated)).To(
-			Equal(v1alpha1.ReasonStopped))
+			Equal(v1alpha1.ReasonSucceeded))
 	})
 
 	// NVSentinel: fault_remediation_test.go: TestNewCRsAreCreatedAfterFaultsAreRemediated: new CR should be created on the same node after success

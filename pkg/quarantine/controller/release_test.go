@@ -7,6 +7,7 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -72,33 +73,75 @@ func expectHeld(ctx context.Context, name string, status metav1.ConditionStatus,
 var _ = Describe("The release of a node", func() {
 	const (
 		waitsForValidation = "The failures of the node are resolved: the quarantine waits for the validation of the node"
-		noValidation       = "The failures of the node are resolved, and the node gets no validation"
+		skipped            = "The failures of the node were resolved before their repair: the node gets no validation"
 		validated          = "The failures of the node are resolved, and the node passed its validation"
 	)
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestSkippedWhenValidationDisabled
-	// The revalidation stage keeps the tests (see its controller).
-	It("lifts the whole quarantine when the node gets no validation", func(ctx context.Context) {
-		name := uniqueName("no-tests")
-		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError"))))
-		createNode(ctx, name)
-		failure := checkFailure("GpuXidError", "gpu-0", true)
-		createIncident(ctx, name, failure)
-		s.settle(ctx, name)
+	// The revalidation stage decides the tests (see its controller). A rule that names no test passes the node at
+	// once. A node whose failures were resolved before their repair gets no validation: Skipped.
+	DescribeTable("lifts the whole quarantine when the node gets no validation",
+		func(ctx context.Context, reason, message string) {
+			name := uniqueName("no-tests")
+			s := newStage(ctx, pipelinePolicy(uniqueName("gpu"),
+				xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError"))))
+			createNode(ctx, name)
+			failure := checkFailure("GpuXidError", "gpu-0", true)
+			createIncident(ctx, name, failure)
+			s.settle(ctx, name)
 
-		setFailures(ctx, name, resolvedFailure(failure))
-		s.recordNoValidation(ctx, name)
-		s.settle(ctx, name)
+			setFailures(ctx, name, resolvedFailure(failure))
+			s.recordRevalidation(ctx, name, reason, "")
+			s.settle(ctx, name)
 
-		node := getNode(ctx, name)
-		Expect(node.Spec.Unschedulable).To(BeFalse())
-		Expect(node.Spec.Taints).To(BeEmpty())
-		incident := expectQuarantined(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonUnquarantined)
-		Expect(quarantinedMessage(incident)).To(Equal(noValidation))
-	})
+			node := getNode(ctx, name)
+			Expect(node.Spec.Unschedulable).To(BeFalse())
+			Expect(node.Spec.Taints).To(BeEmpty())
+			expectReleased(ctx, name)
+			Expect(quarantinedMessage(getIncident(ctx, name))).To(Equal(message))
+		},
+		Entry("a rule that names no test", v1alpha1.ReasonSucceeded, validated),
+		Entry("failures that were resolved before their repair", v1alpha1.ReasonSkipped, skipped),
+	)
+
+	// The failures resolve after the remediation. The quarantine pauses with the generation of the resolution, and
+	// holds the node. The drain and the remediation stages record their ends again with that generation, and the
+	// revalidation stage starts. The release comes after the validation.
+	It("pauses with the generation of a resolution after the remediation, and releases the node after its validation",
+		func(ctx context.Context) {
+			name := uniqueName("repaired")
+			s := newStage(ctx, pipelinePolicy(uniqueName("gpu"),
+				xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError"))))
+			createNode(ctx, name)
+			failure := checkFailure("GpuXidError", "gpu-0", true)
+			createIncident(ctx, name, failure)
+			s.settle(ctx, name)
+			s.recordFullDrain(ctx, name)
+			held := expectQuarantined(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+
+			setFailures(ctx, name, resolvedFailure(failure))
+			s.settle(ctx, name)
+
+			expectHeld(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonPaused, waitsForValidation, xidTaint)
+			paused := getIncident(ctx, name)
+			Expect(meta.FindStatusCondition(paused.Status.Conditions, v1alpha1.ConditionQuarantined)).To(
+				HaveField("ObservedGeneration", paused.Generation))
+			Expect(paused.Generation).To(BeNumerically(">", held.Generation))
+
+			request := s.startValidation(ctx, name, "dcgm-diag-test")
+			s.settle(ctx, name)
+			expectHeld(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonPaused, waitsForValidation, xidTaint)
+
+			s.endValidation(ctx, name, request, v1alpha1.ValidationPhaseSucceeded, "dcgm-diag-test")
+			s.settle(ctx, name)
+
+			expectReleased(ctx, name)
+			Expect(quarantinedMessage(getIncident(ctx, name))).To(Equal(validated))
+		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestSkippedWhenNoRuleSetMatches
-	// The revalidation stage keeps the tests (see its controller).
+	// A rule that names no test takes the place of no validation rule set of NVSentinel. With no rule, the pipeline
+	// stops at the validation, and the quarantine holds the node.
 	It("lifts the quarantine of each failure when the node gets no validation", func(ctx context.Context) {
 		name := uniqueName("no-matching-tests")
 		s := newStage(ctx,
@@ -209,7 +252,7 @@ var _ = Describe("The release of a node", func() {
 		}
 
 		// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestCreatedWhenEventDrained
-		// The revalidation stage keeps the tests of each rule that matches a failure (see its controller).
+		// The revalidation stage decides the tests after the resolution (see its controller).
 		It("holds the node while its validation runs, and releases it when the validation succeeds",
 			func(ctx context.Context) {
 				setFailures(ctx, name, resolvedFailure(xid), memory)
@@ -236,6 +279,25 @@ var _ = Describe("The release of a node", func() {
 
 			expectHeld(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonPaused, waitsForValidation, xidTaint, memoryTaint)
 		})
+
+		// Each link of the chain: the release reads the condition Revalidated only when it has the generation of the
+		// Incident. A validation of an earlier generation does not release the node.
+		It("holds the node until the condition Revalidated has the generation of the resolved Incident",
+			func(ctx context.Context) {
+				s.recordFullDrain(ctx, name)
+				s.recordRevalidation(ctx, name, v1alpha1.ReasonSucceeded, "")
+				setFailures(ctx, name, resolvedFailure(xid), resolvedFailure(memory))
+				s.settle(ctx, name)
+
+				expectHeld(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonPaused, waitsForValidation, xidTaint,
+					memoryTaint)
+
+				s.recordRevalidation(ctx, name, v1alpha1.ReasonSucceeded, "")
+				s.settle(ctx, name)
+
+				Expect(getNode(ctx, name).Spec.Unschedulable).To(BeFalse())
+				expectQuarantined(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonUnquarantined)
+			})
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check retains the gate and fails the request when a quarantine starts before release/quarantine during the test fails the attempt
 		It("holds the node again when a failure opens again during its validation", func(ctx context.Context) {
@@ -280,7 +342,8 @@ var _ = Describe("The release of a node", func() {
 		It("holds a node that failed its validation, and cordons it again when an operator uncordons it",
 			func(ctx context.Context) {
 				request := resolve(ctx)
-				held := "The node failed its validation: the quarantine holds until someone deletes the Incident"
+				held := "The node did not pass its validation (Revalidated is Failed): the quarantine holds until " +
+					"someone deletes the Incident"
 
 				s.endValidation(ctx, name, request, v1alpha1.ValidationPhaseFailed, tests...)
 				s.settle(ctx, name)
@@ -566,19 +629,19 @@ var _ = Describe("The deletion of an Incident", func() {
 
 		decision, err := s.decide(ctx, incident)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(decision).To(BeNil(), "the decision of a release has no quarantine")
+		Expect(decision.quarantine).To(BeNil(), "the decision of a release has no quarantine")
 		Expect(getNode(ctx, name).ResourceVersion).To(Equal(node.ResourceVersion))
 		Expect(getIncident(ctx, name).ResourceVersion).To(Equal(incident.ResourceVersion))
 
-		condition, requeueAfter, err := s.execute(ctx, incident, decision)
+		condition, requeueAfter, err := s.execute(ctx, decision)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(requeueAfter).To(BeZero())
 		Expect(condition).To(And(HaveField("Status", metav1.ConditionFalse),
 			HaveField("Reason", v1alpha1.ReasonUnquarantined), HaveField("Message", incidentDeleted)))
 		Expect(getNode(ctx, name).Spec.Unschedulable).To(BeFalse())
 
-		Expect(recordChanged(incident, decision, condition)).To(BeTrue())
-		Expect(s.persistCondition(ctx, incident, decision, condition)).To(Succeed())
+		Expect(recordChanged(incident, decision.quarantine, condition)).To(BeTrue())
+		Expect(s.persistCondition(ctx, incident, decision.quarantine, condition)).To(Succeed())
 		recorded := expectQuarantined(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonUnquarantined)
 		Expect(recorded.Status.Quarantine).To(BeNil())
 		Expect(recorded.Finalizers).To(ContainElement(v1alpha1.QuarantineFinalizer),

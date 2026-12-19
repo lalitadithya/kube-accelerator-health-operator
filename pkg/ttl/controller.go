@@ -43,7 +43,7 @@ type Reconciler struct {
 	// client reads the Incidents and the metadata of the Nodes from the cache of the manager, and deletes the
 	// Incidents.
 	client client.Client
-	// live reads the Incidents and the metadata of the Nodes from the API server. A read confirms each delete.
+	// live reads the metadata of the Nodes from the API server. Step 2 confirms a match of rule 1 or 2 with it.
 	live client.Reader
 	// ttl is the age of an Incident for rule 4.
 	ttl time.Duration
@@ -61,6 +61,10 @@ func NewReconciler(c client.Client, live client.Reader, ttl time.Duration, clk c
 // someone deletes, creates, or creates again with the same name queues the Incident with its name: rule 1 or 2 can then
 // match. The cache of the manager holds only the metadata of the Nodes.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if err := serveStateMetrics(mgr); err != nil {
+		return err
+	}
+
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		For(&v1alpha1.Incident{}).
@@ -69,7 +73,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			UpdateFunc: queueReplacedNode,
 			DeleteFunc: queueDeletedNode,
 		}, builder.OnlyMetadata).
-		Complete(r)
+		Complete(stage.Traced[v1alpha1.Incident](Name, mgr.GetCache(), r))
 }
 
 // Reconcile runs one pass on the Incident of req, in the five steps of package stage.

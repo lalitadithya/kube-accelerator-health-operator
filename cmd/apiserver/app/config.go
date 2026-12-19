@@ -9,11 +9,13 @@ import (
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.opentelemetry.io/otel/trace"
 	"k8s.io/apiserver/pkg/registry/generic"
 	genericapiserver "k8s.io/apiserver/pkg/server"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+	componenttracing "k8s.io/component-base/tracing"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
 	netutils "k8s.io/utils/net"
@@ -22,14 +24,19 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
 	generatedopenapi "github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/generated/openapi"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcserver"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/incidentservice"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 // openAPITitle is the title of the OpenAPI documents of the apiserver.
 const openAPITitle = "API server of the accelerator health pipeline"
+
+// serviceName is the service.name of the spans of the apiserver.
+const serviceName = "accelerator-health-apiserver"
 
 // Config is the configuration of the apiserver: the generic API server, the gRPC server of the incident service, and
 // the client of the kube-apiserver.
@@ -56,6 +63,11 @@ type Config struct {
 	// Policies are the PipelinePolicies at the start, for the safeguards of the incident service. A change of a policy
 	// takes effect at the next start, as for the controllers.
 	Policies *pipelinepolicy.Policies
+
+	// Tracer starts the traces: the spans of the Report calls, and of the writes of the Incidents (see
+	// tracing.RootSampler). The other spans of the apiserver use the tracer provider of the generic server, which
+	// starts no trace.
+	Tracer componenttracing.TracerProvider
 }
 
 type completedConfig struct {
@@ -72,6 +84,8 @@ type completedConfig struct {
 	ConfigMaps kubernetes.Interface
 
 	Policies *pipelinepolicy.Policies
+
+	Tracer componenttracing.TracerProvider
 }
 
 // CompletedConfig is the Config after Complete.
@@ -90,6 +104,7 @@ func (c *Config) Complete() CompletedConfig {
 		TokenReviews: c.TokenReviews,
 		ConfigMaps:   c.ConfigMaps,
 		Policies:     c.Policies,
+		Tracer:       c.Tracer,
 	}}
 }
 
@@ -111,6 +126,8 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 		return nil, err
 	}
 
+	registerSharedMetrics()
+
 	if c.Policies, err = pipelinepolicy.Load(ctx, c.Client); err != nil {
 		disconnect(apiServer)
 
@@ -130,6 +147,16 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 		return nil, err
 	}
 
+	// The traces start in the gRPC server, and in the writes of the incident service (see CreateServer).
+	if c.Tracer, err = tracing.NewProvider(ctx, opts.Tracing, serviceName,
+		tracing.RootSampler(opts.Tracing, incidentservice.WriteSpanName)); err != nil {
+		disconnect(apiServer)
+
+		return nil, err
+	}
+
+	c.GRPC.TracerProvider = c.Tracer
+
 	return c, nil
 }
 
@@ -146,6 +173,9 @@ func (c *Config) newClient(opts options.CompletedOptions) error {
 	if err != nil {
 		return err
 	}
+
+	// Each client sends the trace context of its calls, and records a span for each call in a sampled trace.
+	restConfig.Wrap(componenttracing.WrapperFor(c.APIServer.GenericConfig.TracerProvider))
 
 	if c.TokenReviews, err = newTokenReviewClient(restConfig, opts); err != nil {
 		return err
@@ -169,7 +199,7 @@ func (c *Config) newClient(opts options.CompletedOptions) error {
 // newTokenReviewClient returns the client of the TokenReviews of the callers. Each request of the incident gRPC API
 // can need a TokenReview, so the client has its own rate limit (--grpc-token-review-qps and --grpc-token-review-burst):
 // with the defaults of client-go, a burst of reports would wait in the limiter of the client. It also has the timeout
-// of one TokenReview call. It has no other wrapper.
+// of one TokenReview call. Its only other wrapper is the tracing of base.
 // NVSentinel: platform-connectors/pkg/auth/validator.go: NewTokenReviewValidator
 func newTokenReviewClient(base *rest.Config, opts options.CompletedOptions) (kubernetes.Interface, error) {
 	reviews := rest.CopyConfig(base)
@@ -224,11 +254,20 @@ func NewAPIServerConfig(ctx context.Context, opts options.CompletedOptions) (*se
 		return nil, err
 	}
 
+	// The generic server, its loopback client and the commands of MongoDB record spans only in a sampled trace. An
+	// example is the trace of a write of the incident service. The generic server shuts its provider down at its end.
+	var err error
+	if config.TracerProvider, err = tracing.NewProvider(ctx, opts.Tracing, serviceName,
+		tracing.ChildSampler()); err != nil {
+		return nil, err
+	}
+
+	config.LoopbackClientConfig.Wrap(componenttracing.WrapperFor(config.TracerProvider))
+
 	extra := server.ExtraConfig{Clock: clock.RealClock{}}
 
 	if opts.MongoDB() {
-		var err error
-		if extra.Storage, extra.Disconnect, err = mongoDBStorage(ctx, opts); err != nil {
+		if extra.Storage, extra.Disconnect, err = mongoDBStorage(ctx, opts, config.TracerProvider); err != nil {
 			return nil, err
 		}
 	}
@@ -239,8 +278,9 @@ func NewAPIServerConfig(ctx context.Context, opts options.CompletedOptions) (*se
 // mongoDBStorage connects to MongoDB, and returns the storage of each resource there, in the collections of the
 // resource. It also returns a function that disconnects the client. Each resource of the process on MongoDB shares
 // this client.
-func mongoDBStorage(ctx context.Context, opts options.CompletedOptions) (generic.StorageDecorator, func(), error) {
-	client, err := connectMongoDB(ctx, opts)
+func mongoDBStorage(ctx context.Context, opts options.CompletedOptions, tracerProvider trace.TracerProvider) (
+	generic.StorageDecorator, func(), error) {
+	client, err := connectMongoDB(ctx, opts, tracerProvider)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -256,7 +296,8 @@ func mongoDBStorage(ctx context.Context, opts options.CompletedOptions) (generic
 
 // connectMongoDB connects to the MongoDB of the connection string in --mongodb-uri-file. The errors do not name the
 // connection string, because it can hold credentials.
-func connectMongoDB(ctx context.Context, opts options.CompletedOptions) (*mongo.Client, error) {
+func connectMongoDB(ctx context.Context, opts options.CompletedOptions, tracerProvider trace.TracerProvider) (
+	*mongo.Client, error) {
 	data, err := os.ReadFile(opts.MongoDBURIFile)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the connection string of MongoDB: %w", err)
@@ -265,7 +306,8 @@ func connectMongoDB(ctx context.Context, opts options.CompletedOptions) (*mongo.
 	ctx, cancel := context.WithTimeout(ctx, opts.MongoDBTimeout)
 	defer cancel()
 
-	client, err := mongodb.Connect(ctx, strings.TrimSpace(string(data)), opts.MongoDBTimeout)
+	client, err := mongodb.Connect(ctx, strings.TrimSpace(string(data)), opts.MongoDBTimeout,
+		mongodb.WithTracerProvider(tracerProvider))
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to MongoDB with the connection string in %s: %w",
 			opts.MongoDBURIFile, err)

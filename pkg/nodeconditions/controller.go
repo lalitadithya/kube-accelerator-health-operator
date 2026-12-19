@@ -75,7 +75,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			UpdateFunc: queueChangedNode,
 			DeleteFunc: queueDeletedNode,
 		}).
-		Complete(r)
+		Complete(stage.Traced[v1alpha1.Incident](Name, mgr.GetCache(), r))
 }
 
 // Reconcile runs one pass on the Incident of req, in the five steps of package stage.

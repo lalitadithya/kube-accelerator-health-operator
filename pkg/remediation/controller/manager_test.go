@@ -25,6 +25,7 @@ var _ = Describe("The remediation controller", func() {
 
 		// A failure that opens while the request runs waits for it, and gets no request of its own.
 		setEntries(ctx, name, append(rebootFailure(name), degradedNode(name, "RESTART_VM"))...)
+		catchUp(ctx, name)
 		Consistently(ctx, func(g Gomega) {
 			g.Expect(requestsOf(ctx, name)).To(HaveLen(1))
 			g.Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress))
@@ -35,7 +36,7 @@ var _ = Describe("The remediation controller", func() {
 			g.Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionTrue, v1alpha1.ReasonSucceeded))
 		}).Should(Succeed())
 
-		// The end of the quarantine changes nothing for a remediation that ended.
+		// The stage reads the quarantine stage only through the drain stage: the end of the quarantine changes nothing.
 		succeeded := remediatedOf(ctx, name)
 		endQuarantine(ctx, name, v1alpha1.ReasonUnquarantined)
 		Consistently(ctx, func(g Gomega) {

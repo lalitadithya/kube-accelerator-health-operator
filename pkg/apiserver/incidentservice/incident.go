@@ -22,6 +22,8 @@ const ComponentKindNode = "node"
 
 // byNode groups the incidents of a batch by the node that they impact. An
 // incident with no valid node fails the batch. NVSentinel skips such an event.
+// A CRITICAL or WARNING incident with no action fails the batch too (see
+// checkLadder).
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer.go: byNode
 func byNode(incidents []*incidentv1.Incident) (map[string][]*incidentv1.Incident, error) {
 	nodes := make(map[string][]*incidentv1.Incident)
@@ -32,10 +34,37 @@ func byNode(incidents []*incidentv1.Incident) (map[string][]*incidentv1.Incident
 			return nil, fmt.Errorf("incident %d: %w", i, err)
 		}
 
+		if err := checkLadder(incident); err != nil {
+			return nil, fmt.Errorf("incident %d: %w", i, err)
+		}
+
 		nodes[node] = append(nodes[node], incident)
 	}
 
 	return nodes, nil
+}
+
+// errNoAction is the error of a CRITICAL or WARNING incident with no recovery step that has an action.
+var errNoAction = errors.New("a CRITICAL or WARNING incident needs a recovery step with an action: report an " +
+	"incident that needs no remediation as INFO, or turn the remediation off in the policy")
+
+// checkLadder returns errNoAction for a CRITICAL or WARNING incident whose recovery ladder has no step with an action.
+// Such an incident must suggest at least one remediation action. A resolved or an informational incident needs no
+// recovery ladder.
+func checkLadder(incident *incidentv1.Incident) error {
+	switch incident.GetStatus() {
+	case incidentv1.IncidentStatus_CRITICAL, incidentv1.IncidentStatus_WARNING:
+	case incidentv1.IncidentStatus_RESOLVED, incidentv1.IncidentStatus_INFO:
+		return nil
+	}
+
+	if slices.ContainsFunc(incident.GetRecoveryLadder(), func(step *incidentv1.RecoveryStep) bool {
+		return step.GetSuggestedAction() != ""
+	}) {
+		return nil
+	}
+
+	return errNoAction
 }
 
 // nodeOf returns the node of an impact. The impact of a node fault has the
@@ -224,45 +253,78 @@ func impactOf(entry *v1alpha1.IncidentEntry, selector v1alpha1.EntitySelector) *
 	return &entry.Impact[len(entry.Impact)-1]
 }
 
-// resolve removes reason from the impact on the selected entity, in each entry
-// of spec except the entry of type skip. An empty reason removes the full
-// impact. resolve also removes each impact with no reason left. An entry with
-// no impact left gets the status False and the message Resolved.
+// resolve removes reason from the impact on the selected entity, in each open
+// entry of spec except the entry of type skip. An empty reason removes the
+// full impact. resolve also removes each impact with no reason left. An entry
+// whose last failure is resolved keeps that impact as it was, with its entity,
+// its reasons and its recovery ladder: it gets only the status False and the
+// message Resolved. A resolved entry does not change. A move of the reason to
+// the entry of type skip, after a change of the severity, keeps no impact.
 func resolve(spec *v1alpha1.IncidentSpec, selector v1alpha1.EntitySelector, reason string, skip v1alpha1.IncidentType) {
 	for i := range spec.Incidents {
 		entry := &spec.Incidents[i]
-		if entry.Type == skip {
+		if entry.Type == skip || entry.Status == metav1.ConditionFalse {
 			continue
 		}
 
-		removed := false
-		kept := entry.Impact[:0]
-
-		for _, impact := range entry.Impact {
-			if impact.Selector == selector {
-				if reason == "" {
-					removed = true
-					continue
-				}
-
-				if j := slices.Index(impact.Reasons, reason); j >= 0 {
-					impact.Reasons = slices.Delete(impact.Reasons, j, j+1)
-					removed = true
-
-					if len(impact.Reasons) == 0 {
-						continue
-					}
-				}
-			}
-
-			kept = append(kept, impact)
+		last := entry.DeepCopy().Impact
+		if !removeReason(entry, selector, reason) || len(entry.Impact) > 0 {
+			continue
 		}
 
-		entry.Impact = kept
+		if skip == "" {
+			entry.Impact = last
+		}
 
-		if removed && len(entry.Impact) == 0 {
-			entry.Status = metav1.ConditionFalse
-			entry.Message = "Resolved"
+		entry.Status = metav1.ConditionFalse
+		entry.Message = "Resolved"
+	}
+}
+
+// removeReason removes reason from the impact of entry on the selected entity,
+// and each impact with no reason left. An empty reason removes the full
+// impact. It reports whether it removed a reason or an impact.
+func removeReason(entry *v1alpha1.IncidentEntry, selector v1alpha1.EntitySelector, reason string) bool {
+	removed := false
+	kept := entry.Impact[:0]
+
+	for _, impact := range entry.Impact {
+		if impact.Selector == selector {
+			if reason == "" {
+				removed = true
+				continue
+			}
+
+			if j := slices.Index(impact.Reasons, reason); j >= 0 {
+				impact.Reasons = slices.Delete(impact.Reasons, j, j+1)
+				removed = true
+
+				if len(impact.Reasons) == 0 {
+					continue
+				}
+			}
+		}
+
+		kept = append(kept, impact)
+	}
+
+	entry.Impact = kept
+
+	return removed
+}
+
+// stampTransitions sets the lastTransitionTime of each entry of after whose
+// status changed: the entry of its type in before has another status, or
+// before has no such entry. The other entries keep their time.
+func stampTransitions(before, after *v1alpha1.IncidentSpec, now metav1.Time) {
+	for i := range after.Incidents {
+		entry := &after.Incidents[i]
+
+		previous := slices.IndexFunc(before.Incidents, func(e v1alpha1.IncidentEntry) bool {
+			return e.Type == entry.Type
+		})
+		if previous < 0 || before.Incidents[previous].Status != entry.Status {
+			entry.LastTransitionTime = now.DeepCopy()
 		}
 	}
 }

@@ -99,10 +99,14 @@ func NewPrimaryInterceptor(method string, nodesOf grpcauth.NodesOf, limits Prima
 		c = clock.RealClock{}
 	}
 
+	RegisterMetrics()
+
 	tiers := map[tier]tierLimits{
-		criticalTier: {buckets: newBuckets(perSecond(limits.PerMinute), limits.Burst), requests: "request",
+		criticalTier: {buckets: newBuckets(perSecond(limits.PerMinute), limits.Burst,
+			bucketCount.WithLabelValues(limitPrimary, string(criticalTier))), requests: "request",
 			perMinute: limits.PerMinute, burst: limits.Burst},
-		infoTier: {buckets: newBuckets(perSecond(limits.InfoPerMinute), limits.InfoBurst), requests: "INFO request",
+		infoTier: {buckets: newBuckets(perSecond(limits.InfoPerMinute), limits.InfoBurst,
+			bucketCount.WithLabelValues(limitPrimary, string(infoTier))), requests: "INFO request",
 			perMinute: limits.InfoPerMinute, burst: limits.InfoBurst},
 	}
 
@@ -127,8 +131,12 @@ func NewPrimaryInterceptor(method string, nodesOf grpcauth.NodesOf, limits Prima
 			keys = nodes
 		}
 
-		t := tiers[tierOf(req)]
+		tierName := tierOf(req)
+
+		t := tiers[tierName]
 		if _, node, wait, ok := t.buckets.reserve(c.Now(), keys); !ok {
+			refusals.WithLabelValues(limitPrimary, string(tierName)).Inc()
+
 			return nil, status.Errorf(codes.ResourceExhausted, "the node %s has no %s left: the primary limit is %g "+
 				"%ss a minute with a burst of %d; try again in %s", node, t.requests, t.perMinute, t.requests, t.burst,
 				wait.Round(time.Second))

@@ -108,6 +108,7 @@ func Compile[T Entry](ruleSets []T) (*Evaluator[T], error) {
 		}
 
 		evaluator.ruleSets = append(evaluator.ruleSets, compiled)
+		evaluationErrors.WithLabelValues(compiled.name)
 	}
 
 	if err := errors.Join(errs...); err != nil {
@@ -228,7 +229,9 @@ func (e *Evaluator[T]) First(inputs []Input, keep func(T) bool) (winner T, index
 		for i, input := range inputs {
 			isMatch, matchErr := ruleSet.matches(input)
 			if matchErr != nil {
+				evaluationErrors.WithLabelValues(ruleSet.name).Inc()
 				errs = append(errs, &EvaluationError{RuleSet: ruleSet.name, Err: matchErr})
+
 				continue
 			}
 
@@ -256,6 +259,7 @@ func (e *Evaluator[T]) Matching(input Input, keep func(T) bool) (matched, failed
 
 		switch {
 		case matchErr != nil:
+			evaluationErrors.WithLabelValues(ruleSet.name).Inc()
 			failed = append(failed, ruleSet.entry)
 			errs = append(errs, &EvaluationError{RuleSet: ruleSet.name, Err: matchErr})
 		case isMatch:

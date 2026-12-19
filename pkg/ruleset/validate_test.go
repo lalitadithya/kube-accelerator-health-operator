@@ -117,15 +117,10 @@ var _ = g.Describe("The API server, for the rules of the PipelinePolicies", func
 				section("drain", false, "policies", []any{evictAll})...)},
 			[]string{"spec.rules[0].drain: Invalid value: an enabled drain sets policies, and a disabled drain sets " +
 				"no other field"}),
-		g.Entry("an enabled revalidation with no test",
-			[]map[string]any{policyRule("no-tests", allOf(nodeRule("true")), section("revalidation", true)...)},
-			[]string{"spec.rules[0].revalidation: Invalid value: an enabled revalidation names at least one test, " +
-				"and a disabled revalidation names none"}),
 		g.Entry("a disabled revalidation with a test",
 			[]map[string]any{policyRule("both-fields", allOf(nodeRule("true")),
 				section("revalidation", false, "tests", []any{dcgmDiagTest})...)},
-			[]string{"spec.rules[0].revalidation: Invalid value: an enabled revalidation names at least one test, " +
-				"and a disabled revalidation names none"}),
+			[]string{"spec.rules[0].revalidation: Invalid value: a disabled revalidation names no test"}),
 		// Only the drain stage moves the pods of the node.
 		g.Entry("a quarantine taint with the effect NoExecute",
 			[]map[string]any{policyRule("no-execute", allOf(nodeRule("true")), section("quarantine", true, "taint",
@@ -192,6 +187,9 @@ var _ = g.Describe("The API server, for the rules of the PipelinePolicies", func
 			policyRule("hold", allOf(incidentRule("true")), section("drain", false)...)),
 		g.Entry("a rule with the section of each stage", policyRule("every-section", incidentAndNode,
 			everySection...)),
+		// An enabled revalidation with no test passes the node with no validation.
+		g.Entry("an enabled revalidation with no test",
+			policyRule("no-tests", allOf(nodeRule("true")), section("revalidation", true)...)),
 	)
 
 	// NVSentinel: commons/pkg/ruleset/validate_test.go: TestValidate_AcceptedRuleSet_KeepsDecodedFields

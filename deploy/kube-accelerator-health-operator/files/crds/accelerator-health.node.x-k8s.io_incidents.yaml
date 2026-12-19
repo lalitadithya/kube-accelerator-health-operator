@@ -35,8 +35,8 @@ spec:
           Incident from the Node. Each then removes its finalizer. The garbage
           collector then deletes the requests of the Incident. The TTL controller
           deletes an Incident whose Node is gone or replaced. It also deletes a
-          resolved Incident whose node no quarantine holds, and an Incident that is
-          older than the TTL.
+          resolved Incident whose quarantine was released or Skipped, and an
+          Incident that is older than the TTL.
         properties:
           apiVersion:
             description: |-
@@ -127,6 +127,16 @@ spec:
                         - selector
                         type: object
                       type: array
+                    lastTransitionTime:
+                      description: |-
+                        LastTransitionTime is the last time that the status changed, as in a
+                        condition. The incident service sets it only when it changes the
+                        status: when the failure opens, and when it is resolved. Thus it gives
+                        the age of an open failure. The rules of the policies do not read it: a
+                        pass runs after a change, not at a time, so a rule on the time would not
+                        run again when the time passes.
+                      format: date-time
+                      type: string
                     message:
                       description: Message is a human-readable description of the
                         failure.
@@ -134,7 +144,9 @@ spec:
                     status:
                       description: |-
                         Status is True while the failure is open, False after it is resolved,
-                        and Unknown when its state is not known.
+                        and Unknown when its state is not known. A resolved entry keeps the
+                        impact of its last failure: the entity, the reasons and the recovery
+                        ladder.
                       enum:
                       - "True"
                       - "False"
@@ -274,7 +286,7 @@ spec:
                     description: |-
                       RuleSet is the rule of the PipelinePolicies whose drain section decided
                       the drain: the name of the policy and of the rule, such as
-                      gpu-nodes/default. It is empty when no rule matched.
+                      gpu-nodes/default.
                     type: string
                   startTime:
                     description: |-
@@ -366,8 +378,7 @@ spec:
                   observedGeneration:
                     description: |-
                       ObservedGeneration is the generation of the Incident when the stage
-                      decided the remediation. After a stop with no rule set, the stage
-                      decides again only for a newer generation of the Incident.
+                      decided the remediation. A later generation keeps the decision.
                     format: int64
                     type: integer
                   request:
@@ -378,7 +389,7 @@ spec:
                     description: |-
                       RuleSet is the rule of the PipelinePolicies whose remediation section
                       decided the remediation: the name of the policy and of the rule, such
-                      as gpu-nodes/default. It is empty when no rule matched.
+                      as gpu-nodes/default.
                     type: string
                   startTime:
                     description: |-
@@ -420,15 +431,15 @@ spec:
                   request:
                     description: |-
                       Request is the name of the ValidationRequest of the revalidation. It is
-                      empty when the node gets no validation.
+                      empty when the rule names no test: the node passes with no validation.
                     type: string
                   ruleSet:
                     description: |-
                       RuleSet is the rule of the PipelinePolicies whose revalidation section
                       decided the tests: the name of the policy and of the rule, such as
                       gpu-nodes/default. It is the rule with the highest priority that
-                      matched an open failure while the quarantine held the node. Its
-                      decision stays after its failures are resolved.
+                      matches a failure of the spec after the resolution, a resolved failure
+                      too.
                     type: string
                   startTime:
                     description: |-
@@ -439,9 +450,8 @@ spec:
                   tests:
                     description: |-
                       Tests are the ValidationTests of the revalidation: the tests of the
-                      revalidation section of the rule. They are empty when the section has
-                      `enabled: false`. They replace the validation annotation of the Node in
-                      NVSentinel.
+                      revalidation section of the rule. They are empty when the rule names no
+                      test. They replace the validation annotation of the Node in NVSentinel.
                     items:
                       type: string
                     maxItems: 16

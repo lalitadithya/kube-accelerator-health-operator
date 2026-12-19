@@ -209,27 +209,28 @@ func ruleOf[S any](e entry, stage Stage[S]) Rule[S] {
 
 // MatchingPolicies returns the names of the policies, in the order of their names, that have a rule that can select
 // the failure: a rule of any stage whose Incident conditions match it. The caller has no Node, so each Node condition
-// counts as a match. A rule that fails to evaluate for the failure also counts as a match: it can match the failures
-// of an Incident. err tells of such a rule. The incident service reads it before it writes a failure.
+// counts as a match: the incident service reads no Node. A rule that fails to evaluate for the failure is not a match:
+// err then joins an [*ruleset.EvaluationError] for each such rule, with the name of the rule. The incident service
+// reads it before it writes a failure, and writes nothing on an error.
 func MatchingPolicies(p *Policies, failure *v1alpha1.IncidentEntry) ([]string, error) {
-	matched, failed, err := p.evaluator.Matching(ruleset.Input{Entry: failure, AnyNode: true}, nil)
+	matched, _, err := p.evaluator.Matching(ruleset.Input{Entry: failure, AnyNode: true}, nil)
 
-	return policyNames(append(matched, failed...)), err
+	return policyNames(matched), err
 }
 
 // AggregatePolicies returns the names of the policies, in their order, with a rule that can need more than one
 // incident of a failure. Such a rule (celrule.ReadsAggregate) can count the impacts. The rule must also match an open
 // failure of the type when it reads only the type and the status. Each Node condition counts as a match. A rule that
-// fails to evaluate counts as a match too, and err tells of it. The incident service keeps each incident of such a
-// type: a drop could stop a later match of the rule.
+// fails to evaluate is not a match, and err tells of it. The incident service keeps each incident of such a type: a
+// drop could stop a later match of the rule.
 func AggregatePolicies(p *Policies, incidentType v1alpha1.IncidentType) ([]string, error) {
 	input := ruleset.Input{Entry: &v1alpha1.IncidentEntry{Type: incidentType, Status: metav1.ConditionTrue},
 		AnyNode: true, TypeOnly: true}
 	aggregate := func(e entry) bool { return p.evaluator.Reading(e.name) == celrule.ReadsAggregate }
 
-	matched, failed, err := p.evaluator.Matching(input, aggregate)
+	matched, _, err := p.evaluator.Matching(input, aggregate)
 
-	return policyNames(append(matched, failed...)), err
+	return policyNames(matched), err
 }
 
 // policyNames returns the names of the policies of the rules, once each, in the order of the names.
@@ -256,6 +257,19 @@ func OpenFailures(incident *v1alpha1.Incident) []*v1alpha1.IncidentEntry {
 		if incident.Spec.Incidents[i].Status == metav1.ConditionTrue {
 			failures = append(failures, &incident.Spec.Incidents[i])
 		}
+	}
+
+	return failures
+}
+
+// AllFailures returns each failure of incident, open or resolved, in the order of the Incident. A resolved failure
+// keeps the impact of its last failure. After the resolution, the rules of the stages read them: the rule that decides
+// for the resolved failures tells whether a stage is on (see the reason Skipped), and decides the validation.
+func AllFailures(incident *v1alpha1.Incident) []*v1alpha1.IncidentEntry {
+	failures := make([]*v1alpha1.IncidentEntry, 0, len(incident.Spec.Incidents))
+
+	for i := range incident.Spec.Incidents {
+		failures = append(failures, &incident.Spec.Incidents[i])
 	}
 
 	return failures

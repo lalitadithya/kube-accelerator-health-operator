@@ -32,27 +32,28 @@ var _ = Describe("A rule that stops the remediation", Ordered, func() {
 	})
 
 	// NVSentinel: fault_remediation_rule_sets_test.go: TestFaultRemediationStopRuleSet: a matched node gets no CR and reads remediation-stopped
-	It("quarantines and drains a node that the rule matches, but creates no RemediationRequest", func(ctx SpecContext) {
-		f.Report(ctx, framework.NewIncident(node))
-		waitForQuarantine(ctx, node)
-		f.WaitForCondition(ctx, node, v1alpha1.ConditionDrained, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+	// The pipeline stops at the remediation: the stage writes no condition Remediated and no remediation section. The
+	// stop on the health event and the state label `remediation-stopped` of NVSentinel have no replacement.
+	It("quarantines and drains a node that the rule matches, but writes nothing and creates no RemediationRequest",
+		func(ctx SpecContext) {
+			f.Report(ctx, framework.NewIncident(node))
+			waitForQuarantine(ctx, node)
+			f.WaitForCondition(ctx, node, v1alpha1.ConditionDrained, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
 
-		// The condition Remediated and the remediation section name the rule. They replace the stop on the health
-		// event, and the state label `remediation-stopped` of NVSentinel.
-		condition := f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionFalse,
-			v1alpha1.ReasonStopped)
-		Expect(condition.Message).To(ContainSubstring(stopRuleSet))
-		expectRemediation(ctx, node, v1alpha1.RemediationStatus{RuleSet: stopRuleSet})
+			consistentlyRemediationRequests(ctx, node)
 
-		consistentlyRemediationRequests(ctx, node)
+			err := f.Client.Get(ctx, types.NamespacedName{Name: framework.RemediationRequestName(node, 1)},
+				&v1alpha1.RemediationRequest{})
+			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "a stopped remediation must not create a RemediationRequest")
 
-		err := f.Client.Get(ctx, types.NamespacedName{Name: framework.RemediationRequestName(node, 1)},
-			&v1alpha1.RemediationRequest{})
-		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "a stopped remediation must not create a RemediationRequest")
+			incident, err := f.GetIncident(ctx, node)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(f.Condition(ctx, node, v1alpha1.ConditionRemediated)).To(BeNil(),
+				"a stopped remediation writes no condition")
+			Expect(incident.Status.Remediation).To(BeNil(), "a stopped remediation writes no section")
 
-		n, err := f.GetNode(ctx, node)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(n.Spec.Unschedulable).To(BeTrue(), "a node with a stopped remediation stays cordoned")
-		Expect(f.Condition(ctx, node, v1alpha1.ConditionRemediated)).To(HaveField("Reason", v1alpha1.ReasonStopped))
-	})
+			n, err := f.GetNode(ctx, node)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(n.Spec.Unschedulable).To(BeTrue(), "a node with a stopped remediation stays cordoned")
+		})
 })

@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // rule is a rule of the package that deletes an Incident. Its value is the reason of the delete in the log.
@@ -83,6 +84,10 @@ func (d decision) firstMatch(incident *v1alpha1.Incident, now time.Time) rule {
 // matches reports whether the rule candidate matches the Incident at now, with the Node of the decision. An Incident
 // with no node UID never matches rule 2. Rule 3 waits for no idle time: when a quarantine starts after the decision,
 // the finalizer of the quarantine stage lifts it at the delete.
+//
+// Rule 3 is the only rule that reads a stage. It acts only when the condition Quarantined has the generation of the
+// Incident: the quarantine stage decided on the current spec. Rules 1, 2 and 4 read no condition. So they also delete
+// an Incident whose quarantine stage cannot act, such as the Incident of a gone Node.
 func (d decision) matches(candidate rule, incident *v1alpha1.Incident, now time.Time) bool {
 	switch candidate {
 	case nodeGone:
@@ -90,7 +95,9 @@ func (d decision) matches(candidate rule, incident *v1alpha1.Incident, now time.
 	case nodeReplaced:
 		return d.nodeUID != "" && incident.Spec.NodeUID != "" && incident.Spec.NodeUID != d.nodeUID
 	case released:
-		return v1alpha1.IncidentResolved(&incident.Spec) && !v1alpha1.QuarantineHolds(incident.Status.Conditions)
+		return v1alpha1.IncidentResolved(&incident.Spec) &&
+			stage.CaughtUp(incident, v1alpha1.ConditionQuarantined) &&
+			!v1alpha1.QuarantineHolds(incident.Status.Conditions)
 	case expired:
 		return !now.Before(d.expiry)
 	case noRule:

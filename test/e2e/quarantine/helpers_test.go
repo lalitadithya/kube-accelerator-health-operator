@@ -102,6 +102,27 @@ func expectQuarantined(ctx context.Context, g Gomega, node string) {
 		HaveField("Value", basicMatchTaint.Value), HaveField("Effect", basicMatchTaint.Effect))))
 }
 
+// waitForPause waits until the end of the failures pauses the quarantine of the node. The policies of the suite have
+// only quarantine sections, so the pipeline stops at the drain: no release comes, and the quarantine holds the node.
+func waitForPause(ctx context.Context, node string) {
+	GinkgoHelper()
+
+	f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionFalse, v1alpha1.ReasonPaused)
+
+	incident, err := f.GetIncident(ctx, node)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(v1alpha1.QuarantineHolds(incident.Status.Conditions)).To(BeTrue(), "no quarantine holds the node %s", node)
+}
+
+// liftAfterPause waits until the end of the failures pauses the quarantine of the node (see waitForPause). Then it
+// deletes the Incident, which lifts the quarantine as a release does, and waits until the Incident is gone.
+func liftAfterPause(ctx context.Context, node string) {
+	GinkgoHelper()
+
+	waitForPause(ctx, node)
+	Expect(f.DeleteAndWait(ctx, &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node}})).To(Succeed())
+}
+
 // expectNotQuarantined checks that no quarantine holds the node, and that the node has no cordon and no taint of
 // basicMatchPolicy. It ports AssertNodeNeverQuarantined of NVSentinel for one check.
 func expectNotQuarantined(ctx context.Context, g Gomega, node string) {

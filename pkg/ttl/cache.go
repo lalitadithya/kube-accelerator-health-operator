@@ -29,15 +29,17 @@ func CacheOptions() cache.Options {
 
 // cachedIncident returns the part of incident that the controller reads. Each cache keeps the part of
 // stage.CachedIncident. Rule 2 also reads the node UID of the spec, rule 3 the status of each failure, and rule 4 the
-// creation time. The cache drops the labels, the annotations, the finalizers, the other
-// fields of the failures, and the sections of the status.
+// creation time. The collector of the state of the Incidents also reads the type and the time of each failure. The
+// cache drops the labels, the annotations, the finalizers, the other fields of the failures, and the sections of the
+// status.
 func cachedIncident(incident *v1alpha1.Incident) *v1alpha1.Incident {
 	kept := stage.CachedIncident(incident)
 	kept.CreationTimestamp = incident.CreationTimestamp
 	kept.Spec.NodeUID = incident.Spec.NodeUID
 
 	for _, entry := range incident.Spec.Incidents {
-		kept.Spec.Incidents = append(kept.Spec.Incidents, v1alpha1.IncidentEntry{Status: entry.Status})
+		kept.Spec.Incidents = append(kept.Spec.Incidents, v1alpha1.IncidentEntry{Type: entry.Type,
+			Status: entry.Status, LastTransitionTime: entry.LastTransitionTime})
 	}
 
 	return kept

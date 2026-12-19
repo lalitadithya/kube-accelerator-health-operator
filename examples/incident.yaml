@@ -18,10 +18,19 @@ spec:
         action: REBOOT
       reasons:
       - DeviceFellOffBus
-  # A failure that the reporter resolved: its status is False.
+  # A failure that the reporter resolved: its status is False. It keeps the impact of its last failure.
   - type: NodeDegraded
     status: "False"
     message: Resolved
+    impact:
+    - selector:
+        kind: Node
+        match: gpu-node-17
+      recoveryLadder:
+      - scope: NODE
+        action: REBOOT
+      reasons:
+      - GpuThermalWatch
 status:
   conditions:
   - type: Quarantined

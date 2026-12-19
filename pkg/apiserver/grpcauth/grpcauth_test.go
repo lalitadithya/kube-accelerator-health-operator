@@ -23,6 +23,8 @@ import (
 	"k8s.io/client-go/rest"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcserver"
 )
 
 // audience is the audience of the validators of the specs.
@@ -391,10 +393,15 @@ var _ = Describe("The interceptor of the gRPC server", func() {
 
 			var caller *Caller
 
-			reply, err := NewUnaryServerInterceptor(validator, allowlist)(withToken(ctx, "Bearer "+token), "request",
-				&grpc.UnaryServerInfo{}, handle(&caller))
+			// The record of the call gets the caller, for the log line of the call.
+			record := &grpcserver.CallRecord{}
+			callCtx := grpcserver.ContextWithCallRecord(withToken(ctx, "Bearer "+token), record)
+
+			reply, err := NewUnaryServerInterceptor(validator, allowlist)(callCtx, "request", &grpc.UnaryServerInfo{},
+				handle(&caller))
 			Expect(err).NotTo(HaveOccurred())
 			Expect(reply).To(Equal("handled"))
+			Expect(record.Caller).To(Equal("system:serviceaccount:default:" + account.Name))
 
 			Expect(caller.Username).To(Equal("system:serviceaccount:default:" + account.Name))
 			Expect(caller.Namespace).To(Equal(metav1.NamespaceDefault))

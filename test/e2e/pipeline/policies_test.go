@@ -25,6 +25,7 @@ const (
 	allModesRule         = "all-modes"
 	failedNodesRule      = "failed-nodes"
 	postRebootValidation = "post-reboot-validation"
+	releaseRule          = "release"
 )
 
 // The prefixes of the names of the namespaces of the pods of the tests, one for each mode of nd-all-modes.yaml of
@@ -64,12 +65,13 @@ func defaultPolicies() []client.Object {
 }
 
 // pipelinePolicy returns the PipelinePolicy of the suite, with the quarantine rule, and the rules of the drain, of the
-// remediation and of the revalidation.
+// remediation and of the revalidation. For equal priorities, the first rule wins: postRebootRevalidation comes before
+// releaseRevalidation.
 func pipelinePolicy(quarantine v1alpha1.PipelineRule) *v1alpha1.PipelinePolicy {
 	return &v1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: policyName},
 		Spec: v1alpha1.PipelinePolicySpec{Rules: []v1alpha1.PipelineRule{
-			quarantine, allModesDrain(), failedNodesRemediation(), postRebootRevalidation(),
+			quarantine, allModesDrain(), failedNodesRemediation(), postRebootRevalidation(), releaseRevalidation(),
 		}},
 	}
 }
@@ -129,8 +131,7 @@ func failedNodesRemediation() v1alpha1.PipelineRule {
 }
 
 // postRebootRevalidation is the validation rule set of basic-matching-configmap.yaml: a node that a failure reboots
-// passes dcgmDiagTest. The failures of the other recovery actions match no revalidation section, so their nodes get no
-// validation.
+// passes dcgmDiagTest. The failures of the other recovery actions get the rule releaseRevalidation.
 func postRebootRevalidation() v1alpha1.PipelineRule {
 	return v1alpha1.PipelineRule{
 		Name: postRebootValidation,
@@ -140,6 +141,17 @@ func postRebootRevalidation() v1alpha1.PipelineRule {
 			Enabled: true,
 			Tests:   []v1alpha1.ValidationTestReference{{Name: dcgmDiagTest}},
 		},
+	}
+}
+
+// releaseRevalidation turns the revalidation on with no test for each failure. After a remediation that succeeded, the
+// node passes at once, as the node of a failure with no validation rule set of NVSentinel. After a remediation that
+// failed, the quarantine holds the node.
+func releaseRevalidation() v1alpha1.PipelineRule {
+	return v1alpha1.PipelineRule{
+		Name:         releaseRule,
+		Match:        incidentMatch(failedTypes),
+		Revalidation: &v1alpha1.RevalidationSection{Enabled: true},
 	}
 }
 

@@ -117,9 +117,10 @@ func newReconciler(policies *pipelinepolicy.Policies) *Reconciler {
 	return NewReconciler(cached, policies, requests.NewClient(cached, env.Client, env.Scheme), env.Client)
 }
 
-// revalidating returns a reconciler with no rule: the specs record the decision of the tests that the stage kept.
-func revalidating(ctx context.Context) *Reconciler {
-	return newReconciler(loadTests(ctx))
+// revalidating returns a reconciler whose one rule turns the revalidation on for every failure, with tests. A rule
+// with no test passes the node with no validation.
+func revalidating(ctx context.Context, tests ...string) *Reconciler {
+	return newReconciler(loadTests(ctx, testsRule("default", incidentMatch("true"), tests...)))
 }
 
 // refusedWritesClient returns a client that reads the cache of the suite, and whose writes the API server refuses. The
@@ -381,28 +382,43 @@ func recordRemediation(ctx context.Context, name, reason string) {
 		RuleSet: "gpu-nodes/default", Action: reboot, Request: stage.RequestName(name)}}, remediated)).To(Succeed())
 }
 
-// keptRule is the rule of the decisions that keepTests records.
-const keptRule = "gpu-nodes/default"
+// remediated records the condition Remediated with the generation of the Incident named name, as the remediation
+// stage does for each new generation: its current condition, or Succeeded when it has none. The revalidation stage
+// acts only after this record, and validates only a node whose remediation succeeded.
+func remediated(ctx context.Context, name string) {
+	incident := getIncident(ctx, name)
 
-// keepTests records the decision of the rule keptRule with the tests in the revalidation section, with no condition. A
-// pass of the stage records such a decision while the quarantine holds the node.
-func keepTests(ctx context.Context, name string, tests ...string) {
-	Expect(record(ctx, getIncident(ctx, name), Name, &v1alpha1.IncidentStatus{
-		Revalidation: &v1alpha1.RevalidationStatus{RuleSet: keptRule, Tests: tests}}, metav1.Condition{})).To(Succeed())
+	condition := stage.CurrentCondition(incident, v1alpha1.ConditionRemediated)
+	if condition.Type == "" {
+		condition = v1alpha1.StageCondition(incident, v1alpha1.ConditionRemediated, metav1.ConditionTrue,
+			v1alpha1.ReasonSucceeded, "set by the spec")
+	}
+
+	Expect(record(ctx, incident, remediationStage,
+		&v1alpha1.IncidentStatus{Remediation: incident.Status.Remediation}, condition)).To(Succeed())
 }
 
-// drainedNode creates a Node, and its Incident with entries, quarantined and drained as the whole node, with the tests
-// that the stage kept: the Incident that the revalidation stage validates after its failures.
-func drainedNode(ctx context.Context, entries func(node string) []v1alpha1.IncidentEntry, tests ...string) string {
+// skippedRemediation records the condition Remediated Skipped with the generation of the Incident named name, and no
+// remediation section. The remediation stage does so when the failures were resolved before the remediation started.
+func skippedRemediation(ctx context.Context, name string) {
+	incident := getIncident(ctx, name)
+	Expect(record(ctx, incident, remediationStage, &v1alpha1.IncidentStatus{},
+		v1alpha1.StageCondition(incident, v1alpha1.ConditionRemediated, metav1.ConditionFalse, v1alpha1.ReasonSkipped,
+			"set by the spec"))).To(Succeed())
+}
+
+// keptRule is the rule of the revalidation sections that the specs record.
+const keptRule = "gpu-nodes/default"
+
+// drainedNode creates a Node, and its Incident with entries, quarantined and drained as the whole node. The Incident
+// has the condition Remediated of the generation. The revalidation stage validates it after its failures.
+func drainedNode(ctx context.Context, entries func(node string) []v1alpha1.IncidentEntry) string {
 	name := uniqueName("node")
 	createNode(ctx, name, nil)
 	createIncident(ctx, name, entries(name)...)
 	quarantine(ctx, name)
 	drain(ctx, name)
-
-	if len(tests) > 0 {
-		keepTests(ctx, name, tests...)
-	}
+	remediated(ctx, name)
 
 	return name
 }
@@ -549,12 +565,10 @@ func setValidationPhase(ctx context.Context, name string, phase v1alpha1.Validat
 }
 
 // decideOnce runs the pass that decides the validation of the resolved Incident named name, and returns the decision.
-// The pass records the revalidation section: the name of the request, the kept rule and tests, and the time and the
-// generation of the decision. It changes no condition and no ValidationRequest: the next pass creates the request.
+// The pass records the revalidation section: the name of the request, the rule and its tests, and the time and the
+// generation of the decision. It records the condition Revalidated InProgress in the same write. It creates no
+// ValidationRequest: the next pass creates the request.
 func decideOnce(ctx context.Context, r *Reconciler, name string) *v1alpha1.RevalidationStatus {
-	before := getIncident(ctx, name)
-	Expect(before.Status.Revalidation).NotTo(BeNil(), "the decision needs kept tests")
-
 	existing := validationRequestsOf(ctx, name)
 	start := time.Now().Truncate(time.Second) // the status keeps whole seconds
 
@@ -564,13 +578,14 @@ func decideOnce(ctx context.Context, r *Reconciler, name string) *v1alpha1.Reval
 	decision := incident.Status.Revalidation
 	Expect(decision).NotTo(BeNil())
 	Expect(decision.Request).To(Equal(stage.RequestName(name)))
-	Expect(decision.RuleSet).To(Equal(before.Status.Revalidation.RuleSet))
-	Expect(decision.Tests).To(Equal(before.Status.Revalidation.Tests))
+	Expect(decision.RuleSet).NotTo(BeEmpty())
+	Expect(decision.Tests).NotTo(BeEmpty())
 	Expect(decision.StartTime).NotTo(BeNil())
 	Expect(decision.StartTime.Time).To(And(BeTemporally(">=", start), BeTemporally("<=", time.Now())))
 	Expect(decision.ObservedGeneration).To(Equal(incident.Generation))
-	Expect(conditionOf(incident, v1alpha1.ConditionRevalidated)).To(Equal(conditionOf(before,
-		v1alpha1.ConditionRevalidated)), "the decision changes no condition")
+	Expect(conditionOf(incident, v1alpha1.ConditionRevalidated)).To(And(beCondition(metav1.ConditionFalse,
+		v1alpha1.ReasonInProgress, "Waiting for the ValidationRequest "+decision.Request),
+		HaveField("ObservedGeneration", incident.Generation)), "the decision records InProgress")
 	Expect(validationRequestsOf(ctx, name)).To(Equal(existing), "the decision changes no ValidationRequest")
 
 	return decision

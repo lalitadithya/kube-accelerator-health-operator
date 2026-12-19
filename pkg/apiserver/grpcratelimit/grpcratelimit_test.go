@@ -10,6 +10,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"k8s.io/component-base/metrics"
+	"k8s.io/component-base/metrics/testutil"
 	clocktesting "k8s.io/utils/clock/testing"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
@@ -39,6 +41,16 @@ func batch(statuses ...incidentv1.IncidentStatus) *incidentv1.Incidents {
 	}
 
 	return incidents
+}
+
+// counter returns the value of a counter of the package.
+func counter(c metrics.CounterMetric) float64 {
+	GinkgoHelper()
+
+	value, err := testutil.GetCounterMetricValue(c)
+	Expect(err).NotTo(HaveOccurred())
+
+	return value
 }
 
 // nodeLocal is a caller of the token of a pod on node-a.
@@ -267,17 +279,47 @@ var _ = Describe("The interceptor of the secondary limits", func() {
 		Expect(ReservationsFromContext(context.Background())).To(BeNil())
 	})
 
-	It("drops the buckets with no use for the time that fills them", func() {
-		b := newBuckets(DefaultSecondaryLimits.limit(), DefaultSecondaryLimits.Changes)
+	It("drops the buckets with no use for the time that fills them, and gives their number to the gauge", func() {
+		RegisterMetrics()
+
+		size := bucketCount.WithLabelValues("spec", "")
+		b := newBuckets(DefaultSecondaryLimits.limit(), DefaultSecondaryLimits.Changes, size)
 		start := time.Now()
 
 		_, _, _, ok := b.reserve(start, []string{"node-a/Node/node-a", "node-b/Node/node-b"})
 		Expect(ok).To(BeTrue())
 		Expect(b.entries).To(HaveLen(2))
+		Expect(testutil.GetGaugeMetricValue(size)).To(Equal(2.0))
 
 		// 2 changes in 5 minutes fill a burst of 2 in 5 minutes.
 		_, _, _, ok = b.reserve(start.Add(5*time.Minute), []string{"node-c/Node/node-c"})
 		Expect(ok).To(BeTrue())
 		Expect(b.entries).To(HaveLen(1))
+		Expect(testutil.GetGaugeMetricValue(size)).To(Equal(1.0))
+	})
+
+	It("count the refusals of each limit and tier", func() {
+		RegisterMetrics()
+
+		primary := NewPrimaryInterceptor(reportMethod, keysOf, DefaultPrimaryLimits, clock)
+		secondary := NewSecondaryInterceptor(reportMethod, keysOf, DefaultSecondaryLimits, clock)
+		critical, info, impact := refusals.WithLabelValues(limitPrimary, "critical"),
+			refusals.WithLabelValues(limitPrimary, "info"), refusals.WithLabelValues(limitSecondary, "")
+		before := []float64{counter(critical), counter(info), counter(impact)}
+
+		for range 3 {
+			_ = call(primary, nodeLocal, batch(incidentv1.IncidentStatus_CRITICAL), &calls, nil)
+		}
+
+		for range 5 {
+			_ = call(primary, nodeLocal, batch(incidentv1.IncidentStatus_INFO), &calls, nil)
+		}
+
+		for range 3 {
+			_ = call(secondary, nodeLocal, []string{"node-a/Node/node-a"}, &calls, commit("node-a/Node/node-a"))
+		}
+
+		Expect([]float64{counter(critical), counter(info), counter(impact)}).To(Equal([]float64{before[0] + 1,
+			before[1] + 1, before[2] + 1}))
 	})
 })

@@ -130,7 +130,8 @@ var _ = Describe("Rule 2 of the TTL controller: a new Node with the same name", 
 
 var _ = Describe("Rule 3 of the TTL controller: the failures are resolved, and no quarantine holds the node", func() {
 	// The finalizer of the quarantine stage lifts a quarantine that holds at the delete, so rule 3 waits for no idle
-	// time.
+	// time. Rule 3 reads the condition Quarantined only when it has the generation of the Incident: the quarantine
+	// stage decided on the current spec.
 	DescribeTable("deletes the Incident at once",
 		func(ctx SpecContext, status metav1.ConditionStatus, reason string) {
 			name := uniqueName("resolved")
@@ -144,13 +145,31 @@ var _ = Describe("Rule 3 of the TTL controller: the failures are resolved, and n
 			Expect(pass(ctx, newReconciler(cached, clockAt(ctx, name, 0)), name)).To(Equal(reconcile.Result{}))
 			Expect(gone(ctx, name)).To(BeTrue())
 		},
-		Entry("when no quarantine held the node", metav1.ConditionStatus(""), ""),
 		// NVSentinel: janitor/pkg/ttl/nodehealth_test.go: TestNodeHealthIdle_IdleObject_DeletedAfterTheIdleTime/released
 		// NVSentinel deletes the object after an idle time of 60 minutes.
 		Entry("when the quarantine stage released the node", metav1.ConditionFalse, v1alpha1.ReasonUnquarantined),
-		Entry("when no rule of the PipelinePolicies quarantines the failures", metav1.ConditionFalse,
-			v1alpha1.ReasonStopped),
+		Entry("when the failures were resolved before the quarantine applied", metav1.ConditionFalse,
+			v1alpha1.ReasonSkipped),
 	)
+
+	// Each link of the chain: rule 3 waits until the quarantine stage records the generation of the Incident.
+	It("waits until the condition Quarantined has the generation of the Incident", func(ctx SpecContext) {
+		name := uniqueName("waiting")
+		node := createNode(ctx, name)
+		createIncident(ctx, name, node.UID, openFailure(name))
+		recordQuarantine(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonUnquarantined)
+		setFailures(ctx, name, resolvedFailure())
+		r := newReconciler(cached, clockAt(ctx, name, 0))
+
+		Expect(stage.CaughtUp(getIncident(ctx, name), v1alpha1.ConditionQuarantined)).To(BeFalse())
+		Expect(pass(ctx, r, name)).To(Equal(reconcile.Result{RequeueAfter: maxRequeueInterval}))
+		Expect(gone(ctx, name)).To(BeFalse())
+
+		recordQuarantine(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonUnquarantined)
+
+		Expect(pass(ctx, r, name)).To(Equal(reconcile.Result{}))
+		Expect(gone(ctx, name)).To(BeTrue())
+	})
 
 	DescribeTable("keeps the Incident while the pipeline needs it",
 		func(ctx SpecContext, entry func(string) v1alpha1.IncidentEntry, status metav1.ConditionStatus, reason string) {
@@ -171,13 +190,19 @@ var _ = Describe("Rule 3 of the TTL controller: the failures are resolved, and n
 		// NVSentinel: janitor/pkg/ttl/nodehealth_test.go: TestNodeHealthIdle_EachHold_NeverDeletes/quarantined
 		Entry("an open failure, and a quarantine that holds the node", openFailure, metav1.ConditionTrue,
 			v1alpha1.ReasonSucceeded),
-		Entry("an open failure that no rule quarantines", openFailure, metav1.ConditionFalse, v1alpha1.ReasonStopped),
+		Entry("an open failure after the release of an earlier quarantine", openFailure, metav1.ConditionFalse,
+			v1alpha1.ReasonUnquarantined),
+		// A stage that its policy stops writes nothing. So only rule 4 deletes the Incident.
+		Entry("resolved failures, and no condition Quarantined: the policy stops the quarantine",
+			func(string) v1alpha1.IncidentEntry { return resolvedFailure() }, metav1.ConditionStatus(""), ""),
 		Entry("resolved failures, and a quarantine that waits for the validation of the node",
 			func(string) v1alpha1.IncidentEntry { return resolvedFailure() }, metav1.ConditionFalse,
 			v1alpha1.ReasonPaused),
 		Entry("resolved failures, and a quarantine that holds a node that failed its validation",
 			func(string) v1alpha1.IncidentEntry { return resolvedFailure() }, metav1.ConditionTrue,
 			v1alpha1.ReasonSucceeded),
+		Entry("resolved failures, and no condition Quarantined yet",
+			func(string) v1alpha1.IncidentEntry { return resolvedFailure() }, metav1.ConditionStatus(""), ""),
 	)
 })
 
@@ -223,13 +248,15 @@ var _ = Describe("Rule 4 of the TTL controller: the TTL", func() {
 })
 
 var _ = Describe("The delete of the TTL controller", func() {
-	// The cache has a resolved Incident that rule 3 matches. The read from the API server finds a newer version, so the
-	// pass sends no delete: the event of the newer version queues the next pass.
+	// The cache has a resolved Incident that rule 3 matches, and the API server has a newer version. Step 4 reads
+	// nothing again: the delete has the preconditions of the version that the pass read, and the API server refuses
+	// it. The event of the newer version queues the next pass.
 	DescribeTable("does not delete a version that the cache has and the API server does not",
 		func(ctx SpecContext, write func(ctx context.Context, name string)) {
 			name := uniqueName("stale-cache")
 			node := createNode(ctx, name)
 			createIncident(ctx, name, node.UID, resolvedFailure())
+			recordQuarantine(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonSkipped)
 			lagging := frozenCache(ctx, name)
 			write(ctx, name)
 
@@ -244,7 +271,7 @@ var _ = Describe("The delete of the TTL controller", func() {
 
 			_, err := newReconciler(c, clockAt(ctx, name, 0)).Reconcile(ctx, stage.IncidentRequest(name))
 			Expect(err).NotTo(HaveOccurred())
-			Expect(deletes.Load()).To(BeZero())
+			Expect(deletes.Load()).To(Equal(int32(1)), "one conditional delete")
 			Expect(gone(ctx, name)).To(BeFalse())
 		},
 		Entry("when the incident service opened a failure again", func(ctx context.Context, name string) {
@@ -260,6 +287,7 @@ var _ = Describe("The delete of the TTL controller", func() {
 		name := uniqueName("write-before-delete")
 		node := createNode(ctx, name)
 		createIncident(ctx, name, node.UID, resolvedFailure())
+		recordQuarantine(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonSkipped)
 
 		var wrote atomic.Bool
 
@@ -277,36 +305,13 @@ var _ = Describe("The delete of the TTL controller", func() {
 		Expect(gone(ctx, name)).To(BeFalse())
 	})
 
-	// NVSentinel: janitor/pkg/ttl/nodehealth_test.go: TestNodeHealthIdle_EachHold_NeverDeletes/live read holds with the cached version
-	// After an etcd restore with no --bump-revision, the API server can serve other content with the version of the
-	// cache.
-	It("does not delete when the API server serves other content with the version of the cache", func(ctx SpecContext) {
-		name := uniqueName("restored")
-		node := createNode(ctx, name)
-		createIncident(ctx, name, node.UID, resolvedFailure())
-		live := interceptor.NewClient(env.Client, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch,
-			key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if err := c.Get(ctx, key, obj, opts...); err != nil {
-				return err
-			}
-
-			if incident, ok := obj.(*v1alpha1.Incident); ok {
-				incident.Spec.Incidents = []v1alpha1.IncidentEntry{openFailure(name)}
-			}
-
-			return nil
-		}})
-
-		Expect(pass(ctx, NewReconciler(cached, live, testTTL, clockAt(ctx, name, 0)), name)).
-			To(Equal(reconcile.Result{RequeueAfter: maxRequeueInterval}))
-		Expect(gone(ctx, name)).To(BeFalse())
-	})
-
 	// With the default propagation, the garbage collector deletes the requests that the Incident controls.
 	It("deletes the version that it checked, with the default propagation", func(ctx SpecContext) {
 		name := uniqueName("conditional")
 		node := createNode(ctx, name)
-		incident := createIncident(ctx, name, node.UID, resolvedFailure())
+		createIncident(ctx, name, node.UID, resolvedFailure())
+		recordQuarantine(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonSkipped)
+		incident := getIncident(ctx, name)
 
 		var options client.DeleteOptions
 
