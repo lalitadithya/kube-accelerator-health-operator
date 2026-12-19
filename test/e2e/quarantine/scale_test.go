@@ -17,7 +17,6 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/breaker"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
@@ -50,7 +49,7 @@ func scalePolicy() *v1alpha1.PipelinePolicy {
 var _ = Describe("Quarantine circuit breaker at scale", Ordered, func() {
 	var (
 		policy    = scalePolicy()
-		configMap = controller.ConfigMapName(policy.Name, breakerName)
+		configMap = breaker.ConfigMapName(policy.Name, breakerName)
 
 		// namespace is the namespace of the pods of the scale spec.
 		namespace string
@@ -148,22 +147,27 @@ var _ = Describe("Quarantine circuit breaker at scale", Ordered, func() {
 	})
 
 	// NVSentinel: scale_test.go: TestScaleHealthEvents: Force override also blocked when circuit breaker TRIPPED
-	It("does not quarantine a blocked node for a new report while the breaker is TRIPPED", func(ctx SpecContext) {
-		// The stage has no force override. The spec reports the failure again, from another agent. The change of the
-		// Incident starts a pass, and the TRIPPED breaker stops it.
-		node := blocked[0]
-		f.Report(ctx, framework.NewIncident(node).WithAgent(otherAgent))
+	It("drops a new report of a blocked node while the breaker is TRIPPED, and keeps the node out of quarantine",
+		func(ctx SpecContext) {
+			// The stage has no force override. The spec reports the failure again, from another agent. The
+			// safeguards of the apiserver drop it: the breaker of its only policy is TRIPPED. The apiserver gets
+			// the state from its informer. After a restart, it is ready only with the state, so the drop does not
+			// depend on the time of the watch.
+			Expect(f.RestartControllers(ctx, framework.APIServer)).To(Succeed())
 
-		incident, err := f.GetIncident(ctx, node)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(incident.Spec.Incidents).To(ContainElement(HaveField("Message", ContainSubstring(otherAgent))))
+			node := blocked[0]
+			f.Report(ctx, framework.NewIncident(node).WithAgent(otherAgent))
 
-		Consistently(ctx, func(g Gomega) {
-			expectNotQuarantined(ctx, g, node)
-		}).WithTimeout(framework.NeverTimeout).WithPolling(framework.Interval).Should(Succeed())
+			incident, err := f.GetIncident(ctx, node)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(incident.Spec.Incidents).NotTo(ContainElement(HaveField("Message", ContainSubstring(otherAgent))))
 
-		Expect(breakerState(ctx, configMap)).To(Equal(string(breaker.StateTripped)))
-	})
+			Consistently(ctx, func(g Gomega) {
+				expectNotQuarantined(ctx, g, node)
+			}).WithTimeout(framework.NeverTimeout).WithPolling(framework.Interval).Should(Succeed())
+
+			Expect(breakerState(ctx, configMap)).To(Equal(string(breaker.StateTripped)))
+		})
 
 	// NVSentinel: scale_test.go: TestScaleHealthEvents: Reset circuit breaker and validate blocked nodes are not cordoned
 	It("quarantines the blocked nodes after a reset of the breaker", func(ctx SpecContext) {

@@ -57,6 +57,14 @@ var _ = Describe("The checks of a new IncidentReport", func() {
 		Expect(ValidateIncidentReport(validReport())).To(BeEmpty())
 	})
 
+	It("accept the status INFO and the dry-run flag", func() {
+		report := validReport()
+		report.Spec.Status = v1alpha1.ReportStatusInfo
+		report.Spec.DryRun = true
+
+		Expect(ValidateIncidentReport(report)).To(BeEmpty())
+	})
+
 	It("accept a report with only the agent, the status and the scope of the impact", func() {
 		report := &v1alpha1.IncidentReport{Spec: v1alpha1.IncidentReportSpec{
 			Impact: v1alpha1.ReportImpact{Scope: v1alpha1.ScopeNone},

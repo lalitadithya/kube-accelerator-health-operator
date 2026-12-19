@@ -26,6 +26,14 @@
 //	  "reason": "GpuDoubleBitEccError", "status": "CRITICAL",
 //	  "impact": {"scope": "DEVICE", "componentKind": "GPU", "id": "gpu-1a2b", "node": "accelerator-health-worker2"},
 //	  "recoveryLadder": [{"scope": "DEVICE", "suggestedAction": "COMPONENT_RESET"}]}'
+//
+// The apiserver does not process an incident with the status INFO, or with
+// the dry-run flag: with the history on, it keeps only its report.
+//
+//	kubectl annotate node accelerator-health-worker --overwrite health-check-client/incident='{
+//	  "reason": "GpuTemperatureHigh", "status": "INFO"}'
+//	kubectl annotate node accelerator-health-worker --overwrite health-check-client/incident='{
+//	  "reason": "DeviceFellOffBus", "status": "CRITICAL", "dryRun": true}'
 package main
 
 import (
@@ -224,5 +232,6 @@ func (r *reporter) report(ctx context.Context, obj any) {
 
 	r.reported = value
 
-	klog.InfoS("Reported the incident", "node", r.node, "reason", incident.GetReason(), "status", incident.GetStatus())
+	klog.InfoS("Reported the incident", "node", r.node, "reason", incident.GetReason(), "status", incident.GetStatus(),
+		"dryRun", incident.GetDryRun())
 }

@@ -115,8 +115,7 @@ func withReason(failure *incidentv1.Incident, reason string) *incidentv1.Inciden
 	return failure
 }
 
-// The gRPC API of a whole apiserver in the CRD mode, with the limits of the design: 2 requests a minute for each node,
-// and 2 state changes of each impact in 5 minutes. Each spec reports for new nodes, so the specs do not share limits.
+// The gRPC API of a whole apiserver in the CRD mode, with no rate limits. Each spec reports for new nodes.
 var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 	var full *fullServer
 
@@ -169,6 +168,31 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 			Expect(full.reportAs(ctx, full.reporter, nodeFailure(node.Name))).To(Succeed())
 		})
 
+	// The flags turn off each limit: no interceptor counts the requests, or takes a token.
+	It("has no rate limit when the limits are off: a node sends more than 2 requests in a minute, and an impact "+
+		"changes its state more than 2 times in 5 minutes", func(ctx SpecContext) {
+		node := newNode(ctx)
+		failure := nodeFailure(node.Name)
+		recovered := nodeFailure(node.Name)
+		recovered.Status = incidentv1.IncidentStatus_RESOLVED
+
+		for _, incident := range []*incidentv1.Incident{failure, recovered, failure, recovered, failure} {
+			Expect(full.report(ctx, incident)).To(Succeed())
+		}
+
+		Expect(incidentReasons(ctx, node.Name)).To(ConsistOf("DeviceFellOffBus"))
+	})
+})
+
+// A whole apiserver with the primary limit of the design: 2 requests a minute for each node. The secondary limit is
+// off. Each spec reports for new nodes, so the specs do not share limits.
+var _ = Describe("The primary rate limits of the incident gRPC API of the apiserver", Ordered, func() {
+	var full *fullServer
+
+	BeforeAll(func(ctx SpecContext) {
+		full = startFullServer(ctx, apiservertesting.Options{}, "--grpc-primary-rate-limit-enabled=true")
+	})
+
 	It("refuses the third request of a node in a minute with ResourceExhausted, and writes nothing of it",
 		func(ctx SpecContext) {
 			node := newNode(ctx)
@@ -178,6 +202,22 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 			Expect(full.report(ctx, withReason(nodeFailure(node.Name), "NvLinkDown"))).
 				To(haveCode(codes.ResourceExhausted))
 			Expect(incidentReasons(ctx, node.Name)).To(ConsistOf("DeviceFellOffBus", "GpuXidError"))
+		})
+
+	// The INFO tier has a bucket of its own for each node: 4 requests a minute.
+	It("refuses the fifth INFO request of a node in a minute, and keeps the requests of the main tier of the node",
+		func(ctx SpecContext) {
+			node := newNode(ctx)
+			info := nodeFailure(node.Name)
+			info.Status = incidentv1.IncidentStatus_INFO
+
+			for range 4 {
+				Expect(full.report(ctx, info)).To(Succeed())
+			}
+
+			Expect(full.report(ctx, info)).To(haveCode(codes.ResourceExhausted))
+			Expect(full.report(ctx, nodeFailure(node.Name))).To(Succeed())
+			Expect(incidentReasons(ctx, node.Name)).To(ConsistOf("DeviceFellOffBus"))
 		})
 
 	// The interceptors run in the order authentication, authorization, primary limits, secondary limits.
@@ -198,14 +238,13 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 		})
 })
 
-// A whole apiserver with a high primary limit, so that one node can send more than 2 requests in a minute. The
-// secondary limit is the limit of the design.
+// A whole apiserver with the secondary limit of the design: 2 state changes of each impact in 5 minutes. The primary
+// limit is off, so that one node can send more than 2 requests in a minute.
 var _ = Describe("The secondary rate limits of the incident gRPC API of the apiserver", Ordered, func() {
 	var full *fullServer
 
 	BeforeAll(func(ctx SpecContext) {
-		full = startFullServer(ctx, apiservertesting.Options{}, "--grpc-requests-per-node-per-minute=600",
-			"--grpc-request-burst-per-node=100")
+		full = startFullServer(ctx, apiservertesting.Options{}, "--grpc-secondary-rate-limit-enabled=true")
 	})
 
 	// While an impact has no token left, the interceptor refuses each report of it, also a resend.

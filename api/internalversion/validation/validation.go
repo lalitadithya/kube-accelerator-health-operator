@@ -58,7 +58,7 @@ const (
 // The values of the enums.
 var (
 	statuses = []string{string(v1alpha1.ReportStatusCritical), string(v1alpha1.ReportStatusWarning),
-		string(v1alpha1.ReportStatusResolved)}
+		string(v1alpha1.ReportStatusResolved), string(v1alpha1.ReportStatusInfo)}
 	scopes = []string{string(v1alpha1.ScopeDevice), string(v1alpha1.ScopeNode), string(v1alpha1.ScopeNodeGroup),
 		string(v1alpha1.ScopeNone)}
 )

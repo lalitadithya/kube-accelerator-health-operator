@@ -4,6 +4,7 @@ go 1.27.5
 
 require (
 	cel.dev/cel-go v0.33.4
+	github.com/anishathalye/porcupine v1.3.1
 	github.com/go-logr/logr v1.4.4
 	github.com/onsi/ginkgo/v2 v2.37.0
 	github.com/onsi/gomega v1.45.0

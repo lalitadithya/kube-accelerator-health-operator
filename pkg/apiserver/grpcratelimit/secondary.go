@@ -11,18 +11,23 @@ import (
 	"k8s.io/utils/clock"
 )
 
-// StateLimits are the secondary limits: the state changes of each impact of a node in a window. A token bucket keeps
-// them: the burst is Changes, and the bucket gets Changes tokens in each Window.
-type StateLimits struct {
+// SecondaryLimits are the secondary limits: the state changes of each impact of a node in a window. A token bucket
+// keeps them: the burst is Changes, and the bucket gets Changes tokens in each Window.
+type SecondaryLimits struct {
+	// Enabled turns the limits on. With false, the apiserver installs no interceptor of the secondary limits, and the
+	// incident service commits and settles no token.
+	Enabled bool
+
 	Changes int
 	Window  time.Duration
 }
 
-// DefaultStateLimits are the secondary limits of the design: 2 state changes of each impact of a node in 5 minutes.
-var DefaultStateLimits = StateLimits{Changes: 2, Window: 5 * time.Minute}
+// DefaultSecondaryLimits are the secondary limits of the design: 2 state changes of each impact of a node in 5
+// minutes.
+var DefaultSecondaryLimits = SecondaryLimits{Enabled: true, Changes: 2, Window: 5 * time.Minute}
 
 // limit returns the tokens that the bucket of an impact gets in a second.
-func (l StateLimits) limit() rate.Limit {
+func (l SecondaryLimits) limit() rate.Limit {
 	return rate.Limit(float64(l.Changes) / l.Window.Seconds())
 }
 
@@ -31,7 +36,7 @@ func (l StateLimits) limit() rate.Limit {
 // batches, and uses the same keys when it commits.
 type ImpactsOf func(req any) ([]string, error)
 
-// NewStateInterceptor returns an interceptor of the method that applies the secondary limits, after the primary
+// NewSecondaryInterceptor returns an interceptor of the method that applies the secondary limits, after the primary
 // limits. It takes one token from the bucket of each impact of the request, and puts the reservations in the context
 // of the handler. When one impact has no token at once, the request is ResourceExhausted, it takes no token, and the
 // handler does not run. A request of another method goes to the handler. A nil clock is the real clock.
@@ -40,7 +45,7 @@ type ImpactsOf func(req any) ([]string, error)
 // changed impacts, and gives the other tokens back (see Reservations). While an impact has no token, the interceptor
 // refuses each request for the impact. It also refuses a resend that would change nothing: it cannot know that without
 // the stored state. The plugin sends the request again later.
-func NewStateInterceptor(method string, impactsOf ImpactsOf, limits StateLimits,
+func NewSecondaryInterceptor(method string, impactsOf ImpactsOf, limits SecondaryLimits,
 	c clock.PassiveClock) grpc.UnaryServerInterceptor {
 	if c == nil {
 		c = clock.RealClock{}
@@ -62,8 +67,8 @@ func NewStateInterceptor(method string, impactsOf ImpactsOf, limits StateLimits,
 
 		taken, key, wait, ok := impacts.reserve(now, keys)
 		if !ok {
-			return nil, status.Errorf(codes.ResourceExhausted, "the impact %s has no state change left: the limit "+
-				"is %d state changes in %s; try again in %s", key, limits.Changes, limits.Window,
+			return nil, status.Errorf(codes.ResourceExhausted, "the impact %s has no state change left: the "+
+				"secondary limit is %d state changes in %s; try again in %s", key, limits.Changes, limits.Window,
 				wait.Round(time.Second))
 		}
 

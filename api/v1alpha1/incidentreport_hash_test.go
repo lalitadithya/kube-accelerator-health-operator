@@ -152,6 +152,7 @@ var _ = Describe("The hash that names an IncidentReport", func() {
 				Raw: []byte(`{"@type":"type.googleapis.com/google.protobuf.Int64Value","value":48.0}`)}
 		}),
 		Entry("another status", func(s *IncidentReportSpec) { s.Status = ReportStatusResolved }),
+		Entry("the dry-run flag", func(s *IncidentReportSpec) { s.DryRun = true }),
 		Entry("another reason", func(s *IncidentReportSpec) { s.Reason = "GpuSingleBitEccError" }),
 		Entry("another agent", func(s *IncidentReportSpec) { s.Agent = "syslog-health-monitor" }),
 		Entry("another node of the impact", func(s *IncidentReportSpec) { s.Impact.Node = "node-2" }),

@@ -54,7 +54,7 @@ func namedBreakerPolicy(name string, cb v1alpha1.CircuitBreaker,
 // breakerConfigMap returns the ConfigMap of the breaker of the policy, with only its name and its namespace.
 func breakerConfigMap(policy *v1alpha1.PipelinePolicy) *corev1.ConfigMap {
 	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
-		Name: ConfigMapName(policy.Name, breakerName), Namespace: breakerNamespace}}
+		Name: breaker.ConfigMapName(policy.Name, breakerName), Namespace: breakerNamespace}}
 }
 
 func nodes(count intstr.IntOrString) *intstr.IntOrString {
@@ -67,7 +67,7 @@ func breakerState(ctx context.Context, policy *v1alpha1.PipelinePolicy) string {
 
 	cm := &corev1.ConfigMap{}
 	Expect(env.Client.Get(ctx, client.ObjectKey{Namespace: breakerNamespace,
-		Name: ConfigMapName(policy.Name, breakerName)}, cm)).To(Succeed())
+		Name: breaker.ConfigMapName(policy.Name, breakerName)}, cm)).To(Succeed())
 
 	return cm.Data["status"]
 }
@@ -79,7 +79,7 @@ func resetBreaker(ctx context.Context, policy *v1alpha1.PipelinePolicy) {
 	Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		cm := &corev1.ConfigMap{}
 		if err := env.Client.Get(ctx, client.ObjectKey{Namespace: breakerNamespace,
-			Name: ConfigMapName(policy.Name, breakerName)}, cm); err != nil {
+			Name: breaker.ConfigMapName(policy.Name, breakerName)}, cm); err != nil {
 			return err
 		}
 
@@ -462,7 +462,7 @@ var _ = Describe("The circuit breakers", func() {
 				s.settle(ctx, names[0])
 				Expect(getNode(ctx, names[0]).Spec.Unschedulable).To(BeTrue())
 				denyUpdates(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
-					Namespace: breakerNamespace, Name: ConfigMapName(policy.Name, breakerName)}}, "")
+					Namespace: breakerNamespace, Name: breaker.ConfigMapName(policy.Name, breakerName)}}, "")
 			}
 
 			// The format: step 1 adds the finalizer in a pass of its own, before the pass that checks the breakers.

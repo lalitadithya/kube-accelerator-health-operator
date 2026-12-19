@@ -57,6 +57,7 @@ func fullIncident() *incidentv1.Incident {
 		Measurements:      map[string]*anypb.Any{"xid": measurement(wrapperspb.Int64(48))},
 		StartTimestampUtc: timestamppb.New(start),
 		ValidationTests:   []string{"dcgm-diag"},
+		DryRun:            true,
 	}
 }
 
@@ -71,6 +72,7 @@ var _ = Describe("The conversion of an incident to the spec of an IncidentReport
 			Agent:  "gpu-health-monitor",
 			Reason: "GpuDoubleBitEccError",
 			Status: v1alpha1.ReportStatusWarning,
+			DryRun: true,
 			RecoveryLadder: []v1alpha1.RecoveryStep{
 				{Scope: v1alpha1.ScopeDevice, Action: "COMPONENT_RESET"},
 				{Scope: v1alpha1.ScopeNode, Action: "REBOOT"},
@@ -121,6 +123,7 @@ var _ = Describe("The conversion of an incident to the spec of an IncidentReport
 		Entry("CRITICAL", incidentv1.IncidentStatus_CRITICAL, v1alpha1.ReportStatusCritical),
 		Entry("WARNING", incidentv1.IncidentStatus_WARNING, v1alpha1.ReportStatusWarning),
 		Entry("RESOLVED", incidentv1.IncidentStatus_RESOLVED, v1alpha1.ReportStatusResolved),
+		Entry("INFO", incidentv1.IncidentStatus_INFO, v1alpha1.ReportStatusInfo),
 		Entry("a number that the API does not name", incidentv1.IncidentStatus(7), v1alpha1.ReportStatus("7")),
 	)
 

@@ -29,6 +29,8 @@ message Incident {
   google.protobuf.Timestamp start_timestamp_utc = 7;
 
   repeated string validation_tests = 8;
+
+  bool dry_run = 9; // true: the apiserver does not process the incident, and only the history keeps it
 }
 
 message Impact {
@@ -53,6 +55,7 @@ enum IncidentStatus {
   CRITICAL = 0;
   WARNING = 1;
   RESOLVED = 2;
+  INFO = 3; // an information: the apiserver does not process it, and only the history keeps it
 }
 
 enum ScopeType {

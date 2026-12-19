@@ -299,6 +299,66 @@ var _ = Describe("Precedes", func() {
 	)
 })
 
+// The incident service has no Node: a Node condition counts as a match. A rule that fails to evaluate counts as a match
+// too: it can match the failures of an Incident.
+var _ = Describe("MatchingPolicies", func() {
+	It("returns the policies with a rule of any stage that can select the failure, in the order of their names",
+		func(ctx context.Context) {
+			pool := withQuarantine(rule("pool", 0, deviceFailed), true)
+			pool.Match.All = append(pool.Match.All, v1alpha1.Rule{Kind: v1alpha1.RuleKindNode,
+				Expression: "'example.com/pool' in node.metadata.labels"})
+
+			second := createPolicy(ctx, uniqueName("b-nodes"), withRemediation(rule("nodes", 0, nodeFailed), false))
+			first := createPolicy(ctx, uniqueName("a-pools"), pool)
+			broken := createPolicy(ctx, uniqueName("c-broken"), withRevalidation(rule("broken", 0, failsToEvaluate)))
+			policies := load(ctx)
+
+			matched, err := MatchingPolicies(policies, failure(v1alpha1.IncidentTypeNodeFailed))
+			Expect(matched).To(Equal([]string{second, broken}))
+
+			var evalErr *ruleset.EvaluationError
+			Expect(errors.As(err, &evalErr)).To(BeTrue(), "want *ruleset.EvaluationError, got %v", err)
+
+			matched, _ = MatchingPolicies(policies, failure(v1alpha1.IncidentTypeDeviceFailed))
+			Expect(matched).To(Equal([]string{first, broken}))
+
+			matched, _ = MatchingPolicies(policies, failure(v1alpha1.IncidentTypeNodeDegraded))
+			Expect(matched).To(Equal([]string{broken}))
+		})
+
+	It("returns no policy when there is no PipelinePolicy", func(ctx context.Context) {
+		matched, err := MatchingPolicies(load(ctx), failure(v1alpha1.IncidentTypeNodeFailed))
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(matched).To(BeEmpty())
+	})
+})
+
+// The incident service keeps each incident of a failure type that a rule with a count of the impacts can select. The
+// rule reads only the type and the status: the impacts and the message are not known.
+var _ = Describe("AggregatePolicies", func() {
+	It("returns the policies with a rule that can need more than one incident and can match a failure of the type",
+		func(ctx context.Context) {
+			count := createPolicy(ctx, uniqueName("a-count"),
+				withQuarantine(rule("count", 0, "incident.type == 'DeviceFailed' && size(incident.impact) >= 2"), true))
+			createPolicy(ctx, uniqueName("b-reason"),
+				withQuarantine(rule("reason", 0, "incident.impact.exists(i, 'GpuXidError' in i.reasons)"), true))
+			createPolicy(ctx, uniqueName("c-type"), withQuarantine(rule("type", 0, deviceFailed), true))
+			broken := createPolicy(ctx, uniqueName("d-broken"), withRevalidation(rule("broken", 0,
+				"incident.missing == 'x'")))
+			policies := load(ctx)
+
+			aggregate, err := AggregatePolicies(policies, v1alpha1.IncidentTypeDeviceFailed)
+			Expect(aggregate).To(Equal([]string{count, broken}))
+
+			var evalErr *ruleset.EvaluationError
+			Expect(errors.As(err, &evalErr)).To(BeTrue(), "want *ruleset.EvaluationError, got %v", err)
+
+			aggregate, _ = AggregatePolicies(policies, v1alpha1.IncidentTypeNodeFailed)
+			Expect(aggregate).To(Equal([]string{broken}))
+		})
+})
+
 var _ = Describe("OpenFailures", func() {
 	It("returns the entries with the status True, in the order of the Incident", func() {
 		incident := &v1alpha1.Incident{Spec: v1alpha1.IncidentSpec{Incidents: []v1alpha1.IncidentEntry{

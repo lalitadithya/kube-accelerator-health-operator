@@ -70,17 +70,19 @@ chart_values_files = ['test/tls/.secrets/values.yaml']
 # service account that the chart allowlists. The apiserver takes a privileged
 # account only with the token of a scheduled pod. Thus the tests use a token
 # that is bound to the pause pod e2e-incident-reporter of the account. The pod
-# runs on the control plane node, which no test quarantines or drains. The
-# tests also raise the rate limits of the apiserver, so that the functional
-# tests are not throttled. Their specs of the limits run in the unit tests.
+# runs on the control plane node, which no test quarantines or drains.
 e2e = os.getenv('E2E', '') == '1'
 e2e_reporter = 'e2e-incident-reporter'
 if e2e:
+    # The tests also turn off the rate limits of the apiserver, so that the
+    # functional tests are not throttled. The specs of the limits run in the
+    # unit tests. A mismatch of the watch cache and MongoDB stops the
+    # apiserver, so that the tests fail.
     chart_values += [
         'apiserver.grpc.privilegedServiceAccounts={%s:%s}' % (namespace, e2e_reporter),
-        'apiserver.grpc.rateLimits.requestsPerNodePerMinute=6000',
-        'apiserver.grpc.rateLimits.requestBurstPerNode=1000',
-        'apiserver.grpc.rateLimits.stateChangesPerImpact=1000',
+        'apiserver.grpc.primaryRateLimit.enabled=false',
+        'apiserver.grpc.secondaryRateLimit.enabled=false',
+        'apiserver.panicOnCacheInconsistency=true',
     ]
     k8s_yaml(blob('''
 apiVersion: v1
@@ -277,6 +279,8 @@ k8s_resource(
         '%s-apiserver-writer:clusterrole' % namespace,
         '%s-apiserver-incident-service:clusterrole' % namespace,
         '%s-apiserver-incident-service:clusterrolebinding' % namespace,
+        'apiserver-circuit-breakers:role',
+        'apiserver-circuit-breakers:rolebinding',
         'apiserver-tls:secret',
         'apiserver-ca:configmap',
     ] + (['v1alpha1.api.accelerator-health.node.x-k8s.io:apiservice'] if incidents_storage == 'mongodb' else []),

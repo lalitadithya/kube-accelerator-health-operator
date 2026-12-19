@@ -8,7 +8,7 @@ import (
 // ReportStatus is the status of an incident, as the agent reports it: the
 // IncidentStatus enum of the incident gRPC API.
 // +enum
-// +kubebuilder:validation:Enum=CRITICAL;WARNING;RESOLVED
+// +kubebuilder:validation:Enum=CRITICAL;WARNING;RESOLVED;INFO
 type ReportStatus string
 
 const (
@@ -18,6 +18,9 @@ const (
 	ReportStatusWarning ReportStatus = "WARNING"
 	// ReportStatusResolved is the end of a failure or of a degradation.
 	ReportStatusResolved ReportStatus = "RESOLVED"
+	// ReportStatusInfo is an information. The incident service does not
+	// process it: only the history keeps it.
+	ReportStatusInfo ReportStatus = "INFO"
 )
 
 // +kubebuilder:object:root=true
@@ -31,10 +34,10 @@ const (
 // IncidentReport is one report of an incident, as an agent sent it to the
 // incident gRPC API: the history of the incidents. A report does not change
 // after its create. An Incident has only the open failures of a node. With
-// the history on, the incident service of the apiserver creates a report for
-// each incident of a node whose Incident it changed. The report is a custom
-// resource, or a resource of the apiserver when it keeps the Incidents in
-// MongoDB.
+// the history on, the incident service creates a report for each incident
+// that it receives, also for an incident that it does not process. The report
+// is a custom resource, or a resource of the apiserver when it keeps the
+// Incidents in MongoDB.
 //
 // The name of a report is the first 12 hexadecimal characters of the SHA-256
 // of its spec, as a short hash of git. The annotation
@@ -76,10 +79,15 @@ type IncidentReportSpec struct {
 	Reason string `json:"reason,omitempty"`
 
 	// Status is the status of the incident: CRITICAL for a failure, WARNING
-	// for a degradation, and RESOLVED for the end of a failure or of a
-	// degradation.
+	// for a degradation, RESOLVED for the end of a failure or of a
+	// degradation, and INFO for an information.
 	// +required
 	Status ReportStatus `json:"status,omitempty"`
+
+	// DryRun is true for an incident that the agent sent as a dry run: the
+	// incident service did not process it. It is dry_run of the gRPC API.
+	// +optional
+	DryRun bool `json:"dryRun,omitempty"`
 
 	// RecoveryLadder is the recovery steps that the agent suggests, the
 	// preferred step first. It has at most 16 steps. Each step has a scope,

@@ -33,6 +33,7 @@ import (
 	cacherstorage "k8s.io/apiserver/pkg/storage/cacher"
 	"k8s.io/apiserver/pkg/storage/cacher/consistency"
 
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/conformance"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb/mongodbtest"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
@@ -87,6 +88,10 @@ const (
 	// causeLength is the length of the start of an error that the summary groups by.
 	causeLength = 90
 
+	// cacheCheckPeriod is the time between two consistency checks of each watch cache, as in the tests of the metric
+	// of the checker in Kubernetes.
+	cacheCheckPeriod = time.Second
+
 	// roundsEnv sets the number of the rounds of the failures of a run. The default is one round.
 	roundsEnv = "ROBUSTNESS_ROUNDS"
 
@@ -115,18 +120,44 @@ var _ = Describe("The storage layer on a MongoDB replica set with failures", Lab
 		replicaSet, err = mongodbtest.StartReplicaSet(ctx)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(replicaSet.Stop)
+
+		// The consistency checker of each watch cache runs during the failures, and a mismatch panics. The summary
+		// counts the checks from the metric of the checker.
+		DeferCleanup(conformance.CheckCaches(cacheCheckPeriod))
 	})
 
+	// The revision witness (history.check) and porcupine (history.checkLinearizable) check the same history. Porcupine
+	// checks only the operations of one key. Thus a failure of the witness on a list, a watch or the order of two keys
+	// is not a disagreement. A failure of porcupine with no error of the witness is a disagreement.
 	DescribeTable("keeps dense revisions, exact watches, lists that are the fold of the events, and linearizable "+
 		"reads and writes",
 		func(ctx SpecContext, servers int) {
 			r := newRun(ctx, replicaSet, servers)
 			h := r.execute(ctx, rounds())
 
-			errs := append(r.failures, h.check()...)
+			witness := h.check()
+			l := h.checkLinearizable(porcupineTimeout)
 
-			AddReportEntry("robustness run", r.summary(h))
-			GinkgoWriter.Println(r.summary(h))
+			// The error of porcupine comes first: the report of a long list of errors cuts the end.
+			var errs []error
+
+			if err := l.err(); err != nil {
+				if len(witness) == 0 {
+					err = fmt.Errorf("the witness and porcupine disagree: the witness finds no error, but %w", err)
+				}
+
+				errs = append(errs, fmt.Errorf("%w: %s", err, visualize(l)))
+			}
+
+			if r.checks["success"] == 0 {
+				errs = append(errs, errors.New("the consistency checkers of the caches passed no check in the run"))
+			}
+
+			errs = append(errs, r.failures...)
+			errs = append(errs, witness...)
+
+			AddReportEntry("robustness run", r.summary(h, l))
+			GinkgoWriter.Println(r.summary(h, l))
 
 			Expect(errs).To(BeEmpty())
 		},
@@ -137,6 +168,32 @@ var _ = Describe("The storage layer on a MongoDB replica set with failures", Lab
 
 // digits are the numbers in an error, such as a key or a revision. The summary groups the errors with no numbers.
 var digits = regexp.MustCompile(`[0-9]+`)
+
+// visualize writes the visualization of porcupine into a new folder of the temporary folder, and returns where it is.
+// The folder stays after the run.
+func visualize(l linearization) string {
+	dir, err := os.MkdirTemp("", "robustness-porcupine-")
+	if err != nil {
+		return fmt.Sprintf("no visualization: %v", err)
+	}
+
+	path, err := l.visualize(dir)
+	if err != nil {
+		return fmt.Sprintf("no visualization: %v", err)
+	}
+
+	return "see the visualization " + path
+}
+
+// consistencyChecks returns the number of the consistency checks of the watch caches of the Pods, by their status.
+func consistencyChecks() map[string]int {
+	GinkgoHelper()
+
+	counts, err := conformance.ConsistencyChecks("pods")
+	Expect(err).NotTo(HaveOccurred())
+
+	return counts
+}
 
 // timeout returns the timeout of the clients of the apiservers, from timeoutEnv.
 func timeout() time.Duration {
@@ -199,6 +256,9 @@ type run struct {
 	watches  map[string][]session
 	failures []error
 	faults   []string
+
+	// checks counts the consistency checks of the watch caches in the run, by their status.
+	checks map[string]int
 }
 
 // newRun returns a run with servers apiservers on a new database of the replica set.
@@ -290,6 +350,8 @@ func (s *server) startCache(ctx context.Context) {
 func (r *run) execute(ctx context.Context, rounds int) *history {
 	GinkgoHelper()
 
+	before := consistencyChecks()
+
 	r.seed(ctx)
 
 	for _, s := range r.servers {
@@ -317,6 +379,11 @@ func (r *run) execute(ctx context.Context, rounds int) *history {
 
 	stopWatches()
 	r.watchers.Wait()
+
+	r.checks = consistencyChecks()
+	for status, count := range before {
+		r.checks[status] -= count
+	}
 
 	return r.history(final)
 }
@@ -672,6 +739,16 @@ func (r *run) write(ctx context.Context, s *server, client string, rng *rand.Ran
 	case err == nil:
 		o.outcome, o.revision = outcomeDone, revisionOf(out.ResourceVersion)
 		r.written.Store(max(r.written.Load(), o.revision))
+
+		// An update returns its new version, with the token of the version that it replaced. A delete returns the
+		// version that it deleted.
+		switch o.kind {
+		case opUpdate:
+			o.prev = out.Labels[prevLabel]
+		case opDelete:
+			o.prev = out.Labels[tokenLabel]
+		default:
+		}
 	case storage.IsExist(err) || storage.IsNotFound(err):
 		o.outcome, o.err = outcomeRefused, err.Error()
 	default:
@@ -1002,9 +1079,9 @@ func (r *run) history(final int64) *history {
 	return h
 }
 
-// summary describes a run: the failures, the commits, the outcomes of the operations, and the sessions of the
-// watches.
-func (r *run) summary(h *history) string {
+// summary describes a run: the failures, the commits, the check of porcupine, the consistency checks of the caches,
+// the outcomes of the operations, and the sessions of the watches.
+func (r *run) summary(h *history, l linearization) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -1016,6 +1093,10 @@ func (r *run) summary(h *history) string {
 	for _, f := range r.faults {
 		fmt.Fprintf(&b, "  failure: %s\n", f)
 	}
+
+	fmt.Fprintf(&b, "  porcupine: %s\n", l)
+	fmt.Fprintf(&b, "  consistency checks of the caches: %d success, %d error\n", r.checks["success"],
+		r.checks["error"])
 
 	counts, causes := map[string]int{}, map[string]int{}
 

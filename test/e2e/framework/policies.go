@@ -42,6 +42,9 @@ const restartAnnotation = "kubectl.kubernetes.io/restartedAt"
 // Each pipeline controller reads all the PipelinePolicies, but only the section of its own stage. Thus a spec
 // restarts only the controllers of the sections that it needs. A controller that does not restart keeps the rules of
 // its last start. The sections of the other stages do not change what it does.
+//
+// The apiserver also reads the PipelinePolicies when it starts: its safeguards drop an incident that no rule can
+// select. Thus UsePolicies also restarts the apiserver when the policies have a PipelinePolicy.
 func (f *Framework) UsePolicies(ctx context.Context, controllers []string, policies ...client.Object) {
 	ginkgo.GinkgoHelper()
 
@@ -50,6 +53,14 @@ func (f *Framework) UsePolicies(ctx context.Context, controllers []string, polic
 	ginkgo.DeferCleanup(func(ctx context.Context) {
 		gomega.Expect(f.DeletePolicies(ctx, policies...)).To(gomega.Succeed())
 	})
+
+	if slices.ContainsFunc(policies, func(policy client.Object) bool {
+		_, ok := policy.(*v1alpha1.PipelinePolicy)
+
+		return ok
+	}) && !slices.Contains(controllers, APIServer) {
+		controllers = append(slices.Clone(controllers), APIServer)
+	}
 
 	gomega.Expect(f.RestartControllers(ctx, controllers...)).To(gomega.Succeed())
 }
@@ -161,7 +172,8 @@ func (f *Framework) DeleteTestPolicies(ctx context.Context) error {
 }
 
 // RestartControllers restarts the Deployments, as kubectl rollout restart does. It waits until each rollout ends, and
-// a new pod leads: [Framework.WaitForLeader].
+// a new pod leads: [Framework.WaitForLeader]. The apiserver has no leader: in the MongoDB mode, it waits until the
+// kube-apiserver reaches the apiserver again.
 // NVSentinel: tests/helpers/kube.go: RestartDeployment
 func (f *Framework) RestartControllers(ctx context.Context, names ...string) error {
 	now := time.Now().Format(time.RFC3339Nano)
@@ -179,6 +191,16 @@ func (f *Framework) RestartControllers(ctx context.Context, names ...string) err
 	for _, name := range names {
 		if err := f.WaitForRollout(ctx, name); err != nil {
 			return err
+		}
+
+		if name == APIServer {
+			if f.IncidentsFromAPIServer {
+				if err := f.WaitForAPIService(ctx); err != nil {
+					return err
+				}
+			}
+
+			continue
 		}
 
 		if err := f.WaitForLeader(ctx, name); err != nil {

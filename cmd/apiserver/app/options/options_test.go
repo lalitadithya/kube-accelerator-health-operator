@@ -39,12 +39,13 @@ const (
 	database = "--mongodb-database=accelerator-health"
 )
 
-// parse returns the options of the apiserver after the flags in args, completed.
+// parse returns the options of the apiserver after the flags in args, completed. The specs run outside a pod, so
+// parse sets the namespace of the circuit breakers first, as a flag does: a flag of args can set another one.
 func parse(args ...string) CompletedOptions {
 	GinkgoHelper()
 
 	s := NewServerRunOptions()
-	Expect(flagSet(s).Parse(args)).To(Succeed())
+	Expect(flagSet(s).Parse(append([]string{"--circuit-breaker-namespace=breakers"}, args...))).To(Succeed())
 
 	completed, err := s.Complete(context.Background())
 	Expect(err).NotTo(HaveOccurred())
@@ -81,11 +82,16 @@ var _ = Describe("The options of the apiserver", func() {
 		// The history is off.
 		Expect(s.GRPC.BindPort).To(Equal(50051))
 		Expect(s.GRPC.MaxConnectionAge).To(Equal(10 * time.Minute))
-		// The callers send a token of this audience. The rate limits are the limits of the design.
-		Expect(s.TokenAudiences).To(Equal([]string{DefaultTokenAudience}))
+		// The callers send a token of this audience. The client of the TokenReviews has the limits of the central
+		// platform connector of NVSentinel. The rate limits are on, with the limits of the design.
+		Expect(s.TokenAudience).To(Equal(DefaultTokenAudience))
 		Expect(s.PrivilegedServiceAccounts).To(BeEmpty())
-		Expect(s.RequestLimits).To(Equal(grpcratelimit.RequestLimits{RequestsPerMinute: 2, Burst: 2}))
-		Expect(s.StateLimits).To(Equal(grpcratelimit.StateLimits{Changes: 2, Window: 5 * time.Minute}))
+		Expect(s.TokenReviewQPS).To(BeEquivalentTo(1000))
+		Expect(s.TokenReviewBurst).To(Equal(2000))
+		Expect(s.PrimaryLimits).To(Equal(grpcratelimit.PrimaryLimits{Enabled: true, PerMinute: 2, Burst: 2,
+			InfoPerMinute: 4, InfoBurst: 4}))
+		Expect(s.SecondaryLimits).To(Equal(grpcratelimit.SecondaryLimits{Enabled: true, Changes: 2,
+			Window: 5 * time.Minute}))
 		Expect(s.KubeAPIQPS).To(BeEquivalentTo(20))
 		Expect(s.KubeAPIBurst).To(Equal(30))
 		Expect(s.HistoryEnabled).To(BeFalse())
@@ -110,10 +116,14 @@ var _ = Describe("The options of the apiserver", func() {
 			}
 		})
 
-	It("turn off DetectCacheInconsistency by default: the storage does not serve a list at an exact past revision",
-		func() {
-			Expect(utilfeature.DefaultFeatureGate.Enabled(features.DetectCacheInconsistency)).To(BeFalse())
-		})
+	It("turn on DetectCacheInconsistency by default, and let --feature-gates turn it off", func() {
+		Expect(utilfeature.DefaultFeatureGate.Enabled(features.DetectCacheInconsistency)).To(BeTrue())
+
+		// --feature-gates sets the values of the gate as Set does. A copy keeps the gate of the process as it is.
+		gate := utilfeature.DefaultMutableFeatureGate.DeepCopy()
+		Expect(gate.Set("DetectCacheInconsistency=false")).To(Succeed())
+		Expect(gate.Enabled(features.DetectCacheInconsistency)).To(BeFalse())
+	})
 
 	It("keep the Incidents and the reports of the MongoDB mode in MongoDB, with a file of the connection string, a "+
 		"database and a timeout", func() {
@@ -145,10 +155,14 @@ var _ = Describe("The options of the apiserver", func() {
 	It("accept the flags of the chart in both modes", func() {
 		chart := []string{"--secure-port=10250", "--tls-cert-file=/var/run/apiserver/tls/tls.crt",
 			"--tls-private-key-file=/var/run/apiserver/tls/tls.key", "--shutdown-delay-duration=10s", "--v=2",
-			"--grpc-port=50051", "--grpc-token-audiences=" + DefaultTokenAudience,
+			"--grpc-port=50051", "--grpc-token-audience=" + DefaultTokenAudience,
 			"--grpc-privileged-service-accounts=monitoring:switch-monitor,kube-accelerator-health-operator:e2e",
-			"--grpc-requests-per-node-per-minute=2", "--grpc-request-burst-per-node=2",
-			"--grpc-state-changes-per-impact=2", "--grpc-state-change-window=5m", "--history-enabled=true"}
+			"--grpc-token-review-qps=1000", "--grpc-token-review-burst=2000",
+			"--grpc-primary-rate-limit-enabled=true", "--grpc-primary-rate-limit-per-minute=2",
+			"--grpc-primary-rate-limit-burst=2", "--grpc-primary-rate-limit-info-per-minute=4",
+			"--grpc-primary-rate-limit-info-burst=4", "--grpc-secondary-rate-limit-enabled=true",
+			"--grpc-secondary-rate-limit-changes=2", "--grpc-secondary-rate-limit-window=5m", "--history-enabled=true",
+			"--circuit-breaker-namespace=kube-accelerator-health-operator"}
 
 		Expect(parse(chart...).Validate()).To(BeEmpty())
 		Expect(parse(append(chart, uriFile, database, "--mongodb-timeout=10s")...).Validate()).To(BeEmpty())
@@ -179,21 +193,49 @@ var _ = Describe("The options of the apiserver", func() {
 
 	It("reject no audience, a privileged service account that is not <namespace>:<name>, and limits that are not "+
 		"positive", func() {
-		Expect(parse("--grpc-token-audiences=", "--grpc-privileged-service-accounts=switch-monitor",
-			"--grpc-token-cache-size=0").Validate()).To(ConsistOf(
-			MatchError(ContainSubstring("--grpc-token-audiences [] must have at least one audience")),
-			MatchError(ContainSubstring(`the privileged service account "switch-monitor" must be <namespace>:<name>`)),
-			MatchError(ContainSubstring("--grpc-token-cache-size must be positive"))))
+		Expect(parse("--grpc-token-audience=", "--grpc-privileged-service-accounts=switch-monitor",
+			"--grpc-token-cache-size=0", "--grpc-token-review-qps=0", "--grpc-token-review-burst=0").Validate()).
+			To(ConsistOf(
+				MatchError(ContainSubstring("--grpc-token-audience must not be empty")),
+				MatchError(ContainSubstring(`the privileged service account "switch-monitor" must be `+
+					"<namespace>:<name>")),
+				MatchError(ContainSubstring("--grpc-token-cache-size must be positive")),
+				MatchError(ContainSubstring("--grpc-token-review-qps must be positive")),
+				MatchError(ContainSubstring("--grpc-token-review-burst must be positive"))))
 
 		Expect(parse("--grpc-privileged-service-accounts=Monitoring:switch-monitor").Validate()).To(ConsistOf(
 			MatchError(ContainSubstring("is not the username of a service account"))))
 
-		Expect(parse("--grpc-requests-per-node-per-minute=0", "--grpc-request-burst-per-node=0",
-			"--grpc-state-changes-per-impact=0", "--grpc-state-change-window=0s").Validate()).To(ConsistOf(
-			MatchError(ContainSubstring("--grpc-requests-per-node-per-minute must be positive")),
-			MatchError(ContainSubstring("--grpc-request-burst-per-node must be positive")),
-			MatchError(ContainSubstring("--grpc-state-changes-per-impact must be positive")),
-			MatchError(ContainSubstring("--grpc-state-change-window must be positive"))))
+		// The values of a limit that is off must be valid too.
+		Expect(parse("--grpc-primary-rate-limit-enabled=false", "--grpc-primary-rate-limit-per-minute=0",
+			"--grpc-primary-rate-limit-burst=0", "--grpc-primary-rate-limit-info-per-minute=0",
+			"--grpc-primary-rate-limit-info-burst=0", "--grpc-secondary-rate-limit-changes=0",
+			"--grpc-secondary-rate-limit-window=0s").Validate()).To(ConsistOf(
+			MatchError(ContainSubstring("--grpc-primary-rate-limit-per-minute must be positive")),
+			MatchError(ContainSubstring("--grpc-primary-rate-limit-burst must be positive")),
+			MatchError(ContainSubstring("--grpc-primary-rate-limit-info-per-minute must be positive")),
+			MatchError(ContainSubstring("--grpc-primary-rate-limit-info-burst must be positive")),
+			MatchError(ContainSubstring("--grpc-secondary-rate-limit-changes must be positive")),
+			MatchError(ContainSubstring("--grpc-secondary-rate-limit-window must be positive"))))
+
+		// The flags of the names before the primary and the secondary limits, and of a list of audiences, are gone.
+		for _, flag := range []string{"--grpc-token-audiences=a", "--grpc-requests-per-node-per-minute=2",
+			"--grpc-request-burst-per-node=2", "--grpc-state-changes-per-impact=2", "--grpc-state-change-window=5m"} {
+			Expect(flagSet(NewServerRunOptions()).Parse([]string{flag})).To(MatchError(ContainSubstring(
+				"unknown flag")), flag)
+		}
+
+		off := parse("--grpc-primary-rate-limit-enabled=false", "--grpc-secondary-rate-limit-enabled=false")
+		Expect(off.PrimaryLimits.Enabled).To(BeFalse())
+		Expect(off.SecondaryLimits.Enabled).To(BeFalse())
+		Expect(off.Validate()).To(BeEmpty())
+	})
+
+	// In a pod, Complete reads the namespace of the pod. The specs run outside a pod.
+	It("need the namespace of the circuit breakers outside a pod", func() {
+		Expect(parse().CircuitBreakerNamespace).To(Equal("breakers"))
+		Expect(parse("--circuit-breaker-namespace=").Validate()).To(ConsistOf(
+			MatchError(ContainSubstring("--circuit-breaker-namespace is necessary outside a pod"))))
 	})
 
 	It("reject the options of the gRPC API and of the client out of range, and have no flags of the controllers and "+

@@ -103,14 +103,16 @@ type fullServer struct {
 }
 
 // startFullServer starts a whole apiserver with the history on, the options and the flags, and stops it at the end of
-// the container. The apiserver allowlists reporterAccount.
+// the container. The apiserver allowlists reporterAccount. Its rate limits are off: a container that tests a limit
+// turns it on with a flag.
 func startFullServer(ctx context.Context, options apiservertesting.Options, flags ...string) *fullServer {
 	GinkgoHelper()
 
 	options.Full = true
 
 	server, err := apiservertesting.StartTestServer(ctx, serverKubeconfig, certDir, options, append([]string{
-		"--history-enabled", "--grpc-privileged-service-accounts=default:" + reporterAccount}, flags...)...)
+		"--history-enabled", "--grpc-privileged-service-accounts=default:" + reporterAccount,
+		"--grpc-primary-rate-limit-enabled=false", "--grpc-secondary-rate-limit-enabled=false"}, flags...)...)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(server.Stop)
 

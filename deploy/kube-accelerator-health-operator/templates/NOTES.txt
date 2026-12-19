@@ -4,7 +4,7 @@ the incident gRPC API over TLS at:
   apiserver.{{ .Release.Namespace }}.svc:{{ .Values.apiserver.grpcPort }}
 
 Each caller sends the token of a service account for the audience
-{{ first .Values.apiserver.grpc.tokenAudiences }}, and checks the certificate with the
+{{ .Values.apiserver.grpc.tokenAudience }}, and checks the certificate with the
 CA in the ConfigMap apiserver-ca. A caller may report only for the node of its
 pod, unless apiserver.grpc.privilegedServiceAccounts lists its account. Such a
 privileged account must send the projected token of a pod on a node.
@@ -14,11 +14,26 @@ named after the node:
 
   kubectl get incidents
 
+The safeguards of the incident service drop each incident with the status INFO
+or with the dry-run flag: the service does not process them. They also drop an
+incident that no rule of the PipelinePolicies can select, and an incident
+whose policies all have a TRIPPED circuit breaker. A rule selects an incident
+when it matches the failure of the incident alone, or a failure that the
+incident changes in the Incident of its node. Each incident of a failure type
+that a rule with a count, such as size(incident.impact) >= 2, can match stays.
+The safeguards never drop a RESOLVED incident with no dry-run flag, which ends
+a failure. A dropped incident writes nothing, and the reply is a success. The
+apiserver reads the PipelinePolicies when it starts, as the controllers do.
+After a change of a policy, restart it with the controllers:
+
+  kubectl --namespace {{ .Release.Namespace }} rollout restart deployment/apiserver
+
 {{- if .Values.apiserver.history.enabled }}
 
-The history is on: after the writes of a batch, the incident service creates
-an IncidentReport for each incident of a node whose Incident changed. To list
-them:
+The history is on: the incident service creates an IncidentReport for each
+incident that it receives, also for a dropped incident. After the write of an
+Incident, the reply stops the reports that are not created yet; the metric
+incident_service_lost_reports_total counts them. To list the reports:
 
   kubectl get incidentreports
 {{- end }}

@@ -10,7 +10,9 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
@@ -22,6 +24,24 @@ func TestIncidents(t *testing.T) {
 	RunSpecs(t, "Incidents end-to-end suite")
 }
 
+// allIncidentsPolicy is the PipelinePolicy of the suite: its rule selects each incident, so the safeguards of the
+// apiserver keep the incidents of the specs. It has only a remediation section that is off, and the suite restarts no
+// remediation controller. Thus it changes no stage.
+func allIncidentsPolicy() *v1alpha1.PipelinePolicy {
+	return &v1alpha1.PipelinePolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "e2e-all-incidents"},
+		Spec: v1alpha1.PipelinePolicySpec{Rules: []v1alpha1.PipelineRule{{
+			Name: "all-incidents",
+			Match: v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindIncident,
+				Expression: "true"}}},
+			Remediation: &v1alpha1.RemediationSection{Enabled: false},
+		}}},
+	}
+}
+
 var _ = BeforeSuite(func(ctx SpecContext) {
 	f = framework.Setup(ctx)
+
+	// UsePolicies restarts the apiserver, which reads the policies when it starts.
+	f.UsePolicies(ctx, nil, allIncidentsPolicy())
 })

@@ -18,8 +18,8 @@ import (
 // throughLimits returns a function that sends a batch to s through the interceptor of the secondary limits of the
 // design, as the gRPC server does. The interceptor has a fake clock, so no token comes back with time.
 func throughLimits(s *IncidentService) func(ctx context.Context, incidents ...*incidentv1.Incident) error {
-	interceptor := grpcratelimit.NewStateInterceptor(incidentv1.IncidentServiceV1_Report_FullMethodName,
-		RequestImpacts, grpcratelimit.DefaultStateLimits, clocktesting.NewFakePassiveClock(time.Now()))
+	interceptor := grpcratelimit.NewSecondaryInterceptor(incidentv1.IncidentServiceV1_Report_FullMethodName,
+		RequestImpacts, grpcratelimit.DefaultSecondaryLimits, clocktesting.NewFakePassiveClock(time.Now()))
 	info := &grpc.UnaryServerInfo{FullMethod: incidentv1.IncidentServiceV1_Report_FullMethodName}
 
 	return func(ctx context.Context, incidents ...*incidentv1.Incident) error {

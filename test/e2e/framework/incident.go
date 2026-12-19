@@ -71,6 +71,20 @@ func (b *IncidentBuilder) Warning() *IncidentBuilder {
 	return b
 }
 
+// Info makes the incident an information, which has the status INFO. The apiserver does not process it: with the
+// history on, it keeps only its report.
+func (b *IncidentBuilder) Info() *IncidentBuilder {
+	b.incident.Status = incidentv1.IncidentStatus_INFO
+	return b
+}
+
+// DryRun sets the dry-run flag of the incident. The apiserver does not process it, also when it is RESOLVED: with the
+// history on, it keeps only its report.
+func (b *IncidentBuilder) DryRun() *IncidentBuilder {
+	b.incident.DryRun = true
+	return b
+}
+
 // Resolved makes the incident the end of a failure: the status RESOLVED, with no recovery ladder.
 func (b *IncidentBuilder) Resolved() *IncidentBuilder {
 	b.incident.Status = incidentv1.IncidentStatus_RESOLVED

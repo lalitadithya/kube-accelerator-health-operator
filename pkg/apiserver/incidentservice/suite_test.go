@@ -32,4 +32,7 @@ var _ = BeforeSuite(func() {
 	env, err = testenv.Start()
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(env.Stop)
+
+	// The specs read the metrics of the service.
+	RegisterMetrics()
 })

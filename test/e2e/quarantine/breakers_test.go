@@ -5,13 +5,13 @@ package quarantine
 import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/breaker"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
@@ -28,7 +28,7 @@ var _ = Describe("Quarantine circuit breaker that starts TRIPPED", Ordered, func
 	var (
 		node      string
 		policy    = trippedPolicy()
-		configMap = controller.ConfigMapName(policy.Name, breakerName)
+		configMap = breaker.ConfigMapName(policy.Name, breakerName)
 	)
 
 	BeforeAll(func(ctx SpecContext) {
@@ -40,12 +40,12 @@ var _ = Describe("Quarantine circuit breaker that starts TRIPPED", Ordered, func
 
 		f.UsePolicies(ctx, []string{framework.Quarantine}, policy)
 
-		// The incident service replies after it writes the Incident. Thus the Incident has the failure when Report returns.
+		// The safeguards of the apiserver drop a failure while the breaker of its policy is TRIPPED: the node gets no
+		// Incident. The apiserver is ready only after its informer has the state of the breaker.
 		f.Report(ctx, framework.NewIncident(node))
 
-		incident, err := f.GetIncident(ctx, node)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(v1alpha1.IncidentResolved(&incident.Spec)).To(BeFalse())
+		_, err := f.GetIncident(ctx, node)
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the Incident of %s: %v", node, err)
 	})
 
 	// NVSentinel: fault_quarantine_test.go: TestCircuitBreakerCursorCreateSkipsAccumulatedEvents: reset CB with cursor=CREATE and verify accumulated event skipped
@@ -61,11 +61,20 @@ var _ = Describe("Quarantine circuit breaker that starts TRIPPED", Ordered, func
 
 	// NVSentinel: fault_quarantine_test.go: TestCircuitBreakerCursorCreateSkipsAccumulatedEvents: verify new events ARE processed after cursor=CREATE reset
 	It("quarantines the node after a reset of the breaker", func(ctx SpecContext) {
-		// NVSentinel resets the breaker with the cursor CREATE, and sends a new failure. The stage supports only the
-		// cursor RESUME: after the reset, the failure of the trip quarantines the node. Thus the spec sends no new
-		// failure.
+		// NVSentinel resets the breaker with the cursor CREATE, and sends a new failure. The apiserver dropped the
+		// failure of the trip, so the spec sends the failure again, as NVSentinel does. The informer of the apiserver
+		// gets the reset a moment later, and a dropped report writes nothing: the spec sends it until the Incident has
+		// it.
 		Expect(setBreakerState(ctx, configMap, breaker.StateClosed)).To(Succeed())
 		Expect(f.RestartControllers(ctx, framework.Quarantine)).To(Succeed())
+
+		Eventually(ctx, func(g Gomega) {
+			g.Expect(f.TryReport(ctx, framework.NewIncident(node))).To(Succeed())
+
+			incident, err := f.GetIncident(ctx, node)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(v1alpha1.IncidentResolved(&incident.Spec)).To(BeFalse())
+		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
 
 		f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
 		expectQuarantined(ctx, Default, node)

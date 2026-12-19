@@ -236,13 +236,19 @@ apiserver:
   grpcPort: 50051
   # The callers of the incident gRPC API.
   grpc:
-    # The audiences of the tokens of the callers. Each request needs the token
+    # The audience of the tokens of the callers. Each request needs the token
     # of a service account, as Bearer <token> in the metadata authorization.
-    # The apiserver checks the token with a TokenReview, and the token must be
-    # for one of these audiences. A health check gets such a token from a
-    # projected volume of its pod.
-    tokenAudiences:
-      - incident-service.accelerator-health.node.x-k8s.io
+    # The apiserver checks the token with a TokenReview for this audience. A
+    # health check gets such a token from a projected volume of its pod.
+    tokenAudience: incident-service.accelerator-health.node.x-k8s.io
+    # The rate limit of the client of the TokenReviews, for each replica. The
+    # client has its own limit and a timeout of 10 seconds. The defaults are
+    # for 100,000 nodes: the token of each caller needs a TokenReview once in
+    # the 2 minutes of its verdict, about 830 TokenReviews a second. The
+    # limiter only makes the requests wait. Thus a lower limit makes each reply
+    # later, and refuses no request.
+    tokenReviewQPS: 1000
+    tokenReviewBurst: 2000
     # The service accounts that may report for each node, as
     # <namespace>:<name>, for example a monitor of the switches of a rack.
     # Such an account must send the token of a scheduled pod: the projected
@@ -255,28 +261,49 @@ apiserver:
     # own limits. Thus the limit of the cluster is up to the number of the
     # replicas times each limit. Over a limit, the reply is
     # ResourceExhausted, the apiserver writes nothing of the batch, and the
-    # plugin sends it again later.
-    rateLimits:
-      # The primary limits: the requests of each node in a minute, and their
-      # burst. A request of a privileged caller counts for each node of its
-      # batch.
-      requestsPerNodePerMinute: 2
-      requestBurstPerNode: 2
-      # The secondary limits: the state changes of each impact of a node in
-      # the window. A report changes the state of an impact when it opens a
-      # resolved impact, or resolves an open impact. While an impact has no
-      # change left, the apiserver refuses each report of it.
-      stateChangesPerImpact: 2
-      stateChangeWindow: 5m
+    # plugin sends it again later. With enabled false, the apiserver has no
+    # such limit.
+    #
+    # The primary limit: the requests of each node in a minute, and their
+    # burst. A request of a privileged caller counts for each node of its
+    # batch.
+    primaryRateLimit:
+      enabled: true
+      perMinute: 2
+      burst: 2
+      # The INFO tier has a bucket of its own, for a request whose incidents
+      # all have the status INFO. Each other request counts in perMinute and
+      # burst, also a RESOLVED incident, which carries no severity. enabled
+      # turns both tiers on or off.
+      infoPerMinute: 4
+      infoBurst: 4
+    # The secondary limit: the state changes of each impact of a node in the
+    # window. A report changes the state of an impact when it opens a resolved
+    # impact, or resolves an open impact. While an impact has no change left,
+    # the apiserver refuses each report of it.
+    secondaryRateLimit:
+      enabled: true
+      changes: 2
+      window: 5m
+  # In the MongoDB mode, the watch cache of the Incidents compares its objects
+  # with an exact list of MongoDB each 5 to 7.5 minutes. The gate
+  # DetectCacheInconsistency does this, and it is on by default. A mismatch
+  # gives an error in the log and in the metric
+  # apiserver_storage_consistency_checks_total. With true, a mismatch also
+  # stops the apiserver (KUBE_WATCHCACHE_CONSISTENCY_CHECKER), so that the
+  # end-to-end tests fail. The CRD mode has no watch cache. Off by default.
+  panicOnCacheInconsistency: false
   # The history of the incidents: the IncidentReports.
   history:
-    # The incident service creates an IncidentReport for each incident of a
-    # node whose Incident it changed, after the writes of the batch. A batch
-    # that changes no Incident, such as a heartbeat, creates no report. A
-    # failed report goes to the log, and does not change the reply. The
-    # reports are custom resources, or resources of the apiserver in MongoDB
-    # with mongodb.enabled. In the CRD mode, the chart installs the CRD of the
-    # IncidentReports only with enabled. Off by default.
+    # The incident service creates an IncidentReport for each incident that it
+    # receives, also for an incident that its safeguards drop. An identical
+    # resend has the same report name, so it adds no report. After the write
+    # of an Incident, the reply stops the reports that are not created yet.
+    # The metric incident_service_lost_reports_total counts the stopped and
+    # the failed reports. The reports are custom resources, or resources of
+    # the apiserver in MongoDB with mongodb.enabled. In the CRD mode, the chart
+    # installs the CRD of the IncidentReports only with enabled. Off by
+    # default.
     enabled: false
   # The server certificate of the apiserver: one certificate for each port.
   # The secure port serves the API and the preflight webhook of the lifecycle

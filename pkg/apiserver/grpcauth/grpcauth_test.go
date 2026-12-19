@@ -141,7 +141,7 @@ var _ = Describe("The token validator", func() {
 	It("authenticates the token of a pod: the user, its groups, the pod, and the node of the pod", func(ctx SpecContext) {
 		token, node, account := podToken(ctx, audience)
 
-		validator, err := NewValidator(env.Clientset, []string{"another-audience", audience})
+		validator, err := NewValidator(env.Clientset, audience)
 		Expect(err).NotTo(HaveOccurred())
 
 		identity, err := validator.Authenticate(ctx, token)
@@ -159,7 +159,7 @@ var _ = Describe("The token validator", func() {
 		func(ctx SpecContext) {
 			token, _, _ := podToken(ctx, "another-service")
 
-			validator, err := NewValidator(env.Clientset, []string{audience})
+			validator, err := NewValidator(env.Clientset, audience)
 			Expect(err).NotTo(HaveOccurred())
 
 			_, err = validator.Authenticate(ctx, token)
@@ -175,7 +175,7 @@ var _ = Describe("The token validator", func() {
 		var reviews atomic.Int32
 
 		clock := clocktesting.NewFakePassiveClock(time.Now())
-		validator, err := NewValidator(countingClientset(&reviews), []string{audience}, WithClock(clock))
+		validator, err := NewValidator(countingClientset(&reviews), audience, WithClock(clock))
 		Expect(err).NotTo(HaveOccurred())
 
 		for range 3 {
@@ -212,7 +212,7 @@ var _ = Describe("The token validator", func() {
 			TLSClientConfig: rest.TLSClientConfig{Insecure: true}})
 		Expect(err).NotTo(HaveOccurred())
 
-		validator, err := NewValidator(down, []string{audience}, WithRetry(time.Second,
+		validator, err := NewValidator(down, audience, WithRetry(time.Second,
 			wait.Backoff{Duration: 100 * time.Millisecond, Factor: 1, Steps: 5}))
 		Expect(err).NotTo(HaveOccurred())
 
@@ -229,18 +229,16 @@ var _ = Describe("The token validator", func() {
 		clientset, err := kubernetes.NewForConfig(user.Config())
 		Expect(err).NotTo(HaveOccurred())
 
-		validator, err := NewValidator(clientset, []string{audience})
+		validator, err := NewValidator(clientset, audience)
 		Expect(err).NotTo(HaveOccurred())
 
 		_, err = validator.Authenticate(ctx, "a-token")
 		Expect(err).To(beCode(codes.Internal, "token validation failed"))
 	})
 
-	It("needs at least one audience, and no empty audience", func() {
-		for _, audiences := range [][]string{nil, {""}, {audience, ""}} {
-			_, err := NewValidator(env.Clientset, audiences)
-			Expect(err).To(MatchError(ContainSubstring("must have at least one audience")), "%q", audiences)
-		}
+	It("needs an audience", func() {
+		_, err := NewValidator(env.Clientset, "")
+		Expect(err).To(MatchError("an audience is necessary"))
 	})
 })
 
@@ -288,40 +286,42 @@ var _ = Describe("The privileged service accounts", func() {
 	})
 })
 
-var _ = Describe("A privileged caller", func() {
-	// report authenticates the token with a TokenReview, then authorizes the caller for the nodes, as the server
-	// chains the two interceptors. It returns the calls of the handler.
-	report := func(ctx context.Context, token, username string, nodes ...string) (int, error) {
-		validator, err := NewValidator(env.Clientset, []string{audience})
-		Expect(err).NotTo(HaveOccurred())
+// report authenticates the token with a TokenReview, then authorizes the caller for the nodes, as the server chains the
+// two interceptors. The allowlist has the privileged usernames. It returns the calls of the handler.
+func report(ctx context.Context, token string, allowlist map[string]struct{}, nodes ...string) (int, error) {
+	GinkgoHelper()
 
-		calls := 0
-		info := &grpc.UnaryServerInfo{FullMethod: reportMethod}
-		authenticate := NewUnaryServerInterceptor(validator, map[string]struct{}{username: {}})
-		authorize := NewAuthorizationInterceptor(reportMethod, nodesOfRequest, NewNodeUIDs(nil, nil, env.Client))
+	validator, err := NewValidator(env.Clientset, audience)
+	Expect(err).NotTo(HaveOccurred())
 
-		_, err = authenticate(withToken(ctx, "Bearer "+token), nodes, info, func(ctx context.Context, req any) (any,
-			error) {
-			return authorize(ctx, req, info, func(context.Context, any) (any, error) {
-				calls++
+	calls := 0
+	info := &grpc.UnaryServerInfo{FullMethod: reportMethod}
+	authenticate := NewUnaryServerInterceptor(validator, allowlist)
+	authorize := NewAuthorizationInterceptor(reportMethod, nodesOfRequest)
 
-				return nil, nil
-			})
+	_, err = authenticate(withToken(ctx, "Bearer "+token), nodes, info, func(ctx context.Context, req any) (any,
+		error) {
+		return authorize(ctx, req, info, func(context.Context, any) (any, error) {
+			calls++
+
+			return nil, nil
 		})
+	})
 
-		return calls, err
-	}
+	return calls, err
+}
 
+var _ = Describe("A privileged caller", func() {
 	It("reports for each node with the token of a scheduled pod", func(ctx SpecContext) {
 		token, username := boundToken(ctx, true, true, audience)
 
-		Expect(report(ctx, token, username, "node-a", "node-b")).To(Equal(1))
+		Expect(report(ctx, token, map[string]struct{}{username: {}}, "node-a", "node-b")).To(Equal(1))
 	})
 
 	It("is refused with PermissionDenied with a token that is bound to no pod", func(ctx SpecContext) {
 		token, username := boundToken(ctx, false, false, audience)
 
-		calls, err := report(ctx, token, username, "node-a")
+		calls, err := report(ctx, token, map[string]struct{}{username: {}}, "node-a")
 		Expect(err).To(beCode(codes.PermissionDenied, "may name other nodes only with a pod-bound token"))
 		Expect(calls).To(BeZero())
 	})
@@ -329,9 +329,39 @@ var _ = Describe("A privileged caller", func() {
 	It("is refused with PermissionDenied with the token of a pod that has no node", func(ctx SpecContext) {
 		token, username := boundToken(ctx, true, false, audience)
 
-		calls, err := report(ctx, token, username, "node-a")
+		calls, err := report(ctx, token, map[string]struct{}{username: {}}, "node-a")
 		Expect(err).To(beCode(codes.PermissionDenied, "may name other nodes only with a token bound to a scheduled "+
 			"pod"))
+		Expect(calls).To(BeZero())
+	})
+})
+
+// The node of a node-local caller is the node name in its token. The check reads no Node.
+var _ = Describe("A node-local caller", func() {
+	It("reports for the node of the token of its pod, and gets PermissionDenied for another node",
+		func(ctx SpecContext) {
+			token, node, _ := podToken(ctx, audience)
+
+			Expect(report(ctx, token, nil, node.Name)).To(Equal(1))
+
+			calls, err := report(ctx, token, nil, "node-b")
+			Expect(err).To(beCode(codes.PermissionDenied, `may report only for the node "`+node.Name+
+				`" of its token, not for "node-b"`))
+			Expect(calls).To(BeZero())
+		})
+
+	It("is refused with PermissionDenied with a token that names no node: a token with no pod, and the token of a "+
+		"pod that has no node", func(ctx SpecContext) {
+		token, _ := boundToken(ctx, false, false, audience)
+
+		calls, err := report(ctx, token, nil, "node-a")
+		Expect(err).To(beCode(codes.PermissionDenied, "must present a pod-bound token"))
+		Expect(calls).To(BeZero())
+
+		token, _ = boundToken(ctx, true, false, audience)
+
+		calls, err = report(ctx, token, nil, "node-a")
+		Expect(err).To(beCode(codes.PermissionDenied, "must present a token bound to a scheduled pod"))
 		Expect(calls).To(BeZero())
 	})
 })
@@ -350,7 +380,7 @@ var _ = Describe("The interceptor of the gRPC server", func() {
 		"pod, and its privilege", func(ctx SpecContext) {
 		token, node, account := podToken(ctx, audience)
 
-		validator, err := NewValidator(env.Clientset, []string{audience})
+		validator, err := NewValidator(env.Clientset, audience)
 		Expect(err).NotTo(HaveOccurred())
 
 		for _, privileged := range []bool{false, true} {
@@ -378,7 +408,7 @@ var _ = Describe("The interceptor of the gRPC server", func() {
 
 	It("refuses a request with no token, or with a token that the TokenReview refuses, and does not call the "+
 		"handler", func(ctx SpecContext) {
-		validator, err := NewValidator(env.Clientset, []string{audience})
+		validator, err := NewValidator(env.Clientset, audience)
 		Expect(err).NotTo(HaveOccurred())
 
 		interceptor := NewUnaryServerInterceptor(validator, nil)

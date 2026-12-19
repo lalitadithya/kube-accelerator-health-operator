@@ -1,11 +1,11 @@
 // Package incidentservice is the IncidentServiceV1 gRPC API of the apiserver. It
 // ports the request handler of the deployment platform connector of
-// NVSentinel. It writes the incidents of a batch to the Incidents of their
-// nodes, and replies after the writes. With the history on, it then creates
-// the IncidentReports of the nodes whose Incident changed. The interceptors of
-// the gRPC server authenticate and authorize the caller, and apply the rate
-// limits, before the service. The service keeps the tokens of the secondary
-// limits of the impacts whose state it changes.
+// NVSentinel. A batch takes two paths at the same time. The incident path
+// writes the incidents to the Incidents of their nodes, except the incidents
+// that the safeguards drop, and gives the reply. With the history on, the
+// report path creates an IncidentReport for each incident of the batch. The
+// interceptors of the gRPC server authenticate and authorize the caller, and
+// apply the rate limits, before the service.
 package incidentservice
 
 import (
@@ -67,36 +67,50 @@ type IncidentService struct {
 
 	// history creates the IncidentReports.
 	history bool
+
+	// safeguards drop the incidents that the pipeline would not act on. Nil drops only the INFO and the dry-run
+	// incidents.
+	safeguards *Safeguards
 }
 
 // NewIncidentService returns an IncidentService that writes the Incidents with c, and reads the Nodes with nodes.
-// With history, it also creates the IncidentReports with c.
-func NewIncidentService(c client.Client, nodes client.Reader, history bool) *IncidentService {
-	return &IncidentService{client: client.WithFieldOwner(c, FieldManager), nodes: nodes, history: history}
+// With history, it also creates the IncidentReports with c. The safeguards drop incidents in the writes; nil drops
+// only the INFO and the dry-run incidents.
+func NewIncidentService(c client.Client, nodes client.Reader, history bool, safeguards *Safeguards) *IncidentService {
+	RegisterMetrics()
+
+	return &IncidentService{client: client.WithFieldOwner(c, FieldManager), nodes: nodes, history: history,
+		safeguards: safeguards}
 }
 
-// Report writes the incidents of one batch to the Incidents of their nodes,
-// and replies after the writes. It accepts only the faults of nodes and of
-// devices. Any other incident makes the reply InvalidArgument for the full
-// batch. When a write fails, the reply is Unavailable, and the plugin sends the
-// batch again. A second write of an incident does not change the Incident.
+// Report takes a batch of incidents on two paths, each in its own goroutine
+// with its own context from the request. It accepts only the faults of nodes
+// and of devices. Any other incident makes the reply InvalidArgument for the
+// full batch, before the paths start.
+//
+//   - The report path creates an IncidentReport for each incident of the
+//     batch, in the order of the batch, with the history on (see
+//     createReports). Also a dropped incident and an incident that changes no
+//     Incident get a report. An identical resend has the same report names, so
+//     it adds no report.
+//   - The incident path writes the incidents to the Incidents of their
+//     nodes, except the incidents that the safeguards drop (see
+//     writeIncidents). Its result is the reply.
+//
+// When the incident path wrote at least one Incident, Report stops the report
+// path if it still runs, and replies at once. Thus a report can be lost, and
+// the metric of the lost reports counts it. When the incident path wrote no
+// Incident, Report waits for the report path before it replies: a dropped or
+// an unchanged incident always gets its report. A resend then also creates a
+// report that a cancel stopped before.
 //
 // The interceptor of the secondary limits took a token for each impact of the
 // batch. Report keeps the token of each impact whose state its write changed:
 // it opened a resolved impact, or resolved an open impact. It gives back each
-// other token, on each return path: the impacts that did not change, and all
-// the impacts of a batch that fails or writes nothing. A batch that fails
-// after the write of earlier nodes keeps the tokens of their changed impacts,
-// because those changes took place.
-//
-// With the history on, Report creates the IncidentReports at the end, after
-// the writes. A node gets reports when the write changed its Incident: the
-// reports of its incidents, in the order of the nodes and of the batch. A
-// batch that changes no Incident, such as a heartbeat, creates no report.
-// When a write fails, the earlier nodes with a changed Incident get their
-// reports, and then the reply is Unavailable. A resend finds those Incidents
-// unchanged, so it would create no report for them. The reports do not
-// change the reply: see createReports.
+// other token, on each return path: the impacts that did not change, the
+// dropped incidents, and all the impacts of a batch that fails or writes
+// nothing. A batch that fails after the write of earlier nodes keeps the
+// tokens of their changed impacts, because those changes took place.
 // NVSentinel: platform-connectors/pkg/server/platform_connector_server.go: PlatformConnectorServer.handle
 // NVSentinel: platform-connectors/pkg/server/platform_connector_server.go: batchFailure
 func (s *IncidentService) Report(ctx context.Context, incidents *incidentv1.Incidents) (*emptypb.Empty, error) {
@@ -116,71 +130,122 @@ func (s *IncidentService) Report(ctx context.Context, incidents *incidentv1.Inci
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 
-	var changed []string
+	reportCtx, cancelReports := context.WithCancel(ctx)
+	defer cancelReports()
 
-	// The writes follow the order of the node names, so that a batch that
-	// comes again takes the same path.
-	for _, node := range slices.Sorted(maps.Keys(nodes)) {
-		written, impacts, err := s.write(ctx, node, nodes[node])
-		if err != nil {
-			// An ended request can create no report.
-			if ctx.Err() != nil {
-				return nil, status.FromContextError(ctx.Err()).Err()
-			}
+	reportsDone := make(chan struct{})
+	reports := s.reportsOf(ctx, incidents.GetIncidents())
 
-			logger.Error(err, "Batch not acknowledged", "node", node)
-			s.createReports(ctx, changed, nodes)
+	go func() {
+		defer close(reportsDone)
 
-			return nil, status.Errorf(codes.Unavailable, "failed to write the Incident of node %s: %v", node, err)
-		}
+		s.createReports(reportCtx, reports)
+	}()
 
-		if written {
-			changed = append(changed, node)
+	incidentCtx, cancelIncidents := context.WithCancel(ctx)
+	defer cancelIncidents()
 
-			reservations.Commit(impacts...)
-		}
+	result := make(chan incidentResult, 1)
+
+	go func() {
+		written, err := s.writeIncidents(incidentCtx, nodes, reservations)
+		result <- incidentResult{written: written, err: err}
+	}()
+
+	r := <-result
+	if r.written == 0 {
+		<-reportsDone
 	}
 
-	s.createReports(ctx, changed, nodes)
+	if r.err != nil {
+		return nil, r.err
+	}
 
 	return &emptypb.Empty{}, nil
 }
 
+// incidentResult is the result of the incident path: the number of the Incidents that it wrote, and the error of the
+// reply.
+type incidentResult struct {
+	written int
+	err     error
+}
+
+// writeIncidents is the incident path. It writes the incidents to the Incidents of their nodes, and counts the
+// incidents that the safeguards drop in the writes. The writes follow the order of the node names, so that a batch
+// that comes again takes the same path. It commits the tokens of the impacts whose state a write changed. When a
+// write fails, it returns Unavailable, and the plugin sends the batch again. A second write of an incident does not
+// change the Incident. It returns the number of the Incidents that it wrote, also with an error.
+func (s *IncidentService) writeIncidents(ctx context.Context, nodes map[string][]*incidentv1.Incident,
+	reservations *grpcratelimit.Reservations) (int, error) {
+	written := 0
+
+	for _, node := range slices.Sorted(maps.Keys(nodes)) {
+		result, err := s.write(ctx, node, nodes[node])
+		recordDrops(ctx, node, result.dropped)
+
+		if err != nil {
+			if ctx.Err() != nil {
+				return written, status.FromContextError(ctx.Err()).Err()
+			}
+
+			klog.FromContext(ctx).Error(err, "Batch not acknowledged", "node", node)
+
+			return written, status.Errorf(codes.Unavailable, "failed to write the Incident of node %s: %v", node, err)
+		}
+
+		if result.written {
+			written++
+
+			reservations.Commit(result.impacts...)
+		}
+	}
+
+	return written, nil
+}
+
+// nodeWrite is the result of the write of the incidents of a node.
+type nodeWrite struct {
+	// written tells whether the write created or updated the Incident of the node.
+	written bool
+	// impacts are the keys of the impacts whose state the write changed.
+	impacts []string
+	// dropped are the incidents that the safeguards dropped.
+	dropped []droppedIncident
+}
+
 // write applies the incidents of a node to the Incident with the name of the
-// node. It creates the Incident, or updates its spec, and reports whether it
-// wrote, and the keys of the impacts whose state the write changed. After a
-// conflict with another write, such as the write of another replica, it reads
-// the Incident again and applies the incidents again: the result of that
-// attempt counts. Incidents that change nothing write nothing and read no
+// node. It creates the Incident, or updates its spec. The safeguards decide
+// after the read of the Incident, and the dropped incidents do not apply.
+// After a conflict with another write, such as the write of another replica,
+// it reads the Incident again and decides and applies again: the result of
+// that attempt counts. Incidents that change nothing write nothing and read no
 // Node, so a recovery creates no Incident.
 //
 // A write reads the UID of the Node first. A new Incident gets it, and so
 // does an Incident with no UID. The write fails for a Node that does not
 // exist, and for an Incident of an earlier Node with the same name. It also
 // fails when the batch opens a failure in a deleted Incident.
-func (s *IncidentService) write(ctx context.Context, node string, incidents []*incidentv1.Incident) (bool,
-	[]string, error) {
-	var (
-		written bool
-		impacts []string
-	)
+func (s *IncidentService) write(ctx context.Context, node string, incidents []*incidentv1.Incident) (nodeWrite,
+	error) {
+	var result nodeWrite
 
 	err := retry.OnError(retry.DefaultRetry, func(err error) bool {
 		return apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err)
 	}, func() error {
 		var err error
 
-		written, impacts, err = s.writeOnce(ctx, node, incidents)
+		result, err = s.writeOnce(ctx, node, incidents)
 
 		return err
 	})
 
-	return written, impacts, err
+	return result, err
 }
 
-// writeOnce is one attempt of write. It reports whether it wrote the Incident, and the impacts whose state changed.
-func (s *IncidentService) writeOnce(ctx context.Context, node string, incidents []*incidentv1.Incident) (bool,
-	[]string, error) {
+// writeOnce is one attempt of write.
+func (s *IncidentService) writeOnce(ctx context.Context, node string, incidents []*incidentv1.Incident) (nodeWrite,
+	error) {
 	incident := &v1alpha1.Incident{}
 
 	err := s.client.Get(ctx, client.ObjectKey{Name: node}, incident)
@@ -189,58 +254,69 @@ func (s *IncidentService) writeOnce(ctx context.Context, node string, incidents 
 	}
 
 	if err != nil {
-		return false, nil, err
+		return nodeWrite{}, err
 	}
 
 	// A deleted Incident waits for its finalizers. A batch that opens a failure needs a new Incident, so the batch
 	// applies to an empty spec.
 	if incident.DeletionTimestamp != nil {
-		if !apply(&v1alpha1.IncidentSpec{}, node, incidents) {
-			return false, nil, nil
+		kept, dropped := s.safeguards.keep(ctx, node, &v1alpha1.IncidentSpec{}, incidents)
+		if !apply(&v1alpha1.IncidentSpec{}, node, kept) {
+			return nodeWrite{dropped: dropped}, nil
 		}
 
-		return false, nil, ErrDeleted
+		return nodeWrite{dropped: dropped}, ErrDeleted
 	}
 
+	kept, dropped := s.safeguards.keep(ctx, node, &incident.Spec, incidents)
+	result := nodeWrite{dropped: dropped}
+
 	before := incident.Spec.DeepCopy()
-	if !apply(&incident.Spec, node, incidents) {
-		return false, nil, nil
+	if !apply(&incident.Spec, node, kept) {
+		return result, nil
 	}
 
 	if err := s.checkNode(ctx, incident); err != nil {
-		return false, nil, err
+		return result, err
 	}
 
 	if err := s.client.Update(ctx, incident); err != nil {
-		return false, nil, err
+		return result, err
 	}
 
 	klog.FromContext(ctx).V(2).Info("Updated Incident", "incident", node, "entries", summary(&incident.Spec))
 
-	return true, changedImpacts(before, &incident.Spec, node, incidents), nil
+	result.written, result.impacts = true, changedImpacts(before, &incident.Spec, node, kept)
+
+	return result, nil
 }
 
-// create creates the Incident of the node with the incidents and the UID of the Node. It reports whether it created
-// it, and the impacts that it opened. Incidents that open no failure create no Incident and read no Node.
-func (s *IncidentService) create(ctx context.Context, node string, incidents []*incidentv1.Incident) (bool, []string,
+// create creates the Incident of the node with the incidents that the safeguards keep, and the UID of the Node.
+// Incidents that open no failure create no Incident and read no Node.
+func (s *IncidentService) create(ctx context.Context, node string, incidents []*incidentv1.Incident) (nodeWrite,
 	error) {
+	kept, dropped := s.safeguards.keep(ctx, node, &v1alpha1.IncidentSpec{}, incidents)
+	result := nodeWrite{dropped: dropped}
+
 	incident := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node}}
-	if !apply(&incident.Spec, node, incidents) {
-		return false, nil, nil
+	if !apply(&incident.Spec, node, kept) {
+		return result, nil
 	}
 
 	var err error
 	if incident.Spec.NodeUID, err = s.nodeUID(ctx, node); err != nil {
-		return false, nil, err
+		return result, err
 	}
 
 	if err := s.client.Create(ctx, incident); err != nil {
-		return false, nil, err
+		return result, err
 	}
 
 	klog.FromContext(ctx).V(2).Info("Created Incident", "incident", node, "entries", summary(&incident.Spec))
 
-	return true, changedImpacts(&v1alpha1.IncidentSpec{}, &incident.Spec, node, incidents), nil
+	result.written, result.impacts = true, changedImpacts(&v1alpha1.IncidentSpec{}, &incident.Spec, node, kept)
+
+	return result, nil
 }
 
 // checkNode reads the UID of the Node of the Incident before an update. It sets the UID in an Incident with none. It

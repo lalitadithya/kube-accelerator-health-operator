@@ -72,6 +72,7 @@ func IncidentReportSpec(incident *incidentv1.Incident) (v1alpha1.IncidentReportS
 		Agent:           incident.GetAgent(),
 		Reason:          incident.GetReason(),
 		Status:          v1alpha1.ReportStatus(incident.GetStatus().String()),
+		DryRun:          incident.GetDryRun(),
 		RecoveryLadder:  RecoveryLadder(incident.GetRecoveryLadder()),
 		ValidationTests: slices.Clone(incident.GetValidationTests()),
 	}

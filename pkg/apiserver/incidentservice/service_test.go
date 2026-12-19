@@ -73,9 +73,9 @@ func recovery(node, reason string) *incidentv1.Incident {
 }
 
 // newService returns an IncidentService that writes the Incidents with the client of the suite, and creates the
-// IncidentReports with history.
+// IncidentReports with history. It has no safeguards: it drops only the INFO and the dry-run incidents.
 func newService(history bool) *IncidentService {
-	return NewIncidentService(env.Client, env.Client, history)
+	return NewIncidentService(env.Client, env.Client, history, nil)
 }
 
 // report sends the incidents to s in one batch.
@@ -83,6 +83,17 @@ func report(ctx context.Context, s *IncidentService, incidents ...*incidentv1.In
 	_, err := s.Report(ctx, &incidentv1.Incidents{Version: 1, Incidents: incidents})
 
 	return err
+}
+
+// reportAgain sends the incidents to s in one batch, and then the same batch again. The second batch changes no
+// Incident, so its reply waits for its report path: the reports of the incidents exist when it returns, also when the
+// write of an Incident stopped the reports of the first batch.
+func reportAgain(ctx context.Context, s *IncidentService, incidents ...*incidentv1.Incident) error {
+	if err := report(ctx, s, incidents...); err != nil {
+		return err
+	}
+
+	return report(ctx, s, incidents...)
 }
 
 // getIncident reads the Incident named name from the API server.
@@ -220,7 +231,8 @@ var _ = Describe("The writes of the incident service", func() {
 
 			var reads atomic.Int32
 
-			Expect(report(ctx, NewIncidentService(env.Client, nodeReadCounter(&reads), false), incident(name))).To(Succeed())
+			Expect(report(ctx, NewIncidentService(env.Client, nodeReadCounter(&reads), false, nil), incident(name))).
+				To(Succeed())
 			Expect(reads.Load()).To(BeZero())
 
 			if existing {

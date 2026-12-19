@@ -101,6 +101,10 @@ type op struct {
 	// revision is the revision of a write that is done, or the revision of a list.
 	revision int64
 
+	// prev is the token of the version that a done update or a done delete replaced. An update returns the token of
+	// that version in its object, and a delete returns that version.
+	prev string
+
 	// mode is the guarantee of a read, and requested is the revision that an exact read asks for.
 	mode      readMode
 	requested int64
@@ -275,8 +279,8 @@ func (h *history) checkVersions() []error {
 }
 
 // checkWrites checks the writes of the clients against the commits:
-//   - a write that is done has the commit of its revision, with its key, its kind and its token;
-//   - no two done writes have one revision, also two deletes, which have no token;
+//   - a done write has the commit of its revision, with its key, kind and token, and the version that it replaced;
+//   - no two done writes have one revision, also two deletes with no token;
 //   - a refused write has no commit, and a write with an unknown outcome has at most one;
 //   - each commit is the write of a client: a create or an update with its token, or a delete;
 //   - the commits are in the real-time order of the writes: a write that ended before another started has an earlier
@@ -360,9 +364,21 @@ func checkWrite(o *op, byToken map[string][]commit, byRevision map[int64]commit)
 	case o.token != "" && c.token != o.token:
 		return []error{fmt.Errorf("the %s of %s has the revision %d, whose token %q is not %q", o.kind, o.key,
 			o.revision, c.token, o.token)}
+	case o.kind != opCreate && o.prev != replaced(c):
+		return []error{fmt.Errorf("the %s of %s at the revision %d replaced the token %q, but its commit replaced %q",
+			o.kind, o.key, o.revision, o.prev, replaced(c))}
 	default:
 		return nil
 	}
+}
+
+// replaced returns the token of the version that the commit of an update or a delete replaced.
+func replaced(c commit) string {
+	if c.kind == watch.Deleted {
+		return c.token
+	}
+
+	return c.prev
 }
 
 // kindOf returns the type of the event of a write.

@@ -96,6 +96,7 @@ spec:
       volumes:
         # The token of the pod for the audience of the apiserver, which the
         # kubelet renews, and the CA bundle of the certificate of the apiserver.
+        # The audience is the chart value apiserver.grpc.tokenAudience.
         - name: incident-service
           projected:
             sources:

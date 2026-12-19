@@ -6,6 +6,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/celrule"
 )
 
 // A disabled rule set of NVSentinel maps to a rule set that keep rejects: a rule of a PipelinePolicy with no section of
@@ -269,5 +270,34 @@ var _ = g.Describe("Names and Entries", func() {
 
 		Expect(names(evaluator.Entries())).To(Equal([]string{"high", "low"}))
 		Expect(evaluator.Entries()[0].Action).To(Equal("REBOOT"))
+	})
+})
+
+// The incident service reads what a rule set reads of a failure. One incident can make a rule set match only when one
+// incident can make the rules match together.
+var _ = g.Describe("Reading", func() {
+	const (
+		reasonA = "incident.impact.exists(i, 'A' in i.reasons)"
+		reasonB = "incident.impact.exists(i, 'B' in i.reasons)"
+		// count starts with incident, so that the helper rules gives it the kind Incident.
+		count = "incident.type == 'DeviceFailed' && size(incident.impact) >= 2"
+	)
+
+	g.DescribeTable("tells what the rules of a rule set read of a failure together",
+		func(ruleSet testRuleSet, want celrule.Reading) {
+			Expect(compileRuleSets([]testRuleSet{ruleSet}).Reading(ruleSet.Name)).To(Equal(want))
+		},
+		g.Entry("all: the type and one reason", ruleSetAll("type-and-reason", 0, incidentMatches, reasonA),
+			celrule.ReadsOneIncident),
+		g.Entry("all: two reasons", ruleSetAll("two-reasons", 0, reasonA, reasonB), celrule.ReadsAggregate),
+		g.Entry("any: two reasons", ruleSetAny("one-of-two-reasons", 0, reasonA, reasonB), celrule.ReadsOneIncident),
+		g.Entry("all: a Node rule and the type", ruleSetAll("node-and-type", 0, nodeMatches, incidentMatches),
+			celrule.ReadsType),
+		g.Entry("any: a Node rule and a count", ruleSetAny("node-or-count", 0, nodeMatches, count),
+			celrule.ReadsAggregate),
+	)
+
+	g.It("gives ReadsAggregate for a name that it does not have", func() {
+		Expect(compileRuleSets(nil).Reading("missing")).To(Equal(celrule.ReadsAggregate))
 	})
 })

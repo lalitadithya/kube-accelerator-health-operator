@@ -199,7 +199,8 @@ func incidentsFromAPIServer(ctx context.Context, clientset kubernetes.Interface)
 // Setup connects to the cluster, and prepares it for the specs of a suite. Call it in BeforeSuite. It fails the suite
 // when the cluster does not have what the tests need. It also fails when the cluster has policies that are not of the
 // tests, because they change the results. It deletes the policies of an earlier run that stopped before its cleanup,
-// and creates the KWOK nodes that are gone. Then it restarts the controllers, so that they start with no policy.
+// and creates the KWOK nodes that are gone. Then it restarts the controllers and the apiserver, so that they start
+// with no policy.
 func Setup(ctx context.Context) *Framework {
 	ginkgo.GinkgoHelper()
 
@@ -226,7 +227,7 @@ func Setup(ctx context.Context) *Framework {
 	_, err = f.EnsureKWOKNodes(ctx, count)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
-	gomega.Expect(f.RestartControllers(ctx, Controllers...)).To(gomega.Succeed())
+	gomega.Expect(f.RestartControllers(ctx, append(slices.Clone(Controllers), APIServer)...)).To(gomega.Succeed())
 
 	return f
 }

@@ -61,16 +61,26 @@ spec:
             - --shutdown-delay-duration={{ .Values.apiserver.shutdownDelaySeconds }}s
             - --grpc-port={{ .Values.apiserver.grpcPort }}
             {{- with .Values.apiserver.grpc }}
-            - --grpc-token-audiences={{ required "apiserver.grpc.tokenAudiences needs at least one audience" (join "," .tokenAudiences) }}
+            - --grpc-token-audience={{ required "apiserver.grpc.tokenAudience is necessary" .tokenAudience }}
+            - --grpc-token-review-qps={{ .tokenReviewQPS }}
+            - --grpc-token-review-burst={{ .tokenReviewBurst | int }}
             {{- with .privilegedServiceAccounts }}
             - --grpc-privileged-service-accounts={{ join "," . }}
             {{- end }}
-            - --grpc-requests-per-node-per-minute={{ .rateLimits.requestsPerNodePerMinute }}
-            - --grpc-request-burst-per-node={{ .rateLimits.requestBurstPerNode | int }}
-            - --grpc-state-changes-per-impact={{ .rateLimits.stateChangesPerImpact | int }}
-            - --grpc-state-change-window={{ .rateLimits.stateChangeWindow }}
+            - --grpc-primary-rate-limit-enabled={{ .primaryRateLimit.enabled }}
+            - --grpc-primary-rate-limit-per-minute={{ .primaryRateLimit.perMinute }}
+            - --grpc-primary-rate-limit-burst={{ .primaryRateLimit.burst | int }}
+            - --grpc-primary-rate-limit-info-per-minute={{ .primaryRateLimit.infoPerMinute }}
+            - --grpc-primary-rate-limit-info-burst={{ .primaryRateLimit.infoBurst | int }}
+            - --grpc-secondary-rate-limit-enabled={{ .secondaryRateLimit.enabled }}
+            - --grpc-secondary-rate-limit-changes={{ .secondaryRateLimit.changes | int }}
+            - --grpc-secondary-rate-limit-window={{ .secondaryRateLimit.window }}
             {{- end }}
             - --history-enabled={{ .Values.apiserver.history.enabled }}
+            # The safeguards of the incident service read the states of the
+            # circuit breakers. The quarantine controller keeps them in
+            # ConfigMaps of the namespace of the release.
+            - --circuit-breaker-namespace={{ .Release.Namespace }}
             - --v={{ .Values.apiserver.logLevel }}
             {{- if $mongoDB }}
             # The MongoDB mode: the apiserver serves the Incidents and the
@@ -81,6 +91,12 @@ spec:
             - --mongodb-timeout={{ required "apiserver.mongodb.timeout is necessary with MongoDB" .timeout }}
             {{- end }}
             {{- end }}
+          {{- if .Values.apiserver.panicOnCacheInconsistency }}
+          # A mismatch of the watch cache and MongoDB stops the apiserver.
+          env:
+            - name: KUBE_WATCHCACHE_CONSISTENCY_CHECKER
+              value: "true"
+          {{- end }}
           ports:
             - name: https
               containerPort: {{ .Values.apiserver.port }}

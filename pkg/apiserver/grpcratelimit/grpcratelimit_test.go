@@ -30,9 +30,20 @@ func keysOf(req any) ([]string, error) {
 	return keys, nil
 }
 
+// batch returns a batch with one incident of each status.
+func batch(statuses ...incidentv1.IncidentStatus) *incidentv1.Incidents {
+	incidents := &incidentv1.Incidents{}
+
+	for _, incidentStatus := range statuses {
+		incidents.Incidents = append(incidents.Incidents, &incidentv1.Incident{Status: incidentStatus})
+	}
+
+	return incidents
+}
+
 // nodeLocal is a caller of the token of a pod on node-a.
 var nodeLocal = &grpcauth.Caller{Identity: grpcauth.Identity{Username: "system:serviceaccount:health:check",
-	NodeName: "node-a", NodeUID: "uid-a"}}
+	NodeName: "node-a"}}
 
 // privileged is a caller in the allowlist.
 var privileged = &grpcauth.Caller{Identity: grpcauth.Identity{Username: "system:serviceaccount:monitoring:switch"},
@@ -82,12 +93,13 @@ var _ = Describe("The interceptor of the primary limits", func() {
 
 	It("refuses the third request of a node in a minute with ResourceExhausted, before the handler; the node gets a "+
 		"request again in 30 seconds", func() {
-		interceptor := NewRequestInterceptor(reportMethod, keysOf, DefaultRequestLimits, clock)
+		interceptor := NewPrimaryInterceptor(reportMethod, keysOf, DefaultPrimaryLimits, clock)
 
 		Expect(call(interceptor, nodeLocal, []string{"node-a"}, &calls, nil)).To(Succeed())
 		Expect(call(interceptor, nodeLocal, []string{"node-a"}, &calls, nil)).To(Succeed())
 		Expect(call(interceptor, nodeLocal, []string{"node-a"}, &calls, nil)).To(beCode(codes.ResourceExhausted,
-			"the node node-a has no request left: the limit is 2 requests a minute with a burst of 2; try again in 30s"))
+			"the node node-a has no request left: the primary limit is 2 requests a minute with a burst of 2; try "+
+				"again in 30s"))
 		Expect(calls).To(Equal(2))
 
 		clock.SetTime(clock.Now().Add(30 * time.Second))
@@ -95,7 +107,7 @@ var _ = Describe("The interceptor of the primary limits", func() {
 	})
 
 	It("counts a request of a node-local caller for the node of its token", func() {
-		interceptor := NewRequestInterceptor(reportMethod, keysOf, DefaultRequestLimits, clock)
+		interceptor := NewPrimaryInterceptor(reportMethod, keysOf, DefaultPrimaryLimits, clock)
 
 		// The authorization refuses another node before this interceptor. The node of the token is the key.
 		Expect(call(interceptor, nodeLocal, []string{"node-b"}, &calls, nil)).To(Succeed())
@@ -106,7 +118,7 @@ var _ = Describe("The interceptor of the primary limits", func() {
 
 	It("counts a request of a privileged caller for each node of its batch, and takes no token when one node has none",
 		func() {
-			interceptor := NewRequestInterceptor(reportMethod, keysOf, DefaultRequestLimits, clock)
+			interceptor := NewPrimaryInterceptor(reportMethod, keysOf, DefaultPrimaryLimits, clock)
 
 			Expect(call(interceptor, privileged, []string{"busy"}, &calls, nil)).To(Succeed())
 			Expect(call(interceptor, privileged, []string{"busy"}, &calls, nil)).To(Succeed())
@@ -120,7 +132,7 @@ var _ = Describe("The interceptor of the primary limits", func() {
 		})
 
 	It("refuses a request with no caller, and a batch with no valid node; it lets another method through", func() {
-		interceptor := NewRequestInterceptor(reportMethod, keysOf, DefaultRequestLimits, clock)
+		interceptor := NewPrimaryInterceptor(reportMethod, keysOf, DefaultPrimaryLimits, clock)
 
 		Expect(call(interceptor, nil, []string{"node-a"}, &calls, nil)).
 			To(beCode(codes.Unauthenticated, "no authenticated caller"))
@@ -132,13 +144,43 @@ var _ = Describe("The interceptor of the primary limits", func() {
 		Expect(err).NotTo(HaveOccurred())
 	})
 
-	// The proto has no status INFO yet, so each batch is of the critical tier.
-	It("give each batch of the statuses of the proto the critical tier", func() {
+	It("gives the INFO requests of a node a bucket of their own: the fifth INFO request in a minute is refused, and "+
+		"the main tier keeps its two requests", func() {
+		interceptor := NewPrimaryInterceptor(reportMethod, keysOf, DefaultPrimaryLimits, clock)
+		info := batch(incidentv1.IncidentStatus_INFO)
+		critical := batch(incidentv1.IncidentStatus_CRITICAL)
+
+		for range 4 {
+			Expect(call(interceptor, nodeLocal, info, &calls, nil)).To(Succeed())
+		}
+
+		Expect(call(interceptor, nodeLocal, info, &calls, nil)).To(beCode(codes.ResourceExhausted,
+			"the node node-a has no INFO request left: the primary limit is 4 INFO requests a minute with a burst of "+
+				"4; try again in 15s"))
+
+		Expect(call(interceptor, nodeLocal, critical, &calls, nil)).To(Succeed())
+		Expect(call(interceptor, nodeLocal, critical, &calls, nil)).To(Succeed())
+		Expect(call(interceptor, nodeLocal, critical, &calls, nil)).To(beCode(codes.ResourceExhausted,
+			"the node node-a has no request left"))
+		Expect(calls).To(Equal(6))
+
+		clock.SetTime(clock.Now().Add(15 * time.Second))
+		Expect(call(interceptor, nodeLocal, info, &calls, nil)).To(Succeed())
+	})
+
+	// RESOLVED carries no severity, so the end of an information counts in the main tier.
+	It("give a batch the INFO tier only when each of its incidents has the status INFO", func() {
 		Expect(tierOf(nil)).To(Equal(criticalTier))
-		Expect(tierOf(&incidentv1.Incidents{Incidents: []*incidentv1.Incident{
-			{Status: incidentv1.IncidentStatus_WARNING}, {Status: incidentv1.IncidentStatus_RESOLVED}}})).
+		Expect(tierOf(batch())).To(Equal(criticalTier))
+		Expect(tierOf(batch(incidentv1.IncidentStatus_INFO))).To(Equal(infoTier))
+		Expect(tierOf(batch(incidentv1.IncidentStatus_INFO, incidentv1.IncidentStatus_INFO))).To(Equal(infoTier))
+		Expect(tierOf(batch(incidentv1.IncidentStatus_INFO, incidentv1.IncidentStatus_CRITICAL))).
 			To(Equal(criticalTier))
-		Expect(tierOf(&incidentv1.Incidents{Incidents: []*incidentv1.Incident{{Status: 9}}})).To(Equal(criticalTier))
+		Expect(tierOf(batch(incidentv1.IncidentStatus_INFO, incidentv1.IncidentStatus_RESOLVED))).
+			To(Equal(criticalTier))
+		Expect(tierOf(batch(incidentv1.IncidentStatus_WARNING, incidentv1.IncidentStatus_RESOLVED))).
+			To(Equal(criticalTier))
+		Expect(tierOf(batch(9))).To(Equal(criticalTier))
 	})
 })
 
@@ -159,13 +201,13 @@ var _ = Describe("The interceptor of the secondary limits", func() {
 	}
 
 	It("refuses the third change of an impact in 5 minutes with ResourceExhausted, before the handler", func() {
-		interceptor := NewStateInterceptor(reportMethod, keysOf, DefaultStateLimits, clock)
+		interceptor := NewSecondaryInterceptor(reportMethod, keysOf, DefaultSecondaryLimits, clock)
 		impact := []string{"node-a/Node/node-a"}
 
 		Expect(call(interceptor, nodeLocal, impact, &calls, commit(impact...))).To(Succeed())
 		Expect(call(interceptor, nodeLocal, impact, &calls, commit(impact...))).To(Succeed())
 		Expect(call(interceptor, nodeLocal, impact, &calls, commit(impact...))).To(beCode(codes.ResourceExhausted,
-			"the impact node-a/Node/node-a has no state change left: the limit is 2 state changes in 5m0s"))
+			"the impact node-a/Node/node-a has no state change left: the secondary limit is 2 state changes in 5m0s"))
 		Expect(calls).To(Equal(2))
 
 		// The bucket gets 2 tokens in 5 minutes: one in 2.5 minutes.
@@ -174,7 +216,7 @@ var _ = Describe("The interceptor of the secondary limits", func() {
 	})
 
 	It("takes no token from the other impacts of a refused batch", func() {
-		interceptor := NewStateInterceptor(reportMethod, keysOf, DefaultStateLimits, clock)
+		interceptor := NewSecondaryInterceptor(reportMethod, keysOf, DefaultSecondaryLimits, clock)
 
 		for range 2 {
 			Expect(call(interceptor, privileged, []string{"node-a/Node/node-a"}, &calls,
@@ -193,7 +235,7 @@ var _ = Describe("The interceptor of the secondary limits", func() {
 
 	It("gives back the token of an impact that the handler does not commit, also with no settle of the handler",
 		func() {
-			interceptor := NewStateInterceptor(reportMethod, keysOf, DefaultStateLimits, clock)
+			interceptor := NewSecondaryInterceptor(reportMethod, keysOf, DefaultSecondaryLimits, clock)
 			impact := []string{"node-a/Node/node-a"}
 
 			// A handler that changes nothing commits nothing: many resends take no token. The time moves in the
@@ -226,7 +268,7 @@ var _ = Describe("The interceptor of the secondary limits", func() {
 	})
 
 	It("drops the buckets with no use for the time that fills them", func() {
-		b := newBuckets(DefaultStateLimits.limit(), DefaultStateLimits.Changes)
+		b := newBuckets(DefaultSecondaryLimits.limit(), DefaultSecondaryLimits.Changes)
 		start := time.Now()
 
 		_, _, _, ok := b.reserve(start, []string{"node-a/Node/node-a", "node-b/Node/node-b"})

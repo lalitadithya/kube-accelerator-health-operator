@@ -1,7 +1,8 @@
 // Package grpcratelimit holds the rate limits of the incident gRPC API, as gRPC interceptors. The design of the
-// pipeline has two tiers of limits. The primary limits stop a client that floods the apiserver with requests. The
-// secondary limits stop a client that changes the state of an incident too frequently: each change is a write of the
-// Incident. Each limit is a token bucket of golang.org/x/time/rate for each key.
+// pipeline has two kinds of limits. The primary limits stop a client that floods the apiserver with requests: the
+// requests of INFO incidents only have a tier of their own. The secondary limits stop a client that changes the state
+// of an incident too frequently: each change is a write of the Incident. Each limit is a token bucket of
+// golang.org/x/time/rate for each key.
 //
 // Each replica of the apiserver keeps its own limits, with no shared state. Thus the limit of the cluster is up to the
 // number of the replicas times each limit.

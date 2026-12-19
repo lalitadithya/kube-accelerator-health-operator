@@ -32,7 +32,8 @@ import (
 const apiserverSelector = "app.kubernetes.io/component=apiserver"
 
 const (
-	// TokenAudience is the audience of the tokens of the callers of the incident gRPC API: the default of the chart.
+	// TokenAudience is the audience of the tokens of the callers of the incident gRPC API: the default of the chart
+	// value apiserver.grpc.tokenAudience.
 	TokenAudience = "incident-service.accelerator-health.node.x-k8s.io"
 
 	// ReporterServiceAccount is the service account of the reports of the tests, in Namespace. The Tiltfile creates

@@ -1156,7 +1156,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentR
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "IncidentReport is one report of an incident, as an agent sent it to the incident gRPC API: the history of the incidents. A report does not change after its create. An Incident has only the open failures of a node. With the history on, the incident service of the apiserver creates a report for each incident of a node whose Incident it changed. The report is a custom resource, or a resource of the apiserver when it keeps the Incidents in MongoDB.\n\nThe name of a report is the first 12 hexadecimal characters of the SHA-256 of its spec, as a short hash of git. The annotation api.accelerator-health.node.x-k8s.io/hash holds the full hash. The hash reads the spec in a canonical form, so the order of the keys and the whitespace in the measurements do not change it. The start time is part of the hash: a resend of an incident keeps its name, and a new occurrence with a new start time gets a new report. A create of a stored report returns AlreadyExists.",
+				Description: "IncidentReport is one report of an incident, as an agent sent it to the incident gRPC API: the history of the incidents. A report does not change after its create. An Incident has only the open failures of a node. With the history on, the incident service creates a report for each incident that it receives, also for an incident that it does not process. The report is a custom resource, or a resource of the apiserver when it keeps the Incidents in MongoDB.\n\nThe name of a report is the first 12 hexadecimal characters of the SHA-256 of its spec, as a short hash of git. The annotation api.accelerator-health.node.x-k8s.io/hash holds the full hash. The hash reads the spec in a canonical form, so the order of the keys and the whitespace in the measurements do not change it. The start time is part of the hash: a resend of an incident keeps its name, and a new occurrence with a new start time gets a new report. A create of a stored report returns AlreadyExists.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -1274,10 +1274,17 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentR
 					},
 					"status": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Status is the status of the incident: CRITICAL for a failure, WARNING for a degradation, and RESOLVED for the end of a failure or of a degradation.\n\nPossible enum values:\n - `\"CRITICAL\"` is a failure.\n - `\"RESOLVED\"` is the end of a failure or of a degradation.\n - `\"WARNING\"` is a degradation.",
+							Description: "Status is the status of the incident: CRITICAL for a failure, WARNING for a degradation, RESOLVED for the end of a failure or of a degradation, and INFO for an information.\n\nPossible enum values:\n - `\"CRITICAL\"` is a failure.\n - `\"INFO\"` is an information. The incident service does not process it: only the history keeps it.\n - `\"RESOLVED\"` is the end of a failure or of a degradation.\n - `\"WARNING\"` is a degradation.",
 							Type:        []string{"string"},
 							Format:      "",
-							Enum:        []interface{}{"CRITICAL", "RESOLVED", "WARNING"},
+							Enum:        []interface{}{"CRITICAL", "INFO", "RESOLVED", "WARNING"},
+						},
+					},
+					"dryRun": {
+						SchemaProps: spec.SchemaProps{
+							Description: "DryRun is true for an incident that the agent sent as a dry run: the incident service did not process it. It is dry_run of the gRPC API.",
+							Type:        []string{"boolean"},
+							Format:      "",
 						},
 					},
 					"recoveryLadder": {

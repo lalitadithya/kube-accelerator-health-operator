@@ -30,6 +30,7 @@ const (
 	IncidentStatus_CRITICAL IncidentStatus = 0
 	IncidentStatus_WARNING  IncidentStatus = 1
 	IncidentStatus_RESOLVED IncidentStatus = 2
+	IncidentStatus_INFO     IncidentStatus = 3 // an information: the apiserver does not process it, and only the history keeps it
 )
 
 // Enum value maps for IncidentStatus.
@@ -38,11 +39,13 @@ var (
 		0: "CRITICAL",
 		1: "WARNING",
 		2: "RESOLVED",
+		3: "INFO",
 	}
 	IncidentStatus_value = map[string]int32{
 		"CRITICAL": 0,
 		"WARNING":  1,
 		"RESOLVED": 2,
+		"INFO":     3,
 	}
 )
 
@@ -187,6 +190,7 @@ type Incident struct {
 	Measurements      map[string]*anypb.Any  `protobuf:"bytes,6,rep,name=measurements,proto3" json:"measurements,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	StartTimestampUtc *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=start_timestamp_utc,json=startTimestampUtc,proto3" json:"start_timestamp_utc,omitempty"`
 	ValidationTests   []string               `protobuf:"bytes,8,rep,name=validation_tests,json=validationTests,proto3" json:"validation_tests,omitempty"`
+	DryRun            bool                   `protobuf:"varint,9,opt,name=dry_run,json=dryRun,proto3" json:"dry_run,omitempty"` // true: the apiserver does not process the incident, and only the history keeps it
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -275,6 +279,13 @@ func (x *Incident) GetValidationTests() []string {
 		return x.ValidationTests
 	}
 	return nil
+}
+
+func (x *Incident) GetDryRun() bool {
+	if x != nil {
+		return x.DryRun
+	}
+	return false
 }
 
 type Impact struct {
@@ -458,7 +469,7 @@ const file_incident_proto_rawDesc = "" +
 	"\x0eincident.proto\x12\bincident\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1bgoogle/protobuf/empty.proto\x1a\x19google/protobuf/any.proto\"W\n" +
 	"\tIncidents\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\rR\aversion\x120\n" +
-	"\tincidents\x18\x02 \x03(\v2\x12.incident.IncidentR\tincidents\"\xed\x03\n" +
+	"\tincidents\x18\x02 \x03(\v2\x12.incident.IncidentR\tincidents\"\x86\x04\n" +
 	"\bIncident\x12(\n" +
 	"\x06impact\x18\x01 \x01(\v2\x10.incident.ImpactR\x06impact\x12\x14\n" +
 	"\x05agent\x18\x02 \x01(\tR\x05agent\x12\x16\n" +
@@ -467,7 +478,8 @@ const file_incident_proto_rawDesc = "" +
 	"\x0frecovery_ladder\x18\x05 \x03(\v2\x16.incident.RecoveryStepR\x0erecoveryLadder\x12H\n" +
 	"\fmeasurements\x18\x06 \x03(\v2$.incident.Incident.MeasurementsEntryR\fmeasurements\x12J\n" +
 	"\x13start_timestamp_utc\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\x11startTimestampUtc\x12)\n" +
-	"\x10validation_tests\x18\b \x03(\tR\x0fvalidationTests\x1aU\n" +
+	"\x10validation_tests\x18\b \x03(\tR\x0fvalidationTests\x12\x17\n" +
+	"\adry_run\x18\t \x01(\bR\x06dryRun\x1aU\n" +
 	"\x11MeasurementsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12*\n" +
 	"\x05value\x18\x02 \x01(\v2\x14.google.protobuf.AnyR\x05value:\x028\x01\"\xbc\x01\n" +
@@ -482,11 +494,12 @@ const file_incident_proto_rawDesc = "" +
 	"identifier\"d\n" +
 	"\fRecoveryStep\x12)\n" +
 	"\x05scope\x18\x01 \x01(\x0e2\x13.incident.ScopeTypeR\x05scope\x12)\n" +
-	"\x10suggested_action\x18\x02 \x01(\tR\x0fsuggestedAction*9\n" +
+	"\x10suggested_action\x18\x02 \x01(\tR\x0fsuggestedAction*C\n" +
 	"\x0eIncidentStatus\x12\f\n" +
 	"\bCRITICAL\x10\x00\x12\v\n" +
 	"\aWARNING\x10\x01\x12\f\n" +
-	"\bRESOLVED\x10\x02*;\n" +
+	"\bRESOLVED\x10\x02\x12\b\n" +
+	"\x04INFO\x10\x03*;\n" +
 	"\tScopeType\x12\n" +
 	"\n" +
 	"\x06DEVICE\x10\x00\x12\b\n" +

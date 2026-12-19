@@ -5,14 +5,16 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
 
 	"github.com/spf13/cobra"
-	corev1 "k8s.io/api/core/v1"
+	"google.golang.org/grpc"
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
+	"k8s.io/apiserver/pkg/server/healthz"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
-	"k8s.io/client-go/metadata/metadatainformer"
 	cliflag "k8s.io/component-base/cli/flag"
 	"k8s.io/component-base/cli/globalflag"
 	"k8s.io/component-base/logs"
@@ -50,12 +52,17 @@ its own, and runs no controller.
 The incident gRPC API, on --grpc-port. The knowledge plugins report incidents
 to it with the IncidentServiceV1 API. The apiserver writes the incidents of each
 node to the Incident with the name of the node. It accepts only the faults of
-nodes and of devices, and only for a Node that exists. With --history-enabled,
-after all the writes, it creates an IncidentReport for each incident of a node
-whose Incident it changed: the history of the incidents. A batch that changes
-no Incident, such as a heartbeat, creates no report. The name of a report is
-the hash of its spec. A failed report goes to the log, and does not change the
-reply.
+nodes and of devices, and only for a Node that exists. Its safeguards drop
+each incident with the status INFO or with the dry-run flag, an incident that
+no rule of the PipelinePolicies can select, alone or in the failures that it
+changes in the Incident, and an incident whose policies all have a TRIPPED
+circuit breaker; they never drop another RESOLVED incident. The apiserver reads
+the PipelinePolicies when it starts. With
+--history-enabled, it creates an IncidentReport for each incident, next to the
+writes: the history of the incidents. The name of a report is the hash of its
+spec, so an identical resend adds no report. After the write of an Incident,
+the reply stops the reports that are not created yet. A failed or a stopped
+report does not change the reply.
 
 The preflight admission webhook of the lifecycle stage, at /preflight/mutate
 on the secure port. The kube-apiserver calls it with no credentials.
@@ -190,11 +197,14 @@ func CreateServer(config CompletedConfig) (*server.Server, error) {
 // reach the next one. Thus a request that fails the authentication or the authorization uses no budget of a node:
 //
 //   - The authentication checks the token of the caller with a TokenReview, and puts the caller in the context.
-//   - The authorization checks the nodes of the batch against the caller. It reads the UIDs of the Nodes from a
-//     metadata informer of the Nodes, so that it makes no call to the kube-apiserver for each request.
-//   - The primary limits count the request for each node.
-//   - The secondary limits take a token for each impact of the batch. The service keeps the tokens of the impacts
-//     whose state it changes, and gives back the other tokens.
+//   - The authorization checks the nodes of the batch against the node name of the token of the caller. It reads no
+//     Node.
+//   - The primary limits count the request for each node, when they are on.
+//   - The secondary limits take a token for each impact of the batch, when they are on. The service keeps the tokens
+//     of the impacts whose state it changes, and gives back the other tokens.
+//
+// The safeguards of the service read the PipelinePolicies of the start. They read the states of the circuit breakers
+// from an informer of the ConfigMaps of their namespace (see watchBreakers).
 func addIncidentService(config CompletedConfig, s *server.Server) error {
 	resources := config.Client
 
@@ -208,7 +218,7 @@ func addIncidentService(config CompletedConfig, s *server.Server) error {
 		}
 	}
 
-	validator, err := grpcauth.NewValidator(config.Clientset, config.Options.TokenAudiences,
+	validator, err := grpcauth.NewValidator(config.TokenReviews, config.Options.TokenAudience,
 		grpcauth.WithCacheSize(config.Options.TokenCacheSize))
 	if err != nil {
 		return fmt.Errorf("failed to create the token validator of the gRPC API: %w", err)
@@ -219,41 +229,69 @@ func addIncidentService(config CompletedConfig, s *server.Server) error {
 		return err
 	}
 
-	uids := watchNodes(config)
-	report := incidentv1.IncidentServiceV1_Report_FullMethodName
-
 	config.GRPC.UnaryInterceptors = append(config.GRPC.UnaryInterceptors,
-		grpcauth.NewUnaryServerInterceptor(validator, privileged),
-		grpcauth.NewAuthorizationInterceptor(report, incidentservice.RequestNodes, uids),
-		grpcratelimit.NewRequestInterceptor(report, incidentservice.RequestNodes, config.Options.RequestLimits, nil),
-		grpcratelimit.NewStateInterceptor(report, incidentservice.RequestImpacts, config.Options.StateLimits, nil))
+		grpcauth.NewUnaryServerInterceptor(validator, privileged))
+	config.GRPC.UnaryInterceptors = append(config.GRPC.UnaryInterceptors, interceptors(config.Options)...)
+
+	states, err := watchBreakers(config, s)
+	if err != nil {
+		return err
+	}
 
 	if s.GRPC, err = config.GRPC.New(); err != nil {
 		return err
 	}
 
 	incidentv1.RegisterIncidentServiceV1Server(s.GRPC, incidentservice.NewIncidentService(resources, config.Client,
-		config.Options.HistoryEnabled))
+		config.Options.HistoryEnabled, incidentservice.NewSafeguards(config.Policies, states)))
 
 	return nil
 }
 
-// watchNodes returns the UIDs of the Nodes for the authorization, from a metadata informer of the Nodes. The informer
-// runs with the gRPC server: it starts with the server, and stops at its shutdown. Until the informer syncs, the
-// authorization reads each Node from the kube-apiserver.
-func watchNodes(config CompletedConfig) *grpcauth.NodeUIDs {
-	factory := metadatainformer.NewSharedInformerFactory(config.Metadata, 0)
-	nodes := factory.ForResource(corev1.SchemeGroupVersion.WithResource("nodes"))
-	informer := nodes.Informer()
+// interceptors returns the interceptors of the reports after the authentication: the authorization, and each rate
+// limit that is on. A limit that is off has no interceptor, and takes no token.
+func interceptors(opts options.CompletedOptions) []grpc.UnaryServerInterceptor {
+	report := incidentv1.IncidentServiceV1_Report_FullMethodName
+	chain := []grpc.UnaryServerInterceptor{grpcauth.NewAuthorizationInterceptor(report, incidentservice.RequestNodes)}
+
+	if opts.PrimaryLimits.Enabled {
+		chain = append(chain, grpcratelimit.NewPrimaryInterceptor(report, incidentservice.RequestNodes,
+			opts.PrimaryLimits, nil))
+	}
+
+	if opts.SecondaryLimits.Enabled {
+		chain = append(chain, grpcratelimit.NewSecondaryInterceptor(report, incidentservice.RequestImpacts,
+			opts.SecondaryLimits, nil))
+	}
+
+	klog.InfoS("The rate limits of the incident gRPC API", "primary", opts.PrimaryLimits.Enabled,
+		"secondary", opts.SecondaryLimits.Enabled)
+
+	return chain
+}
+
+// watchBreakers returns the states of the circuit breakers, from an informer of the ConfigMaps of their namespace (see
+// incidentservice.BreakerWatch). The informer runs with the gRPC server: it starts with the server, and stops at its
+// shutdown. /readyz fails until the informer has synced, so no request comes before the states.
+func watchBreakers(config CompletedConfig, s *server.Server) (incidentservice.BreakerStates, error) {
+	watch := incidentservice.NewBreakerWatch(config.ConfigMaps, config.Options.CircuitBreakerNamespace)
 
 	config.GRPC.SecureServing.Background = append(config.GRPC.SecureServing.Background,
 		func(ctx context.Context) error {
-			factory.Start(ctx.Done())
-			<-ctx.Done()
-			factory.Shutdown()
+			watch.Run(ctx)
 
 			return nil
 		})
 
-	return grpcauth.NewNodeUIDs(nodes.Lister(), informer.HasSynced, config.Client)
+	if err := s.GenericAPIServer.AddReadyzChecks(healthz.NamedCheck("circuit-breakers", func(*http.Request) error {
+		if !watch.HasSynced() {
+			return errors.New("the cache of the circuit breakers has not synced")
+		}
+
+		return nil
+	})); err != nil {
+		return nil, fmt.Errorf("failed to add the readiness check of the circuit breakers: %w", err)
+	}
+
+	return watch, nil
 }

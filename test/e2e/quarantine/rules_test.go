@@ -5,8 +5,12 @@ package quarantine
 import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/uuid"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
@@ -48,18 +52,29 @@ var _ = Describe("Quarantine rules", Ordered, func() {
 	})
 
 	// NVSentinel: fault_quarantine_test.go: TestDontCordonIfEventDoesntMatchCELExpression
-	It("does not quarantine a node for a failure that no rule matches", func(ctx SpecContext) {
-		f.Report(ctx, framework.NewIncident(node).WithReason("UnknownCheck"))
+	// The safeguards of the apiserver drop a failure that no rule can select: the node gets no Incident. The failure
+	// still gets its IncidentReport. The measurement gives the report of this run its own name.
+	It("drops a failure that no rule matches: no Incident and no quarantine, and an IncidentReport",
+		func(ctx SpecContext) {
+			unknown := framework.NewIncident(node).WithReason("UnknownCheck").
+				WithMeasurement("run", wrapperspb.String(string(uuid.NewUUID())))
+			f.Report(ctx, unknown)
 
-		f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionFalse, v1alpha1.ReasonStopped)
+			_, err := f.GetIncident(ctx, node)
+			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the Incident of %s: %v", node, err)
 
-		Consistently(ctx, func(g Gomega) {
-			n, err := f.GetNode(ctx, node)
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(n.Spec.Unschedulable).To(BeFalse())
-			g.Expect(n.Spec.Taints).NotTo(ContainElement(HaveField("Key", basicMatchTaint.Key)))
-		}).WithTimeout(framework.NeverTimeout).WithPolling(framework.Interval).Should(Succeed())
-	})
+			// The batch wrote no Incident, so the reply came after the report.
+			name, err := framework.ReportName(unknown)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(f.Client.Get(ctx, client.ObjectKey{Name: name}, &v1alpha1.IncidentReport{})).To(Succeed())
+
+			Consistently(ctx, func(g Gomega) {
+				n, err := f.GetNode(ctx, node)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(n.Spec.Unschedulable).To(BeFalse())
+				g.Expect(n.Spec.Taints).NotTo(ContainElement(HaveField("Key", basicMatchTaint.Key)))
+			}).WithTimeout(framework.NeverTimeout).WithPolling(framework.Interval).Should(Succeed())
+		})
 
 	It("quarantines a node for a failure that a rule matches, and releases it after the failure ends", func(ctx SpecContext) {
 		f.Report(ctx, framework.NewIncident(node))

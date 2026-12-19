@@ -3,7 +3,6 @@ package options
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
@@ -28,6 +27,11 @@ func (s CompletedOptions) Validate() []error {
 
 	if s.KubeAPIBurst <= 0 {
 		errs = append(errs, fmt.Errorf("--kube-api-burst must be positive, got %d", s.KubeAPIBurst))
+	}
+
+	if s.CircuitBreakerNamespace == "" {
+		errs = append(errs, errors.New("--circuit-breaker-namespace is necessary outside a pod: the safeguards of "+
+			"the incident service read the circuit breakers there"))
 	}
 
 	return errs
@@ -72,13 +76,13 @@ func (s CompletedOptions) validateMongoDB() []error {
 const maxDatabaseName = 63
 
 // validateAuth checks the options of the authentication of the incident gRPC API. The API always authenticates its
-// callers, so it needs at least one audience.
+// callers, so it needs an audience.
 func (s CompletedOptions) validateAuth() []error {
 	var errs []error
 
-	if len(s.TokenAudiences) == 0 || slices.Contains(s.TokenAudiences, "") {
-		errs = append(errs, fmt.Errorf("--grpc-token-audiences %q must have at least one audience, and no empty "+
-			"audience", s.TokenAudiences))
+	if s.TokenAudience == "" {
+		errs = append(errs, errors.New("--grpc-token-audience must not be empty: a TokenReview with no audience "+
+			"accepts the token of the kube-apiserver that each pod has"))
 	}
 
 	if _, err := grpcauth.PrivilegedUsernames(s.PrivilegedServiceAccounts); err != nil {
@@ -89,32 +93,50 @@ func (s CompletedOptions) validateAuth() []error {
 		errs = append(errs, fmt.Errorf("--grpc-token-cache-size must be positive, got %d", s.TokenCacheSize))
 	}
 
+	if s.TokenReviewQPS <= 0 {
+		errs = append(errs, fmt.Errorf("--grpc-token-review-qps must be positive, got %v", s.TokenReviewQPS))
+	}
+
+	if s.TokenReviewBurst <= 0 {
+		errs = append(errs, fmt.Errorf("--grpc-token-review-burst must be positive, got %d", s.TokenReviewBurst))
+	}
+
 	return errs
 }
 
-// validateLimits checks the rate limits of the incident gRPC API.
+// validateLimits checks the rate limits of the incident gRPC API. It also checks the values of a limit that is off, so
+// that a limit that someone turns on again has valid values.
 func (s CompletedOptions) validateLimits() []error {
 	var errs []error
 
-	if s.RequestLimits.RequestsPerMinute <= 0 {
-		errs = append(errs, fmt.Errorf("--grpc-requests-per-node-per-minute must be positive, got %v",
-			s.RequestLimits.RequestsPerMinute))
+	for _, limit := range []struct {
+		flag  string
+		value float64
+	}{
+		{"--grpc-primary-rate-limit-per-minute", s.PrimaryLimits.PerMinute},
+		{"--grpc-primary-rate-limit-info-per-minute", s.PrimaryLimits.InfoPerMinute},
+	} {
+		if limit.value <= 0 {
+			errs = append(errs, fmt.Errorf("%s must be positive, got %v", limit.flag, limit.value))
+		}
 	}
 
 	for _, limit := range []struct {
 		flag  string
 		value int
 	}{
-		{"--grpc-request-burst-per-node", s.RequestLimits.Burst},
-		{"--grpc-state-changes-per-impact", s.StateLimits.Changes},
+		{"--grpc-primary-rate-limit-burst", s.PrimaryLimits.Burst},
+		{"--grpc-primary-rate-limit-info-burst", s.PrimaryLimits.InfoBurst},
+		{"--grpc-secondary-rate-limit-changes", s.SecondaryLimits.Changes},
 	} {
 		if limit.value <= 0 {
 			errs = append(errs, fmt.Errorf("%s must be positive, got %d", limit.flag, limit.value))
 		}
 	}
 
-	if s.StateLimits.Window <= 0 {
-		errs = append(errs, fmt.Errorf("--grpc-state-change-window must be positive, got %s", s.StateLimits.Window))
+	if s.SecondaryLimits.Window <= 0 {
+		errs = append(errs, fmt.Errorf("--grpc-secondary-rate-limit-window must be positive, got %s",
+			s.SecondaryLimits.Window))
 	}
 
 	return errs

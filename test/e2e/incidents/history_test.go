@@ -8,6 +8,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"google.golang.org/protobuf/types/known/wrapperspb"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -26,11 +27,14 @@ func reportName(incident *framework.IncidentBuilder) string {
 }
 
 // The history runs in each replica of the apiserver, with the history on: the environment of the end-to-end tests
-// turns it on. The incident service creates the reports in the group of the mode, after the writes of the Incidents.
-// The client of the framework reads them there. The specs need no policy, and they do not stop the apiserver: in the
-// MongoDB mode, the namespaces of the other specs cannot go while its APIService is not Available.
+// turns it on. The report path creates the reports in the group of the mode, next to the writes of the Incidents. The
+// client of the framework reads them there. The policy of the suite keeps the incidents. The specs do not stop the
+// apiserver: in the MongoDB mode, the namespaces of the other specs cannot go while its APIService is not Available.
+//
+// After the write of an Incident, the reply can stop the report path. A resend changes no Incident, so its reply
+// waits for its reports: after the resend, the report exists.
 var _ = Describe("The history of the incident service", func() {
-	It("creates an IncidentReport after the Incident, creates none for a resend, and adds one for the end of the "+
+	It("creates an IncidentReport for each incident, creates none for a resend, and adds one for the end of the "+
 		"failure", func(ctx SpecContext) {
 		node := f.SelectNode(ctx, framework.KWOK)
 		reports := f.Client
@@ -41,13 +45,15 @@ var _ = Describe("The history of the incident service", func() {
 		failure := framework.NewIncident(node).WithMeasurement("run", wrapperspb.String(run))
 		name := reportName(failure)
 
-		By("Step 1: a report creates the Incident, and then the IncidentReport with the name of the hash")
+		By("Step 1: a report creates the Incident and the IncidentReport with the name of the hash; a resend makes " +
+			"sure of the report")
 		f.Report(ctx, failure)
 
 		_, err := f.GetIncident(ctx, node)
 		Expect(err).NotTo(HaveOccurred())
 
-		// The reply comes after the create of the report.
+		f.Report(ctx, failure)
+
 		created := &v1alpha1.IncidentReport{}
 		Expect(reports.Get(ctx, client.ObjectKey{Name: name}, created)).To(Succeed())
 
@@ -63,7 +69,7 @@ var _ = Describe("The history of the incident service", func() {
 		Expect(string(created.Spec.Measurements["run"].Raw)).To(MatchJSON(
 			`{"@type":"type.googleapis.com/google.protobuf.StringValue","value":"` + run + `"}`))
 
-		By("Step 2: the same report again does not change the Incident, so it creates no report")
+		By("Step 2: the same report again has the same report name, so it adds no report")
 		f.Report(ctx, failure)
 
 		By("Step 3: the end of the failure adds a second IncidentReport")
@@ -72,9 +78,10 @@ var _ = Describe("The history of the incident service", func() {
 		Expect(resolvedName).NotTo(Equal(name))
 
 		f.Report(ctx, resolved)
+		f.Report(ctx, resolved)
 		Expect(reports.Get(ctx, client.ObjectKey{Name: resolvedName}, &v1alpha1.IncidentReport{})).To(Succeed())
 
-		// Step 2 created nothing: the report of step 1 stays, and the run has two reports.
+		// The resends created nothing: the report of step 1 stays, and the run has two reports.
 		list := &v1alpha1.IncidentReportList{}
 		Expect(reports.List(ctx, list)).To(Succeed())
 
@@ -90,4 +97,37 @@ var _ = Describe("The history of the incident service", func() {
 			And(HaveField("Name", name), HaveField("UID", created.UID)),
 			And(HaveField("Name", resolvedName), HaveField("Spec.Status", v1alpha1.ReportStatusResolved))))
 	})
+
+	// The apiserver does not process an information or a dry run. Such a report writes no Incident, so its reply waits
+	// for its IncidentReport: the report exists after the reply.
+	It("creates an IncidentReport and no Incident for an INFO incident, and for a dry run, also of an end",
+		func(ctx SpecContext) {
+			node := f.SelectNode(ctx, framework.KWOK)
+			run := wrapperspb.String(string(uuid.NewUUID()))
+
+			info := framework.NewIncident(node).WithMeasurement("run", run).Info()
+			dryRun := framework.NewIncident(node).WithMeasurement("run", run).DryRun()
+			dryRunEnd := framework.NewIncident(node).WithMeasurement("run", run).Resolved().DryRun()
+
+			reports := map[*framework.IncidentBuilder]*v1alpha1.IncidentReport{}
+
+			for _, incident := range []*framework.IncidentBuilder{info, dryRun, dryRunEnd} {
+				f.Report(ctx, incident)
+
+				report := &v1alpha1.IncidentReport{}
+				Expect(f.Client.Get(ctx, client.ObjectKey{Name: reportName(incident)}, report)).To(Succeed())
+
+				reports[incident] = report
+			}
+
+			Expect(reports[info].Spec).To(And(HaveField("Status", v1alpha1.ReportStatusInfo),
+				HaveField("DryRun", false)))
+			Expect(reports[dryRun].Spec).To(And(HaveField("Status", v1alpha1.ReportStatusCritical),
+				HaveField("DryRun", true)))
+			Expect(reports[dryRunEnd].Spec).To(And(HaveField("Status", v1alpha1.ReportStatusResolved),
+				HaveField("DryRun", true)))
+
+			_, err := f.GetIncident(ctx, node)
+			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the Incident of %s: %v", node, err)
+		})
 })

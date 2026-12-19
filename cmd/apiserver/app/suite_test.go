@@ -138,6 +138,15 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	serverKubeconfig, err = apiservertesting.AddServerUser(ctx, env, certDir)
 	Expect(err).NotTo(HaveOccurred())
 
+	// The whole apiservers read the PipelinePolicies when they start. This policy keeps the node failures of the
+	// specs: the safeguards drop the incidents that no rule can select.
+	nodeFailures := &v1alpha1.PipelinePolicy{ObjectMeta: metav1.ObjectMeta{Name: "apiserver-specs"},
+		Spec: v1alpha1.PipelinePolicySpec{Rules: []v1alpha1.PipelineRule{{Name: "node-failures",
+			Match: v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindIncident,
+				Expression: "incident.type == 'NodeFailed'"}}},
+			Quarantine: &v1alpha1.QuarantineSection{Enabled: false}}}}}
+	Expect(env.Client.Create(ctx, nodeFailures)).To(Succeed())
+
 	kubeconfig := serverKubeconfig
 
 	// The options of the read and write apiservers: the clock of the table, and MongoDB below.

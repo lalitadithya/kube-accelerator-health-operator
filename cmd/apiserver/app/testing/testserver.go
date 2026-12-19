@@ -113,6 +113,13 @@ func AddServerUser(ctx context.Context, env *testenv.Environment, dir string) (s
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: clusterRoleKind, Name: incidentServiceRole},
 			Subjects:   subjects,
 		},
+		&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: circuitBreakersRole, Namespace: metav1.NamespaceDefault},
+			Rules: circuitBreakersRules},
+		&rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: circuitBreakersRole, Namespace: metav1.NamespaceDefault},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: circuitBreakersRole},
+			Subjects:   subjects,
+		},
 	} {
 		if err := env.Client.Create(ctx, object); err != nil {
 			return "", err
@@ -131,15 +138,28 @@ func AddServerUser(ctx context.Context, env *testenv.Environment, dir string) (s
 
 // incidentServiceRules are the rules of the ClusterRole of the apiserver in the chart for the incident service in the
 // CRD mode with the history on. They give the reads and the writes of the Incidents, and the creates of the
-// IncidentReports. They also give the reads of the Nodes, which the authorization of the gRPC API also lists and
-// watches. They have no rule on the group of the apiserver: in the MongoDB mode, the loopback client writes there, and
-// the chart has only the rule on the Nodes.
+// IncidentReports. They also give the reads of the UIDs of the Nodes before a write, and the list of the
+// PipelinePolicies at the start. They have no rule on the group of the apiserver: in the MongoDB mode, the loopback
+// client writes there, and the chart has only the rules on the Nodes and the PipelinePolicies.
 var incidentServiceRules = []rbacv1.PolicyRule{
 	{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"incidents"},
-		Verbs: []string{"get", "create", "update"}},
+		Verbs: []string{verbGet, "create", "update"}},
 	{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"incidentreports"},
 		Verbs: []string{"create"}},
-	{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{"get", "list", "watch"}},
+	{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"pipelinepolicies"},
+		Verbs: []string{"list"}},
+	{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{verbGet}},
+}
+
+// verbGet is the verb of the reads of one object.
+const verbGet = "get"
+
+// circuitBreakersRole is the Role of the apiserver in the namespace of the circuit breakers of the test servers: the
+// namespace default. Its rules give the informer of the safeguards the ConfigMaps, as the Role of the chart does.
+const circuitBreakersRole = "apiserver-circuit-breakers"
+
+var circuitBreakersRules = []rbacv1.PolicyRule{
+	{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{verbGet, "list", "watch"}},
 }
 
 // TestServer is an apiserver that runs in process.
@@ -198,6 +218,8 @@ type Options struct {
 func StartTestServer(ctx context.Context, kubeconfig, certDir string, testOptions Options,
 	customFlags ...string) (*TestServer, error) {
 	opts := options.NewServerRunOptions()
+	// The circuit breakers of the test servers are in the namespace default, unless a flag sets another one.
+	opts.CircuitBreakerNamespace = metav1.NamespaceDefault
 
 	fs := pflag.NewFlagSet("apiserver", pflag.ContinueOnError)
 	for _, f := range opts.Flags().FlagSets {

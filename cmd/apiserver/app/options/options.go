@@ -6,7 +6,6 @@ import (
 
 	"github.com/spf13/pflag"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
-	"k8s.io/apiserver/pkg/features"
 	genericoptions "k8s.io/apiserver/pkg/server/options"
 	utilcompatibility "k8s.io/apiserver/pkg/util/compatibility"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
@@ -28,6 +27,15 @@ const DefaultTokenAudience = "incident-service.accelerator-health.node.x-k8s.io"
 // the callers of one node.
 const defaultTokenCacheSize = 16384
 
+// The defaults of the rate limit of the client of the TokenReviews, for each replica. They are for 100,000 nodes: the
+// token of each caller needs a TokenReview once in the 2 minutes of its verdict, about 830 TokenReviews a second. The
+// limiter only makes the requests wait. Thus a lower limit makes each reply later, and refuses no request.
+// NVSentinel: distros/kubernetes/nvsentinel/values.yaml: platformConnector.deployment.auth.tokenReviewQps
+const (
+	defaultTokenReviewQPS   = 1000
+	defaultTokenReviewBurst = 2000
+)
+
 // defaultSecurePort is the port of the API. metrics-server uses it too: the
 // firewall of some managed clusters lets the control plane reach the pods only
 // on the ports 443 and 10250. A port below 1024 also needs a privilege.
@@ -35,12 +43,16 @@ const defaultSecurePort = 10250
 
 // init adds the logging gates to the feature gate of k8s.io/apiserver, as
 // kube-apiserver does. Thus --feature-gates sets the gates of the generic
-// server and of the logs. It also turns off DetectCacheInconsistency by
-// default. Its check lists the storage at an exact past revision, which the
-// storage of the apiserver does not always serve.
+// server and of the logs.
+//
+// The gate DetectCacheInconsistency keeps its default, on. Each 5 to 7.5
+// minutes, the watch cache compares a digest of its objects with the storage.
+// The storage gives an exact list at the revision of the cache: it reads a past
+// revision at the cluster time of its slot. A mismatch gives an error in the
+// log and in the metric apiserver_storage_consistency_checks_total.
+// --feature-gates can turn the gate off.
 func init() {
 	utilruntime.Must(logsapi.AddFeatureGates(utilfeature.DefaultMutableFeatureGate))
-	utilruntime.Must(utilfeature.DefaultMutableFeatureGate.OverrideDefault(features.DetectCacheInconsistency, false))
 }
 
 // ServerRunOptions holds the options of the apiserver: the options of an
@@ -85,24 +97,32 @@ type ServerRunOptions struct {
 	KubeAPIQPS   float32
 	KubeAPIBurst int
 
-	// HistoryEnabled turns on the history: the incident service creates the
-	// IncidentReports of the incidents that change an Incident.
+	// HistoryEnabled turns on the history: the incident service creates an
+	// IncidentReport for each incident that it receives.
 	HistoryEnabled bool
 
-	// TokenAudiences are the audiences of the tokens of the callers of the
-	// incident gRPC API. A token must be for one of them.
-	TokenAudiences []string
+	// CircuitBreakerNamespace is the namespace of the ConfigMaps of the
+	// circuit breakers, which the safeguards of the incident service read.
+	CircuitBreakerNamespace string
+
+	// TokenAudience is the audience of the tokens of the callers of the
+	// incident gRPC API.
+	TokenAudience string
 	// PrivilegedServiceAccounts are the service accounts that may report for
 	// each node, as <namespace>:<name>, with the token of a scheduled pod.
 	PrivilegedServiceAccounts []string
 	// TokenCacheSize is the number of the verdicts of the TokenReviews that
 	// the apiserver keeps.
 	TokenCacheSize int
+	// TokenReviewQPS and TokenReviewBurst limit the requests of the client of
+	// the TokenReviews, which is not the client of the incident service.
+	TokenReviewQPS   float32
+	TokenReviewBurst int
 
-	// RequestLimits and StateLimits are the primary and the secondary rate
+	// PrimaryLimits and SecondaryLimits are the primary and the secondary rate
 	// limits of the reports of each replica.
-	RequestLimits grpcratelimit.RequestLimits
-	StateLimits   grpcratelimit.StateLimits
+	PrimaryLimits   grpcratelimit.PrimaryLimits
+	SecondaryLimits grpcratelimit.SecondaryLimits
 }
 
 // MongoDB reports whether the apiserver is in the MongoDB mode: it has the file
@@ -169,10 +189,12 @@ func NewServerRunOptions() *ServerRunOptions {
 		GRPC:               options.NewSecureServingOptions(),
 		KubeAPIQPS:         20,
 		KubeAPIBurst:       30,
-		TokenAudiences:     []string{DefaultTokenAudience},
+		TokenAudience:      DefaultTokenAudience,
 		TokenCacheSize:     defaultTokenCacheSize,
-		RequestLimits:      grpcratelimit.DefaultRequestLimits,
-		StateLimits:        grpcratelimit.DefaultStateLimits,
+		TokenReviewQPS:     defaultTokenReviewQPS,
+		TokenReviewBurst:   defaultTokenReviewBurst,
+		PrimaryLimits:      grpcratelimit.DefaultPrimaryLimits,
+		SecondaryLimits:    grpcratelimit.DefaultSecondaryLimits,
 	}
 }
 
@@ -203,16 +225,21 @@ func (s *ServerRunOptions) Flags() (fss cliflag.NamedFlagSets) {
 	s.addLimitFlags(fss.FlagSet("grpc rate limits"))
 	s.addKubeFlags(fss.FlagSet("kubernetes"))
 	s.addHistoryFlags(fss.FlagSet("history"))
+	fss.FlagSet("safeguards").StringVar(&s.CircuitBreakerNamespace, "circuit-breaker-namespace",
+		s.CircuitBreakerNamespace,
+		"The namespace of the ConfigMaps of the circuit breakers of the PipelinePolicies: the namespace of the "+
+			"quarantine controller. The incident service drops an incident when each policy of the rules that select "+
+			"it has a TRIPPED breaker. In a pod, the default is the namespace of the pod.")
 
 	return fss
 }
 
 // addAuthFlags adds the flags of the authentication and of the authorization of the incident gRPC API to fs.
 func (s *ServerRunOptions) addAuthFlags(fs *pflag.FlagSet) {
-	fs.StringSliceVar(&s.TokenAudiences, "grpc-token-audiences", s.TokenAudiences,
-		"The audiences of the tokens of the callers of the incident gRPC API. Each request needs the token of a service "+
-			"account in the metadata authorization, as Bearer <token>. The apiserver checks the token with a "+
-			"TokenReview, and the token must be for one of these audiences.")
+	fs.StringVar(&s.TokenAudience, "grpc-token-audience", s.TokenAudience,
+		"The audience of the tokens of the callers of the incident gRPC API. Each request needs the token of a "+
+			"service account in the metadata authorization, as Bearer <token>. The apiserver checks the token with a "+
+			"TokenReview for this audience, and the review must give the audience back.")
 	fs.StringSliceVar(&s.PrivilegedServiceAccounts, "grpc-privileged-service-accounts", s.PrivilegedServiceAccounts,
 		"The service accounts that may report for each node, as <namespace>:<name>, for example a monitor of the "+
 			"switches of a rack. Such an account must send the token of a scheduled pod, such as a projected token: "+
@@ -221,25 +248,41 @@ func (s *ServerRunOptions) addAuthFlags(fs *pflag.FlagSet) {
 	fs.IntVar(&s.TokenCacheSize, "grpc-token-cache-size", s.TokenCacheSize,
 		"The number of the verdicts of the TokenReviews that the apiserver keeps, each for 2 minutes. Set it larger "+
 			"than the number of the tokens of the callers.")
+	fs.Float32Var(&s.TokenReviewQPS, "grpc-token-review-qps", s.TokenReviewQPS,
+		"The QPS limit of the client of the TokenReviews, which has its own limits and a timeout of 10 seconds. The "+
+			"default is for 100,000 nodes: about 830 TokenReviews a second. A lower limit makes the replies later, "+
+			"and refuses no request.")
+	fs.IntVar(&s.TokenReviewBurst, "grpc-token-review-burst", s.TokenReviewBurst,
+		"The burst limit of the client of the TokenReviews.")
 }
 
 // addLimitFlags adds the flags of the rate limits of the incident gRPC API to fs.
 func (s *ServerRunOptions) addLimitFlags(fs *pflag.FlagSet) {
-	fs.Float64Var(&s.RequestLimits.RequestsPerMinute, "grpc-requests-per-node-per-minute",
-		s.RequestLimits.RequestsPerMinute,
+	fs.BoolVar(&s.PrimaryLimits.Enabled, "grpc-primary-rate-limit-enabled", s.PrimaryLimits.Enabled,
+		"Turn on the primary rate limit, in both of its tiers. With false, the apiserver has no primary limit.")
+	fs.Float64Var(&s.PrimaryLimits.PerMinute, "grpc-primary-rate-limit-per-minute", s.PrimaryLimits.PerMinute,
 		"The primary limit: the requests of each node in a minute. A request of a node-local caller counts for the "+
-			"node of its token. A request of a privileged caller counts for each node of its batch. Over the limit, "+
-			"the reply is ResourceExhausted. Each replica has its own limits, so the limit of the cluster is up to the "+
-			"number of the replicas times the limit.")
-	fs.IntVar(&s.RequestLimits.Burst, "grpc-request-burst-per-node", s.RequestLimits.Burst,
-		"The burst of the requests of each node.")
-	fs.IntVar(&s.StateLimits.Changes, "grpc-state-changes-per-impact", s.StateLimits.Changes,
-		"The secondary limit: the state changes of each impact of a node in --grpc-state-change-window, as a token "+
-			"bucket with this burst. A report changes the state of an impact when it opens a resolved impact, or "+
-			"resolves an open impact. Each report of an impact needs a token, and the apiserver gives the token "+
+			"node of its token. A request of a privileged caller counts for each node of its batch. A request whose "+
+			"incidents all have the status INFO counts in the INFO tier, and each other request here: RESOLVED "+
+			"carries no severity. Over the limit, the reply is ResourceExhausted. Each replica has its own limits, so "+
+			"the limit of the cluster is up to the number of the replicas times the limit.")
+	fs.IntVar(&s.PrimaryLimits.Burst, "grpc-primary-rate-limit-burst", s.PrimaryLimits.Burst,
+		"The burst of the primary limit: the requests of each node at one time.")
+	fs.Float64Var(&s.PrimaryLimits.InfoPerMinute, "grpc-primary-rate-limit-info-per-minute",
+		s.PrimaryLimits.InfoPerMinute,
+		"The INFO tier of the primary limit: the requests of each node in a minute whose incidents all have the "+
+			"status INFO. The tier has a bucket of its own, so INFO requests do not use the requests of the main tier.")
+	fs.IntVar(&s.PrimaryLimits.InfoBurst, "grpc-primary-rate-limit-info-burst", s.PrimaryLimits.InfoBurst,
+		"The burst of the INFO tier of the primary limit.")
+	fs.BoolVar(&s.SecondaryLimits.Enabled, "grpc-secondary-rate-limit-enabled", s.SecondaryLimits.Enabled,
+		"Turn on the secondary rate limit. With false, the apiserver has no secondary limit.")
+	fs.IntVar(&s.SecondaryLimits.Changes, "grpc-secondary-rate-limit-changes", s.SecondaryLimits.Changes,
+		"The secondary limit: the state changes of each impact of a node in --grpc-secondary-rate-limit-window, as a "+
+			"token bucket with this burst. A report changes the state of an impact when it opens a resolved impact, "+
+			"or resolves an open impact. Each report of an impact needs a token, and the apiserver gives the token "+
 			"back when the report changes no state. Over the limit, the reply is ResourceExhausted.")
-	fs.DurationVar(&s.StateLimits.Window, "grpc-state-change-window", s.StateLimits.Window,
-		"The window of --grpc-state-changes-per-impact.")
+	fs.DurationVar(&s.SecondaryLimits.Window, "grpc-secondary-rate-limit-window", s.SecondaryLimits.Window,
+		"The window of --grpc-secondary-rate-limit-changes.")
 }
 
 // addKubeFlags adds the flags of the client of the kube-apiserver to fs.
@@ -256,7 +299,10 @@ func (s *ServerRunOptions) addKubeFlags(fs *pflag.FlagSet) {
 // addHistoryFlags adds the flags of the history to fs.
 func (s *ServerRunOptions) addHistoryFlags(fs *pflag.FlagSet) {
 	fs.BoolVar(&s.HistoryEnabled, "history-enabled", s.HistoryEnabled,
-		"Create an IncidentReport for each incident of a node whose Incident the incident service changed, after "+
-			"all the writes of the Incidents of the batch: in the group of the mode. A batch that changes no Incident, "+
-			"such as a heartbeat, creates no report. A failed report goes to the log, and does not change the reply.")
+		"Create an IncidentReport for each incident that the incident service receives, in the group of the mode: "+
+			"also for an incident that the safeguards drop, or that changes no Incident. An identical resend has the "+
+			"same report name, so it adds no report. The reports are created next to the writes of the Incidents. "+
+			"After the write of an Incident, the reply does not wait: it stops the reports that are not created yet. "+
+			"A failed or a stopped report does not change the reply; the log and the metric "+
+			"incident_service_lost_reports_total tell of it.")
 }

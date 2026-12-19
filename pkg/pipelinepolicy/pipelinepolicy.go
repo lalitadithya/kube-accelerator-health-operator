@@ -12,6 +12,7 @@ package pipelinepolicy
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -19,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/celrule"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ruleset"
 )
 
@@ -75,9 +77,10 @@ type Decision[S any] struct {
 // entry is a rule of the PipelinePolicies as the package ruleset compiles it.
 // NVSentinel: fault-remediation/pkg/config/rule_sets.go: RemediationRuleSet
 type entry struct {
-	name  string
-	order int32
-	rule  *v1alpha1.PipelineRule
+	name   string
+	policy string
+	order  int32
+	rule   *v1alpha1.PipelineRule
 }
 
 // Common returns the fields that every rule set has.
@@ -119,9 +122,10 @@ func Load(ctx context.Context, reader client.Reader) (*Policies, error) {
 
 		for j := range policy.Spec.Rules {
 			entries = append(entries, entry{
-				name:  v1alpha1.RuleSetName(policy.Name, policy.Spec.Rules[j].Name),
-				order: order,
-				rule:  &policy.Spec.Rules[j],
+				name:   v1alpha1.RuleSetName(policy.Name, policy.Spec.Rules[j].Name),
+				policy: policy.Name,
+				order:  order,
+				rule:   &policy.Spec.Rules[j],
 			})
 			order++
 		}
@@ -201,6 +205,46 @@ func Rules[S any](p *Policies, stage Stage[S]) []Rule[S] {
 // ruleOf returns the rule of e with the section of stage.
 func ruleOf[S any](e entry, stage Stage[S]) Rule[S] {
 	return Rule[S]{Name: e.name, Priority: e.rule.Priority, Order: e.order, Match: e.rule.Match, Section: stage(e.rule)}
+}
+
+// MatchingPolicies returns the names of the policies, in the order of their names, that have a rule that can select
+// the failure: a rule of any stage whose Incident conditions match it. The caller has no Node, so each Node condition
+// counts as a match. A rule that fails to evaluate for the failure also counts as a match: it can match the failures
+// of an Incident. err tells of such a rule. The incident service reads it before it writes a failure.
+func MatchingPolicies(p *Policies, failure *v1alpha1.IncidentEntry) ([]string, error) {
+	matched, failed, err := p.evaluator.Matching(ruleset.Input{Entry: failure, AnyNode: true}, nil)
+
+	return policyNames(append(matched, failed...)), err
+}
+
+// AggregatePolicies returns the names of the policies, in their order, with a rule that can need more than one
+// incident of a failure. Such a rule (celrule.ReadsAggregate) can count the impacts. The rule must also match an open
+// failure of the type when it reads only the type and the status. Each Node condition counts as a match. A rule that
+// fails to evaluate counts as a match too, and err tells of it. The incident service keeps each incident of such a
+// type: a drop could stop a later match of the rule.
+func AggregatePolicies(p *Policies, incidentType v1alpha1.IncidentType) ([]string, error) {
+	input := ruleset.Input{Entry: &v1alpha1.IncidentEntry{Type: incidentType, Status: metav1.ConditionTrue},
+		AnyNode: true, TypeOnly: true}
+	aggregate := func(e entry) bool { return p.evaluator.Reading(e.name) == celrule.ReadsAggregate }
+
+	matched, failed, err := p.evaluator.Matching(input, aggregate)
+
+	return policyNames(append(matched, failed...)), err
+}
+
+// policyNames returns the names of the policies of the rules, once each, in the order of the names.
+func policyNames(entries []entry) []string {
+	var policies []string
+
+	for _, e := range entries {
+		if !slices.Contains(policies, e.policy) {
+			policies = append(policies, e.policy)
+		}
+	}
+
+	slices.Sort(policies)
+
+	return policies
 }
 
 // OpenFailures returns the open failures of incident: its entries with the status True, in the order of the Incident.

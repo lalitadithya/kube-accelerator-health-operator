@@ -2,10 +2,9 @@
 // service account. The apiserver checks the token with the TokenReview API of the kube-apiserver, and puts the caller
 // in the context of the request. The package ports the token check of NVSentinel, and its caller in the context.
 //
-// The check is stricter than a plain TokenReview. The token must also be for one of the audiences of the apiserver,
-// and the review must give that audience back. An authenticator that does not know audiences can accept a token of
-// the kube-apiserver and give no audience. Without the check, a token for another service could then reach the
-// apiserver.
+// The check is stricter than a plain TokenReview. The token must also be for the audience of the apiserver, and the
+// review must give that audience back. An authenticator that does not know audiences can accept a token of the
+// kube-apiserver and give no audience. Without the check, a token for another service could then reach the apiserver.
 //
 // The audience says which service a token is for, not which workload has it: each pod can get a token for each
 // audience. Thus the package only tells who the caller is. The incident service decides what the caller may report.
@@ -90,8 +89,8 @@ func (i *Identity) Clone() *Identity {
 // Validator authenticates tokens with the TokenReview API. Concurrent use is safe.
 // NVSentinel: commons/pkg/grpcauth/tokenreview.go: Validator
 type Validator struct {
-	client    kubernetes.Interface
-	audiences []string
+	client   kubernetes.Interface
+	audience string
 
 	// cache keeps the recent verdicts, so the requests of one caller cost one TokenReview in a time.
 	cache *verdictCache
@@ -130,21 +129,21 @@ func WithClock(c clock.PassiveClock) ValidatorOption {
 	}
 }
 
-// NewValidator returns a Validator for tokens with one of the audiences. The audiences must not be empty: a
-// TokenReview with no audience accepts the token of the kube-apiserver that each pod has.
+// NewValidator returns a Validator for tokens of the audience. The audience must not be empty: a TokenReview with no
+// audience accepts the token of the kube-apiserver that each pod has.
 // NVSentinel: commons/pkg/grpcauth/tokenreview.go: NewValidator
-func NewValidator(client kubernetes.Interface, audiences []string, opts ...ValidatorOption) (*Validator, error) {
+func NewValidator(client kubernetes.Interface, audience string, opts ...ValidatorOption) (*Validator, error) {
 	if client == nil {
 		return nil, errors.New("a client of the kube-apiserver is necessary")
 	}
 
-	if len(audiences) == 0 || slices.Contains(audiences, "") {
-		return nil, fmt.Errorf("the audiences %q must have at least one audience, and no empty audience", audiences)
+	if audience == "" {
+		return nil, errors.New("an audience is necessary")
 	}
 
 	v := &Validator{
 		client:      client,
-		audiences:   slices.Clone(audiences),
+		audience:    audience,
 		retryWindow: DefaultTokenReviewRetryWindow,
 		backoff:     DefaultTokenReviewBackoff,
 		clock:       clock.RealClock{},
@@ -192,7 +191,7 @@ func (v *Validator) Authenticate(ctx context.Context, token string) (*Identity, 
 // NVSentinel: commons/pkg/grpcauth/tokenreview.go: Validator.authenticateUncached
 func (v *Validator) authenticateUncached(ctx context.Context, token string) (*Identity, error) {
 	review := &authenticationv1.TokenReview{
-		Spec: authenticationv1.TokenReviewSpec{Token: token, Audiences: v.audiences},
+		Spec: authenticationv1.TokenReviewSpec{Token: token, Audiences: []string{v.audience}},
 	}
 
 	result, err := CreateTokenReview(ctx, v.client, review, v.retryWindow, v.backoff)
@@ -208,14 +207,12 @@ func (v *Validator) authenticateUncached(ctx context.Context, token string) (*Id
 		return nil, status.Errorf(codes.Unauthenticated, "token not authenticated: %s", result.Status.Error)
 	}
 
-	if !slices.ContainsFunc(result.Status.Audiences, func(audience string) bool {
-		return slices.Contains(v.audiences, audience)
-	}) {
+	if !slices.Contains(result.Status.Audiences, v.audience) {
 		logger.V(2).Info("Token audience mismatch", "user", result.Status.User.Username,
-			"tokenAudiences", result.Status.Audiences, "audiences", v.audiences)
+			"tokenAudiences", result.Status.Audiences, "audience", v.audience)
 
-		return nil, status.Errorf(codes.Unauthenticated, "the token audiences %v include none of the audiences %q",
-			result.Status.Audiences, v.audiences)
+		return nil, status.Errorf(codes.Unauthenticated, "the token audiences %v do not include the audience %q",
+			result.Status.Audiences, v.audience)
 	}
 
 	identity := &Identity{

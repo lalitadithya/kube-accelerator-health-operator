@@ -33,12 +33,6 @@ type namedBreaker struct {
 	configMap string
 }
 
-// ConfigMapName returns the name of the ConfigMap that keeps the state of a circuit breaker:
-// circuit-breaker-<policy>-<breaker>.
-func ConfigMapName(policy, circuitBreaker string) string {
-	return "circuit-breaker-" + policy + "-" + circuitBreaker
-}
-
 // CircuitBreakers are the circuit breakers of the PipelinePolicies. Only the quarantine stage reads them.
 type CircuitBreakers []namedBreaker
 
@@ -101,7 +95,7 @@ func initializeCircuitBreaker(ctx context.Context, policy *v1alpha1.PipelinePoli
 	cfg := breaker.Config{
 		Window:             defaultWindow,
 		K8sClient:          k8sClient,
-		ConfigMapName:      ConfigMapName(policy.Name, cb.Name),
+		ConfigMapName:      breaker.ConfigMapName(policy.Name, cb.Name),
 		ConfigMapNamespace: namespace,
 		Owner:              owner,
 	}

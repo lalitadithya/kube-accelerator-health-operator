@@ -2,7 +2,13 @@ package options
 
 import (
 	"context"
+	"os"
+	"strings"
 )
+
+// inClusterNamespaceFile holds the namespace of the pod. Kubernetes mounts it with the token of the service account of
+// the pod.
+const inClusterNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
 
 // completedOptions is a private wrapper. It makes sure that Complete runs
 // before Run.
@@ -19,7 +25,8 @@ type CompletedOptions struct {
 
 // Complete sets the defaults of ServerRunOptions that depend on the flags. It
 // runs after cobra parses the flags. It applies the emulated version and the
-// feature gates when the command has not done it yet.
+// feature gates when the command has not done it yet. In a pod, the circuit
+// breakers are in the namespace of the pod, unless a flag sets one.
 func (s *ServerRunOptions) Complete(_ context.Context) (CompletedOptions, error) {
 	if s == nil {
 		return CompletedOptions{completedOptions: &completedOptions{}}, nil
@@ -27,6 +34,10 @@ func (s *ServerRunOptions) Complete(_ context.Context) (CompletedOptions, error)
 
 	if err := s.GenericServerRunOptions.Complete(); err != nil {
 		return CompletedOptions{}, err
+	}
+
+	if namespace, err := os.ReadFile(inClusterNamespaceFile); err == nil && s.CircuitBreakerNamespace == "" {
+		s.CircuitBreakerNamespace = strings.TrimSpace(string(namespace))
 	}
 
 	return CompletedOptions{

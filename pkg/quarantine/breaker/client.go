@@ -126,8 +126,8 @@ func (c *Client) EnsureCircuitBreakerConfigMap(ctx context.Context,
 func stateConfigMap(name, namespace string, state State,
 	owner *metav1.OwnerReference) *corev1ac.ConfigMapApplyConfiguration {
 	cm := corev1ac.ConfigMap(name, namespace).WithData(map[string]string{
-		"status": string(state),
-		"cursor": string(CursorModeResume),
+		StatusKey: string(state),
+		"cursor":  string(CursorModeResume),
 	})
 
 	if owner != nil {
@@ -160,7 +160,7 @@ func (c *Client) ReadCircuitBreakerState(
 		return "", nil
 	}
 
-	return State(cm.Data["status"]), nil
+	return State(cm.Data[StatusKey]), nil
 }
 
 // WriteCircuitBreakerState writes state to the ConfigMap of a breaker with a server-side apply. The apply forces the

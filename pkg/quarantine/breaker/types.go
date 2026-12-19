@@ -28,6 +28,15 @@ const (
 // NVSentinel: fault-quarantine/pkg/breaker/types.go: State
 type State string
 
+// StatusKey is the key of the state in the data of the ConfigMap of a breaker. The incident service reads it too.
+const StatusKey = "status"
+
+// ConfigMapName returns the name of the ConfigMap that keeps the state of a circuit breaker of a PipelinePolicy:
+// circuit-breaker-<policy>-<breaker>. The quarantine stage writes it, and the incident service reads it.
+func ConfigMapName(policy, circuitBreaker string) string {
+	return "circuit-breaker-" + policy + "-" + circuitBreaker
+}
+
 // NVSentinel: fault-quarantine/pkg/breaker/types.go: StateClosed
 const (
 	// StateClosed is the state of a breaker that lets the quarantine stage go on.

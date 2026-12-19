@@ -34,6 +34,15 @@ var ErrMissingInput = errors.New("missing rule input")
 type Input struct {
 	Entry *v1alpha1.IncidentEntry
 	Node  *corev1.Node
+
+	// AnyNode makes each Node rule match when Node is nil. A caller with no Node then finds the rule sets that some
+	// Node could match, such as the incident service before it writes a failure.
+	AnyNode bool
+
+	// TypeOnly makes each Incident rule read only the type and the status of Entry (see
+	// [celrule.IncidentRule.EvaluateType]). A rule that needs the impacts or the message then matches, because a
+	// failure of the type can match it.
+	TypeOnly bool
 }
 
 // EvaluationError reports the rule set whose evaluation failed. The rule set could have won, so a
@@ -66,6 +75,9 @@ type compiledRuleSet[T Entry] struct {
 	name  string
 	all   []compiledRule
 	any   []compiledRule
+
+	// reading is what the rule set reads of a failure.
+	reading celrule.Reading
 }
 
 // compiledRule holds one of the two rule kinds. path names the rule in errors, such as
@@ -124,7 +136,27 @@ func compileRuleSet[T Entry](entry T, common RuleSet) (compiledRuleSet[T], error
 		return compiled, fmt.Errorf("rule set %q: %w", common.Name, err)
 	}
 
+	if len(compiled.all) > 0 {
+		compiled.reading = readingOf(compiled.all, celrule.Reading.And)
+	} else {
+		compiled.reading = readingOf(compiled.any, celrule.Reading.Or)
+	}
+
 	return compiled, nil
+}
+
+// readingOf returns what the rules of a match list read of a failure together, with join: And for all, Or for any. A
+// Node rule reads no failure.
+func readingOf(rules []compiledRule, join func(celrule.Reading, celrule.Reading) celrule.Reading) celrule.Reading {
+	reading := celrule.ReadsType
+
+	for _, rule := range rules {
+		if rule.incident != nil {
+			reading = join(reading, rule.incident.Reading())
+		}
+	}
+
+	return reading
 }
 
 // NVSentinel: commons/pkg/ruleset/evaluate.go: compileRules
@@ -207,6 +239,43 @@ func (e *Evaluator[T]) First(inputs []Input, keep func(T) bool) (winner T, index
 	}
 
 	return winner, 0, false, errors.Join(errs...)
+}
+
+// Matching returns each rule set, in the order of Compile, that keep accepts and that matches the input. A nil keep
+// accepts every rule set. A rule set that fails to evaluate for the input is in failed, and err joins an
+// [*EvaluationError] for it.
+func (e *Evaluator[T]) Matching(input Input, keep func(T) bool) (matched, failed []T, err error) {
+	var errs []error
+
+	for _, ruleSet := range e.ruleSets {
+		if keep != nil && !keep(ruleSet.entry) {
+			continue
+		}
+
+		isMatch, matchErr := ruleSet.matches(input)
+
+		switch {
+		case matchErr != nil:
+			failed = append(failed, ruleSet.entry)
+			errs = append(errs, &EvaluationError{RuleSet: ruleSet.name, Err: matchErr})
+		case isMatch:
+			matched = append(matched, ruleSet.entry)
+		}
+	}
+
+	return matched, failed, errors.Join(errs...)
+}
+
+// Reading returns what the rule set with the name reads of a failure: what its rules read together. An unknown name
+// gives celrule.ReadsAggregate.
+func (e *Evaluator[T]) Reading(name string) celrule.Reading {
+	for _, ruleSet := range e.ruleSets {
+		if ruleSet.name == name {
+			return ruleSet.reading
+		}
+	}
+
+	return celrule.ReadsAggregate
 }
 
 // Entries returns the rule sets in the order of evaluation.
@@ -296,10 +365,18 @@ func (r compiledRule) evaluateInput(input Input) (bool, error) {
 			return false, fmt.Errorf("%w: an %s rule needs the failure", ErrMissingInput, v1alpha1.RuleKindIncident)
 		}
 
+		if input.TypeOnly {
+			return r.incident.EvaluateType(input.Entry)
+		}
+
 		return r.incident.Evaluate(input.Entry)
 	}
 
 	if input.Node == nil {
+		if input.AnyNode {
+			return true, nil
+		}
+
 		return false, fmt.Errorf("%w: a %s rule needs the Node", ErrMissingInput, v1alpha1.RuleKindNode)
 	}
 

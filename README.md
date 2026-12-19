@@ -66,10 +66,10 @@ Wait until all of the resources are ready in the Tilt UI at
 ### 2. Prepare the demo
 
 ```bash
-# Apply the policy and the simulated test. The controllers read them only when they start.
+# Apply the policy and the simulated test. The apiserver and the controllers read them only when they start.
 kubectl apply -f examples/pipelinepolicy.yaml -f examples/validationtest-simulated.yaml
-kubectl -n kube-accelerator-health-operator rollout restart deployment/quarantine deployment/drainer deployment/remediation deployment/revalidation deployment/lifecycle
-kubectl -n kube-accelerator-health-operator rollout status deployment/quarantine deployment/drainer deployment/remediation deployment/revalidation deployment/lifecycle
+kubectl -n kube-accelerator-health-operator rollout restart deployment/apiserver deployment/quarantine deployment/drainer deployment/remediation deployment/revalidation deployment/lifecycle
+kubectl -n kube-accelerator-health-operator rollout status deployment/apiserver deployment/quarantine deployment/drainer deployment/remediation deployment/revalidation deployment/lifecycle
 
 # Put each worker node in a pool, and start the workloads
 kubectl label node accelerator-health-worker example.com/pool=training
@@ -199,7 +199,7 @@ NAME           NODE                         AGENT                 REASON        
 9eda2962d03a   accelerator-health-worker2   health-check-client   GpuDoubleBitEccError   RESOLVED   1m
 ```
 
-The name of a report is a short hash of its body and its start time. A report that changes no `Incident`, such as a report that a health check sends again, creates no report.
+The name of a report is a short hash of its body and its start time. A report that a health check sends again gets the same name, so it creates no report.
 
 ### 6. Clean up
 
@@ -229,8 +229,16 @@ make dev-env-clean
   for its own node, unless the chart value
   `apiserver.grpc.privilegedServiceAccounts` lists its service account. Such a
   privileged service account must send the projected token of a pod on a node.
-  Each replica of the apiserver allows 2 reports a minute for each node, and 2
-  changes of each failure in 5 minutes.
+  The apiserver does not process an incident with the status `INFO` or with
+  `dry_run` set: with the history on, it keeps only its report. It also drops
+  an incident that no rule of the PipelinePolicies can select, and an incident
+  whose policies have a tripped circuit breaker. It never drops another end of
+  a failure.
+  Each replica of the apiserver allows 2 reports a minute for each node, and 4
+  more reports a minute that have only `INFO` incidents (the primary rate
+  limit). It allows 2 changes of each failure in 5 minutes (the secondary rate
+  limit). The chart values `apiserver.grpc.primaryRateLimit` and
+  `apiserver.grpc.secondaryRateLimit` set the limits, or turn them off.
 - The chart value `apiserver.history.enabled` turns on the history of step 5.
   The chart default is off, and the development environment turns it on.
 - The chart value `apiserver.mongodb.enabled` keeps the `Incident` and the
