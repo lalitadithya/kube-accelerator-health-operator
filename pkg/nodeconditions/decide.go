@@ -59,14 +59,11 @@ func (r *Reconciler) decide(ctx context.Context, incident *v1alpha1.Incident) (d
 		return decision{}, err
 	}
 
-	var current, wanted []corev1.NodeCondition
-	if ownsConditions(node) {
-		current = ownConditions(node.Status.Conditions)
-	}
+	current := ownConditions(node.Status.Conditions)
 
+	var wanted []corev1.NodeCondition
 	if incident.DeletionTimestamp == nil {
-		wanted = wantedConditions(incident.Spec.Incidents, ownConditions(node.Status.Conditions),
-			metav1.NewTime(r.clock.Now()))
+		wanted = wantedConditions(incident.Spec.Incidents, current, metav1.NewTime(r.clock.Now()))
 	}
 
 	if sameConditions(current, wanted) {

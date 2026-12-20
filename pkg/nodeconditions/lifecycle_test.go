@@ -39,7 +39,7 @@ var _ = Describe("The deletion of the Incident", func() {
 			Expect(typesOf(ctx, name)).To(HaveLen(1 + len(entries(name))))
 
 			deleteIncident(ctx, name)
-			pass(ctx, r, name)
+			removal(ctx, r, name)
 
 			Expect(typesOf(ctx, name)).To(ConsistOf(corev1.NodeReady))
 			Expect(ownsConditions(getNode(ctx, name))).To(BeFalse(),
@@ -92,7 +92,7 @@ var _ = Describe("The deletion of the Incident", func() {
 			Expect(typesOf(ctx, name)).To(ConsistOf(corev1.NodeReady, corev1.NodeConditionType("NodeFailed")))
 
 			deleteIncident(ctx, name)
-			pass(ctx, r, name)
+			removal(ctx, r, name)
 			Expect(typesOf(ctx, name)).To(ConsistOf(corev1.NodeReady))
 			pass(ctx, r, name)
 
@@ -117,7 +117,7 @@ var _ = Describe("The deletion of the Incident", func() {
 		Expect(getIncident(ctx, name).Finalizers).To(ContainElement(v1alpha1.NodeConditionsFinalizer))
 		Expect(typesOf(ctx, name)).To(ContainElement(corev1.NodeConditionType("NodeFailed")))
 
-		pass(ctx, r, name)
+		removal(ctx, r, name)
 		pass(ctx, r, name)
 
 		Expect(gone(ctx, name)).To(BeTrue())
@@ -138,7 +138,7 @@ var _ = Describe("The deletion of the Incident", func() {
 			To(Succeed())
 
 		deleteIncident(ctx, name)
-		pass(ctx, r, name)
+		removal(ctx, r, name)
 		pass(ctx, r, name)
 
 		Expect(gone(ctx, name)).To(BeTrue())
@@ -160,6 +160,22 @@ var _ = Describe("The preconditions of a pass", func() {
 		Expect(counted.nodes.Load() + counted.incidents.Load()).To(BeZero())
 		Expect(getIncident(ctx, name).Finalizers).To(BeEmpty())
 	})
+
+	It("skips an Incident with no failure when only another writer has a condition of its type, and writes nothing",
+		func(ctx SpecContext) {
+			name := uniqueName("other-writer")
+			node := createNode(ctx, name)
+			Expect(env.Client.Status().Apply(ctx, corev1ac.Node(name).WithStatus(corev1ac.NodeStatus().WithConditions(
+				corev1ac.NodeCondition().WithType("NodeFailed").WithStatus(corev1.ConditionTrue).
+					WithReason("SetBySomeone"))), client.FieldOwner("someone"))).To(Succeed())
+			createIncident(ctx, name, node.UID)
+			var counted writes
+
+			pass(ctx, newReconciler(countWrites(cached, &counted), newClock()), name)
+
+			Expect(counted.nodes.Load() + counted.incidents.Load()).To(BeZero())
+			Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Reason", "SetBySomeone"))
+		})
 
 	It("applies the conditions of an Incident of an earlier Node to the Node with the name", func(ctx SpecContext) {
 		name := uniqueName("earlier")
@@ -192,7 +208,7 @@ var _ = Describe("The preconditions of a pass", func() {
 			applied(ctx, r, name)
 
 			setFailures(ctx, name)
-			pass(ctx, r, name)
+			removal(ctx, r, name)
 			Expect(typesOf(ctx, name)).To(ConsistOf(corev1.NodeReady))
 
 			pass(ctx, r, name)
@@ -208,7 +224,7 @@ var _ = Describe("The preconditions of a pass", func() {
 })
 
 var _ = Describe("The cache and the watch of the Nodes", func() {
-	It("keeps only the name, the UID, the conditions and the managed fields of the controller", func() {
+	It("keeps only the name, the UID and the conditions of the controller, and no managed fields", func() {
 		node := &corev1.Node{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: "node-1", UID: "uid-1", ResourceVersion: "7",
@@ -233,9 +249,7 @@ var _ = Describe("The cache and the watch of the Nodes", func() {
 		kept, err := TransformNode(node)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(kept).To(Equal(&corev1.Node{
-			ObjectMeta: metav1.ObjectMeta{Name: "node-1", UID: "uid-1", ResourceVersion: "7",
-				ManagedFields: []metav1.ManagedFieldsEntry{{Manager: Name, Operation: metav1.ManagedFieldsOperationApply,
-					Subresource: "status", APIVersion: "v1"}}},
+			ObjectMeta: metav1.ObjectMeta{Name: "node-1", UID: "uid-1", ResourceVersion: "7"},
 			Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{
 				{Type: "NodeFailed", Status: corev1.ConditionTrue, Reason: ReasonFailureOpen},
 			}},
@@ -252,15 +266,9 @@ var _ = Describe("The cache and the watch of the Nodes", func() {
 			UID: "uid-1"}}))
 	})
 
-	nodeOf := func(uid string, conditions []corev1.NodeCondition, managers ...string) *corev1.Node {
-		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-1", UID: types.UID(uid)},
+	nodeOf := func(uid string, conditions []corev1.NodeCondition) *corev1.Node {
+		return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-1", UID: types.UID(uid)},
 			Status: corev1.NodeStatus{Conditions: conditions}}
-		for _, manager := range managers {
-			node.ManagedFields = append(node.ManagedFields, metav1.ManagedFieldsEntry{Manager: manager,
-				Subresource: "status"})
-		}
-
-		return node
 	}
 	ready := corev1.NodeCondition{Type: corev1.NodeReady, Status: corev1.ConditionTrue,
 		LastHeartbeatTime: metav1.NewTime(start)}
@@ -293,26 +301,21 @@ var _ = Describe("The cache and the watch of the Nodes", func() {
 		},
 		Entry("someone removes a condition of the controller", func(q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
 			queueChangedNode(context.Background(), event.UpdateEvent{
-				ObjectOld: nodeOf("uid-1", []corev1.NodeCondition{ready, failed}, Name),
+				ObjectOld: nodeOf("uid-1", []corev1.NodeCondition{ready, failed}),
 				ObjectNew: nodeOf("uid-1", []corev1.NodeCondition{ready})}, q)
 		}, true),
 		Entry("someone changes the message of a condition of the controller",
 			func(q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
 				queueChangedNode(context.Background(), event.UpdateEvent{
-					ObjectOld: nodeOf("uid-1", []corev1.NodeCondition{ready, failed}, Name),
+					ObjectOld: nodeOf("uid-1", []corev1.NodeCondition{ready, failed}),
 					ObjectNew: nodeOf("uid-1", []corev1.NodeCondition{ready, changed(func(c *corev1.NodeCondition) {
 						c.Message = "edited"
-					})}, Name)}, q)
+					})})}, q)
 			}, true),
-		Entry("the controller loses its managed fields", func(q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
-			queueChangedNode(context.Background(), event.UpdateEvent{
-				ObjectOld: nodeOf("uid-1", []corev1.NodeCondition{ready, failed}, Name),
-				ObjectNew: nodeOf("uid-1", []corev1.NodeCondition{ready, failed}, "someone")}, q)
-		}, true),
 		// NVSentinel: node-drainer/pkg/reconciler/nodestore_loop_test.go: TestNodeChangeQueuesPass_NodeChanges_QueueOnlyANewUIDOrNewFaults/the Node is created again
 		Entry("the Node is created again with the same name", func(q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
 			queueChangedNode(context.Background(), event.UpdateEvent{
-				ObjectOld: nodeOf("uid-1", []corev1.NodeCondition{ready, failed}, Name),
+				ObjectOld: nodeOf("uid-1", []corev1.NodeCondition{ready, failed}),
 				ObjectNew: nodeOf("uid-2", []corev1.NodeCondition{ready})}, q)
 		}, true),
 		Entry("only the UID changes", func(q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
@@ -325,15 +328,15 @@ var _ = Describe("The cache and the watch of the Nodes", func() {
 			beat := ready
 			beat.LastHeartbeatTime = metav1.NewTime(start.Add(time.Minute))
 			queueChangedNode(context.Background(), event.UpdateEvent{
-				ObjectOld: nodeOf("uid-1", []corev1.NodeCondition{ready, failed}, Name, kubeletManager),
-				ObjectNew: nodeOf("uid-1", []corev1.NodeCondition{beat, failed}, Name, kubeletManager)}, q)
+				ObjectOld: nodeOf("uid-1", []corev1.NodeCondition{ready, failed}),
+				ObjectNew: nodeOf("uid-1", []corev1.NodeCondition{beat, failed})}, q)
 		}, false),
 		Entry("a time alone of a condition of the controller", func(q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
 			queueChangedNode(context.Background(), event.UpdateEvent{
-				ObjectOld: nodeOf("uid-1", []corev1.NodeCondition{failed}, Name),
+				ObjectOld: nodeOf("uid-1", []corev1.NodeCondition{failed}),
 				ObjectNew: nodeOf("uid-1", []corev1.NodeCondition{changed(func(c *corev1.NodeCondition) {
 					c.LastHeartbeatTime = metav1.NewTime(start.Add(time.Hour))
-				})}, Name)}, q)
+				})})}, q)
 		}, false),
 		Entry("a Node that someone deletes", func(q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
 			queueDeletedNode(context.Background(), event.DeleteEvent{Object: nodeOf("uid-1", nil)}, q)
@@ -372,6 +375,31 @@ var _ = Describe("The node condition controller in a manager", func() {
 		deleteIncident(ctx, name)
 		Eventually(func() bool { return gone(ctx, name) }).Should(BeTrue())
 		Expect(typesOf(ctx, name)).To(ConsistOf(corev1.NodeReady))
+	})
+
+	It("removes the finalizer of a deleted Incident whose condition another writer also owns", func(ctx SpecContext) {
+		name := uniqueName("manager-co-owned")
+		node := createNode(ctx, name)
+		createIncident(ctx, name, node.UID, nodeFailure(name))
+
+		startManager(env.Config)
+
+		Eventually(func() *corev1.NodeCondition {
+			return conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)
+		}).ShouldNot(BeNil())
+
+		condition := conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)
+		Expect(env.Client.Status().Apply(ctx, corev1ac.Node(name).WithStatus(corev1ac.NodeStatus().WithConditions(
+			corev1ac.NodeCondition().WithType(condition.Type).WithStatus(condition.Status).
+				WithReason(condition.Reason).WithMessage(condition.Message))), client.FieldOwner("someone"))).
+			To(Succeed())
+
+		deleteIncident(ctx, name)
+
+		Eventually(func() bool { return gone(ctx, name) }).Should(BeTrue())
+		Expect(ownsConditions(getNode(ctx, name))).To(BeFalse())
+		Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Reason", ReasonFailureOpen),
+			"the condition of the other writer stays")
 	})
 })
 

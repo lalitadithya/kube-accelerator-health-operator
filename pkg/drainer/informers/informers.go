@@ -298,7 +298,7 @@ func NodeTransform(nodeFields nodecache.Keys) cache.TransformFunc {
 	}
 }
 
-// cachedNodeObjectMeta returns the metadata of node with no labels and annotations, or only its identity with no rule.
+// cachedNodeObjectMeta returns the Node metadata with no labels, annotations and managed fields, or only its identity.
 // NVSentinel: node-drainer/pkg/informers/informers.go: cachedNodeObjectMeta
 func cachedNodeObjectMeta(node *v1.Node, nodeFields nodecache.Keys) metav1.ObjectMeta {
 	if !nodeFields.HasNodeRule() {
@@ -308,10 +308,7 @@ func cachedNodeObjectMeta(node *v1.Node, nodeFields nodecache.Keys) metav1.Objec
 	objectMeta := node.ObjectMeta
 	objectMeta.Labels = nil
 	objectMeta.Annotations = nil
-
-	if nodeFields.PruneManagedFields() {
-		objectMeta.ManagedFields = nil
-	}
+	objectMeta.ManagedFields = nil
 
 	return *objectMeta.DeepCopy()
 }

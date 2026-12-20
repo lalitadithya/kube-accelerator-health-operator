@@ -7,7 +7,7 @@
 //
 // An expression that reads a map with no fixed key keeps the whole map. An expression that uses the whole Node, or
 // that does not parse, keeps all of metadata. For a Node rule, the cache keeps spec and the small fields of metadata
-// whole. It never keeps the status, so a rule sees an empty status.
+// whole. It never keeps the status and the managed fields, so a rule sees them empty.
 //
 // The remediation and the revalidation stages read the Node of their rules from the API server, and StripForRules
 // removes its status and managed fields. The quarantine stage reads the Node from its cache. A rule reads only the keys

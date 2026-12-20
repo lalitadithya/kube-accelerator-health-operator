@@ -1,10 +1,8 @@
 package controller
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
 
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -80,8 +78,7 @@ func cachedNode(node *v1.Node, keys nodecache.Keys, extra ...string) *v1.Node {
 		objectMeta.ManagedFields = nil
 	}
 
-	objectMeta.Labels = withoutEmpty(keys.RetainLabels(node.Labels, append(ownLabels(node.ManagedFields), extra...)),
-		keys)
+	objectMeta.Labels = withoutEmpty(keys.RetainLabels(node.Labels, extra), keys)
 	objectMeta.Annotations = withoutEmpty(keys.RetainAnnotations(node.Annotations, nil), keys)
 
 	return &v1.Node{ObjectMeta: objectMeta, Spec: node.Spec}
@@ -95,33 +92,4 @@ func withoutEmpty(in map[string]string, keys nodecache.Keys) map[string]string {
 	}
 
 	return nil
-}
-
-// ownLabels returns the keys of the labels of a Node that the field manager Name owns, from its managed fields.
-func ownLabels(managedFields []metav1.ManagedFieldsEntry) []string {
-	var keys []string
-
-	for _, entry := range managedFields {
-		if entry.Manager != Name || entry.FieldsV1 == nil {
-			continue
-		}
-
-		var fields struct {
-			Metadata struct {
-				Labels map[string]json.RawMessage `json:"f:labels"`
-			} `json:"f:metadata"`
-		}
-
-		if err := json.Unmarshal(entry.FieldsV1.GetRawBytes(), &fields); err != nil {
-			continue
-		}
-
-		for field := range fields.Metadata.Labels {
-			if key, found := strings.CutPrefix(field, "f:"); found {
-				keys = append(keys, key)
-			}
-		}
-	}
-
-	return keys
 }

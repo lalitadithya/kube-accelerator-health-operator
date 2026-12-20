@@ -19,8 +19,6 @@ const (
 	labelsSegment = "labels"
 	// annotationsSegment is the path segment of the annotations in the metadata.
 	annotationsSegment = "annotations"
-	// managedFieldsSegment is the path segment of the managed fields in the metadata.
-	managedFieldsSegment = "managedFields"
 	// statusSegment is the path segment of the status of a Node.
 	statusSegment = "status"
 
@@ -28,7 +26,7 @@ const (
 	allRetained = "<all>"
 )
 
-// Keys is the set of label and annotation keys that a cached node keeps, and whether it keeps metadata.managedFields.
+// Keys is the set of label and annotation keys that a cached node keeps.
 // NVSentinel: commons/pkg/nodecache/keys.go: Keys
 type Keys struct {
 	// labels are the label keys that the set keeps.
@@ -39,8 +37,6 @@ type Keys struct {
 	pruneLabels bool
 	// pruneAnnotations drops the annotations that annotations does not name.
 	pruneAnnotations bool
-	// pruneManagedFields drops metadata.managedFields.
-	pruneManagedFields bool
 	// hasNodeRule tells that the caller added a Node expression.
 	hasNodeRule bool
 	// effects are the effects of the added Node expressions, in order.
@@ -64,15 +60,14 @@ type RuleEffect struct {
 	ReadsStatus bool
 }
 
-// NewPruningKeys returns a set that keeps no labels, no annotations and no managedFields until the caller adds them.
+// NewPruningKeys returns a set that keeps no labels and no annotations until the caller adds them.
 // NVSentinel: commons/pkg/nodecache/keys.go: NewPruningKeys
 func NewPruningKeys() Keys {
 	return Keys{
-		labels:             make(map[string]struct{}),
-		annotations:        make(map[string]struct{}),
-		pruneLabels:        true,
-		pruneAnnotations:   true,
-		pruneManagedFields: true,
+		labels:           make(map[string]struct{}),
+		annotations:      make(map[string]struct{}),
+		pruneLabels:      true,
+		pruneAnnotations: true,
 	}
 }
 
@@ -140,12 +135,6 @@ func (k Keys) PruneLabels() bool {
 // NVSentinel: commons/pkg/nodecache/keys.go: Keys.PruneAnnotations
 func (k Keys) PruneAnnotations() bool {
 	return k.pruneAnnotations
-}
-
-// PruneManagedFields reports whether the cache drops metadata.managedFields, because no rule reads them.
-// NVSentinel: commons/pkg/nodecache/keys.go: Keys.PruneManagedFields
-func (k Keys) PruneManagedFields() bool {
-	return k.pruneManagedFields
 }
 
 // HasNodeRule reports whether the caller added a Node expression.
@@ -248,8 +237,6 @@ func (k *Keys) addMetadataPath(path []string, effect *RuleEffect) {
 		addMapKey(path, &effect.KeepAllLabels, &k.pruneLabels, k.AddLabel)
 	case annotationsSegment:
 		addMapKey(path, &effect.KeepAllAnnotations, &k.pruneAnnotations, k.AddAnnotation)
-	case managedFieldsSegment:
-		k.pruneManagedFields = false
 	}
 }
 
@@ -266,7 +253,7 @@ func addMapKey(path []string, keepAll, prune *bool, addKey func(string)) {
 	addKey(path[2])
 }
 
-// keepWholeMetadata keeps every label, every annotation and the managed fields.
+// keepWholeMetadata keeps every label and every annotation.
 // NVSentinel: commons/pkg/nodecache/keys.go: Keys.keepWholeMetadata
 func (k *Keys) keepWholeMetadata(effect *RuleEffect) {
 	effect.KeepAllLabels = true
@@ -274,7 +261,6 @@ func (k *Keys) keepWholeMetadata(effect *RuleEffect) {
 
 	k.pruneLabels = false
 	k.pruneAnnotations = false
-	k.pruneManagedFields = false
 }
 
 // retainedNames returns the sorted keys, or allRetained when the set does not prune.

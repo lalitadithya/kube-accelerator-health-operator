@@ -3,6 +3,7 @@ package nodeconditions
 import (
 	"context"
 	"fmt"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -27,11 +28,14 @@ import (
 // Name is the name of the controller in the logs and the metrics, and the field manager of its writes.
 const Name = "node-conditions"
 
+// removalCheckDelay is the wait after a pass removes the conditions, before the next pass reads their owners again.
+const removalCheckDelay = time.Second
+
 // Reconciler applies the failures of the Incidents to the conditions of their Nodes.
 type Reconciler struct {
 	// client reads the Incidents and the Nodes from the cache, and applies the conditions and the finalizer.
 	client client.Client
-	// live reads the metadata of the Nodes from the API server, before each removal of the finalizer.
+	// live reads the metadata of the Nodes from the API server, for the conditions that the controller owns.
 	live client.Reader
 	// clock gives the times of the conditions.
 	clock clock.PassiveClock
@@ -81,6 +85,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, err
 	}
 
+	if decision.node != "" && len(decision.wanted) == 0 {
+		return reconcile.Result{RequeueAfter: removalCheckDelay}, nil
+	}
+
 	return reconcile.Result{}, nil
 }
 
@@ -116,7 +124,7 @@ func (r *Reconciler) persistFinalizer(ctx context.Context, incident *v1alpha1.In
 	return nil
 }
 
-// TransformNode keeps only the identity of a Node and the conditions and the managed fields entries of the controller.
+// TransformNode keeps only the identity of a Node and the conditions of the types of the controller.
 // NVSentinel: fault-quarantine/pkg/nodecache/nodecache.go: Keys.Transform
 func TransformNode(obj any) (any, error) {
 	node, ok := obj.(*corev1.Node)
@@ -127,22 +135,12 @@ func TransformNode(obj any) (any, error) {
 	kept := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
 		Name: node.Name, UID: node.UID, ResourceVersion: node.ResourceVersion,
 	}}
-
-	for _, entry := range node.ManagedFields {
-		if entry.Manager == Name {
-			kept.ManagedFields = append(kept.ManagedFields, metav1.ManagedFieldsEntry{
-				Manager: entry.Manager, Operation: entry.Operation, APIVersion: entry.APIVersion,
-				Subresource: entry.Subresource,
-			})
-		}
-	}
-
 	kept.Status.Conditions = ownConditions(node.Status.Conditions)
 
 	return kept, nil
 }
 
-// queueChangedNode queues the Incident of a Node whose conditions or managed fields of the controller change.
+// queueChangedNode queues the Incident of a Node whose conditions of the types of the controller change.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: nodeChangeQueuesPass
 func queueChangedNode(
 	_ context.Context, e event.UpdateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request],
@@ -150,7 +148,7 @@ func queueChangedNode(
 	oldNode, oldOK := e.ObjectOld.(*corev1.Node)
 	newNode, newOK := e.ObjectNew.(*corev1.Node)
 
-	if !oldOK || !newOK || ownsConditions(oldNode) != ownsConditions(newNode) ||
+	if !oldOK || !newOK ||
 		!sameConditions(ownConditions(oldNode.Status.Conditions), ownConditions(newNode.Status.Conditions)) {
 		q.Add(stage.IncidentRequest(e.ObjectNew.GetName()))
 	}

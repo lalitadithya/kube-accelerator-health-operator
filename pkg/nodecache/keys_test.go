@@ -12,7 +12,6 @@ var _ = Describe("Keys", func() {
 
 		Expect(keys.PruneLabels()).To(BeTrue())
 		Expect(keys.PruneAnnotations()).To(BeTrue())
-		Expect(keys.PruneManagedFields()).To(BeTrue())
 		Expect(keys.HasNodeRule()).To(BeFalse())
 		Expect(keys.RetainedLabelNames()).To(Equal("[]"))
 		Expect(keys.RetainLabels(nil, nil)).To(BeNil())
@@ -28,7 +27,6 @@ var _ = Describe("Keys", func() {
 
 		Expect(keys.PruneLabels()).To(BeFalse())
 		Expect(keys.PruneAnnotations()).To(BeFalse())
-		Expect(keys.PruneManagedFields()).To(BeFalse())
 		Expect(keys.RetainedLabelNames()).To(Equal(allRetained))
 		Expect(keys.RetainedAnnotationNames()).To(Equal(allRetained))
 
@@ -154,27 +152,6 @@ var _ = Describe("Keys", func() {
 					keepAllAnns:     true,
 					parseError:      true,
 				}),
-		)
-
-		DescribeTable("keeps the managed fields only when a rule can read them",
-			func(expression string, wantPruneFields bool) {
-				keys := NewPruningKeys()
-				keys.AddNodeExpression(expression)
-
-				Expect(keys.PruneManagedFields()).To(Equal(wantPruneFields))
-			},
-			// NVSentinel: commons/pkg/nodecache/keys_test.go: TestAddNodeExpression_ManagedFields/label read
-			Entry("label read", `"scheduler" in node.metadata.labels`, true),
-			// NVSentinel: commons/pkg/nodecache/keys_test.go: TestAddNodeExpression_ManagedFields/plain metadata field
-			Entry("plain metadata field", `node.metadata.generation == 3`, true),
-			// NVSentinel: commons/pkg/nodecache/keys_test.go: TestAddNodeExpression_ManagedFields/managedFields read
-			Entry("managedFields read", `size(node.metadata.managedFields) > 0`, false),
-			// NVSentinel: commons/pkg/nodecache/keys_test.go: TestAddNodeExpression_ManagedFields/whole metadata
-			Entry("whole metadata", `has(node.metadata)`, false),
-			// NVSentinel: commons/pkg/nodecache/keys_test.go: TestAddNodeExpression_ManagedFields/whole node
-			Entry("whole node", `size(node) > 0`, false),
-			// NVSentinel: commons/pkg/nodecache/keys_test.go: TestAddNodeExpression_ManagedFields/does not parse
-			Entry("does not parse", `node.metadata.labels[`, false),
 		)
 
 		// NVSentinel: commons/pkg/nodecache/keys_test.go: TestAddNodeExpression_OneWideRule_KeepsEveryLabel

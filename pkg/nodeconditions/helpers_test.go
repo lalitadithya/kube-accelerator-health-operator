@@ -258,6 +258,18 @@ func pass(ctx context.Context, r *Reconciler, name string) {
 	Expect(result).To(Equal(reconcile.Result{}))
 }
 
+// removal runs the pass of r that removes the conditions of the Incident named name, and asks for a later pass.
+func removal(ctx context.Context, r *Reconciler, name string) {
+	GinkgoHelper()
+
+	synced(ctx, informers, name)
+
+	result, err := r.Reconcile(ctx, stage.IncidentRequest(name))
+	Expect(err).NotTo(HaveOccurred())
+	Expect(result).To(Equal(reconcile.Result{RequeueAfter: removalCheckDelay}),
+		"no change of the cache shows the change of the field managers of the Node")
+}
+
 // applied runs the two passes of a new Incident: the first adds the finalizer, and the second applies the conditions.
 func applied(ctx context.Context, r *Reconciler, name string) {
 	GinkgoHelper()

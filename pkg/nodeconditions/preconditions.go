@@ -38,40 +38,42 @@ func (r *Reconciler) checkPreconditions(ctx context.Context, incident *v1alpha1.
 		return false, finalizer, nil
 	}
 
-	wanted := len(incident.Spec.Incidents) > 0 || ownsConditions(node)
+	wanted := len(incident.Spec.Incidents) > 0
+	if !wanted {
+		if wanted, err = r.ownsLiveConditions(ctx, incident.Name); err != nil {
+			return false, finalizer, err
+		}
+	}
+
+	if !wanted && !finalizer {
+		klog.FromContext(ctx).V(2).Info("Skipped the pass: a prerequisite is not met", "node", incident.Name,
+			"why", "the Incident has no failure, and the Node has no condition of the controller")
+
+		return false, false, nil
+	}
 
 	return wanted == finalizer, wanted, nil
 }
 
-// checkDeleted is step 1 for a deleted Incident: the pass goes on while the Node has conditions of the controller.
+// checkDeleted is step 1 for a deleted Incident: the pass goes on while the live Node has conditions of the controller.
 func (r *Reconciler) checkDeleted(ctx context.Context, incident *v1alpha1.Incident, finalizer bool) (bool, bool,
 	error) {
-	cached, err := r.cachedNode(ctx, incident.Name)
+	owned, err := r.ownsLiveConditions(ctx, incident.Name)
 	if err != nil {
 		return false, finalizer, err
 	}
 
-	if cached != nil && ownsConditions(cached) {
-		return true, finalizer, nil
+	return owned, owned && finalizer, nil
+}
+
+// ownsLiveConditions reports whether the controller owns fields of the status of the Node, from the API server.
+func (r *Reconciler) ownsLiveConditions(ctx context.Context, name string) (bool, error) {
+	live, err := r.liveNode(ctx, name)
+	if err != nil || live == nil {
+		return false, err
 	}
 
-	if !finalizer {
-		return false, false, nil
-	}
-
-	live, err := r.liveNode(ctx, incident.Name)
-	if err != nil {
-		return false, finalizer, err
-	}
-
-	if live != nil && ownsConditions(live) {
-		klog.FromContext(ctx).V(2).Info("Skipped the pass: a prerequisite is not met", "node", incident.Name,
-			"why", "the cache lags a write of the controller to the Node: the event of the write queues the next pass")
-
-		return false, finalizer, nil
-	}
-
-	return false, false, nil
+	return ownsConditions(live), nil
 }
 
 // cachedNode returns the Node with the given name from the cache, or nil when the cache does not have it.

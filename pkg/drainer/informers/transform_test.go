@@ -408,7 +408,7 @@ var _ = Describe("The transform of the nodes", func() {
 	)
 
 	DescribeTable("keeps the metadata that the Node rules read",
-		func(expressions []string, wantGeneration int64, wantCreated bool, wantManagedFields bool) {
+		func(expressions []string, wantGeneration int64, wantCreated bool) {
 			created := metav1.NewTime(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
 			managedFields := []metav1.ManagedFieldsEntry{
 				{Manager: "kubelet", Operation: metav1.ManagedFieldsOperationUpdate},
@@ -434,23 +434,18 @@ var _ = Describe("The transform of the nodes", func() {
 				Expect(cached.CreationTimestamp).To(Equal(metav1.Time{}))
 			}
 
-			if wantManagedFields {
-				Expect(cached.ManagedFields).To(Equal(managedFields))
-			} else {
-				Expect(cached.ManagedFields).To(BeNil())
-			}
+			Expect(cached.ManagedFields).To(BeNil())
 		},
 		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestNodeTransform_RuleFields_KeepsMetadataTheRuleReads/no rules keeps only the identity
-		Entry("no rules keeps only the identity", nil, int64(0), false, false),
+		Entry("no rules keeps only the identity", nil, int64(0), false),
 		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestNodeTransform_RuleFields_KeepsMetadataTheRuleReads/generation read keeps generation
 		Entry("a read of the generation keeps the generation",
-			[]string{`node.metadata.generation == 3`}, int64(3), true, false),
+			[]string{`node.metadata.generation == 3`}, int64(3), true),
 		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestNodeTransform_RuleFields_KeepsMetadataTheRuleReads/label read still keeps the other metadata fields
 		Entry("a read of a label still keeps the other metadata fields",
-			[]string{`"scheduler" in node.metadata.labels`}, int64(3), true, false),
-		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestNodeTransform_RuleFields_KeepsMetadataTheRuleReads/managedFields read keeps managedFields
-		Entry("a read of the managed fields keeps the managed fields",
-			[]string{`size(node.metadata.managedFields) > 0`}, int64(3), true, true),
+			[]string{`"scheduler" in node.metadata.labels`}, int64(3), true),
+		Entry("a read of the managed fields keeps the other metadata, and no managed fields",
+			[]string{`size(node.metadata.managedFields) > 0`}, int64(3), true),
 	)
 
 	DescribeTable("gives a rule a cached node on which an absent key evaluates to false",

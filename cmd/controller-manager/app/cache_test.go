@@ -283,6 +283,37 @@ var _ = Describe("The shared cache of the controllers", func() {
 		Entry("with Node rules of both that read each label and the managed fields", wholeRule, managedFieldsRule),
 	)
 
+	It("keeps no managed fields of an object, also of a Node for the Node rules that read them", func() {
+		sets := [][]string{options.ControllerNames}
+		for _, name := range options.ControllerNames {
+			sets = append(sets, []string{name})
+		}
+
+		for _, kind := range []client.Object{&corev1.Node{}, &corev1.Pod{}, &v1alpha1.Incident{},
+			&v1alpha1.ValidationRequest{}, &v1alpha1.RemediationRequest{}, &resourcev1.ResourceClaim{}} {
+			for _, names := range sets {
+				shared := sharedOf(controllersOf(wholeRule, managedFieldsRule, names...), kind)
+				if shared == nil {
+					continue
+				}
+
+				for _, obj := range randomOf(kind) {
+					kept, err := shared(obj)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(kept.(client.Object).GetManagedFields()).To(BeNil(), "a %T of %v", kind, names)
+				}
+			}
+		}
+
+		configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "breaker",
+			ManagedFields: []metav1.ManagedFieldsEntry{{Manager: quarantinecontroller.Name}}}}
+
+		kept, err := newSharedCache(controllersOf(none, none, options.ControllerNames...)).options().
+			DefaultTransform(configMap)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(kept.(*corev1.ConfigMap).ManagedFields).To(BeNil(), "a kind with no transform of its own")
+	})
+
 	It("keeps a DaemonSet pod out of the node index, also a gang pod that the gang reconciler reads", func() {
 		controllers := controllersOf(none, none, options.Drainer, options.Lifecycle)
 		shared := sharedOf(controllers, &corev1.Pod{})

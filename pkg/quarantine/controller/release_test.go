@@ -151,50 +151,59 @@ var _ = Describe("The release of a node", func() {
 		expectReleased(ctx, name)
 	})
 
-	It("removes a label of an earlier policy that another field manager changed, with no Node patch before the "+
-		"release", func(ctx context.Context) {
-		name := uniqueName("stale-label")
-		key := "example.com/" + uniqueName("earlier")
-		policy := pipelinePolicy(uniqueName("gpu"), labelRule("earlier", checkMatch("GpuXidError"), key, "active"))
-		earlier := newStage(ctx, policy)
-		createNode(ctx, name)
-		failure := checkFailure("GpuXidError", "gpu-0", true)
-		createIncident(ctx, name, failure)
-		earlier.settle(ctx, name)
-		Expect(getNode(ctx, name).Labels).To(HaveKeyWithValue(key, "active"))
+	DescribeTable("removes a label of an earlier policy, which the cache of the stage does not keep, with no Node "+
+		"patch before the release",
+		func(ctx context.Context, changed bool) {
+			name := uniqueName("stale-label")
+			key := "example.com/" + uniqueName("earlier")
+			policy := pipelinePolicy(uniqueName("gpu"), labelRule("earlier", checkMatch("GpuXidError"), key, "active"))
+			earlier := newStage(ctx, policy)
+			createNode(ctx, name)
+			failure := checkFailure("GpuXidError", "gpu-0", true)
+			createIncident(ctx, name, failure)
+			earlier.settle(ctx, name)
+			Expect(getNode(ctx, name).Labels).To(HaveKeyWithValue(key, "active"))
 
-		updateNode(ctx, name, func(node *corev1.Node) { node.Labels[key] = "changed" })
-		updateNode(ctx, name, func(node *corev1.Node) { node.Labels[key] = "active" })
-		Expect(ownLabels(getNode(ctx, name).ManagedFields)).NotTo(ContainElement(key))
+			if changed {
+				updateNode(ctx, name, func(node *corev1.Node) { node.Labels[key] = "changed" })
+				updateNode(ctx, name, func(node *corev1.Node) { node.Labels[key] = "active" })
+			}
 
-		setRules(ctx, policy, cordonRule("cordon", checkMatch("GpuXidError")))
-		requests := &nodeRequests{}
-		s := startStageWithNodes(ctx, nil, nil, countingNodes(name, requests))
-		s.settle(ctx, name)
-		Expect(requests.patches.Load()).To(BeEquivalentTo(1), "the cordon of the rule, and no patch with no change")
-		Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
+			setRules(ctx, policy, cordonRule("cordon", checkMatch("GpuXidError")))
+			requests := &nodeRequests{}
+			s := startStageWithNodes(ctx, nil, nil, countingNodes(name, requests))
+			s.settle(ctx, name)
+			Expect(requests.patches.Load()).To(BeEquivalentTo(1), "the cordon of the rule, and no patch with no change")
+			Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
 
-		requests.patches.Store(0)
-		requests.reads.Store(0)
+			cached := &corev1.Node{}
+			Expect(s.informers.Get(ctx, client.ObjectKey{Name: name}, cached)).To(Succeed())
+			Expect(cached.Labels).NotTo(HaveKey(key))
 
-		const passes = 3
-		for range passes {
-			s.mustPass(ctx, name)
-		}
+			requests.patches.Store(0)
+			requests.reads.Store(0)
 
-		Expect(requests.patches.Load()).To(BeZero(), "a pass with no change sends no Node patch")
-		Expect(requests.reads.Load()).To(BeEquivalentTo(passes), "a pass reads the Node once for the label")
-		expectQuarantined(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+			const passes = 3
+			for range passes {
+				s.mustPass(ctx, name)
+			}
 
-		setFailures(ctx, name, resolvedFailure(failure))
-		s.recordNoValidation(ctx, name)
-		s.settle(ctx, name)
+			Expect(requests.patches.Load()).To(BeZero(), "a pass with no change sends no Node patch")
+			Expect(requests.reads.Load()).To(BeEquivalentTo(passes), "a pass reads the Node once for the label")
+			expectQuarantined(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
 
-		node := getNode(ctx, name)
-		Expect(node.Labels).NotTo(HaveKey(key))
-		Expect(node.Spec.Unschedulable).To(BeFalse())
-		expectReleased(ctx, name)
-	})
+			setFailures(ctx, name, resolvedFailure(failure))
+			s.recordNoValidation(ctx, name)
+			s.settle(ctx, name)
+
+			node := getNode(ctx, name)
+			Expect(node.Labels).NotTo(HaveKey(key))
+			Expect(node.Spec.Unschedulable).To(BeFalse())
+			expectReleased(ctx, name)
+		},
+		Entry("a label that the field manager of the stage owns", false),
+		Entry("a label that another field manager changed", true),
+	)
 
 	Context("with a validation of the node", func() {
 		var (

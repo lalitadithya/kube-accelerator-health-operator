@@ -201,6 +201,7 @@ func (s sharedCache) node(obj any) (any, error) {
 		ResourceVersion: node.ResourceVersion}}
 	if s.nodeRule() {
 		kept.ObjectMeta = *node.ObjectMeta.DeepCopy()
+		kept.ManagedFields = nil
 	}
 
 	if s.has(options.Lifecycle) {
@@ -216,8 +217,6 @@ func (s sharedCache) node(obj any) (any, error) {
 	if kept.Labels, kept.Annotations, err = s.nodeMaps(node); err != nil {
 		return nil, err
 	}
-
-	kept.ManagedFields = s.nodeManagedFields(node)
 
 	if s.has(options.NodeConditions) {
 		conditions, err := nodeconditions.TransformNode(node)
@@ -271,27 +270,6 @@ func union(a, b map[string]string) map[string]string {
 	maps.Copy(a, b)
 
 	return a
-}
-
-// nodeManagedFields returns the managed fields of node that the enabled controllers read.
-func (s sharedCache) nodeManagedFields(node *corev1.Node) []metav1.ManagedFieldsEntry {
-	if s.has(options.Drainer) && s.drainerNodeKeys.HasNodeRule() && !s.drainerNodeKeys.PruneManagedFields() {
-		return node.DeepCopy().ManagedFields
-	}
-
-	var kept []metav1.ManagedFieldsEntry
-
-	for _, entry := range node.ManagedFields {
-		switch {
-		case entry.Manager == quarantinecontroller.Name && s.has(options.Quarantine):
-			kept = append(kept, *entry.DeepCopy())
-		case entry.Manager == nodeconditions.Name && s.has(options.NodeConditions):
-			kept = append(kept, metav1.ManagedFieldsEntry{Manager: entry.Manager, Operation: entry.Operation,
-				APIVersion: entry.APIVersion, Subresource: entry.Subresource})
-		}
-	}
-
-	return kept
 }
 
 // pod keeps the fields of a Pod that the drainer and the gang reconciler read.

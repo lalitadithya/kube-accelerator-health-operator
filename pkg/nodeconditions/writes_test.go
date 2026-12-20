@@ -10,6 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -41,6 +42,34 @@ var _ = Describe("The writes of the controller", func() {
 			Expect(counted.nodes.Load()).To(BeEquivalentTo(1))
 			Expect(counted.incidents.Load()).To(BeEquivalentTo(1), "the finalizer only")
 			Expect(getNode(ctx, name).ResourceVersion).To(Equal(version))
+		})
+
+	It("sends no request when another writer applied the conditions of the Incident first, and leaves them to it",
+		func(ctx SpecContext) {
+			name := uniqueName("written-first")
+			node := createNode(ctx, name)
+			failure := nodeFailure(name)
+			status := corev1ac.NodeStatus()
+			for _, condition := range wantedConditions([]v1alpha1.IncidentEntry{failure}, nil, metav1.NewTime(start)) {
+				status.WithConditions(corev1ac.NodeCondition().WithType(condition.Type).WithStatus(condition.Status).
+					WithReason(condition.Reason).WithMessage(condition.Message))
+			}
+			Expect(env.Client.Status().Apply(ctx, corev1ac.Node(name).WithStatus(status),
+				client.FieldOwner("someone"))).To(Succeed())
+			createIncident(ctx, name, node.UID, failure)
+			var counted writes
+			r := newReconciler(countWrites(cached, &counted), newClock())
+
+			applied(ctx, r, name)
+			Expect(counted.nodes.Load()).To(BeZero())
+			Expect(ownsConditions(getNode(ctx, name))).To(BeFalse())
+
+			deleteIncident(ctx, name)
+			pass(ctx, r, name)
+
+			Expect(gone(ctx, name)).To(BeTrue())
+			Expect(counted.nodes.Load()).To(BeZero())
+			Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Reason", ReasonFailureOpen))
 		})
 
 	It("writes no change of a time alone", func(ctx SpecContext) {
@@ -123,7 +152,7 @@ var _ = Describe("The writes of the controller", func() {
 			corev1.NodeConditionType("NodeFailed")))
 
 		deleteIncident(ctx, name)
-		pass(ctx, r, name)
+		removal(ctx, r, name)
 
 		Expect(getNode(ctx, name).Status.Conditions).To(Equal(others))
 	})

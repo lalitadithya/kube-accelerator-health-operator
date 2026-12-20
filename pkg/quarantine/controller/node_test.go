@@ -370,8 +370,8 @@ var _ = Describe("The Node client of the stage", func() {
 				Expect(transformed).To(Equal(want))
 			})
 
-		It("keeps the identity, the spec, the labels and the annotations that the stage reads, and the labels that "+
-			"its field manager owns", func() {
+		It("keeps the identity, the spec, the labels and the annotations that the stage reads, and not a label that "+
+			"only its field manager owns", func() {
 			keys := nodecache.NewPruningKeys()
 			keys.AddLabel(faultLabelKey)
 			keys.AddNodeExpression(`'pool' in node.metadata.annotations && node.metadata.labels["zone"] == "a"`)
@@ -385,7 +385,7 @@ var _ = Describe("The Node client of the stage", func() {
 					`{"f:metadata":{"f:labels":{"f:earlier-policy":{}}},"f:spec":{"f:unschedulable":{}}}`)})
 
 			want := node.DeepCopy()
-			want.Labels = map[string]string{faultLabelKey: "critical", "zone": "a", "earlier-policy": "set"}
+			want.Labels = map[string]string{faultLabelKey: "critical", "zone": "a"}
 			want.Annotations = map[string]string{"pool": "training"}
 			want.ManagedFields = nil
 			want.Status = corev1.NodeStatus{}
