@@ -14,7 +14,6 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/breaker"
 )
@@ -33,8 +32,7 @@ func deviceFailure(node string) *incidentv1.Incident {
 	}
 }
 
-// setState writes the state to the ConfigMap of a circuit breaker in the namespace default. The quarantine stage writes
-// it in the same way. A ConfigMap that setState creates goes after the container.
+// setState writes the state to the ConfigMap of a breaker in the namespace default, as the quarantine stage does.
 func setState(ctx context.Context, name string, state breaker.State) {
 	GinkgoHelper()
 
@@ -59,9 +57,7 @@ func setState(ctx context.Context, name string, state breaker.State) {
 	Expect(env.Client.Update(ctx, configMap)).To(Succeed())
 }
 
-// A whole apiserver reads the PipelinePolicies when it starts, and watches the ConfigMaps of the circuit breakers in
-// its namespace: the namespace default for a test server. The suite policy keeps the node failures. The policy of the
-// container selects the failures of the devices, and has a breaker that starts TRIPPED.
+// The safeguards of a whole apiserver, with a policy of the device failures whose breaker starts TRIPPED.
 var _ = Describe("The safeguards of the incident gRPC API of the apiserver", Ordered, func() {
 	var (
 		full      *fullServer
@@ -91,7 +87,6 @@ var _ = Describe("The safeguards of the incident gRPC API of the apiserver", Ord
 		admin, err := full.server.ClientConfig(env, "apiserver-safeguards-admin", "system:masters")
 		Expect(err).NotTo(HaveOccurred())
 
-		// The informer of the breakers has the first list.
 		Eventually(ctx, func() string {
 			_, body := tryGet(ctx, admin, "/readyz?verbose", "")
 
@@ -107,9 +102,7 @@ var _ = Describe("The safeguards of the incident gRPC API of the apiserver", Ord
 		Expect(full.report(ctx, degraded)).To(Succeed())
 
 		expectNoIncident(ctx, node.Name)
-		report, err := convert.IncidentReport(degraded)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(report), &v1alpha1.IncidentReport{})).To(Succeed())
+		Expect(reportsOf(ctx, env.Client, degraded)).To(HaveLen(1))
 	})
 
 	It("drops an incident while the breaker of its policy is TRIPPED, and writes it after a reset",
@@ -119,7 +112,6 @@ var _ = Describe("The safeguards of the incident gRPC API of the apiserver", Ord
 			Expect(full.report(ctx, deviceFailure(node.Name))).To(Succeed())
 			expectNoIncident(ctx, node.Name)
 
-			// The informer gets the reset a moment later. A dropped report writes nothing, so the spec sends it again.
 			setState(ctx, configMap, breaker.StateClosed)
 			Eventually(ctx, func(g Gomega) {
 				g.Expect(full.report(ctx, deviceFailure(node.Name))).To(Succeed())
@@ -128,8 +120,6 @@ var _ = Describe("The safeguards of the incident gRPC API of the apiserver", Ord
 			Expect(incidentReasons(ctx, node.Name)).To(ConsistOf("GpuDoubleBitEccError"))
 		})
 
-	// The gRPC API carries the status INFO and the dry-run flag. The service does not process such an incident, and
-	// its report keeps the status and the flag.
 	It("drops an INFO incident and a dry-run incident, which the suite policy selects: no Incident, and their reports",
 		func(ctx SpecContext) {
 			node := newNode(ctx)
@@ -140,13 +130,7 @@ var _ = Describe("The safeguards of the incident gRPC API of the apiserver", Ord
 
 			for _, incident := range []*incidentv1.Incident{info, dryRun} {
 				Expect(full.report(ctx, incident)).To(Succeed())
-
-				want, err := convert.IncidentReport(incident)
-				Expect(err).NotTo(HaveOccurred())
-
-				stored := &v1alpha1.IncidentReport{}
-				Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(want), stored)).To(Succeed())
-				Expect(stored.Spec).To(BeComparableTo(want.Spec))
+				Expect(reportsOf(ctx, env.Client, incident)).To(HaveLen(1))
 			}
 
 			expectNoIncident(ctx, node.Name)

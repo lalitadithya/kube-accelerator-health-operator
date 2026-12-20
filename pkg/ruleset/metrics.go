@@ -1,15 +1,10 @@
 package ruleset
 
-// This file is the metric of the rule sets that fail to evaluate. The apiserver and the controller-manager both use
-// this package, and each binary serves another registry on /metrics. So the package registers nothing: each binary adds
-// Metrics to its own registry. The stages count the rule sets that win in their records (see package stage).
-
 import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// evaluationErrors counts the evaluations of a rule set that failed, by rule set. Compile sets the count of each rule
-// set to 0, so that the first error shows as an increase.
+// evaluationErrors counts the failed evaluations of each rule set, from 0 at Compile, so that the first error shows.
 // NVSentinel: commons/pkg/ruleset/metrics.go: ruleSetErrors
 var evaluationErrors = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Name: "accelerator_health_rule_set_errors_total",

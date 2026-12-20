@@ -11,7 +11,6 @@ import (
 
 var _ = Describe("The remediation controller", func() {
 	// NVSentinel: fault-remediation/pkg/reconciler/reconciler_e2e_test.go: TestFullReconcilerWithMockedMongoDB_E2E/CompleteFlow_WithEventLoop
-	// fault-remediation reads a change stream and polls its maintenance CRs instead.
 	It("remediates a drained node as the Incident and its RemediationRequest change", func(ctx SpecContext) {
 		policies, _ := loadPolicies(ctx, remediateRule("all", matchAll()))
 		name := drainedNode(ctx, rebootFailure)
@@ -23,7 +22,6 @@ var _ = Describe("The remediation controller", func() {
 			g.Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress))
 		}).Should(Succeed())
 
-		// A failure that opens while the request runs waits for it, and gets no request of its own.
 		setEntries(ctx, name, append(rebootFailure(name), degradedNode(name, "RESTART_VM"))...)
 		catchUp(ctx, name)
 		Consistently(ctx, func(g Gomega) {
@@ -36,7 +34,6 @@ var _ = Describe("The remediation controller", func() {
 			g.Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionTrue, v1alpha1.ReasonSucceeded))
 		}).Should(Succeed())
 
-		// The stage reads the quarantine stage only through the drain stage: the end of the quarantine changes nothing.
 		succeeded := remediatedOf(ctx, name)
 		endQuarantine(ctx, name, v1alpha1.ReasonUnquarantined)
 		Consistently(ctx, func(g Gomega) {

@@ -12,10 +12,6 @@ import (
 )
 
 var _ = Describe("The cache of the revalidation stage", func() {
-	// The passes of the other specs read the Incidents and the requests through the same transforms. Thus a read of a
-	// field that a transform drops fails them.
-	// The stage reads the other stages only through the condition Remediated. Thus the cache drops the drain and the
-	// remediation sections, as the sections of the other stages.
 	It("keeps the spec, its own section and all the conditions, and drops the sections of the other stages", func() {
 		full := testenv.FullIncident()
 

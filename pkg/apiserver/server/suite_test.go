@@ -7,9 +7,7 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// TestAPIServer runs the specs of the scheme of the apiserver. The server
-// itself runs in the specs of cmd/apiserver/app, against the API server of
-// envtest.
+// TestAPIServer runs the specs of the scheme of the apiserver.
 func TestAPIServer(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "API Server Scheme Suite")

@@ -20,8 +20,7 @@ import (
 // fieldManager is the field manager of the creates of the specs.
 const fieldManager = "apiserver-specs"
 
-// newReport returns a report of a failure of the node, as a writer sends it: a spec, and no metadata. The specs share
-// the apiserver of the creates, so each spec uses its own node, and thus its own report.
+// newReport returns a report of a failure of the node, as a writer sends it: a spec, and no metadata.
 func newReport(node string) *v1alpha1.IncidentReport {
 	return &v1alpha1.IncidentReport{Spec: v1alpha1.IncidentReportSpec{
 		Impact:         v1alpha1.ReportImpact{Scope: v1alpha1.ScopeNode, ComponentKind: "node", Name: node, Node: node},
@@ -37,8 +36,7 @@ func newReport(node string) *v1alpha1.IncidentReport {
 	}}
 }
 
-// createReport creates report as the user of config, with the field manager of the specs and the query parameters.
-// It returns the status code of the reply, and the created report or the error.
+// createReport creates report as the user of config with params, and returns the status code and the result.
 func createReport(ctx context.Context, config *rest.Config, report *v1alpha1.IncidentReport,
 	params map[string]string) (int, *v1alpha1.IncidentReport, error) {
 	request := groupClient(config).Post().Resource("incidentreports").Param("fieldManager", fieldManager)
@@ -56,15 +54,8 @@ func createReport(ctx context.Context, config *rest.Config, report *v1alpha1.Inc
 	return code, created, result.Into(created)
 }
 
-// hashOf returns the hash of the spec of report.
-func hashOf(report *v1alpha1.IncidentReport) string {
-	GinkgoHelper()
-
-	hash, err := v1alpha1.Hash(&report.Spec)
-	Expect(err).NotTo(HaveOccurred())
-
-	return hash
-}
+// uuidName matches the name that the apiserver gives to a report: a UUID in lowercase.
+const uuidName = `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`
 
 // getReport gets the report with the name as the user of config.
 func getReport(ctx context.Context, config *rest.Config, name string) (*v1alpha1.IncidentReport, error) {
@@ -74,7 +65,7 @@ func getReport(ctx context.Context, config *rest.Config, name string) (*v1alpha1
 }
 
 var _ = Describe("The apiserver, as the API that accepts the IncidentReports", func() {
-	It("creates a report for a user with the writer role: 201, the hash as the name, and the metadata",
+	It("creates a report for a user with the writer role: 201, a UUID as the name, and the metadata",
 		func(ctx SpecContext) {
 			report := newReport("node-create")
 
@@ -82,16 +73,13 @@ var _ = Describe("The apiserver, as the API that accepts the IncidentReports", f
 			Expect(err).NotTo(HaveOccurred())
 			Expect(code).To(Equal(http.StatusCreated))
 
-			hash := hashOf(report)
-			Expect(created.Name).To(HaveLen(12))
-			Expect(created.Name).To(Equal(hash[:v1alpha1.NameLength]))
-			Expect(created.Annotations).To(HaveKeyWithValue(v1alpha1.HashAnnotation, hash))
+			Expect(created.Name).To(MatchRegexp(uuidName))
+			Expect(created.Annotations).To(BeEmpty())
 			Expect(created.UID).NotTo(BeEmpty())
 			Expect(created.CreationTimestamp.Time).To(BeTemporally("==", now))
 			Expect(created.ResourceVersion).NotTo(BeEmpty())
 			Expect(created.Spec).To(BeComparableTo(report.Spec))
 
-			// The field manager of the server reads the OpenAPI schema of the report, measurements included.
 			Expect(created.ManagedFields).To(ConsistOf(And(HaveField("Manager", fieldManager),
 				HaveField("Operation", metav1.ManagedFieldsOperationUpdate))))
 		})
@@ -115,36 +103,51 @@ var _ = Describe("The apiserver, as the API that accepts the IncidentReports", f
 			"health-check", "DeviceFellOffBus", "CRITICAL", "0s", "node/node-read", "REBOOT"}))))
 	})
 
-	It("writes nothing for a resend with the same startTime: the reply is AlreadyExists", func(ctx SpecContext) {
-		_, created, err := createReport(ctx, writer, newReport("node-heartbeat"), nil)
+	It("gives a resend of a report a new name: a second report", func(ctx SpecContext) {
+		_, first, err := createReport(ctx, writer, newReport("node-resend"), nil)
 		Expect(err).NotTo(HaveOccurred())
 
-		before, err := listReports(reader, nil)
+		code, resend, err := createReport(ctx, writer, newReport("node-resend"), nil)
 		Expect(err).NotTo(HaveOccurred())
-
-		code, _, err := createReport(ctx, writer, newReport("node-heartbeat"), nil)
-		Expect(code).To(Equal(http.StatusConflict))
-		Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "%v", err)
-
-		after, err := listReports(reader, nil)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(after.ResourceVersion).To(Equal(before.ResourceVersion), "the revision moved")
-
-		got, err := getReport(ctx, reader, created.Name)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(got.Spec.StartTime.Time).To(BeTemporally("==", created.Spec.StartTime.Time))
+		Expect(code).To(Equal(http.StatusCreated))
+		Expect(resend.Name).To(MatchRegexp(uuidName))
+		Expect(resend.Name).NotTo(Equal(first.Name))
+		Expect(resend.Spec).To(BeComparableTo(first.Spec))
 	})
 
-	It("refuses a report with a name that is not its hash: the reply is Invalid, with the name of the hash",
+	It("refuses a report with the name of a stored report: the reply is AlreadyExists, and it writes nothing",
 		func(ctx SpecContext) {
-			report := newReport("node-named")
-			report.Name = "report-1"
+			_, created, err := createReport(ctx, writer, newReport("node-exists"), nil)
+			Expect(err).NotTo(HaveOccurred())
+
+			before, err := listReports(reader, nil)
+			Expect(err).NotTo(HaveOccurred())
+
+			report := newReport("node-exists-again")
+			report.Name = created.Name
 
 			code, _, err := createReport(ctx, writer, report, nil)
-			Expect(code).To(Equal(http.StatusUnprocessableEntity))
-			Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
-			Expect(err).To(MatchError(ContainSubstring("must be " + hashOf(report)[:v1alpha1.NameLength])))
+			Expect(code).To(Equal(http.StatusConflict))
+			Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "%v", err)
+
+			after, err := listReports(reader, nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(after.ResourceVersion).To(Equal(before.ResourceVersion), "the revision moved")
+
+			got, err := getReport(ctx, reader, created.Name)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.Spec).To(BeComparableTo(created.Spec))
 		})
+
+	It("refuses a report with a name that is not a UUID: the reply is Invalid", func(ctx SpecContext) {
+		report := newReport("node-named")
+		report.Name = "report-1"
+
+		code, _, err := createReport(ctx, writer, report, nil)
+		Expect(code).To(Equal(http.StatusUnprocessableEntity))
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
+		Expect(err).To(MatchError(ContainSubstring("must be a UUID")))
+	})
 
 	It("refuses a report that the checks refuse, with the error of each field", func(ctx SpecContext) {
 		report := newReport("node-invalid")
@@ -166,15 +169,13 @@ var _ = Describe("The apiserver, as the API that accepts the IncidentReports", f
 		code, created, err := createReport(ctx, writer, report, map[string]string{"dryRun": metav1.DryRunAll})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(code).To(Equal(http.StatusCreated))
-		Expect(created.Name).To(Equal(hashOf(report)[:v1alpha1.NameLength]))
+		Expect(created.Name).To(MatchRegexp(uuidName))
 		Expect(created.ResourceVersion).To(BeEmpty())
 
 		_, err = getReport(ctx, reader, created.Name)
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
 	})
 
-	// A report has no status. The decoder of the server removes a status, as other fields that the type does not have.
-	// With the field validation Strict, the default of kubectl, it refuses it.
 	It("drops a status, or refuses it with the field validation Strict", func(ctx SpecContext) {
 		report := newReport("node-status")
 		report.SetGroupVersionKind(v1alpha1.APIGroupVersion.WithKind("IncidentReport"))
@@ -203,7 +204,7 @@ var _ = Describe("The apiserver, as the API that accepts the IncidentReports", f
 
 		var created map[string]any
 		Expect(json.Unmarshal(raw, &created)).To(Succeed())
-		Expect(created).To(HaveKeyWithValue("metadata", HaveKeyWithValue("name", hashOf(report)[:v1alpha1.NameLength])))
+		Expect(created).To(HaveKeyWithValue("metadata", HaveKeyWithValue("name", MatchRegexp(uuidName))))
 		Expect(created).NotTo(HaveKey("status"))
 	})
 

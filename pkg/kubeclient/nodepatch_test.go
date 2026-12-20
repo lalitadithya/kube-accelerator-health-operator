@@ -21,9 +21,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-// These specs run the NodePatcher on the API server of envtest, in place of the fake clientset of NVSentinel. A
-// requestRecorder records its requests.
-
 // node returns a node for the specs of the pure functions, at the resourceVersion 1.
 func node(labels, annotations map[string]string) *corev1.Node {
 	return &corev1.Node{ObjectMeta: metav1.ObjectMeta{
@@ -84,7 +81,6 @@ var _ = Describe("NodePatcher", func() {
 		})
 		Expect(err).NotTo(HaveOccurred())
 
-		// The cache does not have the first write yet.
 		stale := current
 
 		recorder.reset()
@@ -105,12 +101,9 @@ var _ = Describe("NodePatcher", func() {
 		Expect(liveNode(ctx, current.Name).Annotations).To(HaveKeyWithValue("events", "base|first|second"))
 	})
 
-	// DROPPED: the format sends one request in each call. A pass returns the error of a failed read, and the rate
-	// limiter of its controller runs the pass again.
 	// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestNodePatcher_LiveReadRetriesTransientFailure
 	PIt("retries a read of the live node that failed for a transient reason")
 
-	// Another writer changes the node first, so the API server returns a conflict to the cordon.
 	// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestNodePatcher_Conflict_RefreshesLiveNodeBeforeRetry
 	It("reads the live node after a conflict, and runs mutate on it again", func(ctx SpecContext) {
 		cached := createNode(ctx, map[string]string{"cached": "true"}, nil)
@@ -130,7 +123,6 @@ var _ = Describe("NodePatcher", func() {
 			return nil
 		}
 
-		// The format: the conflict fails the patch, and the next Patch reads the live node and runs mutate on it.
 		changed, err := patcher.Patch(ctx, nodes, cached.Name, cached, mutate)
 		Expect(apierrors.IsConflict(err)).To(BeTrue(), "error: %v", err)
 		Expect(changed).To(BeFalse())
@@ -175,12 +167,10 @@ var _ = Describe("NodePatcher", func() {
 		Entry("no change of a Versioned patcher", true, func(*corev1.Node) error { return nil }, ""),
 	)
 
-	// Patch must report the error of the context, and never run mutate on a node that it did not read.
 	DescribeTable("reports a request that the context interrupted",
 		func(ctx SpecContext, want error, verb string) {
 			cached := createNode(ctx, map[string]string{"a": "1"}, nil)
 
-			// A pending write makes Patch read the live node, so the read comes before any mutation.
 			var patcher NodePatcher
 			patcher.pendingVersions.Store(cached.Name, "unobserved")
 
@@ -226,16 +216,11 @@ var _ = Describe("NodePatcher", func() {
 		Entry("past its deadline, at the patch", context.DeadlineExceeded, "patch"),
 	)
 
-	// DROPPED: the format sends one request in each call. A pass returns the error of a request that lost its
-	// connection, and the rate limiter of its controller runs the pass again.
 	// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestNodePatcher_ConnectionReset_RetriesAndSucceeds/get
 	PIt("retries a read of the live node after the connection was reset, and succeeds")
-	// DROPPED: as the spec above, for the patch.
 	// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestNodePatcher_ConnectionReset_RetriesAndSucceeds/patch
 	PIt("retries a patch after the connection was reset, and succeeds")
 
-	// envtest cannot lose a response, so another writer cordons the node before the first patch. That gives the same
-	// conflict, and a live read that finds the cordon applied.
 	// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestNodePatcher_LostCordonResponse_NextCurrentReadsLiveNode
 	It("reads the live node at the next decision after a conflict with its cordon", func(ctx SpecContext) {
 		cached := createNode(ctx, nil, nil)
@@ -256,7 +241,6 @@ var _ = Describe("NodePatcher", func() {
 
 			return nil
 		})
-		// The format: the conflict fails the patch with no second attempt, and the next decision reads the cordon.
 		Expect(apierrors.IsConflict(err)).To(BeTrue(), "error: %v", err)
 		Expect(changed).To(BeFalse())
 		Expect(attempts).To(Equal(1))
@@ -322,8 +306,6 @@ var _ = Describe("NodePatcher", func() {
 	})
 
 	Describe("Current", func() {
-		// A cache at the live resourceVersion confirms the pending write, also when another writer moved the node past
-		// it.
 		DescribeTable("confirms a pending write with a read of the live node",
 			func(ctx SpecContext, cachedAt string, newerMark bool, secondGets int) {
 				live := createNode(ctx, map[string]string{"state": "live"}, nil)
@@ -354,7 +336,6 @@ var _ = Describe("NodePatcher", func() {
 					recorded := false
 					recorder.beforeGet = func() {
 						if !recorded {
-							// Another Patch records a newer write while this read is in flight.
 							patcher.pendingVersions.Store(cached.Name, "newer")
 							recorded = true
 						}
@@ -386,8 +367,6 @@ var _ = Describe("NodePatcher", func() {
 			Entry("a cache behind the live version keeps the pending write", "behind", false, 1),
 			// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestNodePatcher_Current_LiveReadAtCachedVersionClearsPendingWrite/a write recorded during the live read is kept
 			Entry("a write recorded during the live read is kept", "live", true, 1),
-			// The API server never serves an empty resourceVersion, so only the cache has one here: the spec below
-			// checks two empty versions.
 			// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestNodePatcher_Current_LiveReadAtCachedVersionClearsPendingWrite/an empty resourceVersion confirms nothing
 			Entry("an empty resourceVersion confirms nothing", "empty", false, 1),
 		)
@@ -406,7 +385,6 @@ var _ = Describe("NodePatcher", func() {
 				var patcher NodePatcher
 
 				if writeFirst {
-					// The cache keeps the node from before the write.
 					_, err := patcher.Patch(ctx, nodes, created.Name, created, func(node *corev1.Node) error {
 						node.Labels["state"] = "written"
 
@@ -449,8 +427,7 @@ var _ = Describe("NodePatcher", func() {
 	})
 })
 
-// interruptingContext returns the context of the requests of a spec, and a function that interrupts it with want: it
-// cancels the context, or waits for the deadline. A deadline for the patch leaves time for the read before it.
+// interruptingContext returns the context of the requests of a spec, and a function that interrupts it with want.
 func interruptingContext(parent context.Context, want error, verb string) (context.Context, func()) {
 	if errors.Is(want, context.Canceled) {
 		ctx, cancel := context.WithCancel(parent)
@@ -477,10 +454,12 @@ func urlError(err error) error {
 	return &url.Error{Op: "Patch", URL: "https://10.0.0.1:443/api/v1/nodes/node-1", Err: err}
 }
 
+// errConnectionReset is the error of a request whose connection the server reset.
 var errConnectionReset = urlError(&net.OpError{
 	Op: "read", Net: "tcp", Err: &os.SyscallError{Syscall: "read", Err: syscall.ECONNRESET},
 })
 
+// errAny is the cause of the API errors of the specs.
 var errAny = errors.New("any error")
 
 var _ = Describe("IsRetryableNodePatchError", func() {
@@ -488,7 +467,6 @@ var _ = Describe("IsRetryableNodePatchError", func() {
 
 	DescribeTable("retries the transient failures only",
 		func(err error, want bool) {
-			// Patch wraps the error of the client before it checks the error.
 			Expect(IsRetryableNodePatchError(fmt.Errorf("patch node %q: %w", "node-1", err))).To(Equal(want))
 		},
 		// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestIsRetryableNodePatchError_RetriesTransientFailuresOnly/conflict

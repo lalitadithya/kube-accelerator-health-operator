@@ -1,6 +1,3 @@
-// Package controller is the controller of the quarantine stage. It applies the quarantine sections of the
-// PipelinePolicies to the nodes of the open Incidents, so that the nodes get no new workloads. It records each
-// quarantine in the status of its Incident. It ports fault-quarantine of NVSentinel in Kubernetes mode.
 package controller
 
 import (
@@ -33,16 +30,16 @@ type Reconciler struct {
 	// client reads the Incidents from the cache of the manager, and writes the status and the finalizer of the stage.
 	client client.Client
 	// writes holds the replies of the last writes of the stage, for a cache that lags them.
-	writes   *stage.LastWrites
-	nodes    *nodeClient
+	writes *stage.LastWrites
+	// nodes reads and patches the Nodes.
+	nodes *nodeClient
+	// policies are the PipelinePolicies that the controller read at its start.
 	policies *pipelinepolicy.Policies
+	// breakers are the circuit breakers of the policies.
 	breakers CircuitBreakers
 }
 
-// NewReconciler returns a Reconciler that reads the Incidents with c, the client of the manager, and writes them with
-// c. It reads the Nodes from reader, the cache of the manager, and from the API server with nodes where the cache can
-// lag. It patches the Nodes with nodes. It applies the quarantine sections of policies, and the circuit breakers stop
-// it.
+// NewReconciler returns a Reconciler that reads the Nodes from reader, and reads and patches them with nodes.
 func NewReconciler(c client.Client, reader client.Reader, nodes typedcorev1.NodeInterface,
 	policies *pipelinepolicy.Policies, breakers CircuitBreakers) *Reconciler {
 	return &Reconciler{
@@ -55,10 +52,7 @@ func NewReconciler(c client.Client, reader client.Reader, nodes typedcorev1.Node
 	}
 }
 
-// SetupWithManager registers the controller with mgr. Each change of an Incident queues the Incident. Thus each write
-// of the status queues the next pass, and so does the condition Revalidated, which allows the release. A new Node can
-// need a quarantine. A Node that lost a part of a quarantine needs a repair. A deleted Node lets a deleted Incident go.
-// These Node events queue the Incident of the node. The controller reads the PipelinePolicies only when it starts.
+// SetupWithManager registers the controller with mgr, with a watch of the Incidents and of their Nodes.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.setupNodeTriggers
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
@@ -86,8 +80,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	incident = r.writes.Latest(incident)
 
-	// Step 1: check the preconditions. A pass that stops can change the finalizer of the stage: the pass ends with the
-	// write of the finalizer.
 	proceed, finalizer, err := r.checkPreconditions(ctx, incident)
 	if !proceed {
 		if finalizer != controllerutil.ContainsFinalizer(incident, v1alpha1.QuarantineFinalizer) {
@@ -97,24 +89,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, err
 	}
 
-	// Step 2: make the decision.
 	decision, err := r.decide(ctx, incident)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
 
-	// Step 3: the quarantine skips it for a fast response. Step 4 applies the decision to the Node in the same pass,
-	// and step 5 records the decision with its condition. Thus a failed node gets no new workloads one pass earlier.
-	// The record of a quarantine comes after its Node update, so a record never names a quarantine that the Node does
-	// not have.
-
-	// Step 4: execute the decision as it is.
 	condition, requeueAfter, err := r.execute(ctx, decision)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
 
-	// Step 5: persist the decision and the condition together, when either changed.
 	if recordChanged(incident, decision.quarantine, condition) {
 		if err := r.persistCondition(ctx, incident, decision.quarantine, condition); err != nil {
 			return reconcile.Result{}, err
@@ -124,19 +108,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	return reconcile.Result{RequeueAfter: requeueAfter}, nil
 }
 
-// recordChanged reports whether step 5 records. The condition must have a type. Then step 5 records when the decision
-// differs from the recorded quarantine, or when the condition changed or has an older generation. Thus the stage
-// records its condition for each new generation, and the drain stage goes on. A condition with no type records
-// nothing, so a decision that a circuit breaker stops stays out of the status. A function of its own keeps Reconcile
-// under the complexity limit of the linter.
+// recordChanged reports whether step 5 records: a condition with a type, and a change of the decision or the condition.
 func recordChanged(incident *v1alpha1.Incident, decision *v1alpha1.QuarantineStatus, condition metav1.Condition) bool {
 	return condition.Type != "" && (!equality.Semantic.DeepEqual(decision, incident.Status.Quarantine) ||
 		stage.ConditionChanged(incident, condition))
 }
 
-// persistFinalizer writes the finalizer of the stage that step 1 decided. It adds the finalizer before the first
-// change of the Node, and removes it when no quarantine holds the node. The stage changes objects that it did not
-// create, so it has a finalizer and this write.
+// persistFinalizer adds or removes the finalizer of the stage, as step 1 decided.
 func (r *Reconciler) persistFinalizer(ctx context.Context, incident *v1alpha1.Incident, finalizer bool) error {
 	action, done := "add the finalizer to", "Added the finalizer before the quarantine of the node"
 	if !finalizer {
@@ -152,8 +130,7 @@ func (r *Reconciler) persistFinalizer(ctx context.Context, incident *v1alpha1.In
 	return nil
 }
 
-// persistCondition is step 5. It records the decision and the condition Quarantined in one write: the quarantine
-// section and the condition of the stage, and no other field.
+// persistCondition is step 5: one write of the quarantine section and the condition Quarantined, and no other field.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.RecordQuarantine
 func (r *Reconciler) persistCondition(ctx context.Context, incident *v1alpha1.Incident,
 	decision *v1alpha1.QuarantineStatus, condition metav1.Condition) error {

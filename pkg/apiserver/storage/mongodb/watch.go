@@ -25,37 +25,41 @@ var (
 	// errClosedCursor tells that the server closed the cursor of the change stream.
 	errClosedCursor = errors.New("the server closed the cursor of the change stream")
 
-	// errNewCursor tells that the client of MongoDB started the change stream again on a new cursor, for example after
-	// a failover. The driver does not let it resume.
+	// errNewCursor tells that the client started the change stream again on a new cursor, as after a failover.
 	errNewCursor = errors.New("the change stream started again on a new cursor")
 )
 
 // The types of the events of a change stream that the driver writes.
 const (
-	operationInsert  = "insert"
+	// operationInsert is the event of a create.
+	operationInsert = "insert"
+
+	// operationReplace is the event of an update, or of a tombstone.
 	operationReplace = "replace"
-	operationDelete  = "delete"
+
+	// operationDelete is the event of the delete that follows a tombstone.
+	operationDelete = "delete"
 )
 
 // change is an event of the change stream of <resource>_objects.
 type change struct {
-	OperationType string         `bson:"operationType"`
-	ClusterTime   bson.Timestamp `bson:"clusterTime"`
+	// OperationType is the type of the event.
+	OperationType string `bson:"operationType"`
 
+	// ClusterTime is the cluster time of the write.
+	ClusterTime bson.Timestamp `bson:"clusterTime"`
+
+	// DocumentKey holds the ID of the document.
 	DocumentKey struct {
+		// ID is the ID of the document.
 		ID string `bson:"_id"`
 	} `bson:"documentKey"`
 
+	// FullDocument is the document after an insert or a replace.
 	FullDocument *object `bson:"fullDocument"`
 }
 
-// Watch implements mvcc.Driver with a change stream on <resource>_objects. The stream starts at a known cluster time
-// at or before the state of after: see clusterTimes. With no such time, the watch ends with an error that wraps
-// mvcc.ErrTooOld.
-//
-// An insert is ADDED, a replace is MODIFIED, and the replace with a tombstone is DELETED. The revision of an event is
-// the rev of its document. The driver keeps no resume token, so each error ends the watch. The driver uses TryNext, so
-// the client timeout of each operation does not end a stream with no writes.
+// Watch implements mvcc.Driver with a change stream on <resource>_objects, from a known cluster time of the driver.
 func (d *Driver) Watch(ctx context.Context, after int64) iter.Seq2[mvcc.Event, error] {
 	return func(yield func(mvcc.Event, error) bool) {
 		watchLags.start(d.resource)
@@ -118,6 +122,7 @@ func closeStream(ctx context.Context, stream *mongo.ChangeStream) {
 
 // changeStream is the change stream of one watch.
 type changeStream struct {
+	// stream is the change stream of MongoDB.
 	stream *mongo.ChangeStream
 
 	// cursor is the ID of the first cursor of the stream.
@@ -153,7 +158,6 @@ func (s *changeStream) next(ctx context.Context) (mvcc.Event, bson.Timestamp, er
 				return mvcc.Event{}, bson.Timestamp{}, err
 			}
 
-			// No write came before the await time of the server: the stream is caught up.
 			watchLags.prove(s.resource, time.Now())
 
 			continue
@@ -191,9 +195,7 @@ func (s *changeStream) ended(ctx context.Context) error {
 	}
 }
 
-// event returns the event of a change. It reports skip for a write up to the revision after, and for the delete that
-// follows a tombstone. Any other change ends the watch. Examples are a delete with no tombstone, an update that is not
-// a replace, the drop of the collection, and an invalidate.
+// event returns the event of a change, or skip for a write up to after or the delete of a tombstone, else an error.
 func (s *changeStream) event(c *change) (mvcc.Event, bool, error) {
 	switch c.OperationType {
 	case operationInsert, operationReplace:
@@ -212,8 +214,7 @@ func (s *changeStream) event(c *change) (mvcc.Event, bool, error) {
 	}
 }
 
-// write returns the event of an insert or a replace. An insert is ADDED, a replace is MODIFIED, and the replace with a
-// tombstone is DELETED. It reports skip for a write up to the revision after.
+// write returns the event of an insert or a replace, and reports skip for a write up to the revision after.
 func (s *changeStream) write(c *change) (mvcc.Event, bool, error) {
 	doc := c.FullDocument
 	if doc == nil {
@@ -242,34 +243,43 @@ func (s *changeStream) write(c *change) (mvcc.Event, bool, error) {
 		CreateRevision: doc.CreateRev}, false, nil
 }
 
-// The sources of the cluster times of a driver.
+// The sources of the cluster times of a driver, in the order in which a later source wins a tie.
 const (
+	// writeTimes are the operation times of the increments of the writes: before the state of their revisions.
 	writeTimes = iota
+
+	// listTimes are the times of the snapshots of the lists: the states of their revisions.
 	listTimes
+
+	// eventTimes are the cluster times of the events of the change streams: the states of their revisions.
 	eventTimes
 
+	// timeSources is the number of the sources.
 	timeSources
 )
 
 // keptTimes is the number of the cluster times that a driver keeps for each source.
 const keptTimes = 64
 
-// clusterTimes keeps in memory the cluster times of the last keptTimes revisions of each source. The time of a list or
-// of an event is the state at its revision. The time of a write is the operation time of its increment: after the
-// snapshot of its transaction, and before the commit of the write.
-//
-// The rule for a watch from R is to start at the newest known time at or before the state of R. The stream drops the
-// writes up to R, so it misses no write. For one revision, the time of an event wins, then the time of a list.
+// clusterTimes keeps in memory the cluster times of the last keptTimes revisions of each source.
 type clusterTimes struct {
-	mu      sync.Mutex
+	// mu guards sources and next.
+	mu sync.Mutex
+
+	// sources holds a ring of revisions and their times for each source.
 	sources [timeSources][keptTimes]revisionTime
-	next    [timeSources]int
+
+	// next is the next place in the ring of each source.
+	next [timeSources]int
 }
 
 // revisionTime is a revision and a cluster time of it.
 type revisionTime struct {
+	// revision is the revision, or 0 for an empty place.
 	revision int64
-	time     bson.Timestamp
+
+	// time is a cluster time of the revision.
+	time bson.Timestamp
 }
 
 // add records the cluster time of a revision from a source.
@@ -285,8 +295,7 @@ func (c *clusterTimes) add(source int, revision int64, at bson.Timestamp) {
 	c.next[source] = (c.next[source] + 1) % keptTimes
 }
 
-// at returns the time for the start of a watch from revision, and reports whether the driver knows one. A revision of
-// 0 is an empty place. The sources go in the order of the rule: a later source wins a tie.
+// at returns the newest known time at or before the state of revision, for a watch, and reports whether it knows one.
 func (c *clusterTimes) at(revision int64) (bson.Timestamp, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

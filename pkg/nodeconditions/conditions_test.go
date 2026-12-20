@@ -13,8 +13,6 @@ import (
 
 var _ = Describe("The conditions of the open failures", func() {
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestK8sConnector_WithEnvtest_NodeConditionUpdate
-	// NVSentinel names the condition after the check and the reason after its health, such as GpuXidErrorIsNotHealthy.
-	// The controller names it after the type of the failure.
 	It("applies an open failure of the node to the condition NodeFailed, after the finalizer", func(ctx SpecContext) {
 		name := uniqueName("open")
 		node := createNode(ctx, name)
@@ -36,9 +34,6 @@ var _ = Describe("The conditions of the open failures", func() {
 	})
 
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestK8sConnector_WithEnvtest_MultipleCheckTypes
-	// NVSentinel applies only the fatal events to conditions, and writes a node Event for each other event. The
-	// incident service merges the degraded reports into entries that resolve as the failed ones, so each type gets its
-	// own condition.
 	It("applies each type of failure to its own condition: failed and degraded, of the node and of a device",
 		func(ctx SpecContext) {
 			name := uniqueName("types")
@@ -70,7 +65,6 @@ var _ = Describe("The conditions of the open failures", func() {
 
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestK8sConnector_WithEnvtest_MultipleEntities
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestK8sConnector_WithEnvtest_SharedEntityIsNotTheSameFault
-	// A device failure whose recovery is a reboot is a failure of the node, so NodeFailed can name a GPU.
 	It("names each impacted entity with its reasons, in the order of the Incident", func(ctx SpecContext) {
 		name := uniqueName("entities")
 		node := createNode(ctx, name)
@@ -86,8 +80,6 @@ var _ = Describe("The conditions of the open failures", func() {
 	})
 
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestK8sConnector_WithEnvtest_SpecialCharactersInMessage
-	// NVSentinel replaces each ";" of an event message, because it splits the condition message at ";" to read it
-	// back. The controller never reads a message back, so the reasons stay as they are.
 	It("keeps the special characters of the reasons as they are", func(ctx SpecContext) {
 		name := uniqueName("characters")
 		node := createNode(ctx, name)
@@ -113,8 +105,6 @@ var _ = Describe("The conditions of the open failures", func() {
 			HaveField("Status", corev1.ConditionUnknown), HaveField("Reason", ReasonFailureUnknown)))
 	})
 
-	// The incident service writes one entry for each type. Someone else can write more, and a second entry must not
-	// hide an open failure.
 	It("merges the entries of one type into one condition, which is True while one of them is open",
 		func(ctx SpecContext) {
 			name := uniqueName("merged")
@@ -133,8 +123,6 @@ var _ = Describe("The conditions of the open failures", func() {
 var _ = Describe("The end of a failure", func() {
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestK8sConnector_WithEnvtest_NodeConditionClear
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_platform_connector_test.go: TestUpdateNodeCondition_StatusChange
-	// NVSentinel leaves the condition False with the message "No Health Failures". The controller keeps the message of
-	// the resolved entry, and removes the condition only with the Incident.
 	It("sets the condition False with the reason FailureResolved, and sets its transition time", func(ctx SpecContext) {
 		name := uniqueName("resolved")
 		node := createNode(ctx, name)
@@ -157,7 +145,6 @@ var _ = Describe("The end of a failure", func() {
 	})
 
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestK8sConnector_WithEnvtest_TransitionTimeUpdates
-	// As in NVSentinel since #1845, the heartbeat time moves only with a change of the condition.
 	It("keeps the transition time while the status stays, and moves the heartbeat time only with a change",
 		func(ctx SpecContext) {
 			name := uniqueName("times")
@@ -190,8 +177,6 @@ var _ = Describe("The end of a failure", func() {
 
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestUpdateOnChange_PartialRecoveryKeepsOtherFaults
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestK8sConnector_WithEnvtest_RemoveMessages
-	// The incident service removes the impact of a GPU that recovers. NVSentinel removes the message of the GPU from
-	// the condition.
 	It("keeps the condition open while another entity of the type fails", func(ctx SpecContext) {
 		name := uniqueName("partial")
 		node := createNode(ctx, name)

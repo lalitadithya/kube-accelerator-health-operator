@@ -26,12 +26,12 @@ import (
 // reconcilerFunc is a reconcile.Reconciler of a function.
 type reconcilerFunc func(context.Context, reconcile.Request) (reconcile.Result, error)
 
+// Reconcile calls f.
 func (f reconcilerFunc) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	return f(ctx, req)
 }
 
-// The specs set the global tracer provider of the process, as the controller-manager does, to a provider that keeps
-// the spans in memory. The writes of the incident service start the traces, so a second provider samples them always.
+// The specs set a global tracer provider that keeps the spans, and start the traces of the writes with a second one.
 var _ = Describe("The span of a pass", func() {
 	var (
 		exporter *tracetest.InMemoryExporter

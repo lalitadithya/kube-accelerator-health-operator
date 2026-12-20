@@ -1,9 +1,4 @@
-# The apiserver authenticates and authorizes each request with the
-# kube-apiserver, as an aggregated API server does. Its incident service writes
-# the Incidents of the nodes, and reads the UID of each Node before a write.
-# It runs no controller, so it needs no lease. The names of the cluster-scoped
-# objects start with the namespace, so that they do not conflict with the names
-# of other components.
+# The rights of the apiserver. The names of the cluster-scoped objects start with the namespace.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -12,8 +7,7 @@ metadata:
   labels:
     {{- include "kube-accelerator-health-operator.apiserver.labels" . | nindent 4 }}
 ---
-# The apiserver sends a TokenReview for each bearer token, and a
-# SubjectAccessReview for each request.
+# The apiserver sends a TokenReview for each bearer token, and a SubjectAccessReview for each request.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
@@ -29,10 +23,7 @@ subjects:
     name: apiserver
     namespace: {{ .Release.Namespace }}
 ---
-# The apiserver reads the ConfigMap extension-apiserver-authentication: the CA
-# of the client certificates, and the request header settings of the
-# kube-apiserver. Thus it trusts the user that the kube-apiserver sends with a
-# request. The binding is in kube-system, with the ConfigMap.
+# The apiserver reads the ConfigMap extension-apiserver-authentication, to trust the users of the kube-apiserver.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
@@ -49,9 +40,7 @@ subjects:
     name: apiserver
     namespace: {{ .Release.Namespace }}
 ---
-# The rights of the users that read the IncidentReports, in the group of the
-# mode. The labels add them to the ClusterRoles view, edit and admin, as for
-# the system:aggregated-metrics-reader of metrics-server.
+# The rights of the readers of the IncidentReports, in the ClusterRoles view, edit and admin.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -70,9 +59,7 @@ rules:
       - get
       - list
 ---
-# The rights of the other writers of the IncidentReports, in the group of the
-# mode. Machines write the reports, so the role is not in the ClusterRoles edit
-# and admin. The chart binds it to no one.
+# The rights of the other writers of the IncidentReports. The chart binds this role to no one.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -87,13 +74,7 @@ rules:
     verbs:
       - create
 ---
-# The rights of the incident service: the reads of the UIDs of the Nodes
-# before a write, and the list of the PipelinePolicies at the start, for its
-# safeguards. In the CRD mode, also the reads and the writes of the Incidents,
-# and with the history the creates of the IncidentReports. In the MongoDB mode,
-# the service writes them with the loopback client of the apiserver, which
-# needs no rule. The TokenReviews of the callers come from the binding to
-# system:auth-delegator.
+# The rights of the incident service: the Nodes, the PipelinePolicies, and in the CRD mode the Incidents and reports.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -147,9 +128,7 @@ subjects:
     name: apiserver
     namespace: {{ .Release.Namespace }}
 ---
-# The safeguards of the incident service watch the ConfigMaps of the circuit
-# breakers in the namespace of the release. The quarantine controller keeps
-# their states there.
+# The safeguards of the incident service watch the ConfigMaps of the circuit breakers.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:

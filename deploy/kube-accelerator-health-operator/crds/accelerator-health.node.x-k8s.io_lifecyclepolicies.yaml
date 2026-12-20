@@ -21,21 +21,8 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: |-
-          LifecyclePolicy decides when the core validates nodes outside of an
-          incident: periodically on idle nodes, on new nodes, and before and after
-          workloads. Each rule has a trigger, the nodes or the pods that it selects,
-          and the tests that it runs. The lifecycle controller reads the
-          LifecyclePolicies only when it starts.
-
-          For each trigger, the rule with the highest priority that matches a node or
-          a pod decides. For equal priorities, the first rule wins, in the order of
-          the policy names and of the rules in each policy. There is no cluster-wide
-          configuration and no default: a rule does only what it says. When no rule
-          matches, the trigger runs no test. A rule with no `gangDiscovery`
-          coordinates no gang, and a rule with no `schedulingGate` removes no gate.
-
-          It holds the lifecycle rules of the design document.
+        description: LifecyclePolicy is the rules that validate nodes outside of an
+          incident.
         properties:
           apiVersion:
             description: |-
@@ -58,62 +45,48 @@ spec:
             description: Spec is the rules.
             properties:
               rules:
-                description: Rules decide when to run tests outside of an incident.
+                description: Rules are the rules that run tests outside of an incident.
                 items:
-                  description: |-
-                    LifecycleRule runs tests on the nodes or the pods that it matches, at its
-                    trigger. The rules of the triggers Periodic and NewNode match nodes, with
-                    Node rules. The rules of the triggers Preflight and Postflight match the
-                    pods of workloads, with Pod rules.
+                  description: LifecycleRule runs tests on the nodes or the pods that
+                    it matches, at its trigger.
                   properties:
                     batchPeriod:
-                      description: |-
-                        BatchPeriod is how long the core collects new nodes into one
-                        ValidationRequest, at most 1h. It applies only to the trigger NewNode.
-                        With no `batchPeriod`, each new node that matches gets its own
-                        ValidationRequest.
+                      description: BatchPeriod is how long the core collects new nodes
+                        into one ValidationRequest.
                       type: string
                       x-kubernetes-validations:
                       - message: must be more than 0s and at most 1h
                         rule: duration(self) > duration('0s') && duration(self) <=
                           duration('1h')
                     gangDiscovery:
-                      description: |-
-                        GangDiscovery is how the core finds the gang of a pod that the rule
-                        matches. A gang is the pods of a workload that start together, so that
-                        a test such as an all-reduce runs across them. It applies only to the
-                        triggers Preflight and Postflight. With no `gangDiscovery`, the core
-                        does not coordinate the pods as gangs.
+                      description: GangDiscovery is how the core finds the gang of
+                        a pod that the rule matches.
                       properties:
                         annotationKeys:
-                          description: |-
-                            AnnotationKeys are the pod annotations that name the PodGroup of the
-                            pod, in the order that the core reads them.
+                          description: AnnotationKeys are the pod annotations that
+                            name the PodGroup of the pod, in order.
                           items:
                             type: string
                           maxItems: 8
                           type: array
                           x-kubernetes-list-type: atomic
                         labelKeys:
-                          description: |-
-                            LabelKeys are the pod labels that name the PodGroup of the pod. The core
-                            reads them after the annotations.
+                          description: LabelKeys are the pod labels that name the
+                            PodGroup of the pod.
                           items:
                             type: string
                           maxItems: 8
                           type: array
                           x-kubernetes-list-type: atomic
                         minCountExpr:
-                          description: |-
-                            MinCountExpr is a CEL expression that returns the smallest number of
-                            pods of the gang, such as `podGroup.spec.minMember`. It reads the
-                            PodGroup as the variable `podGroup`.
+                          description: MinCountExpr is a CEL expression on the variable
+                            `podGroup` that returns the smallest number of pods of
+                            the gang.
                           maxLength: 1024
                           type: string
                         name:
-                          description: |-
-                            Name is the name of the scheduler, such as volcano. It is the prefix of
-                            the gang IDs, and it names the scheduler in the logs.
+                          description: Name is the name of the scheduler, such as
+                            volcano.
                           maxLength: 63
                           pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                           type: string
@@ -145,19 +118,16 @@ spec:
                           - version
                           type: object
                         timeout:
-                          description: |-
-                            Timeout is how long the tests of a pod wait for the start of the other
-                            pods of its gang, from 1m to 1h.
+                          description: Timeout is how long the tests of a pod wait
+                            for the start of the other pods of its gang.
                           type: string
                           x-kubernetes-validations:
                           - message: must be from 1m to 1h
                             rule: duration(self) >= duration('1m') && duration(self)
                               <= duration('1h')
                         type:
-                          description: |-
-                            Type is the scheduler that forms the gangs. Kubernetes is native
-                            Kubernetes. PodGroup is a scheduler that keeps its gangs in a PodGroup
-                            custom resource.
+                          description: 'Type is the scheduler that forms the gangs:
+                            native Kubernetes, or a PodGroup scheduler.'
                           enum:
                           - Kubernetes
                           - PodGroup
@@ -179,26 +149,19 @@ spec:
                         rule: self.type == 'PodGroup' || (!has(self.name) && !has(self.podGroupGVR)
                           && !has(self.minCountExpr))
                     groupBy:
-                      description: |-
-                        GroupBy is a node label key that groups the nodes. The rule then runs
-                        its tests once on each group, such as the nodes of a rack, not on each
-                        node. It applies only to the triggers Periodic and NewNode.
+                      description: GroupBy is a node label key that groups the nodes,
+                        such as the nodes of a rack.
                       maxLength: 317
                       type: string
                     interval:
-                      description: |-
-                        Interval is the time between two runs of the tests on a node or a
-                        group, at least 1h. It applies only to the trigger Periodic, which
-                        requires it.
+                      description: Interval is the time between two runs of the tests
+                        on a node or a group.
                       type: string
                       x-kubernetes-validations:
                       - message: must be at least 1h
                         rule: duration(self) >= duration('1h')
                     match:
-                      description: |-
-                        Match selects the nodes or the pods of the rule. It has Node rules for
-                        the triggers Periodic and NewNode, and Pod rules for the triggers
-                        Preflight and Postflight.
+                      description: Match selects the nodes or the pods of the rule.
                       properties:
                         all:
                           description: All matches when every rule matches.
@@ -207,11 +170,8 @@ spec:
                               a CEL expression.
                             properties:
                               expression:
-                                description: |-
-                                  Expression is a CEL expression that returns a bool, such as
-                                  `incident.type == 'NodeFailed'`. An expression that reads a label or a
-                                  field that does not exist fails. Test for it first, such as with
-                                  `'example.com/pool' in node.metadata.labels`.
+                                description: Expression is a CEL expression that returns
+                                  a bool, such as `incident.type == 'NodeFailed'`.
                                 maxLength: 4096
                                 minLength: 1
                                 type: string
@@ -224,10 +184,8 @@ spec:
                                 - Pod
                                 type: string
                               namespace:
-                                description: |-
-                                  Namespace is a glob pattern of the namespaces of the pods that a Pod
-                                  rule reads, such as `team-*`. With no namespace, the rule reads the pods
-                                  of all the namespaces.
+                                description: Namespace is a glob pattern of the namespaces
+                                  of the pods that a Pod rule reads, such as `team-*`.
                                 maxLength: 253
                                 type: string
                             required:
@@ -248,11 +206,8 @@ spec:
                               a CEL expression.
                             properties:
                               expression:
-                                description: |-
-                                  Expression is a CEL expression that returns a bool, such as
-                                  `incident.type == 'NodeFailed'`. An expression that reads a label or a
-                                  field that does not exist fails. Test for it first, such as with
-                                  `'example.com/pool' in node.metadata.labels`.
+                                description: Expression is a CEL expression that returns
+                                  a bool, such as `incident.type == 'NodeFailed'`.
                                 maxLength: 4096
                                 minLength: 1
                                 type: string
@@ -265,10 +220,8 @@ spec:
                                 - Pod
                                 type: string
                               namespace:
-                                description: |-
-                                  Namespace is a glob pattern of the namespaces of the pods that a Pod
-                                  rule reads, such as `team-*`. With no namespace, the rule reads the pods
-                                  of all the namespaces.
+                                description: Namespace is a glob pattern of the namespaces
+                                  of the pods that a Pod rule reads, such as `team-*`.
                                 maxLength: 253
                                 type: string
                             required:
@@ -293,27 +246,20 @@ spec:
                       pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                       type: string
                     priority:
-                      description: |-
-                        Priority orders the rules of a trigger: the rule with the highest
-                        priority that matches wins.
+                      description: 'Priority is the priority of the rule: of the rules
+                        of a trigger that match, the highest priority wins.'
                       format: int32
                       type: integer
                     readinessCriteria:
-                      description: |-
-                        ReadinessCriteria must all be true on a node before a test starts on
-                        it. A node that no longer meets them during a test fails the test. They
-                        apply only to the triggers Periodic and NewNode.
+                      description: ReadinessCriteria are the criteria that a node
+                        must meet before a test starts on it.
                       items:
-                        description: |-
-                          ReadinessCriterion is a named CEL expression that a node must meet before a
-                          test starts on it.
+                        description: ReadinessCriterion is a named CEL expression
+                          that a node must meet before a test starts on it.
                         properties:
                           expression:
-                            description: |-
-                              Expression is a CEL expression that returns a bool. It reads the Node,
-                              with its status, as the variable `node`. It reads the ResourceSlices of
-                              the node as the variable `resourceSlices`, such as in
-                              `resourceSlices.exists(s, s.spec.driver == 'gpu.nvidia.com')`.
+                            description: Expression is a CEL expression that returns
+                              a bool, and reads the variables `node` and `resourceSlices`.
                             maxLength: 4096
                             minLength: 1
                             type: string
@@ -333,23 +279,14 @@ spec:
                       - name
                       x-kubernetes-list-type: map
                     schedulingGate:
-                      description: |-
-                        SchedulingGate is the gate that keeps workloads off the new nodes until
-                        their tests pass. The core removes it from each node that passes, and
-                        the test pods tolerate it. Another process, such as the node
-                        provisioner, applies it. It applies only to the trigger NewNode. With
-                        no `schedulingGate`, the core removes no gate.
+                      description: SchedulingGate is the gate that keeps workloads
+                        off the new nodes until their tests pass.
                       properties:
                         cordon:
-                          description: |-
-                            Cordon is true when the gate cordons the nodes. The core uncordons a
-                            node when its tests pass.
+                          description: Cordon is true when the gate cordons the nodes.
                           type: boolean
                         taints:
-                          description: |-
-                            Taints are the taints of the gate. The core removes them from a node
-                            when its tests pass. Put the tolerations of the other taints of the
-                            node in the template of the test.
+                          description: Taints are the taints of the gate.
                           items:
                             description: GateTaint is a taint of the gate of the new
                               nodes.

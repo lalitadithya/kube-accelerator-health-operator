@@ -13,16 +13,17 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// The metrics that tell which replica runs the controller. controller-runtime adds the metrics of a controller when
-// the controller starts, and only the leader starts it.
+// The metrics that tell which replica runs the controller.
 const (
-	leaderMetric    = "leader_election_master_status"
+	// leaderMetric is 1 on the leader of a lease.
+	leaderMetric = "leader_election_master_status"
+	// reconcileMetric counts the passes of a controller.
 	reconcileMetric = "controller_runtime_reconcile_total"
-	ttlController   = `controller="incident-ttl"`
+	// ttlController is the label of the TTL controller.
+	ttlController = `controller="incident-ttl"`
 )
 
-// expectDeletedByTTL creates the Incident of a node that does not exist, and waits until the TTL controller deletes it
-// with rule 1.
+// expectDeletedByTTL creates the Incident of a node that does not exist, and waits until the TTL controller deletes it.
 func expectDeletedByTTL(ctx context.Context, node string) {
 	GinkgoHelper()
 
@@ -34,15 +35,14 @@ func expectDeletedByTTL(ctx context.Context, node string) {
 	}).WithTimeout(30 * time.Second).Should(Satisfy(apierrors.IsNotFound))
 }
 
-// The replicas of a controller elect a leader with the lease of the controller. The leader releases the lease when it
-// stops, so the other replica takes over before the lease expires.
-var _ = Describe("The leader election of a controller", func() {
-	It("runs the controller in exactly one of two replicas, and in the other after the leader stops",
+// The leader election of the replicas, with one lease that the leader releases when it stops.
+var _ = Describe("The leader election of the controller-manager", func() {
+	It("runs the controllers in exactly one of two replicas, and in the other after the leader stops",
 		func(ctx SpecContext) {
 			const lease = "ttl-leader-election"
 
 			leaseLabel := `name="` + lease + `"`
-			flags := []string{"--controller=ttl", "--leader-elect-resource-name=" + lease,
+			flags := []string{"--controllers=ttl", "--leader-elect-resource-name=" + lease,
 				"--leader-elect-resource-namespace=" + leaseNamespace, "--leader-elect-retry-period=500ms"}
 
 			leader := startReplica(flags...)

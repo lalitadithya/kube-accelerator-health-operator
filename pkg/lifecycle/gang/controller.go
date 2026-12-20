@@ -1,9 +1,3 @@
-// Package gang implements the gang controller of the lifecycle stage. It
-// ports the gang controller of the preflight of NVSentinel. The full
-// controller finds the gang of each pod that the preflight webhook prepared,
-// with the gang discovery of the LifecyclePolicies. It writes the peers to the
-// ConfigMap of the gang. Then a test such as an all-reduce can run across the
-// pods of a workload. This scaffold only logs the gang pods.
 package gang
 
 import (
@@ -23,6 +17,7 @@ const Name = "gang"
 
 // Reconciler reconciles the pods of the gangs.
 type Reconciler struct {
+	// client reads the pods.
 	client client.Client
 }
 
@@ -31,8 +26,7 @@ func NewReconciler(c client.Client) *Reconciler {
 	return &Reconciler{client: c}
 }
 
-// SetupWithManager registers the controller with mgr. Only a gang pod that
-// gets an IP, or a new IP, queues a request.
+// SetupWithManager registers the controller with mgr, for the gang pods that get an IP or a new IP.
 // NVSentinel: preflight/pkg/controller/gang_controller.go: GangController.SetupWithManager
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
@@ -52,7 +46,6 @@ func podIPChangedPredicate() predicate.Predicate {
 				return false
 			}
 
-			// Queue only a gang pod that has an IP.
 			return hasGangConfigVolume(pod) && pod.Status.PodIP != ""
 		},
 		UpdateFunc: func(e event.UpdateEvent) bool {
@@ -97,7 +90,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	pod := &corev1.Pod{}
 	if err := r.client.Get(ctx, req.NamespacedName, pod); err != nil {
-		// The logger of the request already names the Pod.
 		logger.V(4).Info("No Pod", "error", err)
 
 		return reconcile.Result{}, client.IgnoreNotFound(err)

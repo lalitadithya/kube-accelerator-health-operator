@@ -9,6 +9,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	authorizationv1 "k8s.io/api/authorization/v1"
+	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -55,7 +56,6 @@ var _ = Describe("Rule 1 of the TTL controller: the Node does not exist", func()
 	})
 
 	// Kubernetes: pkg/controller/podgc/gc_controller_test.go: TestGCOrphaned/node added to client after quarantine
-	// The cache does not have the new Node yet. The read from the API server finds it.
 	It("keeps the Incident of a new Node that the cache does not have yet", func(ctx SpecContext) {
 		name := uniqueName("new-node")
 		createIncident(ctx, name, "", openFailure(name))
@@ -110,8 +110,6 @@ var _ = Describe("Rule 2 of the TTL controller: a new Node with the same name", 
 		Expect(gone(ctx, name)).To(BeFalse())
 	})
 
-	// The cache still has the earlier Node. The incident service wrote the Incident of the new Node, so the read from the API
-	// server keeps it.
 	It("keeps the Incident of a new Node while the cache has the earlier Node", func(ctx SpecContext) {
 		name := uniqueName("cache-has-earlier")
 		createNode(ctx, name)
@@ -129,9 +127,6 @@ var _ = Describe("Rule 2 of the TTL controller: a new Node with the same name", 
 })
 
 var _ = Describe("Rule 3 of the TTL controller: the failures are resolved, and no quarantine holds the node", func() {
-	// The finalizer of the quarantine stage lifts a quarantine that holds at the delete, so rule 3 waits for no idle
-	// time. Rule 3 reads the condition Quarantined only when it has the generation of the Incident: the quarantine
-	// stage decided on the current spec.
 	DescribeTable("deletes the Incident at once",
 		func(ctx SpecContext, status metav1.ConditionStatus, reason string) {
 			name := uniqueName("resolved")
@@ -146,13 +141,11 @@ var _ = Describe("Rule 3 of the TTL controller: the failures are resolved, and n
 			Expect(gone(ctx, name)).To(BeTrue())
 		},
 		// NVSentinel: janitor/pkg/ttl/nodehealth_test.go: TestNodeHealthIdle_IdleObject_DeletedAfterTheIdleTime/released
-		// NVSentinel deletes the object after an idle time of 60 minutes.
 		Entry("when the quarantine stage released the node", metav1.ConditionFalse, v1alpha1.ReasonUnquarantined),
 		Entry("when the failures were resolved before the quarantine applied", metav1.ConditionFalse,
 			v1alpha1.ReasonSkipped),
 	)
 
-	// Each link of the chain: rule 3 waits until the quarantine stage records the generation of the Incident.
 	It("waits until the condition Quarantined has the generation of the Incident", func(ctx SpecContext) {
 		name := uniqueName("waiting")
 		node := createNode(ctx, name)
@@ -192,7 +185,6 @@ var _ = Describe("Rule 3 of the TTL controller: the failures are resolved, and n
 			v1alpha1.ReasonSucceeded),
 		Entry("an open failure after the release of an earlier quarantine", openFailure, metav1.ConditionFalse,
 			v1alpha1.ReasonUnquarantined),
-		// A stage that its policy stops writes nothing. So only rule 4 deletes the Incident.
 		Entry("resolved failures, and no condition Quarantined: the policy stops the quarantine",
 			func(string) v1alpha1.IncidentEntry { return resolvedFailure() }, metav1.ConditionStatus(""), ""),
 		Entry("resolved failures, and a quarantine that waits for the validation of the node",
@@ -210,7 +202,6 @@ var _ = Describe("Rule 4 of the TTL controller: the TTL", func() {
 	// NVSentinel: janitor/pkg/ttl/reconciler_test.go: TestReconciler_DeletesExpiredResource
 	// NVSentinel: janitor/pkg/ttl/ttl_test.go: TestProcess_ExpiredAfterClockAdvance
 	// NVSentinel: janitor/pkg/ttl/ttl_test.go: TestProcess/expiry at exact now → ActionExpired (boundary)
-	// The TTL counts from the creation of the Incident, so a restart of the controller does not delay a delete.
 	It("deletes the Incident at the TTL whatever its status says, and requeues it until then", func(ctx SpecContext) {
 		name := uniqueName("expired")
 		node := createNode(ctx, name)
@@ -248,9 +239,6 @@ var _ = Describe("Rule 4 of the TTL controller: the TTL", func() {
 })
 
 var _ = Describe("The delete of the TTL controller", func() {
-	// The cache has a resolved Incident that rule 3 matches, and the API server has a newer version. Step 4 reads
-	// nothing again: the delete has the preconditions of the version that the pass read, and the API server refuses
-	// it. The event of the newer version queues the next pass.
 	DescribeTable("does not delete a version that the cache has and the API server does not",
 		func(ctx SpecContext, write func(ctx context.Context, name string)) {
 			name := uniqueName("stale-cache")
@@ -305,7 +293,6 @@ var _ = Describe("The delete of the TTL controller", func() {
 		Expect(gone(ctx, name)).To(BeFalse())
 	})
 
-	// With the default propagation, the garbage collector deletes the requests that the Incident controls.
 	It("deletes the version that it checked, with the default propagation", func(ctx SpecContext) {
 		name := uniqueName("conditional")
 		node := createNode(ctx, name)
@@ -361,7 +348,6 @@ var _ = Describe("The delete of the TTL controller", func() {
 })
 
 var _ = Describe("The watch of the Nodes of the TTL controller", func() {
-	// nodeOf returns the metadata of a Node of the cache: node-1 with a UID, a resourceVersion, labels and annotations.
 	nodeOf := func(uid, resourceVersion string, labels, annotations map[string]string) *metav1.PartialObjectMetadata {
 		node := nodeMetadata()
 		node.ObjectMeta = metav1.ObjectMeta{Name: "node-1", UID: types.UID(uid), ResourceVersion: resourceVersion,
@@ -417,7 +403,6 @@ var _ = Describe("The watch of the Nodes of the TTL controller", func() {
 		}, false),
 		// NVSentinel: node-drainer/pkg/reconciler/nodestore_loop_test.go: TestNodeChangeQueuesPass_NodeChanges_QueueOnlyANewUIDOrNewFaults/the Node is created again
 		// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestNodeChangeQueuesPass_UIDOrQuarantineAnnotationChanges_QueuesThePass/Node created again
-		// A relist delivers a Node that someone created again as an update.
 		Entry("the Node is created again with the same name", func(q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
 			queueReplacedNode(context.Background(), event.UpdateEvent{ObjectOld: nodeOf("uid-1", "1", nil, nil),
 				ObjectNew: nodeOf("uid-2", "2", nil, nil)}, q)
@@ -427,8 +412,6 @@ var _ = Describe("The watch of the Nodes of the TTL controller", func() {
 
 var _ = Describe("The TTL controller in a manager", func() {
 	// NVSentinel: janitor/pkg/ttl/nodehealth_test.go: TestSetupNodeHealth_OnlyTheChartRules_DeletesIdleObjects
-	// The manager runs as a user with only the rules of the ClusterRole of the TTL controller in the chart. The Node watch
-	// queues the Incident of a deleted Node, and of a Node that someone created again: no poll finds them.
 	It("deletes the Incidents of a deleted Node, of a replaced Node, and of a released node, with the rules of the chart",
 		func(ctx SpecContext) {
 			deleted, replaced, released, open := uniqueName("deleted"), uniqueName("replaced"), uniqueName("released"),
@@ -458,34 +441,36 @@ var _ = Describe("The TTL controller in a manager", func() {
 		})
 })
 
-// splitReader reads the Incidents with incidents, and the metadata of the Nodes with nodes.
+// splitReader reads the Incidents with incidents, and the Nodes with nodes.
 type splitReader struct {
+	// incidents reads the Incidents.
 	incidents client.Reader
-	nodes     client.Reader
+	// nodes reads the Nodes.
+	nodes client.Reader
 }
 
+// Get reads a Node with nodes, and any other object with incidents.
 func (r splitReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	if _, ok := obj.(*metav1.PartialObjectMetadata); ok {
+	if _, ok := obj.(*corev1.Node); ok {
 		return r.nodes.Get(ctx, key, obj, opts...)
 	}
 
 	return r.incidents.Get(ctx, key, obj, opts...)
 }
 
+// List lists the objects with incidents.
 func (r splitReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
 	return r.incidents.List(ctx, list, opts...)
 }
 
-// chartRules are the rules of the ClusterRole of the TTL controller in the chart, for the Incidents and the Nodes. The
-// ClusterRole of the chart must keep these rules, and needs no other.
+// chartRules are the only rules that the ClusterRole of the TTL controller in the chart needs.
 var chartRules = []rbacv1.PolicyRule{
 	{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"incidents"},
 		Verbs: []string{"get", "list", "watch", "delete"}},
 	{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{"get", "list", "watch"}},
 }
 
-// configWithChartRules returns the configuration of a client of a user that has only chartRules. The user of envtest
-// impersonates the user.
+// configWithChartRules returns a configuration of a user with only chartRules, after the authorizer gets the rules.
 func configWithChartRules(ctx context.Context) *rest.Config {
 	GinkgoHelper()
 
@@ -504,7 +489,6 @@ func configWithChartRules(ctx context.Context) *rest.Config {
 		})
 	}
 
-	// The authorizer reads the roles from a cache. The spec waits until it allows the delete.
 	Eventually(func(g Gomega) {
 		review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
 			User: user, ResourceAttributes: &authorizationv1.ResourceAttributes{
@@ -521,8 +505,7 @@ func configWithChartRules(ctx context.Context) *rest.Config {
 	return cfg
 }
 
-// startManager runs the TTL controller in a manager with cfg, as the controller-manager does, and stops it after the
-// spec.
+// startManager runs the TTL controller in a manager with cfg, as the controller-manager does, until the spec ends.
 func startManager(cfg *rest.Config) {
 	GinkgoHelper()
 

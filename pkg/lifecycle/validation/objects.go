@@ -24,10 +24,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 )
 
-// createTestGroupObject creates the test resource of an attempt of group from the template of its test. The create is
-// a server-side apply of the field manager of the controller. The request controls the test resource: the garbage
-// collector deletes it with the request, and its changes queue the request. A pass after a failed status write adopts
-// the test resource that has the same name.
+// createTestGroupObject creates the test resource of an attempt of group, which the request controls.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.createTestGroupObject
 func (r *Reconciler) createTestGroupObject(ctx context.Context, vr *v1alpha1.ValidationRequest,
 	group *v1alpha1.TestGroupStatus, testCfg *test, objectName string) error {
@@ -36,13 +33,10 @@ func (r *Reconciler) createTestGroupObject(ctx context.Context, vr *v1alpha1.Val
 		return err
 	}
 
-	// blockOwnerDeletion is false, so the controller needs no permission to update the finalizers of the request.
 	if err := ctrl.SetControllerReference(vr, u, r.Scheme, controllerutil.WithBlockOwnerDeletion(false)); err != nil {
 		return fmt.Errorf("set owner reference: %w", err)
 	}
 
-	// A request that someone deleted and created again can find a test resource of the old request. ApplyControlled
-	// returns an error for it, because its state is not the state of this attempt.
 	if _, err := kubeclient.ApplyControlled(ctx, r.Client, r.APIReader, vr, u, Name); err != nil {
 		return err
 	}
@@ -50,8 +44,7 @@ func (r *Reconciler) createTestGroupObject(ctx context.Context, vr *v1alpha1.Val
 	return nil
 }
 
-// deleteTestGroupObject deletes the test resource of a finished attempt, in the foreground. A deletion is an API
-// action, not a change of fields, so it has no server-side apply.
+// deleteTestGroupObject deletes the test resource of a finished attempt, in the foreground.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.deleteTestGroupObject
 func (r *Reconciler) deleteTestGroupObject(ctx context.Context, testCfg *test, objectName string) error {
 	u := &unstructured.Unstructured{}
@@ -67,6 +60,7 @@ func (r *Reconciler) deleteTestGroupObject(ctx context.Context, testCfg *test, o
 	return nil
 }
 
+// checkTestGroupObjectDeleted reports whether the cache no longer has the test resource objectName.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.checkTestGroupObjectDeleted
 func (r *Reconciler) checkTestGroupObjectDeleted(ctx context.Context, testCfg *test,
 	objectName string) (bool, error) {
@@ -84,17 +78,13 @@ func (r *Reconciler) checkTestGroupObjectDeleted(ctx context.Context, testCfg *t
 	return false, nil
 }
 
-// checkTestGroupObjectStatus reads the state of the test resource of an attempt. A finished test resource gives the
-// report of the attempt: its outcome, and what the test reported. A test resource that does not exist fails the
-// attempt with the outcome Unknown.
+// checkTestGroupObjectStatus reads the test resource of an attempt from the API server, and its report when it ended.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.checkTestGroupObjectStatus
 func (r *Reconciler) checkTestGroupObjectStatus(ctx context.Context, testCfg *test,
 	objectName string) (succeeded bool, failed bool, report testReport, err error) {
 	u := &unstructured.Unstructured{}
 	u.SetGroupVersionKind(testCfg.gvk)
 
-	// Read the API server, not the cache. The cache can lag a test resource that the last pass created, and that test
-	// resource then looks deleted.
 	if err := r.APIReader.Get(ctx, types.NamespacedName{Name: objectName, Namespace: r.Namespace}, u); err != nil {
 		if apierrors.IsNotFound(err) {
 			return false, true, testReport{
@@ -129,8 +119,7 @@ func (r *Reconciler) checkTestGroupObjectStatus(ctx context.Context, testCfg *te
 		report, nil
 }
 
-// runnerReport reads the outcome of a run from the success condition or the failure condition of the custom resource
-// of a test runner. It reports false while neither condition matches.
+// runnerReport reads the outcome of a run from the success or the failure condition of a test runner resource.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.checkTestGroupObjectStatus
 func runnerReport(testCfg *test, u *unstructured.Unstructured) (bool, testReport, error) {
 	conditions, _, err := unstructured.NestedSlice(u.Object, "status", "conditions")
@@ -160,9 +149,7 @@ func runnerReport(testCfg *test, u *unstructured.Unstructured) (bool, testReport
 	return false, testReport{}, nil
 }
 
-// renderTestGroupObject builds the test resource of an attempt from the template of the test of group, with its name
-// and namespace. A Job or a Pod gets the changes of the default Job template of the lifecycle-manager. The template of
-// a test runner gets the nodes of group at nodesPath, and the controller of the test runner does the rest.
+// renderTestGroupObject builds the test resource of an attempt from the template of the test of group.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.renderTestGroupObject
 func (r *Reconciler) renderTestGroupObject(vr *v1alpha1.ValidationRequest,
 	group *v1alpha1.TestGroupStatus, testCfg *test, objectName string) (*unstructured.Unstructured, error) {
@@ -191,9 +178,7 @@ func (r *Reconciler) renderTestGroupObject(vr *v1alpha1.ValidationRequest,
 	return u, nil
 }
 
-// renderJob changes the Job template u of a test so that the Job runs once on node. activeDeadlineSeconds is the
-// timeout of the test, so the pod stops also when the controller does not run. The retries of the test are new
-// attempts, so backoffLimit is 0.
+// renderJob changes the Job template u of a test so that the Job runs once on node, with no retry and no TTL.
 func renderJob(u *unstructured.Unstructured, testCfg *test, node, priorityClassName string) error {
 	job := &batchv1.Job{}
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, job); err != nil {
@@ -205,8 +190,6 @@ func renderJob(u *unstructured.Unstructured, testCfg *test, node, priorityClassN
 	}
 
 	job.Spec.BackoffLimit = ptr.To[int32](0)
-	// The controller deletes the Job after it records the result. A Job that deletes itself before then fails the
-	// attempt.
 	job.Spec.TTLSecondsAfterFinished = nil
 	renderPodSpec(&job.Spec.Template.Spec, node, priorityClassName)
 
@@ -220,8 +203,7 @@ func renderJob(u *unstructured.Unstructured, testCfg *test, node, priorityClassN
 	return nil
 }
 
-// renderPod changes the Pod template u of a test so that the pod runs once on node. activeDeadlineSeconds is the
-// timeout of the test, so the pod stops also when the controller does not run.
+// renderPod changes the Pod template u of a test so that the pod runs once on node.
 func renderPod(u *unstructured.Unstructured, testCfg *test, node, priorityClassName string) error {
 	pod := &corev1.Pod{}
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, pod); err != nil {
@@ -244,9 +226,7 @@ func renderPod(u *unstructured.Unstructured, testCfg *test, node, priorityClassN
 	return nil
 }
 
-// renderPodSpec binds a test pod to node with nodeName, so NoSchedule taints, such as the cordon of the node, do not
-// block it. The pod tolerates every NoExecute taint, because the kubelet rejects or evicts a pod that does not tolerate
-// one. The pod runs once, with the priority class of the request, for example a low one for a periodic run.
+// renderPodSpec binds a test pod to node for one run, and sets its tolerations and its priority class.
 func renderPodSpec(spec *corev1.PodSpec, node, priorityClassName string) {
 	spec.NodeName = node
 	spec.RestartPolicy = corev1.RestartPolicyNever
@@ -261,13 +241,7 @@ func renderPodSpec(spec *corev1.PodSpec, node, priorityClassName string) {
 	}
 }
 
-// attemptObjectName returns the name of the test resource of an attempt: <request>-<test group>-<attempt>. The name
-// is unique within a request and across requests, and it is a DNS-1123 label. A name that is too long keeps its start,
-// and gets an 8-character hash of the full name:
-//
-//	vr-8f3a2b-dcgm-level4-group-1-1
-//	validation-of-new-nodes-8f3a2b-multi-node-nccl-all-r-b1626722-1
-//
+// attemptObjectName returns the name of the test resource of an attempt, a DNS-1123 label: <request>-<group>-<attempt>.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: attemptObjectName
 func attemptObjectName(vrName, grpName string, attemptNumber int) string {
 	attemptSuffix := fmt.Sprintf("-%d", attemptNumber)
@@ -277,6 +251,7 @@ func attemptObjectName(vrName, grpName string, attemptNumber int) string {
 	return hashTruncate(baseObjectName, maxBaseObjectName) + attemptSuffix
 }
 
+// hashTruncate returns base, or its start and an 8-character hash of base when base is longer than maxBase.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: hashTruncate
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: hashTruncateTrimmed
 func hashTruncate(base string, maxBase int) string {

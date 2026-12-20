@@ -26,31 +26,28 @@ var ErrRuleExpression = errors.New("invalid rule expression")
 // NVSentinel: commons/pkg/ruleset/evaluate.go: ErrMissingInput
 var ErrMissingInput = errors.New("missing rule input")
 
-// Input is what the rules read for one failure. An Incident rule reads Entry, one open failure
-// of the Incident, and a Node rule reads Node. The caller gets the Node, for example the drain
-// stage from its informer. A caller that has no Node waits before it evaluates, so no rule set
-// error comes from a Node that is not there.
+// Input is what the rules read for one failure: an Incident rule reads Entry, and a Node rule reads Node.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: Input
 type Input struct {
+	// Entry is the failure that an Incident rule reads.
 	Entry *v1alpha1.IncidentEntry
-	Node  *corev1.Node
+	// Node is the Node that a Node rule reads.
+	Node *corev1.Node
 
-	// AnyNode makes each Node rule match when Node is nil. A caller with no Node then finds the rule sets that some
-	// Node could match, such as the incident service before it writes a failure.
+	// AnyNode makes each Node rule match when Node is nil.
 	AnyNode bool
 
-	// TypeOnly makes each Incident rule read only the type and the status of Entry (see
-	// [celrule.IncidentRule.EvaluateType]). A rule that needs the impacts or the message then matches, because a
-	// failure of the type can match it.
+	// TypeOnly makes each Incident rule read only the type and the status of Entry, and match when it needs more.
 	TypeOnly bool
 }
 
-// EvaluationError reports the rule set whose evaluation failed. The rule set could have won, so a
-// stage that must not act on a doubtful decision stops the decision.
+// EvaluationError reports the rule set whose evaluation failed, which could have won.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: EvaluationError
 type EvaluationError struct {
+	// RuleSet is the name of the rule set.
 	RuleSet string
-	Err     error
+	// Err is the error of the evaluation.
+	Err error
 }
 
 // Error returns the message of Err, with the name of the rule set.
@@ -66,32 +63,38 @@ func (e *EvaluationError) Unwrap() error { return e.Err }
 // Evaluator holds the rule sets of a stage, compiled and in the order of evaluation.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: Evaluator
 type Evaluator[T Entry] struct {
+	// ruleSets holds the compiled rule sets in the order of evaluation.
 	ruleSets []compiledRuleSet[T]
 }
 
+// compiledRuleSet is a rule set with its compiled rules.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: compiledRuleSet
 type compiledRuleSet[T Entry] struct {
+	// entry is the rule set as the caller stores it.
 	entry T
-	name  string
-	all   []compiledRule
-	any   []compiledRule
+	// name is the name of the rule set.
+	name string
+	// all holds the compiled rules of the all list.
+	all []compiledRule
+	// any holds the compiled rules of the any list.
+	any []compiledRule
 
 	// reading is what the rule set reads of a failure.
 	reading celrule.Reading
 }
 
-// compiledRule holds one of the two rule kinds. path names the rule in errors, such as
-// match.all[1].
+// compiledRule holds one compiled rule of the kind Incident or Node.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: compiledRule
 type compiledRule struct {
-	path     string
+	// path names the rule in the errors, such as match.all[1].
+	path string
+	// incident is the compiled rule of the kind Incident, or nil.
 	incident *celrule.IncidentRule
-	node     *celrule.NodeRule
+	// node is the compiled rule of the kind Node, or nil.
+	node *celrule.NodeRule
 }
 
-// Compile compiles the rule sets and orders them for First: the highest priority first, and
-// the sequence of the configuration for equal priorities. Compile reports each rule that does
-// not compile or does not return a boolean.
+// Compile compiles the rule sets, and orders them by priority, then by the order of the configuration.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: Compile
 func Compile[T Entry](ruleSets []T) (*Evaluator[T], error) {
 	evaluator := &Evaluator[T]{}
@@ -115,7 +118,6 @@ func Compile[T Entry](ruleSets []T) (*Evaluator[T], error) {
 		return nil, err
 	}
 
-	// A stable sort keeps the sequence of the configuration for equal priorities.
 	slices.SortStableFunc(evaluator.ruleSets, func(a, b compiledRuleSet[T]) int {
 		return cmp.Compare(b.entry.Common().Priority, a.entry.Common().Priority)
 	})
@@ -123,6 +125,7 @@ func Compile[T Entry](ruleSets []T) (*Evaluator[T], error) {
 	return evaluator, nil
 }
 
+// compileRuleSet compiles the match lists of one rule set, and finds what the rule set reads of a failure.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: compileRuleSet
 func compileRuleSet[T Entry](entry T, common RuleSet) (compiledRuleSet[T], error) {
 	compiled := compiledRuleSet[T]{entry: entry, name: common.Name}
@@ -146,8 +149,7 @@ func compileRuleSet[T Entry](entry T, common RuleSet) (compiledRuleSet[T], error
 	return compiled, nil
 }
 
-// readingOf returns what the rules of a match list read of a failure together, with join: And for all, Or for any. A
-// Node rule reads no failure.
+// readingOf returns what the rules of a match list read of a failure together, with join And for all and Or for any.
 func readingOf(rules []compiledRule, join func(celrule.Reading, celrule.Reading) celrule.Reading) celrule.Reading {
 	reading := celrule.ReadsType
 
@@ -160,6 +162,7 @@ func readingOf(rules []compiledRule, join func(celrule.Reading, celrule.Reading)
 	return reading
 }
 
+// compileRules compiles the rules of the match list named list, and fails at the first rule that does not compile.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: compileRules
 // NVSentinel: commons/pkg/ruleset/validate.go: validateRule
 func compileRules(list string, rules []v1alpha1.Rule) ([]compiledRule, error) {
@@ -180,8 +183,6 @@ func compileRules(list string, rules []v1alpha1.Rule) ([]compiledRule, error) {
 				out.node, err = celrule.NewNodeRule(rule.Expression)
 			}
 		case v1alpha1.RuleKindPod:
-			// Only the LifecyclePolicies have Pod rules, and no controller reads them yet. A loader of the
-			// LifecyclePolicies adds a Pod rule of package celrule here.
 			fallthrough
 		default:
 			return nil, fmt.Errorf("%s.kind: %w: %q", out.path, ErrRuleKind, rule.Kind)
@@ -209,13 +210,7 @@ func (e *Evaluator[T]) Names() []string {
 	return names
 }
 
-// First returns the first rule set, in the order of Compile, that keep accepts and that matches one of inputs. index is
-// the place in inputs of the first input that the winner matches. A nil keep accepts every rule set. matched is false
-// when no rule set matches. First does not evaluate the rule sets after the winner.
-//
-// A rule set that fails for an input does not match that input, and First goes on. err then joins an
-// [*EvaluationError] for each rule set that failed before the winner. Such a rule set could have won. A caller that
-// must not act on a doubtful decision does not use the winner when err is not nil, and tries again.
+// First returns the first rule set that keep accepts and that matches one of inputs, with the index of that input.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: Evaluator.Evaluate
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.evaluateRulesets
 func (e *Evaluator[T]) First(inputs []Input, keep func(T) bool) (winner T, index int, matched bool, err error) {
@@ -244,9 +239,7 @@ func (e *Evaluator[T]) First(inputs []Input, keep func(T) bool) (winner T, index
 	return winner, 0, false, errors.Join(errs...)
 }
 
-// Matching returns each rule set, in the order of Compile, that keep accepts and that matches the input. A nil keep
-// accepts every rule set. A rule set that fails to evaluate for the input is in failed, and err joins an
-// [*EvaluationError] for it.
+// Matching returns each rule set that keep accepts and that matches input, and each rule set that fails for input.
 func (e *Evaluator[T]) Matching(input Input, keep func(T) bool) (matched, failed []T, err error) {
 	var errs []error
 
@@ -270,8 +263,7 @@ func (e *Evaluator[T]) Matching(input Input, keep func(T) bool) (matched, failed
 	return matched, failed, errors.Join(errs...)
 }
 
-// Reading returns what the rule set with the name reads of a failure: what its rules read together. An unknown name
-// gives celrule.ReadsAggregate.
+// Reading returns what the rule set named name reads of a failure, or celrule.ReadsAggregate for an unknown name.
 func (e *Evaluator[T]) Reading(name string) celrule.Reading {
 	for _, ruleSet := range e.ruleSets {
 		if ruleSet.name == name {
@@ -294,8 +286,7 @@ func (e *Evaluator[T]) Entries() []T {
 	return entries
 }
 
-// matches evaluates the match list of the rule set. The API allows only one of all and any,
-// with at least one rule in it.
+// matches evaluates the match list of the rule set: all when it has rules, else any.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: compiledRuleSet.matches
 func (r compiledRuleSet[T]) matches(input Input) (bool, error) {
 	if len(r.all) > 0 {
@@ -305,8 +296,7 @@ func (r compiledRuleSet[T]) matches(input Input) (bool, error) {
 	return evaluateAny(r.any, input)
 }
 
-// evaluateAll gives the result of && in CEL, so the order of the rules does not change it.
-// A rule that does not match decides the result, also when another rule fails.
+// evaluateAll gives the result of && in CEL: a rule that does not match decides, also when another rule fails.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: evaluateAll
 func evaluateAll(rules []compiledRule, input Input) (bool, error) {
 	var firstErr error
@@ -330,8 +320,7 @@ func evaluateAll(rules []compiledRule, input Input) (bool, error) {
 	return true, nil
 }
 
-// evaluateAny gives the result of || in CEL, so the order of the rules does not change it.
-// A rule that matches decides the result, also when another rule fails.
+// evaluateAny gives the result of || in CEL: a rule that matches decides, also when another rule fails.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: evaluateAny
 func evaluateAny(rules []compiledRule, input Input) (bool, error) {
 	var firstErr error
@@ -362,6 +351,7 @@ func (r compiledRule) evaluate(input Input) (bool, error) {
 	return isMatch, nil
 }
 
+// evaluateInput evaluates the rule against the failure or the Node of input.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: compiledRule.evaluateInput
 func (r compiledRule) evaluateInput(input Input) (bool, error) {
 	if r.incident != nil {

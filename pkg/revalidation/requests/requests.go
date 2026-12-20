@@ -1,6 +1,3 @@
-// Package requests creates the ValidationRequests of the revalidation stage, which test a node after its failures are
-// resolved, and reads their state. It ports the validation package of fault-quarantine, for one kind of request that
-// the core fills from the Incident, with no template.
 package requests
 
 import (
@@ -21,15 +18,20 @@ import (
 // NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRState
 type State string
 
+// The states of a ValidationRequest.
 // NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRStateNotFound
 const (
-	StateNotFound   State = "NotFound"
+	// StateNotFound is the state of a request that does not exist, or that the Incident does not control.
+	StateNotFound State = "NotFound"
+	// StateInProgress is the state of a request with no phase, or with the phase Pending or Running.
 	StateInProgress State = "InProgress"
-	StateSucceeded  State = "Succeeded"
-	StateFailed     State = "Failed"
+	// StateSucceeded is the state of a request that tested the node and succeeded.
+	StateSucceeded State = "Succeeded"
+	// StateFailed is the state of a request that failed, or that did not test the node.
+	StateFailed State = "Failed"
 )
 
-// maxReportedResults bounds the results that the message of a failed revalidation names.
+// maxReportedResults is the maximum number of results that the message of a failed revalidation names.
 const maxReportedResults = 5
 
 // fieldManager is the field manager of the applies of the revalidation controller.
@@ -38,22 +40,20 @@ const fieldManager = "revalidation"
 // Client creates the ValidationRequests of the revalidations and reads them.
 // NVSentinel: fault-quarantine/pkg/validation/validation.go: ValidationClient
 type Client struct {
-	client client.Client // the client of the manager, which reads from the cache
-	reader client.Reader // reads the API server
+	// client is the client of the manager, which reads from the cache.
+	client client.Client
+	// reader reads the API server.
+	reader client.Reader
+	// scheme gives the kind of the Incident for the owner reference of a request.
 	scheme *runtime.Scheme
 }
 
-// NewClient returns a Client that reads and writes with c, the client of the manager. It reads the API server with
-// reader where the cache can lag.
+// NewClient returns a Client that reads and writes with c, and reads the API server with reader.
 func NewClient(c client.Client, reader client.Reader, scheme *runtime.Scheme) *Client {
 	return &Client{client: c, reader: reader, scheme: scheme}
 }
 
-// Create creates the ValidationRequest named name, which runs tests on the node of incident with the trigger
-// Revalidation, with a server-side apply. The Incident controls the request in place of the Node: the request goes
-// with the Incident, and a change of the request queues the Incident. A request with the name that the Incident
-// controls counts as created. When another object holds the name, Create returns an error that [kubeclient.IsCollision]
-// reports.
+// Create applies the ValidationRequest named name, which incident controls and which runs tests on its node.
 // NVSentinel: fault-quarantine/pkg/validation/validation.go: ValidationClient.CreateValidationRequest
 func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, name string,
 	tests []string) (*v1alpha1.ValidationRequest, error) {
@@ -66,8 +66,6 @@ func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, name s
 		},
 	}
 
-	// The reference does not block the deletion of the Incident, so the controller needs no permission to update the
-	// finalizers of the Incident.
 	if err := controllerutil.SetControllerReference(incident, request, c.scheme,
 		controllerutil.WithBlockOwnerDeletion(false)); err != nil {
 		return nil, fmt.Errorf("failed to set the owner of ValidationRequest %s: %w", name, err)
@@ -80,10 +78,7 @@ func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, name s
 	return request, nil
 }
 
-// State returns the state of the ValidationRequest named name, with a message for a request that did not succeed. A
-// request that does not exist, or that incident does not control, is StateNotFound: the revalidation stage creates it
-// again. State returns any other read error, because the error says nothing about the request. A request that
-// succeeded but skipped the node, because the node no longer exists, tested nothing: it gives StateFailed.
+// State returns the state of the ValidationRequest named name, with a message for a request that did not succeed.
 // NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRStatusChecker.GetCRState
 func (c *Client) State(ctx context.Context, incident *v1alpha1.Incident, name string) (State, string, error) {
 	request, err := c.Get(ctx, name)
@@ -106,7 +101,6 @@ func (c *Client) State(ctx context.Context, incident *v1alpha1.Incident, name st
 	case v1alpha1.ValidationPhaseFailed:
 		return StateFailed, failureMessage(request), nil
 	case "", v1alpha1.ValidationPhasePending, v1alpha1.ValidationPhaseRunning:
-		// A request with no phase yet is in progress too: the lifecycle stage did not read it yet.
 		return StateInProgress, "", nil
 	default:
 		return "", "", fmt.Errorf("the ValidationRequest %s has the phase %q, which the stage does not know", name,
@@ -114,8 +108,7 @@ func (c *Client) State(ctx context.Context, incident *v1alpha1.Incident, name st
 	}
 }
 
-// Get returns the ValidationRequest named name, or nil when there is none. It reads the cache, then the API server
-// when the cache does not have the request. The cache can lag a request that the last pass created.
+// Get returns the ValidationRequest named name from the cache, else from the API server, or nil when there is none.
 func (c *Client) Get(ctx context.Context, name string) (*v1alpha1.ValidationRequest, error) {
 	request := &v1alpha1.ValidationRequest{}
 

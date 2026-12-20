@@ -2,22 +2,22 @@ package incidentservice
 
 import (
 	"context"
+	"encoding/json"
+	"reflect"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"google.golang.org/protobuf/types/known/timestamppb"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/component-base/metrics/testutil"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
@@ -27,9 +27,14 @@ import (
 // refusedReason is the reason of the incidents whose reports the admission policy of a spec refuses.
 const refusedReason = "RefusedByThePolicy"
 
+// uuidName matches the name that the service gives to a report: a UUID in lowercase.
+const uuidName = `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`
+
 // logRecorder keeps the lines that its logger writes.
 type logRecorder struct {
-	mu    sync.Mutex
+	// mu guards lines.
+	mu sync.Mutex
+	// lines are the lines that the logger wrote.
 	lines []string
 }
 
@@ -61,29 +66,51 @@ func reportOf(incident *incidentv1.Incident) *v1alpha1.IncidentReport {
 	return want
 }
 
-// getReport reads the IncidentReport of the incident from the API server. The error is NotFound when it does not
-// exist.
-func getReport(ctx context.Context, incident *incidentv1.Incident) (*v1alpha1.IncidentReport, error) {
-	report := &v1alpha1.IncidentReport{}
+// specJSON returns the JSON value of a spec, which a comparison reads with no order of the keys.
+func specJSON(spec v1alpha1.IncidentReportSpec) any {
+	GinkgoHelper()
 
-	return report, env.Client.Get(ctx, client.ObjectKey{Name: reportOf(incident).Name}, report)
+	data, err := json.Marshal(spec)
+	Expect(err).NotTo(HaveOccurred())
+
+	var value any
+	Expect(json.Unmarshal(data, &value)).To(Succeed())
+
+	return value
 }
 
-// expectReport checks that the API server has the IncidentReport of the incident. The report has the spec and the
-// annotation of the hash that the service sets, and the field manager of the service.
+// reportsOf returns the IncidentReports of the API server with the spec of the incident.
+func reportsOf(ctx context.Context, incident *incidentv1.Incident) []v1alpha1.IncidentReport {
+	GinkgoHelper()
+
+	want := specJSON(reportOf(incident).Spec)
+	list := &v1alpha1.IncidentReportList{}
+	Expect(env.Client.List(ctx, list)).To(Succeed())
+
+	var reports []v1alpha1.IncidentReport
+
+	for _, report := range list.Items {
+		if reflect.DeepEqual(specJSON(report.Spec), want) {
+			reports = append(reports, report)
+		}
+	}
+
+	return reports
+}
+
+// expectReport returns a report of the incident, and checks its UUID name and the field manager of the service.
 func expectReport(ctx context.Context, incident *incidentv1.Incident) *v1alpha1.IncidentReport {
 	GinkgoHelper()
 
-	want := reportOf(incident)
+	reports := reportsOf(ctx, incident)
+	Expect(reports).NotTo(BeEmpty(), "the reports of %s", incident.GetReason())
 
-	got, err := getReport(ctx, incident)
-	Expect(err).NotTo(HaveOccurred())
-	Expect(got.Name).To(HaveLen(12))
-	Expect(got.Spec).To(BeComparableTo(want.Spec))
-	Expect(got.Annotations).To(HaveKeyWithValue(v1alpha1.HashAnnotation, want.Annotations[v1alpha1.HashAnnotation]))
-	Expect(got.ManagedFields).To(ContainElement(HaveField("Manager", FieldManager)))
+	for _, report := range reports {
+		Expect(report.Name).To(MatchRegexp(uuidName))
+		Expect(report.ManagedFields).To(ContainElement(HaveField("Manager", FieldManager)))
+	}
 
-	return got
+	return &reports[0]
 }
 
 // lostReportsOf returns the count of the lost reports of the reason, in the metric of the service.
@@ -100,12 +127,24 @@ func lostReportsOf(reason string) float64 {
 func expectNoReport(ctx context.Context, incident *incidentv1.Incident) {
 	GinkgoHelper()
 
-	_, err := getReport(ctx, incident)
-	Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the report of %s: %v", incident.GetReason(), err)
+	Expect(reportsOf(ctx, incident)).To(BeEmpty(), "the reports of %s", incident.GetReason())
 }
 
-// refuseReports adds a ValidatingAdmissionPolicy that refuses the IncidentReports with the reason refusedReason, and
-// waits until the API server applies it.
+// createdTwice returns a client of the suite that sends each create of an IncidentReport twice, as a retry does.
+func createdTwice() client.Client {
+	return interceptor.NewClient(env.Client, interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch,
+		obj client.Object, opts ...client.CreateOption) error {
+		if _, ok := obj.(*v1alpha1.IncidentReport); ok {
+			if err := c.Create(ctx, obj.DeepCopyObject().(client.Object), opts...); err != nil {
+				return err
+			}
+		}
+
+		return c.Create(ctx, obj, opts...)
+	}})
+}
+
+// refuseReports adds a ValidatingAdmissionPolicy that refuses the reports of refusedReason, and waits until it applies.
 func refuseReports(ctx context.Context) {
 	GinkgoHelper()
 
@@ -140,18 +179,14 @@ func refuseReports(ctx context.Context) {
 		})
 	}
 
-	// The dry run of a refused report writes nothing.
 	probe := reportOf(failure(uniqueName("probe"), refusedReason))
 	Eventually(ctx, func() error {
 		return env.Client.Create(ctx, probe.DeepCopy(), client.DryRunAll)
 	}).Should(MatchError(ContainSubstring("the policy refuses the report")))
 }
 
-// The report path creates the reports next to the incident path. After the write of an Incident, the reply can stop
-// it. Thus the specs check the reports after reportAgain: the second batch changes no Incident, so its reply waits for
-// its reports.
 var _ = Describe("The IncidentReports of the incident service", func() {
-	It("creates a report of 12 characters for each incident of the batch", func(ctx SpecContext) {
+	It("creates a report with a UUID name for each incident of the batch", func(ctx SpecContext) {
 		name := uniqueName("reports")
 		createNode(ctx, name)
 		cleanupIncident(name)
@@ -164,45 +199,23 @@ var _ = Describe("The IncidentReports of the incident service", func() {
 		expectReport(ctx, ecc)
 	})
 
-	// A health check sends its report again, for example after a restart. The batch changes no Incident, but it gets
-	// its report: the same name, so it adds none when the report exists.
-	It("creates the report of a batch that changes no Incident, and an identical resend adds no report",
+	It("creates the report of a batch that changes no Incident, and a new report for each resend",
 		func(ctx SpecContext) {
 			name := uniqueName("resend")
 			createNode(ctx, name)
 			cleanupIncident(name)
 
 			incident := failure(name, "DeviceFellOffBus")
-			Expect(reportAgain(ctx, newService(true), incident)).To(Succeed())
-			Expect(env.Client.Delete(ctx, expectReport(ctx, incident))).To(Succeed())
+			Expect(report(ctx, newService(false), incident)).To(Succeed())
 
 			Expect(report(ctx, newService(true), incident)).To(Succeed())
-			created := expectReport(ctx, incident)
+			first := expectReport(ctx, incident)
+			Expect(reportsOf(ctx, incident)).To(HaveLen(1))
 
 			Expect(report(ctx, newService(true), incident)).To(Succeed())
-			Expect(expectReport(ctx, incident).ResourceVersion).To(Equal(created.ResourceVersion))
+			Expect(reportsOf(ctx, incident)).To(ConsistOf(HaveField("Name", first.Name),
+				HaveField("Name", Not(Equal(first.Name)))))
 		})
-
-	It("gives a new occurrence of a failure, with a new start time, a report of its own", func(ctx SpecContext) {
-		name := uniqueName("occurrence")
-		createNode(ctx, name)
-		cleanupIncident(name)
-
-		service := newService(true)
-		start := time.Date(2026, time.December, 18, 12, 0, 0, 0, time.UTC)
-
-		first := failure(name, "DeviceFellOffBus")
-		first.StartTimestampUtc = timestamppb.New(start)
-		second := failure(name, "DeviceFellOffBus")
-		second.StartTimestampUtc = timestamppb.New(start.Add(time.Hour))
-
-		Expect(reportAgain(ctx, service, first)).To(Succeed())
-		Expect(reportAgain(ctx, service, recovery(name, "DeviceFellOffBus"))).To(Succeed())
-		Expect(reportAgain(ctx, service, second)).To(Succeed())
-
-		Expect(expectReport(ctx, first).Name).NotTo(Equal(expectReport(ctx, second).Name))
-		expectReport(ctx, recovery(name, "DeviceFellOffBus"))
-	})
 
 	It("creates no report with the history off", func(ctx SpecContext) {
 		name := uniqueName("off")
@@ -216,7 +229,6 @@ var _ = Describe("The IncidentReports of the incident service", func() {
 		expectNoReport(ctx, incident)
 	})
 
-	// The batch writes no Incident, so the reply waits for the reports.
 	It("creates the report of each incident of a batch whose write fails before the write of an Incident, and then "+
 		"replies Unavailable", func(ctx SpecContext) {
 		missing := uniqueName("missing")
@@ -229,26 +241,25 @@ var _ = Describe("The IncidentReports of the incident service", func() {
 		expectReport(ctx, ecc)
 	})
 
-	// Another replica can create the same report: the same name is the same hash, so the report exists.
 	It("accepts a report that exists: AlreadyExists is a success", func(ctx SpecContext) {
 		name := uniqueName("exists")
 		createNode(ctx, name)
 		cleanupIncident(name)
 
 		incident := failure(name, "DeviceFellOffBus")
-		Expect(env.Client.Create(ctx, reportOf(incident))).To(Succeed())
+		Expect(report(ctx, newService(false), incident)).To(Succeed())
 
 		failed := lostReportsOf(lostFailed)
 		recorder := &logRecorder{}
-		Expect(reportAgain(klog.NewContext(ctx, recorder.logger()), newService(true), incident)).To(Succeed())
+		service := NewIncidentService(createdTwice(), env.Client, true, nil)
+		Expect(report(klog.NewContext(ctx, recorder.logger()), service, incident)).To(Succeed())
 
-		Expect(getIncident(ctx, name).Spec.Incidents).NotTo(BeEmpty())
+		Expect(reportsOf(ctx, incident)).To(HaveLen(1))
+		Expect(recorder.Lines()).To(ContainElement(ContainSubstring("The IncidentReport exists")))
 		Expect(recorder.Lines()).NotTo(ContainElement(ContainSubstring("Failed to create")))
 		Expect(lostReportsOf(lostFailed)).To(Equal(failed))
 	})
 
-	// A failed report does not fail the reply: the plugin would send the batch again for no gain. The log and the
-	// metric of the lost reports tell of it.
 	It("logs and counts a report that fails, with its node and its name, replies OK, and creates the other reports",
 		func(ctx SpecContext) {
 			refuseReports(ctx)
@@ -265,15 +276,13 @@ var _ = Describe("The IncidentReports of the incident service", func() {
 			expectNoReport(ctx, refused)
 			expectReport(ctx, ecc)
 			Expect(recorder.Lines()).To(ContainElement(And(ContainSubstring("Failed to create an IncidentReport"),
-				ContainSubstring(`"node"="`+name+`"`),
-				ContainSubstring(`"incidentReport"="`+reportOf(refused).Name+`"`))))
+				ContainSubstring(`"node"="`+name+`"`), MatchRegexp(`"incidentReport"="[0-9a-f-]{36}"`))))
 			Expect(strings.Join(recorder.Lines(), "\n")).To(ContainSubstring("the policy refuses the report"))
 			Expect(lostReportsOf(lostFailed)).To(BeNumerically(">=", failed+1))
 		})
 })
 
-// The CRD of the IncidentReports checks what its markers can express. The service checks each report with the
-// validation of the apiserver first, so the CRD stops only the other writers.
+// The service checks each report with the validation of the apiserver, so the CRD stops only the other writers.
 var _ = Describe("The CRD of the IncidentReports", func() {
 	It("keeps the spec of a report, and refuses an impact with two identifiers", func(ctx SpecContext) {
 		stored := reportOf(failure(uniqueName("crd"), "DeviceFellOffBus"))

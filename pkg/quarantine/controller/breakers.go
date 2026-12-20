@@ -1,9 +1,5 @@
 package controller
 
-// This file connects the circuit breakers of the PipelinePolicies to the quarantine stage. Each breaker keeps its state
-// in a ConfigMap. To reset a breaker, an operator sets the status of its ConfigMap to CLOSED, and restarts the
-// controller.
-
 import (
 	"context"
 	"errors"
@@ -30,15 +26,14 @@ import (
 type namedBreaker struct {
 	*breaker.SlidingWindowBreaker
 
+	// configMap is the name of the ConfigMap of the breaker.
 	configMap string
 }
 
 // CircuitBreakers are the circuit breakers of the PipelinePolicies. Only the quarantine stage reads them.
 type CircuitBreakers []namedBreaker
 
-// LoadCircuitBreakers creates the circuit breakers of policies, with their ConfigMaps in namespace. The breakers count
-// the nodes and the Incidents of cache, and write their state with clientset. It returns an error for each breaker
-// that the stage does not support, so the controller does not start.
+// LoadCircuitBreakers creates the circuit breakers of policies, with their ConfigMaps in namespace.
 // NVSentinel: fault-quarantine/pkg/initializer/init.go: setupCircuitBreaker
 func LoadCircuitBreakers(ctx context.Context, policies *pipelinepolicy.Policies, cache client.Reader,
 	clientset kubernetes.Interface, namespace string) (CircuitBreakers, error) {
@@ -76,9 +71,7 @@ func LoadCircuitBreakers(ctx context.Context, policies *pipelinepolicy.Policies,
 	return breakers, nil
 }
 
-// initializeCircuitBreaker creates one circuit breaker. maxQuarantinedInWindow gives the bound percentage or maxNodes
-// of fault-quarantine, and maxQuarantined gives maxCordonedPercentage or maxCordonedNodes. The stage does not support
-// match, or the cursor CREATE.
+// initializeCircuitBreaker creates the breaker cb of policy from maxQuarantinedInWindow and maxQuarantined.
 // NVSentinel: fault-quarantine/pkg/initializer/init.go: initializeCircuitBreaker
 func initializeCircuitBreaker(ctx context.Context, policy *v1alpha1.PipelinePolicy, cb v1alpha1.CircuitBreaker,
 	k8sClient *breaker.Client, namespace string) (namedBreaker, error) {
@@ -87,8 +80,6 @@ func initializeCircuitBreaker(ctx context.Context, policy *v1alpha1.PipelinePoli
 			"cluster")
 	}
 
-	// The policy controls the ConfigMap of the breaker. The reference does not block the deletion of the policy, so
-	// the controller needs no permission to update the finalizers of the policy.
 	owner := metav1.NewControllerRef(policy, v1alpha1.GroupVersion.WithKind("PipelinePolicy"))
 	owner.BlockOwnerDeletion = ptr.To(false)
 
@@ -135,8 +126,6 @@ func initializeCircuitBreaker(ctx context.Context, policy *v1alpha1.PipelinePoli
 		return namedBreaker{}, fmt.Errorf("failed to initialize circuit breaker: %w", err)
 	}
 
-	// After a reset, the cursor CREATE makes fault-quarantine read the events again. The Incidents keep no events, so
-	// the stage supports only RESUME.
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.resetForCreate
 	mode, err := b.GetCursorMode(ctx)
 	if err != nil {
@@ -176,10 +165,7 @@ func limit(value *intstr.IntOrString) (percentage float64, nodes int, err error)
 	}
 }
 
-// breakerStops reports whether the steps that change a quarantine must wait: the start, the growth and the release.
-// They wait while a circuit breaker is TRIPPED, and when the check of a breaker fails. The repair and the release of a
-// deleted Incident do not wait. The method checks each breaker, so each breaker records its own trip. A tripped
-// breaker gets no requeue: after a reset, the controller restarts and queues each Incident.
+// breakerStops reports whether a circuit breaker is TRIPPED or fails its check; it checks each breaker.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.breakerStops
 func (r *Reconciler) breakerStops(ctx context.Context) (bool, error) {
 	var tripped []string

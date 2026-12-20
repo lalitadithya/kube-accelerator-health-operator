@@ -1,8 +1,5 @@
 package validation
 
-// This file is the metrics of the ValidationRequests, on /metrics of the lifecycle pods: the requests that start, the
-// requests that end by phase, and their duration. The controller counts them when it records a new phase.
-
 import (
 	"github.com/prometheus/client_golang/prometheus"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
@@ -34,11 +31,12 @@ var (
 	}, []string{"phase"})
 )
 
+// init registers the metrics of the ValidationRequests.
 func init() {
 	metrics.Registry.MustRegister(requestsStarted, requestsCompleted, requestsDuration)
 }
 
-// countPhase counts a record of a ValidationRequest that changes its phase from before to status.
+// countPhase counts a status write of a ValidationRequest that changes its phase from before to status.
 func countPhase(before, status *v1alpha1.ValidationRequestStatus) {
 	if before.Phase == status.Phase {
 		return

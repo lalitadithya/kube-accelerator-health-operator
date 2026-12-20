@@ -9,9 +9,6 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/celrule"
 )
 
-// A disabled rule set of NVSentinel maps to a rule set that keep rejects: a rule of a PipelinePolicy with no section of
-// the stage. The `enabled` field of a section turns the stage off, as the stop outcome of NVSentinel does.
-
 var _ = g.Describe("First", func() {
 	g.DescribeTable("returns the rule set that wins",
 		func(ruleSets []testRuleSet, want string) {
@@ -55,9 +52,6 @@ var _ = g.Describe("First", func() {
 			[]testRuleSet{ruleSetAll("misses", 0, nodeMisses), ruleSetAny("also-misses", 0, incidentMisses)}),
 	)
 
-	// The rule set that fails could have won. First goes on to the next rule set, and its error names the rule set
-	// that failed. A stage that must not act on a doubtful decision, such as the drain, does not use the winner: so the
-	// decision stops as in NVSentinel. The quarantine uses the winner, as fault-quarantine does.
 	// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_ErrorBeforeWinner_StopsTheDecision
 	g.It("reports a rule set that fails before the winner", func() {
 		evaluator := compileRuleSets([]testRuleSet{
@@ -73,7 +67,6 @@ var _ = g.Describe("First", func() {
 		Expect(err).To(MatchError(ContainSubstring(`rule set "fails"`)))
 	})
 
-	// A false rule decides all, and a true rule decides any, also when another rule of the list fails.
 	g.DescribeTable("gives all and any the result of && and || in CEL",
 		func(ruleSet testRuleSet, wantMatched bool, wantErrRule string) {
 			_, matched, err := first(compileRuleSets([]testRuleSet{ruleSet}), fullInput())
@@ -130,7 +123,6 @@ var _ = g.Describe("First", func() {
 		g.Entry("an Incident rule without the failure", ruleSetAll("rs", 0, incidentMatches), Input{Node: testNode()}),
 	)
 
-	// A stage that evaluates before it reads the Node can still evaluate the rule sets that read only the failure.
 	// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_OnlyTheInputTheRulesRead_IsRequired
 	g.It("needs only the input that the rules read", func() {
 		winner, matched, err := first(compileRuleSets([]testRuleSet{ruleSetAll("incident-only", 0, incidentMatches)}),
@@ -141,7 +133,6 @@ var _ = g.Describe("First", func() {
 		Expect(winner.Name).To(Equal("incident-only"))
 	})
 
-	// The winner is the rule set of the stage, so the stage reads its outcome.
 	// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_WinnerKeepsOutcome
 	g.It("returns the rule set of the stage, with its outcome", func() {
 		ruleSet := ruleSetAll("reboot", 0, nodeMatches)
@@ -154,8 +145,6 @@ var _ = g.Describe("First", func() {
 		Expect(winner.Action).To(Equal("REBOOT"))
 	})
 
-	// keep selects the rule sets of one stage: the rules of a PipelinePolicy with the section of the stage. A rule set
-	// that keep rejects is a disabled rule set of NVSentinel for that stage.
 	g.DescribeTable("evaluates only the rule sets that keep accepts",
 		func(ruleSets []testRuleSet, wantMatched bool, want string) {
 			keep := func(ruleSet testRuleSet) bool { return ruleSet.Action != "" }
@@ -215,7 +204,6 @@ var _ = g.Describe("First", func() {
 })
 
 var _ = g.Describe("Compile", func() {
-	// The evaluator sorts its own copy, so the configuration of the caller keeps its order.
 	// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestCompile_DoesNotReorderTheInput
 	g.It("does not reorder the rule sets of the caller", func() {
 		ruleSets := []testRuleSet{ruleSetAll("low", 1, nodeMatches), ruleSetAll("high", 10, nodeMatches)}
@@ -235,7 +223,6 @@ var _ = g.Describe("Compile", func() {
 		// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestCompile_Errors/BadExpression
 		g.Entry("an expression that does not parse", ruleSetAll("bad", 0, "node.metadata.name =="),
 			ErrRuleExpression, `rule set "bad": match.all[0].expression: `),
-		// The API allows Pod rules only in the LifecyclePolicies, so no stage compiles one.
 		// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestCompile_Errors/BadKind
 		g.Entry("a kind that no stage reads",
 			testRuleSet{RuleSet: RuleSet{Name: "pod", Match: v1alpha1.Match{All: []v1alpha1.Rule{
@@ -273,14 +260,12 @@ var _ = g.Describe("Names and Entries", func() {
 	})
 })
 
-// The incident service reads what a rule set reads of a failure. One incident can make a rule set match only when one
-// incident can make the rules match together.
+// One incident can make a rule set match only when one incident can make the rules of the rule set match together.
 var _ = g.Describe("Reading", func() {
 	const (
 		reasonA = "incident.impact.exists(i, 'A' in i.reasons)"
 		reasonB = "incident.impact.exists(i, 'B' in i.reasons)"
-		// count starts with incident, so that the helper rules gives it the kind Incident.
-		count = "incident.type == 'DeviceFailed' && size(incident.impact) >= 2"
+		count   = "incident.type == 'DeviceFailed' && size(incident.impact) >= 2"
 	)
 
 	g.DescribeTable("tells what the rules of a rule set read of a failure together",

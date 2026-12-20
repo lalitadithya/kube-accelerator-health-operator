@@ -12,8 +12,6 @@ import (
 )
 
 var _ = Describe("The cache of the controller", func() {
-	// The passes of the other specs read the Incidents through the same transform, so a read of a field that the
-	// transform drops fails them.
 	It("keeps each field of an Incident that the controller reads, and drops the others", func() {
 		full := testenv.FullIncident()
 		device, node := full.Spec.Incidents[0], full.Spec.Incidents[1]

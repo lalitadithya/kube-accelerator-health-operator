@@ -17,11 +17,10 @@ import (
 // stopHook is the name of the pre-shutdown hook that stops the gRPC server.
 const stopHook = "stop-grpc-server"
 
-// Server is the apiserver: the generic API server, and the gRPC server of the incident service, in one process.
-// Each replica serves both. New sets the generic server. The command then sets the gRPC server, because the incident
-// service can use the loopback client of the generic server.
+// Server is the apiserver: the generic API server, and the gRPC server of the incident service.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apiserver/apiserver.go: WardleServer
 type Server struct {
+	// GenericAPIServer serves the API group, the webhook and the health endpoints.
 	GenericAPIServer *genericapiserver.GenericAPIServer
 
 	// GRPC serves the incident service.
@@ -30,13 +29,15 @@ type Server struct {
 
 // PreparedServer is a Server after PrepareRun.
 type PreparedServer struct {
-	generic      *genericapiserver.GenericAPIServer
+	// generic is the generic server, for its pre-shutdown hook.
+	generic *genericapiserver.GenericAPIServer
+	// runAPIServer runs the generic server until its shutdown ends.
 	runAPIServer func(ctx context.Context) error
-	runGRPC      func(ctx context.Context) error
+	// runGRPC runs the gRPC server until its context ends.
+	runGRPC func(ctx context.Context) error
 }
 
-// PrepareRun adds the readiness of the gRPC server to /readyz, next to the readiness of the storages. Then it
-// prepares the generic server and the gRPC server.
+// PrepareRun adds the readiness of the gRPC server to /readyz, and prepares the generic server and the gRPC server.
 func (s *Server) PrepareRun() (PreparedServer, error) {
 	if s.GRPC == nil {
 		return PreparedServer{}, errors.New("the apiserver needs a gRPC server")
@@ -55,22 +56,11 @@ func (s *Server) PrepareRun() (PreparedServer, error) {
 	}, nil
 }
 
-// Run runs the gRPC server and the aggregated API server until ctx ends, or until the gRPC server fails. The shutdown
-// then has one path, in this order:
-//
-//  1. /readyz fails at once. The generic API server serves for --shutdown-delay-duration more, and its pre-shutdown
-//     hook runs.
-//  2. The hook stops the gRPC server: the requests in flight get up to 20 seconds.
-//  3. The generic API server stops: it waits for its requests in flight, and closes the storages.
-//
-// Thus the gRPC requests in flight can use the loopback client until they end. Run returns nil after a clean shutdown,
-// or the errors of the parts that failed.
+// Run runs the gRPC server and the aggregated API server until ctx ends or the gRPC server fails, and then shuts down.
 func (s PreparedServer) Run(ctx context.Context) error {
-	// A failure of the gRPC server ends apiCtx, so the shutdown of the aggregated API server starts.
 	apiCtx, fail := context.WithCancelCause(ctx)
 	defer fail(nil)
 
-	// The gRPC server stops in the hook, not at the end of ctx.
 	grpcCtx, stopGRPC := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopGRPC()
 
@@ -92,8 +82,6 @@ func (s PreparedServer) Run(ctx context.Context) error {
 		return <-grpcDone
 	})
 
-	// The hook returns nil: an error of a hook makes the generic server stop at once, with no wait for its requests in
-	// flight. Run returns the error of the gRPC server.
 	if err := s.generic.AddPreShutdownHook(stopHook, func() error {
 		_ = stop()
 		return nil
@@ -101,7 +89,6 @@ func (s PreparedServer) Run(ctx context.Context) error {
 		return errors.Join(fmt.Errorf("failed to add the hook %s: %w", stopHook, err), stop())
 	}
 
-	// The hook does not run when the generic server fails before its shutdown. Then stop stops the gRPC server here.
 	err := s.runAPIServer(apiCtx)
 
 	return errors.Join(err, stop())

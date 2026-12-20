@@ -31,6 +31,7 @@ var errStream = errors.New("the change stream is not available")
 type faultyWatcher struct {
 	*mongodb.Driver
 
+	// fail makes each watch fail, and gap makes a watch drop its second event.
 	fail, gap atomic.Bool
 }
 
@@ -128,8 +129,6 @@ var _ = Describe("The storage layer over a driver whose watch fails", func() {
 
 			Eventually(cached.ReadinessCheck).Should(Succeed())
 
-			// The cache lists again after each error of its watch, about each second, until the watch works. It is not
-			// ready between a failed watch and the next list.
 			driver.fail.Store(true)
 			create(ctx, cached, "outage", 1)
 			Eventually(cached.ReadinessCheck).ShouldNot(Succeed())
@@ -148,7 +147,7 @@ var _ = Describe("The storage layer over a driver whose watch fails", func() {
 		})
 })
 
-// A new database of MongoDB starts at the revision 1. The clients keep the resourceVersions of the earlier database.
+// A new database starts at the revision 1, but the clients keep the resourceVersions of the earlier database.
 var _ = Describe("The storage layer with a resourceVersion of an earlier database", func() {
 	It("ends a watch from a resourceVersion after the revision of the database with the error "+
 		"TooLargeResourceVersion, so the client lists again", func(ctx SpecContext) {

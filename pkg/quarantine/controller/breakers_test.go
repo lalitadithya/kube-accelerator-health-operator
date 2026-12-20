@@ -8,6 +8,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -21,10 +22,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/breaker"
 )
 
-// The specs of the circuit breakers in the passes of the stage. A breaker counts all the nodes of the cluster, so each
-// spec counts the nodes that it creates. An operator resets a breaker: the status CLOSED in its ConfigMap, and a
-// restart of the controller.
-
+// breakerName is the name of the breaker of each policy of the specs.
 const breakerName = "nodes"
 
 // errorRule is the rule of the breaker specs: it taints and cordons the node of every failure.
@@ -33,14 +31,12 @@ func errorRule() v1alpha1.PipelineRule {
 		Taint: &corev1.Taint{Key: "nvidia.com/gpu-error", Value: "true", Effect: corev1.TaintEffectNoSchedule}})
 }
 
-// breakerPolicy returns a PipelinePolicy with the rules and a breaker, and deletes the ConfigMap of the breaker when
-// the spec ends.
+// breakerPolicy returns a PipelinePolicy with the rules and the breaker cb, and deletes its ConfigMap after the spec.
 func breakerPolicy(cb v1alpha1.CircuitBreaker, rules ...v1alpha1.PipelineRule) *v1alpha1.PipelinePolicy {
 	return namedBreakerPolicy(uniqueName("breaker"), cb, rules...)
 }
 
-// namedBreakerPolicy returns the policy of breakerPolicy with the name. The stage checks the breakers in the order of
-// the names of their policies.
+// namedBreakerPolicy returns the policy of breakerPolicy with the name, which orders the checks of the breakers.
 func namedBreakerPolicy(name string, cb v1alpha1.CircuitBreaker,
 	rules ...v1alpha1.PipelineRule) *v1alpha1.PipelinePolicy {
 	cb.Name = breakerName
@@ -57,6 +53,7 @@ func breakerConfigMap(policy *v1alpha1.PipelinePolicy) *corev1.ConfigMap {
 		Name: breaker.ConfigMapName(policy.Name, breakerName), Namespace: breakerNamespace}}
 }
 
+// nodes returns a pointer to the limit count of a breaker.
 func nodes(count intstr.IntOrString) *intstr.IntOrString {
 	return &count
 }
@@ -163,10 +160,34 @@ var _ = Describe("The circuit breakers", func() {
 		Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateTripped)))
 	})
 
+	It("count a node only after the update of its Node succeeds", func(ctx context.Context) {
+		policy := breakerPolicy(v1alpha1.CircuitBreaker{MaxQuarantinedInWindow: nodes(intstr.FromInt32(3))},
+			errorRule())
+		createPolicies(ctx, policy)
+		names := failingNodes(ctx, "conflict", 4)
+		s := startStageWith(ctx, frozenInformers(ctx), nil)
+		updateNode(ctx, names[0], withLabels(map[string]string{"example.com/pool": "a"}))
+		s.mustPass(ctx, names[0])
+
+		_, err := s.pass(ctx, names[0])
+		Expect(apierrors.IsConflict(err)).To(BeTrue(), "error: %v", err)
+
+		for _, name := range names[1:3] {
+			s.settle(ctx, name)
+			Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
+		}
+
+		s.settle(ctx, names[0])
+		Expect(getNode(ctx, names[0]).Spec.Unschedulable).To(BeTrue())
+		Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateClosed)))
+
+		s.settle(ctx, names[3])
+		expectNotQuarantined(ctx, names[3])
+		Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateTripped)))
+	})
+
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_CircuitBreakerSlidingWindow
 	It("count only the quarantines of the window", func(ctx context.Context) {
-		// A breaker of the stage stays TRIPPED until a reset. Thus the spec checks that the quarantines that leave the
-		// window no longer count.
 		window := 2 * time.Second
 		policy := breakerPolicy(v1alpha1.CircuitBreaker{Window: &metav1.Duration{Duration: window},
 			MaxQuarantinedInWindow: nodes(intstr.FromString("50%"))}, errorRule())
@@ -212,10 +233,6 @@ var _ = Describe("The circuit breakers", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_CircuitBreakerForgetsDeletedNode
-	// BUG: a breaker counts the quarantine of a deleted node while the quarantine is in the window. Thus the
-	// replacement of the only node trips the breaker at its first quarantine. fault-quarantine forgets the cordons of
-	// the deleted nodes when the last GPU node goes (ForgetDeletedNodes). Needed: ForgetDeletedNodes in the breaker,
-	// which the controller calls when the last Node goes.
 	PIt("forget the quarantine of a deleted node once no node remains", func(ctx context.Context) {
 		policy := breakerPolicy(v1alpha1.CircuitBreaker{MaxQuarantinedInWindow: nodes(intstr.FromString("50%"))},
 			cordonRule("gpu-errors", matchAll()))
@@ -233,7 +250,6 @@ var _ = Describe("The circuit breakers", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_TrippedBreaker_RunsOnlyStep1UntilReset
-	// Step 1 of fault-quarantine cancels the quarantines while tripped. Here step 1 applies the quarantines again.
 	It("stop the quarantines and the releases while tripped, but not the repairs, until a reset", func(ctx context.Context) {
 		policy := breakerPolicy(v1alpha1.CircuitBreaker{MaxQuarantinedInWindow: nodes(intstr.FromInt32(2))},
 			errorRule())
@@ -274,7 +290,6 @@ var _ = Describe("The circuit breakers", func() {
 		func(ctx context.Context) {
 			const extraLabel = "example.com/extra-failure"
 
-			// The rule of the later failure has the higher priority, so it decides when its failure opens.
 			policy := breakerPolicy(v1alpha1.CircuitBreaker{MaxQuarantinedInWindow: nodes(intstr.FromInt32(2))},
 				errorRule(), withPriority(labelRule("extra", checkMatch("Extra"), extraLabel, "true"), 10))
 			s := newStage(ctx, policy)
@@ -291,7 +306,6 @@ var _ = Describe("The circuit breakers", func() {
 			setFailures(ctx, grown, checkFailure("TestCheck", "gpu-0", true), checkFailure("Extra", "gpu-1", true))
 			s.settle(ctx, grown)
 
-			// The format: the repair applies only the recorded quarantine, never the growth that the breaker stops.
 			incident := getIncident(ctx, grown)
 			Expect(incident.Status.Quarantine).To(Equal(quarantined.Status.Quarantine))
 			Expect(meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionQuarantined)).To(Equal(
@@ -340,12 +354,10 @@ var _ = Describe("The circuit breakers", func() {
 		s.settle(ctx, names[0])
 		Expect(getNode(ctx, names[0]).Spec.Unschedulable).To(BeTrue())
 
-		// Passes with no change to a quarantine do not check the breaker.
 		s.mustPass(ctx, names[0])
 		s.mustPass(ctx, names[0])
 		Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateClosed)))
 
-		// The release checks it, and one quarantined node reaches the limit.
 		setFailures(ctx, names[0], resolvedFailure(checkFailure("TestCheck", "gpu-0", true)))
 		s.recordNoValidation(ctx, names[0])
 		s.settle(ctx, names[0])
@@ -375,7 +387,6 @@ var _ = Describe("The circuit breakers", func() {
 				return
 			}
 
-			// envtest runs no garbage collector, so the spec checks the reference.
 			Expect(configMap.OwnerReferences).To(ConsistOf(metav1.OwnerReference{
 				APIVersion:         v1alpha1.GroupVersion.String(),
 				Kind:               "PipelinePolicy",
@@ -412,7 +423,6 @@ var _ = Describe("The circuit breakers", func() {
 	})
 
 	It("are not checked by the deletion step", func(ctx context.Context) {
-		// One quarantined node reaches the limit of the breaker. A release checks the breaker, and trips it.
 		policy := breakerPolicy(v1alpha1.CircuitBreaker{MaxQuarantined: nodes(intstr.FromInt32(1))}, errorRule())
 		s := newStage(ctx, policy)
 		names := failingNodes(ctx, "deleted-standing", 1)
@@ -429,8 +439,6 @@ var _ = Describe("The circuit breakers", func() {
 
 	It("trip with no error when the ConfigMap of a breaker is gone, and check the breakers of the other policies",
 		func(ctx context.Context) {
-			// The garbage collector deletes the ConfigMap with its policy, and the stage keeps the policy until it
-			// restarts. The stage checks the breaker of the policy gone-... before the breaker of kept-....
 			limit := v1alpha1.CircuitBreaker{MaxQuarantinedInWindow: nodes(intstr.FromInt32(1))}
 			gone := namedBreakerPolicy(uniqueName("gone"), limit, errorRule())
 			kept := namedBreakerPolicy(uniqueName("kept"), limit)
@@ -465,7 +473,6 @@ var _ = Describe("The circuit breakers", func() {
 					Namespace: breakerNamespace, Name: breaker.ConfigMapName(policy.Name, breakerName)}}, "")
 			}
 
-			// The format: step 1 adds the finalizer in a pass of its own, before the pass that checks the breakers.
 			s.mustPass(ctx, names[1])
 			_, err := s.pass(ctx, names[1])
 
@@ -477,7 +484,6 @@ var _ = Describe("The circuit breakers", func() {
 			func(context.Context, *v1alpha1.PipelinePolicy) *quarantineStage { return nil }),
 		// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestBreakerStops_IsTrippedError_StopsSteps2And3/a failed count of the nodes
 		Entry("a count of the nodes that fails", func(ctx context.Context, _ *v1alpha1.PipelinePolicy) *quarantineStage {
-			// The breaker counts the nodes of informers that do not run, so each count fails.
 			policies, err := pipelinepolicy.Load(ctx, env.Client)
 			Expect(err).NotTo(HaveOccurred())
 

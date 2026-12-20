@@ -31,8 +31,7 @@ func repairPolicy() *v1alpha1.PipelinePolicy {
 	return policy
 }
 
-// expectFullQuarantine checks that the quarantine of repairPolicy holds the node, with the cordon, the taint and the
-// label of the rule.
+// expectFullQuarantine checks that the quarantine of repairPolicy holds the node, with its cordon, taint and label.
 func expectFullQuarantine(ctx context.Context, g Gomega, node string) {
 	expectQuarantined(ctx, g, node)
 
@@ -41,9 +40,6 @@ func expectFullQuarantine(ctx context.Context, g Gomega, node string) {
 	g.Expect(n.Labels).To(HaveKeyWithValue(repairLabel, "true"))
 }
 
-// The quarantine stage applies the recorded quarantine again when someone else removes a part of it from the node. The
-// stage is level triggered: the Incident is the source of truth. fault-quarantine of NVSentinel cancels the
-// quarantine instead.
 var _ = Describe("A quarantine that someone else changes on the node", Ordered, func() {
 	var (
 		node        string
@@ -90,10 +86,7 @@ var _ = Describe("A quarantine that someone else changes on the node", Ordered, 
 		Expect(incident.Status.Quarantine).To(Equal(recorded))
 	})
 
-	// The policy has only a quarantine section, so the end of the failure pauses the quarantine, and no release comes.
-	// The deletion of the Incident lifts the whole quarantine, as a release does.
 	It("lifts the whole quarantine at the deletion of the Incident after the failure ends", func(ctx SpecContext) {
-		// The record keeps the last version of the Incident.
 		states := f.RecordStates(ctx, node)
 
 		f.Report(ctx, framework.NewIncident(node).Resolved())
@@ -111,8 +104,6 @@ var _ = Describe("A quarantine that someone else changes on the node", Ordered, 
 	})
 })
 
-// The deletion of an Incident lifts its quarantine, also while a failure is open. Then the quarantine stage removes its
-// finalizer, and the Incident goes.
 var _ = Describe("A quarantined node whose Incident someone deletes", Ordered, func() {
 	var node string
 
@@ -136,7 +127,6 @@ var _ = Describe("A quarantined node whose Incident someone deletes", Ordered, f
 		Expect(err).NotTo(HaveOccurred())
 		Expect(v1alpha1.IncidentResolved(&incident.Spec)).To(BeFalse())
 
-		// The stage lifts the quarantine before it removes its finalizer. Thus the node is free when the Incident is gone.
 		Expect(f.DeleteAndWait(ctx, incident)).To(Succeed())
 
 		n, err := f.GetNode(ctx, node)

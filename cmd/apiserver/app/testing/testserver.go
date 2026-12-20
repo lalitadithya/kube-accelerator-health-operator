@@ -1,12 +1,3 @@
-// Package `testing` starts the apiserver in process for the tests of the
-// apiserver and of its clients, as cmd/kube-apiserver/app/testing starts
-// kube-apiserver.
-// The apiserver delegates its authentication and its authorization to the API
-// server of envtest, with the rights that the chart gives to it. envtest has
-// no aggregator, so the clients send their requests to the apiserver directly.
-// A test server in the MongoDB mode keeps the Incidents and the reports in a
-// new database of the MongoDB of the tests. A test server in the CRD mode
-// serves no API group.
 package testing
 
 import (
@@ -40,8 +31,7 @@ import (
 
 // The names of the RBAC of the chart, as the tests use them.
 const (
-	// ServerUser is the user of the apiserver. It sends the TokenReviews and the
-	// SubjectAccessReviews.
+	// ServerUser is the user of the apiserver, which sends the TokenReviews and the SubjectAccessReviews.
 	ServerUser = "apiserver"
 	// ReaderRole is the ClusterRole of the users that read the reports.
 	ReaderRole = "apiserver-reader"
@@ -54,22 +44,15 @@ const (
 	clusterRoleKind = "ClusterRole"
 )
 
-// The waits of the helpers: the time between two checks, and the longest
-// wait.
+// The waits of the helpers.
 const (
+	// pollInterval is the time between two checks.
 	pollInterval = 100 * time.Millisecond
-	pollTimeout  = 30 * time.Second
+	// pollTimeout is the longest wait.
+	pollTimeout = 30 * time.Second
 )
 
-// AddServerUser adds the user of the apiserver to env, with the rights that the
-// chart gives to the service account of the apiserver: system:auth-delegator,
-// extension-apiserver-authentication-reader in kube-system, and the rights of
-// the incident service (see incidentServiceRules). It also adds the
-// ClusterRoles of the readers and of the writers of the chart. It returns the
-// kubeconfig file of the user, in dir. Call it once for each env.
-//
-// The apiserver reads the client CA of the API server when it starts. Thus
-// AddServerUser waits until the API server publishes it.
+// AddServerUser adds the user of the apiserver to env with the roles of the chart, and returns its kubeconfig in dir.
 func AddServerUser(ctx context.Context, env *testenv.Environment, dir string) (string, error) {
 	if err := wait.PollUntilContextTimeout(ctx, pollInterval, pollTimeout, true, func(ctx context.Context) (bool,
 		error) {
@@ -136,11 +119,7 @@ func AddServerUser(ctx context.Context, env *testenv.Environment, dir string) (s
 	return path, os.WriteFile(path, kubeconfig, 0o600)
 }
 
-// incidentServiceRules are the rules of the ClusterRole of the apiserver in the chart for the incident service in the
-// CRD mode with the history on. They give the reads and the writes of the Incidents, and the creates of the
-// IncidentReports. They also give the reads of the UIDs of the Nodes before a write, and the list of the
-// PipelinePolicies at the start. They have no rule on the group of the apiserver: in the MongoDB mode, the loopback
-// client writes there, and the chart has only the rules on the Nodes and the PipelinePolicies.
+// incidentServiceRules are the rules of the ClusterRole of the incident service in the chart, in the CRD mode.
 var incidentServiceRules = []rbacv1.PolicyRule{
 	{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"incidents"},
 		Verbs: []string{verbGet, "create", "update"}},
@@ -154,10 +133,10 @@ var incidentServiceRules = []rbacv1.PolicyRule{
 // verbGet is the verb of the reads of one object.
 const verbGet = "get"
 
-// circuitBreakersRole is the Role of the apiserver in the namespace of the circuit breakers of the test servers: the
-// namespace default. Its rules give the informer of the safeguards the ConfigMaps, as the Role of the chart does.
+// circuitBreakersRole is the Role of the apiserver in the namespace of the circuit breakers: the namespace default.
 const circuitBreakersRole = "apiserver-circuit-breakers"
 
+// circuitBreakersRules give the informer of the safeguards the ConfigMaps, as the Role of the chart does.
 var circuitBreakersRules = []rbacv1.PolicyRule{
 	{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{verbGet, "list", "watch"}},
 }
@@ -167,62 +146,46 @@ type TestServer struct {
 	// URL is the URL of the apiserver, on 127.0.0.1.
 	URL string
 
-	// GRPCAddress is the address of the incident gRPC API, on 127.0.0.1. It
-	// serves TLS with the certificate of the secure port. It is empty with no
-	// Full in the options.
+	// GRPCAddress is the address of the incident gRPC API on 127.0.0.1, or empty with no Full in the options.
 	GRPCAddress string
 
-	// CA is the self-signed certificate of the apiserver, for both ports. Its
-	// clients trust it.
+	// CA is the self-signed certificate of the apiserver for both ports, which its clients trust.
 	CA []byte
 
+	// stop ends the run of the apiserver.
 	stop context.CancelFunc
+	// done receives the error of the run.
 	done chan error
 
-	// stopped makes Stop run once, and stopErr keeps its result.
+	// stopped makes Stop run once.
 	stopped sync.Once
+	// stopErr is the result of Stop.
 	stopErr error
 
-	// dir is the temporary folder of the files of the apiserver. Stop removes
-	// it.
+	// dir is the temporary folder of the files of the apiserver, which Stop removes.
 	dir string
 }
 
 // Options are the options of a TestServer that are not flags of the command.
 type Options struct {
-	// Clock gives the creation time of a report, and its age in the table of
-	// kubectl. A nil Clock is the real clock.
+	// Clock gives the creation time of a report and its age in the table of kubectl, or nil for the real clock.
 	Clock clock.PassiveClock
 
-	// MongoDB puts the apiserver in the MongoDB mode, on this replica set. The
-	// apiserver keeps the Incidents and the reports in a new database of it,
-	// unless --mongodb-database names one: then two test servers can share a
-	// database, as two replicas do. With no MongoDB, the apiserver is in the
-	// CRD mode, and serves no API group.
+	// MongoDB is the replica set of the MongoDB mode, or nil for the CRD mode.
 	MongoDB *mongodbtest.Server
 
-	// Full runs the whole apiserver, as its command does: also the gRPC server
-	// of the incident service. In the CRD mode, the service writes the custom
-	// resources with the kubeconfig of the test server. With no Full, the test
-	// server runs only the generic API server.
+	// Full runs the whole apiserver as its command does, with the gRPC server of the incident service.
 	Full bool
 
-	// CountMetricPollPeriod is the period of the count of the objects for the
-	// metric apiserver_storage_objects. Zero is the default of the apiserver.
+	// CountMetricPollPeriod is the period of the count of the objects of apiserver_storage_objects, or zero.
 	CountMetricPollPeriod time.Duration
 }
 
-// StartTestServer starts an apiserver on a free port of 127.0.0.1, with the
-// options of the command and its flags in customFlags. The apiserver
-// authenticates and authorizes its clients with the API server of
-// kubeconfig. It makes its self-signed certificate in certDir, or uses the
-// certificate there. The gRPC API serves the same certificate on a free port.
-// The apiserver runs until Stop, also after ctx ends.
+// StartTestServer starts an apiserver on free ports of 127.0.0.1, with the options of the command and customFlags.
 // Kubernetes: cmd/kube-apiserver/app/testing/testserver.go: StartTestServer
 func StartTestServer(ctx context.Context, kubeconfig, certDir string, testOptions Options,
 	customFlags ...string) (*TestServer, error) {
 	opts := options.NewServerRunOptions()
-	// The circuit breakers of the test servers are in the namespace default, unless a flag sets another one.
 	opts.CircuitBreakerNamespace = metav1.NamespaceDefault
 
 	fs := pflag.NewFlagSet("apiserver", pflag.ContinueOnError)
@@ -317,9 +280,7 @@ func closeAll(listeners []net.Listener) error {
 	return errors.Join(errs...)
 }
 
-// useFiles puts the file of the connection string of the replica set in dir.
-// The resources are in a new database of the replica set, unless a flag names
-// one.
+// useFiles puts the connection string of the replica set in a file of dir, and a new database when no flag sets one.
 func useFiles(opts *options.ServerRunOptions, dir string, replicaSet *mongodbtest.Server) error {
 	if replicaSet == nil {
 		return nil
@@ -333,10 +294,7 @@ func useFiles(opts *options.ServerRunOptions, dir string, replicaSet *mongodbtes
 	return os.WriteFile(opts.MongoDBURIFile, []byte(replicaSet.URI), 0o600)
 }
 
-// newServer completes and checks the options, and creates the apiserver with the options of the test server. It
-// returns the server and the function that runs it. The run closes the storages when it ends. With no Full in
-// testOptions, it creates only the aggregated API server: it binds no gRPC listener, and creates no client of the
-// cluster.
+// newServer completes and checks the options, and returns the apiserver of the test server and its run function.
 func newServer(ctx context.Context, opts *options.ServerRunOptions, testOptions Options) (*server.Server,
 	func(context.Context) error, error) {
 	completed, err := opts.Complete(ctx)
@@ -406,9 +364,7 @@ func newFullServer(ctx context.Context, completed options.CompletedOptions, test
 	return s, prepared.Run, nil
 }
 
-// Stop stops the apiserver, waits up to one minute for its end, and returns the
-// error of its run. Then it removes the files of the apiserver. A second Stop
-// returns the result of the first.
+// Stop stops the apiserver, waits up to one minute, removes its files, and returns the result of the first Stop.
 func (s *TestServer) Stop() error {
 	s.stopped.Do(func() {
 		s.stop()
@@ -424,8 +380,7 @@ func (s *TestServer) Stop() error {
 	return s.stopErr
 }
 
-// ClientConfig adds a user of env with its own client certificate, in the
-// groups. It returns the client configuration of the apiserver for the user.
+// ClientConfig adds a user of env in the groups, and returns the client configuration of the apiserver for the user.
 func (s *TestServer) ClientConfig(env *testenv.Environment, user string, groups ...string) (*rest.Config, error) {
 	authenticated, err := env.AddUser(user, groups...)
 	if err != nil {
@@ -441,10 +396,7 @@ func (s *TestServer) ClientConfig(env *testenv.Environment, user string, groups 
 	return config, nil
 }
 
-// WriterConfig adds a user of env with a binding to WriterRole, and returns
-// its client configuration of the apiserver. The apiserver keeps a refusal for 10
-// seconds, so WriterConfig waits until the apiserver lets the user create a
-// report. Its dry run writes nothing.
+// WriterConfig adds a user of env with WriterRole, and waits until a dry run of the user can create a report.
 func (s *TestServer) WriterConfig(ctx context.Context, env *testenv.Environment, user string) (*rest.Config,
 	error) {
 	config, err := s.ClientConfig(env, user)
@@ -480,11 +432,7 @@ func (s *TestServer) WriterConfig(ctx context.Context, env *testenv.Environment,
 	return config, nil
 }
 
-// AdminConfig adds a user of env in the group system:masters, which the
-// apiserver allows with no SubjectAccessReview. It returns the client
-// configuration of the apiserver for the user. The apiserver reads the client
-// CA of env after its start, so AdminConfig waits until the apiserver accepts
-// the user.
+// AdminConfig adds a user of env in system:masters, and waits until the apiserver accepts the user.
 func (s *TestServer) AdminConfig(ctx context.Context, env *testenv.Environment, user string) (*rest.Config,
 	error) {
 	config, err := s.ClientConfig(env, user, "system:masters")
@@ -507,8 +455,7 @@ func (s *TestServer) AdminConfig(ctx context.Context, env *testenv.Environment, 
 	return config, nil
 }
 
-// groupClient returns a REST client of the API group of the apiserver, with
-// the client configuration.
+// groupClient returns a REST client of the API group of the apiserver, with the client configuration.
 func groupClient(config *rest.Config) (*rest.RESTClient, error) {
 	groupConfig := rest.CopyConfig(config)
 	groupConfig.APIPath = "/apis"

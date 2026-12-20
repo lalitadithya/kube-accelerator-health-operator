@@ -13,8 +13,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
-// gpuResetReason is the reason of the GPU failure of the spec: XID 119 of NVSentinel, a timeout of the GSP RPC. Its
-// recommended action is COMPONENT_RESET, which resets the GPU.
+// gpuResetReason is XID 119 of NVSentinel, a timeout of the GSP RPC, whose action COMPONENT_RESET resets the GPU.
 const gpuResetReason = "GspRpcTimeout"
 
 // NVSentinel: gpu_reset_test.go: TestGPUReset
@@ -26,7 +25,6 @@ var _ = Describe("The reset of a failed GPU", Ordered, func() {
 	)
 
 	BeforeAll(func(ctx SpecContext) {
-		// Only a real worker node has the GPUs of the example DRA driver, and the pod device mapper.
 		node = f.SelectNode(ctx, framework.Real)
 
 		namespace = f.CreateNamespace(ctx, workloadPrefix+"gpu-reset", nil)
@@ -38,14 +36,11 @@ var _ = Describe("The reset of a failed GPU", Ordered, func() {
 		gpu = f.PodGPU(ctx, namespace, gpuPods[0])
 		GinkgoWriter.Printf("The pod %s uses the GPU %s\n", gpuPods[0], gpu)
 
-		// The record must last until the last spec. Its DeferCleanup stops it at the end of a spec that starts it.
-		// Thus BeforeAll starts it, and not the first spec.
 		states = f.RecordStates(ctx, node)
 	})
 
 	// NVSentinel: gpu_reset_test.go: TestGPUReset: Can start node label watcher
 	It("starts a watch of the states of the stages in the Incident of the node", func(ctx SpecContext) {
-		// The watch runs before the failure. Thus it records each state of the stages.
 		Expect(states.States()).To(BeEmpty(), "the node %s has a state before its failure", node)
 	})
 
@@ -56,7 +51,6 @@ var _ = Describe("The reset of a failed GPU", Ordered, func() {
 
 	// NVSentinel: gpu_reset_test.go: TestGPUReset: Node is cordoned
 	It("quarantines the node", func(ctx SpecContext) {
-		// The condition Quarantined names the rule, in place of the labels cordon-by and cordon-reason of NVSentinel.
 		waitForQuarantine(ctx, node)
 	})
 
@@ -81,8 +75,6 @@ var _ = Describe("The reset of a failed GPU", Ordered, func() {
 		Expect(request.Spec.RecoveryAction).To(Equal(framework.ComponentReset))
 		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionFalse, v1alpha1.ReasonInProgress)
 
-		// The spec does the work of the remediation plugin. The prototype has no janitor: no reset Job, and no restart
-		// of the pods of the GPU operator.
 		Expect(f.CompleteRemediationRequest(ctx, request.Name, true, "The GPU reset")).To(Succeed())
 		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
 
@@ -101,9 +93,6 @@ var _ = Describe("The reset of a failed GPU", Ordered, func() {
 
 	// NVSentinel: gpu_reset_test.go: TestGPUReset: Node is uncordoned
 	It("releases the node with no test after the reset of the GPU", func(ctx SpecContext) {
-		// The condition Quarantined replaces the label uncordon-by of NVSentinel. The prototype writes no node
-		// condition. The revalidation rule of the suite names no test. After the release, the TTL controller deletes
-		// the Incident.
 		released := waitForRelease(ctx, node, states)
 		Expect(v1alpha1.ConditionReason(released.Status.Conditions, v1alpha1.ConditionRevalidated)).To(
 			Equal(v1alpha1.ReasonSucceeded))
@@ -117,8 +106,6 @@ var _ = Describe("The reset of a failed GPU", Ordered, func() {
 
 	// NVSentinel: gpu_reset_test.go: TestGPUReset: Observed NVSentinel expected state label changes
 	It("recorded the states of the stages in order", func(ctx SpecContext) {
-		// The states are the values of the state label of NVSentinel, from `quarantined` to `remediation-succeeded`.
-		// The release replaces the removal of the label.
 		Eventually(ctx, func() error {
 			return framework.InOrder(states.States(), framework.StateQuarantined, framework.StateDraining,
 				framework.StateDrainSucceeded, framework.StateRemediating, framework.StateRemediationSucceeded,

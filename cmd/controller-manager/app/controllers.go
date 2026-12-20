@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/config"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/options"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	drainercontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/controller"
@@ -23,6 +24,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/gang"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/newnode"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/validation"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodeconditions"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	quarantinecontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/controller"
@@ -39,35 +41,42 @@ type ControllerContext struct {
 	// Options are the options of the process.
 	Options options.CompletedOptions
 
-	// RESTConfig is the configuration of the clients of the API server.
+	// ComponentConfig is the configuration of each controller.
+	ComponentConfig config.ControllerManagerConfiguration
+
+	// RESTConfig is the configuration of the client of the controller: its credentials and its rate limit.
 	RESTConfig *rest.Config
 
 	// Scheme is the scheme of the clients and of the manager.
 	Scheme *runtime.Scheme
 
-	// Reader reads the API server directly. A constructor reads its policies with it, before the manager exists.
+	// Reader reads the API server with the client of the controller.
 	Reader client.Reader
+
+	// Clientset is the typed client of the controller.
+	Clientset kubernetes.Interface
 }
 
-// Controller is a controller of the controller-manager: the options of the cache of its manager, and the setup of its
-// reconcilers.
+// Controller is a controller of the controller-manager: its view of the shared cache, and the setup of its reconcilers.
 type Controller struct {
-	// Cache holds the options of the cache of the manager: the transforms of the objects that the controller reads. The
-	// package of each controller says what its cache keeps, in a function CacheOptions next to its reconcilers.
-	Cache cache.Options
+	// View holds the transforms that give the controller only the fields that it reads of each object of the cache.
+	View cache.Options
 
-	// Setup registers the reconcilers of the controller with the manager, and the other parts that run with them.
-	Setup func(ctx context.Context, mgr ctrl.Manager) error
+	// NodeKeys are the label and annotation keys of the Nodes that the rules of the controller read, or nil.
+	NodeKeys *nodecache.Keys
+
+	// PodLabelKeys are the label keys of the Pods that the rules of the controller read.
+	PodLabelKeys []string
+
+	// Setup registers the reconcilers of the controller with mgr, the manager as the controller sees it.
+	Setup func(ctx context.Context, mgr ctrl.Manager, shared cache.Cache) error
 }
 
 // ControllerConstructor reads what a controller needs at its start, such as its policies, and returns the controller.
-// A constructor fails when a policy or a test is not correct. Thus the controller does not start with a rule that it
-// cannot read.
 // Kubernetes: cmd/kube-controller-manager/app/controller_descriptor.go: ControllerConstructor
 type ControllerConstructor func(ctx context.Context, cc ControllerContext) (*Controller, error)
 
-// NewControllerDescriptors returns the table of the controllers: the name that --controller takes, and the
-// constructor of the controller.
+// NewControllerDescriptors returns the constructor of each controller, by the name that --controllers takes.
 // Kubernetes: cmd/kube-controller-manager/app/controllermanager.go: NewControllerDescriptors
 func NewControllerDescriptors() map[string]ControllerConstructor {
 	return map[string]ControllerConstructor{
@@ -81,39 +90,32 @@ func NewControllerDescriptors() map[string]ControllerConstructor {
 	}
 }
 
-// newQuarantineController returns the quarantine stage. It reads the PipelinePolicies once, at the start, as
-// fault-quarantine of NVSentinel reads its configuration. The circuit breakers count the nodes and the Incidents in
-// the cache after it starts. They keep their state in ConfigMaps in the namespace of the controller, as the circuit
-// breaker of fault-quarantine does.
+// newQuarantineController returns the quarantine stage, with the PipelinePolicies that it reads once at its start.
 func newQuarantineController(ctx context.Context, cc ControllerContext) (*Controller, error) {
 	policies, err := pipelinepolicy.Load(ctx, cc.Reader)
 	if err != nil {
 		return nil, err
 	}
 
-	clientset, err := kubernetes.NewForConfig(cc.RESTConfig)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create the clientset: %w", err)
-	}
+	keys := quarantinecontroller.NodeKeys(policies)
 
 	return &Controller{
-		// The Nodes keep the label and annotation keys that the quarantine sections and their Node rules read.
-		Cache: quarantinecontroller.CacheOptions(quarantinecontroller.NodeKeys(policies)),
-		Setup: func(ctx context.Context, mgr ctrl.Manager) error {
-			breakers, err := quarantinecontroller.LoadCircuitBreakers(ctx, policies, mgr.GetCache(), clientset,
+		View:     quarantinecontroller.CacheOptions(keys),
+		NodeKeys: &keys,
+		Setup: func(ctx context.Context, mgr ctrl.Manager, shared cache.Cache) error {
+			breakers, err := quarantinecontroller.LoadCircuitBreakers(ctx, policies, shared, cc.Clientset,
 				cc.Options.LeaderElection.ResourceNamespace)
 			if err != nil {
 				return err
 			}
 
 			return setup(mgr, quarantinecontroller.Name, quarantinecontroller.NewReconciler(mgr.GetClient(),
-				mgr.GetCache(), clientset.CoreV1().Nodes(), policies, breakers))
+				mgr.GetCache(), cc.Clientset.CoreV1().Nodes(), policies, breakers))
 		},
 	}, nil
 }
 
-// newDrainerController returns the drain stage. It reads the PipelinePolicies once, at the start, and fails when a
-// rule does not compile. The cache keeps only the fields of the pods and the nodes that the drains read.
+// newDrainerController returns the drain stage, with the PipelinePolicies that it reads once at its start.
 func newDrainerController(ctx context.Context, cc ControllerContext) (*Controller, error) {
 	policies, err := pipelinepolicy.Load(ctx, cc.Reader)
 	if err != nil {
@@ -125,25 +127,22 @@ func newDrainerController(ctx context.Context, cc ControllerContext) (*Controlle
 		return nil, err
 	}
 
-	kinds, err := devices.Load(cc.Options.Drainer.DeviceConfig)
+	kinds, err := devices.Load(cc.ComponentConfig.Drainer.DeviceConfig)
 	if err != nil {
 		return nil, err
 	}
 
-	clientset, err := kubernetes.NewForConfig(cc.RESTConfig)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create the clientset: %w", err)
-	}
+	keys := sections.NodeFields()
 
 	return &Controller{
-		Cache: drainercontroller.CacheOptions(sections),
-		Setup: func(ctx context.Context, mgr ctrl.Manager) error {
+		View:         drainercontroller.CacheOptions(sections),
+		NodeKeys:     &keys,
+		PodLabelKeys: sections.PodLabelKeys(),
+		Setup: func(ctx context.Context, mgr ctrl.Manager, _ cache.Cache) error {
 			if err := informers.SetupIndexes(ctx, mgr.GetFieldIndexer()); err != nil {
 				return fmt.Errorf("failed to add the index of the pods by node: %w", err)
 			}
 
-			// A partial drain reads the claims of the pods. The informer starts with the cache, so that the
-			// readiness check waits for it, and the first drain does not.
 			if len(kinds) > 0 {
 				if _, err := mgr.GetCache().GetInformer(ctx, &resourcev1.ResourceClaim{}); err != nil {
 					return fmt.Errorf("failed to add the informer of the ResourceClaims: %w", err)
@@ -153,7 +152,7 @@ func newDrainerController(ctx context.Context, cc ControllerContext) (*Controlle
 					"of devices moves only their pods", "kinds", kinds.Names())
 			}
 
-			podInformers := informers.NewInformers(mgr.GetCache(), clientset, kinds)
+			podInformers := informers.NewInformers(mgr.GetCache(), cc.Clientset, kinds)
 
 			return setup(mgr, drainercontroller.Name, drainercontroller.NewReconciler(mgr.GetClient(), podInformers,
 				evaluator.NewNodeDrainEvaluator(policies, sections, podInformers)))
@@ -161,7 +160,7 @@ func newDrainerController(ctx context.Context, cc ControllerContext) (*Controlle
 	}, nil
 }
 
-// newRemediationController returns the remediation stage. It reads the PipelinePolicies once, at the start.
+// newRemediationController returns the remediation stage, with the PipelinePolicies that it reads once at its start.
 func newRemediationController(ctx context.Context, cc ControllerContext) (*Controller, error) {
 	policies, err := pipelinepolicy.Load(ctx, cc.Reader)
 	if err != nil {
@@ -169,8 +168,8 @@ func newRemediationController(ctx context.Context, cc ControllerContext) (*Contr
 	}
 
 	return &Controller{
-		Cache: remediationcontroller.CacheOptions(),
-		Setup: func(_ context.Context, mgr ctrl.Manager) error {
+		View: remediationcontroller.CacheOptions(),
+		Setup: func(_ context.Context, mgr ctrl.Manager, _ cache.Cache) error {
 			requests := remediationrequests.NewClient(mgr.GetClient(), mgr.GetAPIReader(), cc.Scheme)
 
 			return setup(mgr, remediationcontroller.Name, remediationcontroller.NewReconciler(mgr.GetClient(),
@@ -179,7 +178,7 @@ func newRemediationController(ctx context.Context, cc ControllerContext) (*Contr
 	}, nil
 }
 
-// newRevalidationController returns the revalidation stage. It reads the PipelinePolicies once, at the start.
+// newRevalidationController returns the revalidation stage, with the PipelinePolicies that it reads once at its start.
 func newRevalidationController(ctx context.Context, cc ControllerContext) (*Controller, error) {
 	policies, err := pipelinepolicy.Load(ctx, cc.Reader)
 	if err != nil {
@@ -187,8 +186,8 @@ func newRevalidationController(ctx context.Context, cc ControllerContext) (*Cont
 	}
 
 	return &Controller{
-		Cache: revalidationcontroller.CacheOptions(),
-		Setup: func(_ context.Context, mgr ctrl.Manager) error {
+		View: revalidationcontroller.CacheOptions(),
+		Setup: func(_ context.Context, mgr ctrl.Manager, _ cache.Cache) error {
 			validations := revalidationrequests.NewClient(mgr.GetClient(), mgr.GetAPIReader(), cc.Scheme)
 
 			return setup(mgr, revalidationcontroller.Name, revalidationcontroller.NewReconciler(mgr.GetClient(),
@@ -197,24 +196,19 @@ func newRevalidationController(ctx context.Context, cc ControllerContext) (*Cont
 	}, nil
 }
 
-// newLifecycleController returns the lifecycle stage: its three reconcilers run together. It reads the
-// ValidationTests once, at the start, and fails when a test is not correct. The pods keep only what the gang
-// reconciler reads, and the Nodes only what the validation and the newnode reconcilers read.
+// newLifecycleController returns the lifecycle stage: its three reconcilers, and the cache of the test resources.
 func newLifecycleController(_ context.Context, cc ControllerContext) (*Controller, error) {
 	return &Controller{
-		Cache: lifecycle.CacheOptions(),
-		Setup: func(ctx context.Context, mgr ctrl.Manager) error {
-			namespace := cc.Options.Lifecycle.TestNamespace
+		View: lifecycle.CacheOptions(),
+		Setup: func(ctx context.Context, mgr ctrl.Manager, _ cache.Cache) error {
+			namespace := cc.ComponentConfig.Lifecycle.TestNamespace
 
-			// The validation reconciler creates the resources of the tests in one namespace, so their informers
-			// watch only that namespace. They have a cache of their own. The cache of the manager watches the pods of
-			// all namespaces, but with only the fields that the gang reconciler reads.
 			testCacheOptions := lifecycle.TestCacheOptions(namespace)
 			testCacheOptions.HTTPClient = mgr.GetHTTPClient()
 			testCacheOptions.Scheme = cc.Scheme
 			testCacheOptions.Mapper = mgr.GetRESTMapper()
 
-			testCache, err := cache.New(cc.RESTConfig, testCacheOptions)
+			testCache, err := cache.New(mgr.GetConfig(), testCacheOptions)
 			if err != nil {
 				return fmt.Errorf("failed to create the cache of the test resources: %w", err)
 			}
@@ -242,25 +236,22 @@ func newLifecycleController(_ context.Context, cc ControllerContext) (*Controlle
 	}, nil
 }
 
-// newTTLController returns the TTL controller of the Incidents. The cache holds the Incidents and the metadata of the
-// Nodes. A read from the API server confirms each delete of an Incident.
+// newTTLController returns the TTL controller of the Incidents.
 func newTTLController(_ context.Context, cc ControllerContext) (*Controller, error) {
 	return &Controller{
-		Cache: ttl.CacheOptions(),
-		Setup: func(_ context.Context, mgr ctrl.Manager) error {
+		View: ttl.CacheOptions(),
+		Setup: func(_ context.Context, mgr ctrl.Manager, _ cache.Cache) error {
 			return setup(mgr, ttl.Name, ttl.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(),
-				cc.Options.TTL.IncidentTTL, clock.RealClock{}))
+				cc.ComponentConfig.TTL.IncidentTTL, clock.RealClock{}))
 		},
 	}, nil
 }
 
-// newNodeConditionsController returns the node condition controller. The Nodes in the cache keep only what the
-// controller reads (see [nodeconditions.TransformNode]). A read from the API server confirms each removal of the
-// finalizer of the controller.
+// newNodeConditionsController returns the node condition controller.
 func newNodeConditionsController(context.Context, ControllerContext) (*Controller, error) {
 	return &Controller{
-		Cache: nodeconditions.CacheOptions(),
-		Setup: func(_ context.Context, mgr ctrl.Manager) error {
+		View: nodeconditions.CacheOptions(),
+		Setup: func(_ context.Context, mgr ctrl.Manager, _ cache.Cache) error {
 			return setup(mgr, nodeconditions.Name, nodeconditions.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(),
 				clock.RealClock{}))
 		},
@@ -269,6 +260,7 @@ func newNodeConditionsController(context.Context, ControllerContext) (*Controlle
 
 // reconciler is a reconciler that registers itself with a manager, as each reconciler of the pipeline does.
 type reconciler interface {
+	// SetupWithManager registers the reconciler with mgr.
 	SetupWithManager(mgr ctrl.Manager) error
 }
 

@@ -1,8 +1,5 @@
 package controller
 
-// This file says what the cache of the remediation stage keeps. The cache of production and the caches of the specs get
-// the same options from CacheOptions.
-
 import (
 	"fmt"
 
@@ -14,8 +11,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// CacheOptions returns the options of the cache of the manager of the stage. The cache keeps only what the stage reads
-// (see cachedIncident and TransformRequest), and no managed fields.
+// CacheOptions returns the options of the cache of the stage, which keeps only what the stage reads.
 func CacheOptions() cache.Options {
 	return cache.Options{
 		DefaultTransform: cache.TransformStripManagedFields(),
@@ -26,13 +22,7 @@ func CacheOptions() cache.Options {
 	}
 }
 
-// cachedIncident returns the part of incident that the stage reads. Each cache keeps the part of stage.CachedIncident.
-// The stage also reads:
-//   - the failures of the spec: a rule of a policy can read each field of a failure;
-//   - the remediation section, its own section of the status.
-//
-// The cache drops the labels, the annotations, the finalizers, the node UID and the sections of the other stages. The
-// stage reads the drain stage only through the condition Drained.
+// cachedIncident returns stage.CachedIncident of incident with the failures and the remediation section.
 func cachedIncident(incident *v1alpha1.Incident) *v1alpha1.Incident {
 	kept := stage.CachedIncident(incident)
 	kept.Spec.Incidents = incident.Spec.Incidents
@@ -41,11 +31,7 @@ func cachedIncident(incident *v1alpha1.Incident) *v1alpha1.Incident {
 	return kept
 }
 
-// TransformRequest is the transform of the RemediationRequests in the cache of the stage. It keeps what the stage reads
-// of a request: its name, its UID, its resourceVersion, its owner references, its target, its action, and the
-// conditions of its status. The owner references give the Incident that controls the request. The target and the
-// action tell whether the request is the request of the decision. The cache drops the labels, the annotations, the
-// parameters and the other fields of the status.
+// TransformRequest is the transform of the RemediationRequests in the cache: it keeps only what the stage reads.
 func TransformRequest(obj any) (any, error) {
 	request, ok := obj.(*v1alpha1.RemediationRequest)
 	if !ok {

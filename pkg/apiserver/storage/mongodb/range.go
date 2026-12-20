@@ -13,21 +13,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 )
 
-// Range implements mvcc.Driver. One snapshot reads the counter and the entries of <resource>_objects. The driver keeps
-// no older state. It reads an older revision only at a cluster time of the state of that revision:
-//
-//   - the time of a list or an event of the revision, which the process recorded. Thus the later pages of one list
-//     read the snapshot of its first page;
-//   - else the time in the document of the counter, which the next write recorded: see sharedTimes. Thus another
-//     replica continues the list.
-//
-// Else an older revision is ErrTooOld, also when MongoDB no longer keeps that snapshot. The driver records the time of
-// the snapshot for the revision of the read. The watch cache lists, then watches from the revision of the list.
-//
-// A recorded time can be older than the snapshot window of MongoDB (minSnapshotHistoryWindowInSeconds), for example
-// after a time with no writes. MongoDB then refuses the read with SnapshotTooOld. Range then reads as with no recorded
-// time: the newest snapshot has the revision when it is current, and else the time in the document of the counter
-// can have it.
+// Range implements mvcc.Driver in one snapshot, and records the time of the snapshot for the revision of the read.
 func (d *Driver) Range(ctx context.Context, request mvcc.RangeRequest) (*mvcc.RangeResponse, error) {
 	var recorded *bson.Timestamp
 
@@ -58,9 +44,7 @@ func (d *Driver) Range(ctx context.Context, request mvcc.RangeRequest) (*mvcc.Ra
 	return response, nil
 }
 
-// rangeAt reads a range in one snapshot: at the time recorded, or in the newest snapshot for nil. It returns the
-// response and the time of the snapshot. An older revision with no recorded time can have a time in the document of
-// the counter. Then rangeAt returns no response, but that time.
+// rangeAt reads a range in the snapshot at recorded, or the newest, or returns the slot time of an older revision.
 func (d *Driver) rangeAt(ctx context.Context, request mvcc.RangeRequest, recorded *bson.Timestamp) (
 	*mvcc.RangeResponse, *bson.Timestamp, bson.Timestamp, error) {
 	var (
@@ -79,9 +63,7 @@ func (d *Driver) rangeAt(ctx context.Context, request mvcc.RangeRequest, recorde
 	return response, shared, at, err
 }
 
-// readRange reads the counter and the entries of a range in the snapshot of ctx. At a recorded time, the counter must
-// be the revision of the request. With no recorded time, an older revision needs its time in the document of the
-// counter: readRange then returns that time, and reads no entry.
+// readRange reads the counter and the entries of a range in the snapshot of ctx, or returns a slot time.
 func (d *Driver) readRange(ctx context.Context, request mvcc.RangeRequest, recorded bool) (*mvcc.RangeResponse,
 	*bson.Timestamp, error) {
 	current, err := readCounter(ctx, d.meta)
@@ -96,13 +78,7 @@ func (d *Driver) readRange(ctx context.Context, request mvcc.RangeRequest, recor
 
 	filter := bson.D{{Key: fieldID, Value: idRange(request)}}
 
-	// One more entry than the limit tells whether the range has more keys.
-	var limit int64
-	if request.Limit > 0 {
-		limit = request.Limit + 1
-	}
-
-	entries, err := d.find(ctx, filter, limit)
+	entries, err := d.find(ctx, filter, pageLimit(request.Limit))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -117,9 +93,16 @@ func (d *Driver) readRange(ctx context.Context, request mvcc.RangeRequest, recor
 	return mvcc.NewRangeResponse(request, entries, revision, count), nil, nil
 }
 
-// readRevision returns the revision of a read of requested in the snapshot of ctx, where the counter is current. At
-// a recorded time, the counter must be requested. With no recorded time, an older revision needs its time in the
-// document of the counter: readRevision then returns that time.
+// pageLimit returns the limit of the read of a page: one entry more than limit tells whether the range has more keys.
+func pageLimit(limit int64) int64 {
+	if limit > 0 {
+		return limit + 1
+	}
+
+	return 0
+}
+
+// readRevision returns the revision of a read in the snapshot of ctx, or the slot time of an older revision.
 func (d *Driver) readRevision(ctx context.Context, requested, current int64, recorded bool) (int64, *bson.Timestamp,
 	error) {
 	if recorded && current != requested {
@@ -153,8 +136,7 @@ func (d *Driver) countTooOld(err error) {
 	}
 }
 
-// isSnapshotTooOld reports whether err is the error SnapshotTooOld of MongoDB: a read at a cluster time that is older
-// than the snapshot window.
+// isSnapshotTooOld reports whether err is SnapshotTooOld of MongoDB: a read at a time before the snapshot window.
 func isSnapshotTooOld(err error) bool {
 	var serverErr mongo.ServerError
 

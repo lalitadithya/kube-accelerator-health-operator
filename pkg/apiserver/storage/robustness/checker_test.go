@@ -11,12 +11,12 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 )
 
-// The specs of the checks of a history. They need no MongoDB, so they run in make test. Each spec changes one fact of
-// a correct history, and the checks must find it.
-
 // The keys of the histories of the specs.
 const (
+	// keyA is the key of the Pod ns/a.
 	keyA = "/pods/ns/a"
+
+	// keyB is the key of the Pod ns/b.
 	keyB = "/pods/ns/b"
 )
 
@@ -27,21 +27,38 @@ func ms(n int) time.Duration {
 
 // The indexes of the operations of validHistory.
 const (
+	// updateA is the update of a by w1, done at the revision 11.
 	updateA = iota
+
+	// createB is the create of b by w2, done at the revision 12.
 	createB
+
+	// refusedCreateA is the create of a by w3, which the storage refuses.
 	refusedCreateA
+
+	// deleteA is the delete of a by w1, done at the revision 13.
 	deleteA
+
+	// unknownUpdateB is the update of b by w2, with an unknown outcome.
 	unknownUpdateB
+
+	// consistentList is the consistent list of r1 at the revision 12.
 	consistentList
+
+	// absentGetA is the consistent get of a by r1, which finds no object.
 	absentGetA
+
+	// cachedList is the cached list of r2 at the revision 10.
 	cachedList
+
+	// exactList is the exact list of r2 at the revision 11.
 	exactList
+
+	// consistentGetB is the consistent get of b by r2, which finds the version of the revision 14.
 	consistentGetB
 )
 
-// validHistory returns a correct history. Two writers update a, create b, delete a and update b. A create of a is
-// refused, and the outcome of the update of b is unknown. Two readers list and get, and two watches record the
-// commits: the watch of the cache lists again once.
+// validHistory returns a correct history of two keys, with each outcome, each mode of a read, and two watches.
 func validHistory() *history {
 	commits := []commit{
 		{revision: 11, kind: watch.Modified, key: keyA, token: "a1", prev: "a0"},
@@ -98,8 +115,6 @@ var _ = Describe("The checks of a history", func() {
 		Expect(h.checkLinearizable(time.Minute).err()).NotTo(HaveOccurred())
 	})
 
-	// Each entry gives the error of the witness, and the result of porcupine. Porcupine checks only the operations of
-	// one key. Thus it finds no error in a list, a watch or a commit, and no error of the order of two keys.
 	DescribeTable("find each error of a history",
 		func(change func(h *history), want string, linearizable porcupine.CheckResult) {
 			h := validHistory()
@@ -177,8 +192,7 @@ var _ = Describe("The checks of a history", func() {
 		Entry("a stale consistent get", func(h *history) {
 			h.ops[absentGetA].found, h.ops[absentGetA].item = true, itemState{revision: 11, token: "a1"}
 		}, "a stale read", porcupine.Illegal),
-		Entry("a consistent read that goes back in time", func(h *history) {
-			// The delete has an unknown outcome, so only the get of r1 tells that a has no object.
+		Entry("a consistent read that goes back in time, after a delete with an unknown outcome", func(h *history) {
 			h.ops[deleteA].outcome = outcomeUnknown
 			h.ops = append(h.ops, op{client: "r3", kind: opGet, key: keyA, start: ms(4700), end: ms(4800),
 				found: true, item: itemState{revision: 11, token: "a1"}})
@@ -226,12 +240,9 @@ var _ = Describe("The checks of a history", func() {
 		h.ops[unknownUpdateB].outcome, h.ops[unknownUpdateB].revision = outcomeDone, 14
 		h.ops[unknownUpdateB].prev = "b1"
 
-		// The delete started after the write of revision 12 ended, so it can do revision 13.
 		Expect(h.check()).To(BeEmpty())
 		Expect(h.checkLinearizable(time.Minute).err()).NotTo(HaveOccurred())
 
-		// A delete that started after the update of revision 14 ended cannot do revision 13. Then a has an object at
-		// the get of r1, which finds none.
 		h.ops[deleteA].start = ms(5100)
 		Expect(h.check()).To(ContainElement(MatchError(ContainSubstring(
 			"the revision 13 deletes /pods/ns/a, but no delete of a client can do it"))))
@@ -252,16 +263,13 @@ var _ = Describe("The checks of a history", func() {
 	})
 })
 
-// The counterexamples of the panel (notes/frontdoor/phase2/review): histories with no linearization that the witness
-// accepted before the fixes of rounds 2 and 3. The witness and porcupine must reject each one. Porcupine finds no
-// linearization of one key, so it needs no commit of the reference watch.
+// The counterexamples of the panel have no linearization, and an earlier witness passed them.
 var _ = DescribeTable("The checks of a history reject the counterexamples of the panel, with the witness and with "+
 	"porcupine",
 	func(h *history, want string) {
 		Expect(h.check()).To(ContainElement(MatchError(ContainSubstring(want))))
 		Expect(h.checkLinearizable(time.Minute).result).To(Equal(porcupine.Illegal))
 	},
-	// Round 1, R1: b has an object at each revision of the time of the update, which finds none.
 	Entry("R1: a refused update of a key that has an object in each slot of its time", func() *history {
 		h := validHistory()
 		h.ops = append(h.ops, op{client: "w4", kind: opUpdate, key: keyB, start: ms(5200), end: ms(5300),
@@ -269,7 +277,6 @@ var _ = DescribeTable("The checks of a history reject the counterexamples of the
 
 		return h
 	}(), "the refused update of /pods/ns/b by w4 from 5.2s to 5.3s (key not found) reports no object"),
-	// Round 1, R1: a has no object at each revision of the time of the create, which finds one.
 	Entry("R1: a refused create of a key that has no object in each slot of its time", func() *history {
 		h := validHistory()
 		h.ops = append(h.ops, op{client: "w4", kind: opCreate, key: keyA, start: ms(4500), end: ms(4600),
@@ -277,9 +284,6 @@ var _ = DescribeTable("The checks of a history reject the counterexamples of the
 
 		return h
 	}(), "the refused create of /pods/ns/a by w4 from 4.5s to 4.6s (key exists) reports an object"),
-	// Round 1, R4: two deletes with an unknown outcome. Revision 11 can only be the first, because the second started
-	// after the create of revision 12 ended. So revision 13 is the second, which started after the get ended, and the
-	// get cannot see it.
 	Entry("R4: a consistent get that sees a delete whose only possible writer started after the get ended", &history{
 		start:   10,
 		initial: map[string]itemState{keyA: {revision: 10, token: "a0"}},
@@ -296,7 +300,6 @@ var _ = DescribeTable("The checks of a history reject the counterexamples of the
 		},
 		watches: map[string][]session{},
 	}, "is at the revision 13: it has the write of the revision 13, which started at 100ms, after the read ended"),
-	// Round 2, R2-1: two deletes overlap in time, and both are done at the one delete commit.
 	Entry("R2-1: two done deletes that overlap in time and claim one delete commit", func() *history {
 		h := validHistory()
 		h.ops = append(h.ops, op{client: "w4", kind: opDelete, key: keyA, start: ms(3100), end: ms(3900),
@@ -306,8 +309,7 @@ var _ = DescribeTable("The checks of a history reject the counterexamples of the
 	}(), "the delete of /pods/ns/a by w1 and the delete of /pods/ns/a by w4 are both done at the revision 13"),
 )
 
-// The histories of round 3 of the panel. Each one has the same result with the witness as with porcupine on the
-// operations of one key.
+// The histories of round 3 of the panel have the same result with the witness as with porcupine on each key alone.
 var _ = Describe("The checks of a history, on the histories of round 3 of the panel", func() {
 	It("accept an update with an unknown outcome that committed, then a done update of the same client", func() {
 		h := validHistory()
@@ -326,8 +328,6 @@ var _ = Describe("The checks of a history, on the histories of round 3 of the pa
 		Expect(h.checkLinearizable(time.Minute).err()).NotTo(HaveOccurred())
 	})
 
-	// Each key alone has a linearization, so porcupine finds no error: the order of the revisions of two keys is a
-	// rule of the witness only.
 	It("reject two done creates of two keys at one revision with the witness only", func() {
 		h := validHistory()
 		h.ops = append(h.ops, op{client: "w5", kind: opCreate, key: "/pods/ns/c", start: ms(1600), end: ms(2400),

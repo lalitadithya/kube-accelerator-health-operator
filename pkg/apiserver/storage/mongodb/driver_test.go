@@ -23,12 +23,16 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 )
 
-// The sizes of the deep replay. They are the writes behind the watch, the events between two checks of the memory,
-// and the largest growth of the live heap.
+// The sizes of the deep replay.
 const (
-	deepReplay     = 20000
+	// deepReplay is the number of the writes behind the watch.
+	deepReplay = 20000
+
+	// memoryInterval is the number of the events between two checks of the memory.
 	memoryInterval = 2000
-	memoryBound    = 32 << 20
+
+	// memoryBound is the largest growth of the live heap.
+	memoryBound = 32 << 20
 )
 
 // open opens the driver of the resource pods in database on c, and closes it at the end of the spec.
@@ -52,13 +56,10 @@ func write(ctx context.Context, d *Driver, key string, value []byte, expected in
 	return revision
 }
 
-// heldWriteAttempts is the number of the attempts of the transaction of heldWrite.
+// heldWriteAttempts is the number of the attempts of heldWrite: the timer of the slots can conflict with one.
 const heldWriteAttempts = 5
 
-// heldWrite starts the transaction of a create of key by another process on c, as the driver writes it, but does not
-// commit it. It returns the session of the transaction, and the revision of the create. The timer of the slots of an
-// earlier write can update the counter at the same time. Then the transaction fails with a transient error, and
-// heldWrite starts it again, as WithTransaction does.
+// heldWrite creates key on c in a transaction of another process with no commit, and returns its session and revision.
 func heldWrite(ctx context.Context, c *mongo.Client, database, key string) (*mongo.Session, int64) {
 	GinkgoHelper()
 
@@ -87,12 +88,10 @@ func heldWrite(ctx context.Context, c *mongo.Client, database, key string) (*mon
 	}
 }
 
-// labelTransientTransaction is the error label of MongoDB for an error after which the whole transaction can run
-// again.
+// labelTransientTransaction is the error label of MongoDB for an error after which a transaction can run again.
 const labelTransientTransaction = "TransientTransactionError"
 
-// listAll lists all the Pods of the store, and returns the revision of the list. The driver then knows the cluster
-// time of that revision, as after the list of the watch cache.
+// listAll lists all the Pods of the store, and returns the revision of the list, whose time the driver then knows.
 func listAll(ctx context.Context, s *mvcc.Store) int64 {
 	GinkgoHelper()
 
@@ -125,8 +124,7 @@ func nextEvent(w watch.Interface) watch.Event {
 	return event
 }
 
-// snapshotWindow sets minSnapshotHistoryWindowInSeconds of the server of the suite, and sets the old value again at the
-// end of the spec.
+// snapshotWindow sets minSnapshotHistoryWindowInSeconds of the server of the suite until the end of the spec.
 func snapshotWindow(ctx context.Context, seconds int32) {
 	GinkgoHelper()
 
@@ -185,8 +183,6 @@ var _ = Describe("The MongoDB driver in the traps of MongoDB", func() {
 		"write recorded; else the range is ErrTooOld", func(ctx SpecContext) {
 		database := server.NewDatabase()
 		d := open(ctx, client, database)
-		// Two slots: the slot of a revision holds a later revision after two more writes. The slot of the last write
-		// stays pending, so it does not take the slot of updated.
 		d.shared = 2
 		d.delay = time.Hour
 
@@ -196,7 +192,6 @@ var _ = Describe("The MongoDB driver in the traps of MongoDB", func() {
 		_, err := d.Range(ctx, mvcc.RangeRequest{Start: "/pods/", End: "/pods0", Revision: updated + 1})
 		Expect(err).To(MatchError(mvcc.ErrFutureRevision))
 
-		// The write of updated recorded the time of the state of created.
 		first, err := d.Range(ctx, mvcc.RangeRequest{Start: "/pods/", End: "/pods0", Revision: created})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(first.Entries).To(Equal([]mvcc.Entry{{Key: "/pods/ns/a", Value: []byte("a"), ModRevision: created,
@@ -208,16 +203,13 @@ var _ = Describe("The MongoDB driver in the traps of MongoDB", func() {
 			CreateRevision: created}}))
 		Expect(at.Count).To(BeEquivalentTo(1))
 
-		// Two more writes: the slot of created now holds a later revision, and the slot of updated keeps it.
 		changed := write(ctx, d, "/pods/ns/a", []byte("c"), updated)
 		write(ctx, d, "/pods/ns/a", []byte("d"), changed)
 
-		// The ranges recorded the times of their snapshots, so the process reads both revisions again.
 		again, err := d.Range(ctx, mvcc.RangeRequest{Start: "/pods/", End: "/pods0", Revision: created})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(again.Entries).To(Equal(first.Entries))
 
-		// Another process has no record: it reads updated from its slot, but created is too old.
 		other := open(ctx, client, database)
 		other.shared = 2
 
@@ -229,8 +221,6 @@ var _ = Describe("The MongoDB driver in the traps of MongoDB", func() {
 		Expect(err).To(MatchError(mvcc.ErrTooOld))
 	})
 
-	// The aggregator of the kube-apiserver spreads the requests over the replicas of the apiserver. Thus the pages
-	// of one list can reach different replicas, with writes between them.
 	It("continues a list of one apiserver on another, with writes between the pages: two stores on separate clients",
 		func(ctx SpecContext) {
 			database := server.NewDatabase()
@@ -250,8 +240,6 @@ var _ = Describe("The MongoDB driver in the traps of MongoDB", func() {
 			revision := page.ResourceVersion
 			names := podNames(page)
 
-			// The second page goes to the other apiserver, the third back to the first. A write on each apiserver
-			// comes before each page.
 			stores := []*mvcc.Store{other, s}
 			for i := 0; page.Continue != ""; i++ {
 				createPod(ctx, s, fmt.Sprintf("later-%d", i))
@@ -268,7 +256,6 @@ var _ = Describe("The MongoDB driver in the traps of MongoDB", func() {
 
 			Expect(names).To(Equal([]string{"a", "b", "c"}))
 
-			// An exact read of the revision of the list on a third apiserver gives the same list.
 			third, _ := newStore(ctx, connect(ctx), database)
 			exact := &example.PodList{}
 			Expect(third.GetList(ctx, "/pods/", storage.ListOptions{Recursive: true, Predicate: storage.Everything,
@@ -277,7 +264,8 @@ var _ = Describe("The MongoDB driver in the traps of MongoDB", func() {
 			Expect(podNames(exact)).To(Equal([]string{"a", "b", "c"}))
 		})
 
-	It("answers a continue token of another apiserver with 410, with no token, when its slot holds a later revision",
+	It("answers a continue token of another apiserver with 410, with no token, when its slot holds a later revision, "+
+		"and still continues the list on the apiserver of the first page",
 		func(ctx SpecContext) {
 			database := server.NewDatabase()
 			s, d := newStore(ctx, client, database)
@@ -309,16 +297,13 @@ var _ = Describe("The MongoDB driver in the traps of MongoDB", func() {
 			Expect(errors.As(err, &status)).To(BeTrue())
 			Expect(status.Status().Continue).To(BeEmpty())
 
-			// The apiserver of the first page still has its record.
 			Expect(s.GetList(ctx, "/pods/", storage.ListOptions{Recursive: true, Predicate: pred},
 				&example.PodList{})).To(Succeed())
 		})
 
-	// After SnapshotTooOld at its recorded time, a read uses the newest snapshot and the document of the counter.
 	It("answers a continue token after SnapshotTooOld (239) at its recorded time: the next page while its revision "+
 		"is current, and 410 when it is older and the counter has no time of it", func(ctx SpecContext) {
 		s, d := newStore(ctx, client, server.NewDatabase())
-		// Two slots: the slot of a revision holds a later revision after two more writes.
 		d.shared = 2
 
 		for _, name := range []string{"a", "b"} {
@@ -349,10 +334,8 @@ var _ = Describe("The MongoDB driver in the traps of MongoDB", func() {
 		Expect(apierrors.IsResourceExpired(err)).To(BeTrue(), "%v", err)
 	})
 
-	// MongoDB keeps the snapshots of minSnapshotHistoryWindowInSeconds, 300 by default. The spec sets a window of one
-	// second. The parameter is for the whole server, so the spec needs the container of the suite.
-	It("reads the current revision exactly after the snapshot window with no writes, and answers 410 for an older "+
-		"revision", func(ctx SpecContext) {
+	It("reads the current revision exactly after a snapshot window of one second with no writes, and answers 410 for "+
+		"an older revision", func(ctx SpecContext) {
 		if server.Container() == "" {
 			Skip("the snapshot window is a parameter of the whole server, so the spec needs the container of the suite")
 		}
@@ -365,7 +348,6 @@ var _ = Describe("The MongoDB driver in the traps of MongoDB", func() {
 
 		snapshotWindow(ctx, 1)
 
-		// The window passes the recorded time of the current revision: MongoDB refuses a read at that time.
 		recorded, ok := d.times.exact(current)
 		Expect(ok).To(BeTrue())
 		Eventually(ctx, func() bool {
@@ -421,7 +403,6 @@ var _ = Describe("The MongoDB driver in the traps of MongoDB", func() {
 		session, held := heldWrite(ctx, connect(ctx), database, "/pods/ns/held")
 		Expect(held).To(Equal(start + 1))
 
-		// The write of this process conflicts on the counter. MongoDB runs it again after the other transaction.
 		done := make(chan int64, 1)
 
 		go func() {
@@ -510,14 +491,13 @@ var _ = Describe("The MongoDB driver in the traps of MongoDB", func() {
 	})
 
 	It("refuses a value larger than MaxValueSize with the error of etcd, so the handlers try again with no "+
-		"managedFields", func(ctx SpecContext) {
+		"managedFields, and creates, replaces and deletes a value of MaxValueSize", func(ctx SpecContext) {
 		d := open(ctx, client, server.NewDatabase())
 
 		_, err := d.Write(ctx, "/pods/ns/large", make([]byte, MaxValueSize+1), 0, mvcc.Previous{})
 		Expect(err).To(MatchError(errTooLarge))
 		Expect(err.Error()).To(Equal("etcdserver: request is too large"))
 
-		// The largest value fits in the document of an object, of its replace, and of its tombstone.
 		created := write(ctx, d, "/pods/ns/large", make([]byte, MaxValueSize), 0)
 		updated := write(ctx, d, "/pods/ns/large", make([]byte, MaxValueSize), created)
 		write(ctx, d, "/pods/ns/large", nil, updated)

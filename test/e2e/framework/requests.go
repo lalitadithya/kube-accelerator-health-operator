@@ -15,8 +15,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// RemediationRequestName returns the name of the RemediationRequest of the given attempt for the node, such as
-// node-a1 for the first attempt.
+// RemediationRequestName returns the name of the RemediationRequest of the attempt for the node, such as node-a1.
 func RemediationRequestName(node string, attempt int) string {
 	return fmt.Sprintf("%s-a%d", node, attempt)
 }
@@ -34,8 +33,7 @@ func (f *Framework) WaitForRemediationRequest(ctx context.Context, name string) 
 	return request
 }
 
-// CompleteRemediationRequest does the work of a remediation plugin, as the README does with kubectl patch: it sets
-// the conditions Accepted and Succeeded of the RemediationRequest. The status of Succeeded is the result.
+// CompleteRemediationRequest sets the conditions Accepted and Succeeded of the request, as a remediation plugin does.
 func (f *Framework) CompleteRemediationRequest(ctx context.Context, name string, succeeded bool, message string) error {
 	result := metav1.ConditionTrue
 	if !succeeded {
@@ -48,8 +46,7 @@ func (f *Framework) CompleteRemediationRequest(ctx context.Context, name string,
 		metav1.Condition{Type: v1alpha1.ConditionSucceeded, Status: result, Reason: "Done", Message: message})
 }
 
-// SetRemediationRequestConditions sets the conditions in the status of the RemediationRequest, as a remediation
-// plugin does.
+// SetRemediationRequestConditions sets the conditions in the status of the RemediationRequest, as a plugin does.
 func (f *Framework) SetRemediationRequestConditions(ctx context.Context, name string,
 	conditions ...metav1.Condition,
 ) error {

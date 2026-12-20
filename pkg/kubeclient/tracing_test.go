@@ -14,8 +14,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
-// A remediation plugin continues the trace of the pass that created its RemediationRequest. The specs use a ConfigMap
-// that another ConfigMap controls, as a request that its Incident controls.
+// The specs use a ConfigMap that another ConfigMap controls, as a request that its Incident controls.
 var _ = Describe("The trace context of the objects that ApplyControlled creates", func() {
 	It("is the context of the pass for a new object, and stays for an adopted object", func(ctx SpecContext) {
 		exporter := tracetest.NewInMemoryExporter()
@@ -49,7 +48,6 @@ var _ = Describe("The trace context of the objects that ApplyControlled creates"
 		Expect(exporter.GetSpans()[0].Events).To(ConsistOf(And(HaveField("Name", "object.created"),
 			HaveField("Attributes", ContainElement(attribute.String("k8s.object.name", stored.Name))))))
 
-		// A later pass adopts the object: no write, so the object keeps the context of the pass that created it.
 		laterCtx, later := tracer.Start(ctx, "remediation.reconcile")
 		adopted := request()
 		created, err = ApplyControlled(laterCtx, env.Client, env.Client, owner, adopted, "spec")

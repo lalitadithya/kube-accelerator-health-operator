@@ -1,9 +1,5 @@
 package controller
 
-// This file is the metrics of the changes of the Nodes by the quarantine stage, on /metrics of the quarantine pods:
-// the cordons, the taints and the labels that a patch applies or removes, and the parts of a quarantine that a repair
-// applies again. The policies give the taint and label keys, so the labels of the metrics have a bound.
-
 import (
 	"strings"
 
@@ -14,7 +10,9 @@ import (
 
 // The labels of the metrics of the taints and of the labels of the Nodes.
 const (
-	labelKey    = "key"
+	// labelKey is the label of the key of a taint or of a Node label.
+	labelKey = "key"
+	// labelEffect is the label of the effect of a taint.
 	labelEffect = "effect"
 )
 
@@ -71,13 +69,13 @@ var (
 	}, []string{"part"})
 )
 
+// init registers the metrics of the package in the registry of controller-runtime.
 func init() {
 	metrics.Registry.MustRegister(cordonsApplied, cordonsRemoved, taintsApplied, taintsRemoved, labelsApplied,
 		labelsRemoved, repairs)
 }
 
-// countNodeChanges counts the changes of a patch of the stage from before to after: the cordon, the taints and the
-// labels.
+// countNodeChanges counts the changes of the cordon, the taints and the labels of a patch from before to after.
 func countNodeChanges(before, after *v1.Node) {
 	switch {
 	case !before.Spec.Unschedulable && after.Spec.Unschedulable:
@@ -121,8 +119,7 @@ func countTaints(from, to []v1.Taint, counter *prometheus.CounterVec) {
 	}
 }
 
-// countRepairs counts the parts of a quarantine that the Node lost, and that a repair applies again. Each part is a
-// cordon, a taint or a label (see missingParts).
+// countRepairs counts the parts of a quarantine that a repair applies again: a cordon, a taint or a label.
 func countRepairs(missing []string) {
 	for _, part := range missing {
 		kind, _, _ := strings.Cut(part, " ")

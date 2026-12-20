@@ -10,8 +10,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// failCommand turns on the fail point failCommand for the next count commands of the clients of the drivers. It turns
-// the fail point off at the end of the spec.
+// failCommand turns on the fail point failCommand for the next count commands of the drivers, until the spec ends.
 func failCommand(ctx context.Context, count int, commands []string, data bson.D) {
 	GinkgoHelper()
 
@@ -35,15 +34,13 @@ var _ = Describe("The MongoDB driver with faults", func() {
 		Consistently(w.ResultChan()).WithTimeout(time.Second).ShouldNot(Receive())
 	})
 
-	It("commits a write again after an UnknownTransactionCommitResult: one revision, with no gap",
+	It("commits a write again after an UnknownTransactionCommitResult of WriteConcernFailed (64): one revision, with "+
+		"no gap",
 		func(ctx SpecContext) {
 			s, _ := newStore(ctx, client, server.NewDatabase())
 			start := createPod(ctx, s, "start")
 			w := watchFrom(ctx, s, start)
 
-			// A commit that waits too long for a majority fails with WriteConcernFailed (64): MongoDB does not know
-			// whether it committed. This code tells no change of the state of the server. After ShutdownInProgress
-			// (91), the client waits up to 10 seconds for a new check of the primary.
 			failCommand(ctx, 1, []string{"commitTransaction"}, bson.D{{Key: "errorCode", Value: 64},
 				{Key: "errorLabels", Value: bson.A{"UnknownTransactionCommitResult"}}})
 

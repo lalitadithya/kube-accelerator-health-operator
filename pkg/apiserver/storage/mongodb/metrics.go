@@ -1,10 +1,5 @@
 package mongodb
 
-// This file is the metrics of the MongoDB driver, on /metrics of the apiserver. They show what only this driver knows:
-// the wait for the write lock of a resource, which sets the write limit of a replica; the transactions that MongoDB
-// runs again; the slots of the cluster times; the reasons of a 410 answer; and the lag and the ends of the change
-// streams. The command and pool monitors of the client time each command, and the connections of the pool.
-
 import (
 	"context"
 	"errors"
@@ -18,29 +13,52 @@ import (
 	"k8s.io/component-base/metrics/legacyregistry"
 )
 
-// The namespace, the subsystems and the resource label of the metrics of the driver.
+// The namespace, the subsystems and the labels of the metrics of the driver.
 const (
+	// metricsNamespace is the namespace of the metrics.
 	metricsNamespace = "accelerator_health"
+
+	// subsystemStorage is the subsystem of the metrics that any storage driver can have.
 	subsystemStorage = "storage"
+
+	// subsystemMongoDB is the subsystem of the metrics of MongoDB only, and the name of the backend.
 	subsystemMongoDB = "mongodb"
-	labelResource    = "resource"
-	labelReason      = "reason"
+
+	// labelResource is the label of the resource.
+	labelResource = "resource"
+
+	// labelReason is the label of the reason.
+	labelReason = "reason"
 )
 
 // The reasons of a 410 answer, in the metric tooOld.
 const (
-	tooOldNoSlot         = "no_slot"
+	// tooOldNoSlot is an older revision with no recorded time and no slot.
+	tooOldNoSlot = "no_slot"
+
+	// tooOldSnapshotWindow is a recorded time before the snapshot window of MongoDB.
 	tooOldSnapshotWindow = "snapshot_window"
-	tooOldNoClusterTime  = "no_cluster_time"
+
+	// tooOldNoClusterTime is a watch from a revision with no known cluster time.
+	tooOldNoClusterTime = "no_cluster_time"
 )
 
 // The reasons of the end of a change stream, in the metric watchEnds.
 const (
-	endTooOld       = "too_old"
-	endOpenFailed   = "open_failed"
+	// endTooOld is a watch from a revision with no known cluster time.
+	endTooOld = "too_old"
+
+	// endOpenFailed is a change stream that did not open.
+	endOpenFailed = "open_failed"
+
+	// endClosedCursor is a cursor that the server closed.
 	endClosedCursor = "closed_cursor"
-	endNewCursor    = "new_cursor"
-	endStreamError  = "stream_error"
+
+	// endNewCursor is a change stream that the client started again on a new cursor.
+	endNewCursor = "new_cursor"
+
+	// endStreamError is any other error of the change stream.
+	endStreamError = "stream_error"
 )
 
 // latencyBuckets are the buckets of the durations of the driver, in seconds, from 0.5 ms to 30 s.
@@ -154,6 +172,7 @@ var (
 		StabilityLevel: metrics.ALPHA,
 	}, []string{labelReason})
 
+	// registerMetrics adds the metrics to the registry once.
 	registerMetrics sync.Once
 )
 
@@ -212,9 +231,12 @@ func (d *Driver) observeLockWait(start time.Time) {
 
 // The descriptions of the lag of the change streams.
 var (
+	// watchLagDesc describes the lag of the change streams of a resource.
 	watchLagDesc = metrics.NewDesc("accelerator_health_storage_watch_lag_seconds",
 		"The seconds since the last proof that a change stream of the resource was caught up: an empty read of the "+
 			"stream, or the commit time of its last event.", []string{labelResource}, nil, metrics.ALPHA, "")
+
+	// watchLagKnownDesc describes whether a change stream of a resource proved its lag at least once.
 	watchLagKnownDesc = metrics.NewDesc("accelerator_health_storage_watch_lag_known",
 		"1 when a change stream of the resource proved that it was caught up at least once, else 0.",
 		[]string{labelResource}, nil, metrics.ALPHA, "")
@@ -223,13 +245,14 @@ var (
 // watchLags is the lag of the change streams of each resource of the process.
 var watchLags = &lagCollector{proofs: map[string]time.Time{}}
 
-// lagCollector gives the lag of the change streams of each resource when the registry gathers: the seconds since the
-// last proof that a stream was caught up. Thus the lag grows while a stream or its consumer stops.
+// lagCollector gives the lag of the change streams of each resource when the registry gathers the metrics.
 // NVSentinel: store-client/pkg/client/lagreporter.go: lagReporter
 type lagCollector struct {
 	metrics.BaseStableCollector
 
+	// mu guards proofs.
 	mu sync.Mutex
+
 	// proofs holds the time of the last proof of each resource, or the zero time before the first proof.
 	proofs map[string]time.Time
 }

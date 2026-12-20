@@ -26,8 +26,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/breaker"
 )
 
-// accountToken creates a ServiceAccount in the namespace default, with the ClusterRole role when it is not empty, and
-// returns a token of it.
+// accountToken returns a token of a new ServiceAccount in the namespace default, with the ClusterRole role if any.
 func accountToken(ctx context.Context, role string) string {
 	GinkgoHelper()
 
@@ -56,8 +55,7 @@ func accountToken(ctx context.Context, role string) string {
 	return request.Status.Token
 }
 
-// scrapeSecure reads /metrics of the replica over HTTPS with the token, or with no token for an empty token. The
-// replica has a self-signed certificate. It returns the status code and the body.
+// scrapeSecure reads /metrics of the replica over HTTPS with the token, and returns the status code and the body.
 func (r *replica) scrapeSecure(ctx context.Context, token string) (int, string) {
 	GinkgoHelper()
 
@@ -69,7 +67,6 @@ func (r *replica) scrapeSecure(ctx context.Context, token string) (int, string) 
 		request.Header.Set("Authorization", "Bearer "+token)
 	}
 
-	// The certificate is self-signed: the spec checks the authentication and the authorization, not the certificate.
 	httpClient := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
 
@@ -103,8 +100,7 @@ func (r *replica) scrape(ctx context.Context, g Gomega) string {
 	return string(body)
 }
 
-// sampleOf returns the sum of the samples of the metric name in body whose labels contain each of labels, or -1 when
-// no sample matches.
+// sampleOf returns the sum of the samples of name in body with each of labels, or -1 when no sample matches.
 func sampleOf(body, name string, labels ...string) float64 {
 	sum, found := 0.0, false
 
@@ -135,8 +131,7 @@ func sampleOf(body, name string, labels ...string) float64 {
 	return sum
 }
 
-// The metrics endpoint of a controller is secure by default, as in the scaffold of kubebuilder. Prometheus reads it
-// with the token of its service account, which needs get on the non-resource URL /metrics.
+// The secure metrics endpoint of a controller, which needs a token with the right to get /metrics.
 var _ = Describe("The metrics of a controller", func() {
 	It("need a token with the right to get /metrics, and have the metrics of the controller, of its client and of "+
 		"the Incidents", func(ctx SpecContext) {
@@ -147,7 +142,6 @@ var _ = Describe("The metrics of a controller", func() {
 			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, reader))).To(Succeed())
 		})
 
-		// An Incident with an open failure of a Node that exists stays: the TTL controller reports it.
 		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "metrics-node-" + utilrand.String(6)}}
 		Expect(env.Client.Create(ctx, node)).To(Succeed())
 		DeferCleanup(func(ctx SpecContext) {
@@ -163,7 +157,7 @@ var _ = Describe("The metrics of a controller", func() {
 			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, open))).To(Succeed())
 		})
 
-		r := startReplica("--controller=ttl", "--leader-elect=false", "--metrics-secure=true")
+		r := startReplica("--controllers=ttl", "--leader-elect=false", "--metrics-secure=true")
 		expectDeletedByTTL(ctx, "metrics-gone-node")
 
 		code, _ := r.scrapeSecure(ctx, "")
@@ -195,10 +189,7 @@ var _ = Describe("The metrics of a controller", func() {
 	})
 })
 
-// The quarantine controller runs the code of two packages that the apiserver also uses: the rule sets and the circuit
-// breakers. Such a package registers no metrics, so the controller-manager adds them to the registry of its /metrics.
-// The quarantine section names no rule set, so the stage counts no match of a rule set. The cleanups run in the reverse
-// order: the controller lifts the quarantine of the Incident before the replica stops.
+// The metrics of the quarantine controller, with the metrics of the rule sets and of the circuit breakers.
 var _ = Describe("The metrics of the quarantine controller", func() {
 	It("have the families of the controller, of the stage, of the rule sets and of the circuit breakers",
 		func(ctx SpecContext) {
@@ -218,7 +209,7 @@ var _ = Describe("The metrics of the quarantine controller", func() {
 					Name: breaker.ConfigMapName(policy.Name, "nodes"), Namespace: leaseNamespace}}))).To(Succeed())
 			})
 
-			r := startReplica("--controller=quarantine", "--leader-elect=false",
+			r := startReplica("--controllers=quarantine", "--leader-elect=false",
 				"--leader-elect-resource-namespace="+leaseNamespace)
 
 			node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "metrics-node-" + utilrand.String(6)}}
@@ -261,9 +252,7 @@ var _ = Describe("The metrics of the quarantine controller", func() {
 					g.Expect(sampleOf(body, sample[0], sample[1:]...)).To(BeNumerically(">=", 1), "%v", sample)
 				}
 
-				// The counter of the errors of each rule set starts at 0.
 				g.Expect(sampleOf(body, "accelerator_health_rule_set_errors_total", ruleSet)).To(BeZero())
-				// The bound of 100 nodes is above the size of the fleet, so the size gives the threshold.
 				g.Expect(sampleOf(body, "accelerator_health_quarantine_breaker_threshold_nodes",
 					append(breakerLabels, `bound="fleetSize"`)...)).To(BeNumerically(">=", 1))
 				g.Expect(sampleOf(body, "accelerator_health_quarantine_breaker_utilization", breakerLabels...)).

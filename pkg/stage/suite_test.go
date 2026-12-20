@@ -10,15 +10,16 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
+// TestStage runs the specs of the package on an API server with the CRDs of the chart.
 func TestStage(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Stage Suite")
 }
 
+// env is the API server of the suite.
 var env *testenv.Environment
 
 var _ = BeforeSuite(func() {
-	// The API server of envtest is slower when the suites of other packages run at the same time.
 	SetDefaultEventuallyTimeout(20 * time.Second)
 
 	var err error

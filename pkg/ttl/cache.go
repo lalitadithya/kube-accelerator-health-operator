@@ -1,8 +1,5 @@
 package ttl
 
-// This file says what the cache of the TTL controller keeps. The cache of production and the caches of the specs get
-// the same options from CacheOptions.
-
 import (
 	"fmt"
 
@@ -15,8 +12,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// CacheOptions returns the options of the cache of the manager of the controller. The cache keeps only what the
-// controller reads (see cachedIncident and TransformNode), and no managed fields.
+// CacheOptions returns the options of the cache of the manager of the TTL controller.
 func CacheOptions() cache.Options {
 	return cache.Options{
 		DefaultTransform: cache.TransformStripManagedFields(),
@@ -27,11 +23,7 @@ func CacheOptions() cache.Options {
 	}
 }
 
-// cachedIncident returns the part of incident that the controller reads. Each cache keeps the part of
-// stage.CachedIncident. Rule 2 also reads the node UID of the spec, rule 3 the status of each failure, and rule 4 the
-// creation time. The collector of the state of the Incidents also reads the type and the time of each failure. The
-// cache drops the labels, the annotations, the finalizers, the other fields of the failures, and the sections of the
-// status.
+// cachedIncident returns the part of incident that the rules and the collector of the state of the Incidents read.
 func cachedIncident(incident *v1alpha1.Incident) *v1alpha1.Incident {
 	kept := stage.CachedIncident(incident)
 	kept.CreationTimestamp = incident.CreationTimestamp
@@ -45,9 +37,7 @@ func cachedIncident(incident *v1alpha1.Incident) *v1alpha1.Incident {
 	return kept
 }
 
-// TransformNode is the transform of the Nodes in the cache of the controller. The cache holds only the metadata of the
-// Nodes, and the controller reads only the name and the UID. The transform keeps them with the resourceVersion, and it
-// drops the labels, the annotations and the other metadata. A Node with its spec and status keeps the same fields.
+// TransformNode keeps the name, the UID and the resourceVersion of a Node, or of the metadata of a Node.
 func TransformNode(obj any) (any, error) {
 	switch node := obj.(type) {
 	case *metav1.PartialObjectMetadata:

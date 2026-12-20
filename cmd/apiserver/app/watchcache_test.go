@@ -15,7 +15,6 @@ import (
 )
 
 var _ = Describe("The Incidents of the apiserver, through the watch cache", func() {
-	// client-go asks for a streamed list in place of a list, and lists only when the apiserver refuses it.
 	It("serves a streamed list: an ADDED event for each Incident, then a BOOKMARK with the annotation "+
 		"k8s.io/initial-events-end", func(ctx SpecContext) {
 		c := incidentsClient(incidentsAdmin)

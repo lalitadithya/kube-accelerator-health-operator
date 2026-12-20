@@ -15,9 +15,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/conformance"
 )
 
-// TestRobustness runs the robustness tests of the storage layer on a MongoDB replica set of three containers. It also
-// runs the specs of the checks of a history. The robustness tests have the Ginkgo label robustness: "make
-// robustness" runs them, and "make test" leaves them out. The specs of the checks need no MongoDB.
+// TestRobustness runs the robustness tests of the storage layer, and the specs of the checks of a history.
 func TestRobustness(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "API Server Storage Robustness Suite")
@@ -25,10 +23,14 @@ func TestRobustness(t *testing.T) {
 
 // The example types of k8s.io/apiserver, as in the conformance tests.
 var (
+	// scheme holds the example types.
 	scheme = runtime.NewScheme()
-	codec  = serializer.NewCodecFactory(scheme).LegacyCodec(examplev1.SchemeGroupVersion)
+
+	// codec encodes the example types in the version v1.
+	codec = serializer.NewCodecFactory(scheme).LegacyCodec(examplev1.SchemeGroupVersion)
 )
 
+// init adds the example types to the scheme.
 func init() {
 	metav1.AddToGroupVersion(scheme, metav1.SchemeGroupVersion)
 	utilruntime.Must(example.AddToScheme(scheme))

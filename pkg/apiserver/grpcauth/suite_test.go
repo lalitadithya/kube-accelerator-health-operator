@@ -10,8 +10,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
-// TestGRPCAuth runs the specs of the authentication of the incident gRPC API. The TokenReviews and the TokenRequests
-// go to the API server of envtest, with real tokens of pods on nodes.
+// TestGRPCAuth runs the specs of the authentication and of the authorization of the incident gRPC API.
 func TestGRPCAuth(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "API Server gRPC Authentication Suite")

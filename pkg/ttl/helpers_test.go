@@ -70,9 +70,7 @@ func deleteNode(ctx context.Context, name string) {
 	Expect(apierrors.IsNotFound(env.Client.Get(ctx, client.ObjectKey{Name: name}, &corev1.Node{}))).To(BeTrue())
 }
 
-// createIncident creates the Incident of the node named name with the UID of the Node and the failures, as the incident
-// service does. An empty nodeUID is an Incident that another writer created with no UID. The cleanup removes the
-// finalizers of the Incident and deletes it.
+// createIncident creates the Incident named name with nodeUID and entries, and deletes it after the spec.
 func createIncident(ctx context.Context, name string, nodeUID types.UID,
 	entries ...v1alpha1.IncidentEntry) *v1alpha1.Incident {
 	GinkgoHelper()
@@ -99,8 +97,7 @@ func removeFinalizers(ctx context.Context, name string) {
 		client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))))).To(Succeed())
 }
 
-// markDeleted deletes the Incident named name while the finalizer of the quarantine stage keeps it, as for a
-// quarantine that holds. The cleanup of the Incident removes the finalizer.
+// markDeleted deletes the Incident named name while the finalizer of the quarantine stage keeps it.
 func markDeleted(ctx context.Context, name string) {
 	GinkgoHelper()
 
@@ -120,8 +117,7 @@ func setFailures(ctx context.Context, name string, entries ...v1alpha1.IncidentE
 	Expect(env.Client.Update(ctx, incident)).To(Succeed())
 }
 
-// recordQuarantine records the condition Quarantined of the Incident named name with status and reason, as the
-// quarantine stage does.
+// recordQuarantine records the condition Quarantined of the Incident named name, as the quarantine stage does.
 func recordQuarantine(ctx context.Context, name string, status metav1.ConditionStatus, reason string) {
 	GinkgoHelper()
 
@@ -167,8 +163,7 @@ func clockAt(ctx context.Context, name string, age time.Duration) *testingclock.
 	return testingclock.NewFakePassiveClock(getIncident(ctx, name).CreationTimestamp.Add(age))
 }
 
-// newReconciler returns the reconciler of the TTL controller, wired as the controller-manager wires it: it reads and
-// deletes with c, which reads a cache, and confirms a gone Node with reads from the API server. clk gives the time.
+// newReconciler returns a Reconciler as the controller-manager makes it, with the cache client c and the clock clk.
 func newReconciler(c client.Client, clk *testingclock.FakePassiveClock) *Reconciler {
 	return NewReconciler(c, env.Client, testTTL, clk)
 }
@@ -180,8 +175,8 @@ func synced(ctx context.Context, reader client.Reader, name string) {
 	Eventually(func(g Gomega) {
 		g.Expect(versionOf(ctx, g, reader, name, &v1alpha1.Incident{})).
 			To(Equal(versionOf(ctx, g, env.Client, name, &v1alpha1.Incident{})))
-		g.Expect(versionOf(ctx, g, reader, name, nodeMetadata())).
-			To(Equal(versionOf(ctx, g, env.Client, name, nodeMetadata())))
+		g.Expect(versionOf(ctx, g, reader, name, &corev1.Node{})).
+			To(Equal(versionOf(ctx, g, env.Client, name, &corev1.Node{})))
 	}).Should(Succeed())
 }
 
@@ -197,14 +192,6 @@ func versionOf(ctx context.Context, g Gomega, reader client.Reader, name string,
 	return string(obj.GetUID()) + "/" + obj.GetResourceVersion()
 }
 
-// nodeMetadata returns an empty object for a read of the metadata of a Node.
-func nodeMetadata() *metav1.PartialObjectMetadata {
-	node := &metav1.PartialObjectMetadata{}
-	node.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Node"))
-
-	return node
-}
-
 // pass runs one pass of r for the Incident named name, after the cache of the suite has the objects of the API server.
 func pass(ctx context.Context, r *Reconciler, name string) reconcile.Result {
 	GinkgoHelper()
@@ -217,9 +204,7 @@ func pass(ctx context.Context, r *Reconciler, name string) reconcile.Result {
 	return result
 }
 
-// frozenCache returns a cache that has the Incident and the Node named name as the API server has them now, and then
-// stops. It lags behind each later change, as a cache does before it gets an event. A stopped cache still serves its
-// objects.
+// frozenCache returns a stopped cache that still serves the Incident and the Node named name as they are now.
 func frozenCache(ctx context.Context, name string) cache.Cache {
 	GinkgoHelper()
 

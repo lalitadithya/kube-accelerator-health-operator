@@ -19,6 +19,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
+// TestEvaluator runs the specs of the drain evaluator.
 func TestEvaluator(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Drainer Evaluator Suite")
@@ -51,8 +52,7 @@ func uniqueName(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, names.Add(1))
 }
 
-// createPolicy creates a PipelinePolicy with rules, and deletes it at the end of the spec. Load reads every
-// PipelinePolicy, so each spec deletes its own before the next spec loads.
+// createPolicy creates a PipelinePolicy with rules, and deletes it at the end of the spec.
 func createPolicy(ctx context.Context, rules ...v1alpha1.PipelineRule) *v1alpha1.PipelinePolicy {
 	policy := &v1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: uniqueName("policy")},
@@ -66,8 +66,7 @@ func createPolicy(ctx context.Context, rules ...v1alpha1.PipelineRule) *v1alpha1
 	return policy
 }
 
-// loadPolicies reads the PipelinePolicies of the API server, and compiles their drain sections, as the drainer does
-// when it starts.
+// loadPolicies loads the PipelinePolicies, and compiles their drain sections, as the drainer does at startup.
 func loadPolicies(ctx context.Context) (*pipelinepolicy.Policies, *Sections) {
 	policies, err := pipelinepolicy.Load(ctx, env.Client)
 	Expect(err).NotTo(HaveOccurred())
@@ -94,8 +93,7 @@ func drainRule(name string, match v1alpha1.Match, podPolicies ...v1alpha1.PodPol
 		Drain: &v1alpha1.DrainSection{Enabled: true, Policies: podPolicies}}
 }
 
-// stopRule returns a rule named name with match, and a drain section that turns the drain off. It is the stop rule set
-// of NVSentinel.
+// stopRule returns a rule named name with match, and a drain section that turns the drain off.
 func stopRule(name string, match v1alpha1.Match) v1alpha1.PipelineRule {
 	return v1alpha1.PipelineRule{Name: name, Match: match, Drain: &v1alpha1.DrainSection{Enabled: false}}
 }
@@ -110,8 +108,7 @@ func withPriority(rule v1alpha1.PipelineRule, priority int32) v1alpha1.PipelineR
 // evict is a pod policy that evicts every pod.
 var evict = v1alpha1.PodPolicy{Mode: v1alpha1.DrainModeEvict}
 
-// failures returns one open failure of each type, as the drainer gives the open failures of an Incident to
-// EvaluateFault.
+// failures returns one open failure of each type, as the open failures of an Incident.
 func failures(types ...v1alpha1.IncidentType) []*v1alpha1.IncidentEntry {
 	entries := make([]*v1alpha1.IncidentEntry, 0, len(types))
 	for _, failureType := range types {
@@ -121,8 +118,7 @@ func failures(types ...v1alpha1.IncidentType) []*v1alpha1.IncidentEntry {
 	return entries
 }
 
-// createNamespace creates a namespace with a unique name. envtest runs no namespace controller, so the namespace and
-// its objects stay after the spec; their names are unique, so no other spec reads them.
+// createNamespace creates a namespace with a unique name, which stays after the spec.
 func createNamespace(ctx context.Context) string {
 	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: uniqueName("ns")}}
 	Expect(env.Client.Create(ctx, namespace)).To(Succeed())

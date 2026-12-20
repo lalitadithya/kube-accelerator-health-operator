@@ -26,22 +26,22 @@ func jsonLines(g Gomega, output []byte) []map[string]any {
 	return lines
 }
 
-// The chart writes JSON logs. Each line names the module and the version, as in NVSentinel. Only the start line has
-// the commit, and a line of a pass has the keys of controller-runtime.
-var _ = Describe("The logs of a controller", func() {
-	It("are JSON lines with the module and the version, with --logging-format=json", func(ctx SpecContext) {
-		r := startReplica("--controller=ttl", "--leader-elect=false", "--logging-format=json", "--v=2")
-		expectDeletedByTTL(ctx, "logs-gone-node")
+// The JSON logs of the controller-manager, as the chart writes them.
+var _ = Describe("The logs of the controller-manager", func() {
+	It("are JSON lines with the version, and the module of each controller, with --logging-format=json",
+		func(ctx SpecContext) {
+			r := startReplica("--controllers=ttl", "--leader-elect=false", "--logging-format=json", "--v=2")
+			expectDeletedByTTL(ctx, "logs-gone-node")
 
-		Eventually(func(g Gomega) {
-			lines := jsonLines(g, r.session.Err.Contents())
+			Eventually(func(g Gomega) {
+				lines := jsonLines(g, r.session.Err.Contents())
 
-			g.Expect(lines).To(HaveEach(And(HaveKeyWithValue("module", "ttl"),
-				HaveKeyWithValue("version", testVersion))))
-			g.Expect(lines).To(ContainElement(And(HaveKeyWithValue("msg", "Starting ttl"),
-				HaveKeyWithValue("commit", testCommit))))
-			g.Expect(lines).To(ContainElement(And(HaveKeyWithValue("msg", "Deleted the Incident"),
-				HaveKeyWithValue("controller", "incident-ttl"), HaveKey("reconcileID"))))
-		}).Should(Succeed())
-	})
+				g.Expect(lines).To(HaveEach(HaveKeyWithValue("version", testVersion)))
+				g.Expect(lines).To(ContainElement(And(HaveKeyWithValue("msg", "Starting controller-manager"),
+					HaveKeyWithValue("module", "controller-manager"), HaveKeyWithValue("commit", testCommit))))
+				g.Expect(lines).To(ContainElement(And(HaveKeyWithValue("msg", "Deleted the Incident"),
+					HaveKeyWithValue("module", "ttl"), HaveKeyWithValue("controller", "incident-ttl"),
+					HaveKey("reconcileID"))))
+			}).Should(Succeed())
+		})
 })

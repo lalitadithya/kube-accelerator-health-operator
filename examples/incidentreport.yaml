@@ -1,10 +1,8 @@
-# An IncidentReport, as the incident service of the apiserver creates it with the history on: a report of a failure of the node gpu-node-17. The name is the first 12 characters of the hash of the spec, and the annotation holds the full hash.
+# An IncidentReport, as the incident service of the apiserver creates it with the history on: a report of a failure of the node gpu-node-17. The name is a UUID.
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
 kind: IncidentReport
 metadata:
-  name: 97f26de304d5
-  annotations:
-    api.accelerator-health.node.x-k8s.io/hash: 97f26de304d56aab7e1808f55583ba9817119430fee48c2dc802cbad67bf5008
+  name: 6b0e7d3c-1f42-4a8e-9c55-2d71f0a3b9e4
 spec:
   impact:
     scope: NODE

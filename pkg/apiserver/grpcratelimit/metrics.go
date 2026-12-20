@@ -1,9 +1,5 @@
 package grpcratelimit
 
-// This file is the metrics of the rate limits, on /metrics of the apiserver. Both limits answer ResourceExhausted, so
-// each limit counts its own refusals. The buckets grow with the nodes and the impacts of the fleet, so a gauge shows
-// their number.
-
 import (
 	"sync"
 
@@ -13,7 +9,9 @@ import (
 
 // The limits, in the labels of the metrics.
 const (
-	limitPrimary   = "primary"
+	// limitPrimary is the label of the primary limits.
+	limitPrimary = "primary"
+	// limitSecondary is the label of the secondary limits.
 	limitSecondary = "secondary"
 )
 
@@ -28,8 +26,7 @@ var (
 		StabilityLevel: metrics.ALPHA,
 	}, []string{"limit", "tier"})
 
-	// bucketCount is the number of the token buckets in memory, by limit and tier: one bucket for each node or impact
-	// with a recent request.
+	// bucketCount is the number of the token buckets in memory, by limit and tier.
 	bucketCount = metrics.NewGaugeVec(&metrics.GaugeOpts{
 		Namespace: "accelerator_health",
 		Subsystem: "grpc",
@@ -39,6 +36,7 @@ var (
 		StabilityLevel: metrics.ALPHA,
 	}, []string{"limit", "tier"})
 
+	// registerMetrics registers the metrics once.
 	registerMetrics sync.Once
 )
 

@@ -1,43 +1,3 @@
-// Command health-check-client is a health check for the development
-// environment. A DaemonSet runs it on each worker node. It watches an
-// annotation of its node, and reports the incident in the annotation to the
-// incident gRPC API of the apiserver after each change.
-//
-// The annotation holds one `Incident` message of the IncidentServiceV1 API, as
-// JSON. This example reports a node fault:
-//
-//	kubectl annotate node accelerator-health-worker --overwrite health-check-client/incident='{
-//	  "reason": "DeviceFellOffBus", "status": "CRITICAL",
-//	  "recoveryLadder": [{"scope": "NODE", "suggestedAction": "REBOOT"}]}'
-//
-// The client checks the certificate of the apiserver with --ca-file, and sends
-// the token of --token-file with each report: the token of its pod for the
-// audience of the apiserver, from a projected volume. Its pod runs on the node
-// that it reports for, as the apiserver requires of a caller that is not
-// privileged.
-//
-// When the incident has no agent, the client sets the agent
-// health-check-client. When the incident has no impact, the client reports a
-// fault of the node: the impact has the component kind node, and the node name
-// as identifier and as node. The impact of a device fault names the device and
-// the node that has it:
-//
-//	kubectl annotate node accelerator-health-worker2 --overwrite health-check-client/incident='{
-//	  "reason": "GpuDoubleBitEccError", "status": "CRITICAL",
-//	  "impact": {"scope": "DEVICE", "componentKind": "GPU", "id": "gpu-1a2b", "node": "accelerator-health-worker2"},
-//	  "recoveryLadder": [{"scope": "DEVICE", "suggestedAction": "COMPONENT_RESET"}]}'
-//
-// The apiserver does not process an incident with the status INFO, or with
-// the dry-run flag: with the history on, it keeps only its report.
-//
-//	kubectl annotate node accelerator-health-worker --overwrite health-check-client/incident='{
-//	  "reason": "GpuTemperatureHigh", "status": "INFO"}'
-//	kubectl annotate node accelerator-health-worker --overwrite health-check-client/incident='{
-//	  "reason": "DeviceFellOffBus", "status": "CRITICAL", "dryRun": true,
-//	  "recoveryLadder": [{"scope": "NODE", "suggestedAction": "REBOOT"}]}'
-//
-// The apiserver refuses a CRITICAL or WARNING incident with no recovery step
-// that has an action. Report an incident that needs no remediation as INFO.
 package main
 
 import (
@@ -67,21 +27,23 @@ import (
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 )
 
+// agent is the agent of an incident that names no agent.
 const agent = "health-check-client"
 
+// main watches the annotation of the node, and reports each new incident in it to the apiserver.
 func main() {
 	klog.InitFlags(nil)
 
 	nodeName := flag.String("node-name", os.Getenv("NODE_NAME"),
-		"The node of the annotation. The default is $NODE_NAME.")
+		"Set the node of the annotation.")
 	annotation := flag.String("annotation", "health-check-client/incident",
-		"The node annotation that holds the incident, as JSON.")
+		"Set the node annotation that holds the incident, as JSON.")
 	address := flag.String("address", "apiserver.kube-accelerator-health-operator.svc:50051",
-		"The address of the incident gRPC API of the apiserver.")
+		"Set the address of the incident gRPC API of the apiserver.")
 	caFile := flag.String("ca-file", "/var/run/incident-service/ca.crt",
-		"The CA bundle that checks the certificate of the apiserver.")
+		"Set the CA bundle that checks the certificate of the apiserver.")
 	tokenFile := flag.String("token-file", "/var/run/incident-service/token",
-		"The file of the token of the pod for the audience of the apiserver. The kubelet renews it.")
+		"Set the file of the pod token for the audience of the apiserver.")
 
 	flag.Parse()
 
@@ -117,8 +79,6 @@ func main() {
 		incidents:  incidentv1.NewIncidentServiceV1Client(conn),
 	}
 
-	// The informer watches only this node. Its resync calls the handler again
-	// every 30 seconds, so the client sends a failed report again.
 	factory := informers.NewSharedInformerFactoryWithOptions(kubernetes.NewForConfigOrDie(config), 30*time.Second,
 		informers.WithTweakListOptions(func(options *metav1.ListOptions) {
 			options.FieldSelector = fields.OneTermEqualSelector("metadata.name", *nodeName).String()
@@ -139,8 +99,7 @@ func main() {
 	factory.Shutdown()
 }
 
-// transportCredentials returns the TLS credentials that check the certificate of the apiserver with the CA bundle of
-// the file. The name of the server is the host of the address: a DNS name of the certificate.
+// transportCredentials returns the TLS credentials that check the certificate of the apiserver with the CA bundle.
 func transportCredentials(caFile string) (credentials.TransportCredentials, error) {
 	bundle, err := os.ReadFile(caFile)
 	if err != nil {
@@ -155,8 +114,7 @@ func transportCredentials(caFile string) (credentials.TransportCredentials, erro
 	return credentials.NewTLS(&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}), nil
 }
 
-// tokenFromFile is the token of a file, as gRPC credentials of each call. It reads the file at each call, because the
-// kubelet renews the token of a projected volume.
+// tokenFromFile is the token in a file, as gRPC credentials that read the file again at each call.
 type tokenFromFile string
 
 // GetRequestMetadata returns the authorization header of the token.
@@ -174,18 +132,20 @@ func (tokenFromFile) RequireTransportSecurity() bool {
 	return true
 }
 
-// reporter reports the incident annotation of a node to the incident gRPC API.
-// The informer calls it from one goroutine, so it needs no lock.
+// reporter reports the incident annotation of a node to the incident gRPC API, from the one goroutine of the informer.
 type reporter struct {
-	node       string
+	// node is the name of the node.
+	node string
+	// annotation is the key of the annotation that holds the incident.
 	annotation string
-	incidents  incidentv1.IncidentServiceV1Client
+	// incidents is the client of the incident gRPC API.
+	incidents incidentv1.IncidentServiceV1Client
 
-	// reported is the last annotation value that the client reported, or that
-	// holds no incident. The client handles each value once.
+	// reported is the last annotation value that the client reported, or that holds no incident.
 	reported string
 }
 
+// report reports the incident in the annotation of the node obj, once for each value of the annotation.
 func (r *reporter) report(ctx context.Context, obj any) {
 	node, ok := obj.(*corev1.Node)
 	if !ok {
@@ -194,8 +154,6 @@ func (r *reporter) report(ctx context.Context, obj any) {
 
 	value := node.Annotations[r.annotation]
 	if value == "" {
-		// The annotation is gone. When the same value comes back, the client
-		// reports it again.
 		r.reported = ""
 		return
 	}

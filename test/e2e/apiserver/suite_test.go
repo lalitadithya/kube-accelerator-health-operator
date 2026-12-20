@@ -1,8 +1,5 @@
 //go:build e2e
 
-// Package apiserver holds the end-to-end tests of the IncidentReports of the mode: in the MongoDB mode, the API of the
-// apiserver reaches the clients through the kube-apiserver, as an aggregated API; in the CRD mode, the reports are
-// custom resources. The specs need no policy and no KWOK node.
 package apiserver
 
 import (
@@ -22,6 +19,7 @@ var (
 	reports *reportsClient
 )
 
+// TestAPIServer runs the end-to-end specs of the apiserver.
 func TestAPIServer(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "API server end-to-end suite")
@@ -39,8 +37,6 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	Expect(err).NotTo(HaveOccurred(), "the Deployment %s/%s of the chart: start the environment with \"make e2e-env\"",
 		framework.Namespace, apiserverDeployment)
 
-	// In the MongoDB mode, the client of the reports discovers the API group of the apiserver when the kube-apiserver
-	// serves it.
 	if f.IncidentsFromAPIServer {
 		Expect(f.WaitForAPIService(ctx)).To(Succeed())
 	}

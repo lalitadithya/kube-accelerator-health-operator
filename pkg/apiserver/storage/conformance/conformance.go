@@ -1,7 +1,3 @@
-// Package conformance holds the specs that each driver of the storage layer mvcc runs. They are the conformance tests
-// of the storage.Interface of k8s.io/apiserver that the narrow contract of the layer covers. They also include the
-// traps of a storage on a database. A driver suite calls Describe in a container of Ginkgo, with a function that
-// returns a new driver.
 package conformance
 
 import (
@@ -45,11 +41,17 @@ var pods = schema.GroupResource{Resource: "pods"}
 
 // The scheme of the tests: the example types of k8s.io/apiserver, as the tests of etcd3 have them.
 var (
+	// scheme holds the example types.
 	scheme = runtime.NewScheme()
+
+	// codecs are the codecs of the scheme.
 	codecs = serializer.NewCodecFactory(scheme)
-	codec  = codecs.LegacyCodec(examplev1.SchemeGroupVersion)
+
+	// codec encodes the example types in the version v1.
+	codec = codecs.LegacyCodec(examplev1.SchemeGroupVersion)
 )
 
+// init adds the example types to the scheme.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store_test.go: init
 func init() {
 	metav1.AddToGroupVersion(scheme, metav1.SchemeGroupVersion)
@@ -59,29 +61,23 @@ func init() {
 
 // Options are the options of the specs of a driver.
 type Options struct {
-	// Suite returns the *testing.T of the suite. The conformance tests need a *testing.T, so each spec runs its test as
-	// a subtest of it.
+	// Suite returns the *testing.T of the suite, which runs the test of each spec as a subtest.
 	Suite func() *testing.T
 
-	// Name is the name of the subtests of the driver, such as file or cacher. A suite with two kinds of drivers
-	// gives each a name.
+	// Name is the name of the subtests of the driver, such as cacher, in a suite with more than one kind of driver.
 	Name string
 
 	// NewDriver returns a new, empty driver for one spec. It closes the driver at the end of the test.
 	NewDriver func(t T) mvcc.Driver
 
-	// Cacher runs the conformance tests through the watch cache of k8s.io/apiserver over the store, as the tests of
-	// the cacher do. Then the tests of the store and the traps do not run.
+	// Cacher runs only the conformance tests through the watch cache, as the tests of the cacher do.
 	Cacher bool
 
-	// StoreFeatures runs the tests through the watch cache with the feature checker of the apiserver: see
-	// UseStoreFeatures. The cache then serves the consistent reads and the streamed lists, and the tests of the
-	// streamed lists run too. It needs Cacher.
+	// StoreFeatures adds the feature checker of the apiserver to Cacher, so that the tests of streamed lists run too.
 	StoreFeatures bool
 }
 
-// Describe adds the specs of a driver to the container of the caller. They are the conformance tests and the traps,
-// or the conformance tests through the watch cache.
+// Describe adds the specs of a driver to the container of the caller.
 func Describe(options Options) {
 	if options.Cacher {
 		describeCacher(options)
@@ -95,17 +91,31 @@ func Describe(options Options) {
 
 // T is the part of testing.TB that the specs use. A *testing.T and GinkgoT have it.
 type T interface {
+	// Helper marks the caller as a helper of the test.
 	Helper()
+
+	// Cleanup runs fn at the end of the test.
 	Cleanup(fn func())
+
+	// TempDir returns a new temporary folder of the test.
 	TempDir() string
+
+	// Fatalf logs the message, and stops the test.
 	Fatalf(format string, args ...any)
 }
 
 // env is the storage of one test: a Store over a new driver, with the counters and the hook of the tests.
 type env struct {
-	store   *mvcc.Store
-	driver  *countingDriver
-	codec   *countingCodec
+	// store is the store of the test.
+	store *mvcc.Store
+
+	// driver is the driver of the store, with its counter and its hook.
+	driver *countingDriver
+
+	// codec is the codec of the store, with its counter.
+	codec *countingCodec
+
+	// options are the options of the specs of the driver.
 	options Options
 }
 
@@ -131,19 +141,24 @@ func newEnv(t T, options Options) *env {
 // rangeHook runs after a range of the driver, with the entries of the range. Its error is the error of the range.
 type rangeHook func(ctx context.Context, entries []mvcc.Entry) error
 
-// countingDriver counts the reads of ranges, for the tests of the pages of a list. A test can also set a hook that
-// runs after each range, before the store decodes the entries. The compaction of RunTestList sets a floor: the driver
-// then refuses a range at an older revision.
+// countingDriver is a driver that counts its ranges, and runs a hook after each range, before the store decodes it.
 type countingDriver struct {
 	mvcc.Driver
 
+	// ranges counts the ranges of the driver.
 	ranges atomic.Uint64
-	floor  atomic.Int64
 
-	mu   sync.Mutex
+	// floor is the oldest revision that a range can read, after the compaction of RunTestList.
+	floor atomic.Int64
+
+	// mu guards hook.
+	mu sync.Mutex
+
+	// hook runs after each range, or is nil.
 	hook rangeHook
 }
 
+// Range implements mvcc.Driver, with the count, the floor and the hook.
 func (d *countingDriver) Range(ctx context.Context, request mvcc.RangeRequest) (*mvcc.RangeResponse, error) {
 	d.ranges.Add(1)
 
@@ -183,16 +198,18 @@ func (d *countingDriver) setHook(hook rangeHook) func() {
 	}
 }
 
-// countingCodec counts the objects that the store decodes while a list of listStore runs. etcd3 reads its transformer
-// once for each object of a list that it reads. The store has no transformer, and decodes each such object once. A
-// count of the entries of the ranges is larger when a list gets its limit before the end of a page.
+// countingCodec counts the objects that the store decodes while a list of listStore runs.
 type countingCodec struct {
 	runtime.Codec
 
+	// listing tells that a list of listStore runs.
 	listing atomic.Bool
+
+	// decodes counts the decodes of the lists.
 	decodes atomic.Uint64
 }
 
+// Decode implements runtime.Decoder, and counts the decodes of a list.
 func (c *countingCodec) Decode(data []byte, defaults *schema.GroupVersionKind, into runtime.Object) (runtime.Object,
 	*schema.GroupVersionKind, error) {
 	if c.listing.Load() {
@@ -206,6 +223,7 @@ func (c *countingCodec) Decode(data []byte, defaults *schema.GroupVersionKind, i
 type listStore struct {
 	storage.Interface
 
+	// codec counts the decodes of the lists.
 	codec *countingCodec
 }
 
@@ -222,18 +240,16 @@ func (e *env) listing() listStore {
 	return listStore{Interface: e.store, codec: e.codec}
 }
 
-// transformerStore is the store of an env, for the tests that change its transformer. The store has no transformer.
-// Thus the driver runs the reads of the transformer of a test on the entries of each range. A test can then still write
-// during a list.
+// transformerStore is the store of an env, for the tests that change its transformer.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store_test.go: storeWithPrefixTransformer
 type transformerStore struct {
 	storage.Interface
 
+	// driver runs the transformer of a test on the entries of each range.
 	driver *countingDriver
 }
 
-// UpdatePrefixTransformer implements storagetesting.InterfaceWithPrefixTransformer. The modifier gets a transformer
-// with no prefix: it keeps the values as they are, as the store does.
+// UpdatePrefixTransformer implements storagetesting.InterfaceWithPrefixTransformer, from a transformer with no prefix.
 func (s transformerStore) UpdatePrefixTransformer(modifier storagetesting.PrefixTransformerModifier) func() {
 	transformer := modifier(storagetesting.NewPrefixTransformer(nil, false))
 
@@ -254,8 +270,7 @@ func (e *env) withTransformer() transformerStore {
 	return transformerStore{Interface: e.store, driver: e.driver}
 }
 
-// keyValidation returns a KeyValidation that reads the stored value of a key from the driver: the output of the codec.
-// It decodes, and has no resourceVersion and no selfLink.
+// keyValidation returns a KeyValidation: the stored value of a key decodes, with no resourceVersion and no selfLink.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store_test.go: checkStorageInvariants
 func (e *env) keyValidation() storagetesting.KeyValidation {
 	return func(ctx context.Context, t *testing.T, key string) {
@@ -290,9 +305,7 @@ func (e *env) keyValidation() storagetesting.KeyValidation {
 	}
 }
 
-// increaseRV returns an IncreaseRVFunc. Each call creates a new key outside the prefix of the Pods. Thus the
-// revision grows by one, and no list of the tests changes, as in the tests of etcd3. A create also works on a driver
-// that creates only.
+// increaseRV returns an IncreaseRVFunc that creates a new key outside the prefix of the Pods, as the tests of etcd3 do.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store_test.go: increaseRVFunc
 func (e *env) increaseRV(name string) storagetesting.IncreaseRVFunc {
 	var calls atomic.Int64
@@ -309,9 +322,7 @@ func (e *env) increaseRV(name string) storagetesting.IncreaseRVFunc {
 	}
 }
 
-// compaction returns the Compaction of RunTestList. As the compaction of etcd3, it adds one revision: a key outside the
-// prefix of the Pods. Then the driver refuses each range before the revision of the compaction with mvcc.ErrTooOld, as
-// MongoDB does after its snapshot window.
+// compaction returns the Compaction of RunTestList: one more revision, and a floor that refuses the older ranges.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store_test.go: compactStorage
 func (e *env) compaction() storagetesting.Compaction {
 	increase := e.increaseRV("compact")
@@ -327,9 +338,7 @@ func (e *env) compaction() storagetesting.Compaction {
 	}
 }
 
-// callsValidation returns a CallsValidation that counts the objects that the lists of listStore decode, and the pages
-// that they read from the driver. A list doubles its page until it has the limit. Thus a list of n objects with a page
-// of p reads about log2(n/p) pages.
+// callsValidation returns a CallsValidation that checks the decodes and the ranges of the lists of listStore.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store_test.go: checkStorageCallsInvariants
 func (e *env) callsValidation() storagetesting.CallsValidation {
 	return func(t *testing.T, pageSize, estimatedProcessedObjects uint64) {
@@ -358,11 +367,11 @@ type entry struct {
 	// name is the name of the function of the test.
 	name string
 
+	// run runs the test against the env.
 	run func(ctx context.Context, t *testing.T, e *env)
 }
 
-// checkSkip fails the spec of a conformance test that skipped, unless its entry gives the reason of the skip. Then it
-// reports the skip. t.Run reports a skipped test as passed, so a new skip of k8s.io/apiserver would pass with no check.
+// checkSkip fails the spec of a conformance test that skipped, unless its entry gives the reason, which it reports.
 func checkSkip(name string, skipped bool, reason string) {
 	ginkgo.GinkgoHelper()
 
@@ -374,9 +383,7 @@ func checkSkip(name string, skipped bool, reason string) {
 	}
 }
 
-// describeConformance adds a table: each entry runs one conformance test against a new store, with the arguments that
-// the tests of etcd3 give it. The entry runs the test as a subtest of the suite, and fails when the subtest fails: the
-// log of the subtest tells why.
+// describeConformance adds a table: each entry runs one conformance test against a new store, as a subtest.
 func describeConformance(options Options) {
 	var tableEntries []ginkgo.TableEntry
 

@@ -1,12 +1,9 @@
-# The development environment. Tilt builds the images with their Dockerfiles.
-# It deploys the chart in deploy/, the health check client in test/, and the
-# example DRA driver of Kubernetes to the kind cluster of .ctlptl.yaml. Start
-# it with "make dev-env".
+# The development environment: Tilt deploys the chart, the health check client and the example DRA driver of
+# Kubernetes to the kind cluster of .ctlptl.yaml. Start it with "make dev-env".
 
 load('ext://helm_resource', 'helm_resource')
 
-# Tilt deploys only to the cluster of .ctlptl.yaml, whatever the current
-# context is.
+# Tilt deploys only to the cluster of .ctlptl.yaml, whatever the current context is.
 cluster = 'kind-accelerator-health'
 if k8s_context() != cluster:
     fail('The current Kubernetes context is %s, not %s. Run "make cluster-create" to create %s and switch to it.'
@@ -23,10 +20,7 @@ metadata:
 
 k8s_resource(new_name='namespace', objects=['%s:namespace' % namespace])
 
-# The example DRA driver of Kubernetes (kubernetes-sigs/dra-example-driver). Its
-# kubelet plugin publishes simulated GPUs on each worker node, in ResourceSlices
-# of the driver gpu.example.com. Its chart creates the DeviceClass
-# gpu.example.com, which the pods of the example workloads request.
+# The example DRA driver of Kubernetes: it publishes simulated GPUs of the driver gpu.example.com on each worker node.
 helm_resource(
     'dra-example-driver',
     chart='oci://registry.k8s.io/dra-example-driver/charts/dra-example-driver',
@@ -37,10 +31,7 @@ helm_resource(
     ],
 )
 
-# build_value returns the value of the environment variable name when it is
-# set. Else it returns the output of the git command. A source tree with no
-# .git, such as a git archive, needs the variable. When neither gives a value,
-# Tilt stops with an error: an image gets no default version or commit.
+# build_value returns the environment variable name when it is set, else the output of the git command, else it fails.
 def build_value(name, command):
     value = os.getenv(name, '')
     if value:
@@ -51,13 +42,7 @@ def build_value(name, command):
              % (name, command))
     return value
 
-# The image of a release has the apiserver and the controller-manager, which
-# runs each controller. Tilt builds it with the Dockerfile at the root of the
-# repository. Tilt pushes the image to the registry of the cluster, and sets it
-# as the image of the chart. The build arguments give the version, the git
-# commit and the build date to the start line of each log. The environment
-# variables VERSION and GIT_COMMIT set the version and the commit, else git
-# gives them (see build_value).
+# The image of the apiserver and the controller-manager, with the version, the commit and the build date of the logs.
 docker_build(
     'kube-accelerator-health-operator',
     '.',
@@ -69,37 +54,23 @@ docker_build(
     },
 )
 
-# INCIDENTS_STORAGE selects where the Incidents and the IncidentReports live:
-# crd (custom resources of the kube-apiserver, the default) or mongodb (in a
-# MongoDB, through two replicas of the apiserver). The mode mongodb has no CRD
-# of them. The end-to-end tests read the same variable.
+# INCIDENTS_STORAGE selects the store of the Incidents and the IncidentReports: crd (the default) or mongodb.
 incidents_storage = os.getenv('INCIDENTS_STORAGE', 'crd')
 if incidents_storage not in ['crd', 'mongodb']:
     fail('INCIDENTS_STORAGE must be crd or mongodb, not %s' % incidents_storage)
 
-# The history is off in the chart, and on in the development environment, so
-# that the demo shows it.
+# The history is off in the chart, and on in the development environment, for the demo.
 chart_values = ['apiserver.history.enabled=true']
 
-# The apiserver serves one certificate on each port: the API, the preflight
-# webhook and the incident gRPC API. test/tls/secrets.sh makes a CA and the
-# certificate once, and prints their Secret. It also writes the values of the
-# chart with the name of the Secret and the CA bundle.
+# test/tls/secrets.sh makes the CA and the certificate of the apiserver once, and writes their values of the chart.
 k8s_yaml(local('test/tls/secrets.sh', quiet=True, echo_off=True))
 chart_values_files = ['test/tls/.secrets/values.yaml']
 
-# The end-to-end tests report for the KWOK nodes and the worker nodes as a
-# service account that the chart allowlists. The apiserver takes a privileged
-# account only with the token of a scheduled pod. Thus the tests use a token
-# that is bound to the pause pod e2e-incident-reporter of the account. The pod
-# runs on the control plane node, which no test quarantines or drains.
+# The end-to-end tests report as a privileged service account, with the token of its pause pod e2e-incident-reporter.
 e2e = os.getenv('E2E', '') == '1'
 e2e_reporter = 'e2e-incident-reporter'
 if e2e:
-    # The tests also turn off the rate limits of the apiserver, so that the
-    # functional tests are not throttled. The specs of the limits run in the
-    # unit tests. A mismatch of the watch cache and MongoDB stops the
-    # apiserver, so that the tests fail.
+    # The tests turn off the rate limits, and stop the apiserver when its watch cache does not agree with MongoDB.
     chart_values += [
         'apiserver.grpc.privilegedServiceAccounts={%s:%s}' % (namespace, e2e_reporter),
         'apiserver.grpc.primaryRateLimit.enabled=false',
@@ -107,9 +78,7 @@ if e2e:
         'apiserver.panicOnCacheInconsistency=true',
     ]
 
-    # The tests read the trace of a report in Jaeger. Each Report call starts
-    # a trace, and the apiserver and the controllers send their spans to
-    # Jaeger.
+    # The tests read the traces of the reports in Jaeger.
     chart_values += [
         'tracing.enabled=true',
         'tracing.endpoint=jaeger.%s.svc:4317' % namespace,
@@ -149,17 +118,12 @@ spec:
         resource_deps=['namespace'],
     )
 
-# In the mode mongodb, the controllers that read and write the Incidents use the
-# Incidents of the apiserver, so they start after the apiserver.
+# In the mode mongodb, the controller-manager starts after the apiserver, which serves the Incidents.
 incidents_deps = ['apiserver'] if incidents_storage == 'mongodb' else []
 
-# In the mode mongodb, two replicas of the apiserver serve the Incidents and the
-# reports from MongoDB. Tilt deploys the MongoDB of test/mongodb, a replica set
-# of one member. The apiserver reads the connection string in the Secret
-# mongodb-uri, and starts after the Job that initiates the replica set.
+# In the mode mongodb, Tilt deploys the MongoDB of test/mongodb: a replica set of one member.
 if incidents_storage == 'mongodb':
     chart_values += [
-        'apiserver.replicas=2',
         'apiserver.mongodb.enabled=true',
         'apiserver.mongodb.uriSecret.name=mongodb-uri',
     ]
@@ -172,10 +136,7 @@ if incidents_storage == 'mongodb':
     )
     k8s_resource('mongodb-init', resource_deps=['mongodb'])
 
-# The chart with its default values. They are the values of the development
-# environment. The controllers run on the control plane node, and the pod
-# device mapper records the GPUs of the example DRA driver. The values of
-# INCIDENTS_STORAGE change only the replicas and the mode of the apiserver.
+# The chart, with its default values, which are the values of the development environment.
 k8s_yaml(helm(
     'deploy/kube-accelerator-health-operator',
     name='kube-accelerator-health-operator',
@@ -184,9 +145,15 @@ k8s_yaml(helm(
     set=chart_values,
 ))
 
-# One Tilt resource for all the CRDs of the chart. The resources that use the
-# CRDs depend on it. The chart has the CRDs of the Incidents and of the
-# IncidentReports only in the mode crd, with the history on as above.
+# With E2E=1, the chart also renders its VerticalPodAutoscaler: helm() names the API of the Vertical Pod Autoscaler.
+if e2e:
+    k8s_yaml(local(['helm', 'template', 'kube-accelerator-health-operator', 'deploy/kube-accelerator-health-operator',
+                    '--namespace', namespace, '--api-versions', 'autoscaling.k8s.io/v1/VerticalPodAutoscaler',
+                    '--show-only', 'templates/controller-manager/verticalpodautoscaler.yaml'] +
+                   ['--values=%s' % f for f in chart_values_files] + ['--set=%s' % v for v in chart_values],
+                   quiet=True))
+
+# One Tilt resource for all the CRDs of the chart. The other resources depend on it.
 crd_plurals = ['pipelinepolicies', 'drainrequests', 'remediationrequests', 'validationtests', 'validationrequests',
                'lifecyclepolicies']
 if incidents_storage == 'crd':
@@ -197,11 +164,8 @@ k8s_resource(
     objects=['%s.accelerator-health.node.x-k8s.io:customresourcedefinition' % plural for plural in crd_plurals],
 )
 
-# Each object of the chart must be in a Tilt resource that depends on the
-# namespace and the CRDs. Otherwise Tilt puts the object in a resource of its
-# own, with no dependency, and the apply can fail before the namespace exists.
-# The RBAC of the metrics: the reviews of the scrapes of the controllers, and
-# the ClusterRole of the readers of /metrics.
+# Each object of the chart is in a Tilt resource that depends on the namespace and the CRDs.
+# The RBAC of the metrics.
 k8s_resource(
     new_name='metrics',
     objects=[
@@ -212,107 +176,32 @@ k8s_resource(
     resource_deps=['namespace'],
 )
 
-# The quarantine controller, with its RBAC.
+# The controller-manager starts after the pod device mapper: it mounts the device kinds of the mapper.
+controllers = ['quarantine', 'drainer', 'remediation', 'revalidation', 'lifecycle', 'ttl', 'nodeconditions']
 k8s_resource(
-    'quarantine',
+    'controller-manager',
     objects=[
-        'quarantine:serviceaccount',
-        '%s-quarantine:clusterrole' % namespace,
-        '%s-quarantine:clusterrolebinding' % namespace,
-        'quarantine:role',
-        'quarantine:rolebinding',
-    ],
-    resource_deps=['namespace', 'crds'] + incidents_deps,
-)
-
-# The drainer, with its RBAC. The drainer mounts the device kinds from the
-# ConfigMap of the pod device mapper, so it starts after the pod device mapper.
-k8s_resource(
-    'drainer',
-    objects=[
-        'drainer:serviceaccount',
-        '%s-drainer:clusterrole' % namespace,
-        '%s-drainer:clusterrolebinding' % namespace,
-        'drainer:role',
-        'drainer:rolebinding',
-    ],
+        'controller-manager:serviceaccount',
+        '%s-controller-manager:clusterrole' % namespace,
+        '%s-controller-manager:clusterrolebinding' % namespace,
+        'controller-manager:role',
+        'controller-manager:rolebinding',
+        'quarantine-controller:role',
+        'quarantine-controller:rolebinding',
+        'lifecycle-controller:role',
+        'lifecycle-controller:rolebinding',
+        '%s-lifecycle-test-runners:clusterrole' % namespace,
+        'lifecycle-test-runners:rolebinding',
+        '%s-accelerator-health:prioritylevelconfiguration' % namespace,
+        '%s-accelerator-health:flowschema' % namespace,
+        '%s-accelerator-health-leader-election:flowschema' % namespace,
+    ] + ['%s-controller:serviceaccount' % name for name in controllers] +
+    ['%s-%s-controller:clusterrole' % (namespace, name) for name in controllers] +
+    ['%s-%s-controller:clusterrolebinding' % (namespace, name) for name in controllers],
     resource_deps=['namespace', 'crds', 'pod-device-mapper'] + incidents_deps,
 )
 
-# The remediation controller, with its RBAC.
-k8s_resource(
-    'remediation',
-    objects=[
-        'remediation:serviceaccount',
-        '%s-remediation:clusterrole' % namespace,
-        '%s-remediation:clusterrolebinding' % namespace,
-        'remediation:role',
-        'remediation:rolebinding',
-    ],
-    resource_deps=['namespace', 'crds'] + incidents_deps,
-)
-
-# The revalidation controller, with its RBAC.
-k8s_resource(
-    'revalidation',
-    objects=[
-        'revalidation:serviceaccount',
-        '%s-revalidation:clusterrole' % namespace,
-        '%s-revalidation:clusterrolebinding' % namespace,
-        'revalidation:role',
-        'revalidation:rolebinding',
-    ],
-    resource_deps=['namespace', 'crds'] + incidents_deps,
-)
-
-# The lifecycle controller, with its RBAC. The RBAC includes the aggregated
-# ClusterRole of the custom resources of the test runners, and its RoleBinding.
-k8s_resource(
-    'lifecycle',
-    objects=[
-        'lifecycle:serviceaccount',
-        '%s-lifecycle:clusterrole' % namespace,
-        '%s-lifecycle:clusterrolebinding' % namespace,
-        'lifecycle:role',
-        'lifecycle:rolebinding',
-        '%s-lifecycle-test-runners:clusterrole' % namespace,
-        'lifecycle-test-runners:rolebinding',
-    ],
-    resource_deps=['namespace', 'crds'],
-)
-
-# The TTL controller, with its RBAC.
-k8s_resource(
-    'ttl',
-    objects=[
-        'ttl:serviceaccount',
-        '%s-ttl:clusterrole' % namespace,
-        '%s-ttl:clusterrolebinding' % namespace,
-        'ttl:role',
-        'ttl:rolebinding',
-    ],
-    resource_deps=['namespace', 'crds'] + incidents_deps,
-)
-
-# The node condition controller, with its RBAC.
-k8s_resource(
-    'nodeconditions',
-    objects=[
-        'nodeconditions:serviceaccount',
-        '%s-nodeconditions:clusterrole' % namespace,
-        '%s-nodeconditions:clusterrolebinding' % namespace,
-        'nodeconditions:role',
-        'nodeconditions:rolebinding',
-    ],
-    resource_deps=['namespace', 'crds'] + incidents_deps,
-)
-
-# The apiserver, the front door, with its Service, its RBAC, its certificate
-# and its CA bundle, and in the mode mongodb its APIService. One RoleBinding is
-# in kube-system, with the authentication configuration of the cluster. Tilt
-# groups the Service with the Deployment, and forwards the incident gRPC API of
-# one replica to localhost:50051. In the mode mongodb, it waits for the replica
-# set of MongoDB. With E2E=1, it has the tracing configuration of the chart.
+# The apiserver and its objects. Tilt forwards the incident gRPC API of one replica to localhost:50051.
 k8s_resource(
     'apiserver',
     port_forwards='50051:50051',
@@ -328,6 +217,8 @@ k8s_resource(
         'apiserver-circuit-breakers:rolebinding',
         'apiserver-tls:secret',
         'apiserver-ca:configmap',
+        'apiserver:horizontalpodautoscaler',
+        'apiserver:poddisruptionbudget',
     ] + (['v1alpha1.api.accelerator-health.node.x-k8s.io:apiservice'] if incidents_storage == 'mongodb' else []) +
     (['tracing:configmap'] if e2e else []),
     resource_deps=['namespace', 'crds'] + (['mongodb-init'] if incidents_storage == 'mongodb' else []),
@@ -345,9 +236,7 @@ k8s_resource(
     resource_deps=['namespace', 'dra-example-driver'],
 )
 
-# The health check client: a DaemonSet on the worker nodes that reports the
-# health-check-client/incident annotation of its node to the apiserver. It
-# sends the token of its pod, over TLS with the CA bundle of the chart.
+# The health check client: it reports the health-check-client/incident annotation of its node to the apiserver.
 docker_build(
     'health-check-client',
     '.',
@@ -367,15 +256,11 @@ k8s_resource(
     resource_deps=['apiserver'],
 )
 
-# The end-to-end tests of test/e2e need fake nodes. KWOK simulates the kubelet
-# of each fake node. Set E2E=1 to install KWOK and to create the fake nodes, as
-# in the development environment of NVSentinel. E2E_KWOK_NODES sets the number
-# of fake nodes. The demo does not need them.
+# With E2E=1, KWOK simulates the fake nodes of the end-to-end tests. E2E_KWOK_NODES sets their number.
 if e2e:
     kwok_dir = 'test/e2e/framework/kwok'
 
-    # Helm downloads the KWOK chart from GitHub, which can take more than the
-    # default timeout of 30 seconds. NVSentinel sets the same timeout.
+    # Helm downloads the KWOK chart from GitHub, which can take more than the default timeout of 30 seconds.
     update_settings(k8s_upsert_timeout_secs=600)
 
     # The fake nodes get an address that no container of kind uses.
@@ -414,4 +299,50 @@ if e2e:
         new_name='kwok-nodes',
         objects=['%s:node' % name for name in kwok_nodes],
         resource_deps=['kwok-stages'],
+    )
+
+    # metrics-server gives the CPU use of the apiserver pods to the autoscaler. A backslash escapes a colon.
+    k8s_yaml('test/e2e/framework/metrics-server/components.yaml')
+    k8s_resource(
+        'metrics-server',
+        objects=[
+            'metrics-server:serviceaccount',
+            'metrics-server-auth-reader:rolebinding',
+            'system\\:aggregated-metrics-reader:clusterrole',
+            'system\\:metrics-server:clusterrole',
+            'metrics-server\\:system\\:auth-delegator:clusterrolebinding',
+            'system\\:metrics-server:clusterrolebinding',
+            'v1beta1.metrics.k8s.io:apiservice',
+        ],
+    )
+
+    # The Vertical Pod Autoscaler 1.8.1 (recommender only): no updater changes a pod. A backslash escapes a colon.
+    vpa_dir = 'test/e2e/framework/vpa'
+    for vpa_file in ['vpa-v1-crd-gen.yaml', 'vpa-rbac.yaml', 'recommender-deployment.yaml']:
+        k8s_yaml('%s/%s' % (vpa_dir, vpa_file))
+    vpa_roles = ['metrics-reader', 'vpa-actor', 'vpa-status-actor', 'vpa-checkpoint-actor', 'evictioner',
+                 'vpa-updater-in-place', 'vpa-target-reader', 'vpa-admission-controller', 'vpa-status-reader']
+    vpa_bindings = ['vpa-updater-in-place-binding', 'metrics-reader', 'vpa-actor', 'vpa-status-actor',
+                    'vpa-checkpoint-actor', 'vpa-target-reader-binding', 'vpa-evictioner-binding',
+                    'vpa-admission-controller', 'vpa-status-reader-binding']
+    k8s_resource(
+        'vpa-recommender',
+        objects=[
+            'verticalpodautoscalercheckpoints.autoscaling.k8s.io:customresourcedefinition',
+            'verticalpodautoscalers.autoscaling.k8s.io:customresourcedefinition',
+            'vpa-admission-controller:serviceaccount',
+            'vpa-recommender:serviceaccount',
+            'vpa-updater:serviceaccount',
+            'system\\:leader-locking-vpa-updater:role',
+            'system\\:leader-locking-vpa-updater:rolebinding',
+            'system\\:leader-locking-vpa-recommender:role',
+            'system\\:leader-locking-vpa-recommender:rolebinding',
+        ] + ['system\\:%s:clusterrole' % role for role in vpa_roles] +
+        ['system\\:%s:clusterrolebinding' % binding for binding in vpa_bindings],
+        resource_deps=['metrics-server'],
+    )
+    k8s_resource(
+        new_name='controller-manager-vpa',
+        objects=['controller-manager:verticalpodautoscaler'],
+        resource_deps=['vpa-recommender', 'controller-manager'],
     )

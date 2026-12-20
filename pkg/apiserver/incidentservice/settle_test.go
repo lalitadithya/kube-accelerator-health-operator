@@ -15,8 +15,7 @@ import (
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 )
 
-// throughLimits returns a function that sends a batch to s through the interceptor of the secondary limits of the
-// design, as the gRPC server does. The interceptor has a fake clock, so no token comes back with time.
+// throughLimits returns a function that sends a batch to s through the interceptor of the secondary limits.
 func throughLimits(s *IncidentService) func(ctx context.Context, incidents ...*incidentv1.Incident) error {
 	interceptor := grpcratelimit.NewSecondaryInterceptor(incidentv1.IncidentServiceV1_Report_FullMethodName,
 		RequestImpacts, grpcratelimit.DefaultSecondaryLimits, clocktesting.NewFakePassiveClock(time.Now()))
@@ -43,8 +42,6 @@ func beExhausted(node string) OmegaMatcher {
 	)
 }
 
-// The interceptor of the secondary limits takes a token for each impact of a batch. The service keeps the token of
-// each impact whose state its write changed, and gives back each other token.
 var _ = Describe("The tokens of the secondary limits in the incident service", func() {
 	It("keeps the token of each impact whose state the write changed: the third change in 5 minutes is refused, "+
 		"and writes nothing", func(ctx SpecContext) {
@@ -99,7 +96,6 @@ var _ = Describe("The tokens of the secondary limits in the incident service", f
 		Expect(send(ctx, failure(name, "DeviceFellOffBus"))).To(beExhausted(name))
 	})
 
-	// The writes follow the order of the node names. The change of the first node took place, so it keeps its token.
 	It("keeps the token of a changed impact of a node before a failed write of a later node", func(ctx SpecContext) {
 		written, missing := uniqueName("first"), uniqueName("second")
 		createNode(ctx, written)

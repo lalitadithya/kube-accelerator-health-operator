@@ -1,7 +1,5 @@
 package kubeclient
 
-// In this file, each call sends one request, with no retry: a pass returns the error, and the rate limiter of its
-// controller runs the pass again.
 // NVSentinel: commons/pkg/kubeclient/nodepatch.go
 
 import (
@@ -21,29 +19,23 @@ import (
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 )
 
-// unconfirmedVersion is the pending version of a Node after a write that failed, but that can have landed. No cache
-// has it, so the next Current reads the Node from the API server.
+// unconfirmedVersion is the pending version of a Node after a failed write that can have landed: no cache has it.
 const unconfirmedVersion = ""
 
-// NodePatcher writes changes to Nodes as merge patches. It sends one request for each call, and returns the error of a
-// failed request. It reads a Node from the API server when the cache does not show its last write yet. The zero value
-// is ready to use.
+// NodePatcher writes changes to Nodes as merge patches, with one request for each call; its zero value is ready to use.
 // NVSentinel: commons/pkg/kubeclient/nodepatch.go: NodePatcher
 type NodePatcher struct {
-	pendingVersions sync.Map // node name to the resourceVersion that the cache must reach
+	// pendingVersions maps a node name to the resourceVersion that the cache must reach.
+	pendingVersions sync.Map
 
-	// Versioned puts the resourceVersion of the Node that mutate saw in each patch, also in a patch of labels or
-	// annotations only. Such a patch gets a conflict when the Node changed after that copy, or when someone deleted and
-	// created the Node again. Set Versioned before the first Patch.
+	// Versioned puts the resourceVersion of the Node that mutate saw in each patch, also of labels or annotations only.
 	Versioned bool
 
-	// FieldManager is the field manager of the patches: the name of the controller. Set it before the first Patch.
+	// FieldManager is the field manager of the patches: the name of the controller.
 	FieldManager string
 }
 
-// Patch runs mutate on a copy of the Node that Current returns, and writes only the difference as a merge patch. It
-// reports whether it wrote a change. It does not try again. After a conflict, or a failure that a retry can fix, the
-// next Current reads the Node from the API server. The next call then runs mutate on that Node.
+// Patch runs mutate on a copy of the Node of Current, writes the difference as a merge patch, and reports a change.
 // NVSentinel: commons/pkg/kubeclient/nodepatch.go: NodePatcher.Patch
 func (p *NodePatcher) Patch(
 	ctx context.Context,
@@ -75,7 +67,6 @@ func (p *NodePatcher) Patch(
 	updated, err := nodes.Patch(ctx, nodeName, types.MergePatchType, patch,
 		metav1.PatchOptions{FieldManager: p.FieldManager})
 	if err != nil {
-		// A conflict says that current is stale. A request that lost its connection can land and lose its response.
 		if IsRetryableNodePatchError(err) {
 			p.pendingVersions.Store(nodeName, unconfirmedVersion)
 		}
@@ -88,12 +79,7 @@ func (p *NodePatcher) Patch(
 	return true, nil
 }
 
-// Current returns cached, unless the patcher needs to confirm that the cache shows its last patch, or a failed patch
-// that can have landed. Then, and for a nil cached, it reads the Node from the API server, once.
-//
-// Use Current to decide from a Node that the patcher can have just written: the informer shows a write some time after
-// it returns. Callers that share a patcher must serialize, for one node, the read of the cache and the call of Current
-// or Patch. A newer read of the cache can confirm the pending version, and so make an earlier read stale.
+// Current returns cached, or the Node of the API server when cached is nil or can lack a write of the patcher.
 // NVSentinel: commons/pkg/kubeclient/nodepatch.go: NodePatcher.Current
 func (p *NodePatcher) Current(
 	ctx context.Context,
@@ -104,6 +90,7 @@ func (p *NodePatcher) Current(
 	return p.currentNode(ctx, nodes, nodeName, cached)
 }
 
+// currentNode does the work of Current, and drops the pending version that the cache confirms.
 // NVSentinel: commons/pkg/kubeclient/nodepatch.go: NodePatcher.currentNode
 func (p *NodePatcher) currentNode(
 	ctx context.Context,
@@ -137,8 +124,6 @@ func (p *NodePatcher) currentNode(
 		return nil, fmt.Errorf("refresh node %q while pending write is not in cache: %w", nodeName, err)
 	}
 
-	// Another writer can move the node past the recorded version before the next read of the cache. A cache at the live
-	// version has also caught up.
 	if cacheAtVersion(cached, current.ResourceVersion) {
 		p.pendingVersions.CompareAndDelete(nodeName, writtenVersionValue)
 	}
@@ -146,8 +131,7 @@ func (p *NodePatcher) currentNode(
 	return current, nil
 }
 
-// mergePatch returns NodeMergePatch of original and modified. With Versioned, a patch that is not nil also carries the
-// resourceVersion of original.
+// mergePatch returns NodeMergePatch of original and modified, with the resourceVersion of original when Versioned.
 // NVSentinel: commons/pkg/kubeclient/nodepatch.go: NodePatcher.mergePatch
 func (p *NodePatcher) mergePatch(original, modified *v1.Node) ([]byte, error) {
 	patch, err := NodeMergePatch(original, modified)
@@ -174,18 +158,13 @@ func (p *NodePatcher) mergePatch(original, modified *v1.Node) ([]byte, error) {
 	return json.Marshal(document)
 }
 
+// cacheAtVersion reports whether cached is at version, which must not be empty.
 // NVSentinel: commons/pkg/kubeclient/nodepatch.go: cacheAtVersion
 func cacheAtVersion(cached *v1.Node, version string) bool {
 	return cached != nil && version != "" && cached.ResourceVersion == version
 }
 
 // IsRetryableNodePatchError reports whether a Node read or patch that failed with err can succeed at another attempt.
-// That includes a request that lost its connection, for example when the API server restarts or a load balancer drops
-// it. Such a patch can land anyway.
-//
-// A Node patch can run again: a merge patch that lands twice has the effect of one. A change of taints or of the cordon
-// carries the resourceVersion of the Node that mutate saw. So the next patch after a landed write gets a conflict, or
-// finds the write in the live Node that Current reads.
 // NVSentinel: commons/pkg/kubeclient/nodepatch.go: IsRetryableNodePatchError
 func IsRetryableNodePatchError(err error) bool {
 	return errors.IsConflict(err) ||
@@ -199,12 +178,7 @@ func IsRetryableNodePatchError(err error) bool {
 		utilnet.IsConnectionRefused(err)
 }
 
-// NodeMergePatch returns an RFC 7386 JSON merge patch of the changes to labels, annotations, taints, and unschedulable.
-// It returns a nil patch when the two Nodes agree, so callers can skip the write.
-//
-// The diff compares only these fields of the two Nodes, so an informer projection cannot patch its gaps over the live
-// Node. The patch carries the taints only when the caller changed them, so the empty spec of a projection cannot erase
-// them.
+// NodeMergePatch returns an RFC 7386 merge patch of the labels, annotations, taints and cordon, or nil for no change.
 // NVSentinel: commons/pkg/kubeclient/nodepatch.go: NodeMergePatch
 func NodeMergePatch(original, modified *v1.Node) ([]byte, error) {
 	originalProjection := projectNodePatchableFields(original)
@@ -213,12 +187,9 @@ func NodeMergePatch(original, modified *v1.Node) ([]byte, error) {
 	specChanged := !reflect.DeepEqual(original.Spec.Taints, modified.Spec.Taints) ||
 		original.Spec.Unschedulable != modified.Spec.Unschedulable
 	if specChanged {
-		// A merge patch replaces a list, such as the taints, as a whole. The resourceVersion makes the API server refuse
-		// a patch that comes from a stale list.
 		modifiedProjection.ResourceVersion = original.ResourceVersion
 	}
 
-	// A map that one side carries stays on both sides (see patchProjectionJSON).
 	keepMaps := map[string]bool{
 		"labels":      original.Labels != nil || modified.Labels != nil,
 		"annotations": original.Annotations != nil || modified.Annotations != nil,
@@ -247,11 +218,6 @@ func NodeMergePatch(original, modified *v1.Node) ([]byte, error) {
 }
 
 // patchProjectionJSON marshals a projection, and keeps the metadata maps that keepMaps names, also when they are empty.
-//
-// ObjectMeta tags both maps omitempty, so an empty map marshals as an absent field. CreateTwoWayMergePatch takes that
-// for a removed map, and emits "labels": null, which deletes every label of the live Node. That also deletes labels
-// that the projection never had, such as the hostname and the zone. A map that both sides carry gives a removal per
-// entry instead. A map that no side carries stays absent: on one side only, it costs a request that writes nothing.
 // NVSentinel: commons/pkg/kubeclient/nodepatch.go: patchProjectionJSON
 func patchProjectionJSON(projection *v1.Node, keepMaps map[string]bool) ([]byte, error) {
 	raw, err := json.Marshal(projection)
@@ -286,8 +252,7 @@ func patchProjectionJSON(projection *v1.Node, keepMaps map[string]bool) ([]byte,
 	return json.Marshal(document)
 }
 
-// projectNodePatchableFields returns a Node with only the fields that a patch can change, so that mutate cannot patch
-// other fields.
+// projectNodePatchableFields returns a Node with only the fields that a patch can change.
 // NVSentinel: commons/pkg/kubeclient/nodepatch.go: projectNodePatchableFields
 func projectNodePatchableFields(node *v1.Node) *v1.Node {
 	return &v1.Node{

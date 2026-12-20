@@ -1,8 +1,5 @@
 package controller
 
-// This file is the business logic of steps 2 and 4 of a pass: it decides the quarantine of a node, and applies it to
-// the Node. The status of the Incident records the quarantine in place of the quarantine annotations of the Node.
-
 import (
 	"cmp"
 	"context"
@@ -22,21 +19,23 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// keyEffectTaint identifies a taint of a node as the API server does: a node has at most one taint for each key and
-// effect.
+// keyEffectTaint identifies a taint of a node as the API server does: by its key and its effect.
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: keyEffectTaint
 type keyEffectTaint struct {
-	Key    string
+	// Key is the key of the taint.
+	Key string
+	// Effect is the effect of the taint.
 	Effect string
 }
 
-// sessionActionUpdate holds the taints, the cordon and the labels of a quarantine. sessionActions returns what the
-// rule that decides requires, and buildSessionActionUpdate keeps what the quarantine does not have yet.
+// sessionActionUpdate holds the taints, the cordon and the labels of a quarantine.
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: sessionActionUpdate
 type sessionActionUpdate struct {
+	// taints are the taints of the quarantine.
 	taints []v1alpha1.AppliedTaint
+	// cordon is true for a quarantine that cordons the node.
 	cordon bool
-	// cordonPreExisting is true when the node already has a cordon. Only buildSessionActionUpdate sets it.
+	// cordonPreExisting is true when the node already has a cordon.
 	cordonPreExisting bool
 	// appliedLabels holds the label of the rule.
 	appliedLabels []v1alpha1.AppliedLabel
@@ -45,21 +44,21 @@ type sessionActionUpdate struct {
 // quarantineRule is the rule of the PipelinePolicies that decides the quarantine, with its quarantine section.
 type quarantineRule = pipelinepolicy.Decision[v1alpha1.QuarantineSection]
 
-// decision is the decision of step 2: the quarantine section and the condition Quarantined that step 5 records, and the
-// change of the Node that step 4 makes. A condition with no type records nothing: a circuit breaker stops the decision,
-// or the policy stops the quarantine. Step 4 applies the decision as it is, and checks nothing again.
+// decision is the decision of step 2: the record of step 5, and the change of the Node of step 4.
 type decision struct {
+	// quarantine is the quarantine section that step 5 records.
 	quarantine *v1alpha1.QuarantineStatus
-	condition  metav1.Condition
-	// node is the Node of the pass, with the labels of the recorded quarantine that it has. labels are the keys of
-	// these labels: the Node update starts from the live Node when the cache lacks one of them.
-	node   *v1.Node
+	// condition is the condition Quarantined that step 5 records; a condition with no type records nothing.
+	condition metav1.Condition
+	// node is the Node of the pass, with the labels of the recorded quarantine that it has.
+	node *v1.Node
+	// labels are the label keys of the recorded quarantine.
 	labels []string
-	// apply is the quarantine that step 4 applies to the Node, and absent are the parts of it that the Node lacks.
-	// grows is true for a start or a growth, and counts is true when the circuit breakers count it: a new quarantine,
-	// or a quarantine that gets the cordon.
-	apply         *v1alpha1.QuarantineStatus
-	absent        []string
+	// apply is the quarantine that step 4 applies to the Node.
+	apply *v1alpha1.QuarantineStatus
+	// absent are the parts of apply that the Node lacks.
+	absent []string
+	// grows is true for a start or a growth; counts is true for a new quarantine or cordon, which the breakers count.
 	grows, counts bool
 	// lift is the recorded quarantine that step 4 lifts from the Node at the release.
 	lift *v1alpha1.QuarantineStatus
@@ -67,16 +66,7 @@ type decision struct {
 	gated bool
 }
 
-// decide is step 2. It adds the quarantine section of the rule that decides to the recorded quarantine. A change is a
-// start or a growth. With no change, a quarantine that holds is kept: paused, held, resumed or repaired (see
-// decideWithNoChange). A rule with `enabled: false` changes no quarantine that holds. The decision has no quarantine
-// for a release, and for no quarantine. It has the condition Quarantined and the change of the Node: the parts that
-// the Node does not have, or the release. While the Node is gone, the decision keeps the recorded quarantine and
-// records nothing.
-//
-// A deleted Incident gets the release with no rule evaluation, whatever its failures and the condition Revalidated
-// say. The circuit breakers do not stop this release, and it counts nothing for them. They can stop the other changes
-// (see gate).
+// decide is step 2: it adds the quarantine section of the rule that decides to the recorded quarantine.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.planPass
 func (r *Reconciler) decide(ctx context.Context, incident *v1alpha1.Incident) (decision, error) {
 	recorded := incident.Status.Quarantine
@@ -115,8 +105,7 @@ func (r *Reconciler) decide(ctx context.Context, incident *v1alpha1.Incident) (d
 	return r.withNode(ctx, incident, node, d)
 }
 
-// grown returns the decision of a start or a growth of the quarantine q of rule. The circuit breakers count a new
-// quarantine, and a quarantine that gets the cordon.
+// grown returns the decision of a start or a growth of the quarantine q of rule.
 func grown(incident *v1alpha1.Incident, rule quarantineRule, q *v1alpha1.QuarantineStatus) decision {
 	recorded := incident.Status.Quarantine
 
@@ -125,8 +114,7 @@ func grown(incident *v1alpha1.Incident, rule quarantineRule, q *v1alpha1.Quarant
 		counts: recorded == nil || (q.Cordoned && !recorded.Cordoned), gated: true}
 }
 
-// logReopened logs a failure that opens after the release of the quarantine. The Incident keeps the drain, the
-// remediation and the revalidation of the earlier failures.
+// logReopened logs a failure that opens after the release of the quarantine.
 func logReopened(ctx context.Context, incident *v1alpha1.Incident) {
 	if released(incident) && hasOpenFailure(incident) {
 		klog.FromContext(ctx).Info("A failure of the node is open after the release of its quarantine",
@@ -145,10 +133,7 @@ func (r *Reconciler) decideDeleted(ctx context.Context, incident *v1alpha1.Incid
 		v1alpha1.ReasonUnquarantined, incidentDeleted), lift: incident.Status.Quarantine})
 }
 
-// decideWithNoChange decides a pass whose quarantine does not change. With no quarantine that holds, see
-// idleDecision: while a failure is open, the policy stops the quarantine, and the stage writes nothing. The release of
-// a resolved Incident that the condition Revalidated lets go lifts the recorded quarantine. Else the quarantine holds
-// as it is: its condition pauses, holds or resumes it (see heldCondition), and step 4 repairs it.
+// decideWithNoChange decides a pass whose quarantine does not change: nothing, the release, or the quarantine as it is.
 func (r *Reconciler) decideWithNoChange(incident *v1alpha1.Incident, node *v1.Node) (decision, error) {
 	recorded := incident.Status.Quarantine
 
@@ -171,10 +156,7 @@ func (r *Reconciler) decideWithNoChange(incident *v1alpha1.Incident, node *v1.No
 	return decision{quarantine: recorded, condition: condition, apply: recorded, gated: gated}, nil
 }
 
-// idleDecision decides for a node with no quarantine that holds and no open failure. A condition of the stage, such
-// as Unquarantined after the release or Skipped, gets the new generation. A resolved Incident whose quarantine never
-// applied gets Skipped, when its policy turns the quarantine on for the failures, the resolved ones too. Else the
-// stage writes nothing.
+// idleDecision decides when no quarantine holds and no failure is open: Skipped, the current condition, or nothing.
 func (r *Reconciler) idleDecision(incident *v1alpha1.Incident, node *v1.Node) (decision, error) {
 	if current := stage.CurrentCondition(incident, v1alpha1.ConditionQuarantined); current.Type != "" {
 		return decision{condition: current}, nil
@@ -193,10 +175,7 @@ func (r *Reconciler) idleDecision(incident *v1alpha1.Incident, node *v1.Node) (d
 		"The failures of the node were resolved before the quarantine applied")}, nil
 }
 
-// withNode completes the decision d with the Node of step 4: node with the labels of the recorded quarantine that the
-// Node has (see withRecordedLabels), and the parts of the quarantine that the Node lacks. Before that, the circuit
-// breakers can stop d (see gate). While the Node is gone, the decision keeps the recorded quarantine and records
-// nothing.
+// withNode completes d with the Node of step 4 and the parts that it lacks, after the circuit breakers check d.
 func (r *Reconciler) withNode(ctx context.Context, incident *v1alpha1.Incident, node *v1.Node,
 	d decision) (decision, error) {
 	recorded := incident.Status.Quarantine
@@ -219,11 +198,7 @@ func (r *Reconciler) withNode(ctx context.Context, incident *v1alpha1.Incident, 
 	return d, nil
 }
 
-// gate applies the circuit breakers to a decision that they can stop: the start, the growth, the release, the pause,
-// the hold and the resume. They do not stop Skipped, a repair, a condition that does not change, or the release of a
-// deleted Incident. While a breaker is TRIPPED, the decision waits: the condition has no type, so the pass records
-// nothing, and the stages after the quarantine wait. Step 4 then only repairs a quarantine that holds: it never
-// applies a start or a growth that the breaker stops. A release gets no repair.
+// gate returns d, or only the repair of the recorded quarantine while a circuit breaker stops d.
 func (r *Reconciler) gate(ctx context.Context, incident *v1alpha1.Incident, d decision) (decision, error) {
 	if !d.gated {
 		return d, nil
@@ -244,20 +219,10 @@ func (r *Reconciler) gate(ctx context.Context, incident *v1alpha1.Incident, d de
 	return repair, nil
 }
 
-// execute is step 4. It applies the decision to the Node as it is, in one Node update: the release of the recorded
-// quarantine, or the parts of the quarantine that the Node lacks. The status of the Incident is the source of truth.
-// Before the Node update, the circuit breakers count a new quarantine, and a quarantine that gets the cordon. It
-// returns the condition of the decision.
+// execute is step 4: it applies the decision to the Node, and then the circuit breakers count the quarantine.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.runSteps2And3
+// NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.recordCordonEventInCircuitBreaker
 func (r *Reconciler) execute(ctx context.Context, d decision) (metav1.Condition, time.Duration, error) {
-	if d.counts {
-		// The window of each breaker counts each node once.
-		// NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.recordCordonEventInCircuitBreaker
-		for _, cb := range r.breakers {
-			cb.AddCordonEvent(d.node.Name)
-		}
-	}
-
 	switch {
 	case d.lift != nil:
 		if err := r.unquarantine(ctx, d.node, d.lift); err != nil {
@@ -271,11 +236,16 @@ func (r *Reconciler) execute(ctx context.Context, d decision) (metav1.Condition,
 		}
 	}
 
+	if d.counts {
+		for _, cb := range r.breakers {
+			cb.AddCordonEvent(d.node.Name)
+		}
+	}
+
 	return d.condition, 0, nil
 }
 
-// applyQuarantine applies the quarantine of the decision d to the Node in one Node update: a start or a growth, or the
-// repair of a quarantine that holds. The message of the condition goes to the log.
+// applyQuarantine applies the quarantine of d to the Node in one Node update: a start, a growth or a repair.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.startOnNode
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.joinOnNode
 func (r *Reconciler) applyQuarantine(ctx context.Context, d decision) error {
@@ -302,9 +272,7 @@ func (r *Reconciler) applyQuarantine(ctx context.Context, d decision) error {
 	return nil
 }
 
-// planQuarantine returns the quarantine of the rule that decides, its Node, and whether the quarantine differs from the
-// recorded one. A change of a quarantine needs a snapshot of the Node from the API server. Thus for a Node of the
-// cache, it reads the Node again and decides again. It returns a nil Node when the Node is gone.
+// planQuarantine returns the quarantine of rule, its Node, and whether it changed; a change reads the live Node.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.replanOnLiveNode
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.liveNode
 func (r *Reconciler) planQuarantine(ctx context.Context, incident *v1alpha1.Incident, node *v1.Node, live bool,
@@ -316,7 +284,6 @@ func (r *Reconciler) planQuarantine(ctx context.Context, incident *v1alpha1.Inci
 		return q, node, changed, nil
 	}
 
-	// The rules read the Node from the cache in any case, so the rule stays.
 	node, err := r.nodes.GetNodeDirect(ctx, incident.Name)
 	if apierrors.IsNotFound(err) {
 		return nil, nil, false, nil
@@ -331,10 +298,7 @@ func (r *Reconciler) planQuarantine(ctx context.Context, incident *v1alpha1.Inci
 	return q, node, changed, nil
 }
 
-// decideRule returns the rule of the PipelinePolicies that decides the quarantine of the open failures of the Incident
-// on node. A rule that fails to evaluate could have won, so the stage decides nothing, and the pass returns the error.
-// The pass fails until the PipelinePolicies or the failures change. The condition Quarantined keeps its older
-// generation, and the stages after the quarantine wait. fault-quarantine lets the next rule decide instead.
+// decideRule returns the rule that decides the quarantine of the open failures of the Incident on node.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.matchingFaults
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.matchActions
 func (r *Reconciler) decideRule(incident *v1alpha1.Incident, node *v1.Node) (quarantineRule, error) {
@@ -351,10 +315,7 @@ func (r *Reconciler) decideRuleOn(failures []*v1alpha1.IncidentEntry, node *v1.N
 	return rule, nil
 }
 
-// applyRule adds the actions of the quarantine section of rule to the recorded quarantine. It returns the quarantine,
-// and whether it differs from the recorded one. With no recorded quarantine, an enabled section starts a quarantine,
-// also when the quarantine applies nothing to the node. A rule with no section, or with `enabled: false`, adds
-// nothing. node can come from the informer cache, so applyRule does not change it.
+// applyRule adds the actions of an enabled section of rule to the recorded quarantine, and reports a change.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.applyMatches
 func (r *Reconciler) applyRule(ctx context.Context, node *v1.Node, recorded *v1alpha1.QuarantineStatus,
 	rule quarantineRule) (*v1alpha1.QuarantineStatus, bool) {
@@ -397,9 +358,7 @@ func quarantineCondition(incident *v1alpha1.Incident, status metav1.ConditionSta
 	return v1alpha1.StageCondition(incident, v1alpha1.ConditionQuarantined, status, reason, message)
 }
 
-// reconcileTaintsWithNode returns the taints of desired to apply to node. A taint that the node already has gets
-// PreExisting, so the release keeps it. It drops a taint whose key and effect the node has with another value. Thus
-// the quarantine does not change or remove the taint of someone else.
+// reconcileTaintsWithNode returns the taints of desired to apply to node, with PreExisting for a taint that node has.
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: reconcileTaintsWithNode
 func reconcileTaintsWithNode(
 	ctx context.Context, node *v1.Node, desired []v1alpha1.AppliedTaint,
@@ -429,9 +388,7 @@ func reconcileTaintsWithNode(
 	return taints
 }
 
-// sessionActions returns the actions of the quarantine section of rule: its cordon, its taint and its label. The label
-// has the priority and the order of the rule, so a later rule with a lower priority does not change its value. A
-// priority under 0 stays as it is, as in the order of the rules: fault-quarantine counts it as 0.
+// sessionActions returns the cordon, the taint and the label of the section of rule, with the priority of the rule.
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.evaluateSessionActions
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.handleSuccessfulRuleEvaluation
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.buildRulesetsConfig
@@ -451,8 +408,7 @@ func sessionActions(rule quarantineRule) sessionActionUpdate {
 	return required
 }
 
-// buildSessionActionUpdate returns the required actions that the quarantine q does not have yet. node can come from
-// the informer cache, so the method does not change it.
+// buildSessionActionUpdate returns the required actions that the quarantine q does not have yet.
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.buildSessionActionUpdate
 func (r *Reconciler) buildSessionActionUpdate(
 	ctx context.Context,
@@ -470,8 +426,7 @@ func (r *Reconciler) buildSessionActionUpdate(
 	return update
 }
 
-// sessionTaintsToAdd returns the taints of desired whose key and effect the quarantine q does not have yet. It checks
-// them against the node as reconcileTaintsWithNode does.
+// sessionTaintsToAdd returns the taints of desired whose key and effect q lacks, after reconcileTaintsWithNode.
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.sessionTaintsToAdd
 func sessionTaintsToAdd(
 	ctx context.Context,
@@ -498,8 +453,7 @@ func sessionTaintsToAdd(
 	return reconcileTaintsWithNode(ctx, node, notRecorded)
 }
 
-// addSessionCordon adds a cordon to update when the rule requires one and the quarantine q has no cordon yet. On a
-// node that is already unschedulable, the cordon gets cordonPreExisting, so the release does not uncordon the node.
+// addSessionCordon adds a cordon to update when the rule requires one and q has none yet.
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.addSessionCordon
 func addSessionCordon(
 	node *v1.Node,
@@ -515,8 +469,7 @@ func addSessionCordon(
 	update.cordonPreExisting = node.Spec.Unschedulable
 }
 
-// mergeAppliedTaints merges the taints of a quarantine by key and effect, and keeps PreExisting from either side. It
-// sorts the taints by key and effect, so the status of a quarantine with no change stays the same.
+// mergeAppliedTaints merges taints by key and effect, keeps PreExisting, and sorts them, so that the status is stable.
 // NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: mergeAppliedTaints
 func mergeAppliedTaints(existingTaints, incomingTaints []v1alpha1.AppliedTaint) []v1alpha1.AppliedTaint {
 	mergedByKey := make(map[keyEffectTaint]v1alpha1.AppliedTaint, len(existingTaints)+len(incomingTaints))
@@ -543,8 +496,7 @@ func mergeAppliedTaints(existingTaints, incomingTaints []v1alpha1.AppliedTaint) 
 	return mergedTaints
 }
 
-// mergeAppliedLabels merges the labels of a quarantine by key. The label of the rule with the highest priority wins,
-// and for equal priorities, the label of the later rule. It sorts the labels by key.
+// mergeAppliedLabels merges labels by key: the highest priority wins, then the later rule; it sorts them by key.
 // NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: mergeAppliedLabels
 func mergeAppliedLabels(existingLabels, incomingLabels []v1alpha1.AppliedLabel) []v1alpha1.AppliedLabel {
 	mergedByKey := make(map[string]v1alpha1.AppliedLabel, len(existingLabels)+len(incomingLabels))

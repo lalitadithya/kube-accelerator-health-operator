@@ -1,8 +1,3 @@
-// Package incident serves the Incidents of the pipeline as the resource incidents of the API of the apiserver, and
-// their status as the subresource incidents/status. It serves the Go types of the CRD in the group of the apiserver.
-// The generic registry of k8s.io/apiserver serves them over a storage.Interface, with the semantics of the CRD:
-// server-side apply, the status subresource, finalizers, the generation and watch. The RESTOptions select the
-// storage.Interface, so a new backend needs no change here.
 package incident
 
 import (
@@ -26,9 +21,7 @@ import (
 // Resource is the group and the resource of the Incidents of the apiserver.
 var Resource = schema.GroupResource{Group: v1alpha1.APIGroupName, Resource: "incidents"}
 
-// NewREST returns the storage of the resource incidents and of the subresource incidents/status. optsGetter gives
-// the storage.Interface of the Incidents. The typer gives the kinds of the errors. The table of kubectl has the
-// columns of a CRD with no printer column: the name and the age.
+// NewREST returns the storage of the resource incidents and of the subresource incidents/status.
 // Kubernetes: staging/src/k8s.io/apiextensions-apiserver/pkg/registry/customresource/etcd.go: NewStorage
 func NewREST(typer runtime.ObjectTyper, optsGetter generic.RESTOptionsGetter) (*genericregistry.Store, *StatusREST,
 	error) {
@@ -63,10 +56,10 @@ func NewREST(typer runtime.ObjectTyper, optsGetter generic.RESTOptionsGetter) (*
 	return store, &StatusREST{store: &statusStore}, nil
 }
 
-// StatusREST is the storage of the subresource incidents/status. It reads the Incident, and its update changes only
-// the status.
+// StatusREST is the storage of the subresource incidents/status, whose update changes only the status.
 // Kubernetes: staging/src/k8s.io/apiextensions-apiserver/pkg/registry/customresource/etcd.go: StatusREST
 type StatusREST struct {
+	// store is the store of the resource, with the strategies of the status.
 	store *genericregistry.Store
 }
 

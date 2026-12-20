@@ -15,6 +15,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+	"k8s.io/client-go/util/flowcontrol"
 	componenttracing "k8s.io/component-base/tracing"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
@@ -38,9 +39,9 @@ const openAPITitle = "API server of the accelerator health pipeline"
 // serviceName is the service.name of the spans of the apiserver.
 const serviceName = "accelerator-health-apiserver"
 
-// Config is the configuration of the apiserver: the generic API server, the gRPC server of the incident service, and
-// the client of the kube-apiserver.
+// Config is the configuration of the apiserver: the generic API server, the gRPC server and the clients.
 type Config struct {
+	// Options are the completed options of the apiserver.
 	Options options.CompletedOptions
 
 	// APIServer is the configuration of the generic API server.
@@ -49,42 +50,46 @@ type Config struct {
 	// GRPC is the configuration of the gRPC server of the incident service.
 	GRPC *grpcserver.Config
 
-	// Client reads the Nodes, and in the CRD mode it also writes the custom resources. It reads the kube-apiserver,
-	// with no cache.
+	// Client reads the Nodes from the kube-apiserver with no cache, and writes the custom resources in the CRD mode.
 	Client client.Client
 
-	// TokenReviews creates the TokenReviews of the callers of the incident gRPC API, with its own rate limit and a
-	// timeout (see newTokenReviewClient).
+	// TokenReviews creates the TokenReviews of the callers of the incident gRPC API.
 	TokenReviews kubernetes.Interface
 
 	// ConfigMaps watches the ConfigMaps of the circuit breakers, for the safeguards of the incident service.
 	ConfigMaps kubernetes.Interface
 
-	// Policies are the PipelinePolicies at the start, for the safeguards of the incident service. A change of a policy
-	// takes effect at the next start, as for the controllers.
+	// Policies are the PipelinePolicies at the start, for the safeguards of the incident service.
 	Policies *pipelinepolicy.Policies
 
-	// Tracer starts the traces: the spans of the Report calls, and of the writes of the Incidents (see
-	// tracing.RootSampler). The other spans of the apiserver use the tracer provider of the generic server, which
-	// starts no trace.
+	// Tracer starts the traces of the Report calls and of the writes of the Incidents.
 	Tracer componenttracing.TracerProvider
 }
 
+// completedConfig is the Config after Complete.
 type completedConfig struct {
+	// Options are the completed options of the apiserver.
 	Options options.CompletedOptions
 
+	// APIServer is the completed configuration of the generic API server.
 	APIServer server.CompletedConfig
 
+	// GRPC is the completed configuration of the gRPC server of the incident service.
 	GRPC grpcserver.CompletedConfig
 
+	// Client reads the Nodes from the kube-apiserver with no cache, and writes the custom resources in the CRD mode.
 	Client client.Client
 
+	// TokenReviews creates the TokenReviews of the callers of the incident gRPC API.
 	TokenReviews kubernetes.Interface
 
+	// ConfigMaps watches the ConfigMaps of the circuit breakers, for the safeguards of the incident service.
 	ConfigMaps kubernetes.Interface
 
+	// Policies are the PipelinePolicies at the start, for the safeguards of the incident service.
 	Policies *pipelinepolicy.Policies
 
+	// Tracer starts the traces of the Report calls and of the writes of the Incidents.
 	Tracer componenttracing.TracerProvider
 }
 
@@ -108,10 +113,7 @@ func (c *Config) Complete() CompletedConfig {
 	}}
 }
 
-// NewConfig returns the configuration of the apiserver, but runs nothing. It makes the configuration of the generic
-// API server (see NewAPIServerConfig). It creates the clients of the kube-apiserver, and reads the PipelinePolicies
-// for the safeguards of the incident service. It binds the listener of the gRPC API, and loads its certificate: the
-// certificate of the secure port.
+// NewConfig returns the configuration of the apiserver, with its clients and its listeners, but runs nothing.
 func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, error) {
 	apiServer, err := NewAPIServerConfig(ctx, opts)
 	if err != nil {
@@ -134,9 +136,6 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 		return nil, err
 	}
 
-	// The gRPC API serves the certificate of the secure port, with its cipher suites and its minimum version: one
-	// certificate for each port of the apiserver. NewAPIServerConfig set the self-signed certificate of --cert-dir
-	// when no --tls-cert-file is set.
 	secure := opts.RecommendedOptions.SecureServing
 	opts.GRPC.CertFile, opts.GRPC.KeyFile = secure.ServerCert.CertKey.CertFile, secure.ServerCert.CertKey.KeyFile
 	opts.GRPC.CipherSuites, opts.GRPC.MinTLSVersion = secure.CipherSuites, secure.MinTLSVersion
@@ -147,7 +146,6 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 		return nil, err
 	}
 
-	// The traces start in the gRPC server, and in the writes of the incident service (see CreateServer).
 	if c.Tracer, err = tracing.NewProvider(ctx, opts.Tracing, serviceName,
 		tracing.RootSampler(opts.Tracing, incidentservice.WriteSpanName)); err != nil {
 		disconnect(apiServer)
@@ -160,21 +158,17 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 	return c, nil
 }
 
-// tokenReviewTimeout is the longest time of one TokenReview call. client-go sets no timeout, and a kube-apiserver that
-// does not answer would else hold the request of the caller open.
+// tokenReviewTimeout is the longest time of one TokenReview call, because client-go sets no timeout.
 // NVSentinel: platform-connectors/pkg/auth/validator.go: tokenReviewTimeout
 const tokenReviewTimeout = 10 * time.Second
 
-// newClient creates the clients of the kube-apiserver. The scheme of the client has the custom resources: the incident
-// service uses it for the Incidents and the IncidentReports in the CRD mode. In the MongoDB mode, it uses the loopback
-// client of the generic server for them (see CreateServer), and this client only reads the Nodes.
+// newClient creates the clients of the kube-apiserver, with the scheme of the custom resources of the CRD mode.
 func (c *Config) newClient(opts options.CompletedOptions) error {
 	restConfig, err := restConfig(opts.Kubeconfig)
 	if err != nil {
 		return err
 	}
 
-	// Each client sends the trace context of its calls, and records a span for each call in a sampled trace.
 	restConfig.Wrap(componenttracing.WrapperFor(c.APIServer.GenericConfig.TracerProvider))
 
 	if c.TokenReviews, err = newTokenReviewClient(restConfig, opts); err != nil {
@@ -183,6 +177,7 @@ func (c *Config) newClient(opts options.CompletedOptions) error {
 
 	restConfig.QPS = opts.KubeAPIQPS
 	restConfig.Burst = opts.KubeAPIBurst
+	restConfig.RateLimiter = flowcontrol.NewTokenBucketRateLimiter(opts.KubeAPIQPS, opts.KubeAPIBurst)
 
 	c.Client, err = client.New(restConfig, client.Options{Scheme: kubeclient.NewScheme(false)})
 	if err != nil {
@@ -196,10 +191,7 @@ func (c *Config) newClient(opts options.CompletedOptions) error {
 	return nil
 }
 
-// newTokenReviewClient returns the client of the TokenReviews of the callers. Each request of the incident gRPC API
-// can need a TokenReview, so the client has its own rate limit (--grpc-token-review-qps and --grpc-token-review-burst):
-// with the defaults of client-go, a burst of reports would wait in the limiter of the client. It also has the timeout
-// of one TokenReview call. Its only other wrapper is the tracing of base.
+// newTokenReviewClient returns the client of the TokenReviews of the callers, with its own rate limit and a timeout.
 // NVSentinel: platform-connectors/pkg/auth/validator.go: NewTokenReviewValidator
 func newTokenReviewClient(base *rest.Config, opts options.CompletedOptions) (kubernetes.Interface, error) {
 	reviews := rest.CopyConfig(base)
@@ -222,10 +214,7 @@ func disconnect(config *server.Config) {
 	}
 }
 
-// NewAPIServerConfig returns the configuration of the generic API server, but runs nothing. With no --tls-cert-file,
-// it makes a self-signed server certificate in --cert-dir. It binds the listener, and it reads the configuration of
-// the delegated authentication from the cluster. In the MongoDB mode, it connects to MongoDB: the server keeps the
-// Incidents and the IncidentReports there, and opens the storage of each resource when it starts.
+// NewAPIServerConfig returns the configuration of the generic API server: its certificate, listener and storages.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/cmd/server/start.go: WardleServerOptions.Config
 // metrics-server: cmd/metrics-server/app/options/options.go: Options.ApiserverConfig
 func NewAPIServerConfig(ctx context.Context, opts options.CompletedOptions) (*server.Config, error) {
@@ -242,8 +231,6 @@ func NewAPIServerConfig(ctx context.Context, opts options.CompletedOptions) (*se
 		return nil, err
 	}
 
-	// The delegated authentication adds its security definitions to the
-	// OpenAPI configuration, so the configuration comes first.
 	namer := server.NewDefinitionNamer()
 	config.OpenAPIConfig = genericapiserver.DefaultOpenAPIConfig(generatedopenapi.GetOpenAPIDefinitions, namer)
 	config.OpenAPIConfig.Info.Title = openAPITitle
@@ -254,8 +241,6 @@ func NewAPIServerConfig(ctx context.Context, opts options.CompletedOptions) (*se
 		return nil, err
 	}
 
-	// The generic server, its loopback client and the commands of MongoDB record spans only in a sampled trace. An
-	// example is the trace of a write of the incident service. The generic server shuts its provider down at its end.
 	var err error
 	if config.TracerProvider, err = tracing.NewProvider(ctx, opts.Tracing, serviceName,
 		tracing.ChildSampler()); err != nil {
@@ -275,9 +260,7 @@ func NewAPIServerConfig(ctx context.Context, opts options.CompletedOptions) (*se
 	return &server.Config{GenericConfig: config, ExtraConfig: extra}, nil
 }
 
-// mongoDBStorage connects to MongoDB, and returns the storage of each resource there, in the collections of the
-// resource. It also returns a function that disconnects the client. Each resource of the process on MongoDB shares
-// this client.
+// mongoDBStorage returns the storages of the resources on one client of MongoDB, and a function that disconnects it.
 func mongoDBStorage(ctx context.Context, opts options.CompletedOptions, tracerProvider trace.TracerProvider) (
 	generic.StorageDecorator, func(), error) {
 	client, err := connectMongoDB(ctx, opts, tracerProvider)
@@ -294,8 +277,7 @@ func mongoDBStorage(ctx context.Context, opts options.CompletedOptions, tracerPr
 	return mongodb.NewDecorator(client, opts.MongoDBDatabase), disconnect, nil
 }
 
-// connectMongoDB connects to the MongoDB of the connection string in --mongodb-uri-file. The errors do not name the
-// connection string, because it can hold credentials.
+// connectMongoDB connects to the MongoDB of --mongodb-uri-file; its errors never show the connection string.
 func connectMongoDB(ctx context.Context, opts options.CompletedOptions, tracerProvider trace.TracerProvider) (
 	*mongo.Client, error) {
 	data, err := os.ReadFile(opts.MongoDBURIFile)
@@ -316,8 +298,7 @@ func connectMongoDB(ctx context.Context, opts options.CompletedOptions, tracerPr
 	return client, nil
 }
 
-// restConfig returns the configuration of the client of the kube-apiserver: the kubeconfig file, or the in-cluster
-// configuration when kubeconfig is empty. It never uses the default kubeconfig of the user.
+// restConfig returns the configuration of kubeconfig, or the in-cluster one, and never the default kubeconfig.
 func restConfig(kubeconfig string) (*rest.Config, error) {
 	if kubeconfig == "" {
 		config, err := rest.InClusterConfig()

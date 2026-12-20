@@ -1,8 +1,5 @@
 package nodeconditions
 
-// This file is step 4 of a pass: the apply of the conditions to the Node. It also holds the comparisons with which step
-// 2 skips an apply that changes nothing.
-
 import (
 	"context"
 	"fmt"
@@ -17,13 +14,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// execute is step 4. It applies the decision as it is: the wanted conditions go to the Node. A decision with no Node
-// sends no request. Each write of a Node goes to each watcher of the Nodes.
-//
-// The write is a server-side apply to the status of the Node, with the field manager of the controller. The conditions
-// are a list map with the type as key. Thus the apply changes only the conditions of the controller, and keeps the
-// conditions of the kubelet and of the other writers. It also removes each condition that the controller applied
-// before and now leaves out. It has no resourceVersion, so the writes of the quarantine stage do not make it fail.
+// execute is step 4: it applies the wanted conditions to the status of the Node, and sends nothing with no Node.
 // NVSentinel: platform-connectors/pkg/connectors/kubernetes/process_node_events.go: K8sConnector.readAndUpdateNode
 // NVSentinel: platform-connectors/pkg/connectors/kubernetes/process_node_events.go: conditionsPatch
 func (r *Reconciler) execute(ctx context.Context, d decision) error {
@@ -33,8 +24,6 @@ func (r *Reconciler) execute(ctx context.Context, d decision) error {
 
 	apply := corev1ac.Node(d.node)
 
-	// With no condition, the apply has no status at all. Then the field manager of the controller owns no field, and
-	// the API server removes its entry from the managed fields.
 	if len(d.wanted) > 0 {
 		status := corev1ac.NodeStatus()
 
@@ -51,11 +40,8 @@ func (r *Reconciler) execute(ctx context.Context, d decision) error {
 		apply.WithStatus(status)
 	}
 
-	// The apply forces the ownership of the conditions of the controller. Thus it takes back a condition that someone
-	// else changed.
 	err := r.client.Status().Apply(ctx, apply, client.FieldOwner(Name), client.ForceOwnership)
 	if apierrors.IsNotFound(err) {
-		// The Node is gone. The event of the Node queues the next pass.
 		klog.FromContext(ctx).V(2).Info("Did not apply the conditions: the Node is gone", "node", d.node)
 
 		return nil
@@ -75,8 +61,7 @@ func (r *Reconciler) execute(ctx context.Context, d decision) error {
 	return nil
 }
 
-// sameConditions reports whether current and wanted have the same conditions, with the same status, reason and
-// message. The order and the times do not count.
+// sameConditions reports whether current and wanted have the same conditions, in any order and with any times.
 // NVSentinel: platform-connectors/pkg/connectors/kubernetes/process_node_events.go: K8sConnector.processNodeCondition
 func sameConditions(current, wanted []corev1.NodeCondition) bool {
 	if len(current) != len(wanted) {

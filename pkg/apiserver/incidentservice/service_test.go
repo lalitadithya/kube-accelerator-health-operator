@@ -74,8 +74,7 @@ func recovery(node, reason string) *incidentv1.Incident {
 	return incident
 }
 
-// newService returns an IncidentService that writes the Incidents with the client of the suite, and creates the
-// IncidentReports with history. It has no safeguards: it drops only the INFO and the dry-run incidents.
+// newService returns an IncidentService with the client of the suite, the history, and no safeguards.
 func newService(history bool) *IncidentService {
 	return NewIncidentService(env.Client, env.Client, history, nil)
 }
@@ -87,9 +86,7 @@ func report(ctx context.Context, s *IncidentService, incidents ...*incidentv1.In
 	return err
 }
 
-// reportAgain sends the incidents to s in one batch, and then the same batch again. The second batch changes no
-// Incident, so its reply waits for its report path: the reports of the incidents exist when it returns, also when the
-// write of an Incident stopped the reports of the first batch.
+// reportAgain sends the incidents to s in one batch twice: the reply of the second batch waits for its reports.
 func reportAgain(ctx context.Context, s *IncidentService, incidents ...*incidentv1.Incident) error {
 	if err := report(ctx, s, incidents...); err != nil {
 		return err
@@ -130,7 +127,6 @@ func beUnavailable(message string) OmegaMatcher {
 
 var _ = Describe("The writes of the incident service", func() {
 	// NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer_test.go: TestApplyHealthEvents_NewFault_CreatesObjectOwnedByNode
-	// The Node owns the NodeHealth object of NVSentinel. Here the Incident has the UID of the Node.
 	It("creates an Incident with the UID of its Node", func(ctx SpecContext) {
 		name := uniqueName("node")
 		node := createNode(ctx, name)
@@ -143,7 +139,6 @@ var _ = Describe("The writes of the incident service", func() {
 		Expect(incident.Spec.Incidents).To(HaveLen(1))
 	})
 
-	// The time of an entry gives the age of an open failure, and the time from the detection to the quarantine.
 	It("sets the lastTransitionTime of an entry only when its status changes", func(ctx SpecContext) {
 		name := uniqueName("transitions")
 		createNode(ctx, name)
@@ -158,7 +153,6 @@ var _ = Describe("The writes of the incident service", func() {
 		Expect(getIncident(ctx, name).Spec.Incidents).To(ConsistOf(HaveField("LastTransitionTime.Time",
 			BeTemporally("==", opened))))
 
-		// A second reason of the open failure changes no status.
 		fake.SetTime(opened.Add(time.Minute))
 		Expect(report(ctx, service, failure(name, "GpuXidError"))).To(Succeed())
 		Expect(getIncident(ctx, name).Spec.Incidents).To(ConsistOf(HaveField("LastTransitionTime.Time",
@@ -184,7 +178,6 @@ var _ = Describe("The writes of the incident service", func() {
 	})
 
 	// NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer_test.go: TestApplyHealthEvents_EarlierNode_ReturnsErrEarlierNode
-	// The plugin sends the batch again. The TTL controller deletes the Incident, and a later batch creates a new one.
 	It("refuses with Unavailable the write to an Incident of an earlier Node with the same name", func(ctx SpecContext) {
 		name := uniqueName("replaced")
 		createNode(ctx, name)
@@ -201,7 +194,6 @@ var _ = Describe("The writes of the incident service", func() {
 	})
 
 	// NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer_test.go: TestApplyHealthEvents_NoNode_AcceptsAndWritesNothing
-	// NVSentinel accepts the events. The incident service refuses them, so the plugin sends the batch again.
 	It("refuses with Unavailable the incidents of a Node that does not exist, and creates no Incident",
 		func(ctx SpecContext) {
 			name := uniqueName("no-node")
@@ -213,9 +205,6 @@ var _ = Describe("The writes of the incident service", func() {
 				To(BeTrue())
 		})
 
-	// The quarantine stage lifts the quarantine of a deleted Incident before it removes its finalizer. A failure in the
-	// Incident would go with the Incident. So the plugin sends the batch again, and a batch after the delete creates a
-	// new Incident.
 	It("refuses with Unavailable a failure for a deleted Incident that waits for its finalizer, and accepts a recovery",
 		func(ctx SpecContext) {
 			name := uniqueName("deleting")
@@ -282,7 +271,6 @@ var _ = Describe("The writes of the incident service", func() {
 	)
 
 	// NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer_test.go: TestApplyHealthEvents_SpecChangedByOtherWriter_ReadsAgainAndWrites
-	// The apiserver can run two replicas. The retry after a conflict or an AlreadyExists error keeps both writes.
 	It("keeps the writes of two replicas that write one Incident at the same time", func(ctx SpecContext) {
 		name := uniqueName("replicas")
 		node := createNode(ctx, name)

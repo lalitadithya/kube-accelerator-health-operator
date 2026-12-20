@@ -1,8 +1,5 @@
 package incidentservice
 
-// This file reads the states of the circuit breakers for the safeguards: the quarantine stage keeps the state of each
-// breaker in a ConfigMap of its namespace.
-
 import (
 	"context"
 
@@ -16,13 +13,14 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/breaker"
 )
 
-// BreakerWatch is an informer of the ConfigMaps of the namespace of the circuit breakers, and the states that its cache
-// gives. The cache keeps only the name and the state of each ConfigMap. A request reads the cache, and makes no read of
-// the kube-apiserver.
+// BreakerWatch is an informer of the ConfigMaps of the circuit breakers that keeps only their names and states.
 type BreakerWatch struct {
-	factory  informers.SharedInformerFactory
+	// factory starts and stops the informer.
+	factory informers.SharedInformerFactory
+	// informer watches the ConfigMaps of the namespace.
 	informer cache.SharedIndexInformer
-	lister   corev1listers.ConfigMapNamespaceLister
+	// lister reads the ConfigMaps from the cache of the informer.
+	lister corev1listers.ConfigMapNamespaceLister
 }
 
 var _ BreakerStates = &BreakerWatch{}

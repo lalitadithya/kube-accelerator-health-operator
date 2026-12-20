@@ -8,10 +8,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// NewScheme returns the scheme of the clients of the pipeline: the types of client-go and of the API of the pipeline.
-// With fromAPIServer, the Incidents and the IncidentReports are in the API group of the apiserver, so the clients
-// read, write and watch them there. The other types stay in the group of the CRDs. A client of the kube-apiserver then
-// gets them through the APIService, and the loopback client of the apiserver gets them directly.
+// NewScheme returns the scheme of the clients; fromAPIServer puts the Incidents in the API group of the apiserver.
 func NewScheme(fromAPIServer bool) *runtime.Scheme {
 	served := v1alpha1.GroupVersion
 	if fromAPIServer {

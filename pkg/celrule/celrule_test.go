@@ -54,7 +54,6 @@ var _ = Describe("NodeRule", func() {
 		Expect(matched).To(BeTrue())
 	})
 
-	// The restore of the pruned maps adds no map that the node never had.
 	// NVSentinel: commons/pkg/celrule/celrule_test.go: TestNodeRule_NodeWithNoAnnotations_ReportsThemAbsent
 	It("reports a map that the node does not have as absent", func() {
 		rule, err := NewNodeRule(`!has(node.metadata.annotations) && has(node.metadata.labels)`)
@@ -113,7 +112,6 @@ var _ = Describe("NodeFieldPaths", func() {
 })
 
 var _ = Describe("IncidentRule", func() {
-	// The reasons of an impact take the place of the error codes of the HealthEvent.
 	// NVSentinel: commons/pkg/celrule/celrule_test.go: TestEvaluate
 	It("evaluates the expression against a failure", func() {
 		rule, err := NewIncidentRule(`incident.type == 'DeviceFailed' && ` +
@@ -176,7 +174,6 @@ var _ = Describe("CheckBooleanExpression", func() {
 		},
 		// NVSentinel: commons/pkg/celrule/celrule_test.go: TestCheckBooleanExpression/BooleanComparison
 		Entry("a boolean comparison", IncidentVar, `incident.type == "DeviceFailed"`, ""),
-		// A bare field read is dyn, so the check accepts it. The evaluation rejects a result that is not a boolean.
 		// NVSentinel: commons/pkg/celrule/celrule_test.go: TestCheckBooleanExpression/DynFieldRead
 		Entry("a dyn field read", IncidentVar, `incident.type`, ""),
 		// NVSentinel: commons/pkg/celrule/celrule_test.go: TestCheckBooleanExpression/BooleanLiteral
@@ -202,9 +199,8 @@ var _ = Describe("NewIncidentRule and NewNodeRule", func() {
 })
 
 var _ = Describe("RoundTrip", func() {
-	// A failure has no number field, so the spec checks the numbers with an AppliedLabel.
 	// NVSentinel: commons/pkg/celrule/celrule_test.go: TestRoundTrip
-	It("converts a failure to the map that an Incident rule reads", func() {
+	It("converts a failure to the map that an Incident rule reads, and the numbers of a label to float64", func() {
 		entry := &v1alpha1.IncidentEntry{
 			Type:    v1alpha1.IncidentTypeDeviceFailed,
 			Status:  metav1.ConditionTrue,

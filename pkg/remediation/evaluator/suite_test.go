@@ -10,6 +10,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
+// TestEvaluator runs the specs of the remediation evaluator.
 func TestEvaluator(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Remediation Evaluator Suite")

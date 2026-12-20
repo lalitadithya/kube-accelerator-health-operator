@@ -14,35 +14,36 @@ import (
 	"github.com/anishathalye/porcupine"
 )
 
-// The second check of linearizability: porcupine, with a model of the operations of one key, as the robustness tests
-// of etcd do. The operations are a create, an update that replaces the version that it reads, a delete, and a
-// consistent get, with each outcome. Porcupine checks each key alone, and needs only what the clients saw. The revision
-// witness of history_test.go checks the same operations against the commits of the reference watch. It also checks
-// the lists, the watches and the order of the revisions of all keys. The two checks must agree on the operations of
-// one key.
-
 // porcupineTimeout is the longest time of one check of porcupine. A check that does not end in it fails, as in etcd.
 const porcupineTimeout = 5 * time.Minute
 
 // beforeRun is the time of the creates of the initial state: before each operation of the run.
 const beforeRun = -1
 
-// keyInput is an operation of one key for porcupine. token is the token of the value of a create or an update.
+// keyInput is an operation of one key for porcupine.
 type keyInput struct {
-	kind  opKind
-	key   string
+	// kind is the kind of the operation.
+	kind opKind
+
+	// key is the key of the operation.
+	key string
+
+	// token is the token of the value of a create or an update.
 	token string
 }
 
 // keyOutput is the result of an operation of one key.
 type keyOutput struct {
+	// outcome is the outcome of the operation.
 	outcome outcome
 
 	// revision is the revision of a write that is done, or the mod revision of the object of a get.
 	revision int64
 
-	// found tells that a get has an object, and token is the token of that object.
+	// found tells that a get has an object.
 	found bool
+
+	// token is the token of the object of a get.
 	token string
 
 	// prev is the token of the version that a done update or a done delete replaced.
@@ -51,22 +52,20 @@ type keyOutput struct {
 
 // keyState is the state of one key in the model.
 type keyState struct {
+	// present tells that the key has an object.
 	present bool
-	token   string
 
-	// revision is the mod revision of the version, or 0 when the model does not know it: a write with an unknown
-	// outcome made the version.
+	// token is the token of the object.
+	token string
+
+	// revision is the mod revision of the version, or 0 for a version of a write with an unknown outcome.
 	revision int64
 
-	// floor is the largest revision of a write of the key that the model knows. The revisions follow the order of the
-	// writes, so each later write of the key has a larger revision.
+	// floor is the largest known revision of a write of the key: each later write of the key has a larger revision.
 	floor int64
 }
 
-// keyModel is the model of one key. A done write needs its compare: a create needs no object, and an update or a
-// delete needs the version that it replaced. A refused write reports a state, and changes nothing. A write with an
-// unknown outcome takes effect at some time after its start, or never: porcupine gives it no end, so it can come after
-// each other operation of the key. A get gives the state.
+// keyModel is the model of one key: a done write needs its compare, and a refused write changes nothing.
 // etcd: tests/robustness/model/deterministic.go: EtcdState.stepTxn
 // porcupine: porcupine_test.go: kvModel
 var keyModel = porcupine.Model{
@@ -100,8 +99,7 @@ var keyModel = porcupine.Model{
 	},
 }
 
-// stepGet returns whether a get can give its result in the state s, and the state after it. A get of a version that a
-// write with an unknown outcome made gives the revision of that write: the state keeps it.
+// stepGet returns whether a get can give its result in the state s, and the state with the revision that it found.
 func stepGet(s keyState, out keyOutput) (bool, keyState) {
 	switch {
 	case out.found != s.present:
@@ -123,22 +121,20 @@ func stepGet(s keyState, out keyOutput) (bool, keyState) {
 
 // stepWrite returns whether a write can have its outcome in the state s, and the state after it.
 func stepWrite(s keyState, in keyInput, out keyOutput) (bool, keyState) {
-	// The compare of a create needs no object. The compare of an update or a delete needs an object.
-	compare := s.present != (in.kind == opCreate)
+	comparePasses := s.present != (in.kind == opCreate)
 
 	switch out.outcome {
 	case outcomeRefused:
-		// AlreadyExists or NotFound: the state that the compare saw.
-		return !compare, s
+		return !comparePasses, s
 	case outcomeUnknown:
-		if !compare {
+		if !comparePasses {
 			return true, s
 		}
 
 		return true, written(s, in, 0)
 	}
 
-	if !compare || out.revision <= s.floor || (in.kind != opCreate && out.prev != s.token) {
+	if !comparePasses || out.revision <= s.floor || (in.kind != opCreate && out.prev != s.token) {
 		return false, s
 	}
 
@@ -198,11 +194,7 @@ func describeKeyOperation(input, output any) string {
 	}
 }
 
-// porcupineOperations returns the operations of the history that porcupine checks: each write, with its outcome, and
-// each consistent get that is done. A read that failed has no effect, and the other reads are not linearizable by
-// design or read more than one key. The initial version of each key is a create before the run. A write with an
-// unknown outcome has no end, so the next operations of its client get another ID: the IDs of porcupine name
-// sequential clients for the visualization.
+// porcupineOperations returns each write and each done consistent get, after a create of each initial version.
 // etcd: tests/robustness/validate/validate.go: prepareAndCategorizeOperations
 // etcd: tests/robustness/model/history.go: AppendableHistory.appendFailed
 func (h *history) porcupineOperations() []porcupine.Operation {
@@ -245,21 +237,23 @@ func (h *history) porcupineOperations() []porcupine.Operation {
 
 // linearization is the result of the check of porcupine.
 type linearization struct {
+	// result is the result of porcupine.
 	result porcupine.CheckResult
 
 	// keys and operations count what porcupine checked. unknown counts the writes with an unknown outcome.
 	keys, operations, unknown int
 
+	// duration is the time of the check.
 	duration time.Duration
 
-	// illegal names the keys whose operations have no linearization. info has the partial linearizations of each
-	// key, for the visualization.
+	// illegal names the keys whose longest partial linearization does not have all their operations.
 	illegal []string
-	info    porcupine.LinearizationInfo
+
+	// info has the partial linearizations of each key, for the visualization.
+	info porcupine.LinearizationInfo
 }
 
-// checkLinearizable checks the single-key operations of the history with porcupine. When the operations of a key have
-// no linearization, a second check gives the partial linearizations for the visualization.
+// checkLinearizable checks the operations of the history with porcupine, and again for the visualization at a failure.
 func (h *history) checkLinearizable(timeout time.Duration) linearization {
 	operations := h.porcupineOperations()
 	partitions := partitionByKey(operations)
@@ -287,7 +281,6 @@ func (h *history) checkLinearizable(timeout time.Duration) linearization {
 
 	l.info = info
 
-	// The longest partial linearization of a key with a linearization has all the operations of the key.
 	for i, partials := range info.PartialLinearizations() {
 		longest := 0
 		for _, partial := range partials {
@@ -302,8 +295,7 @@ func (h *history) checkLinearizable(timeout time.Duration) linearization {
 	return l
 }
 
-// visualize writes the visualization of porcupine into the folder dir, and returns the path of the file. The file
-// shows the partial linearizations of each key.
+// visualize writes the visualization of porcupine, with the partial linearizations of each key, into the folder dir.
 // etcd: tests/robustness/validate/result.go: LinearizationResult.Visualize
 func (l linearization) visualize(dir string) (string, error) {
 	path := filepath.Join(dir, "history.html")

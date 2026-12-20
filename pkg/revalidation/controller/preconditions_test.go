@@ -11,12 +11,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// The specs of the end of a quarantine during a revalidation. fault-remediation cancels the session in endSession.
-// Here the stage reads the quarantine stage through no condition, so the end of the quarantine changes nothing.
-
 var _ = Describe("The end of the quarantine of a node in revalidation", func() {
-	// The revalidation keeps its section and its condition InProgress. As in fault-remediation, the stage does not
-	// delete the request, so a test that runs can finish.
 	DescribeTable("keeps a revalidation in progress, its request and its section when the quarantine ends",
 		func(ctx SpecContext, reason string) {
 			r := revalidating(ctx, dcgmDiag)
@@ -43,8 +38,6 @@ var _ = Describe("The end of the quarantine of a node in revalidation", func() {
 		Entry("the quarantine stage releases the node", v1alpha1.ReasonUnquarantined),
 	)
 
-	// A revalidation holds the release of the quarantine, so only the deletion of the Incident ends it. The deletion
-	// also stops a decision whose request step 4 did not create: the passes record nothing, and create no request.
 	It("stops a decided revalidation before its ValidationRequest with no record, and creates no request",
 		func(ctx SpecContext) {
 			r := revalidating(ctx, dcgmDiag)
@@ -68,12 +61,6 @@ var _ = Describe("The end of the quarantine of a node in revalidation", func() {
 			Expect(validationRequestsOf(ctx, name)).To(BeEmpty())
 		})
 
-	// A failure that opens again after the end of a quarantine gives one new decision at its resolution. The next
-	// passes keep it, and validate the node.
-	// BUG: next iteration: drain escalation and multiple faults. The end of the quarantine stops the revalidation with
-	// no record, so it keeps its section and the condition InProgress. When the quarantine holds the node again, the
-	// stage goes on with the recorded decision, its start time and its request. The fix: decide again when the
-	// decision is older than the last change of Quarantined to True, with a new request name.
 	PDescribeTable("decides once again after the end of a quarantine and a failure that opens again, and then "+
 		"validates the node",
 		func(ctx SpecContext, reopen func(ctx context.Context, r *Reconciler, name string)) {
@@ -85,14 +72,12 @@ var _ = Describe("The end of the quarantine of a node in revalidation", func() {
 			pass(ctx, r, name)
 			endQuarantine(ctx, name, v1alpha1.ReasonUnquarantined)
 			pass(ctx, r, name)
-			// The end of the quarantine stops the revalidation with no record.
 			Expect(revalidatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress))
 
 			reopen(ctx, r, name)
 			resolveAll(ctx, name)
 			remediated(ctx, name)
 
-			// The decision write keeps the condition of the earlier revalidation.
 			decision := decideOnce(ctx, r, name)
 			Expect(decision.ObservedGeneration).To(BeNumerically(">", first.ObservedGeneration))
 
@@ -120,7 +105,6 @@ var _ = Describe("The end of the quarantine of a node in revalidation", func() {
 				quarantine(ctx, name)
 				pass(ctx, r, name)
 			}),
-		// The stage decides again also when no pass reads the open failure before the new quarantine.
 		Entry("the quarantine holds the node again before a pass reads the open failure",
 			func(ctx context.Context, r *Reconciler, name string) {
 				setEntries(ctx, name, rebootFailure(name)...)
@@ -131,8 +115,6 @@ var _ = Describe("The end of the quarantine of a node in revalidation", func() {
 	)
 
 	// NVSentinel: fault-remediation/pkg/reconciler/reconciler_e2e_test.go: TestReconciler_CancelledEventCleansAnnotation
-	// fault-remediation cancels the session. Here the quarantine stage cordons the node again, so the stage follows the
-	// request until it ends.
 	It("follows the request of a revalidation in progress when someone uncordons the node", func(ctx SpecContext) {
 		r := revalidating(ctx, dcgmDiag)
 		name := drainedNode(ctx, rebootFailure)
@@ -151,7 +133,6 @@ var _ = Describe("The end of the quarantine of a node in revalidation", func() {
 		Expect(revalidatedOf(ctx, name)).To(beCondition(metav1.ConditionTrue, v1alpha1.ReasonSucceeded))
 	})
 
-	// A revalidation that ended keeps its condition and its section.
 	DescribeTable("writes nothing when no revalidation is in progress",
 		func(ctx SpecContext, prepare func(ctx context.Context, r *Reconciler, name string), reason string) {
 			r := revalidating(ctx, dcgmDiag)
@@ -176,7 +157,6 @@ var _ = Describe("The end of the quarantine of a node in revalidation", func() {
 			Expect(revalidatedOf(ctx, name)).To(beCondition(metav1.ConditionTrue, v1alpha1.ReasonSucceeded))
 		}, v1alpha1.ReasonUnquarantined),
 		// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestHandleCancellationEvent_StateLabelOwnership_ClearsOnlyFaultRemediationLabels/state label absent
-		// The quarantine ends only at its release, so the entry records the release in place of a cancel.
 		Entry("no revalidation", func(context.Context, *Reconciler, string) {}, v1alpha1.ReasonUnquarantined),
 	)
 })

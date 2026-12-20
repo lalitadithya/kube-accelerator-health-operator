@@ -37,8 +37,7 @@ func (s CompletedOptions) Validate() []error {
 	return errs
 }
 
-// validateStorages checks the flags of MongoDB. They need --mongodb-uri-file, which selects the MongoDB mode: in the
-// CRD mode, a flag with no effect stops the start. The timeout has a default, so only its value counts.
+// validateStorages checks the flags of MongoDB: they need --mongodb-uri-file, but the timeout has a default.
 func (s CompletedOptions) validateStorages() []error {
 	if s.MongoDB() {
 		return s.validateMongoDB()
@@ -52,8 +51,7 @@ func (s CompletedOptions) validateStorages() []error {
 	return nil
 }
 
-// validateMongoDB checks the options of the MongoDB mode. A database name of MongoDB has no character of /\. "$ and
-// no NUL.
+// validateMongoDB checks the options of the MongoDB mode, with the rules of MongoDB for a database name.
 func (s CompletedOptions) validateMongoDB() []error {
 	var errs []error
 
@@ -75,8 +73,7 @@ func (s CompletedOptions) validateMongoDB() []error {
 // maxDatabaseName is the longest name of a database of MongoDB, in bytes.
 const maxDatabaseName = 63
 
-// validateAuth checks the options of the authentication of the incident gRPC API. The API always authenticates its
-// callers, so it needs an audience.
+// validateAuth checks the options of the authentication of the incident gRPC API, which always needs an audience.
 func (s CompletedOptions) validateAuth() []error {
 	var errs []error
 
@@ -104,8 +101,7 @@ func (s CompletedOptions) validateAuth() []error {
 	return errs
 }
 
-// validateLimits checks the rate limits of the incident gRPC API. It also checks the values of a limit that is off, so
-// that a limit that someone turns on again has valid values.
+// validateLimits checks the rate limits of the incident gRPC API, also the values of a limit that is off.
 func (s CompletedOptions) validateLimits() []error {
 	var errs []error
 

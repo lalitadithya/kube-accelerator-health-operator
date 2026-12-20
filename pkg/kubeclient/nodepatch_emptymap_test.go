@@ -16,7 +16,6 @@ var _ = Describe("NodeMergePatch, for maps that become empty", func() {
 		}}
 	}
 
-	// A patch of "labels": null also deletes the labels that the projection never had, such as the hostname.
 	DescribeTable("deletes the entry, not the map",
 		func(original, modified *corev1.Node, want string) {
 			patch, err := NodeMergePatch(original, modified)
@@ -55,7 +54,6 @@ var _ = Describe("NodeMergePatch, for maps that become empty", func() {
 			`{"metadata":{"labels":{"a":"1"}}}`),
 	)
 
-	// A projection with no map must not write its gap over the live node.
 	// NVSentinel: commons/pkg/kubeclient/nodepatch_emptymap_test.go: TestNodeMergePatch_UntouchedNilMaps_ProduceNoPatch
 	It("produces no patch for maps that the caller did not touch", func() {
 		unchanged := nodeWithMaps(nil, nil)

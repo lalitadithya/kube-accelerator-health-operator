@@ -8,8 +8,7 @@ import (
 
 // NVSentinel: plugins/slinky-drainer/pkg/controller/drainrequest_controller.go: drainCompleteConditionType
 
-// ConditionDrainComplete is the condition of a DrainRequest that the drain
-// plugin sets to True after the pods leave the node.
+// ConditionDrainComplete is the condition of a DrainRequest that the drain plugin sets to True after the pods leave.
 const ConditionDrainComplete = "DrainComplete"
 
 // NVSentinel: plugins/slinky-drainer/api/v1alpha1/types.go: DrainRequest
@@ -20,15 +19,7 @@ const ConditionDrainComplete = "DrainComplete"
 // +kubebuilder:printcolumn:name="Complete",type=string,JSONPath=`.status.conditions[?(@.type=="DrainComplete")].status`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
-// DrainRequest gives the drain of a node to a drain plugin, such as the Slinky
-// drainer for the nodes of a Slurm cluster. The core creates one in its
-// namespace when the drain section of a PipelinePolicy rule gives the mode
-// External to pods of the node. It then waits until the plugin sets the
-// condition DrainComplete to True. The plugin owns the status. The core does
-// not change the spec after it creates the request.
-//
-// The core fills it from the Incident, with no template. The core does not
-// support the mode External yet.
+// DrainRequest gives the drain of a node to a drain plugin, such as the Slinky drainer of the nodes of Slurm.
 type DrainRequest struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -44,26 +35,21 @@ type DrainRequest struct {
 
 // NVSentinel: plugins/slinky-drainer/api/v1alpha1/types.go: DrainRequestSpec
 
-// DrainRequestSpec is the drain that the core asks for, and the failure that
-// causes it. The plugin can report the failure, such as in the reason of a
-// Slurm drain.
+// DrainRequestSpec is the drain that the core asks for, and the failure that causes it.
 type DrainRequestSpec struct {
 	// NodeName is the node to drain.
 	// +kubebuilder:validation:Required
 	NodeName string `json:"nodeName"`
 
-	// CheckName is the check that found the failure: the reason of the
-	// failure in the Incident.
+	// CheckName is the check that found the failure: the reason of the failure in the Incident.
 	// +optional
 	CheckName string `json:"checkName,omitempty"`
 
-	// RecommendedAction is the remediation that follows the drain: the action
-	// of the first step of the recovery ladder of the Incident.
+	// RecommendedAction is the remediation after the drain: the first step of the recovery ladder of the Incident.
 	// +optional
 	RecommendedAction string `json:"recommendedAction,omitempty"`
 
-	// ErrorCode are the error codes of the failure, when its reporter gave
-	// them.
+	// ErrorCode are the error codes of the failure, when its reporter gave them.
 	// +optional
 	ErrorCode []string `json:"errorCode,omitempty"`
 
@@ -71,8 +57,7 @@ type DrainRequestSpec struct {
 	// +optional
 	HealthEventID string `json:"healthEventID,omitempty"`
 
-	// EntitiesImpacted are the entities that the failure impacts: the
-	// selectors of the impacts of the Incident.
+	// EntitiesImpacted are the entities that the failure impacts: the selectors of the impacts of the Incident.
 	// +optional
 	EntitiesImpacted []EntityImpacted `json:"entitiesImpacted,omitempty"`
 
@@ -80,13 +65,11 @@ type DrainRequestSpec struct {
 	// +optional
 	Metadata map[string]string `json:"metadata,omitempty"`
 
-	// Reason describes the failure: the message of the failure in the
-	// Incident.
+	// Reason describes the failure: the message of the failure in the Incident.
 	// +optional
 	Reason string `json:"reason,omitempty"`
 
-	// PodsToDrain are the pods that the plugin drains, by namespace: the pods
-	// that the drain section gives the mode External.
+	// PodsToDrain are the pods that the plugin drains, by namespace: the pods with the mode External.
 	// +optional
 	PodsToDrain map[string][]string `json:"podsToDrain,omitempty"`
 }
@@ -99,8 +82,7 @@ type EntityImpacted struct {
 	// +optional
 	Type string `json:"type,omitempty"`
 
-	// Value identifies the entity of its kind, such as the PCI address of a
-	// GPU or the name of a node.
+	// Value identifies the entity of its kind, such as the PCI address of a GPU or the name of a node.
 	// +optional
 	Value string `json:"value,omitempty"`
 }
@@ -109,8 +91,7 @@ type EntityImpacted struct {
 
 // DrainRequestStatus is the progress of a drain, which the plugin reports.
 type DrainRequestStatus struct {
-	// Conditions report the progress of the drain. The plugin sets
-	// DrainComplete to True after the pods leave the node.
+	// Conditions report the progress of the drain, such as DrainComplete.
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -126,5 +107,6 @@ type DrainRequestList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
 
+	// Items are the DrainRequests.
 	Items []DrainRequest `json:"items"`
 }

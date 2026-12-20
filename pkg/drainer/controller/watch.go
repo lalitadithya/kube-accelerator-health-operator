@@ -1,7 +1,5 @@
 package controller
 
-// This file holds the watch handler of the drain stage for the pods that queue the Incident of a node.
-
 import (
 	"context"
 
@@ -14,17 +12,13 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// drainOfPod returns the request of the Incident of the node of a pod while the drain of the node runs. A change of
-// such a pod can end a step of the drain: the pod ends, its deletion completes, or new labels change its mode. The
-// pods of the other nodes queue nothing. A pass whose prerequisites are not met only skips, so the handler checks
-// them too.
+// drainOfPod returns the request of the Incident of the node of a pod while the drain of the node runs.
 func (r *Reconciler) drainOfPod(ctx context.Context, obj client.Object) []reconcile.Request {
 	pod, ok := obj.(*v1.Pod)
 	if !ok || pod.Spec.NodeName == "" {
 		return nil
 	}
 
-	// A failed read queues the pass: the pass reads the Incident again, and returns the error.
 	incident, err := r.getIncident(ctx, pod.Spec.NodeName)
 	if err != nil {
 		klog.FromContext(ctx).Error(err, "Failed to read the Incident of the node of a pod", "node",

@@ -1,11 +1,3 @@
-// Package server is the apiserver, with the generic API server of
-// k8s.io/apiserver. It serves the preflight admission webhook, and the health
-// and metrics endpoints. With a storage, it is also an aggregated API server:
-// it serves the Incidents and the IncidentReports in the API group
-// api.accelerator-health.node.x-k8s.io, from that storage. The kube-apiserver
-// sends the requests of this group to it, as an APIService tells it. The gRPC
-// server of the incident service runs in the same process (see
-// Server.PrepareRun).
 package server
 
 import (
@@ -37,8 +29,7 @@ import (
 )
 
 var (
-	// Scheme has the types of the API of the apiserver, and the options of get
-	// and list.
+	// Scheme has the types of the API of the apiserver, and the options of get and list.
 	// Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apiserver/apiserver.go: Scheme
 	Scheme = runtime.NewScheme()
 
@@ -47,9 +38,7 @@ var (
 	Codecs = serializer.NewCodecFactory(Scheme)
 )
 
-// init installs the API of the apiserver in Scheme. The generic server decodes
-// the options of get and list as the version v1 of the empty group.
-// AddToGroupVersion also adds the types of discovery and of the errors.
+// init installs the API of the apiserver in Scheme, and the options of get and list in the empty group v1.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apiserver/apiserver.go: init
 // metrics-server: pkg/api/install.go: init
 func init() {
@@ -57,11 +46,7 @@ func init() {
 	metav1.AddToGroupVersion(Scheme, schema.GroupVersion{Version: "v1"})
 }
 
-// NewDefinitionNamer returns the namer of the OpenAPI definitions. It gives a
-// definition the group, version and kind of its served version. The namer uses
-// a scheme with no internal version. Each Go type of the API is also its
-// internal version. A scheme with that version also names it in the extension
-// of the kind.
+// NewDefinitionNamer returns the namer of the OpenAPI definitions: the group, version and kind of the served version.
 func NewDefinitionNamer() *openapi.DefinitionNamer {
 	served := runtime.NewScheme()
 	v1alpha1.AddServedTypes(served, v1alpha1.APIGroupVersion)
@@ -71,39 +56,27 @@ func NewDefinitionNamer() *openapi.DefinitionNamer {
 	return openapi.NewDefinitionNamer(served)
 }
 
-// ExtraConfig is the configuration of the apiserver that the generic server
-// does not have.
+// ExtraConfig is the configuration of the apiserver that the generic server does not have.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apiserver/apiserver.go: ExtraConfig
 type ExtraConfig struct {
-	// Storage keeps the Incidents and the IncidentReports, each in the
-	// storage of its resource, such as the collections of MongoDB. With no
-	// Storage, the server serves no API group.
+	// Storage gives the storage of each resource, such as a collection of MongoDB, or nil for no API group.
 	Storage generic.StorageDecorator
 
-	// Clock gives the creation time of a report, and its age in the table of
-	// kubectl. Complete sets the real clock when it is nil.
+	// Clock gives the creation time of a report, and its age in the table of kubectl.
 	Clock clock.PassiveClock
 
-	// Disconnect closes the connections that the storages share, for example
-	// the client of MongoDB. The server calls it after it closes the
-	// storages. It can be nil.
+	// Disconnect closes the connections that the storages share, after the storages close; it can be nil.
 	Disconnect func()
 
-	// CountMetricPollPeriod is the period of the count of the objects of
-	// each resource, for the metric apiserver_storage_objects. Complete sets
-	// the default of the kube-apiserver, one minute, when it is zero.
+	// CountMetricPollPeriod is the period of the count of the objects of each resource, for apiserver_storage_objects.
 	CountMetricPollPeriod time.Duration
 }
 
-// defaultCountMetricPollPeriod is the period of the count of the objects of
-// each resource of the kube-apiserver.
+// defaultCountMetricPollPeriod is the period of the count of the objects of each resource of the kube-apiserver.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/server/options/etcd.go: NewEtcdOptions
 const defaultCountMetricPollPeriod = time.Minute
 
-// RESTOptions returns the options of the generic registry of a resource of
-// the apiserver. The storage keeps the JSON of v1alpha1, under the prefix of
-// the resource, and the decorator gives the storage. With a watch cache, the
-// cache keeps the events of the default window of etcd3.
+// RESTOptions returns the options of the generic registry of a resource, with the JSON of v1alpha1 and the decorator.
 func RESTOptions(resource schema.GroupResource, decorator generic.StorageDecorator) generic.RESTOptions {
 	return generic.RESTOptions{
 		StorageConfig: &storagebackend.ConfigForResource{
@@ -120,20 +93,24 @@ func RESTOptions(resource schema.GroupResource, decorator generic.StorageDecorat
 // Config is the configuration of the apiserver.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apiserver/apiserver.go: Config
 type Config struct {
+	// GenericConfig is the configuration of the generic server.
 	GenericConfig *genericapiserver.RecommendedConfig
-	ExtraConfig   ExtraConfig
+	// ExtraConfig is the configuration that the generic server does not have.
+	ExtraConfig ExtraConfig
 }
 
+// completedConfig holds the Config after Complete.
 type completedConfig struct {
+	// GenericConfig is the completed configuration of the generic server.
 	GenericConfig genericapiserver.CompletedConfig
-	ExtraConfig   *ExtraConfig
+	// ExtraConfig is the completed configuration that the generic server does not have.
+	ExtraConfig *ExtraConfig
 }
 
 // CompletedConfig is the Config after Complete.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apiserver/apiserver.go: CompletedConfig
 type CompletedConfig struct {
-	// Only this package can create the private pointer, so a CompletedConfig
-	// comes from Complete.
+	// completedConfig is private, so that a CompletedConfig comes only from Complete.
 	*completedConfig
 }
 
@@ -154,10 +131,7 @@ func (cfg *Config) Complete() CompletedConfig {
 	}}
 }
 
-// New returns the server. With a storage, the generic server serves the API
-// group of the apiserver: incidentreports, incidents and incidents/status.
-// With no storage, it serves no API group. The generic server has no delegate:
-// it answers NotFound to the paths of other groups.
+// New returns the server, with the API group of the apiserver when the configuration has a storage.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apiserver/apiserver.go: completedConfig.New
 // metrics-server: pkg/api/install.go: Build
 func (c completedConfig) New() (*Server, error) {
@@ -170,7 +144,6 @@ func (c completedConfig) New() (*Server, error) {
 
 	server, err := c.install(storage)
 	if err != nil {
-		// The storages close, then the connections that they share.
 		for _, s := range storage {
 			s.Destroy()
 		}
@@ -200,11 +173,8 @@ func (c completedConfig) install(storage map[string]rest.Storage) (*genericapise
 		}
 	}
 
-	// The preflight admission webhook of the lifecycle stage. The kube-apiserver calls a webhook with no credentials,
-	// so the authorization allows its path to the anonymous user, as it allows the health paths.
 	server.Handler.NonGoRestfulMux.Handle(preflight.Path, preflight.NewWebhook().Handler())
 
-	// The server destroys the storages of the API group first, in the order of the registration.
 	if c.ExtraConfig.Disconnect != nil {
 		server.RegisterDestroyFunc(sync.OnceFunc(c.ExtraConfig.Disconnect))
 	}
@@ -223,11 +193,7 @@ func (c completedConfig) disconnect() {
 	}
 }
 
-// restStorage returns the storage of each resource of the API group: the
-// IncidentReports, the Incidents and their status. The Incidents are behind
-// the watch cache, which also serves the streamed lists and the consistent
-// lists (see useStoreFeatures). The IncidentReports serve no watch, so they
-// need no cache. With no storage in the configuration, it returns none.
+// restStorage returns the storage of each resource of the API group, or none with no storage in the configuration.
 func (c completedConfig) restStorage() (map[string]rest.Storage, error) {
 	if c.ExtraConfig.Storage == nil {
 		return nil, nil
@@ -235,8 +201,6 @@ func (c completedConfig) restStorage() (map[string]rest.Storage, error) {
 
 	useStoreFeatures()
 
-	// The generic registry counts the objects of each resource for apiserver_storage_objects, as in the
-	// kube-apiserver.
 	reportOptions := RESTOptions(incidentreport.Resource, c.ExtraConfig.Storage)
 	reportOptions.CountMetricPollPeriod = c.ExtraConfig.CountMetricPollPeriod
 
@@ -245,8 +209,6 @@ func (c completedConfig) restStorage() (map[string]rest.Storage, error) {
 		return nil, err
 	}
 
-	// As in the kube-apiserver, a delete with a propagation policy adds the
-	// finalizer of the garbage collector.
 	options := RESTOptions(incident.Resource, mvcc.WithWatchCache(c.ExtraConfig.Storage))
 	options.EnableGarbageCollection = true
 	options.CountMetricPollPeriod = c.ExtraConfig.CountMetricPollPeriod
@@ -262,14 +224,7 @@ func (c completedConfig) restStorage() (map[string]rest.Storage, error) {
 		nil
 }
 
-// readinessChecks returns the checks of /readyz of the storages behind the watch cache: the storage of the Incidents.
-// The check fails until the first list of the cache, and then it stays ready, as the storage readiness hook of the
-// kube-apiserver does. The reports have no cache, so they have no check.
-//
-// After an error of its watch, for example at a failover of MongoDB, the cache lists again. A check that follows the
-// cache all the time then takes each replica out of its Service at the same time. While the cache lists again, a
-// watch and a streamed list get 429, and the clients try again. A consistent list with a selector or with no limit
-// also gets 429. A consistent list with a limit and no selector, and each get, go to MongoDB.
+// readinessChecks returns the check of /readyz of the Incidents, which fails until the first list of their cache.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/server/storage_readiness_hook.go: StorageReadinessHook.Hook
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/cacher/delegator.go: shouldDelegateListOnNotReadyCache
 func readinessChecks(storage map[string]rest.Storage) []healthz.HealthChecker {

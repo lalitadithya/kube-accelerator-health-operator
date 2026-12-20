@@ -24,8 +24,7 @@ func gpuLimit() corev1.ResourceList {
 	return corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}
 }
 
-// richPod returns a pod with every field that the transform of the pods keeps or drops: the richDrainEligiblePod of
-// NVSentinel.
+// richPod returns a pod with every field that the pod transform keeps or drops: the richDrainEligiblePod of NVSentinel.
 func richPod(namespace, name, nodeName string) *corev1.Pod {
 	deletionTimestamp := metav1.NewTime(time.Now().Add(-time.Minute))
 
@@ -98,8 +97,7 @@ func transformPod(pod *corev1.Pod, podLabelKeys ...string) *corev1.Pod {
 	return cached
 }
 
-// transformNode runs the transform of the nodes with the given Node rule expressions on node, and returns the cached
-// node.
+// transformNode runs the node transform with the Node rule expressions on node, and returns the cached node.
 func transformNode(node *corev1.Node, expressions ...string) *corev1.Node {
 	transformed, err := NodeTransform(NodeFieldsWithRules(expressions))(node)
 	Expect(err).NotTo(HaveOccurred())
@@ -126,7 +124,7 @@ var _ = Describe("The transform of the pods", func() {
 		Expect(cached.ResourceVersion).To(Equal(pod.ResourceVersion))
 		Expect(cached.Spec.NodeName).To(BeEmpty())
 		Expect(cached.OwnerReferences).To(BeEmpty())
-		Expect(isDaemonSetOwned(pod.OwnerReferences)).To(BeTrue())
+		Expect(IsDaemonSetOwned(pod.OwnerReferences)).To(BeTrue())
 	})
 
 	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestExcludedPodTransformRetainsDrainFieldsOnly
@@ -181,7 +179,6 @@ var _ = Describe("The transform of the pods", func() {
 	})
 
 	// NVSentinel: node-drainer/pkg/informers/pod_policies_test.go: TestExcludedPodTransform_PodPolicyLabels_PreservesOnlyRequiredKeys
-	// The part about a pod of a system namespace does not apply: the drainer has no system namespaces.
 	It("keeps only the labels that the pod policies read, in a map of its own", func() {
 		pod := richPod("workload", "worker", "node-a")
 		pod.Labels = map[string]string{"drain": "immediate", "team": "training", "unrelated": "discard"}
@@ -331,8 +328,6 @@ var _ = Describe("The transform of the ResourceClaims", func() {
 })
 
 var _ = Describe("The transform of the nodes", func() {
-	// ruleNode is the node of NVSentinel's TestNodeTransform_RuleFields_KeepsOnlyWhatTheRuleReads, without the
-	// quarantine annotation, which the drainer does not read.
 	ruleNode := func() *corev1.Node {
 		return &corev1.Node{
 			ObjectMeta: metav1.ObjectMeta{
@@ -350,7 +345,6 @@ var _ = Describe("The transform of the nodes", func() {
 	}
 
 	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestNodeTransformRetainsEventAndEvaluatorFields
-	// The quarantine annotation of NVSentinel has no counterpart: the drainer reads the quarantine from the Incident.
 	It("keeps only the identity of the node when no Node rule reads it", func() {
 		node := &corev1.Node{
 			ObjectMeta: metav1.ObjectMeta{
@@ -486,7 +480,6 @@ var _ = Describe("The transform of the nodes", func() {
 
 var _ = Describe("The cache of the drainer", func() {
 	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestInformerTransformsIntegrateWithIndexes
-	// The pod of a system namespace does not apply: the drainer has no system namespaces.
 	It("indexes only the pods that a drain can move, with the fields that the transforms keep", func(ctx SpecContext) {
 		namespace := createNamespace(ctx)
 		nodeName := uniqueName("node")

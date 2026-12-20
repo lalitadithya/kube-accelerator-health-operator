@@ -26,20 +26,25 @@ import (
 
 // The reasons and the actions of the failures of the specs.
 const (
-	fellOffBus   = "DeviceFellOffBus"
+	// fellOffBus is the reason of a GPU that fell off the bus.
+	fellOffBus = "DeviceFellOffBus"
+	// doubleBitECC is the reason of a double-bit ECC error of a GPU.
 	doubleBitECC = "GpuDoubleBitEccError"
-	thermal      = "ThermalLimitReached"
-	reboot       = "REBOOT"
-	reset        = "COMPONENT_RESET"
+	// thermal is the reason of a node at its thermal limit.
+	thermal = "ThermalLimitReached"
+	// reboot is the recovery action of a node failure.
+	reboot = "REBOOT"
+	// reset is the recovery action of a GPU failure.
+	reset = "COMPONENT_RESET"
 )
 
 // kubeletManager is the field manager of the writes of the kubelet in the specs.
 const kubeletManager = "kubelet"
 
-// start is the time of the fake clocks of the specs. The API server keeps the times of a condition in seconds.
+// start is the time of the fake clocks of the specs, in whole seconds as the API server keeps the condition times.
 var start = time.Date(2026, time.December, 17, 10, 0, 0, 0, time.UTC)
 
-// at matches a time of a condition at the instant t. The API server returns the times in the local time zone.
+// at matches a time of a condition at the instant t, in any time zone, because the API server returns local times.
 func at(t time.Time) gomegatypes.GomegaMatcher {
 	return HaveField("Time", BeTemporally("==", t))
 }
@@ -49,8 +54,7 @@ func uniqueName(prefix string) string {
 	return prefix + "-" + utilrand.String(6)
 }
 
-// nodeImpact is the impact of a failure of the node named node, with a reboot as recovery, as the incident service
-// records it.
+// nodeImpact is the impact of a failure of the node named node, with a reboot as recovery.
 func nodeImpact(node string, reasons ...string) v1alpha1.Impact {
 	return v1alpha1.Impact{
 		Selector:       v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node},
@@ -84,8 +88,7 @@ func nodeFailure(node string) v1alpha1.IncidentEntry {
 	return openEntry(v1alpha1.IncidentTypeNodeFailed, nodeImpact(node, fellOffBus))
 }
 
-// createNode creates the Node named name, and sets its condition Ready as its kubelet does. It deletes the Node after
-// the spec.
+// createNode creates the Node named name with the condition Ready of its kubelet, and deletes it after the spec.
 func createNode(ctx context.Context, name string) *corev1.Node {
 	GinkgoHelper()
 
@@ -143,9 +146,7 @@ func typesOf(ctx context.Context, name string) []corev1.NodeConditionType {
 	return conditionTypes
 }
 
-// createIncident creates the Incident of the node named name with the UID of the Node and the failures, as the incident
-// service does. An empty nodeUID is an Incident that another writer created with no UID. The cleanup removes the
-// finalizers of the Incident and deletes it.
+// createIncident creates the Incident of the node named name with nodeUID and entries, and deletes it after the spec.
 func createIncident(ctx context.Context, name string, nodeUID types.UID,
 	entries ...v1alpha1.IncidentEntry) *v1alpha1.Incident {
 	GinkgoHelper()
@@ -217,8 +218,7 @@ func newClock() *testingclock.FakePassiveClock {
 	return testingclock.NewFakePassiveClock(start)
 }
 
-// newReconciler returns the reconciler of the controller, wired as the controller-manager wires it: it reads and writes
-// with c, which reads a cache, and confirms with reads from the API server. clk gives the times.
+// newReconciler returns the reconciler as the controller-manager wires it, with the client c and the clock clk.
 func newReconciler(c client.Client, clk *testingclock.FakePassiveClock) *Reconciler {
 	return NewReconciler(c, env.Client, clk)
 }
@@ -269,7 +269,9 @@ func applied(ctx context.Context, r *Reconciler, name string) {
 
 // writes counts the writes of a client: the applies to the status of the Nodes, and the applies to the Incidents.
 type writes struct {
-	nodes     atomic.Int32
+	// nodes counts the applies to the status of the Nodes.
+	nodes atomic.Int32
+	// incidents counts the applies to the Incidents.
 	incidents atomic.Int32
 }
 
@@ -291,9 +293,7 @@ func countWrites(c client.WithWatch, w *writes) client.WithWatch {
 	})
 }
 
-// frozenCache returns a cache that has the Incident and the Node named name as the API server has them now, and then
-// stops. It lags behind each later change, as a cache does before it gets an event. A stopped cache still serves its
-// objects.
+// frozenCache returns a stopped cache, which still serves the Incident and the Node named name as they are now.
 func frozenCache(ctx context.Context, name string) cache.Cache {
 	GinkgoHelper()
 

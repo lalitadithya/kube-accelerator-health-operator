@@ -1,7 +1,5 @@
 //go:build e2e
 
-// Package lifecycle holds the end-to-end tests of the lifecycle stage. They port the end-to-end tests of the
-// lifecycle-manager and of the preflight of NVSentinel.
 package lifecycle
 
 import (
@@ -16,6 +14,7 @@ import (
 // f is the framework of the specs. BeforeSuite connects it to the cluster.
 var f *framework.Framework
 
+// TestLifecycle runs the specs of the lifecycle suite.
 func TestLifecycle(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Lifecycle end-to-end suite")

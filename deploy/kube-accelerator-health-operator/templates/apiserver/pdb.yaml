@@ -1,0 +1,16 @@
+{{- if .Values.apiserver.podDisruptionBudget.enabled }}
+# The PodDisruptionBudget of the apiserver pods. A drain can evict a pod that is not ready.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: apiserver
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.apiserver.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: {{ .Values.apiserver.podDisruptionBudget.maxUnavailable }}
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      {{- include "kube-accelerator-health-operator.apiserver.selectorLabels" . | nindent 6 }}
+{{- end }}

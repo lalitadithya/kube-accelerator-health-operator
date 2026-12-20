@@ -1,12 +1,5 @@
 package breaker
 
-// This file is the metrics of the circuit breakers, on /metrics of the quarantine pods. The scale report of NVSentinel
-// read the state, the utilization and the threshold of a breaker at its trip. It also found that the check of the
-// breaker costs a part of the rate of the cordons.
-//
-// The apiserver also uses this package, for the names of the ConfigMaps of the breakers. Each binary serves another
-// registry on /metrics, so the package registers nothing: the controller-manager adds Metrics to its registry.
-
 import (
 	"time"
 
@@ -15,7 +8,9 @@ import (
 
 // The labels of a breaker: the PipelinePolicy and the name of the breaker in the policy.
 const (
-	labelPolicy  = "policy"
+	// labelPolicy is the label of the PipelinePolicy of a breaker.
+	labelPolicy = "policy"
+	// labelBreaker is the label of the name of a breaker in its policy.
 	labelBreaker = "breaker"
 )
 
@@ -42,8 +37,7 @@ var (
 		Help: "The threshold of a circuit breaker in nodes, with the bound that gives it, at the last check.",
 	}, []string{labelPolicy, labelBreaker, "bound"})
 
-	// breakerCheckDuration is the duration of a check of a breaker that is not TRIPPED: the count of the nodes and of
-	// the quarantines.
+	// breakerCheckDuration is the duration of a check of a breaker that is not TRIPPED.
 	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: getTotalNodesDuration
 	breakerCheckDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name: "accelerator_health_quarantine_breaker_check_duration_seconds",
@@ -70,8 +64,7 @@ func (b *SlidingWindowBreaker) recordState(s State) {
 	}
 }
 
-// recordCheck sets the gauges of a check of the breaker: the utilization of its threshold, and the threshold with
-// its bound. It also observes the duration of the check from start.
+// recordCheck sets the utilization and the threshold gauges of a check, and observes its duration from start.
 func (b *SlidingWindowBreaker) recordCheck(recentCordonedNodes, threshold int, bound Bound, start time.Time) {
 	labels := prometheus.Labels{labelPolicy: b.cfg.Policy, labelBreaker: b.cfg.Breaker}
 

@@ -1,7 +1,3 @@
-// Package mongodbtest gives the tests a MongoDB replica set: the tests of the storage layer, and of the apiserver in
-// the MongoDB mode. The replica set is the one of MONGODB_URI, or a new container of the MongoDB image, which the
-// package starts with the docker CLI. A container has a replica set of one member, with its data on tmpfs, and it ends
-// with the suite. MongoDB never runs on the host.
 package mongodbtest
 
 import (
@@ -25,11 +21,10 @@ import (
 )
 
 const (
-	// URIEnv is the environment variable with the connection string of a replica set for the tests, for example the
-	// service container of a CI job. Then the tests start no container.
+	// URIEnv names the environment variable with the URI of a replica set for the tests, which then start no container.
 	URIEnv = "MONGODB_URI"
 
-	// Image is the image of the container. It is the image of test/mongodb/mongodb.yaml: change the two together.
+	// Image is the image of the containers. Change it together with the image of test/mongodb/mongodb.yaml.
 	Image = "docker.io/library/mongo:8.0.17"
 
 	// Label marks the containers of the tests. "make mongodb-test-clean" removes the containers with it.
@@ -37,9 +32,11 @@ const (
 )
 
 const (
-	// replicaSet is the name of the replica set of the container, and member is its member, as the container sees it.
+	// replicaSet is the name of the replica set of the container.
 	replicaSet = "rs0"
-	member     = "127.0.0.1:27017"
+
+	// member is the member of the replica set, as the container sees it.
+	member = "127.0.0.1:27017"
 
 	// startTimeout is the longest wait for a writable primary.
 	startTimeout = time.Minute
@@ -62,15 +59,13 @@ const (
 
 // Options select the replica set of the tests.
 type Options struct {
-	// URI is the connection string of a replica set to use, the value of MONGODB_URI. With no URI, Start runs a
-	// container of Image.
+	// URI is the connection string of a replica set, the value of MONGODB_URI, or empty for a container of Image.
 	URI string
 }
 
 // Server is the replica set of the tests.
 type Server struct {
-	// URI is the connection string of the replica set. For a container, it connects directly to the one member: the
-	// member name 127.0.0.1:27017 of the replica set has another port on the host.
+	// URI is the connection string of the replica set: for a container, a direct connection to its member.
 	URI string
 
 	// container is the name of the container. It is empty with a URI of the options.
@@ -79,14 +74,14 @@ type Server struct {
 	// admin is a client of the server, for the commands of the tests.
 	admin *mongo.Client
 
-	// prefix starts the names of the databases of NewDatabase, and databases counts them.
-	prefix    string
+	// prefix starts the names of the databases of NewDatabase.
+	prefix string
+
+	// databases counts the databases of NewDatabase.
 	databases atomic.Int64
 }
 
-// Start returns the replica set of the options. Without a URI, it starts a container of Image, initiates its replica
-// set, and waits until the member is a writable primary. It fails with a clear error when docker is not available:
-// the tests need a real server.
+// Start returns the replica set of the options, or of a new container of Image when the options have no URI.
 func Start(ctx context.Context, opts Options) (*Server, error) {
 	s := &Server{prefix: "test-" + string(uuid.NewUUID())[:8] + "-"}
 
@@ -108,9 +103,7 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	return s, nil
 }
 
-// run starts the container, initiates its replica set, and waits until its member is a writable primary. Each
-// database of a spec opens about seven files, and the default soft limit of docker is 1024 open files. mongod stops
-// at that limit, so the container gets the minimum that MongoDB recommends.
+// run starts the container, initiates its replica set, and waits until its member is a writable primary.
 func (s *Server) run(ctx context.Context, image string) error {
 	if _, err := s.command(ctx, "run", "-d", "--rm", "--name", s.container, "--label", Label,
 		"--tmpfs", "/data/db", "--ulimit", "nofile="+openFiles+":"+openFiles, "-p", "127.0.0.1::27017", image,
@@ -119,18 +112,17 @@ func (s *Server) run(ctx context.Context, image string) error {
 		return err
 	}
 
-	port, err := s.command(ctx, "port", s.container, "27017/tcp")
+	addresses, err := s.command(ctx, "port", s.container, "27017/tcp")
 	if err != nil {
 		return err
 	}
 
-	// docker port prints one line for each address, such as 127.0.0.1:32768.
-	host, _, _ := strings.Cut(strings.TrimSpace(port), "\n")
-	if _, _, err := net.SplitHostPort(host); err != nil {
-		return fmt.Errorf("the port of the container %s is %q: %w", s.container, port, err)
+	address, _, _ := strings.Cut(strings.TrimSpace(addresses), "\n")
+	if _, _, err := net.SplitHostPort(address); err != nil {
+		return fmt.Errorf("the port of the container %s is %q: %w", s.container, addresses, err)
 	}
 
-	if err := s.connect(ctx, "mongodb://"+host+"/?directConnection=true"); err != nil {
+	if err := s.connect(ctx, "mongodb://"+address+"/?directConnection=true"); err != nil {
 		return err
 	}
 
@@ -222,8 +214,7 @@ func poll(ctx context.Context, done func() bool) error {
 	return nil
 }
 
-// Stop stops the container of Start: docker removes a stopped container, with its data. On the replica set of a URI,
-// Stop drops the databases of NewDatabase. Then it disconnects the admin client.
+// Stop stops the container, which docker then removes with its data, or drops the databases of NewDatabase on a URI.
 func (s *Server) Stop() error {
 	ctx, cancel := context.WithTimeout(context.Background(), stopTimeout)
 	defer cancel()
@@ -269,8 +260,7 @@ func (s *Server) Container() string {
 	return s.container
 }
 
-// NewDatabase returns the name of a new database. Each spec uses its own database. The names of two runs differ, so
-// two runs can share a replica set of MONGODB_URI.
+// NewDatabase returns the name of a new database for a spec, with the prefix of the run.
 func (s *Server) NewDatabase() string {
 	return s.prefix + strconv.FormatInt(s.databases.Add(1), 10)
 }
@@ -280,9 +270,7 @@ func (s *Server) Admin() *mongo.Client {
 	return s.admin
 }
 
-// FailCommand turns on the fail point failCommand of the server for the next count commands with one of the names.
-// data holds the other fields of the fail point, such as {errorCode: 286} or {closeConnection: true}. A count of 0
-// turns it on until FailCommandOff. The server needs the parameter enableTestCommands, as the container has.
+// FailCommand turns on the fail point failCommand for count commands of the names, or until FailCommandOff for 0.
 func (s *Server) FailCommand(ctx context.Context, count int, commands []string, data bson.D) error {
 	var mode any = "alwaysOn"
 	if count > 0 {

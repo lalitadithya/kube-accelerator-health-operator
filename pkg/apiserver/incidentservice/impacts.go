@@ -1,9 +1,5 @@
 package incidentservice
 
-// This file gives the interceptors of the gRPC server the nodes and the impacts of a batch, by the rules of the
-// service. The secondary limits count the state changes of each impact. The service tells which impacts its writes
-// changed.
-
 import (
 	"maps"
 	"slices"
@@ -14,9 +10,7 @@ import (
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 )
 
-// RequestNodes returns the nodes that a batch reports for, in order. A request that is not a batch has no node. A
-// batch with an incident that has no valid node, or a CRITICAL or WARNING incident with no action, is an error, as for
-// Report.
+// RequestNodes returns the nodes of a batch in order, none for another request, or the error of Report.
 func RequestNodes(req any) ([]string, error) {
 	batch, ok := req.(*incidentv1.Incidents)
 	if !ok {
@@ -31,9 +25,7 @@ func RequestNodes(req any) ([]string, error) {
 	return slices.Sorted(maps.Keys(nodes)), nil
 }
 
-// RequestImpacts returns the keys of the impacts of a batch, in the order of the nodes and of the batch, with no
-// repeat. A request that is not a batch has no impact. A batch with an incident that has no valid node, or a CRITICAL
-// or WARNING incident with no action, is an error, as for Report.
+// RequestImpacts returns the keys of the impacts of a batch, in order and with no repeat, or the error of Report.
 func RequestImpacts(req any) ([]string, error) {
 	batch, ok := req.(*incidentv1.Incidents)
 	if !ok {
@@ -63,8 +55,7 @@ func impactKey(node string, selector v1alpha1.EntitySelector) string {
 	return node + "/" + selector.Kind + "/" + selector.Match
 }
 
-// isOpen reports whether an open entry of spec has an impact on the selected entity: the state of the impact is open,
-// and else it is resolved. A resolved entry keeps the impact of its last failure, so it does not count.
+// isOpen reports whether the state of the impact on the selected entity is open: an open entry of spec has it.
 func isOpen(spec *v1alpha1.IncidentSpec, selector v1alpha1.EntitySelector) bool {
 	for _, entry := range spec.Incidents {
 		if entry.Status == metav1.ConditionFalse {
@@ -81,9 +72,7 @@ func isOpen(spec *v1alpha1.IncidentSpec, selector v1alpha1.EntitySelector) bool 
 	return false
 }
 
-// changedImpacts returns the keys of the impacts of the incidents of a node whose state changed from before to after:
-// a resolved impact that is open after, or an open impact that is resolved after. Another change of an impact, such
-// as a new reason, is not a change of its state.
+// changedImpacts returns the keys of the impacts of the incidents whose state changed from before to after.
 func changedImpacts(before, after *v1alpha1.IncidentSpec, node string, incidents []*incidentv1.Incident) []string {
 	var keys []string
 

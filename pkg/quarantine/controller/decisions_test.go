@@ -14,17 +14,17 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// The specs of the decisions of a pass that need no API server: the merge of the actions of the rule that decides into
-// the quarantine, and the parts of a quarantine that a Node lacks.
-
+// nodeWithTaints returns a Node with the taints.
 func nodeWithTaints(taints ...corev1.Taint) *corev1.Node {
 	return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node"}, Spec: corev1.NodeSpec{Taints: taints}}
 }
 
+// appliedTaint returns the applied taint of key, value and effect.
 func appliedTaint(key, value string, effect corev1.TaintEffect) v1alpha1.AppliedTaint {
 	return v1alpha1.AppliedTaint{Key: key, Value: value, Effect: effect}
 }
 
+// preExisting returns the taint with PreExisting.
 func preExisting(taint v1alpha1.AppliedTaint) v1alpha1.AppliedTaint {
 	taint.PreExisting = true
 
@@ -118,8 +118,6 @@ var _ = Describe("The decisions of a pass", func() {
 		Entry("a quarantine that has the cordon gets no cordon again", true, &v1alpha1.QuarantineStatus{Cordoned: true},
 			true, false, false),
 		// NVSentinel: fault-quarantine/pkg/reconciler/session_actions_test.go: TestBuildSessionActionUpdate/a cordon that someone else applied is recorded as pre-existing
-		// fault-quarantine records no cordon to apply. Here the quarantine has the cordon, and nodequarantine.Apply does
-		// not change a cordoned Node.
 		Entry("a cordon that someone else applied is recorded as pre-existing", true, &v1alpha1.QuarantineStatus{},
 			true, true, true),
 	)
@@ -211,13 +209,10 @@ var _ = Describe("The decisions of a pass", func() {
 		// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestNodeChangeQueuesPass_UIDOrQuarantineAnnotationChanges_QueuesThePass/same Node, no change
 		Entry("the same Node with no change", func(*corev1.Node) {}, false),
 		// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestNodeChangeQueuesPass_UIDOrQuarantineAnnotationChanges_QueuesThePass/same Node, other label
-		// fault-quarantine queues no pass for another label. Here the pass applies a label of the quarantine again.
 		Entry("the same Node with another value of a label", func(node *corev1.Node) {
 			node.Labels["example.com/pool"] = "b"
 		}, true),
 		// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestNodeChangeQueuesPass_UIDOrQuarantineAnnotationChanges_QueuesThePass/same Node, quarantine annotation added
-		// The Node has no quarantine annotation here. A change of the Node can need a repair of its quarantine when the
-		// Node loses its cordon, a taint or a label.
 		Entry("the same Node that lost its cordon", func(node *corev1.Node) { node.Spec.Unschedulable = false }, true),
 		// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestNodeChangeQueuesPass_UIDOrQuarantineAnnotationChanges_QueuesThePass/same Node, quarantine annotation added
 		Entry("the same Node that lost a taint", func(node *corev1.Node) { node.Spec.Taints = nil }, true),
@@ -233,6 +228,7 @@ var _ = Describe("The decisions of a pass", func() {
 	)
 })
 
+// cordonedNodeWithTaints returns a cordoned Node with the taints.
 func cordonedNodeWithTaints(taints ...corev1.Taint) *corev1.Node {
 	node := nodeWithTaints(taints...)
 	node.Spec.Unschedulable = true

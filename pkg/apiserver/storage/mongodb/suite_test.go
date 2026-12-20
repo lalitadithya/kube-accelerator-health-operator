@@ -27,18 +27,17 @@ import (
 const clientTimeout = 10 * time.Second
 
 var (
-	// suite is the *testing.T of the suite. The conformance tests of k8s.io/apiserver need a *testing.T, so each spec
-	// runs its test as a subtest of it.
+	// suite is the *testing.T of the suite: each conformance spec of k8s.io/apiserver runs as a subtest of it.
 	suite *testing.T
 
-	// server is the mongod of the suite, and client is the client of the drivers of the specs.
+	// server is the replica set of the suite.
 	server *mongodbtest.Server
+
+	// client is the client of the drivers of the specs.
 	client *mongo.Client
 )
 
-// TestMongoDB runs the specs of the MongoDB driver. They use the replica set of MONGODB_URI, or a container of MongoDB
-// that the suite starts with docker. The suite fails when it has neither. Each spec uses a new database. The specs
-// need no API server.
+// TestMongoDB runs the specs of the MongoDB driver, with no API server.
 func TestMongoDB(t *testing.T) {
 	suite = t
 
@@ -119,18 +118,21 @@ var _ = Describe("The MongoDB driver under the watch cache of the apiserver", fu
 
 // The example types of k8s.io/apiserver, as in the conformance tests.
 var (
+	// scheme has the example types.
 	scheme = runtime.NewScheme()
-	codec  = serializer.NewCodecFactory(scheme).LegacyCodec(examplev1.SchemeGroupVersion)
+
+	// codec encodes the example types in the version v1.
+	codec = serializer.NewCodecFactory(scheme).LegacyCodec(examplev1.SchemeGroupVersion)
 )
 
+// init adds the example types to scheme.
 func init() {
 	metav1.AddToGroupVersion(scheme, metav1.SchemeGroupVersion)
 	utilruntime.Must(example.AddToScheme(scheme))
 	utilruntime.Must(examplev1.AddToScheme(scheme))
 }
 
-// newStore returns a store of the example Pods over a new driver on client, in database. It closes the store and the
-// driver at the end of the spec.
+// newStore returns a store of the example Pods over a new driver of c in database, and closes both when the spec ends.
 func newStore(ctx context.Context, c *mongo.Client, database string) (*mvcc.Store, *Driver) {
 	GinkgoHelper()
 

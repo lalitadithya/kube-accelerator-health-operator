@@ -1,0 +1,99 @@
+{{- with .Values.controllerManager.flowControl }}
+{{- if .enabled }}
+# The API Priority and Fairness of the pipeline: one priority level, with one flow for each ServiceAccount.
+apiVersion: flowcontrol.apiserver.k8s.io/v1
+kind: PriorityLevelConfiguration
+metadata:
+  name: {{ $.Release.Namespace }}-accelerator-health
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" $ | nindent 4 }}
+spec:
+  type: Limited
+  limited:
+    nominalConcurrencyShares: {{ .nominalConcurrencyShares | int }}
+    lendablePercent: {{ .lendablePercent | int }}
+    limitResponse:
+      type: Queue
+      # 16 queues for about ten flows: a hand of 4 queues makes it rare that two flows share each queue of their hands.
+      queuing:
+        queues: 16
+        handSize: 4
+        queueLengthLimit: 50
+---
+# The requests of the ServiceAccounts of the release go to the priority level of the pipeline.
+apiVersion: flowcontrol.apiserver.k8s.io/v1
+kind: FlowSchema
+metadata:
+  name: {{ $.Release.Namespace }}-accelerator-health
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" $ | nindent 4 }}
+spec:
+  priorityLevelConfiguration:
+    name: {{ $.Release.Namespace }}-accelerator-health
+  matchingPrecedence: 1000
+  distinguisherMethod:
+    type: ByUser
+  rules:
+    - subjects:
+        - kind: ServiceAccount
+          serviceAccount:
+            name: controller-manager
+            namespace: {{ $.Release.Namespace }}
+        - kind: ServiceAccount
+          serviceAccount:
+            name: apiserver
+            namespace: {{ $.Release.Namespace }}
+        {{- range splitList " " (include "kube-accelerator-health-operator.controllers" $) }}
+        - kind: ServiceAccount
+          serviceAccount:
+            name: {{ . }}-controller
+            namespace: {{ $.Release.Namespace }}
+        {{- end }}
+      resourceRules:
+        - verbs:
+            - "*"
+          apiGroups:
+            - "*"
+          resources:
+            - "*"
+          clusterScope: true
+          namespaces:
+            - "*"
+      nonResourceRules:
+        - verbs:
+            - "*"
+          nonResourceURLs:
+            - "*"
+---
+# The lease of the leader election goes to the built-in priority level leader-election.
+apiVersion: flowcontrol.apiserver.k8s.io/v1
+kind: FlowSchema
+metadata:
+  name: {{ $.Release.Namespace }}-accelerator-health-leader-election
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" $ | nindent 4 }}
+spec:
+  priorityLevelConfiguration:
+    name: leader-election
+  matchingPrecedence: 999
+  distinguisherMethod:
+    type: ByUser
+  rules:
+    - subjects:
+        - kind: ServiceAccount
+          serviceAccount:
+            name: controller-manager
+            namespace: {{ $.Release.Namespace }}
+      resourceRules:
+        - verbs:
+            - get
+            - create
+            - update
+          apiGroups:
+            - coordination.k8s.io
+          resources:
+            - leases
+          namespaces:
+            - {{ $.Release.Namespace }}
+{{- end }}
+{{- end }}

@@ -1,8 +1,5 @@
 package validation
 
-// This file is step 4 of a pass: it applies the actions that step 2 planned on the status that step 3 recorded. It
-// deletes the test resources of the finished attempts, and starts the planned attempts.
-
 import (
 	"context"
 	"fmt"
@@ -14,13 +11,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// execute is step 4. It applies the decision as it is: it deletes the test resources of the cleanup, and starts the
-// planned attempts. It checks nothing again: a change after step 2 is for the next pass. A decision with an error
-// only deletes, and returns the error. Each failed deletion then goes to the log, so a failure in one test group does
-// not block the cleanup of the other test groups.
-//
-// It returns the status with the new attempts, and the time until the timeout of the next running attempt. That
-// deadline is the only requeue of the controller.
+// execute is step 4: it deletes the test resources of the cleanup, and starts the planned attempts.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.reconcileRunning
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.persistAndCleanup
 func (r *Reconciler) execute(ctx context.Context, _ *v1alpha1.ValidationRequest,
@@ -75,6 +66,7 @@ func (r *Reconciler) startAttempt(ctx context.Context, validationRequest *v1alph
 	return nil
 }
 
+// getNextTestGroupTimeout returns the time until the next timeout of a running attempt, or 0 for none.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.getNextTestGroupTimeout
 func (r *Reconciler) getNextTestGroupTimeout(
 	validationRequest *v1alpha1.ValidationRequest) time.Duration {
@@ -90,8 +82,7 @@ func (r *Reconciler) getNextTestGroupTimeout(
 	return nextTestGroupTimeout
 }
 
-// testGroupTimeoutRemaining returns the time until the timeout of the running attempt of g. It returns 0 when g does
-// not run, or when its test has no timeout. A timeout that passed gives one second, so that a pass ends the attempt.
+// testGroupTimeoutRemaining returns the time until the attempt of g times out (at least 1s), or 0 for no timeout.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.testGroupTimeoutRemaining
 func (r *Reconciler) testGroupTimeoutRemaining(g v1alpha1.TestGroupStatus) time.Duration {
 	if g.Phase != v1alpha1.ValidationPhaseRunning {

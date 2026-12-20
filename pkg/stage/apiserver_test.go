@@ -18,14 +18,8 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 )
 
-// The specs of the records and the reads of the stages with the Incidents of the apiserver. The client and the cache
-// have the scheme of --incidents-from-apiserver, so they read and write the Incidents of the apiserver. The apiserver
-// runs in process in the MongoDB mode, and keeps the Incidents in MongoDB. That is the replica set of MONGODB_URI, or a
-// container that the specs start with docker. envtest has no aggregator, so the client connects to the apiserver
-// directly.
+// The specs run the apiserver in process in the MongoDB mode, and use the scheme of --incidents-from-apiserver.
 var _ = Describe("The records of the stages with the Incidents of the apiserver", Ordered, func() {
-	// apiserverClient reads the Incidents of the apiserver from a cache, as the client of a manager does, and writes
-	// them to the apiserver. The cache runs until the end of the specs.
 	var apiserverClient client.Client
 
 	BeforeAll(func(ctx SpecContext) {
@@ -77,7 +71,6 @@ var _ = Describe("The records of the stages with the Incidents of the apiserver"
 					v1alpha1.ReasonInProgress, "Draining"))
 			Expect(err).NotTo(HaveOccurred())
 
-			// The client reads the cache, which gets the records some time after the writes.
 			stored := &v1alpha1.Incident{}
 			Eventually(func(g Gomega) {
 				g.Expect(apiserverClient.Get(ctx, client.ObjectKey{Name: created.Name}, stored)).To(Succeed())
@@ -87,16 +80,13 @@ var _ = Describe("The records of the stages with the Incidents of the apiserver"
 			Expect(meta.FindStatusCondition(stored.Status.Conditions, v1alpha1.ConditionQuarantined)).NotTo(BeNil())
 			Expect(meta.FindStatusCondition(stored.Status.Conditions, v1alpha1.ConditionDrained)).NotTo(BeNil())
 
-			// The read of the quarantine stage has its own record, also before the cache has it.
 			incident, err = read(ctx, apiserverClient, writes, created.Name)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(incident.Status.Quarantine).To(Equal(&v1alpha1.QuarantineStatus{Cordoned: true}))
 		})
 })
 
-// incidentsClient returns a client of the Incidents of the apiserver of config, with the scheme of
-// --incidents-from-apiserver. The client reads the Incidents from a cache, as the client of a manager does. The cache
-// runs until the end of the specs of the container.
+// incidentsClient returns a client of the Incidents of the apiserver of config, which reads them from a cache.
 func incidentsClient(config *rest.Config) client.Client {
 	GinkgoHelper()
 

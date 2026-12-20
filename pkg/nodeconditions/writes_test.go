@@ -19,8 +19,6 @@ import (
 
 var _ = Describe("The writes of the controller", func() {
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestUpdateOnChange_SkipsRepeats
-	// The incident service writes the Incident only when its spec changes, and each stage writes its status. Each write
-	// queues a pass, and a pass that changes no condition sends no request.
 	It("sends no request when the Node has the conditions of the Incident, also after a write of a stage",
 		func(ctx SpecContext) {
 			name := uniqueName("no-change")
@@ -45,8 +43,6 @@ var _ = Describe("The writes of the controller", func() {
 			Expect(getNode(ctx, name).ResourceVersion).To(Equal(version))
 		})
 
-	// A time is no change: the controller writes no new heartbeat. NVSentinel moves the heartbeat time only with a
-	// change since #1845.
 	It("writes no change of a time alone", func(ctx SpecContext) {
 		name := uniqueName("time-only")
 		node := createNode(ctx, name)
@@ -86,8 +82,6 @@ var _ = Describe("The writes of the controller", func() {
 				"GPU gpu-1: GpuDoubleBitEccError (recovery: COMPONENT_RESET)"))
 	})
 
-	// The Incident is the source of truth: the next pass applies a condition again that someone else removed or
-	// changed. The watch of the Nodes queues that pass.
 	DescribeTable("applies a condition again that someone else removes or changes",
 		func(ctx SpecContext, patch string) {
 			name := uniqueName("repair")
@@ -112,7 +106,6 @@ var _ = Describe("The writes of the controller", func() {
 	)
 
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_condition_race_envtest_test.go: TestK8sConnector_WithEnvtest_ConditionWriteKeepsConcurrentConditionChange
-	// The conditions are a list map with the type as key: the apply touches only the types of the controller.
 	It("keeps the conditions of the kubelet and of the other writers, also at the removal of its own", func(ctx SpecContext) {
 		name := uniqueName("others")
 		node := createNode(ctx, name)
@@ -136,8 +129,6 @@ var _ = Describe("The writes of the controller", func() {
 	})
 
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_condition_race_envtest_test.go: TestK8sConnector_WithEnvtest_ConditionWriteIgnoresNodeMetadataWrites
-	// The quarantine stage cordons, taints and labels the Node for the same failure, at the same time. The apply has no
-	// resourceVersion, so these writes do not make it fail.
 	It("does not conflict with the cordon, the taints and the labels of another writer", func(ctx SpecContext) {
 		name := uniqueName("metadata")
 		node := createNode(ctx, name)

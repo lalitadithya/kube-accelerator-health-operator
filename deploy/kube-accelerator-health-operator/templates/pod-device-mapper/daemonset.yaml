@@ -1,11 +1,6 @@
 {{- if .Values.podDeviceMapper.enabled }}
 {{- $mapper := .Values.podDeviceMapper }}
-# The pod device mapper of NVSentinel, from its image, as in the
-# metadata-collector chart of NVSentinel. It reads the pods of its node from
-# the kubelet, and their devices from the PodResources socket of the kubelet.
-# For a DRA device, it reads the value of the device from the ResourceSlices of
-# its node. It writes the devices of each pod to the dgxc.nvidia.com/devices
-# annotation of the pod. It reads its configuration only when it starts.
+# The pod device mapper of NVSentinel: it writes the devices of each pod of its node to the pod.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -68,14 +63,12 @@ spec:
                   fieldPath: spec.nodeName
             - name: LOG_LEVEL
               value: {{ $mapper.logLevel | quote }}
-            # The kubelet of the node, at the IP address of the node: the pod
-            # runs on the pod network, where localhost is the pod.
+            # The kubelet of the node, at the IP address of the node.
             - name: KUBELET_HOST
               valueFrom:
                 fieldRef:
                   fieldPath: status.hostIP
-          # The mapper runs as root, with no capability, because root owns the
-          # PodResources socket.
+          # The mapper runs as root with no capability: root owns the PodResources socket.
           securityContext:
             runAsUser: 0
             runAsGroup: 0

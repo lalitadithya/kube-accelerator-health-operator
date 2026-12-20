@@ -10,19 +10,13 @@ import (
 type LifecycleTrigger string
 
 const (
-	// LifecycleTriggerPeriodic runs the tests on the idle nodes that the rule
-	// matches, at the interval of the rule. The test pods have a low
-	// priority, so that workloads can preempt them.
+	// LifecycleTriggerPeriodic runs the tests on the idle nodes that the rule matches, at the interval of the rule.
 	LifecycleTriggerPeriodic LifecycleTrigger = "Periodic"
-	// LifecycleTriggerNewNode runs the tests on the nodes that join the
-	// cluster and that the rule matches, in batches, before they accept
-	// workloads.
+	// LifecycleTriggerNewNode runs the tests on the new nodes that the rule matches, before they accept workloads.
 	LifecycleTriggerNewNode LifecycleTrigger = "NewNode"
-	// LifecycleTriggerPreflight runs the tests in the pods of a workload that
-	// the rule matches, before the workload starts.
+	// LifecycleTriggerPreflight runs the tests in the pods of a workload that the rule matches, before it starts.
 	LifecycleTriggerPreflight LifecycleTrigger = "Preflight"
-	// LifecycleTriggerPostflight runs the tests on the hardware of a workload
-	// that the rule matches and that failed, after the workload releases it.
+	// LifecycleTriggerPostflight runs the tests on the hardware of a failed workload, after the workload releases it.
 	LifecycleTriggerPostflight LifecycleTrigger = "Postflight"
 )
 
@@ -31,20 +25,7 @@ const (
 // +kubebuilder:resource:scope=Cluster
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
-// LifecyclePolicy decides when the core validates nodes outside of an
-// incident: periodically on idle nodes, on new nodes, and before and after
-// workloads. Each rule has a trigger, the nodes or the pods that it selects,
-// and the tests that it runs. The lifecycle controller reads the
-// LifecyclePolicies only when it starts.
-//
-// For each trigger, the rule with the highest priority that matches a node or
-// a pod decides. For equal priorities, the first rule wins, in the order of
-// the policy names and of the rules in each policy. There is no cluster-wide
-// configuration and no default: a rule does only what it says. When no rule
-// matches, the trigger runs no test. A rule with no `gangDiscovery`
-// coordinates no gang, and a rule with no `schedulingGate` removes no gate.
-//
-// It holds the lifecycle rules of the design document.
+// LifecyclePolicy is the rules that validate nodes outside of an incident.
 type LifecyclePolicy struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -60,7 +41,7 @@ type LifecyclePolicy struct {
 
 // LifecyclePolicySpec is the rules of a LifecyclePolicy.
 type LifecyclePolicySpec struct {
-	// Rules decide when to run tests outside of an incident.
+	// Rules are the rules that run tests outside of an incident.
 	// +kubebuilder:validation:MaxItems=64
 	// +listType=map
 	// +listMapKey=name
@@ -71,10 +52,7 @@ type LifecyclePolicySpec struct {
 // NVSentinel: lifecycle-manager/api/v1alpha1/validationconfiguration_types.go: NewNodeValidationConfig
 // NVSentinel: lifecycle-manager/api/v1alpha1/validationconfiguration_types.go: ValidationConfigurationSpec
 
-// LifecycleRule runs tests on the nodes or the pods that it matches, at its
-// trigger. The rules of the triggers Periodic and NewNode match nodes, with
-// Node rules. The rules of the triggers Preflight and Postflight match the
-// pods of workloads, with Pod rules.
+// LifecycleRule runs tests on the nodes or the pods that it matches, at its trigger.
 // +kubebuilder:validation:XValidation:rule="(!has(self.match.all) || self.match.all.all(r, r.kind == (self.trigger in ['Periodic', 'NewNode'] ? 'Node' : 'Pod'))) && (!has(self.match.any) || self.match.any.all(r, r.kind == (self.trigger in ['Periodic', 'NewNode'] ? 'Node' : 'Pod')))",message="the rules of Periodic and NewNode match nodes with Node rules, and the rules of Preflight and Postflight match pods with Pod rules"
 // +kubebuilder:validation:XValidation:rule="has(self.interval) == (self.trigger == 'Periodic')",message="set interval with the trigger Periodic, and only with it"
 // +kubebuilder:validation:XValidation:rule="!has(self.batchPeriod) || self.trigger == 'NewNode'",message="batchPeriod applies only to the trigger NewNode"
@@ -95,14 +73,11 @@ type LifecycleRule struct {
 	// +required
 	Name string `json:"name"`
 
-	// Priority orders the rules of a trigger: the rule with the highest
-	// priority that matches wins.
+	// Priority is the priority of the rule: of the rules of a trigger that match, the highest priority wins.
 	// +optional
 	Priority int32 `json:"priority,omitempty"`
 
-	// Match selects the nodes or the pods of the rule. It has Node rules for
-	// the triggers Periodic and NewNode, and Pod rules for the triggers
-	// Preflight and Postflight.
+	// Match selects the nodes or the pods of the rule.
 	// +required
 	Match Match `json:"match"`
 
@@ -118,51 +93,34 @@ type LifecycleRule struct {
 	// +required
 	Tests []ValidationTestReference `json:"tests"`
 
-	// ReadinessCriteria must all be true on a node before a test starts on
-	// it. A node that no longer meets them during a test fails the test. They
-	// apply only to the triggers Periodic and NewNode.
+	// ReadinessCriteria are the criteria that a node must meet before a test starts on it.
 	// +kubebuilder:validation:MaxItems=16
 	// +listType=map
 	// +listMapKey=name
 	// +optional
 	ReadinessCriteria []ReadinessCriterion `json:"readinessCriteria,omitempty"`
 
-	// GroupBy is a node label key that groups the nodes. The rule then runs
-	// its tests once on each group, such as the nodes of a rack, not on each
-	// node. It applies only to the triggers Periodic and NewNode.
+	// GroupBy is a node label key that groups the nodes, such as the nodes of a rack.
 	// +kubebuilder:validation:MaxLength=317
 	// +optional
 	GroupBy string `json:"groupBy,omitempty"`
 
-	// Interval is the time between two runs of the tests on a node or a
-	// group, at least 1h. It applies only to the trigger Periodic, which
-	// requires it.
+	// Interval is the time between two runs of the tests on a node or a group.
 	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1h')",message="must be at least 1h"
 	// +optional
 	Interval *metav1.Duration `json:"interval,omitempty"`
 
-	// BatchPeriod is how long the core collects new nodes into one
-	// ValidationRequest, at most 1h. It applies only to the trigger NewNode.
-	// With no `batchPeriod`, each new node that matches gets its own
-	// ValidationRequest.
+	// BatchPeriod is how long the core collects new nodes into one ValidationRequest.
 	//nolint:lll // kubebuilder marker must stay on one line
 	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s') && duration(self) <= duration('1h')",message="must be more than 0s and at most 1h"
 	// +optional
 	BatchPeriod *metav1.Duration `json:"batchPeriod,omitempty"`
 
-	// SchedulingGate is the gate that keeps workloads off the new nodes until
-	// their tests pass. The core removes it from each node that passes, and
-	// the test pods tolerate it. Another process, such as the node
-	// provisioner, applies it. It applies only to the trigger NewNode. With
-	// no `schedulingGate`, the core removes no gate.
+	// SchedulingGate is the gate that keeps workloads off the new nodes until their tests pass.
 	// +optional
 	SchedulingGate *SchedulingGate `json:"schedulingGate,omitempty"`
 
-	// GangDiscovery is how the core finds the gang of a pod that the rule
-	// matches. A gang is the pods of a workload that start together, so that
-	// a test such as an all-reduce runs across them. It applies only to the
-	// triggers Preflight and Postflight. With no `gangDiscovery`, the core
-	// does not coordinate the pods as gangs.
+	// GangDiscovery is how the core finds the gang of a pod that the rule matches.
 	// +optional
 	GangDiscovery *GangDiscovery `json:"gangDiscovery,omitempty"`
 }
@@ -174,14 +132,11 @@ type LifecycleRule struct {
 //
 //nolint:lll // kubebuilder marker must stay on one line
 type SchedulingGate struct {
-	// Cordon is true when the gate cordons the nodes. The core uncordons a
-	// node when its tests pass.
+	// Cordon is true when the gate cordons the nodes.
 	// +optional
 	Cordon bool `json:"cordon,omitempty"`
 
-	// Taints are the taints of the gate. The core removes them from a node
-	// when its tests pass. Put the tolerations of the other taints of the
-	// node in the template of the test.
+	// Taints are the taints of the gate.
 	// +kubebuilder:validation:MaxItems=16
 	// +listType=atomic
 	// +optional
@@ -211,8 +166,7 @@ type GateTaint struct {
 
 // NVSentinel: lifecycle-manager/api/v1alpha1/validationconfiguration_types.go: CriteriaSpec
 
-// ReadinessCriterion is a named CEL expression that a node must meet before a
-// test starts on it.
+// ReadinessCriterion is a named CEL expression that a node must meet before a test starts on it.
 type ReadinessCriterion struct {
 	// Name identifies the criterion in the logs and in the conditions.
 	// +kubebuilder:validation:MaxLength=63
@@ -220,10 +174,7 @@ type ReadinessCriterion struct {
 	// +required
 	Name string `json:"name"`
 
-	// Expression is a CEL expression that returns a bool. It reads the Node,
-	// with its status, as the variable `node`. It reads the ResourceSlices of
-	// the node as the variable `resourceSlices`, such as in
-	// `resourceSlices.exists(s, s.spec.driver == 'gpu.nvidia.com')`.
+	// Expression is a CEL expression that returns a bool, and reads the variables `node` and `resourceSlices`.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=4096
 	// +required
@@ -235,22 +186,16 @@ type ReadinessCriterion struct {
 type GangDiscoveryType string
 
 const (
-	// GangDiscoveryKubernetes is the gangs of native Kubernetes: the PodGroup
-	// API of Kubernetes 1.36 and later, or the Workload API of Kubernetes
-	// 1.35.
+	// GangDiscoveryKubernetes is the gangs of native Kubernetes.
 	GangDiscoveryKubernetes GangDiscoveryType = "Kubernetes"
-	// GangDiscoveryPodGroup is a scheduler that keeps its gangs in a PodGroup
-	// custom resource, such as Volcano or KAI.
+	// GangDiscoveryPodGroup is a scheduler that keeps its gangs in a PodGroup custom resource, such as Volcano or KAI.
 	GangDiscoveryPodGroup GangDiscoveryType = "PodGroup"
 )
 
 // NVSentinel: preflight/api/v1alpha1/preflightconfig_types.go: GangDiscoverySpec
 // NVSentinel: preflight/pkg/config/config.go: GangCoordinationConfig
 
-// GangDiscovery gives the scheduler that forms the gangs of the workloads. It
-// also gives how long the tests of a pod wait for the other pods of the gang.
-// A PodGroup scheduler needs `name`, `podGroupGVR`, `minCountExpr`, and
-// `annotationKeys` or `labelKeys`. Native Kubernetes takes none of them.
+// GangDiscovery is the scheduler that forms the gangs of the workloads, and how long a test waits for its gang.
 // +kubebuilder:validation:XValidation:rule="(self.type == 'PodGroup') == (has(self.name) && has(self.podGroupGVR) && has(self.minCountExpr))",message="a PodGroup scheduler needs name, podGroupGVR and minCountExpr, and native Kubernetes takes none of them"
 // +kubebuilder:validation:XValidation:rule="(self.type == 'PodGroup') == (has(self.annotationKeys) || has(self.labelKeys))",message="a PodGroup scheduler needs annotationKeys or labelKeys, and native Kubernetes takes none of them"
 // +kubebuilder:validation:XValidation:rule="self.type == 'PodGroup' || (!has(self.name) && !has(self.podGroupGVR) && !has(self.minCountExpr))",message="native Kubernetes takes no name, podGroupGVR or minCountExpr"
@@ -259,35 +204,29 @@ const (
 //nolint:lll // kubebuilder marker must stay on one line
 //nolint:lll // kubebuilder marker must stay on one line
 type GangDiscovery struct {
-	// Type is the scheduler that forms the gangs. Kubernetes is native
-	// Kubernetes. PodGroup is a scheduler that keeps its gangs in a PodGroup
-	// custom resource.
+	// Type is the scheduler that forms the gangs: native Kubernetes, or a PodGroup scheduler.
 	// +required
 	Type GangDiscoveryType `json:"type"`
 
-	// Timeout is how long the tests of a pod wait for the start of the other
-	// pods of its gang, from 1m to 1h.
+	// Timeout is how long the tests of a pod wait for the start of the other pods of its gang.
 	//nolint:lll // kubebuilder marker must stay on one line
 	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1m') && duration(self) <= duration('1h')",message="must be from 1m to 1h"
 	// +required
 	Timeout metav1.Duration `json:"timeout"`
 
-	// Name is the name of the scheduler, such as volcano. It is the prefix of
-	// the gang IDs, and it names the scheduler in the logs.
+	// Name is the name of the scheduler, such as volcano.
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	// +optional
 	Name string `json:"name,omitempty"`
 
-	// AnnotationKeys are the pod annotations that name the PodGroup of the
-	// pod, in the order that the core reads them.
+	// AnnotationKeys are the pod annotations that name the PodGroup of the pod, in order.
 	// +kubebuilder:validation:MaxItems=8
 	// +listType=atomic
 	// +optional
 	AnnotationKeys []string `json:"annotationKeys,omitempty"`
 
-	// LabelKeys are the pod labels that name the PodGroup of the pod. The core
-	// reads them after the annotations.
+	// LabelKeys are the pod labels that name the PodGroup of the pod.
 	// +kubebuilder:validation:MaxItems=8
 	// +listType=atomic
 	// +optional
@@ -297,9 +236,7 @@ type GangDiscovery struct {
 	// +optional
 	PodGroupGVR *GroupVersionResource `json:"podGroupGVR,omitempty"`
 
-	// MinCountExpr is a CEL expression that returns the smallest number of
-	// pods of the gang, such as `podGroup.spec.minMember`. It reads the
-	// PodGroup as the variable `podGroup`.
+	// MinCountExpr is a CEL expression on the variable `podGroup` that returns the smallest number of pods of the gang.
 	// +kubebuilder:validation:MaxLength=1024
 	// +optional
 	MinCountExpr string `json:"minCountExpr,omitempty"`
@@ -335,5 +272,6 @@ type LifecyclePolicyList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
 
+	// Items are the LifecyclePolicies.
 	Items []LifecyclePolicy `json:"items"`
 }

@@ -23,15 +23,11 @@ const (
 	// newNodeLabel marks a new node to validate, as the label new-node-validation-test of NVSentinel.
 	newNodeLabel = framework.TestLabelPrefix + "new-node-validation-test"
 
-	// quarantinedLabel stands for the quarantine annotation of NVSentinel. A node with it does not meet the readiness
-	// criterion of newNodePolicy.
+	// quarantinedLabel stands for the quarantine annotation of NVSentinel, which fails the readiness criterion.
 	quarantinedLabel = framework.TestLabelPrefix + "quarantined"
 )
 
-// newNodePolicy returns the newNodeValidation of the Tilt values of NVSentinel as a LifecyclePolicy. Its NewNode rule
-// runs e2e-smoke-test on the new nodes with newNodeLabel that join the cluster cordoned, in batches of 5 seconds. The
-// cordon is the gate of the rule (`schedulingGate`). A node with quarantinedLabel does not meet the readiness
-// criterion.
+// newNodePolicy returns newNodeValidation of the Tilt values of NVSentinel: e2e-smoke-test on new cordoned nodes.
 func newNodePolicy() *v1alpha1.LifecyclePolicy {
 	return &v1alpha1.LifecyclePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "e2e-new-nodes"},
@@ -54,9 +50,7 @@ func newNodePolicy() *v1alpha1.LifecyclePolicy {
 	}
 }
 
-// createNewNodes creates count KWOK nodes with newNodeLabel and quarantinedLabel, and returns their names. Each node
-// joins the cluster cordoned, as a node provisioner registers a new node with its gate. Their Job pods pass at once.
-// DeferCleanup cleans and deletes the nodes.
+// createNewNodes creates count cordoned KWOK nodes with newNodeLabel and quarantinedLabel, and returns their names.
 func createNewNodes(ctx context.Context, count int) []string {
 	GinkgoHelper()
 
@@ -104,9 +98,6 @@ func requestsOfNodes(ctx context.Context, nodes []string) ([]v1alpha1.Validation
 	return found, nil
 }
 
-// The test of the lifecycle-manager of NVSentinel validates two new nodes. The new node controller of the prototype
-// does not create the ValidationRequest yet, so the specs of the new nodes are pending. Here the spec creates the
-// request, as a cluster admin does. Then it checks how the lifecycle controller runs the request on two real nodes.
 var _ = Describe("A ValidationRequest", Ordered, func() {
 	var (
 		nodes   []string
@@ -126,8 +117,6 @@ var _ = Describe("A ValidationRequest", Ordered, func() {
 	})
 
 	// NVSentinel: validation_request_test.go: TestValidationController: Nodes have active-validation-request and validation-session annotations
-	// The prototype keeps the hold of a node in the lifecycle controller, not in annotations and labels of the node. So
-	// the spec checks the effect of the hold: a second request on a node stays Pending while the first request runs.
 	It("runs on its nodes, and holds them until it ends", func(ctx SpecContext) {
 		vr := waitForPhase(ctx, request, v1alpha1.ValidationPhaseRunning)
 
@@ -150,8 +139,6 @@ var _ = Describe("A ValidationRequest", Ordered, func() {
 	})
 
 	// NVSentinel: validation_request_test.go: TestValidationController: Certification is created for the NVCRE tests with correct node and category membership
-	// The lifecycle-manager of NVSentinel puts both nodes in one Certification. The lifecycle controller of the
-	// prototype runs each test on one node at a time, as its documentation says. So each node gets its own run.
 	It("creates a resource of the test runner with the template and the node of each run", func(ctx SpecContext) {
 		var resources []unstructured.Unstructured
 
@@ -199,8 +186,6 @@ var _ = Describe("A ValidationRequest", Ordered, func() {
 	})
 
 	// NVSentinel: validation_request_test.go: TestValidationController: ValidationRequest has 3 test groups with correct node group membership
-	// NVSentinel runs e2e-smoke-test in one group for each node, and batches the NVCRE tests of both nodes in one group.
-	// The prototype has one test group for each test on each node, so the request has four test groups.
 	It("runs each test on each node in a test group of its own", func(ctx SpecContext) {
 		vr, err := getValidationRequest(ctx, request)
 		Expect(err).NotTo(HaveOccurred())
@@ -222,8 +207,6 @@ var _ = Describe("A ValidationRequest", Ordered, func() {
 	})
 
 	// NVSentinel: validation_request_test.go: TestValidationController: Nodes are uncordoned and annotations and labels are removed
-	// The end of the request releases its nodes, so the request that waits for a node runs. The uncordon is the end of
-	// the gate (`schedulingGate`) of a NewNode rule: see the specs of the new nodes.
 	It("releases its nodes when it ends", func(ctx SpecContext) {
 		vr := waitForPhase(ctx, waiting, v1alpha1.ValidationPhaseSucceeded)
 		Expect(vr.Status.Results).To(ConsistOf(And(HaveField("Target", nodes[0]), HaveField("Test", smokeTestName),
@@ -231,9 +214,6 @@ var _ = Describe("A ValidationRequest", Ordered, func() {
 	})
 })
 
-// The new node validation of the lifecycle-manager of NVSentinel: a NewNode rule of a LifecyclePolicy finds the nodes
-// that join the cluster. The core validates them before they accept workloads. The new nodes are KWOK nodes, whose Job
-// pods pass at once.
 var _ = Describe("The validation of new nodes", Ordered, func() {
 	var (
 		nodes   []string
@@ -241,17 +221,12 @@ var _ = Describe("The validation of new nodes", Ordered, func() {
 	)
 
 	BeforeAll(func(ctx SpecContext) {
-		// The new node controller ignores the nodes that exist when it starts. UsePolicies waits until the new leader
-		// starts its controllers. Thus the new nodes join the cluster after the start.
 		f.UsePolicies(ctx, []string{framework.Lifecycle}, smokeTest(), newNodePolicy())
 
 		nodes = createNewNodes(ctx, 2)
 	})
 
 	// NVSentinel: validation_request_test.go: TestValidationController: ValidationRequest is automatically created for the new nodes
-	// BLOCKED: The new node controller only logs the new nodes (pkg/lifecycle/newnode/controller.go:55), and the
-	// lifecycle controller reads no LifecyclePolicy. The controller must create a ValidationRequest for each batch of
-	// new nodes that a NewNode rule matches.
 	PIt("creates one ValidationRequest for the new nodes of a batch", func(ctx SpecContext) {
 		Eventually(ctx, func(g Gomega) {
 			requests, err := requestsOfNodes(ctx, nodes)
@@ -266,8 +241,6 @@ var _ = Describe("The validation of new nodes", Ordered, func() {
 	})
 
 	// NVSentinel: validation_request_test.go: TestValidationController: Nodes are blocked in validation-pending by the quarantine annotation
-	// BLOCKED: The lifecycle controller does not evaluate the readiness criteria of a NewNode rule. A test must not
-	// start on a node that does not meet them, as the readinessCriteria of the API say.
 	PIt("starts no test until the nodes meet the readiness criteria", func(ctx SpecContext) {
 		Consistently(ctx, func(g Gomega) {
 			vr, err := getValidationRequest(ctx, request)
@@ -284,8 +257,6 @@ var _ = Describe("The validation of new nodes", Ordered, func() {
 	})
 
 	// NVSentinel: validation_request_test.go: TestValidationController: Nodes are uncordoned and annotations and labels are removed
-	// BLOCKED: The lifecycle controller does not remove the gate (`schedulingGate`) of a NewNode rule from the nodes that
-	// pass. The API says that the core uncordons each node that passes its tests.
 	PIt("uncordons the nodes that pass", func(ctx SpecContext) {
 		Eventually(ctx, func(g Gomega) {
 			for _, node := range nodes {

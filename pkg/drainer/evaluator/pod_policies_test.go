@@ -29,8 +29,6 @@ func ownedBy(kind string, controller bool) []metav1.OwnerReference {
 
 var _ = Describe("The pod policies", func() {
 	// NVSentinel: node-drainer/pkg/config/pod_policies_test.go: TestPodPolicyMatcherMatch_OverlappingPolicies_SelectsFirstMatchingMode
-	// The selectors of NVSentinel are label selectors here. The modes AllowCompletion and Immediate are
-	// WaitForCompletion and Evict.
 	Context("that overlap", func() {
 		var matcher *PodPolicyMatcher
 
@@ -188,7 +186,6 @@ var _ = Describe("The pod policies", func() {
 			"invalid namespace pattern"),
 	)
 
-	// The drainer differs on purpose: a pod policy with no selector selects every pod, and NVSentinel rejects it.
 	DescribeTable("with no selector select every pod",
 		func(selector *metav1.LabelSelector) {
 			matcher := compile(v1alpha1.PodPolicy{PodSelector: selector, Mode: v1alpha1.DrainModeEvict})
@@ -216,9 +213,6 @@ var _ = Describe("The pod policies", func() {
 	})
 
 	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestExcludedPodTransformUsesRuntimeNamespaceRegexSemantics
-	// The drainer has no system namespaces. A first pod policy with the mode Skip keeps the pods of the namespaces that
-	// NVSentinel excludes with `^(kube-.*|nvsentinel)$`. Its globs match the whole namespace name, as the anchored
-	// regular expression does.
 	DescribeTable("leave the pods of a pod policy with the mode Skip outside the drain",
 		func(namespace string, skipped bool) {
 			matcher := compile(

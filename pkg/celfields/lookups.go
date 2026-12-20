@@ -11,35 +11,20 @@ import (
 // NVSentinel: commons/pkg/celfields/lookups.go: lookupArgs
 const lookupArgs = 4
 
-// LookupTarget is a GVK that an expression reads through lookup(), with the
-// field paths that it reads from the returned object.
+// LookupTarget is a GVK that an expression reads through lookup(), with the field paths that it reads of the objects.
 // NVSentinel: commons/pkg/celfields/lookups.go: LookupTarget
 type LookupTarget struct {
+	// APIVersion is the apiVersion of the GVK.
 	APIVersion string
-	Kind       string
-	// Paths are as in [FieldPaths]: each path is a slice of segments, and
-	// stands for the whole subtree under it. Paths is nil when Derivable is
-	// false.
+	// Kind is the kind of the GVK.
+	Kind string
+	// Paths are the field paths that the expression reads, as in [FieldPaths], or nil when Derivable is false.
 	Paths [][]string
-	// Derivable is false when the expression uses a returned object as a whole,
-	// as in size(lookup(...)), or when the walk stopped early. No set of paths
-	// then describes the read, so the caller must read the GVK through the
-	// API. A pruned cache entry answers without the fields that it dropped.
+	// Derivable is false when no set of paths describes the read, and the caller must read the GVK through the API.
 	Derivable bool
 }
 
-// LookupTargets returns the GVKs that compiled reads through calls of
-// lookupFunc, one entry for each GVK. It takes only the calls that give their
-// apiVersion and kind as string literals. The GVK of another call is not known
-// before the expression runs, so the cache cannot hold it.
-//
-// objectVar is the variable of the watched object, which the calls can read to
-// name their object. An empty lookupFunc means that the environment of the
-// caller has no such function, and gives no target.
-//
-// No target is derivable when the walk stopped at a use of the whole watched
-// object. A call after that point can read other fields of a GVK, and a cache
-// pruned to the paths found so far drops them.
+// LookupTargets returns one target for each GVK that compiled reads through calls of lookupFunc with literal GVKs.
 // NVSentinel: commons/pkg/celfields/lookups.go: LookupTargets
 func LookupTargets(compiled *cel.Ast, objectVar, lookupFunc string) []LookupTarget {
 	if compiled == nil || compiled.NativeRep() == nil {
@@ -59,26 +44,24 @@ func LookupTargets(compiled *cel.Ast, objectVar, lookupFunc string) []LookupTarg
 	return targets
 }
 
-// lookupFieldPath is one field path that an expression reads from the object
-// of a lookup() call, with the apiVersion and the kind of the call. An empty
-// path means that the expression used the whole object.
+// lookupFieldPath is one field path that an expression reads from the object of a lookup() call.
 // NVSentinel: commons/pkg/celfields/lookups.go: lookupFieldPath
 type lookupFieldPath struct {
+	// apiVersion is the apiVersion of the call.
 	apiVersion string
-	kind       string
-	path       []string
+	// kind is the kind of the call.
+	kind string
+	// path is the field path, or empty for a use of the whole object.
+	path []string
 }
 
-// mergeFieldPathsByGVK merges the field paths into one target for each GVK, in
-// the order of the first use of each GVK. An empty path makes its GVK not
-// derivable, and drops the paths of that GVK.
+// mergeFieldPathsByGVK merges the field paths into one target for each GVK, in the order of the first use of each GVK.
 // NVSentinel: commons/pkg/celfields/lookups.go: mergeFieldPathsByGVK
 func mergeFieldPathsByGVK(fieldPaths []lookupFieldPath) []LookupTarget {
 	if len(fieldPaths) == 0 {
 		return nil
 	}
 
-	// positionOfGVK gives the index of the target of each GVK in lookupTargets.
 	lookupTargets := make([]LookupTarget, 0, len(fieldPaths))
 	positionOfGVK := make(map[schema.GroupVersionKind]int, len(fieldPaths))
 

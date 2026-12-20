@@ -22,8 +22,10 @@ const reportSpanName = "incident.IncidentServiceV1/Report"
 
 // The trace context that a caller sends in the metadata of its call.
 const (
+	// callerTraceID is the trace ID of the caller.
 	callerTraceID = "11111111111111111111111111111111"
-	callerSpanID  = "2222222222222222"
+	// callerSpanID is the span ID of the caller.
+	callerSpanID = "2222222222222222"
 )
 
 // spanWithID returns the span of spans with the ID.
@@ -73,12 +75,10 @@ func matching(spans []tracingtest.Span, name string, attributes ...string) []tra
 	return found
 }
 
-// The apiservers send their spans to a collector in the process of the specs, through --tracing-config-file. A write
-// of an Incident starts its trace, and puts its context into the annotation of the Incident.
+// The traces of the incident service, which the apiservers send to a collector in the process of the specs.
 var _ = Describe("The traces of the incident service", Ordered, func() {
 	var (
-		collector *tracingtest.Collector
-		// sampled and unsampled are the tracing configurations with each Report sampled, and with none.
+		collector          *tracingtest.Collector
 		sampled, unsampled string
 	)
 
@@ -100,8 +100,6 @@ var _ = Describe("The traces of the incident service", Ordered, func() {
 		}
 	})
 
-	// writeOf waits for the write span of the context of the annotation of the Incident, and returns the spans of its
-	// trace with it.
 	writeOf := func(incident *v1alpha1.Incident) (tracingtest.Span, []tracingtest.Span) {
 		GinkgoHelper()
 
@@ -126,7 +124,7 @@ var _ = Describe("The traces of the incident service", Ordered, func() {
 	}
 
 	It("put the context of the write span into the Incident, under the Report span, which only links to the "+
-		"context of the caller; an identical resend and a refused call write nothing", func(ctx SpecContext) {
+		"context of the caller; an identical resend and a refused call write no Incident", func(ctx SpecContext) {
 		full := startFullServer(ctx, apiservertesting.Options{}, "--tracing-config-file="+sampled)
 		node := newNode(ctx)
 
@@ -145,7 +143,6 @@ var _ = Describe("The traces of the incident service", Ordered, func() {
 		Eventually(func(g Gomega) {
 			spans = collector.Trace(write.TraceID)
 			report = spanWithID(g, spans, write.ParentSpanID)
-			// The create of the Incident on the kube-apiserver is a client span of the write.
 			g.Expect(matching(spans, "HTTP POST")).To(ContainElement(HaveField("ParentSpanID", write.SpanID)))
 		}).Should(Succeed())
 
@@ -181,7 +178,6 @@ var _ = Describe("The traces of the incident service", Ordered, func() {
 
 			first, _ := writeOf(opened)
 			Expect(first.ParentSpanID).To(BeEmpty())
-			// The link is the Report span, which records nothing.
 			Expect(first.Links).To(HaveLen(1))
 
 			resolved := nodeFailure(node.Name)

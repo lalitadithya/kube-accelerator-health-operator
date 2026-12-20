@@ -32,7 +32,6 @@ var _ = Describe("The metrics of the records of the stages", func() {
 		name := "metrics-" + utilrand.String(6)
 		incident := createIncident(ctx, name)
 
-		// The failure opened a minute ago.
 		opened := metav1.NewTime(time.Now().Add(-time.Minute))
 		incident.Spec.Incidents[0].LastTransitionTime = &opened
 
@@ -50,7 +49,6 @@ var _ = Describe("The metrics of the records of the stages", func() {
 			Quarantine: &v1alpha1.QuarantineStatus{Cordoned: true}}, quarantined(incident))
 		Expect(err).NotTo(HaveOccurred())
 
-		// The same condition again is no transition.
 		recorded := getIncident(ctx, name)
 		_, err = Record(ctx, env.Client, recorded, quarantineStage, &v1alpha1.IncidentStatus{
 			Quarantine: &v1alpha1.QuarantineStatus{Cordoned: true}}, quarantined(recorded))

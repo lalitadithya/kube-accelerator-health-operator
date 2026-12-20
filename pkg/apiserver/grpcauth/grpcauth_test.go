@@ -30,8 +30,7 @@ import (
 // audience is the audience of the validators of the specs.
 const audience = "incident-service.test"
 
-// podToken creates a ServiceAccount, a Node and a pod of the account on the node. It returns the token of the pod for
-// the audiences, with the node in its claims, as the kubelet gets it for a projected volume.
+// podToken creates a ServiceAccount, a Node and a pod on the Node, and returns the token of the pod for the audiences.
 func podToken(ctx context.Context, audiences ...string) (string, *corev1.Node, *corev1.ServiceAccount) {
 	GinkgoHelper()
 
@@ -56,9 +55,7 @@ func podToken(ctx context.Context, audiences ...string) (string, *corev1.Node, *
 	return request.Status.Token, node, account
 }
 
-// boundToken creates a ServiceAccount, and returns its token for the audiences and its username. With withPod, the
-// token is bound to a new pod of the account; with scheduled, the pod is on a new Node. With neither, the token has no
-// bound object, as the token of `kubectl create token`.
+// boundToken returns a token and the username of a new ServiceAccount: withPod binds a pod, scheduled gives it a Node.
 func boundToken(ctx context.Context, withPod, scheduled bool, audiences ...string) (token, username string) {
 	GinkgoHelper()
 
@@ -101,6 +98,7 @@ func boundToken(ctx context.Context, withPod, scheduled bool, audiences ...strin
 // roundTripperFunc is an http.RoundTripper of a function.
 type roundTripperFunc func(*http.Request) (*http.Response, error)
 
+// RoundTrip calls f with the request.
 func (f roundTripperFunc) RoundTrip(request *http.Request) (*http.Response, error) {
 	return f(request)
 }
@@ -187,7 +185,6 @@ var _ = Describe("The token validator", func() {
 
 		Expect(reviews.Load()).To(BeEquivalentTo(1))
 
-		// A refused token gets a review each time.
 		for range 2 {
 			_, err := validator.Authenticate(ctx, "not-a-token")
 			Expect(err).To(HaveOccurred())
@@ -204,7 +201,6 @@ var _ = Describe("The token validator", func() {
 
 	It("answers Unavailable, with the reason of an outage of the authentication, when the TokenReview API does not "+
 		"answer", func(ctx SpecContext) {
-		// A port with no listener: each attempt fails with a connection error, which can go away.
 		listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
 		Expect(err).NotTo(HaveOccurred())
 		address := listener.Addr().String()
@@ -288,8 +284,7 @@ var _ = Describe("The privileged service accounts", func() {
 	})
 })
 
-// report authenticates the token with a TokenReview, then authorizes the caller for the nodes, as the server chains the
-// two interceptors. The allowlist has the privileged usernames. It returns the calls of the handler.
+// report authenticates the token and authorizes the caller for the nodes, and returns the calls of the handler.
 func report(ctx context.Context, token string, allowlist map[string]struct{}, nodes ...string) (int, error) {
 	GinkgoHelper()
 
@@ -369,7 +364,6 @@ var _ = Describe("A node-local caller", func() {
 })
 
 var _ = Describe("The interceptor of the gRPC server", func() {
-	// handle returns a handler that keeps the caller of its context.
 	handle := func(caller **Caller) grpc.UnaryHandler {
 		return func(ctx context.Context, _ any) (any, error) {
 			*caller = CallerFromContext(ctx)
@@ -393,7 +387,6 @@ var _ = Describe("The interceptor of the gRPC server", func() {
 
 			var caller *Caller
 
-			// The record of the call gets the caller, for the log line of the call.
 			record := &grpcserver.CallRecord{}
 			callCtx := grpcserver.ContextWithCallRecord(withToken(ctx, "Bearer "+token), record)
 

@@ -21,8 +21,6 @@ var _ = Describe("Quarantine of a node that is already cordoned", Ordered, func(
 	BeforeAll(func(ctx SpecContext) {
 		f.UsePolicies(ctx, []string{framework.Quarantine}, basicMatchPolicy())
 
-		// SelectNode registers the cleanup of the node. The cleanup also uncordons the node, and removes the manual
-		// taint.
 		node = f.SelectNode(ctx, framework.KWOK)
 
 		Expect(f.UpdateNode(ctx, node, func(n *corev1.Node) {
@@ -46,7 +44,6 @@ var _ = Describe("Quarantine of a node that is already cordoned", Ordered, func(
 
 	// NVSentinel: fault_quarantine_test.go: TestPreCordonedNodeHandling: FQ annotations added
 	It("records the quarantine, and the cordon that was on the node before it", func(ctx SpecContext) {
-		// The status of the Incident holds what the quarantine annotations of the Node hold in NVSentinel.
 		f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
 
 		incident, err := f.GetIncident(ctx, node)
@@ -59,17 +56,13 @@ var _ = Describe("Quarantine of a node that is already cordoned", Ordered, func(
 	})
 
 	// NVSentinel: fault_quarantine_test.go: TestPreCordonedNodeHandling: FQ clears its taints on healthy event
-	// The prototype differs on purpose: the policy has only a quarantine section, so the end of the failure pauses the
-	// quarantine, and no release comes. The deletion of the Incident lifts the quarantine, as a release does.
 	It("removes its taint at the lift after the failure ends, and keeps the cordon that was on the node before",
 		func(ctx SpecContext) {
-			// The record keeps the last version of the Incident.
 			states := f.RecordStates(ctx, node)
 
 			Expect(f.ResolveNode(ctx, node)).To(Succeed())
 			liftAfterPause(ctx, node)
 
-			// The lift updates the Node before it records the condition.
 			lifted := states.WaitForDeletion(ctx)
 			Expect(v1alpha1.ConditionReason(lifted.Status.Conditions, v1alpha1.ConditionQuarantined)).To(
 				Equal(v1alpha1.ReasonUnquarantined))

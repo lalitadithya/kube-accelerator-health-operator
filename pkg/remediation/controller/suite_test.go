@@ -14,6 +14,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
+// TestController runs the specs of the remediation controller.
 func TestController(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Remediation Controller Suite")
@@ -22,11 +23,9 @@ func TestController(t *testing.T) {
 var (
 	// env is the API server of the suite.
 	env *testenv.Environment
-	// informers is the informer cache that the passes read, with the options of the cache of the manager of the
-	// remediation controller.
+	// informers is the informer cache that the passes read, with the cache options of the remediation controller.
 	informers cache.Cache
-	// cached is the client of the passes: it reads the cache, and writes to the API server, as the client of the
-	// manager does.
+	// cached is the client of the passes: it reads the cache, and writes to the API server.
 	cached client.Client
 	// stopInformers stops the informer cache.
 	stopInformers context.CancelFunc

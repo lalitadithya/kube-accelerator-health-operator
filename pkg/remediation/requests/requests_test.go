@@ -20,8 +20,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// blindToRequests returns a started cache that never has a RemediationRequest, as a reader that lags each of them, and
-// stops it after the spec.
+// blindToRequests returns a started cache that never has a RemediationRequest, as a reader that lags each of them.
 func blindToRequests() cache.Cache {
 	blind, err := cache.New(env.Config, cache.Options{Scheme: env.Scheme, ByObject: map[client.Object]cache.ByObject{
 		&v1alpha1.RemediationRequest{}: {Label: labels.SelectorFromSet(labels.Set{"example.com/never": "set"})},
@@ -120,8 +119,6 @@ var _ = Describe("The state of a RemediationRequest", func() {
 			CRStateInProgress, ""),
 	)
 
-	// A request with the name that another object controls is not the request of the Incident: it is NotFound, and the
-	// remediation stage does not take its state for its own. The create then waits for the name.
 	DescribeTable("is NotFound for a request with the name that is not the request of the remediation",
 		func(ctx SpecContext, owned bool, target func(node string) v1alpha1.EntitySelector, action string) {
 			var owner *v1alpha1.Incident
@@ -200,7 +197,6 @@ var _ = Describe("The create of a RemediationRequest", func() {
 		// NVSentinel: fault-remediation/pkg/remediation/remediation_test.go: TestCreateRebootNodeResource/Successful rebootnode creation
 		Entry("a reboot of the node", nodeSelector, "REBOOT", nil),
 		// NVSentinel: fault-remediation/pkg/remediation/remediation_test.go: TestCreateMaintenanceResource_NewCRCarriesEquivalenceGroupMarker
-		// The controller reference to the Incident takes the place of the marker of the equivalence group.
 		Entry("a reset of a GPU, with the parameters of the rule", func(string) v1alpha1.EntitySelector {
 			return v1alpha1.EntitySelector{Kind: "GPU", Match: "GPU-b"}
 		}, "COMPONENT_RESET", map[string]string{"timeout": "10m"}),
@@ -218,8 +214,6 @@ var _ = Describe("The create of a RemediationRequest", func() {
 	})
 
 	// NVSentinel: fault-remediation/pkg/remediation/remediation_test.go: TestCreateMaintenanceResource_ExistingCRWithSameName_ReusedOnlyForSameTarget/selected UUID only in an unrelated field
-	// fault-remediation reuses a maintenance CR only for the same target, and else makes the caller wait. So does
-	// Create: a request of the Incident for another target or action is a collision.
 	It("does not reuse the request with its name that the Incident controls for another target", func(ctx SpecContext) {
 		existing := createRequest(ctx, stage.RequestName(incident.Name), incident.Name, incident)
 
@@ -259,17 +253,10 @@ var _ = Describe("The create of a RemediationRequest", func() {
 		// NVSentinel: fault-remediation/pkg/remediation/remediation_test.go: TestCreateMaintenanceResource_UnverifiedCollision/read fails
 		Entry("its read fails", func() client.Reader { return forbiddenClient() }),
 		// NVSentinel: fault-remediation/pkg/remediation/remediation_test.go: TestCreateMaintenanceResource_UnverifiedCollision/deleted again before the second read
-		// A reader that never has the request reads it as deleted after each create that reports AlreadyExists.
-		// BUG: the format creates the request with a server-side apply after a read of its name
-		// (kubeclient.ApplyControlled). A reader that never has the holder reads the name as free, and the apply adopts
-		// the holder of the Incident. A create refuses any holder. Needed: an apply that only creates.
 		PEntry("it is gone at each read", func() client.Reader { return blindToRequests() }),
 	)
 
 	// NVSentinel: fault-remediation/pkg/remediation/remediation_test.go: TestCreateMaintenanceResource_UnverifiedCollision/deleted between create and read, created on retry
-	// BLOCKED: the spec must delete the request that holds the name between the read and the apply of
-	// kubeclient.ApplyControlled. On envtest, that needs a hand-written client.Reader, which the rules of the port
-	// forbid. Needed: a seam in kubeclient.ApplyControlled between the read and the apply, for its own tests.
 	PIt("creates the request when the request that held the name is deleted before it is read", func(ctx SpecContext) {
 		createRequest(ctx, stage.RequestName(incident.Name), incident.Name, nil)
 

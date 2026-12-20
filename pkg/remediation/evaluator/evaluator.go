@@ -1,5 +1,3 @@
-// Package evaluator decides the remediation of a node with the remediation sections of the PipelinePolicies, in place
-// of the stop rule sets of fault-remediation. It reads only the remediation sections of the rules.
 package evaluator
 
 import (
@@ -15,18 +13,17 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 )
 
-// Candidate is an open failure that a remediation can start from. Step is the first step of the recovery ladder of an
-// impacted entity, and Target is the entity that the step acts on: the node, or a device for a step at the scope of a
-// device. The stage runs only the first step of a ladder yet.
+// Candidate is an open failure that a remediation can start from.
 type Candidate struct {
-	Entry  *v1alpha1.IncidentEntry
-	Step   v1alpha1.RecoveryStep
+	// Entry is the open failure.
+	Entry *v1alpha1.IncidentEntry
+	// Step is the first step of the recovery ladder of an impacted entity.
+	Step v1alpha1.RecoveryStep
+	// Target is the entity that the step acts on: the node, or a device for a step at the scope of a device.
 	Target v1alpha1.EntitySelector
 }
 
-// Candidates returns the candidates of incident: the open failures whose recovery ladder, on the node or on a device of
-// the node, starts with an action. A first step with no action gives no candidate. The NodeFailed failures come first,
-// so their ladder wins when one rule matches several failures.
+// Candidates returns the open failures of incident whose recovery ladder starts with an action, NodeFailed first.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.candidate
 func Candidates(incident *v1alpha1.Incident) []Candidate {
 	var candidates []Candidate
@@ -34,7 +31,7 @@ func Candidates(incident *v1alpha1.Incident) []Candidate {
 	for i := range incident.Spec.Incidents {
 		entry := &incident.Spec.Incidents[i]
 		if entry.Status != metav1.ConditionTrue {
-			continue // the stage remediates only open failures
+			continue
 		}
 
 		for _, impact := range entry.Impact {
@@ -51,8 +48,7 @@ func Candidates(incident *v1alpha1.Incident) []Candidate {
 	return candidates
 }
 
-// NeedsAction reports whether an open failure of incident still starts its recovery ladder with action on target. A
-// Pending remediation creates its RemediationRequest only then. It checks only the action and the target.
+// NeedsAction reports whether an open failure of incident still starts its recovery ladder with action on target.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.qualifyingFault
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.substituteConfig
 func NeedsAction(incident *v1alpha1.Incident, action string, target v1alpha1.EntitySelector) bool {
@@ -61,9 +57,7 @@ func NeedsAction(incident *v1alpha1.Incident, action string, target v1alpha1.Ent
 	})
 }
 
-// firstStep returns the first step of the recovery ladder of impact, when the step has an action, and the entity that
-// the step acts on. An impact on the node gives the node. An impact on a device gives the device for a step at the
-// scope of a device, such as a reset, else the node. An impact on another node gives nothing.
+// firstStep returns the first step of the ladder of impact, if it has an action, and the entity that it acts on.
 func firstStep(impact v1alpha1.Impact, node string) (v1alpha1.RecoveryStep, v1alpha1.EntitySelector, bool) {
 	nodeTarget := v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node}
 
@@ -80,7 +74,7 @@ func firstStep(impact v1alpha1.Impact, node string) (v1alpha1.RecoveryStep, v1al
 	case impact.Selector == nodeTarget:
 		return step, nodeTarget, true
 	case impact.Selector.Kind == v1alpha1.EntityKindNode:
-		return v1alpha1.RecoveryStep{}, v1alpha1.EntitySelector{}, false // another node
+		return v1alpha1.RecoveryStep{}, v1alpha1.EntitySelector{}, false
 	case step.Scope == v1alpha1.ScopeDevice:
 		return step, impact.Selector, true
 	default:
@@ -100,22 +94,15 @@ func failedFirst(t v1alpha1.IncidentType) int {
 // Decision is the remediation that the rules decide for a node.
 // NVSentinel: data-models/protobufs/health_event.proto: RemediationDecision
 type Decision struct {
-	// RuleSet is the rule that decided, as policy/rule. It is empty when no rule matched.
+	// RuleSet is the rule that decided, as policy/rule, or empty when no rule matched.
 	RuleSet string
-	// Stopped is true when the stage does not remediate the node: the rule turns the remediation off, or no rule
-	// matched.
+	// Stopped is true when the rule turns the remediation off, or when no rule matched.
 	Stopped bool
 	// Candidate is the failure that the rule matched, whose first recovery step is the remediation.
 	Candidate Candidate
 }
 
-// Decide decides the remediation of node from candidates, with the remediation sections of policies. The rules read
-// the failure of each candidate with the Node, and fault-remediation evaluates them for each fault. The rule with the
-// highest priority that matches the failure of a candidate, and that has a remediation section, decides. The first
-// candidate whose failure it matches gives the action. A section with `enabled: false`, or no match, stops the
-// remediation. When a rule fails to evaluate, it could have won: Decide returns an error and no decision.
-//
-// node must be the live Node that the pass read, so that a cache that lags cannot choose the remediation.
+// Decide decides the remediation of node from candidates, with the remediation sections of policies.
 // NVSentinel: fault-remediation/pkg/reconciler/stop.go: FaultRemediationReconciler.evaluateStop
 func Decide(ctx context.Context, policies *pipelinepolicy.Policies, candidates []Candidate,
 	node *corev1.Node) (*Decision, error) {

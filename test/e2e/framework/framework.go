@@ -1,13 +1,3 @@
-// Package framework is the shared code of the end-to-end tests in test/e2e. It ports the helpers of the end-to-end
-// tests of NVSentinel (tests/helpers).
-//
-// The tests run against the cluster of the development environment, after Tilt deployed it with E2E=1. The framework
-// uses only the kubeconfig context kind-accelerator-health, whatever the current context is, as the Tiltfile does.
-// E2E_KUBE_CONTEXT selects another context.
-//
-// The Incidents are in the CRD, or in MongoDB through the apiserver. In the mode mongodb, the Tiltfile runs two
-// replicas of the apiserver. The framework finds the mode in the flags of the apiserver, and reads and writes the
-// Incidents in the group of the mode. INCIDENTS_STORAGE can force the mode.
 package framework
 
 import (
@@ -57,8 +47,7 @@ const (
 	// NVSentinel: tests/helpers/kube.go: NeverWaitTimeout
 	NeverTimeout = 15 * time.Second
 
-	// KWOKNodesEnv is the environment variable with the number of KWOK nodes, as in the Tiltfile. The default is
-	// [DefaultKWOKNodes].
+	// KWOKNodesEnv is the environment variable with the number of KWOK nodes, as in the Tiltfile.
 	KWOKNodesEnv = "E2E_KWOK_NODES"
 
 	// DefaultKWOKNodes is the default number of KWOK nodes.
@@ -67,12 +56,13 @@ const (
 	// breakerConfigMapPrefix is the prefix of the names of the ConfigMaps of the circuit breakers.
 	breakerConfigMapPrefix = "circuit-breaker-"
 
-	// IncidentsEnv is the environment variable of the Tiltfile with the storage of the Incidents: crd or mongodb. It
-	// forces the mode of the framework. With no value, the framework finds the mode in the flags of the apiserver.
+	// IncidentsEnv is the environment variable of the Tiltfile with the storage of the Incidents: crd or mongodb.
 	IncidentsEnv = "INCIDENTS_STORAGE"
 
-	// APIServer is the Deployment of the apiserver, and APIService is its APIService.
-	APIServer  = "apiserver"
+	// APIServer is the Deployment of the apiserver.
+	APIServer = "apiserver"
+
+	// APIService is the APIService of the apiserver.
 	APIService = "v1alpha1.api.accelerator-health.node.x-k8s.io"
 
 	// incidentsFlag is the flag of the controllers that read and write the Incidents in the apiserver.
@@ -82,23 +72,34 @@ const (
 	mongoDBFlag = "--mongodb-uri-file="
 )
 
-// The Deployments of the controllers in the chart. Each runs the controller-manager with --controller.
+// ControllerManager is the Deployment of the controller-manager in the chart, and the name of its lease.
+const ControllerManager = "controller-manager"
+
+// The controllers of the controller-manager, as --controllers names them.
 const (
-	Quarantine     = "quarantine"
-	Drainer        = "drainer"
-	Remediation    = "remediation"
-	Revalidation   = "revalidation"
-	Lifecycle      = "lifecycle"
-	TTL            = "ttl"
+	// Quarantine is the quarantine controller.
+	Quarantine = "quarantine"
+	// Drainer is the drain controller.
+	Drainer = "drainer"
+	// Remediation is the remediation controller.
+	Remediation = "remediation"
+	// Revalidation is the revalidation controller.
+	Revalidation = "revalidation"
+	// Lifecycle is the lifecycle controller.
+	Lifecycle = "lifecycle"
+	// TTL is the TTL controller of the Incidents.
+	TTL = "ttl"
+	// NodeConditions is the node condition controller.
 	NodeConditions = "nodeconditions"
 )
 
-// Controllers are the Deployments that read the policies when they start.
+// Controllers are the controllers that read the policies when they start.
 var Controllers = []string{Quarantine, Drainer, Remediation, Revalidation, Lifecycle}
 
-// incidentControllers are the Deployments of the controllers that read the Incidents, with incidentsFlag in the mode
-// of the apiserver.
-var incidentControllers = []string{Quarantine, Drainer, Remediation, Revalidation, TTL, NodeConditions}
+// ServiceAccountOf returns the ServiceAccount of the controller name, which the chart creates.
+func ServiceAccountOf(name string) string {
+	return name + "-controller"
+}
 
 // Framework has the clients of the cluster.
 type Framework struct {
@@ -114,13 +115,11 @@ type Framework struct {
 	// Incidents sends incidents to the incident gRPC API of the apiserver.
 	Incidents *IncidentClient
 
-	// IncidentsFromAPIServer tells that the apiserver serves the Incidents from MongoDB, and that the controllers use
-	// them there. Client then reads and writes the Incidents and the IncidentReports in the group of the apiserver.
+	// IncidentsFromAPIServer tells that the controllers use the Incidents that the apiserver serves from MongoDB.
 	IncidentsFromAPIServer bool
 }
 
-// New connects to the cluster of the context of [ContextEnv], or of [DefaultContext]. The kubeconfig is the one of
-// kubectl: $KUBECONFIG, or ~/.kube/config.
+// New connects to the cluster of the context of [ContextEnv], or of [DefaultContext], with the kubeconfig of kubectl.
 func New(ctx context.Context) (*Framework, error) {
 	name := os.Getenv(ContextEnv)
 	if name == "" {
@@ -154,8 +153,6 @@ func New(ctx context.Context) (*Framework, error) {
 		return nil, err
 	}
 
-	// The scheme of the controllers: the types of Kubernetes and of this repository, with the Incidents in the group
-	// of the mode.
 	c, err := client.New(config, client.Options{Scheme: kubeclient.NewScheme(fromAPIServer)})
 	if err != nil {
 		return nil, fmt.Errorf("create the client: %w", err)
@@ -171,8 +168,6 @@ func New(ctx context.Context) (*Framework, error) {
 }
 
 // incidentsFromAPIServer reports whether the controllers use the Incidents of the apiserver: its MongoDB mode.
-// IncidentsEnv forces the answer. Else the answer is whether the apiserver has the flag mongoDBFlag. The Deployment of
-// the apiserver answers also while the apiserver is not ready, unlike the discovery of its API group.
 func incidentsFromAPIServer(ctx context.Context, clientset kubernetes.Interface) (bool, error) {
 	switch mode := os.Getenv(IncidentsEnv); mode {
 	case "crd":
@@ -196,11 +191,7 @@ func incidentsFromAPIServer(ctx context.Context, clientset kubernetes.Interface)
 	}), nil
 }
 
-// Setup connects to the cluster, and prepares it for the specs of a suite. Call it in BeforeSuite. It fails the suite
-// when the cluster does not have what the tests need. It also fails when the cluster has policies that are not of the
-// tests, because they change the results. It deletes the policies of an earlier run that stopped before its cleanup,
-// and creates the KWOK nodes that are gone. Then it restarts the controllers and the apiserver, so that they start
-// with no policy.
+// Setup connects to the cluster in BeforeSuite and prepares it for the specs of a suite, or fails the suite.
 func Setup(ctx context.Context) *Framework {
 	ginkgo.GinkgoHelper()
 
@@ -232,9 +223,7 @@ func Setup(ctx context.Context) *Framework {
 	return f
 }
 
-// deleteBreakerStates deletes the ConfigMaps of the circuit breakers. With no policy left, each of them is the state of
-// the breaker of a deleted policy. A ConfigMap of a TRIPPED breaker of an earlier run would trip the breaker of a new
-// policy with the same name.
+// deleteBreakerStates deletes the ConfigMaps of the circuit breakers: with no policy, they are of deleted policies.
 func (f *Framework) deleteBreakerStates(ctx context.Context) error {
 	configMaps, err := f.Clientset.CoreV1().ConfigMaps(Namespace).List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -255,20 +244,16 @@ func (f *Framework) deleteBreakerStates(ctx context.Context) error {
 	return nil
 }
 
-// Check returns an error when the cluster does not have what the tests need: the apiserver and the controllers of the
-// chart, and KWOK. The controllers that read the Incidents must use the group of the mode. When the apiserver serves
-// the Incidents, the tests also need an APIService that is Available.
+// Check returns an error when the cluster lacks the apiserver, the controller-manager of the mode, KWOK or APIService.
 func (f *Framework) Check(ctx context.Context) error {
-	deployments := append([]string{APIServer, TTL, NodeConditions}, Controllers...)
-
-	for _, name := range deployments {
+	for _, name := range []string{APIServer, ControllerManager} {
 		deployment, err := f.Clientset.AppsV1().Deployments(Namespace).Get(ctx, name, getOptions)
 		if err != nil {
 			return fmt.Errorf("the Deployment %s/%s of the chart: %w: start the environment with \"make e2e-env\"",
 				Namespace, name, err)
 		}
 
-		if !slices.Contains(incidentControllers, name) {
+		if name != ControllerManager {
 			continue
 		}
 
@@ -291,8 +276,7 @@ func (f *Framework) Check(ctx context.Context) error {
 	return nil
 }
 
-// WaitForAPIService waits until the kube-apiserver reaches the apiserver: the condition Available of its APIService
-// is True.
+// WaitForAPIService waits until the condition Available of the APIService of the apiserver is True.
 func (f *Framework) WaitForAPIService(ctx context.Context) error {
 	return f.poll(ctx, Timeout, func() (bool, error) {
 		apiService := &unstructured.Unstructured{}

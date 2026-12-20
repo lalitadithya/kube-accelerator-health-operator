@@ -1,8 +1,5 @@
 package incidentservice
 
-// This file is the report path of Report: the history of the incidents, as IncidentReports. It runs next to the
-// incident path, and its result never changes the reply.
-
 import (
 	"context"
 
@@ -16,13 +13,13 @@ import (
 
 // pendingReport is the IncidentReport of an incident, with the node of the incident for the logs.
 type pendingReport struct {
-	node   string
+	// node is the node of the incident.
+	node string
+	// report is the IncidentReport of the incident.
 	report *v1alpha1.IncidentReport
 }
 
-// reportsOf returns the IncidentReport of each incident of the batch, in the order of the batch. The batch has a valid
-// node for each incident (see byNode). With the history off, it returns none. An incident that does not convert gets
-// no report: the log and the metric of the lost reports tell of it.
+// reportsOf returns the IncidentReport of each incident of the batch in order, or none with the history off.
 func (s *IncidentService) reportsOf(ctx context.Context, incidents []*incidentv1.Incident) []pendingReport {
 	if !s.history {
 		return nil
@@ -48,10 +45,7 @@ func (s *IncidentService) reportsOf(ctx context.Context, incidents []*incidentv1
 	return reports
 }
 
-// createReports is the report path: it creates the IncidentReports, in order. A report that exists is AlreadyExists:
-// the same name is the same hash, so an identical resend adds no report. A report that fails does not stop the other
-// reports. When ctx ends, the reports that are not created yet are lost: the reply after the write of an Incident
-// ends ctx. The metric of the lost reports counts each failed and each stopped report, and the log tells of them.
+// createReports is the report path: it creates the IncidentReports in order, and counts and logs the lost reports.
 func (s *IncidentService) createReports(ctx context.Context, reports []pendingReport) {
 	logger := klog.FromContext(ctx)
 

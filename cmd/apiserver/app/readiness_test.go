@@ -13,16 +13,11 @@ import (
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
 )
 
-// badValue is the error code BadValue (2) of MongoDB. The client of MongoDB does not send a command again after it,
-// and a change stream does not resume after it.
+// badValue is the MongoDB error code BadValue: the client sends no command again, and no change stream resumes.
 const badValue = 2
 
-// The check storage-incidents of /readyz fails until the first list of the watch cache of the Incidents, and then it
-// stays ready. Each spec runs an apiserver on a new database. The fail point failCommand makes the commands of MongoDB
-// on the collection incidents_objects of that database fail, so the other apiservers do not see it.
+// The check storage-incidents of /readyz, which passes after the first list of the watch cache of the Incidents.
 var _ = Describe("The readiness of the apiserver in the MongoDB mode", func() {
-	// startServer starts an apiserver on the database, which stops at the end of the spec. It returns the apiserver,
-	// and a client configuration with no credentials: /readyz needs none.
 	startServer := func(ctx context.Context, database string) (*apiservertesting.TestServer, *rest.Config) {
 		GinkgoHelper()
 
@@ -35,9 +30,6 @@ var _ = Describe("The readiness of the apiserver in the MongoDB mode", func() {
 			TLSClientConfig: rest.TLSClientConfig{CAData: testServer.CA}}
 	}
 
-	// failObjects makes the commands on the collection incidents_objects of the database fail with BadValue, until
-	// FailCommandOff or the end of the spec. The list of the cache reads that collection with find, and its change
-	// stream reads it with getMore.
 	failObjects := func(ctx context.Context, database string, commands ...string) {
 		GinkgoHelper()
 
@@ -46,7 +38,6 @@ var _ = Describe("The readiness of the apiserver in the MongoDB mode", func() {
 		DeferCleanup(replicaSet.FailCommandOff)
 	}
 
-	// readyz returns a function that gets the verbose body of /readyz.
 	readyz := func(ctx context.Context, config *rest.Config) func() string {
 		return func() string {
 			_, body := tryGet(ctx, config, "/readyz?verbose", "")
@@ -73,8 +64,6 @@ var _ = Describe("The readiness of the apiserver in the MongoDB mode", func() {
 		}).Should(Equal(http.StatusOK))
 	})
 
-	// A failover of MongoDB ends the change stream of each replica at the same time. The replicas then stay in their
-	// Service while their caches list again.
 	It("stays ready while the cache lists again after an error of its change stream, and until the cache is ready",
 		func(ctx SpecContext) {
 			database := replicaSet.NewDatabase()
@@ -84,8 +73,6 @@ var _ = Describe("The readiness of the apiserver in the MongoDB mode", func() {
 			admin, err := testServer.AdminConfig(ctx, env, "apiserver-readiness-admin")
 			Expect(err).NotTo(HaveOccurred())
 
-			// watchCode returns the status code of a watch of the Incidents for one second: 429 while the cache
-			// lists.
 			watchCode := func() int {
 				code, _ := tryGet(ctx, admin, groupVersionPath+"/incidents?watch=1&timeoutSeconds=1", "")
 

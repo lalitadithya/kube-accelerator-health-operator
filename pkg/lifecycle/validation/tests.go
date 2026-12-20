@@ -25,8 +25,7 @@ import (
 type templateKind int
 
 const (
-	// kindRunner is the custom resource of a Kubernetes-native test runner, such as the Certification of NVCRE. The
-	// controller of the runner runs the test.
+	// kindRunner is the custom resource of a Kubernetes-native test runner, such as the Certification of NVCRE.
 	kindRunner templateKind = iota
 	// kindJob is a batch/v1 Job, which the controller runs.
 	kindJob
@@ -35,25 +34,31 @@ const (
 )
 
 var (
+	// jobGVK is the kind of a Job template.
 	jobGVK = batchv1.SchemeGroupVersion.WithKind("Job")
+	// podGVK is the kind of a Pod template.
 	podGVK = corev1.SchemeGroupVersion.WithKind("Pod")
 )
 
-// test is a ValidationTest, as the controller runs it. A ValidationTest has the fields of both a test and its test
-// provider of the lifecycle-manager.
+// test is a ValidationTest as the controller runs it, with the fields of a test and of a test provider.
 // NVSentinel: lifecycle-manager/api/v1alpha1/validationconfiguration_types.go: TestConfig
 // NVSentinel: lifecycle-manager/api/v1alpha1/validationconfiguration_types.go: ProviderConfig
 type test struct {
+	// name is the name of the ValidationTest.
 	name string
+	// spec is the spec of the ValidationTest.
 	spec v1alpha1.ValidationTestSpec
-	// template is the test resource of a run, and gvk is its kind.
+	// template is the test resource of a run.
 	template *unstructured.Unstructured
-	gvk      schema.GroupVersionKind
-	kind     templateKind
+	// gvk is the kind of the template.
+	gvk schema.GroupVersionKind
+	// kind is what runs the template.
+	kind templateKind
 	// nodesPath is spec.nodesPath, split at the dots.
 	nodesPath []string
-	passIf    *celrule.ResultRule
-	// unsupported says why the controller cannot run the test. It is empty for a test that the controller can run.
+	// passIf is the compiled passIf expression, or nil for none.
+	passIf *celrule.ResultRule
+	// unsupported says why the controller cannot run the test, and is empty for a test that it can run.
 	unsupported string
 }
 
@@ -66,17 +71,14 @@ func (t *test) timeout() time.Duration {
 	return t.spec.Timeout.Duration
 }
 
-// Tests holds the ValidationTests. The controller reads them once, when it starts, as the lifecycle-manager of
-// NVSentinel reads its ValidationConfiguration. A change of a test takes effect at the next start.
+// Tests holds the ValidationTests that the controller read when it started.
 // NVSentinel: lifecycle-manager/pkg/config/config.go: Config
 type Tests struct {
+	// tests are the tests by name.
 	tests map[string]*test
 }
 
-// LoadTests reads the ValidationTests from the API server with reader, and prepares their templates and passIf
-// expressions. It fails for a template or an expression that is not correct, so the controller does not start with a
-// test that it cannot read. A test that needs a plugin, or whose kind the API server does not serve, stays known with
-// the reason. A request that names such a test fails it.
+// LoadTests reads the ValidationTests with reader, and fails for a template or a passIf expression that is not correct.
 // NVSentinel: lifecycle-manager/pkg/config/config.go: LoadConfig
 func LoadTests(ctx context.Context, reader client.Reader, mapper meta.RESTMapper) (*Tests, error) {
 	logger := klog.FromContext(ctx)
@@ -111,8 +113,7 @@ func LoadTests(ctx context.Context, reader client.Reader, mapper meta.RESTMapper
 	return tests, nil
 }
 
-// newTest prepares validationTest. The API server validated its fields, so newTest checks only what the API server
-// cannot. The passIf expression must compile, and the template must be a correct Job or Pod, or a served kind.
+// newTest prepares validationTest: it compiles its passIf expression and reads its template.
 func newTest(validationTest *v1alpha1.ValidationTest, mapper meta.RESTMapper) (*test, error) {
 	t := &test{name: validationTest.Name, spec: validationTest.Spec}
 
@@ -143,8 +144,7 @@ func newTest(validationTest *v1alpha1.ValidationTest, mapper meta.RESTMapper) (*
 	return t, nil
 }
 
-// readTemplate reads the template of the test, and finds its kind: a Job, a Pod, or the custom resource of a test
-// runner.
+// readTemplate reads the template of the test, and finds its kind: a Job, a Pod, or a test runner resource.
 func (t *test) readTemplate(mapper meta.RESTMapper) error {
 	t.template = &unstructured.Unstructured{}
 	if err := t.template.UnmarshalJSON(t.spec.Template.Raw); err != nil {
@@ -175,8 +175,7 @@ func (t *test) readTemplate(mapper meta.RESTMapper) error {
 	return nil
 }
 
-// readRunner checks the kind of the custom resource of a test runner, and its nodesPath. A kind that the API server
-// does not serve, or a cluster-scoped kind, makes the test unsupported.
+// readRunner checks the kind and the nodesPath of a runner test: a kind not served in a namespace is unsupported.
 func (t *test) readRunner(mapper meta.RESTMapper) error {
 	mapping, err := mapper.RESTMapping(t.gvk.GroupKind(), t.gvk.Version)
 	if meta.IsNoMatchError(err) {
@@ -205,8 +204,7 @@ func (t *test) readRunner(mapper meta.RESTMapper) error {
 	return nil
 }
 
-// get returns the test named name, and why the controller cannot run it. It returns nil and a reason when no
-// ValidationTest had the name when the controller started.
+// get returns the test named name, and why the controller cannot run it.
 func (t *Tests) get(name string) (*test, string) {
 	found, ok := t.tests[name]
 	if !ok {

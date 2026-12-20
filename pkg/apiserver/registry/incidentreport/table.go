@@ -17,12 +17,10 @@ import (
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/registry/rest/table.go: swaggerMetadataDescriptions
 var swaggerMetadataDescriptions = metav1.ObjectMeta{}.SwaggerDoc()
 
-// stringColumn is the type of a column of strings. Each column of the table
-// is a string: kubectl prints the age as the server sends it.
+// stringColumn is the type of each column of the table: kubectl prints the age as the server sends it.
 const stringColumn = "string"
 
-// columns are the columns of the table that kubectl prints. kubectl get -o
-// wide also prints the columns with the priority 1.
+// columns are the columns of the table; kubectl get -o wide also prints the columns of priority 1.
 var columns = []metav1.TableColumnDefinition{
 	{Name: "Name", Type: stringColumn, Format: "name", Description: swaggerMetadataDescriptions["name"]},
 	{Name: "Node", Type: stringColumn, Description: "The node of the impacted entity."},
@@ -34,10 +32,7 @@ var columns = []metav1.TableColumnDefinition{
 	{Name: "Action", Type: stringColumn, Priority: 1, Description: "The recovery action that the agent prefers."},
 }
 
-// ConvertToTable implements rest.TableConvertor. It converts a report, or a
-// list of reports, to the rows of a table. The table keeps the
-// resourceVersion and the continue token of a list. With the option
-// noHeaders, the table has no columns.
+// ConvertToTable implements rest.TableConvertor: it converts a report or a list of reports to a table.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/registry/rest/table.go: defaultTableConvertor.ConvertToTable
 // metrics-server: pkg/api/node.go: nodeMetrics.ConvertToTable
 func (r *REST) ConvertToTable(_ context.Context, object runtime.Object, tableOptions runtime.Object) (*metav1.Table,
@@ -68,9 +63,7 @@ func (r *REST) ConvertToTable(_ context.Context, object runtime.Object, tableOpt
 	return table, nil
 }
 
-// row returns the row of report, with a cell for each column. The object of
-// the row is the report. The server replaces it with the metadata of the
-// report, or with the versioned report, as the client asks.
+// row returns the row of report, with a cell for each column, and the report as the object.
 // metrics-server: pkg/api/table.go: addNodeMetricsToTable
 func (r *REST) row(report *v1alpha1.IncidentReport) metav1.TableRow {
 	spec := &report.Spec
@@ -87,8 +80,7 @@ func (r *REST) row(report *v1alpha1.IncidentReport) metav1.TableRow {
 	}
 }
 
-// age returns the time since timestamp, as kubectl prints an age, such as
-// 5m. It reads the clock of the storage, so that the specs can set the time.
+// age returns the time since timestamp as kubectl prints an age, such as 5m, with the clock of the storage.
 // Kubernetes: pkg/printers/internalversion/printers.go: translateTimestampSince
 func (r *REST) age(timestamp metav1.Time) string {
 	if timestamp.IsZero() {
@@ -98,8 +90,7 @@ func (r *REST) age(timestamp metav1.Time) string {
 	return duration.HumanDuration(r.clock.Since(timestamp.Time))
 }
 
-// component returns the kind and the identifier of the entity of impact,
-// such as GPU/gpu-1a2b. The gRPC API sets at most one identifier.
+// component returns the kind and the identifier of the entity of impact, such as GPU/gpu-1a2b.
 func component(impact *v1alpha1.ReportImpact) string {
 	id := cmp.Or(impact.ID, impact.Name, impact.Label)
 

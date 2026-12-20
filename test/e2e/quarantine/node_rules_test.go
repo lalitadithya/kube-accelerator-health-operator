@@ -11,12 +11,10 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
-// optOutLabel with the value "false" takes a node out of the rule of optOutPolicy. It stands for the label
-// k8saas.nvidia.com/ManagedByNVSentinel of NVSentinel. It has the test prefix, so the cleanup of the node removes it.
+// optOutLabel with the value "false" takes a node out of optOutPolicy, as k8saas.nvidia.com/ManagedByNVSentinel.
 const optOutLabel = framework.TestLabelPrefix + "managed"
 
-// optOutPolicy is the PipelinePolicy of managed-by-nvsentinel-configmap.yaml of NVSentinel. Its rule is the rule of
-// basicMatchPolicy, with a Node rule that skips a node with optOutLabel=false.
+// optOutPolicy is managed-by-nvsentinel-configmap.yaml: basicMatchPolicy with a Node rule that skips optOutLabel=false.
 func optOutPolicy() *v1alpha1.PipelinePolicy {
 	policy := basicMatchPolicy()
 	policy.Name = "e2e-managed-nodes"
@@ -36,8 +34,6 @@ var _ = Describe("Quarantine rules that read the Node", Ordered, func() {
 	var optedOut, control string
 
 	BeforeAll(func(ctx SpecContext) {
-		// As in NVSentinel, the label goes on the node before the restart of the controller. Thus the first pass of
-		// the controller reads the label from its cache.
 		optedOut = f.SelectNode(ctx, framework.KWOK)
 		Expect(f.SetNodeLabels(ctx, optedOut, map[string]string{optOutLabel: "false"})).To(Succeed())
 
@@ -47,7 +43,6 @@ var _ = Describe("Quarantine rules that read the Node", Ordered, func() {
 	})
 
 	// NVSentinel: fault_quarantine_test.go: TestDontCordonNodeWithManagedByNVSentinelFalse
-	// The pipeline stops at the quarantine: the stage writes no condition Quarantined.
 	It("does not quarantine a node with the opt-out label, and writes nothing", func(ctx SpecContext) {
 		f.Report(ctx, framework.NewIncident(optedOut))
 
@@ -57,8 +52,6 @@ var _ = Describe("Quarantine rules that read the Node", Ordered, func() {
 		}).WithTimeout(framework.NeverTimeout).WithPolling(framework.Interval).Should(Succeed())
 	})
 
-	// This spec is the control of the spec above. The rule quarantines a node with no opt-out label for the same
-	// failure. Thus only the label keeps the other node out of quarantine.
 	It("quarantines a node with no opt-out label for the same failure", func(ctx SpecContext) {
 		f.Report(ctx, framework.NewIncident(control))
 

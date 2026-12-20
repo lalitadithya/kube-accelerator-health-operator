@@ -18,8 +18,7 @@ import (
 // stopBrokenExpression fails on a node that has no pool label: the rule does not test for the key.
 const stopBrokenExpression = `node.metadata.labels["pool"] == "quarantine-only"`
 
-// directInformers returns informers that read the pods from the API server: with no cache, each read sees the last
-// write.
+// directInformers returns informers that read the pods from the API server, so each read sees the last write.
 func directInformers() *informers.Informers {
 	return informers.NewInformers(env.Client, env.Clientset, nil)
 }
@@ -48,8 +47,6 @@ var _ = Describe("The decision of a drain", func() {
 			"drain", false),
 	)
 
-	// A rule can read the open failures of the Incident: node-drainer reads only the Node. A rule matches when it
-	// matches one of the open failures, so a node with no open failure matches no rule.
 	DescribeTable("comes from a rule that reads the open failures of the Incident",
 		func(ctx SpecContext, types []v1alpha1.IncidentType, wantRule string, wantStopped bool) {
 			policy := createPolicy(ctx,
@@ -76,8 +73,6 @@ var _ = Describe("The decision of a drain", func() {
 		Entry("no open failure, which no rule matches", []v1alpha1.IncidentType(nil), "", true),
 	)
 
-	// A rule with no drain section decides nothing for the drain. It is a disabled rule set of NVSentinel for this
-	// stage only: the rule can decide the other stages.
 	It("comes from the next rule when the rule with the highest priority has no drain section", func(ctx SpecContext) {
 		policy := createPolicy(ctx,
 			v1alpha1.PipelineRule{Name: "quarantine-only", Priority: 100, Match: nodeMatch("true"),
@@ -125,9 +120,6 @@ var _ = Describe("The next step of a recorded drain", func() {
 	})
 
 	// NVSentinel: node-drainer/pkg/evaluator/nodestore_test.go: TestEvaluateRecordedDrain_RecordedMethods_GiveTheNextStepOfTheRecord/a recorded custom drain with custom drain off waits and counts
-	// A recorded rule that the PipelinePolicies no longer have with a drain section replaces the recorded method that
-	// the configuration cannot run. The drainer differs on purpose: the evaluation fails, where NVSentinel waits with
-	// no error. The error shows the cause until a start of the controller reads the rule again.
 	It("fails when the PipelinePolicies no longer have the recorded rule set", func(ctx SpecContext) {
 		_, evaluator := loadEvaluator(ctx)
 
@@ -139,8 +131,6 @@ var _ = Describe("The next step of a recorded drain", func() {
 })
 
 var _ = Describe("The pod policies of a drain", func() {
-	// mixedPolicies are the pod policies of the evaluator of NVSentinel's pod_policies_test.go: the modes
-	// AllowCompletion, Immediate and DeleteAfterTimeout are WaitForCompletion, Evict and DeleteAfterTimeout.
 	mixedPolicies := func() *PodPolicyMatcher {
 		return compile(
 			v1alpha1.PodPolicy{
@@ -163,7 +153,6 @@ var _ = Describe("The pod policies of a drain", func() {
 		)
 	}
 
-	// policyPod returns a pod with the label of a mode, as the filter of an action reads it.
 	policyPod := func(namespace, mode string) *corev1.Pod {
 		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
 			Name: mode, Namespace: namespace, Labels: map[string]string{"mode": mode},
@@ -171,8 +160,6 @@ var _ = Describe("The pod policies of a drain", func() {
 	}
 
 	// NVSentinel: node-drainer/pkg/evaluator/pod_policies_test.go: TestEvaluatePodPolicyActions_MixedModes_ListsEachNamespaceOnce
-	// The specs do not count the cache reads. They check the action, its timeout, its namespaces and the pods that its
-	// filter selects.
 	DescribeTable("give the step of the first mode with a pod: Evict, then DeleteAfterTimeout, then WaitForCompletion",
 		func(ctx SpecContext, modes []string, wantAction DrainAction, wantTimeout time.Duration,
 			wantSelected []string) {
@@ -211,7 +198,6 @@ var _ = Describe("The pod policies of a drain", func() {
 			Expect(selected).To(Equal(wantSelected))
 		},
 		// NVSentinel: node-drainer/pkg/evaluator/pod_policies_test.go: TestEvaluatePodPolicyActions_MixedModes_ListsEachNamespaceOnce/immediate first
-		// The mode Evict has no timeout here: NVSentinel waits evictionTimeoutInSeconds for an eviction.
 		Entry("Evict first", []string{"completion", "timeout", "immediate", "unmatched"}, ActionEvictImmediate,
 			time.Duration(0), []string{"immediate"}),
 		// NVSentinel: node-drainer/pkg/evaluator/pod_policies_test.go: TestEvaluatePodPolicyActions_MixedModes_ListsEachNamespaceOnce/timeout before completion
@@ -228,19 +214,13 @@ var _ = Describe("The pod policies of a drain", func() {
 			ActionUpdateStatus, time.Duration(0), nil),
 		// NVSentinel: node-drainer/pkg/evaluator/pod_policies_test.go: TestEvaluatePodPolicyActions_MixedModes_ListsEachNamespaceOnce/empty completes
 		// NVSentinel: node-drainer/pkg/evaluator/pod_policies_test.go: TestEvaluatePodPolicyActions_CacheChangesBeforeCompletion_WaitsThenDrains/new match after snapshot
-		// The drainer differs on purpose: the drain ends on the one read of the pass, with no second read of the
-		// scope. A pod that comes later is for a later pass.
 		Entry("a node with no pod ends the drain", nil, ActionUpdateStatus, time.Duration(0), nil),
 	)
 
 	// NVSentinel: node-drainer/pkg/evaluator/pod_policies_test.go: TestEvaluatePodPolicyActions_CacheChangesBeforeCompletion_WaitsThenDrains/mode changes during immediate deletion
-	// BLOCKED: the mode of a pod must change while CheckIfObservedPodsAreEvictedInImmediateMode force-deletes it. The
-	// spec needs a hook in the informers.
 	PIt("waits, and does not end the drain, when the mode of a pod changes during its forced deletion")
 
 	// NVSentinel: node-drainer/pkg/evaluator/pod_policies_test.go: TestEvaluatePodPolicyActions_CacheReadFails_DoesNotReportSuccess
-	// The read fails for real: the cache has no index of the pods by node. The evaluator reads the namespaces of the
-	// node first, so that read fails.
 	It("fails, and does not end the drain, when a read of the cache fails", func(ctx SpecContext) {
 		unindexed, err := cache.New(env.Config, cache.Options{Scheme: env.Scheme})
 		Expect(err).NotTo(HaveOccurred())

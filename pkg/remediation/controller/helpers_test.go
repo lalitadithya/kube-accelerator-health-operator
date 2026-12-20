@@ -30,15 +30,18 @@ import (
 
 // The actions of the recovery ladders of the specs.
 const (
+	// reboot is the action that reboots the node.
 	reboot = "REBOOT"
-	reset  = "COMPONENT_RESET"
+	// reset is the action that resets a device.
+	reset = "COMPONENT_RESET"
 )
 
-// The field managers of the other stages, as their controllers name them. The specs record the sections of these
-// stages as they do.
+// The field managers of the other stages, with which the specs record the sections of these stages.
 const (
+	// quarantineStage is the field manager of the quarantine stage.
 	quarantineStage = "quarantine"
-	drainStage      = "drainer"
+	// drainStage is the field manager of the drain stage.
+	drainStage = "drainer"
 )
 
 // uniqueName returns a name for an object of one spec: the specs share the API server.
@@ -91,16 +94,14 @@ func withParameters(rule v1alpha1.PipelineRule, parameters map[string]string) v1
 	return rule
 }
 
-// loadPolicies creates a PipelinePolicy with rules, and reads the policies as the controller does when it starts. It
-// then deletes the policy, so the next spec reads its own. It returns the policies and the name of the policy.
+// loadPolicies creates a PipelinePolicy with rules, loads the policies, and deletes the PipelinePolicy.
 func loadPolicies(ctx context.Context, rules ...v1alpha1.PipelineRule) (*pipelinepolicy.Policies, string) {
 	name := uniqueName("policy")
 
 	return loadPoliciesNamed(ctx, name, rules...), name
 }
 
-// loadPoliciesNamed reads a PipelinePolicy named name with rules, as loadPolicies does: a restart of the controller
-// after a change of the policy.
+// loadPoliciesNamed loads a policy named name as loadPolicies does, as for a restart after a change of the policy.
 func loadPoliciesNamed(ctx context.Context, name string, rules ...v1alpha1.PipelineRule) *pipelinepolicy.Policies {
 	policy := &v1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
@@ -122,8 +123,7 @@ func loadPoliciesNamed(ctx context.Context, name string, rules ...v1alpha1.Pipel
 	return policies
 }
 
-// newReconciler returns the reconciler of the remediation stage with policies, wired as the remediation controller
-// wires it: it reads the Incidents and the requests from the cache, and the Nodes from the API server.
+// newReconciler returns a reconciler with policies: it reads the cache, and the Nodes from the API server.
 func newReconciler(policies *pipelinepolicy.Policies) *Reconciler {
 	return NewReconciler(cached, policies, requests.NewClient(cached, env.Client, env.Scheme), env.Client)
 }
@@ -135,8 +135,7 @@ func remediating(ctx context.Context) (*Reconciler, string) {
 	return newReconciler(policies), v1alpha1.RuleSetName(policy, "all")
 }
 
-// noPermissions returns the configuration of a client of a user with no permission: the API server refuses each of
-// its requests with Forbidden. The user of envtest can impersonate it.
+// noPermissions returns the configuration of a user with no permission, which the user of envtest can impersonate.
 func noPermissions() *rest.Config {
 	cfg := rest.CopyConfig(env.Config)
 	cfg.Impersonate = rest.ImpersonationConfig{UserName: "no-permissions"}
@@ -161,8 +160,7 @@ func refusedWritesClient() client.Client {
 	return c
 }
 
-// blindToRequests returns a started cache that never has a RemediationRequest, as a cache that lags each of them, and
-// stops it after the spec.
+// blindToRequests returns a started cache that never has a RemediationRequest, as a cache that lags each of them.
 func blindToRequests() cache.Cache {
 	options := CacheOptions()
 	options.Scheme = env.Scheme
@@ -197,8 +195,7 @@ func blindToRequests() cache.Cache {
 	return blind
 }
 
-// startManager runs the remediation controller with policies in a manager, as the controller-manager does, and stops
-// it after the spec.
+// startManager runs the remediation controller with policies in a manager until the end of the spec.
 func startManager(policies *pipelinepolicy.Policies) {
 	options := env.ManagerOptions()
 	options.Cache = CacheOptions()
@@ -238,8 +235,7 @@ func createNode(ctx context.Context, name string, nodeLabels map[string]string) 
 	return node
 }
 
-// createIncident creates the Incident of the node named name with entries, as the incident service does. It deletes
-// the Incident and its request after the spec, because envtest runs no garbage collector.
+// createIncident creates the Incident named name with entries, and deletes it and its request after the spec.
 func createIncident(ctx context.Context, name string, entries ...v1alpha1.IncidentEntry) *v1alpha1.Incident {
 	incident := &v1alpha1.Incident{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
@@ -282,8 +278,7 @@ func nodeFailure(node, action string) v1alpha1.IncidentEntry {
 	}
 }
 
-// degradedNode is an open failure that degrades the node named node, whose recovery ladder starts with action on the
-// node.
+// degradedNode is an open failure that degrades the node named node, whose recovery ladder starts with action.
 func degradedNode(node, action string) v1alpha1.IncidentEntry {
 	entry := nodeFailure(node, action)
 	entry.Type = v1alpha1.IncidentTypeNodeDegraded
@@ -313,8 +308,7 @@ func resolved(entry v1alpha1.IncidentEntry) v1alpha1.IncidentEntry {
 	return entry
 }
 
-// setEntries writes the failures of the Incident named name, as the incident service does: the Incident gets a new
-// generation.
+// setEntries writes the failures of the Incident named name as the incident service does: a new generation.
 func setEntries(ctx context.Context, name string, entries ...v1alpha1.IncidentEntry) {
 	incident := getIncident(ctx, name)
 	incident.Spec.Incidents = entries
@@ -339,8 +333,7 @@ func getIncident(ctx context.Context, name string) *v1alpha1.Incident {
 	return incident
 }
 
-// readCachedIncident reads the Incident named name from the cache, once the cache has the live Incident: the Incident
-// that a pass reads.
+// readCachedIncident reads the Incident named name from the cache once the cache has the live Incident.
 func readCachedIncident(ctx context.Context, name string) *v1alpha1.Incident {
 	synced(ctx, name)
 
@@ -350,8 +343,7 @@ func readCachedIncident(ctx context.Context, name string) *v1alpha1.Incident {
 	return incident
 }
 
-// recordQuarantine records the quarantine of the Incident named name, as the quarantine stage does: the condition
-// Quarantined with status and reason, and the quarantine section.
+// recordQuarantine records the quarantine section and the condition Quarantined of the Incident named name.
 func recordQuarantine(ctx context.Context, name string, quarantine *v1alpha1.QuarantineStatus,
 	status metav1.ConditionStatus, reason string) {
 	incident := getIncident(ctx, name)
@@ -366,15 +358,12 @@ func quarantine(ctx context.Context, name string) {
 		v1alpha1.ReasonSucceeded)
 }
 
-// endQuarantine records the end of the quarantine with reason, and no quarantine section. The quarantine stage ends a
-// quarantine only at its release, with Unquarantined, and the release removes the section.
+// endQuarantine records the end of the quarantine with reason and no section, as the release of the quarantine stage.
 func endQuarantine(ctx context.Context, name, reason string) {
 	recordQuarantine(ctx, name, nil, metav1.ConditionFalse, reason)
 }
 
-// uncordon uncordons the Node named name, as an operator does after the quarantine stage cordoned it. The specs record
-// the quarantine with no Node update, so it cordons the Node first. The quarantine stage cordons the node again and
-// records nothing: the condition Quarantined stays as it is.
+// uncordon cordons and then uncordons the Node named name, as an operator does after a quarantine.
 func uncordon(ctx context.Context, name string) {
 	for _, cordoned := range []bool{true, false} {
 		node := &corev1.Node{}
@@ -384,8 +373,7 @@ func uncordon(ctx context.Context, name string) {
 	}
 }
 
-// markDeleted deletes the Incident named name while the finalizer of the quarantine stage keeps it, as for a
-// quarantine that holds. The finalizer goes at the end of the spec, so the cleanup of the Incident can delete it.
+// markDeleted deletes the Incident named name while a finalizer of the quarantine stage keeps it until the spec ends.
 func markDeleted(ctx context.Context, name string) {
 	incident := getIncident(ctx, name)
 	incident.Finalizers = append(incident.Finalizers, v1alpha1.QuarantineFinalizer)
@@ -399,8 +387,7 @@ func markDeleted(ctx context.Context, name string) {
 	Expect(getIncident(ctx, name).DeletionTimestamp).NotTo(BeNil())
 }
 
-// recordDrain records the drain of the Incident named name, as the drain stage does: the condition Drained with
-// status and reason, and the drain section that started at start, with the devices of a partial drain.
+// recordDrain records the drain section and the condition Drained of the Incident named name.
 func recordDrain(ctx context.Context, name string, start time.Time, status metav1.ConditionStatus, reason string,
 	devices ...v1alpha1.EntitySelector) {
 	incident := getIncident(ctx, name)
@@ -417,8 +404,7 @@ func drain(ctx context.Context, name string, devices ...v1alpha1.EntitySelector)
 	recordDrain(ctx, name, time.Now(), metav1.ConditionTrue, v1alpha1.ReasonSucceeded, devices...)
 }
 
-// catchUp records the condition Drained again with the generation of the Incident named name. The drain stage does so
-// after a change of the spec that the drain covers.
+// catchUp records the condition Drained again with the generation of the Incident named name, as the drain stage does.
 func catchUp(ctx context.Context, name string) {
 	incident := getIncident(ctx, name)
 	_, err := stage.Record(ctx, env.Client, incident, drainStage,
@@ -427,15 +413,13 @@ func catchUp(ctx context.Context, name string) {
 	Expect(err).NotTo(HaveOccurred())
 }
 
-// synced waits until the cache has the live Incident named name and its live request, as before the pass that a
-// change queues.
+// synced waits until the cache has the live Incident named name and its live request.
 func synced(ctx context.Context, name string) {
 	waitCached(ctx, &v1alpha1.Incident{}, name)
 	waitCached(ctx, &v1alpha1.RemediationRequest{}, stage.RequestName(name))
 }
 
-// waitCached waits until the cache has the live object named name of the type of like: the same resourceVersion, or
-// no object.
+// waitCached waits until the cache has the live object of the type of like named name, or has no such object.
 func waitCached(ctx context.Context, like client.Object, name string) {
 	key := client.ObjectKey{Name: name}
 
@@ -468,8 +452,7 @@ func reconcileOnce(ctx context.Context, r *Reconciler, name string) (reconcile.R
 	return r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
 }
 
-// runPass runs the steps of one pass of the stage on incident, which can be older than the Incident of the cache. It is
-// the block of Reconcile after the read of the Incident. The steps get the part of incident that the cache keeps.
+// runPass runs the steps of Reconcile on incident, which can be older than the Incident of the cache.
 func runPass(ctx context.Context, r *Reconciler, incident *v1alpha1.Incident) (reconcile.Result, error) {
 	incident = cachedIncident(incident.DeepCopy())
 
@@ -591,8 +574,7 @@ func remediationSucceeded(ctx context.Context, name string) {
 		requestCondition(v1alpha1.ConditionSucceeded, metav1.ConditionTrue, "Rebooted", "The node rebooted"))
 }
 
-// createRemediationRequest creates the RemediationRequest named name of action on target, and deletes it after the
-// spec. owner, when it is not nil, controls the request.
+// createRemediationRequest creates the request named name of action on target, which a non-nil owner controls.
 func createRemediationRequest(ctx context.Context, name string, target v1alpha1.EntitySelector, action string,
 	owner *v1alpha1.Incident) *v1alpha1.RemediationRequest {
 	request := &v1alpha1.RemediationRequest{
@@ -613,8 +595,7 @@ func createRemediationRequest(ctx context.Context, name string, target v1alpha1.
 	return request
 }
 
-// drainedNode creates a Node, and its Incident with entries, quarantined and drained as the whole node: the Incident
-// that the remediation stage acts on.
+// drainedNode creates a Node, and its Incident with entries, quarantined and drained as the whole node.
 func drainedNode(ctx context.Context, entries func(node string) []v1alpha1.IncidentEntry) string {
 	name := uniqueName("node")
 	createNode(ctx, name, nil)
@@ -625,8 +606,7 @@ func drainedNode(ctx context.Context, entries func(node string) []v1alpha1.Incid
 	return name
 }
 
-// resolvedNode creates a Node, and its Incident with a failure that was resolved before the remediation started. The
-// failure keeps its impact, as the incident service keeps it. The quarantine stage pauses the quarantine.
+// resolvedNode creates a Node, and its Incident with a resolved failure and a paused quarantine.
 func resolvedNode(ctx context.Context) string {
 	name := uniqueName("node")
 	createNode(ctx, name, nil)
@@ -642,10 +622,7 @@ func rebootFailure(node string) []v1alpha1.IncidentEntry {
 	return []v1alpha1.IncidentEntry{nodeFailure(node, reboot)}
 }
 
-// decideOnce runs the pass that decides the remediation of the drained Incident named name. The pass records the
-// remediation section with the name of its request and the generation of the Incident. It records the condition
-// Remediated InProgress in the same write. The next pass creates the request. The titles of the specs call such a
-// remediation Pending, as fault-remediation does.
+// decideOnce runs the pass that decides the remediation of the drained Incident named name, and checks the decision.
 func decideOnce(ctx context.Context, r *Reconciler, name string) {
 	pass(ctx, r, name)
 
@@ -658,8 +635,7 @@ func decideOnce(ctx context.Context, r *Reconciler, name string) {
 	Expect(remediationRequest(ctx, stage.RequestName(name))).To(BeNil(), "the decision creates no request")
 }
 
-// startedRemediation runs the two passes that start the remediation of the drained Incident named name: the decision
-// with InProgress, and the create of its RemediationRequest. It returns the request.
+// startedRemediation runs the passes that decide and create the RemediationRequest of the Incident named name.
 func startedRemediation(ctx context.Context, r *Reconciler, name string) *v1alpha1.RemediationRequest {
 	decideOnce(ctx, r, name)
 
@@ -672,8 +648,7 @@ func startedRemediation(ctx context.Context, r *Reconciler, name string) *v1alph
 	return request
 }
 
-// expectNoWrite runs one pass for the Incident named name. It checks that the pass writes nothing and creates no
-// request, as for a policy that stops the remediation.
+// expectNoWrite runs one pass for the Incident named name, and checks that it writes nothing and creates no request.
 func expectNoWrite(ctx context.Context, r *Reconciler, name string) {
 	before := getIncident(ctx, name)
 
@@ -688,8 +663,7 @@ func waitRequeueResult() gomegatypes.GomegaMatcher {
 	return And(HaveField("RequeueAfter", 30*time.Second), HaveField("Priority", Not(BeNil())))
 }
 
-// expectCollision runs one pass for the Incident named name, which fails because another object holds the name of its
-// request. The rate limiter of the controller then runs the pass again.
+// expectCollision runs one pass for the Incident named name, and checks that it fails with a collision.
 func expectCollision(ctx context.Context, r *Reconciler, name string) {
 	_, err := reconcileOnce(ctx, r, name)
 	Expect(kubeclient.IsCollision(err)).To(BeTrue(), "error: %v", err)

@@ -23,8 +23,7 @@ func withGrace(seconds int64) podOption {
 	return func(pod *corev1.Pod) { pod.Spec.TerminationGracePeriodSeconds = new(seconds) }
 }
 
-// mixedPolicies returns the pod policies of the pod policy scenarios of NVSentinel, for the pods of namespace. The
-// modes AllowCompletion, Immediate and DeleteAfterTimeout are WaitForCompletion, Evict and DeleteAfterTimeout.
+// mixedPolicies returns a rule with the pod policies of the pod policy scenarios of NVSentinel, for namespace.
 func mixedPolicies(namespace string, timeout time.Duration) v1alpha1.PipelineRule {
 	namespaces := []string{namespace}
 
@@ -53,7 +52,6 @@ var _ = Describe("A drain that runs", func() {
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_loop_test.go: TestUpdateLane_Records_PutADrainThatRunsInTheSecondLane/an own-mode Running record of the session
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_loop_test.go: TestUpdateLane_Records_PutADrainThatRunsInTheSecondLane/a Succeeded record
 	// NVSentinel: node-drainer/pkg/queue/queue_test.go: TestPriorityQueue_DrainingNodesStayLowPriorityUntilCleared
-	// The state label of NVSentinel and its failed update have no counterpart: the condition Drained is the state.
 	It("evicts the pods of the node, waits for a change of its pods, and records Succeeded", func(ctx SpecContext) {
 		ruleSet := evictPolicy(ctx)
 		node := createNode(ctx, nil)
@@ -69,7 +67,6 @@ var _ = Describe("A drain that runs", func() {
 		started := startDrain(ctx, r, node.Name).StartTime
 		Expect(started.Time).To(BeTemporally(">=", before), "the drain starts in the pass that decides")
 
-		// The format: a change of a pod queues the next pass, so the pass asks for no requeue.
 		Expect(mustPass(ctx, r, node.Name)).To(Equal(waitResult), "a drain that runs waits for a change of its pods")
 		Expect(evicted(ctx, namespace, "app")).To(BeTrue())
 
@@ -81,7 +78,6 @@ var _ = Describe("A drain that runs", func() {
 		Expect(drainSection(ctx, node.Name)).To(Equal(&v1alpha1.DrainStatus{RuleSet: ruleSet, StartTime: started,
 			ObservedGeneration: generation}), "the end keeps the start of the drain")
 
-		// A pod that starts after the drain stays: a pass after the end writes nothing and evicts nothing.
 		createPod(ctx, namespace, "late", node.Name)
 		recorded := getIncident(ctx, node.Name).ResourceVersion
 
@@ -94,7 +90,6 @@ var _ = Describe("A drain that runs", func() {
 	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreDrain_HeldFaults_DrainAndRecordSucceeded/a GPU fault evicts only the pods of its GPU and a second fault of the GPU joins
-	// The second failure of the GPU is a new reason of the impact on the GPU, as the incident service records it.
 	It("evicts only the pods of a failed GPU, and a second failure of the GPU joins it", func(ctx SpecContext) {
 		ruleSet := evictPolicy(ctx)
 		node := createNode(ctx, nil)
@@ -119,7 +114,6 @@ var _ = Describe("A drain that runs", func() {
 		})
 		catchUp(ctx, node.Name)
 
-		// The format: the pass asks for a requeue when the evicted pod counts as stuck (its deletion and grace), not a poll.
 		Expect(mustPass(ctx, r, node.Name)).To(deadlineResult(time.Minute))
 		Expect(drainSection(ctx, node.Name)).To(Equal(recorded), "a failure that joins keeps the drain and its start")
 
@@ -133,8 +127,6 @@ var _ = Describe("A drain that runs", func() {
 	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreDrain_HeldFaults_DrainAndRecordSucceeded/a GPU drain goes on after its fault cleared
-	// A PodDisruptionBudget refuses the evictions of the pod until the failure of its GPU ends, as the injected
-	// failures of NVSentinel do.
 	It("goes on for a GPU whose failure is resolved while the failure of another GPU is open", func(ctx SpecContext) {
 		evictPolicy(ctx)
 		node := createNode(ctx, nil)
@@ -148,7 +140,6 @@ var _ = Describe("A drain that runs", func() {
 		r := newDrainer(ctx, gpuKinds())
 
 		startDrain(ctx, r, node.Name)
-		// The format: the refused eviction fails the pass, and the rate limiter retries it, in place of a 30 s poll.
 		expectRefusedEviction(ctx, r, node.Name)
 		Expect(evicted(ctx, namespace, "gpu-0")).To(BeFalse())
 
@@ -191,15 +182,12 @@ var _ = Describe("A drain that runs", func() {
 			spec.Incidents = append(spec.Incidents, nodeFailure(node.Name))
 		})
 
-		// The drainer waits until the quarantine stage records the new generation.
 		recorded := getIncident(ctx, node.Name).ResourceVersion
 		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
 		Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(recorded), "the drainer waits for Quarantined")
 
 		catchUp(ctx, node.Name)
 
-		// The pass that widens the drain records the wider section with the generation of the new failure, and the
-		// condition InProgress of the wider drain. The next pass runs its first step.
 		generation := getIncident(ctx, node.Name).Generation
 
 		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
@@ -268,9 +256,6 @@ var _ = Describe("A drain that runs", func() {
 	)
 
 	// NVSentinel: node-drainer/pkg/evaluator/custom_drain_test.go: TestEvaluateEventWithDatabase_RecordedDecision_KeepsRecordedScope/partial drain stays partial after partialDrainEnabled turns off
-	// The drainer differs on purpose: it has no partialDrainEnabled switch. When the pod device mapper no longer
-	// records the kind, the drain cannot find the pods of the devices. It stops with Failed, and does not widen to the
-	// whole node.
 	It("stops with Failed when the pod device mapper no longer records the kind of its devices", func() {
 		r := &Reconciler{informers: informers.NewInformers(nil, nil, devices.Kinds{})}
 		incident := &v1alpha1.Incident{
@@ -290,10 +275,6 @@ var _ = Describe("A drain that runs", func() {
 	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_DecisionWriteRefused_RunningDrainsStillEnd
-	// BUG: decide widens the drain before the next step, and the pass ends when the write of step 3 fails. Here the API
-	// server refuses the record, because the drain section holds at most 64 devices. So the drain of GPU-1, with no pod
-	// left, never ends. NVSentinel ends the drain that runs (ADR-067 step 2). The fix: execute runs the step of the
-	// recorded drain when the write of the widened drain fails.
 	PIt("ends when the API server refuses its widening for a new failure", func(ctx SpecContext) {
 		evictPolicy(ctx)
 		node := createNode(ctx, nil)
@@ -321,7 +302,6 @@ var _ = Describe("A drain that runs", func() {
 	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_ProcessEvent/Partial drain for AllowCompletion mode waits only for pods leveraging given GPU UUID
-	// The event of NVSentinel that lists the pods that the drain waits for has no counterpart.
 	It("with the mode WaitForCompletion waits only for the pods of the failed GPU", func(ctx SpecContext) {
 		createPolicy(ctx, drainRule(v1alpha1.PodPolicy{Mode: v1alpha1.DrainModeWaitForCompletion}))
 		node := createNode(ctx, nil)
@@ -409,7 +389,6 @@ var _ = Describe("A drain that runs", func() {
 		startDrain(ctx, r, node.Name)
 
 		for range 2 {
-			// The format: the failed step returns its error, and the rate limiter retries it, in place of a 30 s poll.
 			_, err := pass(ctx, r, node.Name)
 			Expect(err).To(MatchError(ContainSubstring("missing device annotation")))
 		}
@@ -442,8 +421,6 @@ var _ = Describe("A drain that runs", func() {
 
 	Context("with the mode DeleteAfterTimeout", func() {
 		// NVSentinel: node-drainer/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreDrain_OldFault_GetsTheFullTimeout/a fault reported 2 hours ago waits the timeout from the start of its record
-		// The Incident records no time of the report of a failure: the quarantine that started 2 hours ago stands
-		// for the old report. The timeout counts from the start of the drain.
 		It("gives an old failure the whole timeout from the start of the drain", func(ctx SpecContext) {
 			createPolicy(ctx, drainRule(timeoutPolicy(nil, time.Hour)))
 			node := createNode(ctx, nil)
@@ -463,7 +440,6 @@ var _ = Describe("A drain that runs", func() {
 				"the drain starts in the pass that decides, not when the failure was reported")
 
 			for range 2 {
-				// The format: the pass asks for a requeue at the timeout of the pod, in place of a 30 s poll.
 				Expect(mustPass(ctx, r, node.Name)).To(deadlineResult(time.Hour))
 			}
 
@@ -523,7 +499,6 @@ var _ = Describe("A drain that runs", func() {
 	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_AllowCompletion_NeverEndsWhileThePodRuns
-	// The gauge of the start of the wait has no counterpart: the drain section records the start.
 	It("with the mode WaitForCompletion evicts nothing and does not end while the pod runs", func(ctx SpecContext) {
 		createPolicy(ctx, drainRule(v1alpha1.PodPolicy{Mode: v1alpha1.DrainModeWaitForCompletion}))
 		node := createNode(ctx, nil)
@@ -551,7 +526,6 @@ var _ = Describe("A drain that runs", func() {
 	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_crash_test.go: TestNodeStoreDrain_CrashAfterTheRecord_ActsOnceAfterRestart/built-in drain: the evictions fail until the restart
-	// A PodDisruptionBudget refuses the evictions until the restart, as the injected failures of NVSentinel do.
 	It("records the drain before it acts, and a restarted drainer acts on the record", func(ctx SpecContext) {
 		evictPolicy(ctx)
 		node := createNode(ctx, nil)
@@ -566,7 +540,6 @@ var _ = Describe("A drain that runs", func() {
 		recorded := startDrain(ctx, r, node.Name)
 		Expect(recorded).NotTo(BeNil(), "the record exists before the first action")
 
-		// The format: the refused eviction fails the pass, and the rate limiter retries it, in place of a 30 s poll.
 		expectRefusedEviction(ctx, r, node.Name)
 		Expect(evicted(ctx, namespace, "app")).To(BeFalse())
 
@@ -588,8 +561,6 @@ var _ = Describe("A drain that runs", func() {
 
 var _ = Describe("The pod policies of a drain", func() {
 	// NVSentinel: node-drainer/pkg/reconciler/pod_policies_integration_test.go: TestProcessEventGeneric_PodPoliciesMixedModesAndRestart_PreservesDrainModes
-	// The timeout counts from the start of the drain, not from the creation of the event. The restart replays the
-	// drain with a start 6 minutes ago. The system namespace of NVSentinel has no counterpart.
 	It("move each pod in the mode of its pod policy, across a restart, and leave the pods they do not select",
 		func(ctx SpecContext) {
 			workloads, unmanaged := createNamespace(ctx), createNamespace(ctx)
@@ -624,7 +595,6 @@ var _ = Describe("The pod policies of a drain", func() {
 			running(workloads, "unmatched", "protected", "bounded", "other-node")
 			running(unmanaged, "outside-policy-namespace")
 
-			// The format: the pass asks for a requeue at the timeout of the bounded pod, in place of a 30 s poll.
 			Expect(mustPass(ctx, r, node.Name)).To(deadlineResult(5*time.Minute), "the bounded pod waits for its timeout")
 			running(workloads, "protected", "bounded")
 
@@ -671,7 +641,6 @@ var _ = Describe("The pod policies of a drain", func() {
 				Devices:   []v1alpha1.EntitySelector{gpu("GPU-0")}}, metav1.ConditionFalse, v1alpha1.ReasonInProgress)
 			r := newDrainer(ctx, gpuKinds())
 
-			// The deadline of the pod is its deletion, its grace period of one second, and one more second.
 			deadline := terminating.DeletionTimestamp.Add(2 * time.Second)
 			Eventually(func() bool { return time.Now().After(deadline) }).Should(BeTrue())
 
@@ -714,7 +683,6 @@ var _ = Describe("The pod policies of a drain", func() {
 	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/pod_policies_integration_test.go: TestProcessEventGeneric_PodPoliciesRelabel_ObservesNewModeAndPreservesUnmatchedPods
-	// The force of NVSentinel has no counterpart: the pod that no pod policy selects does not hold up the end.
 	It("move a relabelled pod in the mode of its new labels, and leave the pod that they do not select",
 		func(ctx SpecContext) {
 			namespace := createNamespace(ctx)
@@ -781,7 +749,6 @@ var _ = Describe("The pod policies of a drain", func() {
 
 			startDrain(ctx, r, node.Name)
 
-			// The deadline of the pod is its deletion, its grace period of one second, and one more second.
 			deadline := terminating.DeletionTimestamp.Add(2 * time.Second)
 			Eventually(func() bool { return time.Now().After(deadline) }).Should(BeTrue())
 

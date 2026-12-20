@@ -10,18 +10,14 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
-// drainStopLabel is the label that the quarantine adds to the node. The rule that stops the drain matches it. It is
-// the label e2e.nvsentinel.nvidia.com/drain-stop of NVSentinel.
+// drainStopLabel is the label of the quarantine that the stop rule matches, as e2e.nvsentinel.nvidia.com/drain-stop.
 const drainStopLabel = framework.TestLabelPrefix + "drain-stop"
 
-// stopRuleName is the name of the rule that stops the drain, as the rule set e2e-drain-stop in nd-stop-rule-set.yaml
-// of NVSentinel.
+// stopRuleName is the name of the rule that stops the drain, as e2e-drain-stop in nd-stop-rule-set.yaml of NVSentinel.
 const stopRuleName = "drain-stop"
 
 // NVSentinel: node_drainer_rule_sets_test.go: TestNodeDrainerStopRuleSet
 var _ = Describe("A stop rule set", Ordered, func() {
-	// prefix starts the name of the namespace of the pods. The pod policy selects the namespace with the pattern
-	// `<prefix>-*`.
 	const prefix = "e2e-drain-stop"
 
 	var (
@@ -32,10 +28,6 @@ var _ = Describe("A stop rule set", Ordered, func() {
 	BeforeAll(func(ctx SpecContext) {
 		namespace = f.CreateNamespace(ctx, prefix, nil)
 
-		// The quarantine adds the label, as fq-drain-stop-label.yaml does. The drain section with `enabled: false`
-		// stops the drain, as the rule set with drain.stop in nd-stop-rule-set.yaml does. Its priority is higher than
-		// the priority of the rule that drains the node. The remediation section of the rule of the failures would
-		// remediate the node after a drain.
 		f.UsePolicies(ctx, policyControllers, drainerPolicy(
 			withRemediation(quarantineRule(&v1alpha1.QuarantineLabel{Key: drainStopLabel, Value: "true"})),
 			v1alpha1.PipelineRule{Name: stopRuleName, Priority: 100, Match: nodeLabelMatch(drainStopLabel, "true"),
@@ -64,8 +56,6 @@ var _ = Describe("A stop rule set", Ordered, func() {
 			g.Expect(n.Labels).To(HaveKeyWithValue(drainStopLabel, "true"))
 		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
 
-		// The pipeline stops at the drain: the drain stage and the remediation stage write nothing. The
-		// RemediationRequest replaces the RebootNode CR of NVSentinel.
 		Consistently(ctx, func(g Gomega) {
 			for _, name := range pods {
 				pod, err := f.GetPod(ctx, namespace, name)

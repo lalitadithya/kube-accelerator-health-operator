@@ -11,14 +11,12 @@ import (
 )
 
 var _ = Describe("The actions on a pod", func() {
-	// The specs read the pods from the API server: with no cache, each read sees the last write.
 	var informers *Informers
 
 	BeforeEach(func() {
 		informers = NewInformers(env.Client, env.Clientset, nil)
 	})
 
-	// act runs the eviction or the forced deletion of observed.
 	act := func(ctx SpecContext, operation, namespace string, observed *corev1.Pod) error {
 		if operation == "evict" {
 			return informers.sendEvictionRequestForPod(ctx, namespace, observed)
@@ -101,7 +99,6 @@ var _ = Describe("The actions on a pod", func() {
 			_, err = pods.UpdateStatus(ctx, created, metav1.UpdateOptions{})
 			Expect(err).NotTo(HaveOccurred())
 
-			// The deletion of a pod in the phase Running waits for its grace period, as an eviction does.
 			Expect(pods.Delete(ctx, mode, metav1.DeleteOptions{GracePeriodSeconds: new(int64(1))})).To(Succeed())
 
 			observed, err := pods.Get(ctx, mode, metav1.GetOptions{})
@@ -114,7 +111,6 @@ var _ = Describe("The actions on a pod", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(updated.ResourceVersion).NotTo(Equal(observed.ResourceVersion))
 
-			// The deadline is the deletion timestamp, the grace period, and the timeout of the check.
 			deadline := observed.DeletionTimestamp.Add(2 * time.Second)
 			Eventually(func() bool { return time.Now().After(deadline) }).
 				WithTimeout(5 * time.Second).WithPolling(20 * time.Millisecond).Should(BeTrue())

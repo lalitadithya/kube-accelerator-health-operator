@@ -10,18 +10,15 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/uuid"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
-// basicMatchTaint is the taint of the rule of basicMatchPolicy, as the taint of basic-matching-configmap.yaml of
-// NVSentinel.
+// basicMatchTaint is the taint of basicMatchPolicy, as the taint of basic-matching-configmap.yaml of NVSentinel.
 var basicMatchTaint = corev1.Taint{Key: "AggregatedNodeHealth", Value: "False", Effect: corev1.TaintEffectNoSchedule}
 
-// basicMatchPolicy is the PipelinePolicy of basic-matching-configmap.yaml of NVSentinel. Its rule cordons and taints
-// a node for a failure with the default reason of the tests. The rule has only a quarantine section.
+// basicMatchPolicy is basic-matching-configmap.yaml of NVSentinel: it cordons and taints a node for the default reason.
 func basicMatchPolicy() *v1alpha1.PipelinePolicy {
 	return &v1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "e2e-basic-match"},
@@ -52,8 +49,6 @@ var _ = Describe("Quarantine rules", Ordered, func() {
 	})
 
 	// NVSentinel: fault_quarantine_test.go: TestDontCordonIfEventDoesntMatchCELExpression
-	// The safeguards of the apiserver drop a failure that no rule can select: the node gets no Incident. The failure
-	// still gets its IncidentReport. The measurement gives the report of this run its own name.
 	It("drops a failure that no rule matches: no Incident and no quarantine, and an IncidentReport",
 		func(ctx SpecContext) {
 			unknown := framework.NewIncident(node).WithReason("UnknownCheck").
@@ -63,10 +58,9 @@ var _ = Describe("Quarantine rules", Ordered, func() {
 			_, err := f.GetIncident(ctx, node)
 			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the Incident of %s: %v", node, err)
 
-			// The batch wrote no Incident, so the reply came after the report.
-			name, err := framework.ReportName(unknown)
+			reports, err := f.Reports(ctx, unknown)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(f.Client.Get(ctx, client.ObjectKey{Name: name}, &v1alpha1.IncidentReport{})).To(Succeed())
+			Expect(reports).To(HaveLen(1))
 
 			Consistently(ctx, func(g Gomega) {
 				n, err := f.GetNode(ctx, node)
@@ -76,8 +70,6 @@ var _ = Describe("Quarantine rules", Ordered, func() {
 			}).WithTimeout(framework.NeverTimeout).WithPolling(framework.Interval).Should(Succeed())
 		})
 
-	// The policy has only a quarantine section, so the end of the failure pauses the quarantine, and no release comes.
-	// The deletion of the Incident lifts the quarantine.
 	It("quarantines a node for a failure that a rule matches, and lifts it at the deletion after the failure ends",
 		func(ctx SpecContext) {
 			f.Report(ctx, framework.NewIncident(node))

@@ -1,7 +1,5 @@
 package nodeconditions
 
-// This file is step 2 of a pass: the conditions that the Incident asks for on its Node.
-
 import (
 	"context"
 	"slices"
@@ -15,7 +13,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// The reasons of the conditions. A reason follows the status of the failures of the type in the Incident.
+// The reasons of the conditions, one for each status of the failures of a type.
 const (
 	// ReasonFailureOpen is the reason of the status True: a failure of the type is open.
 	ReasonFailureOpen = "FailureOpen"
@@ -25,8 +23,7 @@ const (
 	ReasonFailureUnknown = "FailureUnknown"
 )
 
-// MaxMessageLength is the largest message of a condition, in bytes. Each write of a Node goes to each watcher of the
-// Nodes, so a condition stays small. It is the default limit of NVSentinel.
+// MaxMessageLength is the largest message of a condition, in bytes, as in the default limit of NVSentinel.
 // NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector.go: K8sConnectorConfig.MaxNodeConditionMessageLength
 const MaxMessageLength = 1024
 
@@ -38,9 +35,7 @@ const (
 	cutSuffix = "..."
 )
 
-// conditionTypes are the types of failure of an Incident, in the order of the conditions of an apply. Each is the type
-// of one condition of the Node. The API allows no other type, so a reporter cannot set a type of the kubelet, such as
-// Ready.
+// conditionTypes are the types of failure of an Incident, in the order of the conditions of an apply.
 var conditionTypes = []v1alpha1.IncidentType{
 	v1alpha1.IncidentTypeDeviceFailed, v1alpha1.IncidentTypeDeviceDegraded,
 	v1alpha1.IncidentTypeNodeFailed, v1alpha1.IncidentTypeNodeDegraded,
@@ -49,22 +44,16 @@ var conditionTypes = []v1alpha1.IncidentType{
 
 // decision is the decision of a pass: the conditions that the Incident asks for, which step 4 applies to the Node.
 type decision struct {
-	// node is the name of the Node. An empty name means that the pass writes nothing: the Node is gone, or it has the
-	// wanted conditions.
+	// node is the name of the Node, or empty when the pass writes nothing.
 	node string
 
-	// wanted are the conditions that the Incident asks for. A deleted Incident asks for none.
+	// wanted are the conditions that the Incident asks for: none for a deleted Incident.
 	wanted []corev1.NodeCondition
 }
 
-// decide is step 2. It reads the Node from the cache, and builds the conditions of the Incident: one for each type of
-// failure. A condition keeps the times of the Node while it does not change, so that an apply never changes only a
-// time. When the wanted conditions are the conditions of the controller on the cached Node, the decision writes
-// nothing: a difference of a time alone is no difference. The conditions of the controller are empty when its field
-// manager owns no condition of the Node. The step changes nothing in the cluster.
+// decide is step 2: it builds the conditions of the Incident, or an empty decision when the cached Node has them.
 // NVSentinel: platform-connectors/pkg/connectors/kubernetes/process_node_events.go: buildConditionEventsMap
 func (r *Reconciler) decide(ctx context.Context, incident *v1alpha1.Incident) (decision, error) {
-	// Step 1 found the Node. When it is gone since then, its delete event queues the next pass.
 	node, err := r.cachedNode(ctx, incident.Name)
 	if err != nil || node == nil {
 		return decision{}, err
@@ -87,10 +76,7 @@ func (r *Reconciler) decide(ctx context.Context, incident *v1alpha1.Incident) (d
 	return decision{node: node.Name, wanted: wanted}, nil
 }
 
-// wantedConditions returns the condition of each type of failure in entries, in the order of conditionTypes. The
-// entries of one type merge: the status is True when one of them is open. now is the time of a change. A condition
-// keeps the last transition time of the condition on the Node while its status is the same. It keeps the heartbeat
-// time while its status, reason and message are the same.
+// wantedConditions returns the condition of each type of failure in entries, with the times of onNode or now.
 // NVSentinel: platform-connectors/pkg/connectors/kubernetes/process_node_events.go: K8sConnector.processNodeCondition
 func wantedConditions(entries []v1alpha1.IncidentEntry, onNode []corev1.NodeCondition,
 	now metav1.Time) []corev1.NodeCondition {
@@ -127,10 +113,7 @@ func wantedConditions(entries []v1alpha1.IncidentEntry, onNode []corev1.NodeCond
 	return wanted
 }
 
-// mergedEntry returns the entries of entries with the given type as one entry, and whether there is one. The incident
-// service writes one entry for each type, but someone else can write more. The merged entry takes the most severe
-// status of the entries: True, then Unknown, then False. Thus a second entry never hides an open failure. The impacts
-// of the entries follow each other.
+// mergedEntry returns the entries of the given type as one entry with the most severe status, and whether one exists.
 func mergedEntry(entries []v1alpha1.IncidentEntry, incidentType v1alpha1.IncidentType) (v1alpha1.IncidentEntry, bool) {
 	var (
 		merged v1alpha1.IncidentEntry
@@ -184,9 +167,7 @@ func reasonOf(status metav1.ConditionStatus) string {
 	return ReasonFailureUnknown
 }
 
-// message returns the message of the condition of entry: each impacted entity, with its reasons and the action of the
-// first step of its recovery ladder, such as "GPU gpu-0: XID79 (recovery: COMPONENT_RESET)". An entry with no impact,
-// such as a resolved failure, gives its own message. The message has at most MaxMessageLength bytes (see fit).
+// message returns the message of the condition of entry, such as "GPU gpu-0: XID79 (recovery: COMPONENT_RESET)".
 // NVSentinel: platform-connectors/pkg/connectors/kubernetes/process_node_events.go: K8sConnector.constructHealthEventMessage
 func message(entry v1alpha1.IncidentEntry) string {
 	if len(entry.Impact) == 0 || entry.Status == metav1.ConditionFalse {
@@ -218,10 +199,7 @@ func message(entry v1alpha1.IncidentEntry) string {
 	return fit(parts, MaxMessageLength)
 }
 
-// fit joins parts with separator into at most limit bytes. When the parts do not fit, it keeps the first parts whole,
-// and ends with the number of the other parts, such as "; 3 more in the Incident". A first part that does not fit
-// alone ends with cutSuffix, at a rune boundary. Thus each pass gives the same message for the same parts, and an open
-// failure always shows its first entity.
+// fit joins parts with separator into at most limit bytes: the first parts whole, and then the count of the others.
 // NVSentinel: platform-connectors/pkg/connectors/kubernetes/process_node_events.go: K8sConnector.truncateNodeConditionMessage
 func fit(parts []string, limit int) string {
 	if joined := strings.Join(parts, separator); len(joined) <= limit {

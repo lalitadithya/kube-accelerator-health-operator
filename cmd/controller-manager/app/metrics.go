@@ -1,7 +1,5 @@
 package app
 
-// This file is the metrics of the process that controller-runtime does not register.
-
 import (
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
@@ -9,12 +7,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ruleset"
 )
 
-// registerMetrics adds metrics to the registry of /metrics. It must run before the clients exist.
-//
-//   - The latency, the waits of the client rate limiter and the retries of the requests to the kube-apiserver. They
-//     are not on by default.
-//   - The metrics of the packages that the apiserver also uses. Each binary serves another registry, so such a
-//     package registers nothing.
+// registerMetrics adds the client metrics that are off by default, and the metrics of the shared packages, to /metrics.
 func registerMetrics() {
 	metrics.RegisterRESTClientMetrics(metrics.MetricRequestLatency, metrics.MetricRateLimiterLatency,
 		metrics.MetricRequestRetry)

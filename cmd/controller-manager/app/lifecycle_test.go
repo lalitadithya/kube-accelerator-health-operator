@@ -17,8 +17,17 @@ import (
 // tcpListen is the state LISTEN of a socket in /proc/net/tcp.
 const tcpListen = "0A"
 
-// listeningPorts returns the TCP ports that the process pid listens on. It finds the sockets of the process in
-// /proc/<pid>/fd, and their states and ports in /proc/<pid>/net/tcp and tcp6.
+// The fields of a line of /proc/net/tcp that listeningPorts reads.
+const (
+	// localAddressField is the local address, with the port as a hexadecimal number after the colon.
+	localAddressField = 1
+	// stateField is the state of the socket.
+	stateField = 3
+	// inodeField is the inode of the socket.
+	inodeField = 9
+)
+
+// listeningPorts returns the TCP ports that the process pid listens on, from its sockets and its tables in /proc.
 func listeningPorts(pid int) []int {
 	GinkgoHelper()
 
@@ -40,15 +49,13 @@ func listeningPorts(pid int) []int {
 		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/net/%s", pid, table))
 		Expect(err).NotTo(HaveOccurred())
 
-		// The fields of a line: sl, local_address, rem_address, st, tx_queue:rx_queue, tr:tm->when, retrnsmt, uid,
-		// timeout and inode. The port is the hexadecimal number after the colon of local_address.
 		for _, line := range strings.Split(string(data), "\n")[1:] {
 			fields := strings.Fields(line)
-			if len(fields) < 10 || fields[3] != tcpListen || !inodes.Has(fields[9]) {
+			if len(fields) <= inodeField || fields[stateField] != tcpListen || !inodes.Has(fields[inodeField]) {
 				continue
 			}
 
-			_, hexPort, _ := strings.Cut(fields[1], ":")
+			_, hexPort, _ := strings.Cut(fields[localAddressField], ":")
 
 			port, err := strconv.ParseUint(hexPort, 16, 16)
 			Expect(err).NotTo(HaveOccurred())
@@ -71,11 +78,10 @@ var _ = Describe("The lifecycle controller", func() {
 			namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "lifecycle-tests"}}
 			Expect(env.Client.Create(ctx, namespace)).To(Succeed())
 
-			r := startReplica("--controller=lifecycle", "--test-namespace="+namespace.Name,
+			r := startReplica("--controllers=lifecycle", "--test-namespace="+namespace.Name,
 				"--leader-elect-resource-namespace="+leaseNamespace)
 
-			// The leader starts its controllers after the servers of the manager, such as a webhook server.
-			Eventually(r.metric).WithArguments(leaderMetric, `name="lifecycle"`).Should(Equal(1.0))
+			Eventually(r.metric).WithArguments(leaderMetric, `name="controller-manager"`).Should(Equal(1.0))
 
 			Expect(listeningPorts(r.session.Command.Process.Pid)).To(ConsistOf(r.metricsPort, r.healthPort))
 		})

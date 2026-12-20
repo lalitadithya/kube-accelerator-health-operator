@@ -11,22 +11,23 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// The specs of this file port the specs of Validate of the ruleset package of NVSentinel, which checks the TOML
-// configuration at startup. Here the API server checks the shape of the PipelinePolicies with the CRD, and each stage
-// compiles their CEL when it starts. The section of a stage is the outcome of NVSentinel: `enabled: false` is its
-// stop, and only an enabled remediation takes the parameters of the plugin. The check function of a stage has no
-// port.
-
 // The sections and the matches of the rules of the specs.
 var (
-	remediate     = section("remediation", true)
+	// remediate is an enabled remediation section.
+	remediate = section("remediation", true)
+	// stopRemediate is a disabled remediation section.
 	stopRemediate = section("remediation", false)
-	evictAll      = map[string]any{"mode": "Evict"}
-	dcgmDiagTest  = map[string]any{"name": "dcgm-diag-test"}
-	rebootParams  = map[string]any{"action": "REBOOT"}
-	everySection  = slices.Concat(section("quarantine", true, "cordon", map[string]any{}),
+	// evictAll is a pod policy that evicts each pod.
+	evictAll = map[string]any{"mode": "Evict"}
+	// dcgmDiagTest is a reference to the test dcgm-diag-test.
+	dcgmDiagTest = map[string]any{"name": "dcgm-diag-test"}
+	// rebootParams are the parameters of a remediation with the action REBOOT.
+	rebootParams = map[string]any{"action": "REBOOT"}
+	// everySection is a section of each stage.
+	everySection = slices.Concat(section("quarantine", true, "cordon", map[string]any{}),
 		section("drain", true, "policies", []any{evictAll}), section("remediation", true, "parameters", rebootParams),
 		section("revalidation", true, "tests", []any{dcgmDiagTest}))
+	// incidentAndNode is a match of a Node rule and an Incident rule.
 	incidentAndNode = allOf(nodeRule(`"example.com/vm" in node.metadata.labels`),
 		incidentRule(`incident.type == "DeviceFailed"`))
 )
@@ -80,20 +81,16 @@ var _ = g.Describe("The API server, for the rules of the PipelinePolicies", func
 		g.Entry("an empty expression",
 			[]map[string]any{policyRule("empty-expression", allOf(nodeRule("")))},
 			[]string{"spec.rules[0].match.all[0].expression in body should be at least 1 chars long"}),
-		// The outcome of a rule is its sections. A rule with no section does nothing for any stage.
 		// NVSentinel: commons/pkg/ruleset/validate_test.go: TestValidate/MissingOutcome_ReturnsErrMissingOutcome
 		g.Entry("a rule with no section",
 			[]map[string]any{{"name": "no-outcome", "match": allOf(nodeRule("true"))}},
 			[]string{"spec.rules[0]: Invalid value: set at least one of quarantine, drain, remediation and " +
 				"revalidation"}),
-		// The outcome of a quarantine is its cordon, its taint and its label.
 		// NVSentinel: commons/pkg/ruleset/validate_test.go: TestValidate/MissingOutcome_ReturnsErrMissingOutcome
 		g.Entry("an enabled quarantine with no cordon, taint or label",
 			[]map[string]any{policyRule("no-outcome", allOf(nodeRule("true")), section("quarantine", true)...)},
 			[]string{"spec.rules[0].quarantine: Invalid value: an enabled quarantine sets at least one of cordon, " +
 				"taint and label, and a disabled quarantine sets none of them"}),
-		// In NVSentinel, an empty outcome of a remediation is an error. Here each section must say whether its stage
-		// acts: `enabled` has no default.
 		// NVSentinel: commons/pkg/ruleset/validate_test.go: TestValidate/NeitherStopNorAction_ReturnsOutcomeError
 		g.Entry("a section with no enabled field",
 			[]map[string]any{policyRule("neither-field", allOf(nodeRule("true")), "remediation", map[string]any{})},
@@ -121,7 +118,6 @@ var _ = g.Describe("The API server, for the rules of the PipelinePolicies", func
 			[]map[string]any{policyRule("both-fields", allOf(nodeRule("true")),
 				section("revalidation", false, "tests", []any{dcgmDiagTest})...)},
 			[]string{"spec.rules[0].revalidation: Invalid value: a disabled revalidation names no test"}),
-		// Only the drain stage moves the pods of the node.
 		g.Entry("a quarantine taint with the effect NoExecute",
 			[]map[string]any{policyRule("no-execute", allOf(nodeRule("true")), section("quarantine", true, "taint",
 				map[string]any{"key": "example.com/fault", "effect": "NoExecute"})...)},
@@ -134,8 +130,6 @@ var _ = g.Describe("The API server, for the rules of the PipelinePolicies", func
 				policyRule("Bad", allOf(nodeRule("true"))),
 			},
 			[]string{`spec.rules[1].name: Invalid value: "Bad"`}),
-		// The API server does not check the CEL of a rule: Compile reports the expression of the any list after the
-		// operator fixes the policy.
 		// NVSentinel: commons/pkg/ruleset/validate_test.go: TestValidate_BothListsSet_AlsoChecksEachList
 		g.Entry("both lists, and a rule of the wrong kind in one of them",
 			[]map[string]any{policyRule("both", map[string]any{
@@ -153,8 +147,6 @@ var _ = g.Describe("The API server, for the rules of the PipelinePolicies", func
 				"spec.rules[0].match.all[0].expression in body should be at least 1 chars long",
 				"spec.rules[0]: Invalid value: match can use only Incident and Node rules",
 			}),
-		// The API server checks the CEL rules of the CRD, such as the one of the parameters, only when the schema is
-		// valid. So the problem of the section shows after the operator fixes the name and the match.
 		// NVSentinel: commons/pkg/ruleset/validate_test.go: TestValidate_SeveralProblems_ReturnsEach
 		g.Entry("several problems of one rule",
 			[]map[string]any{policyRule("BAD_NAME", nil,
@@ -176,19 +168,15 @@ var _ = g.Describe("The API server, for the rules of the PipelinePolicies", func
 		},
 		// NVSentinel: commons/pkg/ruleset/validate_test.go: TestValidate/AnyAndStop_Accepted
 		g.Entry("an any list and a stop", policyRule("quarantine-only", anyOf(nodeRule("true")), stopRemediate...)),
-		// A bare field read has the type dyn, so the check at startup cannot prove that it is a boolean, and accepts it.
 		// NVSentinel: commons/pkg/ruleset/validate_test.go: TestValidate/DynBooleanFieldRead_Accepted
 		g.Entry("a read of a boolean field",
 			policyRule("unschedulable", allOf(nodeRule("node.spec.unschedulable")), stopRemediate...)),
-		// The drain rules of NVSentinel read only the Node: its check function rejects a stop rule set that reads the
-		// event. A rule of a PipelinePolicy decides the drain with the open failures and the Node.
 		// NVSentinel: commons/pkg/ruleset/validate_test.go: TestValidate_Check_SeesWholeRuleSet/StopWithHealthEventRule_Rejected
 		g.Entry("a drain stop that reads the failure",
 			policyRule("hold", allOf(incidentRule("true")), section("drain", false)...)),
 		g.Entry("a rule with the section of each stage", policyRule("every-section", incidentAndNode,
 			everySection...)),
-		// An enabled revalidation with no test passes the node with no validation.
-		g.Entry("an enabled revalidation with no test",
+		g.Entry("an enabled revalidation with no test, which passes the node with no validation",
 			policyRule("no-tests", allOf(nodeRule("true")), section("revalidation", true)...)),
 	)
 
@@ -250,7 +238,6 @@ var _ = g.Describe("The API server, for the rules of the PipelinePolicies", func
 })
 
 var _ = g.Describe("Compile, for the rules that the API server accepted", func() {
-	// The API server does not check the CEL of the rules: it accepts the policy, and the stages do not start.
 	g.DescribeTable("rejects a rule whose expression is not a boolean CEL expression of its variable",
 		func(ctx context.Context, rule map[string]any, contains string) {
 			policy, err := createPolicy(ctx, policyRule("rs", allOf(rule)))
@@ -268,7 +255,6 @@ var _ = g.Describe("Compile, for the rules that the API server accepted", func()
 		g.Entry("a Node rule that reads the failure", nodeRule(`incident.type == "DeviceFailed"`), "incident"),
 	)
 
-	// Compile skips a rule of a kind that no stage reads, so it does not check the expression.
 	// NVSentinel: commons/pkg/ruleset/validate_test.go: TestValidate_RuleKindAndExpression/BadKindWithExpression_SkipsCEL
 	g.It("does not check the expression of a rule of a kind that no stage reads", func() {
 		_, err := Compile([]testRuleSet{{RuleSet: RuleSet{Name: "bad-rule", Match: v1alpha1.Match{All: []v1alpha1.Rule{
@@ -279,11 +265,6 @@ var _ = g.Describe("Compile, for the rules that the API server accepted", func()
 		Expect(err).NotTo(MatchError(ErrRuleExpression))
 	})
 
-	// BUG: Compile reports only the first rule of a rule set that does not compile. Its doc comment says that it
-	// reports each rule, as Validate of NVSentinel does. compileRules returns at the first rule that fails, and
-	// compileRuleSet at the first list that fails. So an operator who fixes the first rule finds the next one only at
-	// the next start. Needed: compileRules and compileRuleSet join the errors of every rule, as Compile joins the
-	// errors of the rule sets.
 	// NVSentinel: commons/pkg/ruleset/validate_test.go: TestValidate_TwoBadRules_ReturnsEach
 	g.PIt("reports each rule of a rule set that does not compile", func() {
 		_, err := Compile([]testRuleSet{ruleSetAll("two", 0, "1 + 1", "node.metadata.name ==")})

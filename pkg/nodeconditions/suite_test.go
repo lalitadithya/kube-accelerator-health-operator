@@ -14,6 +14,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
+// TestNodeConditions runs the specs of the node condition controller.
 func TestNodeConditions(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Node Condition Controller Suite")
@@ -24,8 +25,7 @@ var (
 	env *testenv.Environment
 	// informers is the informer cache that the passes read, as the controller reads the cache of its manager.
 	informers cache.Cache
-	// cached is the client of the passes: it reads the cache, and writes to the API server, as the client of the
-	// manager does. A spec can wrap it in an interceptor.
+	// cached is the client of the passes, which reads informers and writes to the API server.
 	cached client.WithWatch
 	// stopInformers stops the informer cache.
 	stopInformers context.CancelFunc
@@ -73,8 +73,7 @@ var _ = AfterSuite(func() {
 	}
 })
 
-// cacheOptions are the options of the cache of the manager of the controller in the controller-manager, with the
-// scheme of the suite: the Incidents and the Nodes keep only what the controller reads.
+// cacheOptions returns the options of the cache of the controller, with the scheme of the suite.
 func cacheOptions() cache.Options {
 	options := CacheOptions()
 	options.Scheme = env.Scheme

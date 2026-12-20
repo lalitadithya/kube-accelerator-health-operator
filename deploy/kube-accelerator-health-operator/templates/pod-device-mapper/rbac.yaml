@@ -1,9 +1,5 @@
 {{- if .Values.podDeviceMapper.enabled }}
-# The pod device mapper reads the pods of its node from the kubelet, and the
-# values of the DRA devices from the ResourceSlices. It writes the annotation of
-# the devices on the pods. The names of the cluster-scoped objects start with
-# the namespace, so that they do not conflict with the names of other
-# components.
+# The rights of the pod device mapper. The names of the cluster-scoped objects start with the namespace.
 apiVersion: v1
 kind: ServiceAccount
 metadata:

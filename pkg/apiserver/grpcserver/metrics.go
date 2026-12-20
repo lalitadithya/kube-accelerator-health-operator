@@ -1,9 +1,5 @@
 package grpcserver
 
-// This file is the metrics of the gRPC server, on /metrics of the apiserver: the standard server metrics of
-// go-grpc-middleware, and the open connections. The scale tests of NVSentinel sized the replicas by their
-// connections, and read the publish latency below 10 ms.
-
 import (
 	"context"
 	"sync"
@@ -14,14 +10,11 @@ import (
 	"k8s.io/component-base/metrics/legacyregistry"
 )
 
-// handlingBuckets are the buckets of grpc_server_handling_seconds, in seconds. They start at 0.5 ms, because a first
-// bucket of 10 ms hides each distribution below it.
+// handlingBuckets are the buckets of grpc_server_handling_seconds, in seconds, from 0.5 ms.
 var handlingBuckets = []float64{0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30}
 
 var (
-	// serverMetrics are the standard metrics of a gRPC server: grpc_server_started_total, grpc_server_handled_total
-	// with the gRPC code, grpc_server_msg_received_total, grpc_server_msg_sent_total and
-	// grpc_server_handling_seconds. One set serves each server of the process.
+	// serverMetrics are the standard metrics of the gRPC servers of the process, such as grpc_server_handled_total.
 	serverMetrics = grpcprom.NewServerMetrics(grpcprom.WithServerHandlingTimeHistogram(
 		grpcprom.WithHistogramBuckets(handlingBuckets)))
 
@@ -34,6 +27,7 @@ var (
 		StabilityLevel: metrics.ALPHA,
 	})
 
+	// registerMetrics registers the metrics once.
 	registerMetrics sync.Once
 )
 

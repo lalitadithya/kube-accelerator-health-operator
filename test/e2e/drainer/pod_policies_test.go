@@ -14,21 +14,16 @@ import (
 
 // NVSentinel: node_drainer_pod_policies_test.go: TestNodeDrainerPodPolicies
 var _ = Describe("The pod policies", Ordered, func() {
-	// prefix starts the name of the namespace of the pods. The pod policies select the namespace with the pattern
-	// `<prefix>-*`.
 	const prefix = "e2e-pod-policies"
 
 	var node, namespace string
 
-	// pods are the pods of the workloads of the spec, one pod for each workload.
 	var pods map[string]string
 
 	BeforeAll(func(ctx SpecContext) {
 		namespace = f.CreateNamespace(ctx, prefix, nil)
 		pods = map[string]string{}
 
-		// The pod policies of nd-pod-policies.yaml. The first pod policy that selects a pod decides its mode, so the
-		// pod with the labels protected=yes and role=overlap waits for its completion.
 		f.UsePolicies(ctx, policyControllers, drainerPolicy(quarantineRule(nil), drainRule(
 			v1alpha1.PodPolicy{
 				Namespaces:  []string{prefix + "-*"},
@@ -64,9 +59,6 @@ var _ = Describe("The pod policies", Ordered, func() {
 		for _, name := range pods {
 			f.WaitForPodsRunning(ctx, namespace, []string{name})
 		}
-
-		// NVSentinel restarts node-drainer here, so that its informer has the labels of the pods. The drainer gets
-		// the labels from its watch of the pods, so the spec does not restart it.
 	})
 
 	// NVSentinel: node_drainer_pod_policies_test.go: TestNodeDrainerPodPolicies: policies isolate workloads and survive a drainer restart
@@ -83,7 +75,6 @@ var _ = Describe("The pod policies", Ordered, func() {
 		Expect(f.Condition(ctx, node, v1alpha1.ConditionDrained)).To(HaveField("Reason", v1alpha1.ReasonInProgress),
 			"the drain must wait for the protected workload")
 
-		// The drain must see the end of the protected workload, with no eviction and no deletion of its pod.
 		completePod(ctx, namespace, pods["protected"])
 		f.WaitForCondition(ctx, node, v1alpha1.ConditionDrained, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
 

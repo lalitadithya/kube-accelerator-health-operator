@@ -1,9 +1,3 @@
-// Package informers reads the pods, the nodes and the ResourceClaims of the
-// drain stage from the cache of the manager. It also evicts and deletes pods.
-// It ports the informers package of node-drainer to the cache of
-// controller-runtime. The transforms keep the same fields, and a field index
-// replaces the indexes of the pod informer. A partial drain selects only the
-// pods that use the failed devices (see partial.go).
 package informers
 
 import (
@@ -37,15 +31,16 @@ import (
 // NVSentinel: node-drainer/pkg/informers/informers.go: NodeIndex
 const NodeIndex = "spec.nodeName"
 
-// notReadyTimeout is the time that a pod stays not ready before a drain of the whole node ignores it. NVSentinel
-// configures it with notReadyTimeoutMinutes, which defaults to 5.
+// notReadyTimeout is the time after which a drain of the whole node ignores a pod that is not ready.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.isPodNotReady
 const notReadyTimeout = 5 * time.Minute
 
 // Informers reads the objects of the drain stage from the cache, and evicts and deletes pods.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers
 type Informers struct {
-	cache     client.Reader
+	// cache reads the pods, the nodes and the ResourceClaims.
+	cache client.Reader
+	// clientset evicts and deletes pods.
 	clientset kubernetes.Interface
 	// kinds are the device kinds of the pod device mapper, which a partial drain reads.
 	kinds devices.Kinds
@@ -55,8 +50,7 @@ type Informers struct {
 // NVSentinel: node-drainer/pkg/informers/informers.go: PodFilter
 type PodFilter func(*v1.Pod) bool
 
-// NewInformers returns the Informers on c, the cache of the manager, and on clientset. kinds are the device kinds of
-// the pod device mapper.
+// NewInformers returns the Informers on the cache c, the clientset and the device kinds of the pod device mapper.
 // NVSentinel: node-drainer/pkg/informers/informers.go: NewInformers
 func NewInformers(c client.Reader, clientset kubernetes.Interface, kinds devices.Kinds) *Informers {
 	return &Informers{
@@ -66,12 +60,12 @@ func NewInformers(c client.Reader, clientset kubernetes.Interface, kinds devices
 	}
 }
 
-// SetupIndexes adds the field index of the pods by node to the cache.
+// SetupIndexes adds the field index of the pods by node to the cache. The index has no DaemonSet pod.
 // NVSentinel: node-drainer/pkg/informers/informers.go: NodeIndexFunc
 func SetupIndexes(ctx context.Context, indexer client.FieldIndexer) error {
 	return indexer.IndexField(ctx, &v1.Pod{}, NodeIndex, func(obj client.Object) []string {
 		pod, ok := obj.(*v1.Pod)
-		if !ok || pod.Spec.NodeName == "" {
+		if !ok || pod.Spec.NodeName == "" || IsDaemonSetOwned(pod.OwnerReferences) {
 			return nil
 		}
 
@@ -79,9 +73,7 @@ func SetupIndexes(ctx context.Context, indexer client.FieldIndexer) error {
 	})
 }
 
-// PodTransform keeps only the identity of a DaemonSet pod, so that the pod stays out of the node index. For another
-// pod, it keeps the fields that the drains read, and the labels in podLabelKeys. Unlike NVSentinel, it does not
-// exclude the pods of the system namespaces.
+// PodTransform keeps only the identity of a DaemonSet pod, and of another pod the fields that the drains read.
 // NVSentinel: node-drainer/pkg/informers/informers.go: excludedPodTransform
 func PodTransform(podLabelKeys ...string) cache.TransformFunc {
 	return func(obj any) (any, error) {
@@ -90,7 +82,7 @@ func PodTransform(podLabelKeys ...string) cache.TransformFunc {
 			return obj, nil
 		}
 
-		if !isDaemonSetOwned(pod.OwnerReferences) {
+		if !IsDaemonSetOwned(pod.OwnerReferences) {
 			return drainEligiblePodCacheObject(pod, podLabelKeys...), nil
 		}
 
@@ -106,8 +98,7 @@ func PodTransform(podLabelKeys ...string) cache.TransformFunc {
 	}
 }
 
-// drainEligiblePodCacheObject keeps only the fields that the pod index and the drains read. Keep it in sync with the
-// reads of cached pods in this package.
+// drainEligiblePodCacheObject returns a copy of pod with only the fields that the node index and the drains read.
 // NVSentinel: node-drainer/pkg/informers/informers.go: drainEligiblePodCacheObject
 func drainEligiblePodCacheObject(pod *v1.Pod, podLabelKeys ...string) *v1.Pod {
 	var podLabels map[string]string
@@ -126,7 +117,6 @@ func drainEligiblePodCacheObject(pod *v1.Pod, podLabelKeys ...string) *v1.Pod {
 	for idx, owner := range pod.OwnerReferences {
 		ownerReferences[idx] = metav1.OwnerReference{Kind: owner.Kind}
 
-		// The pod policies match ownerKinds only against the controller reference.
 		if owner.Controller != nil {
 			ownerReferences[idx].Controller = new(*owner.Controller)
 		}
@@ -184,9 +174,7 @@ func ResourceClaimTransform(obj any) (any, error) {
 	return drainResourceClaimCacheObject(claim), nil
 }
 
-// drainResourceClaimCacheObject keeps the identity of a claim, the DeviceClasses of its requests, and the request and
-// the driver of each allocation result. Keep it in sync with the reads of cached claims in claimDeviceClasses,
-// claimDrivers and unrecordedExtendedResource. A cached claim is not complete, so never update one.
+// drainResourceClaimCacheObject keeps the identity, the DeviceClasses, and the request and driver of each result.
 // NVSentinel: node-drainer/pkg/informers/informers.go: drainResourceClaimCacheObject
 func drainResourceClaimCacheObject(claim *resourcev1.ResourceClaim) *resourcev1.ResourceClaim {
 	return &resourcev1.ResourceClaim{
@@ -204,6 +192,7 @@ func drainResourceClaimCacheObject(claim *resourcev1.ResourceClaim) *resourcev1.
 	}
 }
 
+// trimClaimRequests keeps only the DeviceClasses of the requests and their sub-requests.
 // NVSentinel: node-drainer/pkg/informers/informers.go: trimClaimRequests
 func trimClaimRequests(requests []resourcev1.DeviceRequest) []resourcev1.DeviceRequest {
 	cached := make([]resourcev1.DeviceRequest, len(requests))
@@ -224,8 +213,7 @@ func trimClaimRequests(requests []resourcev1.DeviceRequest) []resourcev1.DeviceR
 	return cached
 }
 
-// trimClaimAllocation keeps the request and the driver of each result. It keeps a nil allocation nil, because
-// claimDrivers and unrecordedExtendedResource read a claim with no allocation in a different way.
+// trimClaimAllocation keeps the request and the driver of each result, and keeps nil for a claim with no allocation.
 // NVSentinel: node-drainer/pkg/informers/informers.go: trimClaimAllocation
 func trimClaimAllocation(allocation *resourcev1.AllocationResult) *resourcev1.AllocationResult {
 	if allocation == nil {
@@ -241,6 +229,7 @@ func trimClaimAllocation(allocation *resourcev1.AllocationResult) *resourcev1.Al
 	return &resourcev1.AllocationResult{Devices: resourcev1.DeviceAllocationResult{Results: results}}
 }
 
+// trimContainers keeps the name and the limits of each container: the name links it to its extended resource claim.
 // NVSentinel: node-drainer/pkg/informers/informers.go: trimContainers
 func trimContainers(containers []v1.Container) []v1.Container {
 	cached := make([]v1.Container, len(containers))
@@ -250,7 +239,6 @@ func trimContainers(containers []v1.Container) []v1.Container {
 			limits[resourceName] = quantity.DeepCopy()
 		}
 
-		// The name links a container to its entry in status.extendedResourceClaimStatus.
 		cached[idx].Name = container.Name
 		cached[idx].Resources.Limits = limits
 	}
@@ -258,6 +246,7 @@ func trimContainers(containers []v1.Container) []v1.Container {
 	return cached
 }
 
+// trimPodReadyConditions keeps the type, the status and the last transition time of the condition Ready.
 // NVSentinel: node-drainer/pkg/informers/informers.go: trimPodReadyConditions
 func trimPodReadyConditions(conditions []v1.PodCondition) []v1.PodCondition {
 	var cached []v1.PodCondition
@@ -277,8 +266,7 @@ func trimPodReadyConditions(conditions []v1.PodCondition) []v1.PodCondition {
 	return cached
 }
 
-// NodeFieldsWithRules returns the Node fields that the Node rule expressions read. The node cache keeps only these
-// fields.
+// NodeFieldsWithRules returns the Node fields that the Node rule expressions read, which the node cache keeps.
 // NVSentinel: node-drainer/pkg/informers/informers.go: NodeFieldsWithRules
 func NodeFieldsWithRules(expressions []string) nodecache.Keys {
 	fields := nodecache.NewPruningKeys()
@@ -290,8 +278,7 @@ func NodeFieldsWithRules(expressions []string) nodecache.Keys {
 	return fields
 }
 
-// NodeTransform keeps the identity of the node and the fields in nodeFields. It always drops the status. It keeps the
-// spec and the other metadata only when a Node rule exists, because only a rule can read them.
+// NodeTransform keeps the identity of the node and the fields in nodeFields, and drops the status.
 // NVSentinel: node-drainer/pkg/informers/informers.go: nodeTransform
 func NodeTransform(nodeFields nodecache.Keys) cache.TransformFunc {
 	return func(obj any) (any, error) {
@@ -311,9 +298,7 @@ func NodeTransform(nodeFields nodecache.Keys) cache.TransformFunc {
 	}
 }
 
-// cachedNodeObjectMeta returns the metadata of node with no labels and no annotations: the caller prunes them. With
-// no Node rule, it keeps only the identity. With a Node rule, it keeps every other metadata field, such as
-// generation, because a rule can read any of them. It keeps the large managedFields only when a rule reads it.
+// cachedNodeObjectMeta returns the metadata of node with no labels and annotations, or only its identity with no rule.
 // NVSentinel: node-drainer/pkg/informers/informers.go: cachedNodeObjectMeta
 func cachedNodeObjectMeta(node *v1.Node, nodeFields nodecache.Keys) metav1.ObjectMeta {
 	if !nodeFields.HasNodeRule() {
@@ -351,8 +336,7 @@ func cachedNodeLabels(in map[string]string, nodeFields nodecache.Keys) map[strin
 	return withoutEmpty(nodeFields.RetainLabels(in, nil), nodeFields)
 }
 
-// cachedNodeAnnotations keeps the named annotations, or every annotation when a rule reads the annotation map as a
-// whole.
+// cachedNodeAnnotations keeps the named annotations, or every annotation when a rule reads the map as a whole.
 // NVSentinel: node-drainer/pkg/informers/informers.go: cachedNodeAnnotations
 func cachedNodeAnnotations(in map[string]string, nodeFields nodecache.Keys) map[string]string {
 	if !nodeFields.PruneAnnotations() {
@@ -362,9 +346,7 @@ func cachedNodeAnnotations(in map[string]string, nodeFields nodecache.Keys) map[
 	return withoutEmpty(nodeFields.RetainAnnotations(in, nil), nodeFields)
 }
 
-// withoutEmpty returns in, or nil for an empty map when no Node rule exists. With a Node rule, an empty map stays
-// empty: celrule.NodeToUnstructured gives a rule an empty map only for a non-nil map. For a nil map, a guard such as
-// `"scheduler" in node.metadata.labels` fails with "no such key", and does not give false.
+// withoutEmpty returns in, or nil for an empty map when no Node rule exists.
 // NVSentinel: node-drainer/pkg/informers/informers.go: withoutEmpty
 func withoutEmpty(in map[string]string, nodeFields nodecache.Keys) map[string]string {
 	if len(in) > 0 || nodeFields.HasNodeRule() {
@@ -374,6 +356,7 @@ func withoutEmpty(in map[string]string, nodeFields nodecache.Keys) map[string]st
 	return nil
 }
 
+// identityObjectMeta returns metadata with only the identity of an object and the annotations.
 // NVSentinel: node-drainer/pkg/informers/informers.go: identityObjectMeta
 func identityObjectMeta(name, namespace string, uid types.UID, resourceVersion string,
 	annotations map[string]string) metav1.ObjectMeta {
@@ -386,8 +369,9 @@ func identityObjectMeta(name, namespace string, uid types.UID, resourceVersion s
 	}
 }
 
+// IsDaemonSetOwned reports whether a DaemonSet owns the pod of ownerReferences.
 // NVSentinel: node-drainer/pkg/informers/informers.go: isDaemonSetOwned
-func isDaemonSetOwned(ownerReferences []metav1.OwnerReference) bool {
+func IsDaemonSetOwned(ownerReferences []metav1.OwnerReference) bool {
 	for _, owner := range ownerReferences {
 		if owner.Kind == "DaemonSet" {
 			return true
@@ -397,9 +381,7 @@ func isDaemonSetOwned(ownerReferences []metav1.OwnerReference) bool {
 	return false
 }
 
-// FindEvictablePodsInNamespaceAndNode returns the cached pods of the node in namespace that the drain can move, and
-// that every non-nil filter in podFilters selects. devices are the devices of a partial drain: it returns only the
-// pods that use one of them. nil devices is a drain of the whole node.
+// FindEvictablePodsInNamespaceAndNode returns the cached pods of the node in namespace that the drain of devices moves.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.FindEvictablePodsInNamespaceAndNode
 func (i *Informers) FindEvictablePodsInNamespaceAndNode(ctx context.Context, namespace, nodeName string,
 	devices []v1alpha1.EntitySelector, podFilters ...PodFilter) ([]*v1.Pod, error) {
@@ -441,8 +423,7 @@ func matchesPodFilters(pod *v1.Pod, filters []PodFilter) bool {
 	return true
 }
 
-// filterEvictablePods drops the pods that the drain does not move or wait for: the DaemonSet pods, the completed
-// pods, and, in a full drain, the pods that are stuck in termination or not ready.
+// filterEvictablePods drops the DaemonSet pods, the completed pods, and in a full drain the stuck or unready pods.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.filterEvictablePods
 func (i *Informers) filterEvictablePods(ctx context.Context, pods []*v1.Pod,
 	devices []v1alpha1.EntitySelector) []*v1.Pod {
@@ -454,8 +435,6 @@ func (i *Informers) filterEvictablePods(ctx context.Context, pods []*v1.Pod,
 			continue
 		}
 
-		// A completed pod holds no device. Evicted pods can stay on a node by the hundred, and this check runs in each
-		// scan, so the log uses the debug level.
 		if pod.Status.Phase == v1.PodSucceeded || pod.Status.Phase == v1.PodFailed {
 			logger.V(5).Info("Ignoring completed pod during eviction check",
 				"pod", pod.Name,
@@ -466,8 +445,6 @@ func (i *Informers) filterEvictablePods(ctx context.Context, pods []*v1.Pod,
 			continue
 		}
 
-		// In a partial drain, a pod that is stuck in termination or not ready can still hold a device handle. Then the
-		// reset of the device fails.
 		if len(devices) == 0 && (i.isPodStuckInTerminating(ctx, pod) || i.isPodNotReady(ctx, pod)) {
 			logger.V(2).Info("Ignoring pod in namespace on node",
 				"pod", pod.Name,
@@ -483,9 +460,10 @@ func (i *Informers) filterEvictablePods(ctx context.Context, pods []*v1.Pod,
 	return filteredPods
 }
 
+// isDaemonSetPod reports whether a DaemonSet owns the pod, and logs such a pod.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.isDaemonSetPod
 func (i *Informers) isDaemonSetPod(ctx context.Context, pod *v1.Pod) bool {
-	if isDaemonSetOwned(pod.OwnerReferences) {
+	if IsDaemonSetOwned(pod.OwnerReferences) {
 		klog.FromContext(ctx).V(5).Info("Ignoring DaemonSet pod in namespace on node during eviction check",
 			"pod", pod.Name,
 			"namespace", pod.Namespace,
@@ -545,8 +523,7 @@ func (i *Informers) isPodNotReady(ctx context.Context, pod *v1.Pod) bool {
 	return false
 }
 
-// EvictAllPodsInImmediateMode requests the eviction of the pods that FindEvictablePodsInNamespaceAndNode returns. A
-// nil error means that the requests succeeded, not that the pods are gone.
+// EvictAllPodsInImmediateMode requests the eviction of the selected pods that do not have a deletion time yet.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.EvictAllPodsInImmediateMode
 func (i *Informers) EvictAllPodsInImmediateMode(ctx context.Context,
 	namespace, nodeName string, devices []v1alpha1.EntitySelector, podFilters ...PodFilter) error {
@@ -561,7 +538,6 @@ func (i *Informers) EvictAllPodsInImmediateMode(ctx context.Context,
 		return fmt.Errorf("failed to find evictable pods in namespace %s on node %s: %w", namespace, nodeName, err)
 	}
 
-	// A pod in termination has its eviction already. The completion check still waits for it.
 	pods = slices.DeleteFunc(pods, func(pod *v1.Pod) bool { return pod.DeletionTimestamp != nil })
 	if len(pods) == 0 {
 		return nil
@@ -579,6 +555,7 @@ func (i *Informers) EvictAllPodsInImmediateMode(ctx context.Context,
 	return nil
 }
 
+// evictPodsInNamespaceAndNode sends the evictions of the pods at the same time, and joins their errors.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.evictPodsInNamespaceAndNode
 func (i *Informers) evictPodsInNamespaceAndNode(ctx context.Context, namespace string, pods []*v1.Pod) error {
 	logger := klog.FromContext(ctx)
@@ -627,9 +604,7 @@ func (i *Informers) evictPodsInNamespaceAndNode(ctx context.Context, namespace s
 	return errors.Join(errs...)
 }
 
-// sendEvictionRequestForPod sends an eviction with the deletion preconditions of the observed pod. The eviction keeps
-// the grace period of the pod. It returns nil for a pod that is gone. It returns a conflict for a stale observation,
-// so that the next pass reads the pod again.
+// sendEvictionRequestForPod evicts the pod with the preconditions of the observation, and returns nil for a gone pod.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.sendEvictionRequestForPod
 func (i *Informers) sendEvictionRequestForPod(ctx context.Context, namespace string, pod *v1.Pod) error {
 	eviction := &policyv1.Eviction{
@@ -665,9 +640,7 @@ func (i *Informers) GetNode(ctx context.Context, nodeName string) (*v1.Node, err
 	return node, nil
 }
 
-// DeletePodsAfterTimeout waits for the selected pods until timeout after startedAt, the start of the drain. Then it
-// force-deletes them. It does not wait in the call: before the timeout, it returns nil, and the caller asks for a
-// requeue at the timeout. It returns an error only for a read or a deletion that failed.
+// DeletePodsAfterTimeout force-deletes the selected pods when timeout after startedAt is over, and else logs them.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.DeletePodsAfterTimeout
 func (i *Informers) DeletePodsAfterTimeout(ctx context.Context, nodeName string, namespaces []string,
 	timeout time.Duration, startedAt time.Time, devices []v1alpha1.EntitySelector, podFilters ...PodFilter) error {
@@ -688,7 +661,6 @@ func (i *Informers) DeletePodsAfterTimeout(ctx context.Context, nodeName string,
 	}
 
 	if len(remainingPods) == 0 {
-		// A namespace read failed, and the log has the error. Do not force-delete an empty list.
 		return fmt.Errorf("could not check every namespace on node %s", nodeName)
 	}
 
@@ -703,7 +675,6 @@ func (i *Informers) DeletePodsAfterTimeout(ctx context.Context, nodeName string,
 			return fmt.Errorf("failed to force delete pods on node %s: %w", nodeName, err)
 		}
 
-		// The deletions of the pods queue the next pass, which checks that the pods are gone.
 		logger.V(2).Info("Force deleted pods on node", "node", nodeName, "count", len(remainingPods))
 
 		return nil
@@ -726,6 +697,7 @@ func (i *Informers) DeletePodsAfterTimeout(ctx context.Context, nodeName string,
 	return nil
 }
 
+// getNodeDrainTimeout returns the time that is left until timeout after startedAt.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.getNodeDrainTimeout
 func getNodeDrainTimeout(timeout time.Duration, startedAt time.Time) time.Duration {
 	elapsed := time.Since(startedAt)
@@ -733,8 +705,7 @@ func getNodeDrainTimeout(timeout time.Duration, startedAt time.Time) time.Durati
 	return timeout - elapsed
 }
 
-// forceDeletePods deletes the pods with a grace period of zero and the preconditions of each observed pod. It ignores
-// a pod that is gone. It returns the other API errors, also the conflicts of a stale observation.
+// forceDeletePods deletes the pods with no grace period and the preconditions of each observation.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.forceDeletePods
 func (i *Informers) forceDeletePods(ctx context.Context, pods []*v1.Pod) error {
 	logger := klog.FromContext(ctx)
@@ -781,9 +752,7 @@ func (i *Informers) forceDeletePods(ctx context.Context, pods []*v1.Pod) error {
 	return errors.Join(errs...)
 }
 
-// podDeletionPreconditions returns the deletion preconditions of the observed pod. A pod can get new labels, or a
-// replacement, after the cache read. Then the preconditions refuse the action, so the drain never acts on the pod of
-// another policy.
+// podDeletionPreconditions returns the UID and the resourceVersion of the observed pod as deletion preconditions.
 // NVSentinel: node-drainer/pkg/informers/informers.go: podDeletionPreconditions
 func podDeletionPreconditions(pod *v1.Pod) *metav1.Preconditions {
 	preconditions := &metav1.Preconditions{}
@@ -816,6 +785,7 @@ func (i *Informers) GetNamespacesMatchingPattern(ctx context.Context,
 	return i.convertSetToSlice(namespaceSet), nil
 }
 
+// extractNamespacesFromPods returns the set of the namespaces of pods that match includePattern.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.extractNamespacesFromPods
 func (i *Informers) extractNamespacesFromPods(ctx context.Context, pods []v1.Pod,
 	includePattern string) (map[string]struct{}, error) {
@@ -840,6 +810,7 @@ func (i *Informers) extractNamespacesFromPods(ctx context.Context, pods []v1.Pod
 	return namespaceSet, nil
 }
 
+// shouldIncludeNamespace reports whether the glob includePattern matches namespace.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.shouldIncludeNamespace
 func (i *Informers) shouldIncludeNamespace(namespace string, includePattern string) (bool, error) {
 	includeMatches, err := filepath.Match(includePattern, namespace)
@@ -850,6 +821,7 @@ func (i *Informers) shouldIncludeNamespace(namespace string, includePattern stri
 	return includeMatches, nil
 }
 
+// convertSetToSlice returns the namespaces of namespaceSet in sorted order.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.convertSetToSlice
 func (i *Informers) convertSetToSlice(namespaceSet map[string]struct{}) []string {
 	namespaceNames := make([]string, 0, len(namespaceSet))
@@ -862,8 +834,7 @@ func (i *Informers) convertSetToSlice(namespaceSet map[string]struct{}) []string
 	return namespaceNames
 }
 
-// checkIfPodsPresentInNamespaceAndNode reports whether all the selected pods are gone, and returns the pods that stay.
-// After a failed cache read, it never reports that all the pods are gone.
+// checkIfPodsPresentInNamespaceAndNode returns the pods that stay, and true only when each read finds no selected pod.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.checkIfPodsPresentInNamespaceAndNode
 func (i *Informers) checkIfPodsPresentInNamespaceAndNode(ctx context.Context, namespaces []string, nodeName string,
 	devices []v1alpha1.EntitySelector, podFilters ...PodFilter) (bool, []*v1.Pod) {
@@ -892,9 +863,7 @@ func (i *Informers) checkIfPodsPresentInNamespaceAndNode(ctx context.Context, na
 	return allEvicted, remainingPods
 }
 
-// CheckIfObservedPodsAreEvictedInImmediateMode reports whether the observed pods of the mode Evict are gone. When a
-// pod stays longer than its grace period and timeout after its deletion, it force-deletes the observed pods. Then it
-// reads the pods again.
+// CheckIfObservedPodsAreEvictedInImmediateMode reports whether the pods are gone, and force-deletes them when overdue.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.CheckIfObservedPodsAreEvictedInImmediateMode
 func (i *Informers) CheckIfObservedPodsAreEvictedInImmediateMode(ctx context.Context,
 	namespaces []string, nodeName string, timeout time.Duration, remainingPods []*v1.Pod,
@@ -926,7 +895,6 @@ func (i *Informers) CheckIfObservedPodsAreEvictedInImmediateMode(ctx context.Con
 	if shouldForceDelete {
 		logger.V(2).Info("Pods on node exceeded timeout, attempting force deletion", "node", nodeName)
 
-		// The preconditions protect a pod that changed after the read.
 		err := i.forceDeletePods(ctx, remainingPods)
 		if err != nil {
 			logger.Error(err, "Failed to force delete pods on node", "node", nodeName)

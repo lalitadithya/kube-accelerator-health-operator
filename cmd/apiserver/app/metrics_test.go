@@ -15,8 +15,7 @@ import (
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
 )
 
-// metricValue returns the sum of the samples of the metric name in body, the text of /metrics. Each sample must have
-// each of labels, such as grpc_code="OK". It returns -1 when no sample matches.
+// metricValue returns the sum of the samples of name in the text of /metrics with each of labels, or -1 for none.
 func metricValue(body, name string, labels ...string) float64 {
 	sum, found := 0.0, false
 
@@ -60,8 +59,7 @@ func scrape(ctx context.Context, g Gomega, config *rest.Config) string {
 	return string(body)
 }
 
-// The metrics of a whole apiserver in the MongoDB mode, on /metrics of its secure port. The specs of the suite share
-// the registry of the process, so the specs check that each family moves, not exact counts.
+// The metrics of a whole apiserver in the MongoDB mode, on /metrics of its secure port.
 var _ = Describe("The metrics of the apiserver", Ordered, func() {
 	const incidentsResource = `resource="incidents.api.accelerator-health.node.x-k8s.io"`
 
@@ -75,7 +73,6 @@ var _ = Describe("The metrics of the apiserver", Ordered, func() {
 			CountMetricPollPeriod: 100 * time.Millisecond}, "--grpc-primary-rate-limit-enabled=true")
 		config = userConfig(full.server, adminUser, "system:masters")
 
-		// The delegated authentication loads the client CA a moment after the start.
 		Eventually(ctx, func() int {
 			code, _ := tryGet(ctx, config, "/metrics", "")
 
@@ -113,8 +110,6 @@ var _ = Describe("The metrics of the apiserver", Ordered, func() {
 		Expect(metricValue(body, "accelerator_health_grpc_open_connections")).To(BeNumerically(">=", 0))
 	})
 
-	// client-go has one registration of its metrics in a process. The apiserver links controller-runtime, whose init
-	// also registers. The apiserver must win, so that its registry has the latency of the requests.
 	It("have the rest_client metrics of the clients of the apiserver, with their latency", func(ctx SpecContext) {
 		body := scrape(ctx, Default, config)
 
@@ -148,9 +143,6 @@ var _ = Describe("The metrics of the apiserver", Ordered, func() {
 			}).Should(Succeed())
 		})
 
-	// Each package of the apiserver adds its metrics to the registry of /metrics. The package ruleset registers
-	// nothing, because the controller-manager also uses it: the apiserver adds its metrics. A family shows only with a
-	// sample, so this spec comes after the reports of the specs above.
 	It("serve a family of each part of the apiserver, also the errors of the rule sets of the safeguards",
 		func(ctx SpecContext) {
 			body := scrape(ctx, Default, config)
@@ -178,7 +170,6 @@ var _ = Describe("The metrics of the apiserver", Ordered, func() {
 				Expect(metricValue(body, family)).To(BeNumerically(">=", 0), family)
 			}
 
-			// Each rule set of the PipelinePolicies starts with no error.
 			Expect(metricValue(body, "accelerator_health_rule_set_errors_total",
 				`rule_set="apiserver-specs/node-failures"`)).To(BeZero())
 		})

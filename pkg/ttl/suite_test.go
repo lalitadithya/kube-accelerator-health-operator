@@ -14,6 +14,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
+// TestTTL runs the specs of the TTL controller.
 func TestTTL(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Incident TTL Controller Suite")
@@ -24,8 +25,7 @@ var (
 	env *testenv.Environment
 	// informers is the informer cache that the passes read, as the TTL controller reads the cache of its manager.
 	informers cache.Cache
-	// cached is the client of the passes: it reads the cache, and deletes with the API server, as the client of the
-	// manager does. A spec can wrap it in an interceptor.
+	// cached is the client of the passes: it reads the informer cache, and deletes with the API server.
 	cached client.WithWatch
 	// stopInformers stops the informer cache.
 	stopInformers context.CancelFunc
@@ -73,8 +73,7 @@ var _ = AfterSuite(func() {
 	}
 })
 
-// cacheOptions are the options of the cache of the manager of the TTL controller in the controller-manager, with the
-// scheme of the suite.
+// cacheOptions returns CacheOptions with the scheme of the suite.
 func cacheOptions() cache.Options {
 	options := CacheOptions()
 	options.Scheme = env.Scheme

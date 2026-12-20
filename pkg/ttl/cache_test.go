@@ -13,8 +13,6 @@ import (
 )
 
 var _ = Describe("The cache of the TTL controller", func() {
-	// The passes of the other specs read the Incidents and the Nodes through the same transforms. Thus a read of a
-	// field that a transform drops fails them.
 	It("keeps each field of an Incident that the controller reads, and drops the others", func() {
 		full := testenv.FullIncident()
 

@@ -71,8 +71,8 @@ Wait until all of the resources are ready in the Tilt UI at
 ```bash
 # Apply the policy and the simulated test. The apiserver and the controllers read them only when they start.
 kubectl apply -f examples/pipelinepolicy.yaml -f examples/validationtest-simulated.yaml
-kubectl -n kube-accelerator-health-operator rollout restart deployment/apiserver deployment/quarantine deployment/drainer deployment/remediation deployment/revalidation deployment/lifecycle
-kubectl -n kube-accelerator-health-operator rollout status deployment/apiserver deployment/quarantine deployment/drainer deployment/remediation deployment/revalidation deployment/lifecycle
+kubectl -n kube-accelerator-health-operator rollout restart deployment/apiserver deployment/controller-manager
+kubectl -n kube-accelerator-health-operator rollout status deployment/apiserver deployment/controller-manager
 
 # Put each worker node in a pool, and start the workloads
 kubectl label node accelerator-health-worker example.com/pool=training
@@ -195,14 +195,14 @@ kubectl get incidentreports
 ```
 
 ```text
-NAME           NODE                         AGENT                 REASON                 STATUS     AGE
-25bce2221279   accelerator-health-worker2   health-check-client   GpuDoubleBitEccError   CRITICAL   3m
-9548a1e400c1   accelerator-health-worker    health-check-client   DeviceFellOffBus       RESOLVED   7m
-98cdf3073ed8   accelerator-health-worker    health-check-client   DeviceFellOffBus       CRITICAL   9m
-9eda2962d03a   accelerator-health-worker2   health-check-client   GpuDoubleBitEccError   RESOLVED   1m
+NAME                                   NODE                         AGENT                 REASON                 STATUS     AGE
+22e1cf9b-4053-437c-a6a6-831a2c2fcbbf   accelerator-health-worker2   health-check-client   GpuDoubleBitEccError   CRITICAL   3m
+353531a0-9ae5-4666-8108-e7a221101917   accelerator-health-worker    health-check-client   DeviceFellOffBus       RESOLVED   7m
+54d11e23-4265-48ae-8239-c692ea5d3ed5   accelerator-health-worker    health-check-client   DeviceFellOffBus       CRITICAL   9m
+cecb269a-655f-4160-9d83-58960c36c2a6   accelerator-health-worker2   health-check-client   GpuDoubleBitEccError   RESOLVED   1m
 ```
 
-The name of a report is a short hash of its body and its start time. A report that a health check sends again gets the same name, so it creates no report.
+The name of each report is a new UUID. A report that a health check sends again gets a new IncidentReport.
 
 ### 6. Clean up
 
@@ -224,24 +224,22 @@ make dev-env-clean
   `IncidentReport` and the policies. The `PipelinePolicy` tells each step what
   to do. [`examples`](examples) has an example of each custom resource.
 - [`cmd`](cmd) has the two binaries of the pipeline. The `apiserver` serves the
-  APIs. Each Deployment of a controller runs the `controller-manager` with one
-  controller.
-- [`proto/v1/incident.proto`](proto/v1/incident.proto) has the gRPC API of the
-  apiserver that health checks use to report incidents. The apiserver serves it
-  over TLS. Each health check sends the token of its pod, and may report only
-  for its own node, unless the chart value
-  `apiserver.grpc.privilegedServiceAccounts` lists its service account. Such a
-  privileged service account must send the projected token of a pod on a node.
-  The apiserver does not process an incident with the status `INFO` or with
+  APIs, with two or more replicas. The `controller-manager` runs all the
+  controllers in one process.
+- [`proto/v1/incident.proto`](proto/v1/incident.proto) has the gRPC API that
+  health checks use to report incidents. The apiserver serves it over TLS. Each
+  health check sends the token of its pod, and may report only for its own node.
+- The chart value `apiserver.grpc.privilegedServiceAccounts` lists the service
+  accounts that may report for each node. Such an account sends the projected
+  token of a pod on a node.
+- The apiserver does not process an incident with the status `INFO` or with
   `dry_run` set: with the history on, it keeps only its report. It also drops
-  an incident that no rule of the PipelinePolicies can select, and an incident
-  whose policies have a tripped circuit breaker. It never drops another end of
-  a failure.
-  Each replica of the apiserver allows 2 reports a minute for each node, and 4
-  more reports a minute that have only `INFO` incidents (the primary rate
-  limit). It allows 2 changes of each failure in 5 minutes (the secondary rate
-  limit). The chart values `apiserver.grpc.primaryRateLimit` and
-  `apiserver.grpc.secondaryRateLimit` set the limits, or turn them off.
+  an incident that no rule can select, and an incident whose policies have a
+  tripped circuit breaker. It never drops another end of a failure.
+- Each replica of the apiserver allows 2 reports a minute for each node, and 4
+  more reports a minute with only `INFO` incidents. It allows 2 changes of each
+  failure in 5 minutes. The chart values `apiserver.grpc.primaryRateLimit` and
+  `apiserver.grpc.secondaryRateLimit` set these limits, or turn them off.
 - The chart value `apiserver.history.enabled` turns on the history of step 5.
   The chart default is off, and the development environment turns it on.
 - The chart value `apiserver.mongodb.enabled` keeps the `Incident` and the

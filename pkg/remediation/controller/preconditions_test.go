@@ -13,8 +13,6 @@ import (
 
 var _ = Describe("The end of the quarantine of a remediated node", func() {
 	// NVSentinel: fault-remediation/pkg/reconciler/stop_e2e_test.go: TestStopRule_CancellationKeepsStopNotRemediated/action
-	// fault-remediation cancels the remediation. Here the quarantine stage cordons the node again, and the condition
-	// Quarantined stays True, so the remediation goes on.
 	It("creates the request of a Pending remediation when someone uncordons the node", func(ctx SpecContext) {
 		r, _ := remediating(ctx)
 		name := drainedNode(ctx, rebootFailure)
@@ -27,9 +25,6 @@ var _ = Describe("The end of the quarantine of a remediated node", func() {
 		Expect(remediationRequest(ctx, stage.RequestName(name))).NotTo(BeNil())
 	})
 
-	// fault-remediation cancels the remediation. Here the stage reads only the condition Drained, so the end of the
-	// quarantine changes nothing: the remediation keeps its section, the condition InProgress and its request. As in
-	// fault-remediation, the stage does not delete the request, so a plugin that acts on it can finish.
 	DescribeTable("keeps a remediation in progress and its request when the quarantine ends",
 		func(ctx SpecContext, reason string) {
 			r, _ := remediating(ctx)
@@ -53,8 +48,6 @@ var _ = Describe("The end of the quarantine of a remediated node", func() {
 	)
 
 	// NVSentinel: fault-remediation/pkg/reconciler/reconciler_e2e_test.go: TestReconciler_CancelledEventCleansAnnotation
-	// fault-remediation cancels the remediation. Here the quarantine stage cordons the node again, so the stage follows
-	// the request until it ends.
 	It("follows the request of a remediation in progress when someone uncordons the node", func(ctx SpecContext) {
 		r, _ := remediating(ctx)
 		name := drainedNode(ctx, rebootFailure)
@@ -72,7 +65,6 @@ var _ = Describe("The end of the quarantine of a remediated node", func() {
 	})
 
 	// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestHandleCancellationEvent_StateLabelOwnership_ClearsOnlyFaultRemediationLabels/drain succeeded belongs to node drainer
-	// The stage records nothing, so it changes no condition and no section.
 	It("leaves the conditions and the sections of the other stages as they wrote them", func(ctx SpecContext) {
 		r, _ := remediating(ctx)
 		name := drainedNode(ctx, rebootFailure)
@@ -93,8 +85,6 @@ var _ = Describe("The end of the quarantine of a remediated node", func() {
 		Expect(after.Status.Quarantine).To(Equal(before.Status.Quarantine))
 	})
 
-	// A remediation that ended keeps its condition and its section. fault-remediation clears its state label instead.
-	// The stage reads the quarantine only through the condition Drained, so the end of the quarantine changes nothing.
 	DescribeTable("writes nothing when the quarantine ends after the remediation",
 		func(ctx SpecContext, prepare func(ctx context.Context, name string) *Reconciler) {
 			name := drainedNode(ctx, rebootFailure)
@@ -148,8 +138,7 @@ var _ = Describe("The end of the quarantine of a remediated node", func() {
 	)
 })
 
-// stoppedByRule returns a reconciler with a rule that stops the remediation of every failure, and checks the stop:
-// the pass of the Incident named name writes nothing.
+// stoppedByRule returns a reconciler whose rule stops every remediation, and checks that a pass writes nothing.
 func stoppedByRule(ctx context.Context, name string) *Reconciler {
 	policies, _ := loadPolicies(ctx, stopRule("hold", matchAll()))
 	r := newReconciler(policies)

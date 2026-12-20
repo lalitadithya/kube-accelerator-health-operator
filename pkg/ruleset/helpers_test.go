@@ -17,10 +17,10 @@ import (
 )
 
 // testRuleSet is a rule set as a caller stores it: the fields that every rule set has, and the outcome of the stage.
-// Action stands for that outcome, such as the remediation section of a rule of a PipelinePolicy.
 type testRuleSet struct {
 	RuleSet
 
+	// Action is the outcome of the stage, such as the remediation section of a rule of a PipelinePolicy.
 	Action string
 }
 
@@ -33,18 +33,26 @@ var _ Entry = testRuleSet{}
 
 // The expressions of the rules of the specs, for the failure of testEntry and the Node of testNode.
 const (
-	nodeMatches     = `node.metadata.name == "node-a"`
-	nodeMisses      = `node.metadata.name == "other"`
-	nodeFails       = `node.metadata.labels["missing"] == "x"`
+	// nodeMatches is a Node rule that matches testNode.
+	nodeMatches = `node.metadata.name == "node-a"`
+	// nodeMisses is a Node rule that does not match testNode.
+	nodeMisses = `node.metadata.name == "other"`
+	// nodeFails is a Node rule that fails on testNode.
+	nodeFails = `node.metadata.labels["missing"] == "x"`
+	// incidentMatches is an Incident rule that matches testEntry.
 	incidentMatches = `incident.type == "NodeFailed"`
-	incidentMisses  = `incident.type == "DeviceFailed"`
-	incidentFails   = `incident["missing"] == "x"`
+	// incidentMisses is an Incident rule that does not match testEntry.
+	incidentMisses = `incident.type == "DeviceFailed"`
+	// incidentFails is an Incident rule that fails on testEntry.
+	incidentFails = `incident["missing"] == "x"`
 )
 
+// ruleSetAll returns a rule set with name and priority, whose all list has a rule for each of expressions.
 func ruleSetAll(name string, priority int, expressions ...string) testRuleSet {
 	return testRuleSet{RuleSet: RuleSet{Name: name, Priority: priority, Match: v1alpha1.Match{All: rules(expressions)}}}
 }
 
+// ruleSetAny returns a rule set with name and priority, whose any list has a rule for each of expressions.
 func ruleSetAny(name string, priority int, expressions ...string) testRuleSet {
 	return testRuleSet{RuleSet: RuleSet{Name: name, Priority: priority, Match: v1alpha1.Match{Any: rules(expressions)}}}
 }
@@ -56,7 +64,7 @@ func withAction(ruleSet testRuleSet) testRuleSet {
 	return ruleSet
 }
 
-// rules gives each expression the kind of the variable that it reads: Incident for incident, and Node otherwise.
+// rules gives each expression the kind Incident when it starts with incident, else the kind Node.
 func rules(expressions []string) []v1alpha1.Rule {
 	out := make([]v1alpha1.Rule, 0, len(expressions))
 
@@ -82,6 +90,7 @@ func testEntry() *v1alpha1.IncidentEntry {
 	return &v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeNodeFailed, Status: metav1.ConditionTrue}
 }
 
+// testNode returns the Node node-a with the label pool=gpu.
 func testNode() *corev1.Node {
 	return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", Labels: map[string]string{"pool": "gpu"}}}
 }
@@ -94,8 +103,7 @@ func compileRuleSets(ruleSets []testRuleSet) *Evaluator[testRuleSet] {
 	return evaluator
 }
 
-// first evaluates the rule sets of evaluator for one failure and its Node, as a stage does for an Incident with one
-// open failure. It accepts every rule set.
+// first evaluates each rule set of evaluator for input, as a stage does for an Incident with one open failure.
 func first(evaluator *Evaluator[testRuleSet], input Input) (testRuleSet, bool, error) {
 	winner, _, matched, err := evaluator.First([]Input{input}, nil)
 
@@ -132,11 +140,7 @@ func joinedErrors(err error) []error {
 	return joined.Unwrap()
 }
 
-// The specs write the policies as a user writes them in YAML. The Go types cannot hold some shapes that the API server
-// rejects, such as an empty list.
-
-// createPolicy creates a PipelinePolicy with rules, and deletes it after the spec. It returns the error of the API
-// server.
+// createPolicy creates a PipelinePolicy with rules of any shape, as YAML has, and returns the error of the API server.
 func createPolicy(ctx context.Context, policyRules ...map[string]any) (*unstructured.Unstructured, error) {
 	ruleList := make([]any, 0, len(policyRules))
 	for _, rule := range policyRules {
@@ -157,8 +161,7 @@ func createPolicy(ctx context.Context, policyRules ...map[string]any) (*unstruct
 	return policy, err
 }
 
-// policyRule returns a rule of a policy with name and match. outcome gives the sections of the stages, as pairs of a
-// key and a value. With no outcome, the rule has an enabled remediation section, so that a rule has a section.
+// policyRule returns a rule with name, match, and the key and value pairs of outcome, else an enabled remediation.
 func policyRule(name string, match map[string]any, outcome ...any) map[string]any {
 	rule := map[string]any{"name": name}
 	if match != nil {
@@ -176,8 +179,7 @@ func policyRule(name string, match map[string]any, outcome ...any) map[string]an
 	return rule
 }
 
-// section returns the key and the value of the section of a stage, with enabled. fields gives the other fields of the
-// section, as pairs of a key and a value.
+// section returns the key and the value of the section of stage, with enabled and the key and value pairs of fields.
 func section(stage string, enabled bool, fields ...any) []any {
 	value := map[string]any{"enabled": enabled}
 	for i := 0; i+1 < len(fields); i += 2 {
@@ -187,14 +189,17 @@ func section(stage string, enabled bool, fields ...any) []any {
 	return []any{stage, value}
 }
 
+// allOf returns a match with the all list matchRules.
 func allOf(matchRules ...map[string]any) map[string]any {
 	return map[string]any{"all": anyList(matchRules)}
 }
 
+// anyOf returns a match with the any list matchRules.
 func anyOf(matchRules ...map[string]any) map[string]any {
 	return map[string]any{"any": anyList(matchRules)}
 }
 
+// anyList returns matchRules as a list of any.
 func anyList(matchRules []map[string]any) []any {
 	list := make([]any, 0, len(matchRules))
 	for _, rule := range matchRules {
@@ -204,14 +209,17 @@ func anyList(matchRules []map[string]any) []any {
 	return list
 }
 
+// nodeRule returns a Node rule with expression.
 func nodeRule(expression string) map[string]any {
 	return map[string]any{"kind": string(v1alpha1.RuleKindNode), "expression": expression}
 }
 
+// incidentRule returns an Incident rule with expression.
 func incidentRule(expression string) map[string]any {
 	return map[string]any{"kind": string(v1alpha1.RuleKindIncident), "expression": expression}
 }
 
+// podRule returns a Pod rule with expression.
 func podRule(expression string) map[string]any {
 	return map[string]any{"kind": string(v1alpha1.RuleKindPod), "expression": expression}
 }
@@ -247,8 +255,7 @@ func compilePolicyRules(policy *v1alpha1.PipelinePolicy) (*Evaluator[testRuleSet
 	return Compile(ruleSets)
 }
 
-// createNode creates a node with labels, and the hostname label that every node has, and deletes it after the spec. It
-// returns the node as the API server serves it.
+// createNode creates a node with labels and the hostname label until the spec ends, and returns the node as served.
 func createNode(ctx context.Context, labels map[string]string) *corev1.Node {
 	name := uniqueName("node")
 

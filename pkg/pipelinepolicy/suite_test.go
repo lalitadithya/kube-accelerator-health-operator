@@ -9,8 +9,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
-// TestPipelinePolicy runs the specs of the package on an API server with the CRDs of the chart. Load reads the
-// PipelinePolicies of the API server, so the specs create their policies there, and delete them after the spec.
+// TestPipelinePolicy runs the specs of the package on an API server with the CRDs of the chart.
 func TestPipelinePolicy(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Pipeline Policy Suite")

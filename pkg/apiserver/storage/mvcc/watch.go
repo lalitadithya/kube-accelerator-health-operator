@@ -21,33 +21,39 @@ const resultBuffer = 100
 
 // The messages of the refusals of a watch: the store serves only the watch of the reflector of the watch cache.
 const (
-	selectorRefused      = "a watch of the storage cannot have a label or field selector: the watch cache filters"
+	// selectorRefused is the message of a watch with a label or field selector.
+	selectorRefused = "a watch of the storage cannot have a label or field selector: the watch cache filters"
+
+	// initialEventsRefused is the message of a watch that asks for initial events.
 	initialEventsRefused = "a watch of the storage sends no initial events: list, then watch from the " +
 		"resourceVersion of the list"
 )
 
-// watcher sends the events of one watch to its client, in the order of their revisions. The Watcher of the store
-// pushes the writes to it. It ends with Expired at each error of the driver, and at a gap in the revisions. It ends
-// with an ERROR event of its own when an object does not decode.
+// watcher sends the events of one watch to its client, in the order of their revisions.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/watcher.go: watchChan
 type watcher struct {
-	store     *Store
-	key       string
+	// store is the store of the watch.
+	store *Store
+
+	// key is the key of the watch, or its prefix for a recursive watch.
+	key string
+
+	// recursive tells that the watch sends the events of each key with the prefix key.
 	recursive bool
 
-	ctx    context.Context
+	// ctx ends when the watch stops.
+	ctx context.Context
+
+	// cancel stops the watch.
 	cancel context.CancelFunc
+
+	// result is the channel of the events to the client.
 	result chan watch.Event
 }
 
-// Watch implements storage.Interface for the reflector of the watch cache: it sends each event after the
-// resourceVersion, in order. A DELETED event has the last state of the object, with the revision of the delete. The
-// watch refuses a label or field selector, and initial events: the cache serves them to the clients. It sends no
-// bookmark. A resourceVersion after the current revision gets TooLargeResourceVersion. Each error of the driver ends
-// the watch with Expired, so the cache lists again.
+// Watch implements storage.Interface for the reflector of the watch cache: each event after the resourceVersion.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/watcher.go: watcher.Watch
 func (s *Store) Watch(ctx context.Context, key string, opts storage.ListOptions) (watch.Interface, error) {
-	// A watch with an ended context closes at once, as a watch of etcd3 does.
 	select {
 	case <-ctx.Done():
 		return watch.NewEmptyWatch(), nil
@@ -92,14 +98,12 @@ func (s *Store) Watch(ctx context.Context, key string, opts storage.ListOptions)
 		return nil, errors.New("the storage is closed")
 	}
 
-	// The store cannot tell when the watch has caught up, so it tells priority and fairness at once, as etcd3 does.
 	utilflowcontrol.WatchInitialized(ctx)
 
 	return w, nil
 }
 
-// refused returns the error BadRequest for a watch that the store does not serve. That is a watch with a selector,
-// or a watch that asks for initial events with sendInitialEvents or the resourceVersion 0.
+// refused returns BadRequest for a watch with a selector, or with initial events from sendInitialEvents or from 0.
 func refused(revision uint64, opts storage.ListOptions) error {
 	switch {
 	case !opts.Predicate.Empty():
@@ -111,9 +115,7 @@ func refused(revision uint64, opts storage.ListOptions) error {
 	}
 }
 
-// ended returns the result of a watch whose start failed with err. When the context of the watch ended, the watch is
-// not an error. It closes at once, as a watch of etcd3 with an ended context does. A driver that reads a database can
-// fail with the error of the context.
+// ended returns the result of a watch whose start failed with err: an empty watch when ctx ended, else err.
 func ended(ctx context.Context, err error) (watch.Interface, error) {
 	select {
 	case <-ctx.Done():
@@ -133,10 +135,7 @@ func (w *watcher) ResultChan() <-chan watch.Event {
 	return w.result
 }
 
-// run sends the writes after the revision after until the watch stops or fails. The revisions must come one after
-// the other: a gap tells that the watch lost a write, so the watch ends with Expired. The watch never ends with no
-// error while it runs, so the reflector of the watch cache always lists again. run closes the result channel at the
-// end.
+// run sends the writes after the revision after, and ends with Expired at an error or a gap, unless the watch stopped.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/watcher.go: watchChan.startWatching
 func (w *watcher) run(after int64, startErr error) {
 	defer close(w.result)
@@ -173,7 +172,6 @@ func (w *watcher) run(after int64, startErr error) {
 			continue
 		}
 
-		// The events received metric of k8s.io/apiserver, as the etcd3 watcher records it.
 		etcd3metrics.RecordEtcdEvent(w.store.groupResource)
 
 		obj, err := w.decode(e.Value, e.Revision)
@@ -194,8 +192,7 @@ func (w *watcher) run(after int64, startErr error) {
 	}
 }
 
-// remember keeps the version of the key of an event. Then a write with a suggestion of that version needs no read of
-// the driver.
+// remember keeps the version of the key of an event, so that a write with that version needs no read of the driver.
 func (w *watcher) remember(e Event) {
 	if e.Type == watch.Deleted {
 		w.store.versions.forget(e.Key, e.Revision)
@@ -250,8 +247,7 @@ func (w *watcher) sendError(err error) {
 	w.send(watch.Event{Type: watch.Error, Object: &status})
 }
 
-// expired returns the error Expired (410) for an error of the driver, so that the reflector of the watch cache lists
-// again.
+// expired returns the error Expired (410) for an error of the driver, so that the watch cache lists again.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/errors.go: interpretWatchError
 func expired(err error) error {
 	if errors.Is(err, ErrTooOld) {

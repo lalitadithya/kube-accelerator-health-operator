@@ -26,8 +26,6 @@ import (
 )
 
 var _ = Describe("The deletion of the Incident", func() {
-	// The TTL controller deletes a resolved and released Incident, and each Incident at the TTL, whatever its status.
-	// The deletion removes the conditions in each case, also an open one.
 	DescribeTable("removes the conditions of the controller from the Node, and then removes its finalizer",
 		func(ctx SpecContext, entries func(string) []v1alpha1.IncidentEntry) {
 			name := uniqueName("undo")
@@ -63,7 +61,6 @@ var _ = Describe("The deletion of the Incident", func() {
 		}),
 	)
 
-	// Rule 1 of the TTL controller. The conditions went with the Node.
 	It("removes the finalizer at once when the Node is gone, and sends no request to the Node", func(ctx SpecContext) {
 		name := uniqueName("node-gone")
 		node := createNode(ctx, name)
@@ -80,8 +77,6 @@ var _ = Describe("The deletion of the Incident", func() {
 		Expect(counted.nodes.Load()).To(BeEquivalentTo(1))
 	})
 
-	// Rule 2 of the TTL controller. Only the TTL controller compares the UID of the Node with the Incident. Thus a new
-	// Node with the name gets the conditions of the Incident until the deletion, and the deletion removes them.
 	It("applies the conditions to a new Node with the name, and removes them at the deletion of the Incident",
 		func(ctx SpecContext) {
 			name := uniqueName("node-replaced")
@@ -105,8 +100,6 @@ var _ = Describe("The deletion of the Incident", func() {
 			Expect(counted.nodes.Load()).To(BeEquivalentTo(3))
 		})
 
-	// The cache can lag the first write to the Node. A read from the API server confirms that the Node has no condition
-	// of the controller before the finalizer goes. Else the conditions would stay on the Node with no Incident.
 	It("keeps the finalizer while the cache lags the first write to the Node", func(ctx SpecContext) {
 		name := uniqueName("lagging")
 		node := createNode(ctx, name)
@@ -131,8 +124,6 @@ var _ = Describe("The deletion of the Incident", func() {
 		Expect(typesOf(ctx, name)).To(ConsistOf(corev1.NodeReady))
 	})
 
-	// A condition with a type of the controller can have another owner too, such as another writer that applies the
-	// same values. The apply removes only what the controller owns. The finalizer must still go.
 	It("removes its finalizer when another field manager also owns a condition of the Incident", func(ctx SpecContext) {
 		name := uniqueName("co-owned")
 		node := createNode(ctx, name)
@@ -159,8 +150,6 @@ var _ = Describe("The deletion of the Incident", func() {
 
 var _ = Describe("The preconditions of a pass", func() {
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestK8sConnector_WithEnvtest_NodeNotFound
-	// NVSentinel returns the error of the write. The incident service writes no Incident for a Node that does not exist,
-	// and the watch queues the Incident of a new Node.
 	It("skips an Incident whose Node does not exist, and writes nothing", func(ctx SpecContext) {
 		name := uniqueName("no-node")
 		createIncident(ctx, name, "", nodeFailure(name))
@@ -172,7 +161,6 @@ var _ = Describe("The preconditions of a pass", func() {
 		Expect(getIncident(ctx, name).Finalizers).To(BeEmpty())
 	})
 
-	// Only the TTL controller compares the UID of the Node with the Incident. It then deletes the Incident.
 	It("applies the conditions of an Incident of an earlier Node to the Node with the name", func(ctx SpecContext) {
 		name := uniqueName("earlier")
 		earlier := createNode(ctx, name)
@@ -185,7 +173,6 @@ var _ = Describe("The preconditions of a pass", func() {
 		Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)).NotTo(BeNil())
 	})
 
-	// An Incident that another writer created has no UID: the controller cannot tell, and applies.
 	It("applies the conditions of an Incident with no node UID", func(ctx SpecContext) {
 		name := uniqueName("no-uid")
 		createNode(ctx, name)
@@ -196,7 +183,6 @@ var _ = Describe("The preconditions of a pass", func() {
 		Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)).NotTo(BeNil())
 	})
 
-	// With no failure and no condition on the Node, the Incident needs no finalizer.
 	It("removes the finalizer of a live Incident with no failure, after the removal of its conditions",
 		func(ctx SpecContext) {
 			name := uniqueName("no-failure")
@@ -256,7 +242,6 @@ var _ = Describe("The cache and the watch of the Nodes", func() {
 		}))
 	})
 
-	// The transform keeps no managed fields of another object, such as the metadata of a Node.
 	It("removes the managed fields of the metadata of a Node", func() {
 		metadata := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: "node-1", UID: "uid-1",
 			ManagedFields: []metav1.ManagedFieldsEntry{{Manager: kubeletManager}}}}
@@ -267,7 +252,6 @@ var _ = Describe("The cache and the watch of the Nodes", func() {
 			UID: "uid-1"}}))
 	})
 
-	// nodeOf returns node-1 with the UID, the conditions and the field managers of the status.
 	nodeOf := func(uid string, conditions []corev1.NodeCondition, managers ...string) *corev1.Node {
 		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-1", UID: types.UID(uid)},
 			Status: corev1.NodeStatus{Conditions: conditions}}
@@ -326,13 +310,11 @@ var _ = Describe("The cache and the watch of the Nodes", func() {
 				ObjectNew: nodeOf("uid-1", []corev1.NodeCondition{ready, failed}, "someone")}, q)
 		}, true),
 		// NVSentinel: node-drainer/pkg/reconciler/nodestore_loop_test.go: TestNodeChangeQueuesPass_NodeChanges_QueueOnlyANewUIDOrNewFaults/the Node is created again
-		// The new Node has no condition of the controller, so the pass applies the conditions again.
 		Entry("the Node is created again with the same name", func(q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
 			queueChangedNode(context.Background(), event.UpdateEvent{
 				ObjectOld: nodeOf("uid-1", []corev1.NodeCondition{ready, failed}, Name),
 				ObjectNew: nodeOf("uid-2", []corev1.NodeCondition{ready})}, q)
 		}, true),
-		// Only the TTL controller compares the UID of the Node.
 		Entry("only the UID changes", func(q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
 			queueChangedNode(context.Background(), event.UpdateEvent{
 				ObjectOld: nodeOf("uid-1", []corev1.NodeCondition{ready}),
@@ -363,8 +345,6 @@ var _ = Describe("The cache and the watch of the Nodes", func() {
 })
 
 var _ = Describe("The node condition controller in a manager", func() {
-	// The manager runs with the cache of the controller, as a user with only the rules of the ClusterRole of the
-	// controller in the chart. The watch of the Nodes queues the Incident after a change of a condition: no poll finds it.
 	It("applies, repairs and removes the conditions with the rules of the chart", func(ctx SpecContext) {
 		name := uniqueName("manager")
 		node := createNode(ctx, name)
@@ -396,8 +376,6 @@ var _ = Describe("The node condition controller in a manager", func() {
 })
 
 var _ = Describe("The node condition controller with the TTL controller", func() {
-	// Each controller runs in a pod of its own, with its own manager. The finalizer of this controller must not keep an
-	// Incident that the TTL controller deletes.
 	It("lets the TTL controller delete the Incident of a deleted Node and of a released node", func(ctx SpecContext) {
 		deleted, released := uniqueName("ttl-deleted"), uniqueName("ttl-released")
 		for _, name := range []string{deleted, released} {
@@ -416,8 +394,6 @@ var _ = Describe("The node condition controller with the TTL controller", func()
 		deleteNode(ctx, deleted)
 		Eventually(func() bool { return gone(ctx, deleted) }).Should(BeTrue())
 
-		// The quarantine stage records its condition for the generation of the resolution: rule 3 of the TTL controller
-		// reads it.
 		setFailures(ctx, released, resolvedEntry(v1alpha1.IncidentTypeNodeFailed))
 		incident := getIncident(ctx, released)
 		_, err := stage.Record(ctx, env.Client, incident, "quarantine", &v1alpha1.IncidentStatus{},
@@ -431,10 +407,13 @@ var _ = Describe("The node condition controller with the TTL controller", func()
 
 // splitReader reads the Incidents with incidents, and the Nodes with nodes.
 type splitReader struct {
+	// incidents reads the Incidents.
 	incidents client.Reader
-	nodes     client.Reader
+	// nodes reads the Nodes.
+	nodes client.Reader
 }
 
+// Get reads a Node with nodes, and any other object with incidents.
 func (r splitReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 	if _, ok := obj.(*corev1.Node); ok {
 		return r.nodes.Get(ctx, key, obj, opts...)
@@ -443,12 +422,12 @@ func (r splitReader) Get(ctx context.Context, key client.ObjectKey, obj client.O
 	return r.incidents.Get(ctx, key, obj, opts...)
 }
 
+// List lists the objects with incidents.
 func (r splitReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
 	return r.incidents.List(ctx, list, opts...)
 }
 
-// chartRules are the rules of the ClusterRole of the node condition controller in the chart, for the Incidents and the
-// Nodes. The ClusterRole of the chart must keep these rules, and needs no other.
+// chartRules are the rules of the ClusterRole of the controller in the chart, which needs no other rule.
 var chartRules = []rbacv1.PolicyRule{
 	{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"incidents"},
 		Verbs: []string{"get", "list", "watch", "patch"}},
@@ -456,8 +435,7 @@ var chartRules = []rbacv1.PolicyRule{
 	{APIGroups: []string{""}, Resources: []string{"nodes/status"}, Verbs: []string{"patch"}},
 }
 
-// configWithChartRules returns the configuration of a client of a user that has only chartRules. The user of envtest
-// impersonates the user.
+// configWithChartRules returns a config of a user with only chartRules, after the authorizer allows the rules.
 func configWithChartRules(ctx context.Context) *rest.Config {
 	GinkgoHelper()
 
@@ -476,7 +454,6 @@ func configWithChartRules(ctx context.Context) *rest.Config {
 		})
 	}
 
-	// The authorizer reads the roles from a cache. The spec waits until it allows the patch of the status of a Node.
 	Eventually(func(g Gomega) {
 		review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
 			User: user, ResourceAttributes: &authorizationv1.ResourceAttributes{
@@ -493,8 +470,7 @@ func configWithChartRules(ctx context.Context) *rest.Config {
 	return cfg
 }
 
-// startManager runs the controller in a manager with cfg and the cache options of the controller, and stops it after
-// the spec.
+// startManager runs the controller in a manager with cfg and the cache options of the controller, until the spec ends.
 func startManager(cfg *rest.Config) {
 	GinkgoHelper()
 

@@ -29,21 +29,8 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: |-
-          ValidationRequest runs validation tests on nodes and node groups, and
-          records their outcome. The core creates one when a lifecycle rule triggers,
-          or to revalidate a node before it returns to service. A cluster admin can
-          also create one. Nobody can change the spec of a request.
-
-          The core runs each test on its targets in test groups. A test group is one
-          run of a test on a batch of nodes, or on the nodes of a node group. When
-          the test names a plugin, the plugin prepares the environment of each group,
-          and sets the conditions of the group. With fault localization, the core
-          divides a node group that fails into sub-groups. It runs the test on them
-          until it finds the node or the group at fault.
-
-          It adds node groups, fault localization, and the outcome of each target from
-          the design document.
+        description: ValidationRequest runs validation tests on nodes and node groups,
+          and records their outcome.
         properties:
           apiVersion:
             description: |-
@@ -66,32 +53,24 @@ spec:
             description: Spec is the tests and their targets.
             properties:
               localizeBy:
-                description: |-
-                  LocalizeBy are the node label keys that divide a node group into
-                  sub-groups, one key for each level of nested groups. With no key, the
-                  core divides a group in halves. A plugin can also divide the groups of
-                  its kind.
+                description: LocalizeBy are the node label keys that divide a node
+                  group into sub-groups, one key for each level.
                 items:
                   type: string
                 maxItems: 8
                 type: array
                 x-kubernetes-list-type: atomic
               localizeFaults:
-                description: |-
-                  LocalizeFaults is true when the core looks for the node or the
-                  sub-group at fault in a node group that fails a test.
+                description: LocalizeFaults is true when the core looks for the node
+                  or the sub-group at fault in a failed node group.
                 type: boolean
               priorityClassName:
-                description: |-
-                  PriorityClassName is the PriorityClass of the test pods. The core sets
-                  a low one for periodic runs, so that workloads can preempt the tests. A
-                  plugin that runs its own workloads applies it too.
+                description: PriorityClassName is the PriorityClass of the test pods.
                 maxLength: 253
                 type: string
               publishIncident:
-                description: |-
-                  PublishIncident is true when the core reports a target that fails a
-                  test as an incident, so that the target enters the pipeline.
+                description: PublishIncident is true when the core reports a target
+                  that fails a test as an incident.
                 type: boolean
               targets:
                 description: Targets are the nodes and the node groups to test.
@@ -103,19 +82,16 @@ spec:
                       maxLength: 253
                       type: string
                     selector:
-                      description: |-
-                        Selector selects a node group: the kind NodeGroup, and the label of its
-                        nodes, such as `example.com/rack=rack-10`.
+                      description: 'Selector selects a node group: the kind NodeGroup,
+                        and the label of its nodes, such as `rack=rack-10`.'
                       properties:
                         kind:
-                          description: |-
-                            Kind is the kind of the entity: a device kind such as GPU, Node, or
-                            NodeGroup.
+                          description: 'Kind is the kind of the entity: a device kind
+                            such as GPU, Node, or NodeGroup.'
                           type: string
                         match:
-                          description: |-
-                            Match identifies the entity of its kind. It is the ID of a device, the
-                            name of a node, or the label of a node group, such as `rack=rack-10`.
+                          description: 'Match identifies the entity: the ID of a device,
+                            the name of a node, or the label of a node group.'
                           type: string
                       required:
                       - kind
@@ -141,10 +117,7 @@ spec:
                 x-kubernetes-list-type: set
               trigger:
                 default: OnDemand
-                description: |-
-                  Trigger is what caused the request. It tells the plugins how to run the
-                  tests, for example with a low priority for a periodic run. The default
-                  is OnDemand.
+                description: Trigger is what caused the request.
                 enum:
                 - OnDemand
                 - NewNode
@@ -238,9 +211,8 @@ spec:
                 - Failed
                 type: string
               results:
-                description: |-
-                  Results are the outcome of each test on each target, and on the node or
-                  the sub-group at fault that the fault localization found.
+                description: Results are the outcome of each test on each target,
+                  and on each node or sub-group at fault.
                 items:
                   description: ValidationResult is the outcome of a test on a target.
                   properties:
@@ -253,9 +225,7 @@ spec:
                     metrics:
                       additionalProperties:
                         type: string
-                      description: |-
-                        Metrics are the measurements that the test reported, which `passIf`
-                        reads.
+                      description: Metrics are the measurements that the test reported.
                       maxProperties: 32
                       type: object
                     outcome:
@@ -291,9 +261,8 @@ spec:
                     type: array
                     x-kubernetes-list-type: atomic
                   tests:
-                    description: |-
-                      Tests are the tests that could not get the minimum number of nodes of a
-                      batch, with the batch failure policy Ignore.
+                    description: Tests are the tests that could not get the minimum
+                      number of nodes of a batch, with the policy Ignore.
                     items:
                       type: string
                     type: array
@@ -307,9 +276,8 @@ spec:
                 description: TestGroups are the runs of the tests, each on a group
                   of nodes.
                 items:
-                  description: |-
-                    TestGroupStatus is one run of tests on a group of nodes: a node, a batch of
-                    nodes, a node group, or a sub-group of it.
+                  description: 'TestGroupStatus is one run of tests on a group of
+                    nodes: a node, a batch, a node group, or a sub-group of it.'
                   properties:
                     attempts:
                       description: Attempts are the attempts of the run, the latest
@@ -339,9 +307,9 @@ spec:
                             - EnvironmentNotUsable
                             type: string
                           objectName:
-                            description: |-
-                              ObjectName is the name of the resource of the attempt: a Job, a Pod, or
-                              the custom resource of a test runner.
+                            description: 'ObjectName is the name of the resource of
+                              the attempt: a Job, a Pod, or the custom resource of
+                              a test runner.'
                             type: string
                           phase:
                             description: Phase is Pending, Running, Succeeded or Failed.
@@ -359,9 +327,8 @@ spec:
                       type: array
                       x-kubernetes-list-type: atomic
                     conditions:
-                      description: |-
-                        Conditions are EnvironmentReady and EnvironmentReleased, which the
-                        plugin of the tests sets.
+                      description: Conditions are EnvironmentReady and EnvironmentReleased,
+                        which the plugin of the tests sets.
                       items:
                         description: Condition contains details for one aspect of
                           the current state of this API Resource.
@@ -422,9 +389,8 @@ spec:
                       - type
                       x-kubernetes-list-type: map
                     name:
-                      description: |-
-                        Name identifies the group in the request, and names the resources of
-                        its attempts.
+                      description: Name identifies the group in the request, and names
+                        the resources of its attempts.
                       type: string
                     nodes:
                       description: Nodes are the nodes of the group.
@@ -433,10 +399,8 @@ spec:
                       type: array
                       x-kubernetes-list-type: atomic
                     patch:
-                      description: |-
-                        Patch is the strategic merge patch for the pods of the run, which the
-                        plugin sets with EnvironmentReady. It can set the node selection, the
-                        device requests and the environment variables of the pods.
+                      description: Patch is the strategic merge patch for the pods
+                        of the run, which the plugin sets with EnvironmentReady.
                       type: object
                       x-kubernetes-preserve-unknown-fields: true
                     phase:
@@ -448,14 +412,11 @@ spec:
                       - Failed
                       type: string
                     target:
-                      description: |-
-                        Target is the target of the request that the group tests: a node name,
-                        or the label of a node group.
+                      description: 'Target is the target of the request that the group
+                        tests: a node name, or the label of a node group.'
                       type: string
                     tests:
-                      description: |-
-                        Tests are the tests of the group. A plugin can run more than one test of
-                        a request in one run.
+                      description: Tests are the tests of the group.
                       items:
                         type: string
                       type: array

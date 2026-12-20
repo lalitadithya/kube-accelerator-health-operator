@@ -1,7 +1,5 @@
 {{- if .Values.tracing.enabled }}
-# The tracing configuration of the apiserver and of the controllers
-# (--tracing-config-file), in the format of the kube-apiserver. The
-# controllers start no trace, so they read only the endpoint.
+# The tracing configuration of the apiserver and the controllers (--tracing-config-file).
 apiVersion: v1
 kind: ConfigMap
 metadata:

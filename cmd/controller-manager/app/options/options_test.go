@@ -9,6 +9,8 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/spf13/pflag"
+
+	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/config"
 )
 
 // flagSet returns the flags of o in one flag set, as the command adds them.
@@ -22,8 +24,9 @@ func flagSet(o *Options) *pflag.FlagSet {
 	return fs
 }
 
-// lease is the flag of the namespace of the lease, which a pod sets, and the specs set outside a pod.
-const lease = "--leader-elect-resource-namespace=kube-accelerator-health-operator"
+// outsidePod are the flags of the namespaces that a pod gives, for the specs outside a pod.
+var outsidePod = []string{"--leader-elect-resource-namespace=kube-accelerator-health-operator",
+	"--service-account-namespace=kube-accelerator-health-operator", "--test-namespace=kube-accelerator-health-operator"}
 
 // parse returns the options of the controller-manager after the flags in args, completed.
 func parse(args ...string) CompletedOptions {
@@ -38,167 +41,169 @@ func parse(args ...string) CompletedOptions {
 	return completed
 }
 
-// chartFlags returns the flags of the chart for the controller, with the flags of the controller.
-func chartFlags(controller string, own ...string) []string {
-	return append([]string{"--controller=" + controller, "--metrics-bind-address=:8443",
-		"--health-probe-bind-address=:8081", lease, "--v=2", "--logging-format=json", "--concurrent-reconciles=1"},
-		own...)
+// chartFlags returns the flags of the Deployment of the chart, with more.
+func chartFlags(more ...string) []string {
+	return append(append([]string{"--controllers=*", "--metrics-bind-address=:8443",
+		"--health-probe-bind-address=:8081", "--v=2", "--logging-format=json", "--kube-api-qps=20",
+		"--kube-api-burst=40", "--quarantine-qps=300", "--quarantine-burst=600", "--drainer-qps=500",
+		"--drainer-burst=1000", "--drainer-concurrent-reconciles=1", "--device-config=/etc/devices/devices.json",
+		"--incident-ttl=336h"}, outsidePod...), more...)
+}
+
+// applied returns the configuration of the controllers of the options.
+func applied(o CompletedOptions) config.ControllerManagerConfiguration {
+	GinkgoHelper()
+
+	var cfg config.ControllerManagerConfiguration
+	Expect(o.ApplyTo(&cfg)).To(Succeed())
+
+	return cfg
 }
 
 var _ = Describe("The options of the controller-manager", func() {
-	It("have the shared defaults of each controller, and name the lease after the controller", func() {
-		o := NewOptions()
+	It("run each controller with one lease, and give each client its own rate limit by default", func() {
+		o := parse(outsidePod...)
+		Expect(o.Validate()).To(BeEmpty())
+		Expect(o.EnabledControllers()).To(Equal(ControllerNames))
+		Expect(o.LeaderElection.ResourceName).To(Equal("controller-manager"))
+		Expect(o.LeaderElection.LeaderElect).To(BeTrue())
+		Expect(o.LeaderElection.ResourceLock).To(Equal("leases"))
+		Expect(o.UseServiceAccountCredentials).To(BeTrue())
 		Expect(o.KubeAPIQPS).To(BeEquivalentTo(20))
-		Expect(o.KubeAPIBurst).To(Equal(30))
+		Expect(o.KubeAPIBurst).To(Equal(40))
 		Expect(o.MetricsBindAddress).To(Equal(":8443"))
 		Expect(o.MetricsSecure).To(BeTrue())
 		Expect(o.HealthProbeBindAddress).To(Equal(":8081"))
 		Expect(o.IncidentsFromAPIServer).To(BeFalse())
-		Expect(o.ConcurrentReconciles).To(Equal(1))
-		Expect(o.LeaderElection.LeaderElect).To(BeTrue())
-		Expect(o.LeaderElection.ResourceLock).To(Equal("leases"))
 
-		for _, name := range ControllerNames {
-			completed := parse("--controller="+name, lease)
-			Expect(completed.LeaderElection.ResourceName).To(Equal(name))
-		}
+		cfg := applied(o)
+		Expect(cfg.Quarantine.Client).To(Equal(config.ClientConfiguration{QPS: 300, Burst: 600}))
+		Expect(cfg.Drainer.Client).To(Equal(config.ClientConfiguration{QPS: 500, Burst: 1000}))
+		Expect(cfg.Remediation.Client).To(Equal(config.ClientConfiguration{QPS: 500, Burst: 1000}))
+		Expect(cfg.Revalidation.Client).To(Equal(config.ClientConfiguration{QPS: 500, Burst: 1000}))
+		Expect(cfg.Lifecycle.Client).To(Equal(config.ClientConfiguration{QPS: 700, Burst: 1400}))
+		Expect(cfg.TTL.Client).To(Equal(config.ClientConfiguration{QPS: 200, Burst: 400}))
+		Expect(cfg.NodeConditions.Client).To(Equal(config.ClientConfiguration{QPS: 200, Burst: 400}))
+		Expect(cfg.Drainer.ConcurrentReconciles).To(Equal(1))
+		Expect(cfg.TTL.IncidentTTL).To(Equal(14 * 24 * time.Hour))
 
-		Expect(parse("--controller=ttl", lease, "--leader-elect-resource-name=other").LeaderElection.ResourceName).
+		Expect(parse(append(outsidePod, "--leader-elect-resource-name=other")...).LeaderElection.ResourceName).
 			To(Equal("other"))
 	})
 
-	DescribeTable("refuse a process with no controller, with an unknown controller, or with more than one",
-		func(message string, args ...string) {
-			Expect(parse(append(args, lease)...).Validate()).To(ConsistOf(MatchError(ContainSubstring(message))))
+	DescribeTable("run the controllers of --controllers, as kube-controller-manager does",
+		func(controllers string, enabled ...string) {
+			o := parse(append(outsidePod, "--controllers="+controllers)...)
+			Expect(o.Validate()).To(BeEmpty())
+			Expect(o.EnabledControllers()).To(Equal(enabled))
 		},
-		Entry("no --controller", "--controller is required: one of drainer, lifecycle, nodeconditions, quarantine, "+
-			"remediation, revalidation, ttl"),
-		Entry("an unknown name", `--controller "scheduler" is not a controller`, "--controller=scheduler"),
-		Entry("two names in one flag", "--controller takes exactly one controller, got 2: quarantine, drainer",
-			"--controller=quarantine,drainer"),
-		Entry("the flag twice", "--controller takes exactly one controller, got 2: ttl, nodeconditions",
-			"--controller=ttl", "--controller=nodeconditions"),
+		Entry("one controller", "ttl", TTL),
+		Entry("two controllers", "nodeconditions,quarantine", Quarantine, NodeConditions),
+		Entry("each controller but one", "*,-ttl", Quarantine, Drainer, Remediation, Revalidation, Lifecycle,
+			NodeConditions),
+		Entry("a name before its removal", "ttl,-ttl,*", Quarantine, Drainer, Remediation, Revalidation, Lifecycle,
+			TTL, NodeConditions),
 	)
 
-	It("accept the flags of the chart of each controller", func() {
+	DescribeTable("refuse --controllers with an unknown controller, or with no controller",
+		func(controllers, message string) {
+			Expect(parse(append(outsidePod, "--controllers="+controllers)...).Validate()).To(ConsistOf(
+				MatchError(ContainSubstring(message))))
+		},
+		Entry("an unknown name", "ttl,scheduler", `--controllers: "scheduler" is not a controller`),
+		Entry("an unknown name to turn off", "*,-scheduler", `--controllers: "scheduler" is not a controller`),
+		Entry("only a removal", "-ttl", `--controllers "-ttl" runs no controller`),
+	)
+
+	It("accept the flags of the chart", func() {
+		Expect(parse(chartFlags()...).Validate()).To(BeEmpty())
+		Expect(parse(chartFlags("--incidents-from-apiserver")...).Validate()).To(BeEmpty())
+	})
+
+	It("give each controller its own flag set, with its QPS, its burst and its own flags", func() {
+		fss := NewOptions().Flags()
+
 		own := map[string][]string{
-			Drainer:   {"--device-config=/etc/drainer/devices.json"},
-			Lifecycle: {"--test-namespace=kube-accelerator-health-operator"},
-			TTL:       {"--incident-ttl=336h"},
+			Quarantine:     {},
+			Drainer:        {"drainer-concurrent-reconciles", "device-config"},
+			Remediation:    {"remediation-concurrent-reconciles"},
+			Revalidation:   {"revalidation-concurrent-reconciles"},
+			Lifecycle:      {"test-namespace"},
+			TTL:            {"ttl-concurrent-reconciles", "incident-ttl"},
+			NodeConditions: {"nodeconditions-concurrent-reconciles"},
 		}
 
 		for _, name := range ControllerNames {
-			Expect(parse(chartFlags(name, own[name]...)...).Validate()).To(BeEmpty(), name)
-			Expect(parse(chartFlags(name, append(own[name], "--incidents-from-apiserver")...)...).Validate()).
-				To(BeEmpty(), name)
+			fs := fss.FlagSet(name + " controller")
+
+			for _, flag := range append([]string{name + "-qps", name + "-burst"}, own[name]...) {
+				Expect(fs.Lookup(flag)).NotTo(BeNil(), "--%s in the flag set of %s", flag, name)
+			}
 		}
 	})
 
-	It("keep the flags and the defaults of the controllers that have their own", func() {
-		o := NewOptions()
-		Expect(o.Drainer.DeviceConfig).To(BeEmpty())
-		Expect(o.Lifecycle.TestNamespace).To(BeEmpty())
-		Expect(o.TTL.IncidentTTL).To(Equal(14 * 24 * time.Hour))
-
-		completed := parse(chartFlags(Drainer, "--device-config=/devices.json")...)
-		Expect(completed.Drainer.DeviceConfig).To(Equal("/devices.json"))
-
-		// Outside a pod, nothing sets the namespace of the tests.
-		Expect(parse(chartFlags(Lifecycle)...).Validate()).To(ConsistOf(MatchError(ContainSubstring(
-			"--test-namespace is required outside a pod"))))
-		Expect(parse(chartFlags(Lifecycle, "--test-namespace=Not_A_Namespace")...).Validate()).To(ConsistOf(
-			MatchError(ContainSubstring(`--test-namespace "Not_A_Namespace" is not a namespace name`))))
-
-		Expect(parse(chartFlags(TTL, "--incident-ttl=59s")...).Validate()).To(ConsistOf(MatchError(ContainSubstring(
-			"--incident-ttl must be at least 1m0s, got 59s"))))
+	It("apply the flags of each controller to its configuration", func() {
+		cfg := applied(parse(chartFlags("--quarantine-qps=50", "--quarantine-burst=60", "--ttl-concurrent-reconciles=4",
+			"--test-namespace=tests", "--nodeconditions-qps=7")...))
+		Expect(cfg.Quarantine.Client).To(Equal(config.ClientConfiguration{QPS: 50, Burst: 60}))
+		Expect(cfg.TTL.ConcurrentReconciles).To(Equal(4))
+		Expect(cfg.Lifecycle.TestNamespace).To(Equal("tests"))
+		Expect(cfg.NodeConditions.Client.QPS).To(BeEquivalentTo(7))
+		Expect(cfg.Drainer.DeviceConfig).To(Equal("/etc/devices/devices.json"))
 	})
 
-	// A wrong value of the chart stops the start, and does not run with no effect.
-	DescribeTable("refuse a flag of a controller that the process does not run",
-		func(controller, flag, message string) {
-			Expect(parse(chartFlags(controller, flag)...).Validate()).To(ConsistOf(MatchError(ContainSubstring(
-				message))))
+	DescribeTable("refuse a rate limit, a number of passes or a TTL out of range",
+		func(flag, message string) {
+			Expect(parse(chartFlags(flag)...).Validate()).To(ConsistOf(MatchError(ContainSubstring(message))))
 		},
-		Entry("the device kinds in the quarantine controller", Quarantine, "--device-config=/devices.json",
-			"--device-config is a flag of the controller drainer, which this process does not run"),
-		Entry("the namespace of the tests in the drainer", Drainer, "--test-namespace=tests",
-			"--test-namespace is a flag of the controller lifecycle, which this process does not run"),
-		Entry("the TTL in the node condition controller", NodeConditions, "--incident-ttl=1h",
-			"--incident-ttl is a flag of the controller ttl, which this process does not run"),
+		Entry("no QPS", "--quarantine-qps=0", "--quarantine-qps must be positive, got 0"),
+		Entry("no burst", "--lifecycle-burst=0", "--lifecycle-burst must be positive, got 0"),
+		Entry("no pass", "--remediation-concurrent-reconciles=0",
+			"--remediation-concurrent-reconciles must be at least 1, got 0"),
+		Entry("a short TTL", "--incident-ttl=59s", "--incident-ttl must be at least 1m0s, got 59s"),
+		Entry("a test namespace that is not a name", "--test-namespace=Not_A_Namespace",
+			`--test-namespace "Not_A_Namespace" is not a namespace name`),
 	)
 
-	It("take the number of the concurrent passes of each controller, and refuse a number below one", func() {
-		own := map[string][]string{Lifecycle: {"--test-namespace=kube-accelerator-health-operator"}}
-
-		for _, name := range ControllerNames {
-			Expect(parse(chartFlags(name, own[name]...)...).ConcurrentReconciles).To(Equal(1), name)
-
-			for _, n := range []string{"0", "-1"} {
-				Expect(parse(chartFlags(name, append(own[name], "--concurrent-reconciles="+n)...)...).Validate()).
-					To(ConsistOf(MatchError(ContainSubstring("--concurrent-reconciles must be at least 1, got "+n))),
-						name)
-			}
-
-			if name == Quarantine || name == Lifecycle {
-				continue
-			}
-
-			completed := parse(chartFlags(name, append(own[name], "--concurrent-reconciles=8")...)...)
-			Expect(completed.Validate()).To(BeEmpty(), name)
-			Expect(completed.ConcurrentReconciles).To(Equal(8), name)
-		}
+	It("need the namespaces of a pod outside a pod, only for the parts that run", func() {
+		Expect(parse().Validate()).To(ConsistOf(
+			MatchError(ContainSubstring("--service-account-namespace is required outside a pod")),
+			MatchError(ContainSubstring("--test-namespace is required outside a pod")),
+			MatchError(ContainSubstring("--leader-elect-resource-namespace is required outside a pod"))))
+		Expect(parse("--controllers=ttl", "--leader-elect=false", "--use-service-account-credentials=false").
+			Validate()).To(BeEmpty())
 	})
 
-	// The circuit breaker of the quarantine checks, cordons and records in separate calls, and the gang reconciler of
-	// the lifecycle controller works on single pods.
-	DescribeTable("refuse more than one concurrent pass for the controllers whose passes are not safe at the same time",
-		func(controller, message string, own ...string) {
-			Expect(parse(chartFlags(controller, append(own, "--concurrent-reconciles=2")...)...).Validate()).
-				To(ConsistOf(MatchError(ContainSubstring(message))))
-		},
-		Entry("the quarantine controller", Quarantine,
-			"--concurrent-reconciles must be 1 for the quarantine controller, got 2: its circuit breaker"),
-		Entry("the lifecycle controller", Lifecycle,
-			"--concurrent-reconciles must be 1 for the lifecycle controller, got 2: its gang reconciler",
-			"--test-namespace=kube-accelerator-health-operator"),
-	)
-
-	// The apiserver serves the preflight webhook. The lifecycle controller opens no webhook port.
 	It("read the file of --tracing-config-file when they complete, and refuse a file that they cannot read",
 		func() {
-			Expect(parse("--controller=quarantine", lease).Tracing).To(BeNil())
+			Expect(parse(outsidePod...).Tracing).To(BeNil())
 
 			path := filepath.Join(GinkgoT().TempDir(), "tracing.yaml")
 			Expect(os.WriteFile(path, []byte("apiVersion: apiserver.config.k8s.io/v1\nkind: TracingConfiguration\n"+
 				"endpoint: collector:4317\n"), 0o600)).To(Succeed())
-			Expect(parse("--controller=quarantine", lease, "--tracing-config-file="+path).Tracing).To(
+			Expect(parse(append(outsidePod, "--tracing-config-file="+path)...).Tracing).To(
 				HaveField("Endpoint", HaveValue(Equal("collector:4317"))))
 
 			o := NewOptions()
-			Expect(flagSet(o).Parse([]string{"--controller=quarantine", lease,
-				"--tracing-config-file=" + path + ".missing"})).To(Succeed())
+			Expect(flagSet(o).Parse(append(outsidePod, "--tracing-config-file="+path+".missing"))).To(Succeed())
 
 			_, err := o.Complete(context.Background())
 			Expect(err).To(MatchError(ContainSubstring("failed to read the tracing configuration")))
 		})
 
-	It("have no flags of a webhook server", func() {
+	It("have no flags of a webhook server, and no flag of one controller for each process", func() {
 		for _, flag := range []string{"--webhook-bind-address=:9443", "--webhook-tls-cert-file=/tls.crt",
-			"--webhook-tls-private-key-file=/tls.key", "--webhook-tls-min-version=VersionTLS12"} {
-			Expect(flagSet(NewOptions()).Parse([]string{"--controller=lifecycle", flag})).To(MatchError(
-				ContainSubstring("unknown flag")), flag)
+			"--controller=ttl", "--concurrent-reconciles=2"} {
+			Expect(flagSet(NewOptions()).Parse([]string{flag})).To(MatchError(ContainSubstring("unknown flag")), flag)
 		}
 	})
 
-	It("reject the shared options out of range, as each controller did", func() {
-		Expect(parse("--controller=quarantine", lease, "--kube-api-qps=0", "--kube-api-burst=0",
-			"--metrics-bind-address=8080", "--leader-elect-resource-lock=configmaps").Validate()).To(ConsistOf(
+	It("reject the shared options out of range", func() {
+		Expect(parse(append(outsidePod, "--kube-api-qps=0", "--kube-api-burst=0", "--metrics-bind-address=8080",
+			"--leader-elect-resource-lock=configmaps")...).Validate()).To(ConsistOf(
 			MatchError(ContainSubstring("--kube-api-qps must be positive")),
 			MatchError(ContainSubstring("--kube-api-burst must be positive")),
 			MatchError(ContainSubstring("--metrics-bind-address must be host:port or 0")),
 			MatchError(ContainSubstring("--leader-elect-resource-lock must be leases"))))
-		Expect(parse("--controller=quarantine").Validate()).To(ConsistOf(MatchError(ContainSubstring(
-			"--leader-elect-resource-namespace is required outside a pod"))))
-		Expect(parse("--controller=quarantine", "--leader-elect=false").Validate()).To(BeEmpty())
 	})
 })

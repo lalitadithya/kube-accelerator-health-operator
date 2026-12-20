@@ -1,0 +1,632 @@
+{{- $credentials := .Values.controllerManager.useServiceAccountCredentials }}
+# The rights of the manager: the shared informers, the leader election, and the tokens of the controllers.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-controller-manager
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      {{- include "kube-accelerator-health-operator.incidentGroups" . | nindent 6 }}
+    resources:
+      - incidents
+    verbs:
+      - list
+      - watch
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - remediationrequests
+      - validationrequests
+    verbs:
+      - list
+      - watch
+  - apiGroups:
+      - ""
+    resources:
+      - nodes
+      - pods
+    verbs:
+      - list
+      - watch
+  {{- if .Values.podDeviceMapper.enabled }}
+  - apiGroups:
+      - resource.k8s.io
+    resources:
+      - resourceclaims
+    verbs:
+      - list
+      - watch
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-controller-manager
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-controller-manager
+subjects:
+  - kind: ServiceAccount
+    name: controller-manager
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: controller-manager
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+rules:
+  # The lease of the leader election, and its events.
+  - apiGroups:
+      - coordination.k8s.io
+    resources:
+      - leases
+    verbs:
+      - create
+  - apiGroups:
+      - coordination.k8s.io
+    resources:
+      - leases
+    resourceNames:
+      - controller-manager
+    verbs:
+      - get
+      - update
+  - apiGroups:
+      - ""
+      - events.k8s.io
+    resources:
+      - events
+    verbs:
+      - create
+      - patch
+  {{- if $credentials }}
+  # The tokens of the ServiceAccounts of the controllers. The client builder reads a ServiceAccount first.
+  - apiGroups:
+      - ""
+    resources:
+      - serviceaccounts
+    resourceNames:
+      {{- range splitList " " (include "kube-accelerator-health-operator.controllers" .) }}
+      - {{ . }}-controller
+      {{- end }}
+    verbs:
+      - get
+  - apiGroups:
+      - ""
+    resources:
+      - serviceaccounts/token
+    resourceNames:
+      {{- range splitList " " (include "kube-accelerator-health-operator.controllers" .) }}
+      - {{ . }}-controller
+      {{- end }}
+    verbs:
+      - create
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: controller-manager
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: controller-manager
+subjects:
+  - kind: ServiceAccount
+    name: controller-manager
+    namespace: {{ .Release.Namespace }}
+---
+# The rights of the quarantine controller: the PipelinePolicies, the Incidents, and the quarantine of the Nodes.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-quarantine-controller
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      {{- include "kube-accelerator-health-operator.incidentGroups" . | nindent 6 }}
+    resources:
+      - incidents
+    verbs:
+      - get
+      - list
+      - watch
+      - patch
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - pipelinepolicies
+    verbs:
+      - list
+  - apiGroups:
+      {{- include "kube-accelerator-health-operator.incidentGroups" . | nindent 6 }}
+    resources:
+      - incidents/status
+    verbs:
+      - patch
+  - apiGroups:
+      - ""
+    resources:
+      - nodes
+    verbs:
+      - get
+      - list
+      - watch
+      - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-quarantine-controller
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-quarantine-controller
+subjects:
+  - kind: ServiceAccount
+    name: {{ ternary "quarantine-controller" "controller-manager" $credentials }}
+    namespace: {{ .Release.Namespace }}
+---
+# The rights of the drainer: the PipelinePolicies, the evictions of Pods, and the Incidents.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-drainer-controller
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      {{- include "kube-accelerator-health-operator.incidentGroups" . | nindent 6 }}
+    resources:
+      - incidents
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - pipelinepolicies
+    verbs:
+      - list
+  - apiGroups:
+      {{- include "kube-accelerator-health-operator.incidentGroups" . | nindent 6 }}
+    resources:
+      - incidents/status
+    verbs:
+      - patch
+  - apiGroups:
+      - ""
+    resources:
+      - nodes
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - get
+      - list
+      - watch
+      - delete
+  - apiGroups:
+      - ""
+    resources:
+      - pods/eviction
+    verbs:
+      - create
+  - apiGroups:
+      - resource.k8s.io
+    resources:
+      - resourceclaims
+    verbs:
+      - get
+      - list
+      - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-drainer-controller
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-drainer-controller
+subjects:
+  - kind: ServiceAccount
+    name: {{ ternary "drainer-controller" "controller-manager" $credentials }}
+    namespace: {{ .Release.Namespace }}
+---
+# The rights of the remediation controller: the PipelinePolicies, the Nodes, the RemediationRequests and the Incidents.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-remediation-controller
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      {{- include "kube-accelerator-health-operator.incidentGroups" . | nindent 6 }}
+    resources:
+      - incidents
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - pipelinepolicies
+    verbs:
+      - list
+  - apiGroups:
+      {{- include "kube-accelerator-health-operator.incidentGroups" . | nindent 6 }}
+    resources:
+      - incidents/status
+    verbs:
+      - patch
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - remediationrequests
+    verbs:
+      - get
+      - list
+      - watch
+      - create
+      - patch
+  - apiGroups:
+      - ""
+    resources:
+      - nodes
+    verbs:
+      - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-remediation-controller
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-remediation-controller
+subjects:
+  - kind: ServiceAccount
+    name: {{ ternary "remediation-controller" "controller-manager" $credentials }}
+    namespace: {{ .Release.Namespace }}
+---
+# The rights of the revalidation controller: the PipelinePolicies, the Nodes, the ValidationRequests and the Incidents.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-revalidation-controller
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      {{- include "kube-accelerator-health-operator.incidentGroups" . | nindent 6 }}
+    resources:
+      - incidents
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - pipelinepolicies
+    verbs:
+      - list
+  - apiGroups:
+      {{- include "kube-accelerator-health-operator.incidentGroups" . | nindent 6 }}
+    resources:
+      - incidents/status
+    verbs:
+      - patch
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - validationrequests
+    verbs:
+      - get
+      - list
+      - watch
+      - create
+      - patch
+  - apiGroups:
+      - ""
+    resources:
+      - nodes
+    verbs:
+      - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-revalidation-controller
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-revalidation-controller
+subjects:
+  - kind: ServiceAccount
+    name: {{ ternary "revalidation-controller" "controller-manager" $credentials }}
+    namespace: {{ .Release.Namespace }}
+---
+# The rights of the lifecycle controller: the ValidationTests, the ValidationRequests, the Nodes and the Pods.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-lifecycle-controller
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - validationrequests
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - validationrequests/status
+    verbs:
+      - patch
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - validationtests
+    verbs:
+      - list
+  - apiGroups:
+      - ""
+    resources:
+      - nodes
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - get
+      - list
+      - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-lifecycle-controller
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-lifecycle-controller
+subjects:
+  - kind: ServiceAccount
+    name: {{ ternary "lifecycle-controller" "controller-manager" $credentials }}
+    namespace: {{ .Release.Namespace }}
+---
+# The rights of the TTL controller: the deletion of the Incidents, and the Nodes.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-ttl-controller
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      {{- include "kube-accelerator-health-operator.incidentGroups" . | nindent 6 }}
+    resources:
+      - incidents
+    verbs:
+      - get
+      - list
+      - watch
+      - delete
+  - apiGroups:
+      - ""
+    resources:
+      - nodes
+    verbs:
+      - get
+      - list
+      - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-ttl-controller
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-ttl-controller
+subjects:
+  - kind: ServiceAccount
+    name: {{ ternary "ttl-controller" "controller-manager" $credentials }}
+    namespace: {{ .Release.Namespace }}
+---
+# The rights of the node condition controller: its finalizer on the Incidents, and its conditions on the Nodes.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-nodeconditions-controller
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      {{- include "kube-accelerator-health-operator.incidentGroups" . | nindent 6 }}
+    resources:
+      - incidents
+    verbs:
+      - get
+      - list
+      - watch
+      - patch
+  - apiGroups:
+      - ""
+    resources:
+      - nodes
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - ""
+    resources:
+      - nodes/status
+    verbs:
+      - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-nodeconditions-controller
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-nodeconditions-controller
+subjects:
+  - kind: ServiceAccount
+    name: {{ ternary "nodeconditions-controller" "controller-manager" $credentials }}
+    namespace: {{ .Release.Namespace }}
+---
+# The ConfigMaps of the circuit breakers of the quarantine controller: one for each breaker.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: quarantine-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - configmaps
+    verbs:
+      - get
+      - create
+      - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: quarantine-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: quarantine-controller
+subjects:
+  - kind: ServiceAccount
+    name: {{ ternary "quarantine-controller" "controller-manager" $credentials }}
+    namespace: {{ .Release.Namespace }}
+---
+# The Jobs and the Pods of the validation tests of the lifecycle controller, in the namespace of the release.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: lifecycle-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - batch
+    resources:
+      - jobs
+    verbs:
+      - get
+      - list
+      - watch
+      - create
+      - patch
+      - delete
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - create
+      - patch
+      - delete
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: lifecycle-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: lifecycle-controller
+subjects:
+  - kind: ServiceAccount
+    name: {{ ternary "lifecycle-controller" "controller-manager" $credentials }}
+    namespace: {{ .Release.Namespace }}
+---
+# The custom resources of the test runners: a ClusterRole with the label of the aggregation rule adds its rules.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-lifecycle-test-runners
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+aggregationRule:
+  clusterRoleSelectors:
+    - matchLabels:
+        accelerator-health.node.x-k8s.io/aggregate-to-lifecycle: "true"
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: lifecycle-test-runners
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-lifecycle-test-runners
+subjects:
+  - kind: ServiceAccount
+    name: {{ ternary "lifecycle-controller" "controller-manager" $credentials }}
+    namespace: {{ .Release.Namespace }}

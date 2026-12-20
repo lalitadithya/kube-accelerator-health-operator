@@ -23,11 +23,13 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
+// TestKubeClient runs the specs of the package on the API server of envtest.
 func TestKubeClient(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Kube Client Suite")
 }
 
+// env is the API server of the specs.
 var env *testenv.Environment
 
 var _ = BeforeSuite(func() {
@@ -43,6 +45,7 @@ var _ = AfterSuite(func() {
 	}
 })
 
+// nameCounter gives each object of the specs its own number.
 var nameCounter atomic.Int64
 
 // uniqueName returns a name for an object of one spec: the specs share the API server.
@@ -50,8 +53,7 @@ func uniqueName(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, nameCounter.Add(1))
 }
 
-// createNode creates a node with labels and annotations, and deletes it after the spec. It returns the node as the API
-// server serves it, as a cache of the node holds it.
+// createNode creates a node with labels and annotations for the spec, and returns the node that the API server serves.
 func createNode(ctx context.Context, labels, annotations map[string]string) *corev1.Node {
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
 		Name:        uniqueName("node"),
@@ -75,8 +77,7 @@ func liveNode(ctx context.Context, name string) *corev1.Node {
 	return node
 }
 
-// writeNode changes the node with a merge patch, as another writer does. It returns the node that the API server
-// stored.
+// writeNode changes the node with a merge patch, as another writer does, and returns the stored node.
 func writeNode(ctx context.Context, name, patch string) *corev1.Node {
 	node, err := env.Clientset.CoreV1().Nodes().Patch(ctx, name, types.MergePatchType, []byte(patch),
 		metav1.PatchOptions{})
@@ -87,22 +88,28 @@ func writeNode(ctx context.Context, name, patch string) *corev1.Node {
 
 // recordedRequest is one request of a clientset to the API server: its verb, its query, and its body.
 type recordedRequest struct {
-	verb  string
+	// verb is the HTTP method of the request, in lowercase.
+	verb string
+	// query is the query string of the URL of the request.
 	query string
-	body  string
+	// body is the body of the request.
+	body string
 }
 
-// requestRecorder records the requests of a clientset to the API server, in place of the actions of the fake clientset
-// of NVSentinel. It changes no request and no response. beforeGet, when set, runs before the recorder sends a read: it
-// plays another caller of the patcher in the meantime.
+// requestRecorder records the requests of a clientset to the API server, and changes no request and no response.
 type requestRecorder struct {
+	// next sends the requests to the API server.
 	next http.RoundTripper
 
-	mu        sync.Mutex
-	requests  []recordedRequest
+	// mu guards requests and beforeGet.
+	mu sync.Mutex
+	// requests are the recorded requests since the last reset.
+	requests []recordedRequest
+	// beforeGet, when set, runs before the recorder sends a read, as another caller of the patcher.
 	beforeGet func()
 }
 
+// RoundTrip records the request, and sends it to next.
 func (r *requestRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
 	request := recordedRequest{verb: strings.ToLower(req.Method), query: req.URL.RawQuery}
 
@@ -177,6 +184,7 @@ func (r *requestRecorder) queries() []string {
 	return queries
 }
 
+// reset drops the recorded requests.
 func (r *requestRecorder) reset() {
 	r.mu.Lock()
 	defer r.mu.Unlock()

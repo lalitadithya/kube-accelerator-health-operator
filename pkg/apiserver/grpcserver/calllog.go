@@ -1,8 +1,5 @@
 package grpcserver
 
-// This file is the log of the gRPC calls: one line for each call, also for a call that an interceptor refuses. The
-// line has the method, the caller, the gRPC code and the duration, and the trace ID of a sampled call.
-
 import (
 	"context"
 	"time"
@@ -15,8 +12,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
-// CallRecord is the data of one call that the log line of the call reads. The interceptors fill it while the call
-// runs.
+// CallRecord is the data of one call that the interceptors fill, for the log line of the call.
 type CallRecord struct {
 	// Caller is the username of the authenticated caller, or empty when the authentication did not end.
 	Caller string
@@ -30,18 +26,14 @@ func ContextWithCallRecord(ctx context.Context, record *CallRecord) context.Cont
 	return context.WithValue(ctx, callRecordKey{}, record)
 }
 
-// CallRecordFromContext returns the record of the call of ctx, or nil when ctx comes from no call of the server. The
-// authentication sets the caller in it.
+// CallRecordFromContext returns the record of the call of ctx, or nil when ctx comes from no call of the server.
 func CallRecordFromContext(ctx context.Context) *CallRecord {
 	record, _ := ctx.Value(callRecordKey{}).(*CallRecord)
 
 	return record
 }
 
-// logCalls is the first interceptor of the server. After the call, it writes one line at the verbosity 2. The line has
-// the method, the caller, the gRPC code and the duration, and the message of each code other than OK. A call that an
-// interceptor refuses also has its line. The logger of a sampled call has the trace ID and the span ID, also for the
-// logs of the handler.
+// logCalls is an interceptor that writes a line for each call, and puts the trace ID of a sampled call in its logger.
 func logCalls(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 	start := time.Now()
 	record := &CallRecord{}

@@ -17,8 +17,7 @@ import (
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 )
 
-// The GPUs of the real nodes: the simulated GPUs of the example DRA driver. The chart maps the device kind GPU to the
-// driver. Thus an incident of a GPU names the kind GPU and the UUID of the GPU.
+// The GPUs of the real nodes: the simulated GPUs of the example DRA driver.
 const (
 	// GPU is the device kind of a GPU in an incident.
 	GPU = "GPU"
@@ -36,8 +35,7 @@ const (
 	gpuClaim = "gpu"
 )
 
-// NewGPUIncident returns a builder of a critical failure of the GPU of the node, with a recovery ladder of one step:
-// [ComponentReset] on the GPU. The incident service records it as a DeviceFailed entry.
+// NewGPUIncident returns a builder of a critical failure of the GPU of the node, with one step: [ComponentReset].
 func NewGPUIncident(node, gpu string) *IncidentBuilder {
 	return NewIncident(node).WithDevice(GPU, gpu).WithLadder(Step(incidentv1.ScopeType_DEVICE, ComponentReset))
 }
@@ -52,10 +50,7 @@ func DeviceSelector(kind, id string) v1alpha1.EntitySelector {
 	return v1alpha1.EntitySelector{Kind: kind, Match: id}
 }
 
-// CreateGPUPods creates count pods on the real node, each with one GPU of the example DRA driver, and returns their
-// names. Each pod gets its own ResourceClaim, from a ResourceClaimTemplate that CreateGPUPods creates in the namespace.
-// The scheduler must allocate the claim of a pod. Thus a pod selects the node by its hostname label, and does not
-// bind with spec.nodeName. The pods replace busybox-pod-with-devices.yaml of NVSentinel.
+// CreateGPUPods creates count pods on the real node, each with a claim of one GPU, and returns their names.
 // NVSentinel: tests/helpers/kube.go: NewGPUPodSpec
 func (f *Framework) CreateGPUPods(ctx context.Context, namespace, node string, count int, opts PodOptions) []string {
 	ginkgo.GinkgoHelper()
@@ -89,8 +84,7 @@ func (f *Framework) CreateGPUPods(ctx context.Context, namespace, node string, c
 	return f.CreatePods(ctx, namespace, node, count, opts)
 }
 
-// PodGPU waits until the pod device mapper writes the GPU of the pod in the device annotation. It returns the UUID of
-// the GPU. The pod has one GPU of [Framework.CreateGPUPods].
+// PodGPU waits until the pod device mapper writes the GPU of the pod in its annotation, and returns its UUID.
 func (f *Framework) PodGPU(ctx context.Context, namespace, name string) string {
 	ginkgo.GinkgoHelper()
 

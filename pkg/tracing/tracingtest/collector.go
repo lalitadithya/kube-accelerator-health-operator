@@ -1,6 +1,3 @@
-// Package tracingtest is a collector of spans for the specs: an OTLP gRPC server in the process of the specs, which
-// keeps the spans that the processes under test export to it. A process sends its spans to it through the file of
-// --tracing-config-file, as it sends them to a real collector.
 package tracingtest
 
 import (
@@ -19,16 +16,16 @@ import (
 	"google.golang.org/grpc"
 )
 
-// ScheduleDelay is the value of OTEL_BSP_SCHEDULE_DELAY for the processes of the specs, in milliseconds: a process
-// exports its spans soon after they end.
+// ScheduleDelay is the value of OTEL_BSP_SCHEDULE_DELAY for the processes of the specs, in milliseconds.
 const ScheduleDelay = "50"
 
 // Span is a span that the collector received.
 type Span struct {
 	// Service is the service.name of the process of the span.
 	Service string
-	Name    string
-	// TraceID, SpanID and ParentSpanID are hexadecimal. ParentSpanID is empty for a root span.
+	// Name is the name of the span.
+	Name string
+	// TraceID, SpanID and ParentSpanID are hexadecimal, and ParentSpanID is empty for a root span.
 	TraceID, SpanID, ParentSpanID string
 	// Attributes holds each attribute of the span as a string.
 	Attributes map[string]string
@@ -44,10 +41,14 @@ type Span struct {
 type Collector struct {
 	collectortrace.UnimplementedTraceServiceServer
 
-	server   *grpc.Server
+	// server is the gRPC server of the collector.
+	server *grpc.Server
+	// listener is the listener of the server on the loopback address.
 	listener net.Listener
 
-	mu    sync.Mutex
+	// mu guards spans.
+	mu sync.Mutex
+	// spans are the spans that the collector received, in order.
 	spans []Span
 }
 
@@ -78,8 +79,7 @@ func (c *Collector) Endpoint() string {
 	return c.listener.Addr().String()
 }
 
-// WriteConfig writes a TracingConfiguration to a file in dir, and returns the path of the file. The configuration has
-// the endpoint of the collector and the rate per million.
+// WriteConfig writes a TracingConfiguration with the endpoint and the rate to a file in dir, and returns its path.
 func (c *Collector) WriteConfig(dir string, samplingRatePerMillion int32) (string, error) {
 	path := filepath.Join(dir, "tracing.yaml")
 	content := fmt.Sprintf("apiVersion: apiserver.config.k8s.io/v1\nkind: TracingConfiguration\n"+

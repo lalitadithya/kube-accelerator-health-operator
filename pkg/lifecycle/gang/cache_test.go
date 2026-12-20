@@ -51,8 +51,6 @@ func transformed(pod *corev1.Pod) *corev1.Pod {
 
 var _ = Describe("The Pod cache of the gang controller", func() {
 	// NVSentinel: preflight/pkg/controller/cache_test.go: TestTransformPodForCacheRetainsRequiredFields
-	// A deliberate difference: the scaffold has no gang discovery yet. So the cache drops the labels, the annotations,
-	// the phase and the deletion time that the gang discovery of NVSentinel reads.
 	It("keeps only the fields that the gang controller reads of a gang pod", func() {
 		deletionTime := metav1.NewTime(time.Now())
 		podGroup := "training"
@@ -136,7 +134,6 @@ var _ = Describe("The Pod cache of the gang controller", func() {
 	})
 
 	// NVSentinel: preflight/pkg/controller/gang_controller_test.go: TestGangController_Reconcile/pod not belonging to gang is skipped
-	// The predicate skips the pod, so no pass runs.
 	It("does not queue a pod that is not in a gang", func() {
 		p := podIPChangedPredicate()
 		Expect(p.Create(event.CreateEvent{Object: transformed(plainPod("regular-pod", "default", "10.0.0.2"))})).
@@ -148,8 +145,6 @@ var _ = Describe("The Pod cache of the gang controller", func() {
 	})
 
 	// NVSentinel: preflight/pkg/controller/cache_test.go: TestTransformPodForCache_InactiveNamespace_ReturnsStub
-	// A deliberate difference: the gang volume, which only the preflight webhook adds, decides which pods keep their
-	// gang fields, in place of the namespaces that enable preflight.
 	It("reduces a pod that is not in a gang to the identity that the informer needs", func() {
 		pod := &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{
@@ -177,8 +172,6 @@ var _ = Describe("The Pod cache of the gang controller", func() {
 	})
 
 	// NVSentinel: preflight/pkg/controller/cache_test.go: TestManagerCacheOptionsKeepsPodCacheClusterWide
-	// The lifecycle controller watches the pods of all namespaces with TransformPod (lifecycle.CacheOptions). The spec
-	// builds an informer cache with the same transform, and reads from it the pods of two namespaces.
 	It("keeps the gang pods of every namespace in a cluster-wide Pod cache", func(ctx SpecContext) {
 		suffix := utilrand.String(6)
 		namespaces := []string{"team-a-" + suffix, "team-b-" + suffix}
@@ -207,7 +200,6 @@ var _ = Describe("The Pod cache of the gang controller", func() {
 						To(Succeed())
 				})
 
-				// The kubelet runs the pod.
 				pod.Status = status
 				Expect(env.Client.Status().Update(ctx, pod)).To(Succeed())
 			}

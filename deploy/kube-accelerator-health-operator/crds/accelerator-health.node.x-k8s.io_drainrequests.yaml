@@ -27,16 +27,8 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: |-
-          DrainRequest gives the drain of a node to a drain plugin, such as the Slinky
-          drainer for the nodes of a Slurm cluster. The core creates one in its
-          namespace when the drain section of a PipelinePolicy rule gives the mode
-          External to pods of the node. It then waits until the plugin sets the
-          condition DrainComplete to True. The plugin owns the status. The core does
-          not change the spec after it creates the request.
-
-          The core fills it from the Incident, with no template. The core does not
-          support the mode External yet.
+        description: DrainRequest gives the drain of a node to a drain plugin, such
+          as the Slinky drainer of the nodes of Slurm.
         properties:
           apiVersion:
             description: |-
@@ -59,14 +51,12 @@ spec:
             description: Spec is the drain that the core asks for.
             properties:
               checkName:
-                description: |-
-                  CheckName is the check that found the failure: the reason of the
-                  failure in the Incident.
+                description: 'CheckName is the check that found the failure: the reason
+                  of the failure in the Incident.'
                 type: string
               entitiesImpacted:
-                description: |-
-                  EntitiesImpacted are the entities that the failure impacts: the
-                  selectors of the impacts of the Incident.
+                description: 'EntitiesImpacted are the entities that the failure impacts:
+                  the selectors of the impacts of the Incident.'
                 items:
                   description: EntityImpacted is one entity that a failure impacts.
                   properties:
@@ -75,16 +65,14 @@ spec:
                         Node.
                       type: string
                     value:
-                      description: |-
-                        Value identifies the entity of its kind, such as the PCI address of a
-                        GPU or the name of a node.
+                      description: Value identifies the entity of its kind, such as
+                        the PCI address of a GPU or the name of a node.
                       type: string
                   type: object
                 type: array
               errorCode:
-                description: |-
-                  ErrorCode are the error codes of the failure, when its reporter gave
-                  them.
+                description: ErrorCode are the error codes of the failure, when its
+                  reporter gave them.
                 items:
                   type: string
                 type: array
@@ -106,19 +94,16 @@ spec:
                   items:
                     type: string
                   type: array
-                description: |-
-                  PodsToDrain are the pods that the plugin drains, by namespace: the pods
-                  that the drain section gives the mode External.
+                description: 'PodsToDrain are the pods that the plugin drains, by
+                  namespace: the pods with the mode External.'
                 type: object
               reason:
-                description: |-
-                  Reason describes the failure: the message of the failure in the
-                  Incident.
+                description: 'Reason describes the failure: the message of the failure
+                  in the Incident.'
                 type: string
               recommendedAction:
-                description: |-
-                  RecommendedAction is the remediation that follows the drain: the action
-                  of the first step of the recovery ladder of the Incident.
+                description: 'RecommendedAction is the remediation after the drain:
+                  the first step of the recovery ladder of the Incident.'
                 type: string
             required:
             - nodeName
@@ -127,9 +112,8 @@ spec:
             description: Status is the progress of the drain, which the plugin reports.
             properties:
               conditions:
-                description: |-
-                  Conditions report the progress of the drain. The plugin sets
-                  DrainComplete to True after the pods leave the node.
+                description: Conditions report the progress of the drain, such as
+                  DrainComplete.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

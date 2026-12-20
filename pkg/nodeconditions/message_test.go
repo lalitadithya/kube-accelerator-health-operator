@@ -11,10 +11,13 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// Parts of a message for the specs of fit: 30 bytes each.
+// The parts of a message for the specs of fit, with 30 bytes each.
 var (
+	// a30 is a part of 30 times the letter a.
 	a30 = strings.Repeat("a", 30)
+	// b30 is a part of 30 times the letter b.
 	b30 = strings.Repeat("b", 30)
+	// c30 is a part of 30 times the letter c.
 	c30 = strings.Repeat("c", 30)
 )
 
@@ -32,8 +35,6 @@ func gpuImpacts(count int) []v1alpha1.Impact {
 var _ = Describe("The message limit", func() {
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_platform_connector_test.go: TestTruncateConditionMessage
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/process_node_events_truncation_test.go: TestTruncateConditionMessage_KeepsEveryEntryMatchable
-	// NVSentinel cuts the text of each event, and then the last entry, so that a recovery event still finds each fault
-	// in the message. The controller never reads the message back: it keeps whole entities, and counts the others.
 	It("keeps the first entities whole within 1024 bytes, and counts the entities that do not fit",
 		func(ctx SpecContext) {
 			name := uniqueName("limit")
@@ -67,7 +68,6 @@ var _ = Describe("The message limit", func() {
 	})
 
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_platform_connector_test.go: TestTruncateConditionMessage_EntityIdentifierPreservation
-	// NVSentinel issue #1009: one event longer than the limit left only ";..." in the condition.
 	It("cuts an entity that alone does not fit at a rune boundary, and never writes an empty message",
 		func(ctx SpecContext) {
 			name := uniqueName("one-long")

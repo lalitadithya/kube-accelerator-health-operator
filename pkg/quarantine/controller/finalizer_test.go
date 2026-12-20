@@ -22,7 +22,6 @@ var _ = Describe("The finalizer of the stage", func() {
 		Expect(s.applyFinalizer(ctx, incident, true)).To(Succeed())
 		Expect(getIncident(ctx, name).Finalizers).To(ConsistOf("example.com/other", v1alpha1.QuarantineFinalizer))
 
-		// The read of the pass can be older than the write of another writer: the apply needs no resourceVersion.
 		Expect(s.applyFinalizer(ctx, incident, false)).To(Succeed())
 		Expect(getIncident(ctx, name).Finalizers).To(ConsistOf("example.com/other"))
 	})

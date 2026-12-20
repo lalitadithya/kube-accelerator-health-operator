@@ -40,8 +40,7 @@ func deletes(w watch.Interface, n int) {
 	}
 }
 
-// listInPages lists all the Pods of the store in pages of size, as the watch cache lists, and returns the
-// resourceVersion of the list.
+// listInPages lists all the Pods of the store in pages of size, as the watch cache does, and returns the revision.
 func listInPages(ctx SpecContext, s *mvcc.Store, size int64) string {
 	GinkgoHelper()
 
@@ -60,10 +59,8 @@ func listInPages(ctx SpecContext, s *mvcc.Store, size int64) string {
 	return page.ResourceVersion
 }
 
+// The specs of the versions check that the keys of deleted objects do not stay.
 var _ = Describe("The versions of the storage layer", func() {
-	// The store keeps the create revision of each version that it reads, writes or watches. Then an update with a
-	// suggestion of the watch cache needs no read. The specs check that the keys of deleted objects do not stay.
-
 	It("removes the keys that another apiserver deleted while the watch was down, at the next list of the resource",
 		func(ctx SpecContext) {
 			database := replicaSet.NewDatabase()
@@ -78,7 +75,6 @@ var _ = Describe("The versions of the storage layer", func() {
 				remove(ctx, other, fmt.Sprintf("gone-%04d", i))
 			}
 
-			// The watch cache lists again, and watches from the list.
 			again := watchFrom(ctx, s, list(ctx, s))
 			create(ctx, s, "live", 1)
 			Eventually(again.ResultChan()).Should(Receive())
@@ -96,14 +92,12 @@ var _ = Describe("The versions of the storage layer", func() {
 		w.Stop()
 		Expect(mvcc.VersionsLen(s)).To(Equal(75))
 
-		// Two of each three keys go, so each page of the list has deleted keys in its part of the range.
 		for i := range 75 {
 			if i%3 != 0 {
 				remove(ctx, other, fmt.Sprintf("obj-%04d", i))
 			}
 		}
 
-		// The watch cache lists again in pages, and watches from the list.
 		again := watchFrom(ctx, s, listInPages(ctx, s, 10))
 		create(ctx, s, "live", 1)
 		Eventually(again.ResultChan()).Should(Receive())
@@ -121,7 +115,6 @@ var _ = Describe("The versions of the storage layer", func() {
 		Expect(s.GetList(ctx, "/pods/", storage.ListOptions{Recursive: true, Predicate: predicate}, first)).
 			To(Succeed())
 
-		// After the revision of the list: new keys, in the range of the next pages.
 		create(ctx, s, "b", 5)
 		Expect(mvcc.VersionsLen(s)).To(Equal(10))
 

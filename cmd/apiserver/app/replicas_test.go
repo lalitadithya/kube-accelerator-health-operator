@@ -1,25 +1,26 @@
 package app_test
 
 import (
+	"context"
 	"fmt"
+	"sync"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
+	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 )
 
-// The chart can run more than one replica of the apiserver in the MongoDB mode: then the replicas keep the Incidents
-// and the reports in one database of MongoDB. The aggregator of the kube-apiserver spreads the requests over the
-// replicas, so the pages of one list can reach different replicas.
+// Two replicas of the apiserver in the MongoDB mode share one database, and the pages of a list can reach both.
 var _ = Describe("Two replicas of the apiserver on MongoDB", Ordered, func() {
-	// database is the database of the two replicas, and first and second are their clients of a user in the group
-	// system:masters.
 	var (
 		database      string
 		first, second *rest.Config
@@ -71,7 +72,6 @@ var _ = Describe("Two replicas of the apiserver on MongoDB", Ordered, func() {
 			names := reportNames(page)
 			replicas := []*rest.Config{second, first}
 
-			// A write on each replica comes before each page, and the pages alternate between the replicas.
 			for i := 0; page.Continue != ""; i++ {
 				for j, replica := range replicas {
 					_, _, err := createReport(ctx, replica, newReport(fmt.Sprintf("node-replicas-later-%d-%d", i, j)),
@@ -94,8 +94,6 @@ var _ = Describe("Two replicas of the apiserver on MongoDB", Ordered, func() {
 			Expect(reportNames(all)).To(Equal(names))
 		})
 
-	// A list with no resourceVersion is consistent. The watch cache of the replica serves it when it gets to the
-	// current revision of MongoDB, else MongoDB serves it after 3 seconds.
 	It("lists on one replica, with no resourceVersion, an Incident that the other replica wrote just before",
 		func(ctx SpecContext) {
 			created := createIncident(ctx, incidentsClient(first), "node-replicas-consistent-list")
@@ -109,10 +107,71 @@ var _ = Describe("Two replicas of the apiserver on MongoDB", Ordered, func() {
 	It("serves on each replica the Incidents that the other replica writes", func(ctx SpecContext) {
 		created := createIncident(ctx, incidentsClient(first), "node-replicas-incident")
 
-		// The watch cache of the other replica gets the Incident from the change stream of MongoDB.
 		Eventually(ctx, func() error {
 			return incidentsClient(second).Get(ctx, client.ObjectKeyFromObject(created), &v1alpha1.Incident{},
 				&client.GetOptions{Raw: &metav1.GetOptions{ResourceVersion: "0"}})
 		}).Should(Succeed())
+	})
+})
+
+// reportUntilAccepted sends the incidents to the replica again after Unavailable, as a plugin does, up to 10 times.
+func reportUntilAccepted(ctx context.Context, replica *fullServer, incidents ...*incidentv1.Incident) error {
+	var err error
+
+	for range 10 {
+		if err = replica.report(ctx, incidents...); status.Code(err) != codes.Unavailable {
+			return err
+		}
+	}
+
+	return err
+}
+
+// Two replicas of the apiserver in the CRD mode, which read an Incident again after a conflict of their writes.
+var _ = Describe("Two replicas of the apiserver in the CRD mode", Ordered, func() {
+	var replicas []*fullServer
+
+	BeforeAll(func(ctx SpecContext) {
+		replicas = []*fullServer{startFullServer(ctx, apiservertesting.Options{}),
+			startFullServer(ctx, apiservertesting.Options{})}
+	})
+
+	It("keeps each failure of one node that the two replicas write at the same time", func(ctx SpecContext) {
+		node := newNode(ctx)
+		reasons := []string{"XidError79", "XidError48", "XidError94", "XidError95", "XidError119", "XidError120"}
+		errs := make([]error, len(reasons))
+
+		var wg sync.WaitGroup
+
+		for i, reason := range reasons {
+			failure := withReason(nodeFailure(node.Name), reason)
+
+			wg.Go(func() { errs[i] = reportUntilAccepted(ctx, replicas[i%len(replicas)], failure) })
+		}
+
+		wg.Wait()
+
+		for _, err := range errs {
+			Expect(err).NotTo(HaveOccurred())
+		}
+
+		Expect(incidentReasons(ctx, node.Name)).To(ConsistOf(reasons))
+	})
+
+	It("writes no Incident for a batch that the other replica wrote, and creates its report", func(ctx SpecContext) {
+		node := newNode(ctx)
+		failure := nodeFailure(node.Name)
+		Expect(replicas[0].report(ctx, failure)).To(Succeed())
+
+		written := &v1alpha1.Incident{}
+		Expect(env.Client.Get(ctx, client.ObjectKey{Name: node.Name}, written)).To(Succeed())
+		before := reportsOf(ctx, env.Client, failure)
+
+		Expect(replicas[1].report(ctx, failure)).To(Succeed())
+
+		again := &v1alpha1.Incident{}
+		Expect(env.Client.Get(ctx, client.ObjectKey{Name: node.Name}, again)).To(Succeed())
+		Expect(again.ResourceVersion).To(Equal(written.ResourceVersion))
+		Expect(reportsOf(ctx, env.Client, failure)).To(HaveLen(len(before) + 1))
 	})
 })

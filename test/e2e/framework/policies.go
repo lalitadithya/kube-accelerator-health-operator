@@ -19,32 +19,24 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// PolicyLabel marks the policies of the tests, with the value [PolicyLabelValue]. [Framework.DeleteTestPolicies]
-// deletes each policy with it.
+// The label of the policies of the tests.
 const (
-	PolicyLabel      = TestLabelPrefix + "policy"
+	// PolicyLabel marks the policies of the tests, which [Framework.DeleteTestPolicies] deletes.
+	PolicyLabel = TestLabelPrefix + "policy"
+	// PolicyLabelValue is the value of PolicyLabel.
 	PolicyLabelValue = "true"
 )
 
 // restartAnnotation is the annotation of the pod template that a restart changes, as kubectl rollout restart does.
 const restartAnnotation = "kubectl.kubernetes.io/restartedAt"
 
-// UsePolicies applies the policies and restarts the controllers, which read the policies only when they start. This
-// is the change of a ConfigMap and the restart of a Deployment in the tests of NVSentinel. After the spec, or after
-// the container of an Ordered container, DeferCleanup deletes the policies. The next [Framework.UsePolicies]
-// restarts the controllers again.
-//
-// Each pipeline controller reads all the PipelinePolicies, but only the section of its own stage. Thus a spec
-// restarts only the controllers of the sections that it needs. A controller that does not restart keeps the rules of
-// its last start. The sections of the other stages do not change what it does.
-//
-// The apiserver also reads the PipelinePolicies when it starts: its safeguards drop an incident that no rule can
-// select. Thus UsePolicies also restarts the apiserver when the policies have a PipelinePolicy.
+// UsePolicies applies the policies for the spec, and restarts the controllers and the apiserver that read them.
 func (f *Framework) UsePolicies(ctx context.Context, controllers []string, policies ...client.Object) {
 	ginkgo.GinkgoHelper()
 
@@ -65,9 +57,7 @@ func (f *Framework) UsePolicies(ctx context.Context, controllers []string, polic
 	gomega.Expect(f.RestartControllers(ctx, controllers...)).To(gomega.Succeed())
 }
 
-// ApplyPolicies creates or updates the policies with server-side apply, and adds the label [PolicyLabel]. A policy is
-// any object of the API types of this repository, such as a PipelinePolicy or a ValidationTest. The status of a policy
-// is not applied.
+// ApplyPolicies creates or updates the policies with server-side apply, with the label [PolicyLabel] and no status.
 func (f *Framework) ApplyPolicies(ctx context.Context, policies ...client.Object) error {
 	for _, policy := range policies {
 		gvk, err := f.Client.GroupVersionKindFor(policy)
@@ -120,8 +110,7 @@ func (f *Framework) DeletePolicies(ctx context.Context, policies ...client.Objec
 	return nil
 }
 
-// Policies returns the policies in the cluster, as kind/name. The policies of the tests have the label
-// [PolicyLabel].
+// Policies returns the policies in the cluster as kind/name: the policies of the tests, or the other policies.
 func (f *Framework) Policies(ctx context.Context, tests bool) ([]string, error) {
 	lists := []client.ObjectList{
 		&v1alpha1.PipelinePolicyList{}, &v1alpha1.ValidationTestList{}, &v1alpha1.LifecyclePolicyList{},
@@ -155,8 +144,7 @@ func (f *Framework) Policies(ctx context.Context, tests bool) ([]string, error) 
 	return found, nil
 }
 
-// DeleteTestPolicies deletes each policy with the label [PolicyLabel], for example after an earlier run that stopped
-// before its cleanup.
+// DeleteTestPolicies deletes each policy with the label [PolicyLabel], also a policy of an earlier run.
 func (f *Framework) DeleteTestPolicies(ctx context.Context) error {
 	selector := client.MatchingLabels{PolicyLabel: PolicyLabelValue}
 
@@ -171,14 +159,25 @@ func (f *Framework) DeleteTestPolicies(ctx context.Context) error {
 	return nil
 }
 
-// RestartControllers restarts the Deployments, as kubectl rollout restart does. It waits until each rollout ends, and
-// a new pod leads: [Framework.WaitForLeader]. The apiserver has no leader: in the MongoDB mode, it waits until the
-// kube-apiserver reaches the apiserver again.
+// RestartControllers restarts the Deployments of the controllers and of the apiserver in names, and waits for them.
 // NVSentinel: tests/helpers/kube.go: RestartDeployment
 func (f *Framework) RestartControllers(ctx context.Context, names ...string) error {
 	now := time.Now().Format(time.RFC3339Nano)
 
+	var deployments []string
+
 	for _, name := range names {
+		deployment := ControllerManager
+		if name == APIServer {
+			deployment = APIServer
+		}
+
+		if !slices.Contains(deployments, deployment) {
+			deployments = append(deployments, deployment)
+		}
+	}
+
+	for _, name := range deployments {
 		patch := fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{%q:%q}}}}}`, restartAnnotation, now)
 
 		_, err := f.Clientset.AppsV1().Deployments(Namespace).Patch(ctx, name, types.StrategicMergePatchType,
@@ -188,72 +187,91 @@ func (f *Framework) RestartControllers(ctx context.Context, names ...string) err
 		}
 	}
 
-	for _, name := range names {
+	return f.waitForRestart(ctx, deployments...)
+}
+
+// waitForRestart waits for each rollout, a leader of the controller-manager, and in the MongoDB mode the APIService.
+func (f *Framework) waitForRestart(ctx context.Context, deployments ...string) error {
+	for _, name := range deployments {
 		if err := f.WaitForRollout(ctx, name); err != nil {
 			return err
 		}
 
-		if name == APIServer {
-			if f.IncidentsFromAPIServer {
-				if err := f.WaitForAPIService(ctx); err != nil {
-					return err
-				}
+		if name == ControllerManager {
+			if err := f.WaitForLeader(ctx, name); err != nil {
+				return err
 			}
 
 			continue
 		}
 
-		if err := f.WaitForLeader(ctx, name); err != nil {
-			return err
+		if f.IncidentsFromAPIServer {
+			if err := f.WaitForAPIService(ctx); err != nil {
+				return err
+			}
 		}
 	}
 
 	return nil
 }
 
-// ScaleController sets the replicas of the Deployment of a controller, and returns
-// the replicas before the change. For 0 replicas, it waits until the Deployment has no pod, so that no pass of the
-// controller runs after it returns. Else it waits until the rollout ends and a pod leads. After the change, it
-// returns the earlier replicas also with an error, so that the caller can restore them.
-// NVSentinel: tests/helpers/kube.go: ScaleDeployment
-func (f *Framework) ScaleController(ctx context.Context, name string, replicas int32) (int32, error) {
-	deployments := f.Clientset.AppsV1().Deployments(Namespace)
-
-	scale, err := deployments.GetScale(ctx, name, getOptions)
-	if err != nil {
-		return 0, fmt.Errorf("read the scale of the Deployment %s: %w", name, err)
-	}
-
-	previous := scale.Spec.Replicas
-	scale.Spec.Replicas = replicas
-
-	if _, err := deployments.UpdateScale(ctx, name, scale, metav1.UpdateOptions{FieldManager: FieldOwner}); err != nil {
-		return previous, fmt.Errorf("scale the Deployment %s to %d: %w", name, replicas, err)
-	}
-
-	if replicas > 0 {
-		if err := f.WaitForRollout(ctx, name); err != nil {
-			return previous, err
-		}
-
-		return previous, f.WaitForLeader(ctx, name)
-	}
-
-	pods, err := f.deploymentPods(ctx, name)
-	if err != nil {
-		return previous, err
-	}
-
-	return previous, f.poll(ctx, Timeout, func() (bool, error) {
-		list, err := f.Clientset.CoreV1().Pods(Namespace).List(ctx, pods)
-
-		return err == nil && len(list.Items) == 0, err
-	}, "the Deployment %s still has pods", name)
+// StopController restarts the controller-manager with the controller name off, and waits until a new pod leads.
+func (f *Framework) StopController(ctx context.Context, name string) error {
+	return f.setControllers(ctx, func(controllers []string) []string {
+		return append(slices.DeleteFunc(controllers, func(c string) bool { return c == name || c == "-"+name }),
+			"-"+name)
+	})
 }
 
-// WaitForLeader waits until a ready pod of the Deployment holds the leader Lease of the Deployment, and renewed the
-// Lease once. The leader starts its controllers between the two writes of the Lease. A check that something does not
-// occur after a restart needs this wait, because the check cannot see the start of the controller.
+// StartController restarts the controller-manager with --controllers that turns the controller name on again.
+func (f *Framework) StartController(ctx context.Context, name string) error {
+	return f.setControllers(ctx, func(controllers []string) []string {
+		controllers = slices.DeleteFunc(controllers, func(c string) bool { return c == "-"+name })
+		if !slices.Contains(controllers, "*") && !slices.Contains(controllers, name) {
+			controllers = append(controllers, name)
+		}
+
+		return controllers
+	})
+}
+
+// controllersFlag is the flag of the controller-manager with the controllers to run.
+const controllersFlag = "--controllers="
+
+// setControllers changes --controllers of the controller-manager with change, and waits until a new pod leads.
+func (f *Framework) setControllers(ctx context.Context, change func([]string) []string) error {
+	deployments := f.Clientset.AppsV1().Deployments(Namespace)
+
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		deployment, err := deployments.Get(ctx, ControllerManager, getOptions)
+		if err != nil {
+			return err
+		}
+
+		container := &deployment.Spec.Template.Spec.Containers[0]
+
+		index := slices.IndexFunc(container.Args, func(arg string) bool {
+			return strings.HasPrefix(arg, controllersFlag)
+		})
+		if index < 0 {
+			return fmt.Errorf("the Deployment %s has no flag %s", ControllerManager, controllersFlag)
+		}
+
+		controllers := change(strings.Split(strings.TrimPrefix(container.Args[index], controllersFlag), ","))
+		container.Args[index] = controllersFlag + strings.Join(controllers, ",")
+
+		_, err = deployments.Update(ctx, deployment, metav1.UpdateOptions{FieldManager: FieldOwner})
+
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("set the flag %s of the Deployment %s: %w", controllersFlag, ControllerManager, err)
+	}
+
+	return f.waitForRestart(ctx, ControllerManager)
+}
+
+// WaitForLeader waits until a ready pod of the Deployment holds the leader Lease of the Deployment and renewed it once.
 func (f *Framework) WaitForLeader(ctx context.Context, name string) error {
 	pods, err := f.deploymentPods(ctx, name)
 	if err != nil {
@@ -286,8 +304,7 @@ func (f *Framework) WaitForLeader(ctx context.Context, name string) error {
 	}, "no ready pod of the Deployment %s leads", name)
 }
 
-// renewedHolder returns the pod that holds the Lease, or "" when the holder did not renew the Lease since it acquired
-// it.
+// renewedHolder returns the pod that holds the Lease, or "" when the holder did not renew the Lease since it got it.
 func renewedHolder(lease *coordinationv1.Lease) string {
 	spec := lease.Spec
 	if spec.HolderIdentity == nil || spec.AcquireTime == nil || spec.RenewTime == nil ||
@@ -295,10 +312,9 @@ func renewedHolder(lease *coordinationv1.Lease) string {
 		return ""
 	}
 
-	// The holder identity of controller-runtime is the name of the pod, an underscore, and a UUID.
-	holder, _, _ := strings.Cut(*spec.HolderIdentity, "_")
+	podName, _, _ := strings.Cut(*spec.HolderIdentity, "_")
 
-	return holder
+	return podName
 }
 
 // deploymentPods returns the list options that select the pods of the Deployment.
@@ -311,8 +327,7 @@ func (f *Framework) deploymentPods(ctx context.Context, name string) (metav1.Lis
 	return metav1.ListOptions{LabelSelector: metav1.FormatLabelSelector(deployment.Spec.Selector)}, nil
 }
 
-// WaitForRollout waits until the Deployment runs only ready pods of its latest template, as kubectl rollout status
-// does.
+// WaitForRollout waits until the Deployment runs only ready pods of its latest template.
 // NVSentinel: tests/helpers/kube.go: WaitForDeploymentRollout
 func (f *Framework) WaitForRollout(ctx context.Context, name string) error {
 	return f.poll(ctx, Timeout, func() (bool, error) {

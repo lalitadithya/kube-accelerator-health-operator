@@ -1,5 +1,3 @@
-// Package nodequarantine applies a quarantine to a Node: the taints, the cordon and the labels that the status of an
-// Incident records. It ports the Node part of the FaultQuarantineClient of fault-quarantine of NVSentinel.
 package nodequarantine
 
 import (
@@ -13,9 +11,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// Apply applies the taints, the cordon and the labels of the quarantine q to node, in place. The quarantine stage
-// calls it in an update of the Node. The drain stage calls it on a copy of the Node, to see the Node as the quarantine
-// leaves it.
+// Apply applies the taints, the cordon and the labels of the quarantine q to node, in place.
 // NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.QuarantineNode
 func Apply(ctx context.Context, node *v1.Node, q *v1alpha1.QuarantineStatus) error {
 	if len(q.Taints) > 0 {
@@ -40,14 +36,16 @@ func Apply(ctx context.Context, node *v1.Node, q *v1alpha1.QuarantineStatus) err
 	return nil
 }
 
+// taintIdentity identifies a taint of a Node by its key and its effect.
 // NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: taintIdentity
 type taintIdentity struct {
-	key    string
+	// key is the key of the taint.
+	key string
+	// effect is the effect of the taint.
 	effect string
 }
 
-// applyTaints adds the taints to node. A taint with the key and the effect of a taint of the node replaces its value.
-// It also removes the duplicates of a key and an effect from node, because the API server rejects them.
+// applyTaints adds the taints to node, and removes the duplicates of a key and an effect from node.
 // NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.applyTaints
 func applyTaints(
 	ctx context.Context, node *v1.Node, taints []v1alpha1.AppliedTaint, nodename string,
@@ -93,6 +91,7 @@ func applyTaints(
 	return nil
 }
 
+// handleCordon cordons node, and keeps a cordon that node already has.
 // NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.handleCordon
 func handleCordon(ctx context.Context, node *v1.Node, nodename string) {
 	logger := klog.FromContext(ctx)
@@ -108,6 +107,7 @@ func handleCordon(ctx context.Context, node *v1.Node, nodename string) {
 	node.Spec.Unschedulable = true
 }
 
+// applyLabels sets the labels on node.
 // NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.applyLabels
 func applyLabels(
 	ctx context.Context, node *v1.Node, labels map[string]string, nodename string,

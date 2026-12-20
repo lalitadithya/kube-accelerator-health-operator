@@ -11,16 +11,13 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
-// TestIncidentService runs the specs of the incident service in the CRD mode: the service writes the Incidents and
-// the IncidentReports as custom resources, with a client of the API server of envtest. The specs of the MongoDB mode
-// are in cmd/apiserver/app: there the service writes with the loopback client of a whole apiserver.
+// TestIncidentService runs the specs of the incident service in the CRD mode.
 func TestIncidentService(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Incident Service Suite")
 }
 
-// env is the API server of the suite. The service writes the custom resources with a client of the API server, with
-// no cache.
+// env is the API server of the suite.
 var env *testenv.Environment
 
 var _ = BeforeSuite(func() {
@@ -33,6 +30,5 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(env.Stop)
 
-	// The specs read the metrics of the service.
 	RegisterMetrics()
 })

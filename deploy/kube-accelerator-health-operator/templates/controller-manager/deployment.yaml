@@ -1,0 +1,133 @@
+# The controller-manager: one process that runs the controllers. Its replicas elect a leader, which runs them.
+{{- with .Values.controllerManager }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: controller-manager
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" $ | nindent 4 }}
+spec:
+  replicas: {{ .replicas }}
+  selector:
+    matchLabels:
+      {{- include "kube-accelerator-health-operator.controllerManager.selectorLabels" $ | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "kube-accelerator-health-operator.controllerManager.selectorLabels" $ | nindent 8 }}
+    spec:
+      serviceAccountName: controller-manager
+      # The shutdown waits up to 20 seconds for the reconciles in flight, before SIGKILL.
+      terminationGracePeriodSeconds: 30
+      {{- with .nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: controller-manager
+          image: "{{ $.Values.image.repository }}:{{ $.Values.image.tag | default $.Chart.AppVersion }}"
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          command:
+            - /controller-manager
+          args:
+            - --controllers={{ join "," .controllers }}
+            - --metrics-bind-address=:{{ .metricsPort }}
+            - --health-probe-bind-address=:{{ .healthPort }}
+            - --leader-elect-resource-namespace={{ $.Release.Namespace }}
+            - --v={{ .logLevel }}
+            - --logging-format={{ $.Values.logFormat }}
+            {{- if $.Values.tracing.enabled }}
+            - --tracing-config-file={{ include "kube-accelerator-health-operator.tracingFile" $ }}
+            {{- end }}
+            {{- if include "kube-accelerator-health-operator.mongoDB" $ }}
+            # The Incidents of the apiserver, in place of the CRD.
+            - --incidents-from-apiserver
+            {{- end }}
+            - --kube-api-qps={{ .kubeAPIQPS }}
+            - --kube-api-burst={{ .kubeAPIBurst | int }}
+            - --use-service-account-credentials={{ .useServiceAccountCredentials }}
+            - --quarantine-qps={{ .quarantine.qps }}
+            - --quarantine-burst={{ .quarantine.burst | int }}
+            - --drainer-qps={{ .drainer.qps }}
+            - --drainer-burst={{ .drainer.burst | int }}
+            - --drainer-concurrent-reconciles={{ .drainer.concurrentReconciles | int }}
+            {{- if $.Values.podDeviceMapper.enabled }}
+            # The device kinds that the pod device mapper records: a drain moves only the pods of a failed device.
+            - --device-config=/etc/devices/devices.json
+            {{- end }}
+            - --remediation-qps={{ .remediation.qps }}
+            - --remediation-burst={{ .remediation.burst | int }}
+            - --remediation-concurrent-reconciles={{ .remediation.concurrentReconciles | int }}
+            - --revalidation-qps={{ .revalidation.qps }}
+            - --revalidation-burst={{ .revalidation.burst | int }}
+            - --revalidation-concurrent-reconciles={{ .revalidation.concurrentReconciles | int }}
+            - --lifecycle-qps={{ .lifecycle.qps }}
+            - --lifecycle-burst={{ .lifecycle.burst | int }}
+            - --test-namespace={{ $.Release.Namespace }}
+            - --ttl-qps={{ .ttl.qps }}
+            - --ttl-burst={{ .ttl.burst | int }}
+            - --ttl-concurrent-reconciles={{ .ttl.concurrentReconciles | int }}
+            - --incident-ttl={{ .ttl.incidentTTL }}
+            - --nodeconditions-qps={{ .nodeConditions.qps }}
+            - --nodeconditions-burst={{ .nodeConditions.burst | int }}
+            - --nodeconditions-concurrent-reconciles={{ .nodeConditions.concurrentReconciles | int }}
+          ports:
+            - name: https-metrics
+              containerPort: {{ .metricsPort }}
+              protocol: TCP
+            - name: health
+              containerPort: {{ .healthPort }}
+              protocol: TCP
+          # /readyz passes when the informers of the shared cache are in sync.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            periodSeconds: 20
+          securityContext:
+            runAsUser: 65532
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          {{- with .resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- if or $.Values.podDeviceMapper.enabled $.Values.tracing.enabled }}
+          volumeMounts:
+            {{- if $.Values.podDeviceMapper.enabled }}
+            - name: devices
+              mountPath: /etc/devices
+              readOnly: true
+            {{- end }}
+            {{- if $.Values.tracing.enabled }}
+            {{- include "kube-accelerator-health-operator.tracingMount" $ | nindent 12 }}
+            {{- end }}
+          {{- end }}
+      {{- if or $.Values.podDeviceMapper.enabled $.Values.tracing.enabled }}
+      volumes:
+        {{- if $.Values.podDeviceMapper.enabled }}
+        - name: devices
+          configMap:
+            name: pod-device-mapper
+        {{- end }}
+        {{- if $.Values.tracing.enabled }}
+        {{- include "kube-accelerator-health-operator.tracingVolume" $ | nindent 8 }}
+        {{- end }}
+      {{- end }}
+{{- end }}

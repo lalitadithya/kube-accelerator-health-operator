@@ -1,13 +1,10 @@
-// Package validation checks the IncidentReports. The apiserver checks each
-// report that it serves: it has no admission, so its storage does all the
-// checks. The incident service checks each report before its create, also for
-// the custom resource.
 package validation
 
 import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 
 	"k8s.io/apimachinery/pkg/runtime"
@@ -17,71 +14,60 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// The limits of a report. They keep the spec of a report below about 45 KiB.
-// A writer can check its reports against them before it sends them. The
-// lengths are in bytes.
+// The limits of a report.
 const (
-	// MaxNameLength is the length of a DNS subdomain: the longest name of a
-	// Kubernetes object. It applies to the agent, to the ID and the name of
-	// the entity, and to each validation test.
+	// MaxNameLength is the limit of the agent, the entity ID, the entity name and a test name: a DNS subdomain.
 	MaxNameLength = 253
 
-	// MaxTokenLength is the length of the recoveryAction of a
-	// RemediationRequest. It applies to the component kind, to the action of
-	// each step, and to the key of each measurement.
+	// MaxTokenLength is the limit of the component kind, the action of a step and the key of a measurement.
 	MaxTokenLength = 64
 
-	// MaxLabelLength is the length of a label of a group of entities: a key of
-	// 317 bytes, "=", and a value of 63 bytes, as for a QuarantineLabel.
+	// MaxLabelLength is the limit of the label of a group of entities.
 	MaxLabelLength = 381
 
-	// MaxReasonLength is the length of the reason of a Kubernetes condition.
+	// MaxReasonLength is the limit of the reason: the length of the reason of a Kubernetes condition.
 	MaxReasonLength = 1024
 
-	// MaxSteps is the maximum number of steps of a recovery ladder. A ladder
-	// has few steps, such as a reset of a GPU and then a reboot.
+	// MaxSteps is the maximum number of steps of a recovery ladder.
 	MaxSteps = 16
 
-	// MaxTests is the maximum number of validation tests: the limit of the
-	// tests of a ValidationRequest.
+	// MaxTests is the maximum number of validation tests: the limit of the tests of a ValidationRequest.
 	MaxTests = 16
 
-	// MaxMeasurements is the maximum number of measurements: the limit of the
-	// parameters of a RemediationRequest.
+	// MaxMeasurements is the maximum number of measurements: the limit of the parameters of a RemediationRequest.
 	MaxMeasurements = 32
 
-	// MaxMeasurementBytes is the size of the JSON of one measurement: the
-	// limit of the message of a condition of the node condition controller.
+	// MaxMeasurementBytes is the maximum size of the JSON of one measurement.
 	MaxMeasurementBytes = 1024
 )
 
 // The values of the enums.
 var (
+	// statuses are the values of the status of a report.
 	statuses = []string{string(v1alpha1.ReportStatusCritical), string(v1alpha1.ReportStatusWarning),
 		string(v1alpha1.ReportStatusResolved), string(v1alpha1.ReportStatusInfo)}
+	// scopes are the values of a scope.
 	scopes = []string{string(v1alpha1.ScopeDevice), string(v1alpha1.ScopeNode), string(v1alpha1.ScopeNodeGroup),
 		string(v1alpha1.ScopeNone)}
 )
 
-// ValidateIncidentReport checks a new report. IncidentReport.SetHashName sets the
-// annotation HashAnnotation before the check. The name must be the first
-// v1alpha1.NameLength characters of that hash. The report must have no
-// generateName and no resourceVersion.
+// uuidName is the format of the name of a report: a UUID in lowercase.
+var uuidName = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// ValidateIncidentReport checks a new report: a UUID name, no generateName, no resourceVersion, and the spec.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apis/wardle/validation/validation.go: ValidateFlunder
 func ValidateIncidentReport(report *v1alpha1.IncidentReport) field.ErrorList {
 	allErrs := field.ErrorList{}
 	metadata := field.NewPath("metadata")
 
-	if hash := report.Annotations[v1alpha1.HashAnnotation]; len(hash) >= v1alpha1.NameLength &&
-		report.Name != hash[:v1alpha1.NameLength] {
-		allErrs = append(allErrs, field.Invalid(metadata.Child("name"), report.Name, fmt.Sprintf(
-			"must be %s, the start of the hash of the spec: leave the name empty, and the apiserver sets it",
-			hash[:v1alpha1.NameLength])))
+	if !uuidName.MatchString(report.Name) {
+		allErrs = append(allErrs, field.Invalid(metadata.Child("name"), report.Name,
+			"must be a UUID in lowercase: leave the name empty, and the apiserver sets one"))
 	}
 
 	if report.GenerateName != "" {
 		allErrs = append(allErrs, field.Forbidden(metadata.Child("generateName"),
-			"the name is the hash of the spec, so that a resend gets the name of its report"))
+			"the name is a UUID: leave the name empty, and the apiserver sets one"))
 	}
 
 	if report.ResourceVersion != "" {
@@ -92,9 +78,7 @@ func ValidateIncidentReport(report *v1alpha1.IncidentReport) field.ErrorList {
 	return append(allErrs, validateSpec(&report.Spec, field.NewPath("spec"))...)
 }
 
-// validateSpec checks the spec of a report. The agent, the status and the
-// scope of the impact are required. The lists are optional, but each item of
-// a list must be complete.
+// validateSpec checks the spec of a report.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apis/wardle/validation/validation.go: ValidateFlunderSpec
 func validateSpec(spec *v1alpha1.IncidentReportSpec, path *field.Path) field.ErrorList {
 	allErrs := validateImpact(&spec.Impact, path.Child("impact"))
@@ -112,9 +96,7 @@ func validateSpec(spec *v1alpha1.IncidentReportSpec, path *field.Path) field.Err
 	return append(allErrs, validateTests(spec.ValidationTests, path.Child("validationTests"))...)
 }
 
-// validateImpact checks the impact of a report. At most one of id, name and
-// label identifies the entity, as the oneof of the incident gRPC API. The node
-// must be a node name, as the incident service requires.
+// validateImpact checks the impact of a report: the scope, the lengths, one identifier at most, and the node name.
 func validateImpact(impact *v1alpha1.ReportImpact, path *field.Path) field.ErrorList {
 	allErrs := oneOf(string(impact.Scope), scopes, path.Child("scope"))
 	allErrs = append(allErrs, maxLength(impact.ComponentKind, MaxTokenLength, path.Child("componentKind"))...)
@@ -145,8 +127,7 @@ func validateImpact(impact *v1alpha1.ReportImpact, path *field.Path) field.Error
 	return allErrs
 }
 
-// validateRecoveryLadder checks each step of a recovery ladder: its scope and
-// its action are required.
+// validateRecoveryLadder checks each step of a recovery ladder: its scope and its action are required.
 func validateRecoveryLadder(ladder []v1alpha1.RecoveryStep, path *field.Path) field.ErrorList {
 	allErrs := field.ErrorList{}
 
@@ -168,9 +149,7 @@ func validateRecoveryLadder(ladder []v1alpha1.RecoveryStep, path *field.Path) fi
 	return allErrs
 }
 
-// validateMeasurements checks the measurements of a report, in the order of
-// their keys. Each value is a google.protobuf.Any in its JSON form: a JSON
-// object with a @type.
+// validateMeasurements checks the measurements of a report, in the order of their keys.
 func validateMeasurements(measurements map[string]runtime.RawExtension, path *field.Path) field.ErrorList {
 	allErrs := field.ErrorList{}
 
@@ -227,8 +206,7 @@ func validateTests(tests []string, path *field.Path) field.ErrorList {
 	return allErrs
 }
 
-// oneOf checks the enum at path: it is required, and it has one of the
-// values.
+// oneOf checks the enum at path: it is required, and it has one of the values.
 func oneOf(value string, values []string, path *field.Path) field.ErrorList {
 	switch {
 	case value == "":

@@ -1,9 +1,5 @@
 package informers
 
-// This file is the metrics of the pod actions of the drain, on /metrics of the drainer pods: the evictions by result,
-// and the deletions after the timeout of a drain by namespace. The scale tests of NVSentinel group the deletions by
-// namespace, so the metric keeps that label. No label has a node or a pod name.
-
 import (
 	"github.com/prometheus/client_golang/prometheus"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -12,30 +8,34 @@ import (
 
 // The results of an eviction, in the metric evictions.
 const (
-	evictionEvicted    = "evicted"
+	// evictionEvicted is the result of an eviction that the API server accepts.
+	evictionEvicted = "evicted"
+	// evictionPDBBlocked is the result of an eviction that a PodDisruptionBudget refuses.
 	evictionPDBBlocked = "pdb_blocked"
-	evictionNotFound   = "not_found"
-	evictionError      = "error"
+	// evictionNotFound is the result of an eviction of a pod that is gone.
+	evictionNotFound = "not_found"
+	// evictionError is the result of an eviction that fails for another cause.
+	evictionError = "error"
 )
 
 var (
-	// evictions counts the eviction requests of the drain, by result: evicted, pdb_blocked when a
-	// PodDisruptionBudget refuses it, not_found, or error.
+	// evictions counts the eviction requests of the drain, by result.
 	// NVSentinel: node-drainer/pkg/metrics/metrics.go: processingErrors
 	evictions = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "accelerator_health_drainer_pod_evictions_total",
 		Help: "The eviction requests of the drain, by result: evicted, pdb_blocked, not_found or error.",
 	}, []string{"result"})
 
-	// forceDeletions counts the pods that the drain deleted after the timeout of the mode DeleteAfterTimeout, by
-	// namespace.
+	// forceDeletions counts the pods that the drain force-deleted, by namespace.
 	// NVSentinel: node-drainer/pkg/metrics/metrics.go: forceDeletePodsAfterTimeout
 	forceDeletions = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "accelerator_health_drainer_pod_force_deletions_total",
-		Help: "The pods that the drain deleted after the timeout of the mode DeleteAfterTimeout, by namespace.",
+		Help: "The pods that the drain force-deleted, by namespace: the pods of the mode DeleteAfterTimeout after " +
+			"its timeout, and the overdue pods of the mode Evict.",
 	}, []string{"namespace"})
 )
 
+// init registers the metrics of the drain with the registry of controller-runtime.
 func init() {
 	metrics.Registry.MustRegister(evictions, forceDeletions)
 }

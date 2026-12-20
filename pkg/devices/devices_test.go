@@ -8,8 +8,7 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// renderedKinds is the JSON that the chart renders from podDeviceMapper.partialRemediationEntityTypes: the default GPU
-// kind of NVSentinel, and one more kind with a DRA entry.
+// renderedKinds is the JSON that the chart renders: the default GPU kind of NVSentinel, and a kind with a DRA entry.
 const renderedKinds = `{
   "ACCEL": {"devices": [{"deviceClasses": ["accel.example.com"], "driver": "accel.example.com",
     "entityValueAttribute": "serial"}]},
@@ -29,7 +28,6 @@ func writeKinds(content string) string {
 
 var _ = Describe("Load", func() {
 	// NVSentinel: node-drainer/pkg/config/partial_remediation_test.go: TestLoadTomlConfigFromString_PartialRemediationEntityTypes/absent key is rejected
-	// The drainer differs on purpose: with no device configuration, it drains the whole node for a device failure.
 	It("gives no kind for an empty path", func() {
 		kinds, err := Load("")
 		Expect(err).NotTo(HaveOccurred())

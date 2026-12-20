@@ -1,0 +1,170 @@
+package app_test
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	authorizationv1 "k8s.io/api/authorization/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	utilrand "k8s.io/apimachinery/pkg/util/rand"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app"
+)
+
+// watches returns the number of the watches of resource that the API server serves now.
+func watches(ctx context.Context, g Gomega, resource string) int {
+	body, err := env.Clientset.CoreV1().RESTClient().Get().AbsPath("/metrics").DoRaw(ctx)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	count := 0
+
+	for line := range strings.SplitSeq(string(body), "\n") {
+		if !strings.HasPrefix(line, "apiserver_longrunning_requests{") || !strings.Contains(line, `verb="WATCH"`) ||
+			!strings.Contains(line, `resource="`+resource+`"`) {
+			continue
+		}
+
+		fields := strings.Fields(line)
+
+		value, err := strconv.ParseFloat(fields[len(fields)-1], 64)
+		g.Expect(err).NotTo(HaveOccurred())
+
+		count += int(value)
+	}
+
+	return count
+}
+
+// sharedKinds are the kinds of the shared cache of the controllers.
+var sharedKinds = []string{"nodes", "pods", "incidents", "validationrequests", "remediationrequests"}
+
+// One process runs each controller, as kube-controller-manager does. The controllers share one informer of each kind.
+var _ = Describe("The controller-manager", func() {
+	It("runs each controller by default, with one watch of each kind for all the controllers", func(ctx SpecContext) {
+		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tests-" + utilrand.String(6)}}
+		create(ctx, namespace)
+
+		before := map[string]int{}
+		for _, kind := range sharedKinds {
+			before[kind] = watches(ctx, Default, kind)
+		}
+
+		r := startReplica("--leader-elect=false", "--test-namespace="+namespace.Name)
+
+		for _, name := range []string{"quarantine", "drainer", "remediation", "revalidation", "validation", "newnode",
+			"gang", "incident-ttl", "node-conditions"} {
+			Eventually(r.metric).WithArguments(workerMetric, `controller="`+name+`"`).Should(Equal(1.0), name)
+		}
+
+		Eventually(func(g Gomega) {
+			for _, kind := range sharedKinds {
+				g.Expect(watches(ctx, g, kind)).To(Equal(before[kind]+1), kind)
+			}
+		}).Should(Succeed())
+	})
+
+	It("runs only the controllers of --controllers", func() {
+		r := startReplica("--leader-elect=false", "--controllers=*,-quarantine,-drainer,-remediation,-revalidation,"+
+			"-lifecycle")
+
+		Eventually(r.metric).WithArguments(workerMetric, ttlController).Should(Equal(1.0))
+		Eventually(r.metric).WithArguments(workerMetric, `controller="node-conditions"`).Should(Equal(1.0))
+		Consistently(r.metric).WithArguments(workerMetric, `controller="quarantine"`).Should(Equal(-1.0))
+	})
+})
+
+// createAll creates the objects, and deletes them at the end of the spec.
+func createAll(ctx context.Context, objects ...client.Object) {
+	GinkgoHelper()
+
+	for _, obj := range objects {
+		create(ctx, obj)
+	}
+}
+
+// managerKubeconfig returns the kubeconfig file of a user with the rights of the manager of the TTL controller.
+func managerKubeconfig(ctx context.Context, user, serviceAccount string) string {
+	GinkgoHelper()
+
+	authenticated, err := env.AddUser(user)
+	Expect(err).NotTo(HaveOccurred())
+
+	config, err := authenticated.KubeConfig()
+	Expect(err).NotTo(HaveOccurred())
+
+	path := filepath.Join(GinkgoT().TempDir(), "kubeconfig")
+	Expect(os.WriteFile(path, config, 0o600)).To(Succeed())
+
+	subjects := []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: user}}
+	createAll(ctx,
+		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: user}, Rules: []rbacv1.PolicyRule{
+			{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"incidents"},
+				Verbs: []string{"list", "watch"}},
+			{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{"list", "watch"}},
+		}},
+		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: user},
+			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: user}, Subjects: subjects},
+		&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: user, Namespace: metav1.NamespaceDefault},
+			Rules: []rbacv1.PolicyRule{
+				{APIGroups: []string{""}, Resources: []string{"serviceaccounts"}, Verbs: []string{"get"},
+					ResourceNames: []string{serviceAccount}},
+				{APIGroups: []string{""}, Resources: []string{"serviceaccounts/token"}, Verbs: []string{"create"},
+					ResourceNames: []string{serviceAccount}},
+			}},
+		&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: user, Namespace: metav1.NamespaceDefault},
+			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: user}, Subjects: subjects})
+
+	return path
+}
+
+// allowed reports whether the user may delete the Incidents.
+func allowed(ctx context.Context, g Gomega, user string) bool {
+	review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{User: user,
+		ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "delete", Group: v1alpha1.GroupVersion.Group,
+			Resource: "incidents"}}}
+	g.Expect(env.Client.Create(ctx, review)).To(Succeed())
+
+	return review.Status.Allowed
+}
+
+// The client of a controller with --use-service-account-credentials, which has the token of its own ServiceAccount.
+var _ = Describe("The client of a controller", func() {
+	It("sends the requests of the controller with the token of its ServiceAccount", func(ctx SpecContext) {
+		user := "manager-" + utilrand.String(6)
+		serviceAccount := app.ServiceAccountName("ttl")
+		config := managerKubeconfig(ctx, user, serviceAccount)
+
+		subjects := []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: serviceAccount,
+			Namespace: metav1.NamespaceDefault}}
+		createAll(ctx,
+			&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: serviceAccount,
+				Namespace: metav1.NamespaceDefault}},
+			&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: user + "-ttl"}, Rules: []rbacv1.PolicyRule{
+				{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"incidents"},
+					Verbs: []string{"get", "delete"}},
+				{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{"get"}},
+			}},
+			&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: user + "-ttl"},
+				RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: user + "-ttl"},
+				Subjects: subjects})
+
+		Eventually(func(g Gomega) {
+			g.Expect(allowed(ctx, g, "system:serviceaccount:default:"+serviceAccount)).To(BeTrue())
+		}).Should(Succeed())
+		Expect(allowed(ctx, Default, user)).To(BeFalse(), "the manager may not delete an Incident")
+
+		startReplicaAs(config, "--controllers=ttl", "--leader-elect=false", "--use-service-account-credentials=true",
+			"--service-account-namespace="+metav1.NamespaceDefault)
+
+		expectDeletedByTTL(ctx, "credentials-gone-node")
+	})
+})

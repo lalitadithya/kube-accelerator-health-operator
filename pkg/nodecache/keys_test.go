@@ -47,7 +47,6 @@ var _ = Describe("Keys", func() {
 			"unrelated":        "drop",
 		}
 
-		// fieldShape is what one Node expression makes the keys keep.
 		type fieldShape struct {
 			wantLabels       map[string]string
 			wantAnnotations  map[string]string

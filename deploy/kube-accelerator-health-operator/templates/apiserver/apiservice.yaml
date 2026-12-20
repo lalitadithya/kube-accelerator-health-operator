@@ -1,10 +1,5 @@
 {{- if include "kube-accelerator-health-operator.mongoDB" . }}
-# The APIService tells the kube-apiserver to send the requests of the API group
-# api.accelerator-health.node.x-k8s.io/v1alpha1 to the Service of the
-# apiserver. Only the MongoDB mode has it: in the CRD mode, the apiserver
-# serves no API group. It claims the whole group and version, and its name
-# comes from them, so only one release in a cluster can have it. The version
-# priority is the one of metrics-server.
+# The APIService sends the API group of the apiserver to its Service (MongoDB mode only, one release a cluster).
 apiVersion: apiregistration.k8s.io/v1
 kind: APIService
 metadata:
@@ -14,20 +9,13 @@ metadata:
 spec:
   group: api.accelerator-health.node.x-k8s.io
   version: v1alpha1
-  # The MongoDB mode has no CRD of the Incidents and of the IncidentReports,
-  # but a CRD of an earlier install can stay. Then two groups have each
-  # resource. kubectl (client-go restmapper.NewDiscoveryRESTMapper) ranks the
-  # groups of a resource in the order of discovery, and takes the first one.
-  # The aggregator sorts the groups by groupPriorityMinimum, the highest
-  # first, and each CRD group has 1000. With 1100, "kubectl get incidents"
-  # reads the Incidents of the apiserver.
+  # A priority over the CRD groups (1000): kubectl reads the Incidents of the apiserver, also when an old CRD stays.
   groupPriorityMinimum: 1100
   versionPriority: 100
   service:
     name: apiserver
     namespace: {{ .Release.Namespace }}
     port: 443
-  # The kube-apiserver checks the server certificate of the apiserver with
-  # this CA bundle.
+  # The CA bundle that the kube-apiserver uses to check the certificate of the apiserver.
   caBundle: {{ required "apiserver.tls.caBundle is necessary: the CA of the certificate of the apiserver" .Values.apiserver.tls.caBundle | b64enc }}
 {{- end }}

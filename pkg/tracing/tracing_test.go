@@ -175,7 +175,6 @@ var _ = Describe("The annotation of the trace context", func() {
 })
 
 var _ = Describe("The logger of a span", func() {
-	// logged returns the line that the logger of ctx writes.
 	logged := func(ctx context.Context) string {
 		var line string
 
@@ -230,7 +229,6 @@ var _ = Describe("The tracer provider of a process", func() {
 			_, span := provider.Tracer("spec").Start(ctx, "report")
 			span.End()
 
-			// The shutdown exports the spans of the batch.
 			Expect(provider.Shutdown(ctx)).To(Succeed())
 
 			spans := collector.Spans()

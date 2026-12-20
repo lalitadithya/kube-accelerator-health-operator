@@ -17,17 +17,12 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodequarantine"
 )
 
-// The specs of nodeClient. It writes a quarantine to its Node with nodequarantine.Apply and unquarantineNode, and reads
-// the Nodes from the informers. A spec of a quarantine annotation of NVSentinel is a spec of a quarantine label here.
-
-// newNodeClient returns the Node client of the stage, which reads the Nodes from nodeInformers. The informers and the
-// client keep the label keys of nodeClientKeys, as the cache of the stage keeps the label keys of its rules.
+// newNodeClient returns the Node client of the stage that reads the Nodes from nodeInformers, with nodeClientKeys.
 func newNodeClient(nodeInformers client.Reader) *nodeClient {
 	return &nodeClient{nodes: env.Clientset.CoreV1().Nodes(), cache: nodeInformers, keys: nodeClientKeys()}
 }
 
-// frozenNodeClientInformers returns informers of the Nodes that lag, as frozenInformers does, with the keys of
-// nodeClientKeys.
+// frozenNodeClientInformers returns informers that lag, as frozenInformers does, with the keys of nodeClientKeys.
 func frozenNodeClientInformers(ctx context.Context) cache.Cache {
 	GinkgoHelper()
 
@@ -175,8 +170,6 @@ var _ = Describe("The Node client of the stage", func() {
 		Expect(node.Spec.Unschedulable).To(BeFalse())
 	})
 
-	// The label of a record that is neither a label of the policies nor a label of the field manager of the stage: see
-	// withRecordedLabels.
 	It("reads a label of a record that the cache does not keep from the API server, and removes it at the release",
 		func(ctx context.Context) {
 			name := uniqueName("record-label")
@@ -320,7 +313,6 @@ var _ = Describe("The Node client of the stage", func() {
 				return nil
 			}
 
-			// The format: the conflict fails the update, and the next update starts from the live Node.
 			Expect(apierrors.IsConflict(c.UpdateNode(ctx, name, nil, addOwnTaint))).To(BeTrue())
 			Expect(c.UpdateNode(ctx, name, nil, addOwnTaint)).To(Succeed())
 
@@ -331,8 +323,6 @@ var _ = Describe("The Node client of the stage", func() {
 	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestGetNode_OwnWriteNotInCache_ReadsLiveNode
 	It("reads the Node from the API server after its own write, while the cache does not have the write",
 		func(ctx context.Context) {
-			// NVSentinel also checks that the client reads the cache again after the cache gets the write. A stopped
-			// informer never gets the write, so the spec checks only the live reads.
 			name := uniqueName("own-write")
 			createNode(ctx, name, cordoned, withLabels(map[string]string{"example.com/quarantined": "true"}))
 			setNodeReady(ctx, name)
@@ -361,17 +351,12 @@ var _ = Describe("The Node client of the stage", func() {
 		})
 
 	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestGetNode_ConcurrentUpdateCannotAcknowledgeAfterStaleSnapshot
-	// BLOCKED: the spec must pause GetNode between its read of the informers and its read of the API server. The rules
-	// of the tests forbid a hand-written client.Reader that pauses there, and nodeClient has no other seam. Needed: a
-	// test hook in GetNode, or a callback that the spec can block.
 	PIt("makes an update and a read of the same Node wait while a read holds a snapshot of the cache")
 
 	Describe("the transform of the Node informer", func() {
 		// NVSentinel: fault-quarantine/pkg/informer/node_informer_cache_test.go: TestNodeCacheTransform_RetainAll_StripsOnlyStatus
 		It("drops the status and the managed fields of a Node, and keeps the rest for a rule that reads all of metadata",
 			func() {
-				// The rules of the PipelinePolicies cannot read the managed fields, so the transform always drops
-				// them, as nodecache.StripForRules does.
 				keys := nodecache.NewPruningKeys()
 				keys.AddNodeExpression("size(node.metadata) > 0")
 				node := fullNode()

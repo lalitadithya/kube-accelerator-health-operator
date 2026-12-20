@@ -1,480 +1,286 @@
-# The format of the logs of the apiserver and of the controllers
-# (--logging-format): json or text. Each JSON line has the module (apiserver,
-# or the controller) and the version of the product, as in NVSentinel. The
-# start line also has the git commit and the build date. The binaries write
-# text when the flag is not set.
+# The log format of the apiserver and the controller-manager (--logging-format): json or text.
 logFormat: json
 
-# The metrics of the apiserver and of the controllers. Each controller serves
-# /metrics over HTTPS on its port https-metrics, with a self-signed
-# certificate. The apiserver serves /metrics on its secure port. Both check
-# the token of a request with a TokenReview, and its right to get the URL
-# /metrics with a SubjectAccessReview. The ClusterRole
-# <namespace>-metrics-reader has this right.
+# The metrics of the apiserver and the controllers, for a token with the ClusterRole <namespace>-metrics-reader.
 metrics:
-  # A PodMonitor of the Prometheus Operator, for the apiserver, the
-  # controllers and the pod device mapper. Its CRD must exist. The chart then
-  # also creates the service account metrics-reader with the ClusterRole, and
-  # a Secret with a token of it for the scrapes. Off by default.
+  # The PodMonitor of the Prometheus Operator for the apiserver, the controllers and the pod device mapper.
   podMonitor:
+    # Create the PodMonitor, the service account metrics-reader and a token Secret. The CRD of the PodMonitor must exist.
     enabled: false
     # The time between two scrapes of an endpoint.
     interval: 30s
-    # More labels of the PodMonitor, such as the labels that the
-    # podMonitorSelector of the Prometheus selects.
+    # More labels of the PodMonitor, such as the labels that the podMonitorSelector of the Prometheus selects.
     labels: {}
-  # A PrometheusRule of the Prometheus Operator with the alerts of the
-  # pipeline: the alerts that the docs of NVSentinel suggest, and alerts on
-  # the parts of this operator. Its CRD must exist. Off by default.
+  # The PrometheusRule of the Prometheus Operator with the alerts of the pipeline.
   prometheusRule:
+    # Create the PrometheusRule. The CRD of the PrometheusRule must exist.
     enabled: false
-    # More labels of the PrometheusRule, such as the labels that the
-    # ruleSelector of the Prometheus selects.
+    # More labels of the PrometheusRule, such as the labels that the ruleSelector of the Prometheus selects.
     labels: {}
-  # A service account that also gets the ClusterRole, such as the account of
-  # a Prometheus that scrapes with its own token. An empty name binds none.
-  # An empty namespace is the namespace of the release.
+  # A service account that also gets the ClusterRole, such as the account of a Prometheus.
   reader:
+    # The service account: an empty name binds none, and an empty namespace is the namespace of the release.
     serviceAccount:
       name: ""
       namespace: ""
 
-# The traces of the pipeline, sent as the Kubernetes components send them:
-# OTLP over gRPC with no TLS, to a collector in the cluster. A Report call
-# starts a trace at samplingRatePerMillion, and a write that changes an
-# Incident always starts one. The Incident keeps the trace context of its
-# last change in the annotation accelerator-health.node.x-k8s.io/traceparent.
-# The controllers continue that trace: their passes, the API calls of the
-# passes, and the requests that they create. A remediation plugin reads the
-# trace context of its RemediationRequest from the same annotation, with the
-# W3C TraceContext propagator. Off by default.
+# The traces of the pipeline: OTLP over gRPC with no TLS, to a collector in the cluster.
 tracing:
+  # Send the traces.
   enabled: false
-  # The endpoint of the collector, as host:port, such as
-  # jaeger.monitoring.svc:4317.
+  # The endpoint of the collector, as host:port, such as jaeger.monitoring.svc:4317.
   endpoint: ""
   # The number of Report calls in one million that start a trace.
   samplingRatePerMillion: 0
 
-# The image of the apiserver and of the controller-manager, which runs each
-# controller. "make dev-env" builds it with the Dockerfile at the root of the
-# repository, and deploys the chart.
+# The image of the apiserver and the controller-manager.
 image:
+  # The repository of the image.
   repository: kube-accelerator-health-operator
-  # An empty tag uses the appVersion of the chart.
+  # The tag of the image. An empty tag uses the appVersion of the chart.
   tag: ""
+  # The pull policy of the image.
   pullPolicy: IfNotPresent
 
-quarantine:
-  # The replicas elect a leader, which runs the controller.
+# The controller-manager: one Deployment that runs the controllers of the pipeline in one process.
+controllerManager:
+  # The controllers to run (--controllers): * runs each controller, <name> runs one controller, -<name> stops one controller.
+  controllers: ["*"]
+  # The number of replicas. The replicas elect a leader, which runs the controllers.
   replicas: 1
-  # The log verbosity of the quarantine controller (--v). At 2 it logs each
-  # Incident that it reconciles.
+  # The log verbosity (--v). At 2, each controller logs each object that it reconciles.
   logLevel: 2
-  # The number of passes that the controller runs at the same time
-  # (--concurrent-reconciles). It must be 1: the circuit breaker checks its
-  # limit, cordons the node and records the quarantine in separate calls, so
-  # the controller refuses a higher number.
-  concurrentReconciles: 1
-  # The ports of the metrics endpoint (HTTPS, see metrics), and of the
-  # /healthz and /readyz endpoints.
+  # The port of the metrics endpoint, with HTTPS.
   metricsPort: 8443
+  # The port of the /healthz and /readyz endpoints.
   healthPort: 8081
-  # Where the quarantine controller runs: the control plane node of the
-  # development environment.
+  # The QPS of the client of the shared informers, the leader election and the token requests (--kube-api-qps).
+  kubeAPIQPS: 20
+  # The burst of the client of the shared informers, the leader election and the token requests (--kube-api-burst).
+  kubeAPIBurst: 40
+  # Give each controller a client with the token of its own ServiceAccount, <controller>-controller (--use-service-account-credentials).
+  useServiceAccountCredentials: true
+  # The API Priority and Fairness objects of the pipeline: one priority level for the ServiceAccounts of the release, with one flow for each ServiceAccount.
+  flowControl:
+    # Create the PriorityLevelConfiguration and the FlowSchemas.
+    enabled: true
+    # The share of the seats of each API server for the priority level: 30 of the 245 shares of the built-in levels give about 11% of the seats.
+    nominalConcurrencyShares: 30
+    # The percent of the seats of the priority level that the other levels can borrow.
+    lendablePercent: 50
+  # The VerticalPodAutoscaler of the controller-manager. A resize in place keeps the process and its lease; a resize by eviction restarts the pod.
+  verticalPodAutoscaler:
+    # Create the VerticalPodAutoscaler when the cluster serves autoscaling.k8s.io/v1 VerticalPodAutoscaler.
+    enabled: true
+    # The highest requests that the VerticalPodAutoscaler sets: the size for 100,000 nodes. The lowest requests are resources.requests.
+    maxAllowed:
+      cpu: "1"
+      memory: 4Gi
+  # Where the controller-manager runs: the control plane node of the development environment.
   nodeSelector:
     node-role.kubernetes.io/control-plane: ""
+  # The tolerations of the controller-manager pod.
   tolerations:
     - key: node-role.kubernetes.io/control-plane
       operator: Exists
       effect: NoSchedule
+  # The CPU and the memory for 10,000 nodes. For a larger fleet, add 32Mi to the memory request and 48Mi to the memory limit for each 1,000 more nodes.
   resources:
     requests:
-      cpu: 50m
-      memory: 64Mi
+      cpu: 100m
+      memory: 512Mi
     limits:
-      memory: 256Mi
+      memory: 768Mi
+  # The quarantine controller.
+  quarantine:
+    # The QPS of the client of the controller (--quarantine-qps).
+    qps: 300
+    # The burst of the client of the controller (--quarantine-burst).
+    burst: 600
+  # The drainer.
+  drainer:
+    # The QPS of the client of the controller (--drainer-qps).
+    qps: 500
+    # The burst of the client of the controller (--drainer-burst).
+    burst: 1000
+    # The number of passes that the controller runs at the same time (--drainer-concurrent-reconciles).
+    concurrentReconciles: 1
+  # The remediation controller.
+  remediation:
+    # The QPS of the client of the controller (--remediation-qps).
+    qps: 500
+    # The burst of the client of the controller (--remediation-burst).
+    burst: 1000
+    # The number of passes that the controller runs at the same time (--remediation-concurrent-reconciles).
+    concurrentReconciles: 1
+  # The revalidation controller.
+  revalidation:
+    # The QPS of the client of the controller (--revalidation-qps).
+    qps: 500
+    # The burst of the client of the controller (--revalidation-burst).
+    burst: 1000
+    # The number of passes that the controller runs at the same time (--revalidation-concurrent-reconciles).
+    concurrentReconciles: 1
+  # The lifecycle controller. It runs the tests of the ValidationRequests in the namespace of the release.
+  lifecycle:
+    # The QPS of the client of the controller (--lifecycle-qps).
+    qps: 700
+    # The burst of the client of the controller (--lifecycle-burst).
+    burst: 1400
+  # The TTL controller.
+  ttl:
+    # The QPS of the client of the controller (--ttl-qps).
+    qps: 200
+    # The burst of the client of the controller (--ttl-burst).
+    burst: 400
+    # The number of passes that the controller runs at the same time (--ttl-concurrent-reconciles).
+    concurrentReconciles: 1
+    # The age at which the controller deletes an Incident, whatever its status says (--incident-ttl). The minimum is 1m.
+    incidentTTL: 336h
+  # The node condition controller.
+  nodeConditions:
+    # The QPS of the client of the controller (--nodeconditions-qps).
+    qps: 200
+    # The burst of the client of the controller (--nodeconditions-burst).
+    burst: 400
+    # The number of passes that the controller runs at the same time (--nodeconditions-concurrent-reconciles).
+    concurrentReconciles: 1
 
-drainer:
-  # The replicas elect a leader, which runs the controller.
-  replicas: 1
-  # The log verbosity of the drainer (--v). At 2 it logs each Incident that it
-  # reconciles.
-  logLevel: 2
-  # The number of passes that the controller runs at the same time, each on
-  # another object (--concurrent-reconciles). 1 runs one pass at a time.
-  concurrentReconciles: 1
-  # The ports of the metrics endpoint (HTTPS, see metrics), and of the
-  # /healthz and /readyz endpoints.
-  metricsPort: 8443
-  healthPort: 8081
-  # Where the drainer runs: the control plane node of the development
-  # environment.
-  nodeSelector:
-    node-role.kubernetes.io/control-plane: ""
-  tolerations:
-    - key: node-role.kubernetes.io/control-plane
-      operator: Exists
-      effect: NoSchedule
-  resources:
-    requests:
-      cpu: 50m
-      memory: 64Mi
-    limits:
-      memory: 256Mi
-
-remediation:
-  # The replicas elect a leader, which runs the controller.
-  replicas: 1
-  # The log verbosity of the remediation controller (--v). At 2 it logs each
-  # Incident that it reconciles.
-  logLevel: 2
-  # The number of passes that the controller runs at the same time, each on
-  # another object (--concurrent-reconciles). 1 runs one pass at a time.
-  concurrentReconciles: 1
-  # The ports of the metrics endpoint (HTTPS, see metrics), and of the
-  # /healthz and /readyz endpoints.
-  metricsPort: 8443
-  healthPort: 8081
-  # Where the remediation controller runs: the control plane node of the
-  # development environment.
-  nodeSelector:
-    node-role.kubernetes.io/control-plane: ""
-  tolerations:
-    - key: node-role.kubernetes.io/control-plane
-      operator: Exists
-      effect: NoSchedule
-  resources:
-    requests:
-      cpu: 50m
-      memory: 64Mi
-    limits:
-      memory: 256Mi
-
-revalidation:
-  # The replicas elect a leader, which runs the controller.
-  replicas: 1
-  # The log verbosity of the revalidation controller (--v). At 2 it logs each
-  # Incident that it reconciles.
-  logLevel: 2
-  # The number of passes that the controller runs at the same time, each on
-  # another object (--concurrent-reconciles). 1 runs one pass at a time.
-  concurrentReconciles: 1
-  # The ports of the metrics endpoint (HTTPS, see metrics), and of the
-  # /healthz and /readyz endpoints.
-  metricsPort: 8443
-  healthPort: 8081
-  # Where the revalidation controller runs: the control plane node of the
-  # development environment.
-  nodeSelector:
-    node-role.kubernetes.io/control-plane: ""
-  tolerations:
-    - key: node-role.kubernetes.io/control-plane
-      operator: Exists
-      effect: NoSchedule
-  resources:
-    requests:
-      cpu: 50m
-      memory: 64Mi
-    limits:
-      memory: 256Mi
-
-lifecycle:
-  # The replicas elect a leader, which runs the controller.
-  replicas: 1
-  # The log verbosity of the lifecycle controller (--v). At 2 it logs each
-  # ValidationRequest, new Node and gang pod that it reconciles.
-  logLevel: 2
-  # The number of passes that each reconciler runs at the same time
-  # (--concurrent-reconciles). It must be 1: the gang reconciler works on single
-  # pods, so the passes of the pods of one gang can run at the same time. The
-  # controller refuses a higher number.
-  concurrentReconciles: 1
-  # The ports of the metrics endpoint (HTTPS, see metrics), and of the
-  # /healthz and /readyz endpoints.
-  metricsPort: 8443
-  healthPort: 8081
-  # Where the lifecycle controller runs: the control plane node of the
-  # development environment.
-  nodeSelector:
-    node-role.kubernetes.io/control-plane: ""
-  tolerations:
-    - key: node-role.kubernetes.io/control-plane
-      operator: Exists
-      effect: NoSchedule
-  resources:
-    requests:
-      cpu: 50m
-      memory: 64Mi
-    limits:
-      memory: 256Mi
-
-ttl:
-  # The replicas elect a leader, which runs the controller.
-  replicas: 1
-  # The TTL controller deletes an Incident at this age, whatever its status
-  # says. It also deletes an Incident at once when its Node is gone or
-  # replaced. It does the same when the failures are resolved and no
-  # quarantine holds the node. The minimum is 1m.
-  incidentTTL: 336h
-  # The log verbosity of the TTL controller (--v). At 2 it logs each Incident
-  # that it deletes.
-  logLevel: 2
-  # The number of passes that the controller runs at the same time, each on
-  # another object (--concurrent-reconciles). 1 runs one pass at a time.
-  concurrentReconciles: 1
-  # The ports of the metrics endpoint (HTTPS, see metrics), and of the
-  # /healthz and /readyz endpoints.
-  metricsPort: 8443
-  healthPort: 8081
-  # Where the TTL controller runs: the control plane node of the development
-  # environment.
-  nodeSelector:
-    node-role.kubernetes.io/control-plane: ""
-  tolerations:
-    - key: node-role.kubernetes.io/control-plane
-      operator: Exists
-      effect: NoSchedule
-  resources:
-    requests:
-      cpu: 50m
-      memory: 64Mi
-    limits:
-      memory: 256Mi
-
-nodeConditions:
-  # The replicas elect a leader, which runs the controller.
-  replicas: 1
-  # The log verbosity of the node condition controller (--v). At 2 it logs each
-  # change of its finalizer.
-  logLevel: 2
-  # The number of passes that the controller runs at the same time, each on
-  # another object (--concurrent-reconciles). 1 runs one pass at a time.
-  concurrentReconciles: 1
-  # The ports of the metrics endpoint (HTTPS, see metrics), and of the
-  # /healthz and /readyz endpoints.
-  metricsPort: 8443
-  healthPort: 8081
-  # Where the node condition controller runs: the control plane node of the
-  # development environment.
-  nodeSelector:
-    node-role.kubernetes.io/control-plane: ""
-  tolerations:
-    - key: node-role.kubernetes.io/control-plane
-      operator: Exists
-      effect: NoSchedule
-  resources:
-    requests:
-      cpu: 50m
-      memory: 64Mi
-    limits:
-      memory: 256Mi
-
+# The apiserver: the incident gRPC API, the preflight webhook, and the API of the Incidents in the MongoDB mode.
 apiserver:
-  # The replicas of the apiserver. Each replica serves each API, and keeps no
-  # state of its own, so any number of replicas works in both modes. A rollout
-  # starts a new pod before it stops an old one.
-  replicas: 1
-  # The port of the API on the container. metrics-server uses this port too:
-  # the firewall of some managed clusters lets the control plane reach the pods
-  # only on the ports 443 and 10250. The Service of the apiserver serves the API
-  # on the port 443.
+  # The number of replicas of the apiserver when autoscaling.enabled is false.
+  replicas: 2
+  # The HorizontalPodAutoscaler of the apiserver.
+  autoscaling:
+    # Create the HorizontalPodAutoscaler. Then the Deployment has no replicas field.
+    enabled: true
+    # The minimum number of replicas.
+    minReplicas: 2
+    # The maximum number of replicas.
+    maxReplicas: 28
+    # The CPU use of each replica, in percent of its CPU request, that the HorizontalPodAutoscaler keeps.
+    targetCPUUtilizationPercentage: 70
+  # The PodDisruptionBudget of the apiserver pods.
+  podDisruptionBudget:
+    # Create the PodDisruptionBudget.
+    enabled: true
+    # The maximum number of apiserver pods that a voluntary disruption stops at one time.
+    maxUnavailable: 1
+  # The topologySpreadConstraints of the apiserver pods: a hard spread across the nodes, and a soft spread across the zones.
+  topologySpread:
+    # Add the topologySpreadConstraints to the apiserver pods.
+    enabled: true
+  # The container port of the API. Some managed clusters let the control plane reach a pod only on the ports 443 and 10250.
   port: 10250
-  # After SIGTERM, /readyz fails at once, and the apiserver continues to serve
-  # for this number of seconds. Thus the kube-apiserver and kube-proxy send no
-  # more requests to it before it stops.
+  # The seconds that the apiserver continues to serve after SIGTERM, while its /readyz fails.
   shutdownDelaySeconds: 10
-  # The log verbosity of the apiserver (--v). At 2 it logs each Incident that
-  # the incident service writes. At 4 it logs each batch that it receives, and
-  # each IncidentReport that it creates.
+  # The QPS of the client of the kube-apiserver of each replica (--kube-api-qps): about 70 changes of Incidents a second, at 4 calls each.
+  kubeAPIQPS: 300
+  # The burst of the client of the kube-apiserver of each replica (--kube-api-burst).
+  kubeAPIBurst: 600
+  # The log verbosity of the apiserver (--v): 2 logs each Incident write, and 4 logs each batch and each IncidentReport.
   logLevel: 2
-  # The port of the incident gRPC API, on the container and on the Service.
-  # The knowledge plugins report incidents to apiserver.<namespace>.svc at this
-  # port. It serves TLS with the certificate of tls.secretName.
+  # The port of the incident gRPC API, with TLS, on the container and on the Service.
   grpcPort: 50051
   # The callers of the incident gRPC API.
   grpc:
-    # The audience of the tokens of the callers. Each request needs the token
-    # of a service account, as Bearer <token> in the metadata authorization.
-    # The apiserver checks the token with a TokenReview for this audience. A
-    # health check gets such a token from a projected volume of its pod.
+    # The audience of the service account tokens of the callers, which the apiserver checks with a TokenReview.
     tokenAudience: incident-service.accelerator-health.node.x-k8s.io
-    # The rate limit of the client of the TokenReviews, for each replica. The
-    # client has its own limit and a timeout of 10 seconds. The defaults are
-    # for 100,000 nodes: the token of each caller needs a TokenReview once in
-    # the 2 minutes of its verdict, about 830 TokenReviews a second. The
-    # limiter only makes the requests wait. Thus a lower limit makes each reply
-    # later, and refuses no request.
+    # The QPS of the TokenReview client of each replica.
     tokenReviewQPS: 1000
+    # The burst of the TokenReview client of each replica.
     tokenReviewBurst: 2000
-    # The service accounts that may report for each node, as
-    # <namespace>:<name>, for example a monitor of the switches of a rack.
-    # Such an account must send the token of a scheduled pod: the projected
-    # token of a pod on a node. A token with no pod, such as the token of
-    # kubectl create token, gets PermissionDenied. Each other caller is
-    # node-local: it may report only for the node of its pod, with the token of
-    # that pod.
+    # The service accounts (<namespace>:<name>) that may report for each node, with the projected token of a pod on a node.
     privilegedServiceAccounts: []
-    # The rate limits of the design. Each replica of the apiserver keeps its
-    # own limits. Thus the limit of the cluster is up to the number of the
-    # replicas times each limit. Over a limit, the reply is
-    # ResourceExhausted, the apiserver writes nothing of the batch, and the
-    # plugin sends it again later. With enabled false, the apiserver has no
-    # such limit.
-    #
-    # The primary limit: the requests of each node in a minute, and their
-    # burst. A request of a privileged caller counts for each node of its
-    # batch.
+    # The primary rate limit of each replica: the requests of each node in a minute. Over the limit, the reply is ResourceExhausted.
     primaryRateLimit:
+      # Turn on the primary rate limit, with both tiers.
       enabled: true
+      # The requests of each node in a minute.
       perMinute: 2
+      # The burst of the requests of each node.
       burst: 2
-      # The INFO tier has a bucket of its own, for a request whose incidents
-      # all have the status INFO. Each other request counts in perMinute and
-      # burst, also a RESOLVED incident, which carries no severity. enabled
-      # turns both tiers on or off.
+      # The requests of each node in a minute that have only INFO incidents, in a bucket of their own.
       infoPerMinute: 4
+      # The burst of the requests of each node that have only INFO incidents.
       infoBurst: 4
-    # The secondary limit: the state changes of each impact of a node in the
-    # window. A report changes the state of an impact when it opens a resolved
-    # impact, or resolves an open impact. While an impact has no change left,
-    # the apiserver refuses each report of it.
+    # The secondary rate limit of each replica: the state changes of each impact of a node in the window.
     secondaryRateLimit:
+      # Turn on the secondary rate limit.
       enabled: true
+      # The state changes of each impact in the window.
       changes: 2
+      # The time window of the secondary rate limit.
       window: 5m
-  # In the MongoDB mode, the watch cache of the Incidents compares its objects
-  # with an exact list of MongoDB each 5 to 7.5 minutes. The gate
-  # DetectCacheInconsistency does this, and it is on by default. A mismatch
-  # gives an error in the log and in the metric
-  # apiserver_storage_consistency_checks_total. With true, a mismatch also
-  # stops the apiserver (KUBE_WATCHCACHE_CONSISTENCY_CHECKER), so that the
-  # end-to-end tests fail. The CRD mode has no watch cache. Off by default.
+  # Stop the apiserver when its watch cache of the Incidents does not agree with MongoDB, as the end-to-end tests do.
   panicOnCacheInconsistency: false
   # The history of the incidents: the IncidentReports.
   history:
-    # The incident service creates an IncidentReport for each incident that it
-    # receives, also for an incident that its safeguards drop. An identical
-    # resend has the same report name, so it adds no report. After the write
-    # of an Incident, the reply stops the reports that are not created yet.
-    # The metric accelerator_health_incident_service_lost_reports_total counts
-    # the stopped and the failed reports. The reports are custom resources, or
-    # resources of the apiserver in MongoDB with mongodb.enabled. In the CRD
-    # mode, the chart installs the CRD of the IncidentReports only with
-    # enabled. Off by default.
+    # Create an IncidentReport for each incident that the apiserver receives, and in the CRD mode install the CRD of the IncidentReports.
     enabled: false
-  # The server certificate of the apiserver: one certificate for each port.
-  # The secure port serves the API and the preflight webhook of the lifecycle
-  # stage at /preflight/mutate, and the gRPC port serves the incident gRPC
-  # API. Both values are necessary. In the development environment,
-  # test/tls/secrets.sh makes a CA and the certificate. In production, bring
-  # your own Secret, for example from a Certificate of cert-manager.
+  # The server certificate of the apiserver, for its API, the preflight webhook and the incident gRPC API.
   tls:
-    # The name of a Secret of type kubernetes.io/tls in the namespace of the
-    # release, with the server certificate and its key. The certificate must
-    # have the DNS names apiserver, apiserver.<namespace>,
-    # apiserver.<namespace>.svc and apiserver.<namespace>.svc.cluster.local.
-    # The apiserver loads it again when it changes.
+    # The Secret of type kubernetes.io/tls with the certificate for the DNS names of the Service apiserver, and its key.
     secretName: ""
-    # The PEM bundle of the CA that signed the certificate of secretName. The
-    # kube-apiserver checks the certificate of the apiserver with it, and the
-    # ConfigMap apiserver-ca gives it to the clients of the gRPC API. The
-    # chart has no MutatingWebhookConfiguration yet. A future one must use
-    # this CA bundle, and the Service of the apiserver.
+    # The PEM bundle of the CA of the certificate, for the kube-apiserver and for the ConfigMap apiserver-ca.
     caBundle: ""
-  # The mode of the apiserver. Off (the CRD mode): the Incidents and the
-  # IncidentReports are custom resources, and the apiserver serves no API
-  # group. The chart installs the CRD of the Incidents, and with
-  # history.enabled the CRD of the IncidentReports. On: the apiserver serves
-  # them in its own group, from MongoDB, and the incident service and the
-  # controllers use them there. The chart then installs neither CRD.
-  #
-  # Templates render these two CRDs, so helm uninstall deletes them with all
-  # their objects. Helm installs the other CRDs in each mode, and helm
-  # uninstall keeps them.
+  # The MongoDB mode: the apiserver keeps the Incidents and the IncidentReports in MongoDB, in place of custom resources.
   mongodb:
-    # The chart has no MongoDB server: the server is under the SSPL, so you
-    # bring it. The apiserver supports MongoDB 8.0 or later (Community or
-    # Enterprise), or Percona Server for MongoDB 8.0 or later. It must be a
-    # replica set, because only a replica set has transactions and change
-    # streams. The user of the apiserver needs the role readWrite and the
-    # action changeStream on the database: readWrite has that action.
+    # Use the MongoDB mode, with a MongoDB 8.0 or later replica set that you bring.
     enabled: false
-    # The Secret in the namespace of the release with the connection string of
-    # MongoDB, and its key. It is necessary with enabled. The connection string
-    # sets the hosts, the replica set, the credentials, TLS and X.509.
+    # The Secret with the connection string of MongoDB, and its key.
     uriSecret:
       name: ""
       key: uri
-    # The database of the apiserver. The apiserver creates the collections of
-    # each resource: incidents_objects and incidents_meta, and
-    # incidentreports_objects and incidentreports_meta.
+    # The database of the apiserver.
     database: accelerator-health
-    # The longest time of one operation on MongoDB, also of a transaction with
-    # its retries.
+    # The longest time of one operation on MongoDB, also of a transaction with its retries.
     timeout: 10s
-  # Where the apiserver runs: the control plane node of the development
-  # environment.
+  # Where the apiserver runs: the control plane node of the development environment.
   nodeSelector:
     node-role.kubernetes.io/control-plane: ""
+  # The tolerations of the apiserver pods.
   tolerations:
     - key: node-role.kubernetes.io/control-plane
       operator: Exists
       effect: NoSchedule
+  # The CPU and the memory of each replica of the apiserver.
   resources:
     requests:
-      cpu: 50m
-      memory: 64Mi
+      cpu: 100m
+      memory: 1Gi
     limits:
-      memory: 256Mi
+      memory: 4Gi
 
-# The pod device mapper of NVSentinel, which needs no GPU driver. On each node,
-# it writes the devices of each pod, from a device plugin or a DRA driver, to
-# the dgxc.nvidia.com/devices annotation of the pod. The drainer moves only the
-# pods of a failed device of a kind that the mapper records. For a device of
-# another kind, or with no mapper, the drain does not start: the condition
-# Drained is Failed, and the drainer tries again until the mapper records the
-# kind. It does not move the pods of the whole node in its place.
+# The pod device mapper of NVSentinel: it writes the devices of each pod to the annotation dgxc.nvidia.com/devices of the pod.
 podDeviceMapper:
+  # Run the pod device mapper on each node.
   enabled: true
+  # The image of the pod device mapper.
   image:
     repository: ghcr.io/nvidia/nvsentinel/pod-device-mapper
     tag: v1.36.0
     pullPolicy: IfNotPresent
   # The log level of the mapper: debug, info, warn or error.
   logLevel: info
-  # The port of the metrics endpoint. 0 disables it.
+  # The port of the metrics endpoint. 0 turns it off.
   metricsPort: 2112
-  # The mapper exits after this number of failed polls in a row. It polls each
-  # 30 seconds.
+  # The number of failed polls in a row after which the mapper stops. The mapper polls each 30 seconds.
   maxConsecutiveFailures: 10
-  # The --root-dir of the kubelet. The mapper reads the PodResources socket of
-  # the kubelet in its pod-resources directory.
+  # The --root-dir of the kubelet, with the PodResources socket of the kubelet.
   kubeletRootDir: /var/lib/kubelet
-  # The devices that the mapper records, by the kind of the device in an
-  # Incident. The drainer also reads them, to move only the pods of a failed
-  # device. Each entry gives the resource names of a device plugin, or the
-  # driver, the DeviceClasses and the device ID attribute of a DRA driver. The
-  # default is for the example DRA driver. NVSentinel uses this value for NVIDIA
-  # GPUs:
-  #
-  #   GPU:
-  #     devices:
-  #       - resourceNames: ["nvidia.com/gpu", "nvidia.com/pgpu", "nvidia.com/gpu.shared"]
-  #         replicaSeparator: "::"
-  #       - driver: gpu.nvidia.com
-  #         deviceClasses: ["gpu.nvidia.com"]
-  #         entityValueAttribute: uuid
+  # The devices that the mapper records and the drainer reads, by kind. For NVIDIA GPUs, use the value of the chart of NVSentinel.
   partialRemediationEntityTypes:
     GPU:
       devices:
         - driver: gpu.example.com
           deviceClasses: ["gpu.example.com"]
           entityValueAttribute: uuid
-  # Where the mapper runs. The mapper writes no annotation on a node with no
-  # device.
+  # Where the mapper runs. The mapper writes no annotation on a node with no device.
   nodeSelector: {}
+  # The tolerations of the mapper pods.
   tolerations: []
+  # The CPU and the memory of each mapper pod.
   resources:
     requests:
       cpu: 10m

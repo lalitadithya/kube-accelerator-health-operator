@@ -1,10 +1,5 @@
 package grpcauth
 
-// This file is the authorization of the reports: which nodes a caller may report for. It ports the node binding of
-// the platform connector of NVSentinel. The node of an incident goes as it is to the quarantine, the drain and the
-// remediation of that node. A caller that names the wrong node can make the pipeline cordon, drain and reboot that
-// node. Thus the interceptor checks the node of each incident against the caller, before the handler.
-
 import (
 	"context"
 
@@ -13,18 +8,10 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// NodesOf returns the nodes that a request reports for, from the request message, in order and with no repeat. An
-// error refuses the request with InvalidArgument. The incident service gives it for its batches.
+// NodesOf returns the nodes that a request reports for, in order and with no repeat, or an error for a bad request.
 type NodesOf func(req any) ([]string, error)
 
-// NewAuthorizationInterceptor returns an interceptor of the method that authorizes the caller in the context for the
-// nodes of the request. It runs after the authentication. Each caller must send the token of a scheduled pod (see
-// requireAttestedOrigin). A privileged caller may then report for each node. Each other caller is node-local: each
-// incident must be of the node of its token. Else the request is PermissionDenied for the full batch, and the handler
-// does not run. Other methods go to the handler.
-//
-// The check reads no Node: the kube-apiserver writes the node of the pod into the token, so the caller cannot change
-// it. The incident service reads the UID of the Node when it writes an Incident.
+// NewAuthorizationInterceptor returns an interceptor that authorizes the caller of the method for the request nodes.
 // NVSentinel: platform-connectors/pkg/auth/nodebinding.go: nodeBinder.intercept
 func NewAuthorizationInterceptor(method string, nodesOf NodesOf) grpc.UnaryServerInterceptor {
 	RegisterMetrics()
@@ -59,8 +46,7 @@ func NewAuthorizationInterceptor(method string, nodesOf NodesOf) grpc.UnaryServe
 	}
 }
 
-// authorizeNodes checks the token and the nodes of a request against the caller, with no read. Without a local node,
-// the node of the token is the node of a node-local caller.
+// authorizeNodes checks the token and the nodes of a request against the caller, with no read.
 // NVSentinel: platform-connectors/pkg/auth/nodebinding.go: nodeBinder.scopeForIdentity
 // NVSentinel: platform-connectors/pkg/auth/nodebinding.go: nodeBinder.validateBatch
 func authorizeNodes(caller *Caller, nodes []string) error {
@@ -83,15 +69,7 @@ func authorizeNodes(caller *Caller, nodes []string) error {
 	return nil
 }
 
-// requireAttestedOrigin refuses a caller whose token the kube-apiserver did not bind to a scheduled pod. The token is
-// the only proof of the node of a caller. A privileged caller can make the pipeline cordon, drain and reboot each
-// node. Thus each token must trace to a pod that runs on a node:
-//   - a token with no pod, such as the token of `kubectl create token` with no bound object, can come from anywhere.
-//     This is true for its whole lifetime;
-//   - a token of a pod with no node names no node. A pod that never gets a node is easy to make, for example with a
-//     node selector that no node matches.
-//
-// The messages are those of NVSentinel, for a privileged caller (cross-node) and for a node-local caller.
+// requireAttestedOrigin refuses a caller whose token the kube-apiserver did not bind to a scheduled pod.
 // NVSentinel: platform-connectors/pkg/auth/nodebinding.go: nodeBinder.requireAttestedOrigin
 func requireAttestedOrigin(caller *Caller) error {
 	crossNode := caller.Privileged

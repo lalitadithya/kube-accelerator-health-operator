@@ -1,8 +1,5 @@
 package informers
 
-// This file selects the pods of a partial drain. The devices of the Incident replace the partial drain entity of a
-// health event.
-
 import (
 	"context"
 	"encoding/json"
@@ -19,23 +16,14 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 )
 
-// SupportsDevice reports whether a partial drain can find the pods of a device of the kind. That is the case when
-// the pod device mapper records the devices of the kind.
+// SupportsDevice reports whether the pod device mapper records the devices of the kind, which a partial drain needs.
 func (i *Informers) SupportsDevice(kind string) bool {
 	_, ok := i.kinds[kind]
 
 	return ok
 }
 
-// filterPodsUsingDevices keeps the pods that use one of the failed devices. No device is a full drain: it keeps
-// every pod. The pod device mapper lists the devices of a pod in an annotation, by device-plugin resource name or DRA
-// driver name:
-//
-//	annotations:
-//	  dgxc.nvidia.com/devices: '{"devices":{"gpu.example.com":["gpu-123"]}}'
-//
-// For the failed GPU gpu-123, it keeps the pods with gpu-123 under a name of the kind GPU. It fails when the
-// annotation misses a device of the kind that a pod requests: the pod can use the failed device.
+// filterPodsUsingDevices keeps the pods that use one of the failed devices, or every pod for no device.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.filterPodsUsingEntity
 func (i *Informers) filterPodsUsingDevices(ctx context.Context, pods []*v1.Pod, failed []v1alpha1.EntitySelector,
 	nodeName string) ([]*v1.Pod, error) {
@@ -105,8 +93,7 @@ func podDeviceAnnotation(pod *v1.Pod) (devices.DeviceAnnotation, bool, error) {
 	return deviceAnnotation, true, nil
 }
 
-// checkAnnotationRecordsRequests returns an error when the pod requests a device of the kind, and the device
-// annotation has no entry for it.
+// checkAnnotationRecordsRequests returns an error when the pod requests a device of the kind with no annotation entry.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.checkAnnotationRecordsRequests
 func (i *Informers) checkAnnotationRecordsRequests(ctx context.Context, pod *v1.Pod, kind devices.Kind,
 	deviceAnnotation devices.DeviceAnnotation, hasAnnotation bool) error {
@@ -122,17 +109,13 @@ func (i *Informers) checkAnnotationRecordsRequests(ctx context.Context, pod *v1.
 		return fmt.Errorf("pod %s is requesting devices but is missing device annotation; "+
 			"partial drains need the pod device mapper (podDeviceMapper.enabled)", pod.Name)
 	default:
-		// The mapper did not see the pod yet, does not support the device, or wrote the annotation before the operator
-		// configured the device. In each case, the pod can use the failed device, so the drain waits.
 		return fmt.Errorf("pod %s is requesting %s but its device annotation has no entry for it; "+
 			"the partial drain waits until the pod device mapper records the device, "+
 			"and a device that the mapper does not support keeps it waiting", pod.Name, unrecorded)
 	}
 }
 
-// unrecordedRequest describes the first device of the kind that the pod requests with no entry in the device
-// annotation. It returns "" when the annotation records every request. It reads the resource names of the container
-// limits, and the DRA drivers of the claims of the pod: the annotation uses these names.
+// unrecordedRequest describes the first device of the kind that the pod requests with no annotation entry.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.unrecordedRequest
 func (i *Informers) unrecordedRequest(ctx context.Context, pod *v1.Pod, kind devices.Kind,
 	deviceAnnotation devices.DeviceAnnotation) (string, error) {
@@ -145,7 +128,6 @@ func (i *Informers) unrecordedRequest(ctx context.Context, pod *v1.Pod, kind dev
 		return unrecorded, err
 	}
 
-	// Skip the read of the claims when the annotation has an entry for every driver of the kind.
 	if len(pod.Spec.ResourceClaims) == 0 || hasAnnotationEntries(deviceAnnotation, kind.Drivers()) {
 		return "", nil
 	}
@@ -164,9 +146,7 @@ func (i *Informers) unrecordedRequest(ctx context.Context, pod *v1.Pod, kind dev
 	return "", nil
 }
 
-// unrecordedResourceName describes the first resource name of the kind that a device plugin serves to the pod, with
-// no entry in the device annotation. It returns "" when there is none. unrecordedExtendedResource checks a limit that
-// a DRA driver serves.
+// unrecordedResourceName describes the first device-plugin resource of the kind with no annotation entry.
 // NVSentinel: node-drainer/pkg/informers/informers.go: unrecordedResourceName
 func unrecordedResourceName(pod *v1.Pod, kind devices.Kind, deviceAnnotation devices.DeviceAnnotation) string {
 	for _, resourceName := range kind.ResourceNames() {
@@ -179,10 +159,7 @@ func unrecordedResourceName(pod *v1.Pod, kind devices.Kind, deviceAnnotation dev
 	return ""
 }
 
-// unrecordedExtendedResource describes the first resource name of the kind that a DRA driver serves to the pod, with
-// no entry in the device annotation. It returns "" when there is none. The scheduler serves such a limit through a
-// claim that it generates (status.extendedResourceClaimStatus). The kubelet reports these devices as DRA devices. So
-// the mapper records them under the driver of the claim allocation, not under the resource name.
+// unrecordedExtendedResource describes the first DRA extended resource of the kind with no annotation entry.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.unrecordedExtendedResource
 func (i *Informers) unrecordedExtendedResource(ctx context.Context, pod *v1.Pod, kind devices.Kind,
 	deviceAnnotation devices.DeviceAnnotation) (string, error) {
@@ -203,8 +180,6 @@ func (i *Informers) unrecordedExtendedResource(ctx context.Context, pod *v1.Pod,
 			status.ResourceClaimName, err)
 	}
 
-	// The scheduler allocates a claim before it binds the pod to a node. So a claim with no allocation means that the
-	// cache lags. The drain fails and tries again.
 	if claim.Status.Allocation == nil {
 		return "", fmt.Errorf("ResourceClaim %s/%s is not allocated yet", pod.Namespace, status.ResourceClaimName)
 	}
@@ -212,12 +187,7 @@ func (i *Informers) unrecordedExtendedResource(ctx context.Context, pod *v1.Pod,
 	return unrecordedAllocation(claim.Status.Allocation.Devices.Results, resourceByRequest, kind, deviceAnnotation)
 }
 
-// unrecordedAllocation describes the first device of the kind in the results of a generated claim, with no entry in
-// the device annotation. It returns "" when there is none. A device is of the kind when the kind lists its driver, or
-// when the pod requests it under a resource name of the kind. A kind with only DRA entries has no resource names.
-//
-// The drain selects pods only by the names of the kind. So a device of a driver that the kind does not list fails the
-// drain. Otherwise, the drain ends with no pod selected.
+// unrecordedAllocation describes the first device of the kind in a generated claim with no annotation entry.
 // NVSentinel: node-drainer/pkg/informers/informers.go: unrecordedAllocation
 func unrecordedAllocation(results []resourcev1.DeviceRequestAllocationResult, resourceByRequest map[string]string,
 	kind devices.Kind, deviceAnnotation devices.DeviceAnnotation) (string, error) {
@@ -248,12 +218,14 @@ func unrecordedAllocation(results []resourcev1.DeviceRequestAllocationResult, re
 	return "", nil
 }
 
+// hasAnnotationEntry reports whether the device annotation has an entry for name.
 // NVSentinel: node-drainer/pkg/informers/informers.go: hasAnnotationEntry
 func hasAnnotationEntry(deviceAnnotation devices.DeviceAnnotation, name string) bool {
 	_, ok := deviceAnnotation.Devices[name]
 	return ok
 }
 
+// hasAnnotationEntries reports whether the device annotation has an entry for each of names.
 // NVSentinel: node-drainer/pkg/informers/informers.go: hasAnnotationEntries
 func hasAnnotationEntries(deviceAnnotation devices.DeviceAnnotation, names []string) bool {
 	for _, name := range names {
@@ -265,9 +237,7 @@ func hasAnnotationEntries(deviceAnnotation devices.DeviceAnnotation, names []str
 	return true
 }
 
-// resourceRequestSources reports how the containers of the pod get the resource. byDevicePlugin is true when a device
-// plugin serves a container. byDRA is true when a DRA driver serves a container, through a claim that the scheduler
-// generates.
+// resourceRequestSources reports whether a device plugin or a DRA driver serves the resource to a container.
 // NVSentinel: node-drainer/pkg/informers/informers.go: resourceRequestSources
 func resourceRequestSources(pod *v1.Pod, resourceName string) (byDevicePlugin, byDRA bool) {
 	resourceNames := []string{resourceName}
@@ -289,8 +259,7 @@ func resourceRequestSources(pod *v1.Pod, resourceName string) (byDevicePlugin, b
 	return byDevicePlugin, byDRA
 }
 
-// isResourceServedByDRA reports whether status.extendedResourceClaimStatus maps the resource of the container to
-// a DRA request. The scheduler writes it only when a DRA driver serves the resource name.
+// isResourceServedByDRA reports whether the extended resource claim status maps the resource of the container to DRA.
 // NVSentinel: node-drainer/pkg/informers/informers.go: isResourceServedByDRA
 func isResourceServedByDRA(pod *v1.Pod, containerName, resourceName string) bool {
 	status := pod.Status.ExtendedResourceClaimStatus
@@ -306,7 +275,9 @@ func isResourceServedByDRA(pod *v1.Pod, containerName, resourceName string) bool
 // claimedDriver is a DRA driver of the kind that a claim of the pod uses, with a description for errors.
 // NVSentinel: node-drainer/pkg/informers/informers.go: claimedDriver
 type claimedDriver struct {
-	driver      string
+	// driver is the name of the DRA driver.
+	driver string
+	// description describes the claim of the driver for the errors.
 	description string
 }
 
@@ -330,9 +301,7 @@ func (i *Informers) claimedDrivers(ctx context.Context, pod *v1.Pod, kind device
 	return claimed, nil
 }
 
-// claimDrivers returns the DRA drivers of the kind that the claim uses. For an allocated claim, they come from the
-// allocation, so a FirstAvailable sub-request that the scheduler did not choose does not count. For a claim with no
-// allocation, they come from the DeviceClasses of every request and sub-request.
+// claimDrivers returns the DRA drivers of the kind of the claim: from its allocation, or else from its DeviceClasses.
 // NVSentinel: node-drainer/pkg/informers/informers.go: claimDrivers
 func claimDrivers(claim *resourcev1.ResourceClaim, kind devices.Kind) []claimedDriver {
 	var claimed []claimedDriver
@@ -364,9 +333,7 @@ func claimDrivers(claim *resourcev1.ResourceClaim, kind devices.Kind) []claimedD
 	return claimed
 }
 
-// getPodResourceClaim returns the ResourceClaim that a pod claim uses, or nil when the pod needs no claim for it.
-// Before the scheduler binds the pod, status.resourceClaimStatuses names the claim that the control plane generates
-// from a ResourceClaimTemplate. So the lookup never reads the template, and a deleted template has no effect.
+// getPodResourceClaim returns the ResourceClaim of a pod claim, or nil when the pod needs no claim for it.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.getPodResourceClaim
 func (i *Informers) getPodResourceClaim(ctx context.Context, pod *v1.Pod,
 	podClaim v1.PodResourceClaim) (*resourcev1.ResourceClaim, error) {
@@ -374,7 +341,6 @@ func (i *Informers) getPodResourceClaim(ctx context.Context, pod *v1.Pod,
 	if claimName == nil {
 		for _, claimStatus := range pod.Status.ResourceClaimStatuses {
 			if claimStatus.Name == podClaim.Name {
-				// An empty name means that the pod needs no generated claim, so the entry holds no device.
 				if claimStatus.ResourceClaimName == nil {
 					return nil, nil
 				}
@@ -390,8 +356,6 @@ func (i *Informers) getPodResourceClaim(ctx context.Context, pod *v1.Pod,
 		return nil, fmt.Errorf("no ResourceClaim is bound to claim %s of pod %s/%s", podClaim.Name, pod.Namespace, pod.Name)
 	}
 
-	// The control plane creates and allocates a claim before its pod starts, so the cache has it. A claim that the
-	// cache does not have fails the drain, and the drain tries again.
 	claim := &resourcev1.ResourceClaim{}
 	if err := i.cache.Get(ctx, client.ObjectKey{Namespace: pod.Namespace, Name: *claimName}, claim); err != nil {
 		return nil, fmt.Errorf("failed to get ResourceClaim %s/%s from the cache: %w", pod.Namespace, *claimName, err)
@@ -418,6 +382,7 @@ func claimDeviceClasses(claimSpec *resourcev1.ResourceClaimSpec) []string {
 	return deviceClasses
 }
 
+// isPodUsingPartialDrainEntity reports whether the device annotation lists the device under one of annotationKeys.
 // NVSentinel: node-drainer/pkg/informers/informers.go: isPodUsingPartialDrainEntity
 func isPodUsingPartialDrainEntity(deviceAnnotation devices.DeviceAnnotation, annotationKeys []string,
 	partialDrainEntity v1alpha1.EntitySelector) bool {
@@ -432,6 +397,7 @@ func isPodUsingPartialDrainEntity(deviceAnnotation devices.DeviceAnnotation, ann
 	return false
 }
 
+// areContainersRequestingDevice reports whether a container has a limit above zero of one of resourceNames.
 // NVSentinel: node-drainer/pkg/informers/informers.go: areContainersRequestingDevice
 func areContainersRequestingDevice(containers []v1.Container, resourceNames []string) bool {
 	for _, resourceName := range resourceNames {

@@ -1,7 +1,3 @@
-// Package convert converts the incidents of the incident gRPC API to the types
-// of the API: the IncidentReports, and the recovery ladders of the Incidents.
-// The incident service uses it. Each other writer of reports can use it too,
-// so that its reports get the names that the reports of the service get.
 package convert
 
 import (
@@ -15,32 +11,25 @@ import (
 	"google.golang.org/protobuf/types/known/anypb"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/uuid"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion/validation"
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 
-	// The JSON form of a google.protobuf.Any needs the type of its message.
-	// These imports add the well-known types of measurements, such as
-	// Int64Value, Struct and Duration, to the registry of the types.
 	_ "google.golang.org/protobuf/types/known/durationpb"
 	_ "google.golang.org/protobuf/types/known/structpb"
 	_ "google.golang.org/protobuf/types/known/wrapperspb"
 )
 
-// IncidentReport returns the IncidentReport of an incident, with its name and
-// the annotation of its hash. It checks the report with the validation of the
-// apiserver. The error tells of an incident with no valid report.
+// IncidentReport returns the IncidentReport of an incident with a new UUID name, or the error of its validation.
 func IncidentReport(incident *incidentv1.Incident) (*v1alpha1.IncidentReport, error) {
 	spec, err := IncidentReportSpec(incident)
 	if err != nil {
 		return nil, err
 	}
 
-	report := &v1alpha1.IncidentReport{Spec: spec}
-	if err := report.SetHashName(); err != nil {
-		return nil, err
-	}
+	report := &v1alpha1.IncidentReport{ObjectMeta: metav1.ObjectMeta{Name: string(uuid.NewUUID())}, Spec: spec}
 
 	if errs := validation.ValidateIncidentReport(report); len(errs) > 0 {
 		return nil, errs.ToAggregate()
@@ -49,15 +38,7 @@ func IncidentReport(incident *incidentv1.Incident) (*v1alpha1.IncidentReport, er
 	return report, nil
 }
 
-// IncidentReportSpec returns the spec of the IncidentReport of an incident,
-// field by field. The enums keep the names of the gRPC API, also for a value
-// of proto3 that is not set: an incident with no status is CRITICAL. The
-// oneof identifier of the impact gives one of id, name and label.
-//
-// Each measurement is the JSON form of its google.protobuf.Any, with no
-// whitespace. The JSON form needs the type of the message of the Any: the
-// program must know the type. The error tells of a measurement of an unknown
-// type or with bad data, and of a start time that is not valid.
+// IncidentReportSpec returns the spec of the IncidentReport of an incident, or the error of a field that is not valid.
 func IncidentReportSpec(incident *incidentv1.Incident) (v1alpha1.IncidentReportSpec, error) {
 	impact := incident.GetImpact()
 	spec := v1alpha1.IncidentReportSpec{
@@ -83,7 +64,6 @@ func IncidentReportSpec(incident *incidentv1.Incident) (v1alpha1.IncidentReportS
 	}
 
 	if start := incident.GetStartTimestampUtc(); start != nil {
-		// The JSON of a metav1.Time has a year from 0 to 9999.
 		if err := start.CheckValid(); err != nil {
 			return v1alpha1.IncidentReportSpec{}, fmt.Errorf("start_timestamp_utc: %w", err)
 		}
@@ -95,8 +75,7 @@ func IncidentReportSpec(incident *incidentv1.Incident) (v1alpha1.IncidentReportS
 	return spec, nil
 }
 
-// RecoveryLadder returns the recovery steps of an incident, in order, or nil
-// for none. The Incident and the IncidentReport keep the steps in this form.
+// RecoveryLadder returns the recovery steps of an incident in the form of the API types, in order, or nil for none.
 func RecoveryLadder(steps []*incidentv1.RecoveryStep) []v1alpha1.RecoveryStep {
 	var ladder []v1alpha1.RecoveryStep
 
@@ -110,10 +89,7 @@ func RecoveryLadder(steps []*incidentv1.RecoveryStep) []v1alpha1.RecoveryStep {
 	return ladder
 }
 
-// measurements returns the JSON form of each measurement, in the order of the
-// keys. protojson adds random whitespace to its output, so that no program
-// depends on its bytes. Compact removes it, so the size of a measurement does
-// not change from one program to another.
+// measurements returns the JSON form of each measurement with no whitespace, or nil for none.
 func measurements(values map[string]*anypb.Any) (map[string]runtime.RawExtension, error) {
 	if len(values) == 0 {
 		return nil, nil

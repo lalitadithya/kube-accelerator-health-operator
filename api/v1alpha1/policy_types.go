@@ -10,18 +10,11 @@ type RuleKind string
 
 // NVSentinel: commons/pkg/ruleset/ruleset.go: KindHealthEvent
 const (
-	// RuleKindIncident is a rule that reads one open failure of the Incident
-	// as the variable `incident`, with its type, status, message and impact.
-	// An open failure is an entry of `spec.incidents` with the status True.
-	// The rule matches when it matches one of the open failures.
+	// RuleKindIncident is a rule that reads one failure of the Incident as the variable `incident`.
 	RuleKindIncident RuleKind = "Incident"
-	// RuleKindNode is a rule that reads the Node of the Incident as the
-	// variable `node`, with its metadata and its spec. The rule cannot read
-	// the status of the Node: this keeps the Node cache of the core small.
+	// RuleKindNode is a rule that reads the metadata and the spec of the Node of the Incident as the variable `node`.
 	RuleKindNode RuleKind = "Node"
-	// RuleKindPod is a rule that reads the pod of a workload as the variable
-	// `pod`, with its metadata and its spec. Only the Preflight and the
-	// Postflight rules of a LifecyclePolicy read pods.
+	// RuleKindPod is a rule that reads the metadata and the spec of a pod of a workload as the variable `pod`.
 	RuleKindPod RuleKind = "Pod"
 )
 
@@ -36,18 +29,13 @@ type Rule struct {
 	// +required
 	Kind RuleKind `json:"kind"`
 
-	// Expression is a CEL expression that returns a bool, such as
-	// `incident.type == 'NodeFailed'`. An expression that reads a label or a
-	// field that does not exist fails. Test for it first, such as with
-	// `'example.com/pool' in node.metadata.labels`.
+	// Expression is a CEL expression that returns a bool, such as `incident.type == 'NodeFailed'`.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=4096
 	// +required
 	Expression string `json:"expression"`
 
-	// Namespace is a glob pattern of the namespaces of the pods that a Pod
-	// rule reads, such as `team-*`. With no namespace, the rule reads the pods
-	// of all the namespaces.
+	// Namespace is a glob pattern of the namespaces of the pods that a Pod rule reads, such as `team-*`.
 	// +kubebuilder:validation:MaxLength=253
 	// +optional
 	Namespace string `json:"namespace,omitempty"`

@@ -5,8 +5,7 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// gpuOperatorPodPredicate is the predicate of the gpu-operator pod policy of NVSentinel
-// (docs/monitoring-critical-operators.md), verbatim.
+// gpuOperatorPodPredicate is the predicate of the gpu-operator pod policy of NVSentinel, as its docs give it.
 const gpuOperatorPodPredicate = `
 resource.metadata.namespace == 'gpu-operator' &&
 has(resource.metadata.ownerReferences) &&
@@ -27,8 +26,7 @@ now - timestamp(resource.status.startTime) > duration('30m') &&
 )
 `
 
-// faultQuarantineNodePredicate is the Node rule of the fault-quarantine chart of NVSentinel, verbatim. An `in` guards
-// each key, because a read of an absent key raises `no such key`, and does not give false.
+// faultQuarantineNodePredicate is the Node rule of the fault-quarantine chart of NVSentinel, with an `in` guard.
 const faultQuarantineNodePredicate = `
 !('k8saas.nvidia.com/ManagedByNVSentinel' in node.metadata.labels &&
   node.metadata.labels['k8saas.nvidia.com/ManagedByNVSentinel'] == "false") &&
@@ -81,7 +79,6 @@ var _ = Describe("FieldPaths", func() {
 		// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_Expressions_ExtractsExpectedPaths/literal index narrows to the entry
 		Entry("literal index narrows to the entry", `resource.metadata.labels["gpu-present"] == "true"`,
 			[][]string{{"metadata", "labels", "gpu-present"}}, true),
-		// The segment differs from the nested fields metadata.labels.nvidia.com.gpu.present.
 		// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_Expressions_ExtractsExpectedPaths/literal index key containing dots stays a single segment
 		Entry("literal index key containing dots stays a single segment",
 			`resource.metadata.labels["nvidia.com/gpu.present"] == "true"`,
@@ -104,8 +101,6 @@ var _ = Describe("FieldPaths", func() {
 			[][]string(nil), false),
 	)
 
-	// The Node rules have this shape. An `in` guard that keeps the whole map keeps every label in the cache, which is
-	// most of the memory of a node.
 	DescribeTable("narrows a membership test to the key that it tests",
 		func(expression, objectVar string, want [][]string, wantOK bool) {
 			expectFieldPaths(expression, objectVar, want, wantOK)
@@ -128,7 +123,6 @@ var _ = Describe("FieldPaths", func() {
 		// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_MembershipTest_NarrowsToTheTestedKey/computed key retains the whole map
 		Entry("computed key retains the whole map", `node.spec.providerID in node.metadata.labels`, testNodeVar,
 			[][]string{{"metadata", "labels"}, {"spec", "providerID"}}, true),
-		// The cache prunes only maps, so the extra segment keeps the whole list.
 		// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_MembershipTest_NarrowsToTheTestedKey/membership of a list records a segment that prunes nothing
 		Entry("membership of a list records a segment that prunes nothing", `'Ready' in resource.status.conditions`,
 			testResourceVar, [][]string{{"status", "conditions", "Ready"}}, true),
@@ -140,7 +134,6 @@ var _ = Describe("FieldPaths", func() {
 			testNodeVar, [][]string(nil), false),
 	)
 
-	// A cache that keeps no entry changes the result of these expressions.
 	DescribeTable("keeps the whole map for an operation on the map",
 		func(expression string, want [][]string) {
 			got, ok := FieldPaths(compile(newTestEnv(), expression), testNodeVar)
@@ -170,7 +163,6 @@ var _ = Describe("FieldPaths", func() {
 		Expect(got).To(Equal([][]string{{"status", "conditions"}}))
 	})
 
-	// An expression can read the failure and the node, and the cache holds only the node.
 	// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_ObjectVar_SelectsWhichVariableIsRead
 	It("reads only the variable that the caller names", func() {
 		compiled := compile(newTestEnv(), `node.metadata.name == resource.spec.nodeName`)
@@ -184,7 +176,6 @@ var _ = Describe("FieldPaths", func() {
 		Expect(resourcePaths).To(Equal([][]string{{"spec", "nodeName"}}))
 	})
 
-	// The result is empty, not incomplete.
 	// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_UnboundVar_ReadsNothing
 	It("reads nothing of a variable that the expression does not use", func() {
 		compiled := compile(newTestEnv(), `node.metadata.name != ""`)

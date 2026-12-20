@@ -32,59 +32,56 @@ import (
 const apiserverSelector = "app.kubernetes.io/component=apiserver"
 
 const (
-	// TokenAudience is the audience of the tokens of the callers of the incident gRPC API: the default of the chart
-	// value apiserver.grpc.tokenAudience.
+	// TokenAudience is the audience of the incident gRPC API tokens: the default of apiserver.grpc.tokenAudience.
 	TokenAudience = "incident-service.accelerator-health.node.x-k8s.io"
 
-	// ReporterServiceAccount is the service account of the reports of the tests, in Namespace. The Tiltfile creates
-	// it with E2E=1, and the chart allowlists it: a privileged caller, which reports for the KWOK nodes and the
-	// worker nodes.
+	// ReporterServiceAccount is the privileged service account of the reports of the tests, in Namespace.
 	ReporterServiceAccount = "e2e-incident-reporter"
 
-	// ReporterPod is the pause pod of ReporterServiceAccount, in Namespace. The Tiltfile creates it with E2E=1, on the
-	// control plane node. The apiserver takes a privileged account only with the token of a scheduled pod. Thus the
-	// reports send a token that is bound to this pod.
+	// ReporterPod is the pause pod of ReporterServiceAccount in Namespace: the token of the reports binds to it.
 	ReporterPod = "e2e-incident-reporter"
 
 	// caConfigMap is the ConfigMap of the chart with the CA bundle of the certificate of the apiserver.
 	caConfigMap = "apiserver-ca"
 
-	// serverName is the DNS name of the certificate of the apiserver that the client checks. The client connects
-	// through a port forward, so the address does not have the name.
+	// serverName is the DNS name of the certificate of the apiserver, which the address of a port forward lacks.
 	serverName = "apiserver." + Namespace + ".svc"
 
-	// tokenLifetime is the lifetime of the token of the reports, and tokenMargin the time before its expiry when the
-	// client gets a new token.
+	// tokenLifetime is the lifetime of the token of the reports.
 	tokenLifetime = time.Hour
-	tokenMargin   = 5 * time.Minute
+
+	// tokenMargin is the time before the expiry of the token when the client gets a new token.
+	tokenMargin = 5 * time.Minute
 )
 
+// getOptions are the options of the reads of the framework.
 var getOptions = metav1.GetOptions{}
 
-// IncidentClient sends incidents to the incident gRPC API of the apiserver, through a port forward to a pod of the
-// apiserver. It checks the certificate of the apiserver with the CA bundle of the chart. It sends a token of
-// ReporterServiceAccount from the TokenRequest API, bound to ReporterPod as the kubelet binds the token of a projected
-// volume.
+// IncidentClient sends incidents to the incident gRPC API of the apiserver, through a port forward to a pod.
 // NVSentinel: tests/helpers/platform_connector_deployment.go: PlatformConnectorConn
 // NVSentinel: tilt/simple-health-client/main.go: main
 type IncidentClient struct {
-	config    *rest.Config
+	// config is the REST config of the cluster.
+	config *rest.Config
+	// clientset reads the pods and the CA bundle, and requests the tokens.
 	clientset kubernetes.Interface
 
-	mu     sync.Mutex
-	stop   chan struct{}
-	conn   *grpc.ClientConn
+	// mu guards the connection and the token.
+	mu sync.Mutex
+	// stop closes to stop the port forward.
+	stop chan struct{}
+	// conn is the gRPC connection through the port forward.
+	conn *grpc.ClientConn
+	// client is the client of the incident gRPC API on conn.
 	client incidentv1.IncidentServiceV1Client
 
 	// token is the token of ReporterPod, until expires.
-	token   string
+	token string
+	// expires is the expiry of token.
 	expires time.Time
 }
 
-// Report sends the incidents in one batch, as ReporterServiceAccount. When the apiserver is not available, for
-// example after a restart of its pod, Report connects to a new pod and sends the batch again. The apiserver applies a
-// batch again with no change. The apiserver also replies Unavailable for a Node that does not exist, and for an
-// Incident of an earlier Node with the same name. Then the second batch fails too, and Report returns its error.
+// Report sends the incidents in one batch as ReporterServiceAccount, and once more on a new pod after Unavailable.
 // NVSentinel: tests/helpers/platform_connector_deployment.go: SendBatchToPlatformConnector
 func (r *IncidentClient) Report(ctx context.Context, incidents ...*incidentv1.Incident) error {
 	token, err := r.reporterToken(ctx)
@@ -95,8 +92,7 @@ func (r *IncidentClient) Report(ctx context.Context, incidents ...*incidentv1.In
 	return r.ReportAs(ctx, token, incidents...)
 }
 
-// ReportAs sends the incidents in one batch with the token, or with no token for an empty token. It sends the batch
-// again on a new connection after Unavailable, as Report does.
+// ReportAs sends the incidents in one batch with the token, or with no token for an empty token, as Report does.
 func (r *IncidentClient) ReportAs(ctx context.Context, token string, incidents ...*incidentv1.Incident) error {
 	batch := &incidentv1.Incidents{Version: 1, Incidents: incidents}
 
@@ -126,9 +122,7 @@ func (r *IncidentClient) ReportAs(ctx context.Context, token string, incidents .
 	return fmt.Errorf("report the incidents to the apiserver: %w", err)
 }
 
-// PodToken returns a token of the service account of the pod for TokenAudience. The token is bound to the pod, as the
-// kubelet gets it for a projected volume. The apiserver takes its caller as node-local, on the node of the pod, but
-// for an allowlisted service account as privileged.
+// PodToken returns a token of the service account of the pod for TokenAudience, bound to the pod.
 func (r *IncidentClient) PodToken(ctx context.Context, pod *corev1.Pod) (string, error) {
 	request, err := r.podToken(ctx, pod)
 	if err != nil {
@@ -138,8 +132,7 @@ func (r *IncidentClient) PodToken(ctx context.Context, pod *corev1.Pod) (string,
 	return request.Status.Token, nil
 }
 
-// podToken requests a token of the service account of the pod for TokenAudience, bound to the pod, with the lifetime
-// tokenLifetime.
+// podToken requests a token of the service account of the pod for TokenAudience, bound to the pod, for tokenLifetime.
 func (r *IncidentClient) podToken(ctx context.Context, pod *corev1.Pod) (*authenticationv1.TokenRequest, error) {
 	seconds := int64(tokenLifetime.Seconds())
 
@@ -154,8 +147,7 @@ func (r *IncidentClient) podToken(ctx context.Context, pod *corev1.Pod) (*authen
 	return request, nil
 }
 
-// reporterToken returns a token of ReporterServiceAccount for TokenAudience, bound to ReporterPod. It gets a new one
-// before the expiry. A token of a pod with no node gets PermissionDenied, so the pod must have a node.
+// reporterToken returns a token of ReporterServiceAccount bound to ReporterPod, and gets a new one before the expiry.
 func (r *IncidentClient) reporterToken(ctx context.Context) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -198,8 +190,7 @@ func (bearer) RequireTransportSecurity() bool {
 	return true
 }
 
-// transportCredentials returns the TLS credentials that check the certificate of the apiserver with the CA bundle of
-// the chart, for the name of its Service.
+// transportCredentials returns the TLS credentials that check the certificate of the apiserver with the CA bundle.
 func (r *IncidentClient) transportCredentials(ctx context.Context) (credentials.TransportCredentials, error) {
 	configMap, err := r.clientset.CoreV1().ConfigMaps(Namespace).Get(ctx, caConfigMap, getOptions)
 	if err != nil {
@@ -302,9 +293,7 @@ func (r *IncidentClient) readyPod(ctx context.Context) (string, int32, error) {
 	return "", 0, errors.New("no pod of the apiserver is ready")
 }
 
-// forward starts a port forward from a free local port to port of the pod in Namespace, and returns the local port.
-// The forward stops when stop closes. It uses WebSockets, or SPDY when the API server does not support them, as kubectl
-// does.
+// forward starts a port forward to port of the pod in Namespace until stop closes, and returns the local port.
 // NVSentinel: tests/helpers/kube.go: PortForwardPod
 func forward(config *rest.Config, clientset kubernetes.Interface, pod string, port int32, stop chan struct{}) (uint16,
 	error) {

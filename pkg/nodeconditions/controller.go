@@ -1,20 +1,3 @@
-// Package nodeconditions is the node condition controller. It applies the failures of each Incident to conditions of
-// the Node with the name of the Incident. It runs in the controller-manager, as --controller=nodeconditions, and only
-// the replica that leads runs it. The incident service writes only the Incident, so a report costs no Node write.
-//
-// Each type of failure of the Incident, such as NodeFailed or DeviceDegraded, is one condition of the Node, with the
-// same type. The condition is True while a failure of the type is open, and False after the reporters resolve the
-// failures of the type. Its message names each impacted entity, with its reasons and the first action of its recovery
-// ladder. The deletion of the Incident removes the conditions.
-//
-// The Incident is the source of truth, and the controller has no section and no condition in it. Each pass builds the
-// conditions from the Incident and compares them with the Node. When someone changes or removes a condition, the next
-// pass applies it again. Nothing reads the conditions back into the Incident: they are for people, dashboards and
-// alerts.
-//
-// The controller ports the node conditions of the Kubernetes connector of the platform connectors of NVSentinel. The
-// incident service already merges the reports into the Incident. Thus the controller never parses a message of a
-// condition.
 package nodeconditions
 
 import (
@@ -41,31 +24,25 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// Name is the name of the controller in the logs and the metrics. It is also the field manager of its writes: the
-// conditions of the Nodes, and the finalizer of the Incidents.
+// Name is the name of the controller in the logs and the metrics, and the field manager of its writes.
 const Name = "node-conditions"
 
 // Reconciler applies the failures of the Incidents to the conditions of their Nodes.
 type Reconciler struct {
-	// client reads the Incidents and the Nodes from the cache of the manager. It applies the conditions and the
-	// finalizer.
+	// client reads the Incidents and the Nodes from the cache, and applies the conditions and the finalizer.
 	client client.Client
-	// live reads the metadata of the Nodes from the API server. A read confirms each removal of the finalizer.
+	// live reads the metadata of the Nodes from the API server, before each removal of the finalizer.
 	live client.Reader
-	// clock gives the times of the conditions. The specs give a fake clock.
+	// clock gives the times of the conditions.
 	clock clock.PassiveClock
 }
 
-// NewReconciler returns a Reconciler that reads the cache and writes with c, and reads the API server with live. clk
-// gives the times of the conditions.
+// NewReconciler returns a Reconciler with the cache and write client c, the API server reader live and the clock clk.
 func NewReconciler(c client.Client, live client.Reader, clk clock.PassiveClock) *Reconciler {
 	return &Reconciler{client: c, live: live, clock: clk}
 }
 
-// SetupWithManager registers the controller with mgr. Each change of an Incident queues the Incident. Some events of a
-// Node queue the Incident with the name of the Node: a new Node, a deleted Node, and a change of the conditions of the
-// controller. The cache of the manager must transform the Nodes with [TransformNode], so that it keeps only what the
-// controller reads.
+// SetupWithManager registers the controller with mgr, whose cache must transform the Nodes with [TransformNode].
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
@@ -78,7 +55,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(stage.Traced[v1alpha1.Incident](Name, mgr.GetCache(), r))
 }
 
-// Reconcile runs one pass on the Incident of req, in the five steps of package stage.
+// Reconcile runs one pass on the Incident of req, with the steps 1, 2 and 4 of package stage.
 // NVSentinel: platform-connectors/pkg/connectors/kubernetes/process_node_events.go: K8sConnector.updateNodeConditions
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	incident := &v1alpha1.Incident{}
@@ -86,8 +63,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, client.IgnoreNotFound(err)
 	}
 
-	// Step 1: check the preconditions. A pass that stops can change the finalizer of the controller: the pass ends
-	// with the write of the finalizer.
 	proceed, finalizer, err := r.checkPreconditions(ctx, incident)
 	if !proceed {
 		if finalizer != controllerutil.ContainsFinalizer(incident, v1alpha1.NodeConditionsFinalizer) {
@@ -97,29 +72,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, err
 	}
 
-	// Step 2: make the decision.
 	decision, err := r.decide(ctx, incident)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
 
-	// Step 3: the controller records no decision. It has no section in the Incident: the Node holds the conditions,
-	// and the field manager of the controller owns them.
-
-	// Step 4: execute the decision.
 	if err := r.execute(ctx, decision); err != nil {
 		return reconcile.Result{}, err
 	}
 
-	// Step 5: the controller records no condition.
-
 	return reconcile.Result{}, nil
 }
 
-// persistFinalizer adds the finalizer of the controller to the Incident, or removes it, as step 1 decided. The write is
-// a server-side apply of the field manager of the controller. The finalizers are a set, so the apply keeps the
-// finalizers of the other writers. The apply has the UID of the Incident, so it never creates an Incident. A removal
-// from an Incident that is gone, or that another Incident replaced, ends with no error.
+// persistFinalizer adds the finalizer of the controller to the Incident, or removes it, with a server-side apply.
 func (r *Reconciler) persistFinalizer(ctx context.Context, incident *v1alpha1.Incident, finalizer bool) error {
 	metadata := map[string]any{"name": incident.Name, "uid": string(incident.UID)}
 	action, done := "remove the finalizer from", "Removed the finalizer: the Node has no condition of the Incident"
@@ -129,7 +94,6 @@ func (r *Reconciler) persistFinalizer(ctx context.Context, incident *v1alpha1.In
 		action, done = "add the finalizer to", "Added the finalizer before the first condition of the Node"
 	}
 
-	// The scheme of the client gives the group of the Incidents: the group of the CRD, or of the apiserver.
 	gvk, err := apiutil.GVKForObject(incident, r.client.Scheme())
 	if err != nil {
 		return fmt.Errorf("failed to find the kind of Incident %s: %w", incident.Name, err)
@@ -152,10 +116,7 @@ func (r *Reconciler) persistFinalizer(ctx context.Context, incident *v1alpha1.In
 	return nil
 }
 
-// TransformNode is the transform of the Nodes in the cache of the controller. At 100,000 Nodes, the cache must stay
-// small. Thus it keeps only what the controller reads: the name, the UID, the conditions of the types of the
-// controller, and the managed fields entries of the controller, with no field list. The resourceVersion stays for the
-// specs and the logs. Another object, such as the metadata of a Node, keeps no managed fields.
+// TransformNode keeps only the identity of a Node and the conditions and the managed fields entries of the controller.
 // NVSentinel: fault-quarantine/pkg/nodecache/nodecache.go: Keys.Transform
 func TransformNode(obj any) (any, error) {
 	node, ok := obj.(*corev1.Node)
@@ -181,11 +142,7 @@ func TransformNode(obj any) (any, error) {
 	return kept, nil
 }
 
-// queueChangedNode queues the Incident of a Node whose conditions of the controller changed, for example when someone
-// removes one: the pass applies it again. It also queues the Incident of a Node that lost the managed fields of the
-// controller, such as after the removal of the conditions. Thus a Node that someone created again with the same name
-// gets a pass when the earlier Node had conditions of the controller. The UID alone queues nothing. A change of the
-// other conditions, such as a heartbeat of the kubelet, queues nothing.
+// queueChangedNode queues the Incident of a Node whose conditions or managed fields of the controller change.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: nodeChangeQueuesPass
 func queueChangedNode(
 	_ context.Context, e event.UpdateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request],

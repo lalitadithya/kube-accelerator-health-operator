@@ -15,8 +15,6 @@ import (
 )
 
 var _ = Describe("The cache of the lifecycle controller", func() {
-	// The specs of the validation reconciler read the Nodes and the requests through the same transforms. Thus a read
-	// of a field that a transform drops fails them.
 	It("keeps the identity, the creation time and the cordon of a Node, and drops the others", func() {
 		created := metav1.NewTime(time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC))
 		node := &corev1.Node{

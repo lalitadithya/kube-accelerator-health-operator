@@ -36,8 +36,7 @@ const (
 	nobodyUser = "e2e-apiserver-nobody"
 )
 
-// incidentReportSchema is the name of the OpenAPI schema of an IncidentReport: the reversed group of the CRDs, also in
-// the group of the apiserver.
+// incidentReportSchema is the name of the OpenAPI schema of an IncidentReport, also in the group of the apiserver.
 const incidentReportSchema = "io.x-k8s.node.accelerator-health.v1alpha1.IncidentReport"
 
 // mongoDBOnly skips a spec of the APIService in the CRD mode, which has no APIService.
@@ -57,15 +56,12 @@ var _ = Describe("The IncidentReports of the mode, through the kube-apiserver", 
 		Expect(condition).To(HaveKeyWithValue("reason", "Passed"))
 	})
 
-	// kubectl api-resources reads the preferred resources.
 	It("is in the discovery of the kube-apiserver: incidentreports and incidents in the API group of the apiserver",
 		func() {
 			mongoDBOnly()
 			expectAggregatedDiscovery()
 		})
 
-	// client-go asks for a streamed list in place of a list. The kube-apiserver sends the request to the apiserver, and
-	// the watch cache of the apiserver serves it.
 	It("serves a streamed list of the Incidents through the kube-apiserver, whose initial events end with a BOOKMARK "+
 		"with the annotation k8s.io/initial-events-end", func(ctx SpecContext) {
 		mongoDBOnly()
@@ -90,8 +86,6 @@ var _ = Describe("The IncidentReports of the mode, through the kube-apiserver", 
 			HaveKeyWithValue(metav1.InitialEventsAnnotationKey, "true")))
 	})
 
-	// kubectl finds the group of a resource name with the RESTMapper of client-go: the first group of discovery that
-	// has the name. In the MongoDB mode, the chart has no CRD of the Incidents and of the IncidentReports.
 	It("resolves incidents and incidentreports to the group of the mode, as kubectl does: the apiserver in the "+
 		"MongoDB mode, else the CRD", func() {
 		groupResources, err := restmapper.GetAPIGroupResources(f.Clientset.Discovery())
@@ -107,8 +101,6 @@ var _ = Describe("The IncidentReports of the mode, through the kube-apiserver", 
 			Expect(resource.Group).To(Equal(reportsGroupVersion().Group), name)
 		}
 	})
-	// Other specs create reports, and the apiserver keeps them at least while its pod runs. A label that no report has
-	// selects no report.
 	It("lists the IncidentReports with a resourceVersion, and no report for a label that no report has",
 		func(ctx SpecContext) {
 			list, err := reports.list(ctx)
@@ -120,8 +112,6 @@ var _ = Describe("The IncidentReports of the mode, through the kube-apiserver", 
 			Expect(list.Items).To(BeEmpty())
 		})
 
-	// kubectl get incidentreports asks for this table, and prints "No resources found" for a table with no rows. The
-	// apiserver has two more columns than the printer columns of the CRD.
 	It("returns a table with the columns of the mode, and no rows when no report matches", func(ctx SpecContext) {
 		result := table(ctx, reportsPath(), runLabel+"=none")
 		Expect(result.Rows).To(BeEmpty())
@@ -147,8 +137,6 @@ var _ = Describe("The IncidentReports of the mode, through the kube-apiserver", 
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
 	})
 
-	// kubectl explain reads the OpenAPI v3 document of the group: the kube-apiserver takes it from the apiserver in the
-	// MongoDB mode, and makes it from the CRD in the CRD mode.
 	It("serves the OpenAPI v3 of the group of the mode through the kube-apiserver, with the schema of IncidentReport",
 		func() {
 			paths, err := f.Clientset.Discovery().OpenAPIV3().Paths()
@@ -171,22 +159,19 @@ var _ = Describe("The IncidentReports of the mode, through the kube-apiserver", 
 				map[string]any{"group": reportsGroupVersion().Group, "version": "v1alpha1", "kind": "IncidentReport"}))
 		})
 
-	// The flow of a user: a writer creates a report, and kubectl gets it by its name and lists it. A resend of the
-	// report writes nothing.
-	It("creates an IncidentReport with the hash as its name, gets it and lists it, and writes nothing for a resend",
+	It("creates an IncidentReport with a UUID name, gets it and lists it, and adds a report for a resend",
 		func(ctx SpecContext) {
 			run := string(uuid.NewUUID())
 			ofRun := client.MatchingLabels{runLabel: run}
 			start := time.Now()
 			report := newReport(run, 79, start)
 
-			By("Step 1: the create returns 201, and the name is the first 12 characters of the hash of the spec")
+			By("Step 1: the create returns 201, with a UUID name")
 			code, created, err := reports.create(ctx, report)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(code).To(Equal(http.StatusCreated))
-			Expect(created.Name).To(HaveLen(12))
-			Expect(created.Name).To(Equal(nameOf(report)))
-			Expect(created.Annotations).To(HaveKeyWithValue(v1alpha1.HashAnnotation, HavePrefix(created.Name)))
+			Expect(created.Name).To(MatchRegexp(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`))
+			Expect(created.Annotations).To(BeEmpty())
 			Expect(created.UID).NotTo(BeEmpty())
 			Expect(created.ResourceVersion).NotTo(BeEmpty())
 
@@ -206,8 +191,11 @@ var _ = Describe("The IncidentReports of the mode, through the kube-apiserver", 
 			Expect(rows[0].Cells[:5]).To(Equal([]any{created.Name, "e2e-apiserver-node", "e2e-apiserver", "GpuXidError",
 				"CRITICAL"}))
 
-			By("Step 4: a resend returns AlreadyExists, and one report stays")
-			code, _, err = reports.create(ctx, newReport(run, 79, start))
+			By("Step 4: a create with the name of the report returns AlreadyExists, and one report stays")
+			again := newReport(run, 79, start)
+			again.Name = created.Name
+
+			code, _, err = reports.create(ctx, again)
 			Expect(code).To(Equal(http.StatusConflict))
 			Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "%v", err)
 
@@ -215,14 +203,10 @@ var _ = Describe("The IncidentReports of the mode, through the kube-apiserver", 
 			Expect(err).NotTo(HaveOccurred())
 			Expect(list.Items).To(ConsistOf(HaveField("UID", created.UID)))
 
-			By("Step 5: a report with another measurement gets a second name, and two reports stay")
-			other := newReport(run, 94, start)
-
-			code, second, err := reports.create(ctx, other)
+			By("Step 5: a resend of the report gets a new name, and two reports stay")
+			code, second, err := reports.create(ctx, newReport(run, 79, start))
 			Expect(err).NotTo(HaveOccurred())
 			Expect(code).To(Equal(http.StatusCreated))
-			Expect(second.Name).To(HaveLen(12))
-			Expect(second.Name).To(Equal(nameOf(other)))
 			Expect(second.Name).NotTo(Equal(created.Name))
 
 			list, err = reports.list(ctx, ofRun)
@@ -230,8 +214,6 @@ var _ = Describe("The IncidentReports of the mode, through the kube-apiserver", 
 			Expect(list.Items).To(ConsistOf(HaveField("Name", created.Name), HaveField("Name", second.Name)))
 		})
 
-	// The chart has a ClusterRole for the other writers, in the group of the mode, and binds it to no one. The
-	// kube-apiserver authorizes the request. In the MongoDB mode, the apiserver authorizes it again.
 	It("lets a user that the writer ClusterRole of the chart binds create a report", func(ctx SpecContext) {
 		binding := &rbacv1.ClusterRoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: writerUser},
@@ -254,8 +236,6 @@ var _ = Describe("The IncidentReports of the mode, through the kube-apiserver", 
 		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Equal(http.StatusCreated))
 	})
 
-	// The chart adds the rights to read the IncidentReports of the mode to the ClusterRole view. The kube-apiserver
-	// authorizes the request. In the MongoDB mode, the apiserver authorizes it again with a SubjectAccessReview.
 	It("lets a user that only the ClusterRole view binds list the reports but not create one, and forbids a user "+
 		"with no binding", func(ctx SpecContext) {
 		binding := &rbacv1.ClusterRoleBinding{
@@ -284,14 +264,12 @@ var _ = Describe("The IncidentReports of the mode, through the kube-apiserver", 
 	})
 })
 
-// expectAggregatedDiscovery checks the resources of the API group of the apiserver in the discovery of the
-// kube-apiserver. The Incidents of the apiserver have the verbs of a CRD, and no short name, as the CRD.
+// expectAggregatedDiscovery checks the resources of the API group of the apiserver in the discovery of the cluster.
 func expectAggregatedDiscovery() {
 	GinkgoHelper()
 
 	resources, err := f.Clientset.Discovery().ServerPreferredResources()
 	if err != nil {
-		// Another aggregated API of the cluster can fail. The discovery of the apiserver must not.
 		var failed *discovery.ErrGroupDiscoveryFailed
 		Expect(errors.As(err, &failed)).To(BeTrue(), "%v", err)
 		Expect(failed.Groups).NotTo(HaveKey(v1alpha1.APIGroupVersion))

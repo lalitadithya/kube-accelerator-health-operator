@@ -1,10 +1,3 @@
-// Package tracing makes the tracer providers of the apiserver and of the controller-manager, and carries the trace
-// context on the API objects.
-//
-// A trace follows one change of an Incident: from the Report that changed it, through each pass that acts on that
-// version, to the objects that the passes create. The context crosses each boundary as the annotation Annotation in the
-// W3C format, and as W3C headers on the HTTP calls. With no configuration, a process has no span and writes no
-// annotation.
 package tracing
 
 import (
@@ -33,17 +26,13 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/version"
 )
 
-// Annotation is the annotation of an object that holds a W3C trace context: on an Incident, the context of its last
-// change; on an object that a stage creates, the context of the pass that created it. It is the contract with the
-// remediation plugins: an OpenTelemetry SDK reads it with the W3C TraceContext propagator, as the value of the
-// traceparent header.
+// Annotation is the annotation of an object that holds a W3C trace context.
 const Annotation = v1alpha1.TraceparentAnnotation
 
 // traceparent is the key of the W3C trace context in a carrier.
 const traceparent = "traceparent"
 
-// traceContext is the propagator of the annotation and of the headers of the gRPC API: W3C TraceContext only. The
-// callers of the gRPC API are not trusted, so their baggage stays out.
+// traceContext is the propagator of the annotation and of the headers of the gRPC API: W3C TraceContext only.
 var traceContext = propagation.TraceContext{}
 
 // codecs decode the TracingConfiguration of a file, in each version of the group apiserver.config.k8s.io.
@@ -54,8 +43,7 @@ var codecs = func() serializer.CodecFactory {
 	return serializer.NewCodecFactory(scheme, serializer.EnableStrict)
 }()
 
-// ReadConfiguration reads the TracingConfiguration of the file at path, in the format of the kube-apiserver, and
-// checks it. An empty path gives nil: no tracing.
+// ReadConfiguration reads and checks the TracingConfiguration of the file at path, or returns nil for an empty path.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/server/options/tracing.go: ReadTracingConfiguration
 func ReadConfiguration(path string) (*tracingapi.TracingConfiguration, error) {
 	if path == "" {
@@ -80,9 +68,7 @@ func ReadConfiguration(path string) (*tracingapi.TracingConfiguration, error) {
 	return &config.TracingConfiguration, nil
 }
 
-// RootSampler returns the sampler of a provider that starts traces. A span with a parent follows the parent. A root
-// span with a name of always is always sampled, and each other root span at the rate of config. With no rate, only
-// the roots of always are sampled.
+// RootSampler returns the sampler of a provider that starts traces: always for a root named in always, else the rate.
 func RootSampler(config *tracingapi.TracingConfiguration, always ...string) sdktrace.Sampler {
 	rate := sdktrace.NeverSample()
 	if config != nil && config.SamplingRatePerMillion != nil && *config.SamplingRatePerMillion > 0 {
@@ -92,16 +78,16 @@ func RootSampler(config *tracingapi.TracingConfiguration, always ...string) sdkt
 	return sdktrace.ParentBased(rootSampler{rate: rate, always: sets.New(always...)})
 }
 
-// ChildSampler returns the sampler of a provider that starts no trace: it records a span only when its parent is
-// sampled. The server and client spans of the API calls and the MongoDB commands use it. Thus a watch, a list of an
-// informer or a poll of a change stream records nothing.
+// ChildSampler returns the sampler of a provider that starts no trace and records a span only under a sampled parent.
 func ChildSampler() sdktrace.Sampler {
 	return sdktrace.ParentBased(sdktrace.NeverSample())
 }
 
 // rootSampler samples the root spans with the names of always, and the other root spans at the rate.
 type rootSampler struct {
-	rate   sdktrace.Sampler
+	// rate samples the root spans with the other names.
+	rate sdktrace.Sampler
+	// always holds the names of the root spans that the sampler always samples.
 	always sets.Set[string]
 }
 
@@ -119,10 +105,7 @@ func (s rootSampler) Description() string {
 	return fmt.Sprintf("RootSampler{always=%v,rate=%s}", sets.List(s.always), s.rate.Description())
 }
 
-// NewProvider returns a tracer provider of the process service with sampler. It exports the spans in batches to the
-// collector of config, as the Kubernetes components do: OTLP over gRPC, with no TLS. The resource has the name and the
-// version of the process, and the attributes of OTEL_RESOURCE_ATTRIBUTES. A nil config gives a provider that records
-// nothing.
+// NewProvider returns a tracer provider of the process service that exports its spans to the collector of config.
 // Kubernetes: staging/src/k8s.io/component-base/tracing/utils.go: NewProvider
 func NewProvider(ctx context.Context, config *tracingapi.TracingConfiguration, service string,
 	sampler sdktrace.Sampler) (componenttracing.TracerProvider, error) {
@@ -155,8 +138,7 @@ func Propagator() propagation.TextMapPropagator {
 	return traceContext
 }
 
-// SpanContextOf returns the span context of the annotation of obj. It is not valid when obj has no annotation, or an
-// annotation that is not a W3C trace context.
+// SpanContextOf returns the span context of the annotation of obj, which is not valid with no valid annotation.
 func SpanContextOf(obj metav1.Object) trace.SpanContext {
 	value := obj.GetAnnotations()[Annotation]
 	if value == "" {
@@ -168,8 +150,7 @@ func SpanContextOf(obj metav1.Object) trace.SpanContext {
 	return trace.SpanContextFromContext(ctx)
 }
 
-// ContextWithAnnotation returns ctx with the span context of the annotation of obj as the remote parent of the next
-// span. With no valid annotation, it returns ctx.
+// ContextWithAnnotation returns ctx with the span context of the annotation of obj as the remote parent, if valid.
 func ContextWithAnnotation(ctx context.Context, obj metav1.Object) context.Context {
 	if spanContext := SpanContextOf(obj); spanContext.IsValid() {
 		return trace.ContextWithRemoteSpanContext(ctx, spanContext)
@@ -178,8 +159,7 @@ func ContextWithAnnotation(ctx context.Context, obj metav1.Object) context.Conte
 	return ctx
 }
 
-// OnlyAnnotation returns the annotations with only the annotation of the trace context, or nil when annotations do
-// not have it. A cache keeps the trace context of an object with it, and drops the other annotations.
+// OnlyAnnotation returns the annotations with only the annotation of the trace context, or nil when it is absent.
 func OnlyAnnotation(annotations map[string]string) map[string]string {
 	value, found := annotations[Annotation]
 	if !found {
@@ -189,8 +169,7 @@ func OnlyAnnotation(annotations map[string]string) map[string]string {
 	return map[string]string{Annotation: value}
 }
 
-// SetAnnotation puts the span context of ctx into the annotation of obj. With no valid span context, it removes the
-// annotation: an object never keeps the context of an earlier change.
+// SetAnnotation puts the span context of ctx into the annotation of obj, or removes the annotation with no span.
 func SetAnnotation(ctx context.Context, obj metav1.Object) {
 	carrier := propagation.MapCarrier{}
 	traceContext.Inject(ctx, carrier)
@@ -214,8 +193,7 @@ func SetAnnotation(ctx context.Context, obj metav1.Object) {
 	}
 }
 
-// WithSpan returns ctx with the trace ID and the span ID of the sampled span of ctx in its klog logger. The logs of
-// NVSentinel have the same IDs. A ctx with no sampled span comes back as is: its IDs lead to no trace.
+// WithSpan returns ctx with the trace ID and the span ID of its sampled span in its klog logger, or ctx as it is.
 // NVSentinel: commons/pkg/logger/trace_handler.go: TraceContextHandler.Handle
 func WithSpan(ctx context.Context) context.Context {
 	spanContext := trace.SpanContextFromContext(ctx)

@@ -12,11 +12,6 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// The specs of the rule that decides the revalidation of a node. They replace the validation annotation of
-// fault-quarantine, which keeps the tests of every rule that matches a failure. Here the stage decides once, after the
-// resolution of the failures. The rule with the highest priority that matches a failure and has a revalidation section
-// decides, on all the failures of the spec.
-
 // nodeWithLabel changes the Node named name: it gets the label key=value.
 func nodeWithLabel(ctx context.Context, name, key, value string) {
 	node := &corev1.Node{}
@@ -26,8 +21,7 @@ func nodeWithLabel(ctx context.Context, name, key, value string) {
 	Expect(env.Client.Update(ctx, node)).To(Succeed())
 }
 
-// resolvedNode creates a Node, and its Incident with entries, quarantined, drained and remediated. Then the failures
-// are resolved, and the quarantine stage pauses the quarantine: the stage decides the validation of the Incident.
+// resolvedNode creates a Node, and its Incident with entries, remediated and resolved, with a paused quarantine.
 func resolvedNode(ctx context.Context, entries ...v1alpha1.IncidentEntry) string {
 	name := uniqueName("node")
 	createNode(ctx, name, nil)
@@ -46,8 +40,6 @@ var _ = Describe("The tests of a node", func() {
 	xid, memory := checkFailure("GpuXidError", "GPU-0"), checkFailure("GpuMemoryError", "GPU-1")
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestCreatedWhenEventDrained
-	// fault-quarantine keeps the tests of each rule that matches. Here the first rule of equal priorities decides, and
-	// the tests of the other rules do not run.
 	It("are the tests of the first rule that matches the resolved failure", func(ctx SpecContext) {
 		policy := uniqueName("policy")
 		r := newReconciler(loadPolicies(ctx, policy,
@@ -62,7 +54,6 @@ var _ = Describe("The tests of a node", func() {
 		Expect(decision.RuleSet).To(Equal(v1alpha1.RuleSetName(policy, "dcgm-diag")))
 	})
 
-	// The stage decides once, after the resolution: it writes nothing while a failure is open.
 	It("are not decided while a failure is open", func(ctx SpecContext) {
 		r := newReconciler(loadTests(ctx, testsRule("dcgm-diag", checkMatch("GpuXidError"), dcgmDiag)))
 		name := uniqueName("node")
@@ -80,7 +71,6 @@ var _ = Describe("The tests of a node", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestCreatedWhenEventDrained
-	// The rules read all the failures of the spec. The incident service keeps the impact of a resolved failure.
 	It("are only the tests of the rule with the highest priority when two failures match two rules",
 		func(ctx SpecContext) {
 			policy := uniqueName("policy")
@@ -95,7 +85,6 @@ var _ = Describe("The tests of a node", func() {
 			Expect(decision.RuleSet).To(Equal(v1alpha1.RuleSetName(policy, "xid")))
 		})
 
-	// A rule with no revalidation section is a disabled rule set of NVSentinel for this stage.
 	// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_Winner/DisabledRuleSet_IsSkipped
 	It("come from the next rule when the rule with the highest priority has no revalidation section",
 		func(ctx SpecContext) {
@@ -112,8 +101,6 @@ var _ = Describe("The tests of a node", func() {
 			Expect(decision.RuleSet).To(Equal(v1alpha1.RuleSetName(policy, "dcgm-diag")))
 		})
 
-	// A rule that turns the revalidation on and names no test passes the node at once. The quarantine stage then
-	// releases the node.
 	It("are none for a rule that names no test: the node passes at once, with no ValidationRequest",
 		func(ctx SpecContext) {
 			policy := uniqueName("policy")
@@ -136,8 +123,6 @@ var _ = Describe("The tests of a node", func() {
 		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestSkippedWhenValidationDisabled
-	// A rule with enabled false replaces the disabled validation of fault-quarantine. The pipeline stops at the
-	// validation: the stage writes nothing, and the quarantine stage does not release the node.
 	DescribeTable("are none for a rule that turns the revalidation off, and the stage writes nothing",
 		func(ctx SpecContext, remediation func(ctx context.Context, name string)) {
 			r := newReconciler(loadTests(ctx, withPriority(offRule("no-validation", checkMatch("GpuXidError")), 10),
@@ -176,8 +161,6 @@ var _ = Describe("The tests of a node", func() {
 	)
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestSkippedWhenManuallyUncordoned
-	// fault-quarantine discards the tests of a node that someone uncordoned. Here the quarantine stage cordons the node
-	// again, so the stage decides the tests.
 	It("are decided when someone uncordoned the node", func(ctx SpecContext) {
 		r := newReconciler(loadTests(ctx, testsRule("dcgm-diag", checkMatch("GpuXidError"), dcgmDiag)))
 		name := resolvedNode(ctx, xid)
@@ -187,8 +170,6 @@ var _ = Describe("The tests of a node", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/nodecache/nodecache_test.go: TestDerive_ValidationRuleSets_AreWalked
-	// A Node with no labels fails the rule: the evaluation is an error, not a rule that does not match. The pass fails
-	// and decides no test, until the Node changes.
 	It("come from rules that read the Node from the API server", func(ctx SpecContext) {
 		rule := testsRule("pool", checkMatch("GpuXidError"), dcgmDiag)
 		rule.Match.All = append(rule.Match.All, v1alpha1.Rule{Kind: v1alpha1.RuleKindNode,
@@ -219,7 +200,6 @@ var _ = Describe("The tests of a node", func() {
 				RuleSet: keptRule, Tests: []string{dcgmDiag}}}, v1alpha1.StageCondition(incident,
 				v1alpha1.ConditionRevalidated, metav1.ConditionFalse, reason, "set by the spec"))).To(Succeed())
 
-			// A failure opens again: the quarantine holds the node again.
 			setEntries(ctx, name, nodeFailure(name, reboot), checkFailure("GpuXidError", "GPU-0"))
 			remediated(ctx, name)
 			pass(ctx, r, name)
@@ -233,10 +213,6 @@ var _ = Describe("The tests of a node", func() {
 	)
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestCreatedWhenEventDrained
-	// BUG: next iteration: drain escalation and multiple faults. The end of the quarantine stops the revalidation with
-	// no record, so it keeps its section and its condition. When the quarantine holds the node again, the stage goes on
-	// with the recorded decision, and does not decide the tests of the new failure. The fix: decide again when the
-	// decision is older than the last change of Quarantined to True, with a new request name.
 	PIt("are decided again after the end of a quarantine stopped the revalidation, which keeps its condition",
 		func(ctx SpecContext) {
 			policy := uniqueName("policy")
@@ -247,7 +223,6 @@ var _ = Describe("The tests of a node", func() {
 				v1alpha1.ReasonInProgress, "set by the spec")
 			Expect(record(ctx, incident, Name, &v1alpha1.IncidentStatus{Revalidation: &v1alpha1.RevalidationStatus{
 				RuleSet: keptRule, Tests: []string{dcgmDiag}}}, running)).To(Succeed())
-			// The end of the quarantine stops the revalidation with no record. Then the quarantine holds the node again.
 			endQuarantine(ctx, name, v1alpha1.ReasonUnquarantined)
 			quarantine(ctx, name)
 

@@ -164,14 +164,14 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_AppliedLa
 					},
 					"priority": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Priority is the priority of the rule that set the value. At a later failure of the node, a rule with a lower priority does not change the value.",
+							Description: "Priority is the priority of the rule that set the value.",
 							Type:        []string{"integer"},
 							Format:      "int32",
 						},
 					},
 					"order": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Order is the place of the rule among the rules of all the policies. It settles equal priorities.",
+							Description: "Order is the place of the rule that set the value, among the rules of all the policies.",
 							Type:        []string{"integer"},
 							Format:      "int32",
 						},
@@ -215,7 +215,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_AppliedTa
 					},
 					"preExisting": {
 						SchemaProps: spec.SchemaProps{
-							Description: "PreExisting is true when the node had the taint before the quarantine. The end of the quarantine does not remove it.",
+							Description: "PreExisting is true when the node had the taint before the quarantine.",
 							Type:        []string{"boolean"},
 							Format:      "",
 						},
@@ -298,7 +298,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_CircuitBr
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "CircuitBreaker stops the quarantines when too many nodes fail at the same time. Such a failure is more likely a fault of the cluster or of a health check than of the nodes. It counts the quarantines of all the nodes of the cluster, from all the rules. It trips when the count reaches one of its limits. After it trips, the core does not start or end quarantines until a cluster admin resets it.\n\nThe state of the breaker is in the ConfigMap `circuit-breaker-<policy>-<name>`, in the namespace of the quarantine controller. Its key `status` is CLOSED or TRIPPED. To reset the breaker, set `status` to CLOSED and restart the quarantine controller. The key `cursor` must be RESUME, because the core does not support the cursor CREATE of fault-quarantine.\n\nTo limit both a percentage and a number of nodes, such as 5% but not more than 10 nodes, use two breakers. The lower limit applies.",
+				Description: "CircuitBreaker stops the quarantines when too many nodes fail at the same time.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"name": {
@@ -311,25 +311,25 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_CircuitBr
 					},
 					"match": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Match selects the nodes that the breaker guards, such as the nodes of a pool. It can read only the Node. The core does not support it yet: the quarantine controller does not start when a breaker has a match.",
+							Description: "Match selects the nodes that the breaker guards, such as the nodes of a pool, with Node rules.",
 							Ref:         ref(v1alpha1.Match{}.OpenAPIModelName()),
 						},
 					},
 					"window": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Window is the period before now in which `maxQuarantinedInWindow` counts the quarantines, from 1s to 24h. The default is 5m.",
+							Description: "Window is the period before now in which `maxQuarantinedInWindow` counts the quarantines.",
 							Ref:         ref(v1.Duration{}.OpenAPIModelName()),
 						},
 					},
 					"maxQuarantinedInWindow": {
 						SchemaProps: spec.SchemaProps{
-							Description: "MaxQuarantinedInWindow limits the rate of the quarantines. The breaker trips when the core quarantined this many of its nodes in the window. It is a number of nodes, or a percentage of the nodes of the breaker, rounded up. The core checks the breaker before each quarantine and each release, so the breaker trips at the first check after the count reaches the limit. A rate under the limit can still quarantine all the nodes over time: `maxQuarantined` limits the total.",
+							Description: "MaxQuarantinedInWindow is the limit of the quarantines in the window: a number, or a percentage of the nodes.",
 							Ref:         ref("k8s.io/apimachinery/pkg/util/intstr.IntOrString"),
 						},
 					},
 					"maxQuarantined": {
 						SchemaProps: spec.SchemaProps{
-							Description: "MaxQuarantined limits the total. The breaker trips when the core holds this many of its nodes in quarantine at the same time, with no time window. It counts only the quarantines of the core, not the cordons of others. It is a number of nodes, or a percentage of the nodes of the breaker, rounded up.",
+							Description: "MaxQuarantined is the limit of the nodes in quarantine at the same time: a number, or a percentage of the nodes.",
 							Ref:         ref("k8s.io/apimachinery/pkg/util/intstr.IntOrString"),
 						},
 					},
@@ -376,7 +376,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Cordon(re
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "Cordon marks a node unschedulable. It has no fields.",
+				Description: "Cordon marks a node unschedulable, and has no fields.",
 				Type:        []string{"object"},
 			},
 		},
@@ -387,7 +387,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainRequ
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "DrainRequest gives the drain of a node to a drain plugin, such as the Slinky drainer for the nodes of a Slurm cluster. The core creates one in its namespace when the drain section of a PipelinePolicy rule gives the mode External to pods of the node. It then waits until the plugin sets the condition DrainComplete to True. The plugin owns the status. The core does not change the spec after it creates the request.\n\nThe core fills it from the Incident, with no template. The core does not support the mode External yet.",
+				Description: "DrainRequest gives the drain of a node to a drain plugin, such as the Slinky drainer of the nodes of Slurm.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -461,7 +461,8 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainRequ
 					},
 					"items": {
 						SchemaProps: spec.SchemaProps{
-							Type: []string{"array"},
+							Description: "Items are the DrainRequests.",
+							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
@@ -484,7 +485,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainRequ
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "DrainRequestSpec is the drain that the core asks for, and the failure that causes it. The plugin can report the failure, such as in the reason of a Slurm drain.",
+				Description: "DrainRequestSpec is the drain that the core asks for, and the failure that causes it.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"nodeName": {
@@ -504,7 +505,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainRequ
 					},
 					"recommendedAction": {
 						SchemaProps: spec.SchemaProps{
-							Description: "RecommendedAction is the remediation that follows the drain: the action of the first step of the recovery ladder of the Incident.",
+							Description: "RecommendedAction is the remediation after the drain: the first step of the recovery ladder of the Incident.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -567,7 +568,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainRequ
 					},
 					"podsToDrain": {
 						SchemaProps: spec.SchemaProps{
-							Description: "PodsToDrain are the pods that the plugin drains, by namespace: the pods that the drain section gives the mode External.",
+							Description: "PodsToDrain are the pods that the plugin drains, by namespace: the pods with the mode External.",
 							Type:        []string{"object"},
 							AdditionalProperties: &spec.SchemaOrBool{
 								Allows: true,
@@ -613,7 +614,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainRequ
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Conditions report the progress of the drain. The plugin sets DrainComplete to True after the pods leave the node.",
+							Description: "Conditions report the progress of the drain, such as DrainComplete.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -636,12 +637,12 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainSect
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "DrainSection is the drain of the failures of a rule: how the workloads leave the quarantined node before the core remediates it. The drain stage decides the drain once, with the open failures when the drain starts. The decision holds until the drain ends. A later failure can widen a partial drain to more devices or to the whole node, with the pod policies of the same rule.\n\nThe core never moves the pods of DaemonSets or mirror pods. It does not wait for a pod that is not ready for more than 5 minutes. For a recovery at the scope of a device, the drain moves only the pods that use the device.",
+				Description: "DrainSection is the drain of the failures of a rule: how the workloads leave the quarantined node.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"enabled": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Enabled is true when the stage drains the node. It is false when the rule stops the pipeline at the drain. The core then does not remediate the node, and the node stays quarantined.",
+							Description: "Enabled is true when the stage drains the node, and false when the rule stops the pipeline at the drain.",
 							Default:     false,
 							Type:        []string{"boolean"},
 							Format:      "",
@@ -654,7 +655,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainSect
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Policies decide how each pod leaves the node: the first pod policy that selects the pod decides. A pod that no pod policy selects stays on the node, and the drain does not wait for it.",
+							Description: "Policies are the pod policies of the drain, in order.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -667,7 +668,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainSect
 					},
 					"onlyPodRequestingDevices": {
 						SchemaProps: spec.SchemaProps{
-							Description: "OnlyPodRequestingDevices is true when a drain of the whole node moves only the pods that use an accelerator device of the node. The devices are of the kinds that the knowledge plugins declare. The other pods, such as the infrastructure services, stay on the node. When it is false, the drain moves the pods that the pod policies select. The core does not support true yet: the drain controller does not start with it.",
+							Description: "OnlyPodRequestingDevices is true when a drain of the whole node moves only the pods that use an accelerator.",
 							Type:        []string{"boolean"},
 							Format:      "",
 						},
@@ -685,19 +686,19 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainStat
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "DrainStatus is the drain of the node of a quarantined Incident. The drain stage decides it once, when the drain starts. It records the decision before it moves a pod. A change of the labels of the node or of the failures during the drain then does not change the rule of the decision. It replaces the node-drainer status of NVSentinel. The condition Drained is the state of the drain.",
+				Description: "DrainStatus is the drain of the node of a quarantined Incident.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"ruleSet": {
 						SchemaProps: spec.SchemaProps{
-							Description: "RuleSet is the rule of the PipelinePolicies whose drain section decided the drain: the name of the policy and of the rule, such as gpu-nodes/default.",
+							Description: "RuleSet is the rule whose drain section decided the drain, such as gpu-nodes/default.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
 					},
 					"startTime": {
 						SchemaProps: spec.SchemaProps{
-							Description: "StartTime is the time when the drain started. The timeouts of the pod policies count from it.",
+							Description: "StartTime is the time when the drain started.",
 							Ref:         ref(v1.Time{}.OpenAPIModelName()),
 						},
 					},
@@ -708,7 +709,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainStat
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Devices are the devices of a partial drain. The drain is partial when the recovery of each open failure is at the scope of a device. It then moves only the pods that use these devices. Devices is empty for a drain of the whole node. A new failure that needs the whole node widens a partial drain to the whole node.",
+							Description: "Devices are the devices of a partial drain, or empty for a drain of the whole node.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -778,7 +779,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_EntitySel
 					},
 					"match": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Match identifies the entity of its kind. It is the ID of a device, the name of a node, or the label of a node group, such as `rack=rack-10`.",
+							Description: "Match identifies the entity: the ID of a device, the name of a node, or the label of a node group.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -794,12 +795,12 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_GangDisco
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "GangDiscovery gives the scheduler that forms the gangs of the workloads. It also gives how long the tests of a pod wait for the other pods of the gang. A PodGroup scheduler needs `name`, `podGroupGVR`, `minCountExpr`, and `annotationKeys` or `labelKeys`. Native Kubernetes takes none of them.",
+				Description: "GangDiscovery is the scheduler that forms the gangs of the workloads, and how long a test waits for its gang.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"type": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Type is the scheduler that forms the gangs. Kubernetes is native Kubernetes. PodGroup is a scheduler that keeps its gangs in a PodGroup custom resource.",
+							Description: "Type is the scheduler that forms the gangs: native Kubernetes, or a PodGroup scheduler.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -807,13 +808,13 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_GangDisco
 					},
 					"timeout": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Timeout is how long the tests of a pod wait for the start of the other pods of its gang, from 1m to 1h.",
+							Description: "Timeout is how long the tests of a pod wait for the start of the other pods of its gang.",
 							Ref:         ref(v1.Duration{}.OpenAPIModelName()),
 						},
 					},
 					"name": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Name is the name of the scheduler, such as volcano. It is the prefix of the gang IDs, and it names the scheduler in the logs.",
+							Description: "Name is the name of the scheduler, such as volcano.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -825,7 +826,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_GangDisco
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "AnnotationKeys are the pod annotations that name the PodGroup of the pod, in the order that the core reads them.",
+							Description: "AnnotationKeys are the pod annotations that name the PodGroup of the pod, in order.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -844,7 +845,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_GangDisco
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "LabelKeys are the pod labels that name the PodGroup of the pod. The core reads them after the annotations.",
+							Description: "LabelKeys are the pod labels that name the PodGroup of the pod.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -864,7 +865,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_GangDisco
 					},
 					"minCountExpr": {
 						SchemaProps: spec.SchemaProps{
-							Description: "MinCountExpr is a CEL expression that returns the smallest number of pods of the gang, such as `podGroup.spec.minMember`. It reads the PodGroup as the variable `podGroup`.",
+							Description: "MinCountExpr is a CEL expression on the variable `podGroup` that returns the smallest number of pods of the gang.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -1007,7 +1008,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Incident(
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "Incident is the open failures of an entity: a node or a node group. The incident service of the apiserver writes its spec from the reports of the health checks, the analyzers and the validators. The stages of the pipeline write their progress to its status. The node condition controller applies each type of failure to a condition of the Node with the same type, such as NodeFailed.\n\nAn entity has at most one Incident. The type of a failure follows the scope of its recovery. For example, a device failure whose first recovery step acts on the whole node is a failure of the node. The incident service does not support node groups yet.\n\nWhen someone deletes an Incident, the quarantine stage lifts its quarantine from the Node. The node condition controller removes the conditions of the Incident from the Node. Each then removes its finalizer. The garbage collector then deletes the requests of the Incident. The TTL controller deletes an Incident whose Node is gone or replaced. It also deletes a resolved Incident whose quarantine was released or Skipped, and an Incident that is older than the TTL.",
+				Description: "Incident is the failures of one entity, a node or a node group, and the progress of the pipeline on them.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -1032,7 +1033,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Incident(
 					},
 					"spec": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Spec is the open failures. Only the incident service writes it.",
+							Description: "Spec is the failures of the entity.",
 							Default:     map[string]interface{}{},
 							Ref:         ref(v1alpha1.IncidentSpec{}.OpenAPIModelName()),
 						},
@@ -1061,7 +1062,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentE
 				Properties: map[string]spec.Schema{
 					"type": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Type is the kind of failure.",
+							Description: "Type is the kind of the failure.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -1069,7 +1070,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentE
 					},
 					"status": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Status is True while the failure is open, False after it is resolved, and Unknown when its state is not known. A resolved entry keeps the impact of its last failure: the entity, the reasons and the recovery ladder.",
+							Description: "Status is True while the failure is open, False after it is resolved, and Unknown when its state is not known.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -1077,7 +1078,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentE
 					},
 					"lastTransitionTime": {
 						SchemaProps: spec.SchemaProps{
-							Description: "LastTransitionTime is the last time that the status changed, as in a condition. The incident service sets it only when it changes the status: when the failure opens, and when it is resolved. Thus it gives the age of an open failure. The rules of the policies do not read it: a pass runs after a change, not at a time, so a rule on the time would not run again when the time passes.",
+							Description: "LastTransitionTime is the last time that the status changed.",
 							Ref:         ref(v1.Time{}.OpenAPIModelName()),
 						},
 					},
@@ -1090,7 +1091,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentE
 					},
 					"impact": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Impact is the entities that the failure impacts. A node has a limited number of entities that can fail.",
+							Description: "Impact is the entities that the failure impacts.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -1139,7 +1140,8 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentL
 					},
 					"items": {
 						SchemaProps: spec.SchemaProps{
-							Type: []string{"array"},
+							Description: "Items are the Incidents.",
+							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
@@ -1162,7 +1164,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentR
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "IncidentReport is one report of an incident, as an agent sent it to the incident gRPC API: the history of the incidents. A report does not change after its create. An Incident has only the open failures of a node. With the history on, the incident service creates a report for each incident that it receives, also for an incident that it does not process. The report is a custom resource, or a resource of the apiserver when it keeps the Incidents in MongoDB.\n\nThe name of a report is the first 12 hexadecimal characters of the SHA-256 of its spec, as a short hash of git. The annotation api.accelerator-health.node.x-k8s.io/hash holds the full hash. The hash reads the spec in a canonical form, so the order of the keys and the whitespace in the measurements do not change it. The start time is part of the hash: a resend of an incident keeps its name, and a new occurrence with a new start time gets a new report. A create of a stored report returns AlreadyExists.",
+				Description: "IncidentReport is one report of an incident, as an agent sent it to the incident gRPC API.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -1187,7 +1189,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentR
 					},
 					"spec": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Spec is the incident, as the agent reported it. It does not change.",
+							Description: "Spec is the incident, as the agent reported it.",
 							Default:     map[string]interface{}{},
 							Ref:         ref(v1alpha1.IncidentReportSpec{}.OpenAPIModelName()),
 						},
@@ -1254,7 +1256,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentR
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "IncidentReportSpec is the incident, as the agent sent it: the Incident message of the incident gRPC API. The lengths are in bytes.",
+				Description: "IncidentReportSpec is the incident, as the agent sent it: the Incident message of the incident gRPC API.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"impact": {
@@ -1266,21 +1268,21 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentR
 					},
 					"agent": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Agent is the agent that reported the incident, such as a health check. It has at most 253 bytes.",
+							Description: "Agent is the agent that reported the incident, such as a health check.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
 					},
 					"reason": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Reason is the reason of the incident, in PascalCase, such as GpuDoubleBitEccError. It has at most 1024 bytes.",
+							Description: "Reason is the reason of the incident, in PascalCase, such as GpuDoubleBitEccError.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
 					},
 					"status": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Status is the status of the incident: CRITICAL for a failure, WARNING for a degradation, RESOLVED for the end of a failure or of a degradation, and INFO for an information.\n\nPossible enum values:\n - `\"CRITICAL\"` is a failure.\n - `\"INFO\"` is an information. The incident service does not process it: only the history keeps it.\n - `\"RESOLVED\"` is the end of a failure or of a degradation.\n - `\"WARNING\"` is a degradation.",
+							Description: "Status is CRITICAL for a failure, WARNING for a degradation, RESOLVED for their end, or INFO for an information.\n\nPossible enum values:\n - `\"CRITICAL\"` is a failure.\n - `\"INFO\"` is an information, which only the history keeps.\n - `\"RESOLVED\"` is the end of a failure or of a degradation.\n - `\"WARNING\"` is a degradation.",
 							Type:        []string{"string"},
 							Format:      "",
 							Enum:        []interface{}{"CRITICAL", "INFO", "RESOLVED", "WARNING"},
@@ -1288,7 +1290,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentR
 					},
 					"dryRun": {
 						SchemaProps: spec.SchemaProps{
-							Description: "DryRun is true for an incident that the agent sent as a dry run: the incident service did not process it. It is dry_run of the gRPC API.",
+							Description: "DryRun is true for an incident that the agent sent as a dry run: dry_run of the incident gRPC API.",
 							Type:        []string{"boolean"},
 							Format:      "",
 						},
@@ -1300,7 +1302,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentR
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "RecoveryLadder is the recovery steps that the agent suggests, the preferred step first. It has at most 16 steps. Each step has a scope, and an action of at most 64 bytes.",
+							Description: "RecoveryLadder is the recovery steps that the agent suggests, the preferred step first.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -1313,7 +1315,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentR
 					},
 					"measurements": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Measurements are the measurements of the agent, such as an error code and its message. Each value is a google.protobuf.Any in its JSON form: a JSON object with the @type of its message, and at most 1024 bytes. There are at most 32 measurements, and each key has 1 to 64 bytes.",
+							Description: "Measurements are the measurements of the agent, such as an error code, as google.protobuf.Any values in JSON.",
 							Type:        []string{"object"},
 							AdditionalProperties: &spec.SchemaOrBool{
 								Allows: true,
@@ -1327,7 +1329,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentR
 					},
 					"startTime": {
 						SchemaProps: spec.SchemaProps{
-							Description: "StartTime is the start of the incident: start_timestamp_utc of the gRPC API.",
+							Description: "StartTime is the start of the incident: start_timestamp_utc of the incident gRPC API.",
 							Ref:         ref(v1.Time{}.OpenAPIModelName()),
 						},
 					},
@@ -1338,7 +1340,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentR
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "ValidationTests are the names of the tests that confirm the recovery. There are at most 16 tests, and each name has 1 to 253 bytes.",
+							Description: "ValidationTests are the names of the tests that confirm the recovery.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -1363,12 +1365,12 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentS
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "IncidentSpec is the open failures of the entity of an Incident.",
+				Description: "IncidentSpec is the failures of the entity of an Incident.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"incidents": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Incidents are the failures of the entity. The type of a failure gives the scope of its remediation: device, node or node group.",
+							Description: "Incidents are the failures of the entity, one for each type.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -1381,7 +1383,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentS
 					},
 					"nodeUID": {
 						SchemaProps: spec.SchemaProps{
-							Description: "NodeUID is the UID of the Node when the incident service created the Incident. The service sets it, and it does not change after that. A new Node with the name of the Incident has another UID: the TTL controller then deletes the Incident, because it belongs to the earlier Node. An Incident of an earlier version of the service has no NodeUID until the next write of the service.",
+							Description: "NodeUID is the UID of the Node when the incident service created the Incident.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -1398,7 +1400,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentS
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "IncidentStatus is the progress of the pipeline with an Incident. Each stage of the pipeline sets its own condition.",
+				Description: "IncidentStatus is the progress of the pipeline on an Incident.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"conditions": {
@@ -1458,7 +1460,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Lifecycle
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "LifecyclePolicy decides when the core validates nodes outside of an incident: periodically on idle nodes, on new nodes, and before and after workloads. Each rule has a trigger, the nodes or the pods that it selects, and the tests that it runs. The lifecycle controller reads the LifecyclePolicies only when it starts.\n\nFor each trigger, the rule with the highest priority that matches a node or a pod decides. For equal priorities, the first rule wins, in the order of the policy names and of the rules in each policy. There is no cluster-wide configuration and no default: a rule does only what it says. When no rule matches, the trigger runs no test. A rule with no `gangDiscovery` coordinates no gang, and a rule with no `schedulingGate` removes no gate.\n\nIt holds the lifecycle rules of the design document.",
+				Description: "LifecyclePolicy is the rules that validate nodes outside of an incident.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -1532,7 +1534,8 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Lifecycle
 					},
 					"items": {
 						SchemaProps: spec.SchemaProps{
-							Type: []string{"array"},
+							Description: "Items are the LifecyclePolicies.",
+							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
@@ -1568,7 +1571,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Lifecycle
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Rules decide when to run tests outside of an incident.",
+							Description: "Rules are the rules that run tests outside of an incident.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -1591,7 +1594,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Lifecycle
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "LifecycleRule runs tests on the nodes or the pods that it matches, at its trigger. The rules of the triggers Periodic and NewNode match nodes, with Node rules. The rules of the triggers Preflight and Postflight match the pods of workloads, with Pod rules.",
+				Description: "LifecycleRule runs tests on the nodes or the pods that it matches, at its trigger.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"name": {
@@ -1604,14 +1607,14 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Lifecycle
 					},
 					"priority": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Priority orders the rules of a trigger: the rule with the highest priority that matches wins.",
+							Description: "Priority is the priority of the rule: of the rules of a trigger that match, the highest priority wins.",
 							Type:        []string{"integer"},
 							Format:      "int32",
 						},
 					},
 					"match": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Match selects the nodes or the pods of the rule. It has Node rules for the triggers Periodic and NewNode, and Pod rules for the triggers Preflight and Postflight.",
+							Description: "Match selects the nodes or the pods of the rule.",
 							Default:     map[string]interface{}{},
 							Ref:         ref(v1alpha1.Match{}.OpenAPIModelName()),
 						},
@@ -1655,7 +1658,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Lifecycle
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "ReadinessCriteria must all be true on a node before a test starts on it. A node that no longer meets them during a test fails the test. They apply only to the triggers Periodic and NewNode.",
+							Description: "ReadinessCriteria are the criteria that a node must meet before a test starts on it.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -1668,32 +1671,32 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Lifecycle
 					},
 					"groupBy": {
 						SchemaProps: spec.SchemaProps{
-							Description: "GroupBy is a node label key that groups the nodes. The rule then runs its tests once on each group, such as the nodes of a rack, not on each node. It applies only to the triggers Periodic and NewNode.",
+							Description: "GroupBy is a node label key that groups the nodes, such as the nodes of a rack.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
 					},
 					"interval": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Interval is the time between two runs of the tests on a node or a group, at least 1h. It applies only to the trigger Periodic, which requires it.",
+							Description: "Interval is the time between two runs of the tests on a node or a group.",
 							Ref:         ref(v1.Duration{}.OpenAPIModelName()),
 						},
 					},
 					"batchPeriod": {
 						SchemaProps: spec.SchemaProps{
-							Description: "BatchPeriod is how long the core collects new nodes into one ValidationRequest, at most 1h. It applies only to the trigger NewNode. With no `batchPeriod`, each new node that matches gets its own ValidationRequest.",
+							Description: "BatchPeriod is how long the core collects new nodes into one ValidationRequest.",
 							Ref:         ref(v1.Duration{}.OpenAPIModelName()),
 						},
 					},
 					"schedulingGate": {
 						SchemaProps: spec.SchemaProps{
-							Description: "SchedulingGate is the gate that keeps workloads off the new nodes until their tests pass. The core removes it from each node that passes, and the test pods tolerate it. Another process, such as the node provisioner, applies it. It applies only to the trigger NewNode. With no `schedulingGate`, the core removes no gate.",
+							Description: "SchedulingGate is the gate that keeps workloads off the new nodes until their tests pass.",
 							Ref:         ref(v1alpha1.SchedulingGate{}.OpenAPIModelName()),
 						},
 					},
 					"gangDiscovery": {
 						SchemaProps: spec.SchemaProps{
-							Description: "GangDiscovery is how the core finds the gang of a pod that the rule matches. A gang is the pods of a workload that start together, so that a test such as an all-reduce runs across them. It applies only to the triggers Preflight and Postflight. With no `gangDiscovery`, the core does not coordinate the pods as gangs.",
+							Description: "GangDiscovery is how the core finds the gang of a pod that the rule matches.",
 							Ref:         ref(v1alpha1.GangDiscovery{}.OpenAPIModelName()),
 						},
 					},
@@ -1761,7 +1764,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelineP
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "PipelinePolicy decides what the stages of the pipeline do with the failures of a node: the quarantine, the drain, the remediation and the revalidation. It also limits how many nodes the quarantine stage quarantines.\n\nA rule has a section for each stage that it decides. For each stage, the rule with the highest priority that matches and that has the section of the stage decides. The `enabled` field of its section turns the stage on or off. A rule with no section of a stage lets the next rule decide for that stage. For equal priorities, the first rule wins, in the order of the policy names and of the rules in each policy.\n\nWhen no rule decides, or the section has `enabled: false`, the stage writes nothing. The pipeline then stops at that stage for the Incident, until a new report changes the Incident.\n\nThe rules and the circuit breakers of all the PipelinePolicies apply together. Each controller reads the PipelinePolicies only when it starts. A change of a policy takes effect after a restart of the controllers. A controller does not start when a rule does not compile.",
+				Description: "PipelinePolicy is the rules of the stages of the pipeline for the failures of a node, and the circuit breakers.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -1835,7 +1838,8 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelineP
 					},
 					"items": {
 						SchemaProps: spec.SchemaProps{
-							Type: []string{"array"},
+							Description: "Items are the PipelinePolicies.",
+							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
@@ -1871,7 +1875,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelineP
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Rules decide the stages of the pipeline for the failures that they match.",
+							Description: "Rules are the rules of the stages of the pipeline.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -1892,7 +1896,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelineP
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "CircuitBreakers limit how many nodes the quarantine stage quarantines. Only the quarantine stage reads them.",
+							Description: "CircuitBreakers are the limits of the number of nodes that the quarantine stage quarantines.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -1915,7 +1919,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelineR
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "PipelineRule decides the stages of the pipeline for the failures that it matches. It has a section for each stage that it decides.",
+				Description: "PipelineRule is a rule of the stages of the pipeline: a match, and a section for each stage that it decides.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"name": {
@@ -1928,39 +1932,39 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelineR
 					},
 					"priority": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Priority orders the rules: for each stage, the rule with the highest priority that matches and that has the section of the stage wins. It also settles the conflicts between the labels of a quarantine.",
+							Description: "Priority is the priority of the rule: of the rules that match, the rule with the highest priority wins.",
 							Type:        []string{"integer"},
 							Format:      "int32",
 						},
 					},
 					"match": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Match selects the failures of the rule. It can read the Incident and the Node. An Incident rule reads one open failure of the Incident. The rule matches when it matches one of the open failures.",
+							Description: "Match is the condition of the rule on one failure of the Incident and on the Node.",
 							Default:     map[string]interface{}{},
 							Ref:         ref(v1alpha1.Match{}.OpenAPIModelName()),
 						},
 					},
 					"quarantine": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Quarantine decides how the quarantine stage keeps new workloads off the node.",
+							Description: "Quarantine is the quarantine section: how the quarantine stage keeps new workloads off the node.",
 							Ref:         ref(v1alpha1.QuarantineSection{}.OpenAPIModelName()),
 						},
 					},
 					"drain": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Drain decides how the workloads leave the quarantined node.",
+							Description: "Drain is the drain section: how the workloads leave the quarantined node.",
 							Ref:         ref(v1alpha1.DrainSection{}.OpenAPIModelName()),
 						},
 					},
 					"remediation": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Remediation decides whether the core remediates the drained node.",
+							Description: "Remediation is the remediation section: whether the core remediates the drained node.",
 							Ref:         ref(v1alpha1.RemediationSection{}.OpenAPIModelName()),
 						},
 					},
 					"revalidation": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Revalidation decides the tests that the node passes before it returns to service.",
+							Description: "Revalidation is the revalidation section: the tests that the node passes before it returns to service.",
 							Ref:         ref(v1alpha1.RevalidationSection{}.OpenAPIModelName()),
 						},
 					},
@@ -1977,7 +1981,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PodPolicy
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "PodPolicy decides how the pods that it selects leave the node. It selects the pods that match all of its selectors. A pod policy with no selector selects every pod.",
+				Description: "PodPolicy is how the pods that match all of its selectors leave the node.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"namespaces": {
@@ -1987,7 +1991,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PodPolicy
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Namespaces are glob patterns of the namespaces of the pods, such as `training-*`. With no namespace, the pod policy selects all the namespaces.",
+							Description: "Namespaces are glob patterns of the namespaces of the pods, such as `training-*`.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -2012,7 +2016,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PodPolicy
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "OwnerKinds are the kinds of the controller of the pod, as its owner reference names them, such as StatefulSet or Job. A pod without a controller matches none.",
+							Description: "OwnerKinds are the kinds of the controller of the pod in its owner reference, such as StatefulSet or Job.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -2034,7 +2038,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PodPolicy
 					},
 					"timeout": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Timeout is how long DeleteAfterTimeout waits before it deletes the pods that are left, from the start of the drain. It is at least 1m.",
+							Description: "Timeout is the time from the start of the drain until DeleteAfterTimeout deletes the pods that are left.",
 							Ref:         ref(v1.Duration{}.OpenAPIModelName()),
 						},
 					},
@@ -2116,12 +2120,12 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Quarantin
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "QuarantineSection is the quarantine of the failures of a rule: the cordon, the taint and the label that the quarantine stage applies to the node. The quarantine lasts until the node returns to service. The core then removes the cordon, the taint and the label that it applied, and keeps those that were there before.\n\nWhile the quarantine holds, a later failure can make it grow: the stage adds the cordon, the taint and the label of the rule that decides then. The quarantine never shrinks before its release.",
+				Description: "QuarantineSection is the quarantine of the failures of a rule: the cordon, the taint and the label of the node.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"enabled": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Enabled is true when the stage quarantines the node. It is false when the rule keeps the node out of the quarantine. The pipeline then stops for the Incident.",
+							Description: "Enabled is true when the stage quarantines the node, and false when the rule keeps the node out of quarantine.",
 							Default:     false,
 							Type:        []string{"boolean"},
 							Format:      "",
@@ -2129,19 +2133,19 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Quarantin
 					},
 					"cordon": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Cordon marks the node unschedulable. It is an empty object: `cordon: {}`.",
+							Description: "Cordon marks the node unschedulable: an empty object, `cordon: {}`.",
 							Ref:         ref(v1alpha1.Cordon{}.OpenAPIModelName()),
 						},
 					},
 					"taint": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Taint keeps the new pods that do not tolerate it off the node. Its effect is NoSchedule or PreferNoSchedule, not NoExecute: only the drain stage moves the pods of the node.",
+							Description: "Taint is the taint of the quarantine, with the effect NoSchedule or PreferNoSchedule.",
 							Ref:         ref("k8s.io/api/core/v1.Taint"),
 						},
 					},
 					"label": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Label is a label that the quarantine adds to the node, for the workloads or the tools that select nodes by label. For two values of a key, the rule with the highest priority sets the value. While the quarantine holds, a later rule with a lower priority cannot replace the value. For equal priorities, the later rule wins, in the order of the policy names and of the rules in each policy.",
+							Description: "Label is the label of the quarantine, for the workloads or the tools that select nodes by label.",
 							Ref:         ref(v1alpha1.QuarantineLabel{}.OpenAPIModelName()),
 						},
 					},
@@ -2158,7 +2162,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Quarantin
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "QuarantineStatus is what the quarantine stage applied to the node of an Incident. A later failure only adds to it, and the end of the quarantine removes only what it holds. The stage writes it with the condition Quarantined, after each pass that changes the quarantine. While the quarantine holds, the stage applies it again when someone else removes a part of it from the Node. It replaces the quarantine annotations of the Node in NVSentinel. A quarantine that applies nothing, for example for a taint that the node has with another value, holds the node with an empty section.",
+				Description: "QuarantineStatus is what the quarantine stage applied to the node of an Incident.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"cordoned": {
@@ -2170,7 +2174,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Quarantin
 					},
 					"cordonPreExisting": {
 						SchemaProps: spec.SchemaProps{
-							Description: "CordonPreExisting is true when the node had a cordon before the quarantine. The end of the quarantine does not uncordon the node.",
+							Description: "CordonPreExisting is true when the node had a cordon before the quarantine.",
 							Type:        []string{"boolean"},
 							Format:      "",
 						},
@@ -2236,7 +2240,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Readiness
 					},
 					"expression": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Expression is a CEL expression that returns a bool. It reads the Node, with its status, as the variable `node`. It reads the ResourceSlices of the node as the variable `resourceSlices`, such as in `resourceSlices.exists(s, s.spec.driver == 'gpu.nvidia.com')`.",
+							Description: "Expression is a CEL expression that returns a bool, and reads the variables `node` and `resourceSlices`.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -2258,7 +2262,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RecoveryS
 				Properties: map[string]spec.Schema{
 					"scope": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Scope is the scope of the recovery. It can differ from the scope of the impact.\n\nPossible enum values:\n - `\"DEVICE\"` is a single device of a node.\n - `\"NODE\"` is a whole node.\n - `\"NODE_GROUP\"` is a group of nodes that act together, such as a rack.\n - `\"NONE\"` is no entity.",
+							Description: "Scope is the scope of the recovery, which can differ from the scope of the impact.\n\nPossible enum values:\n - `\"DEVICE\"` is a single device of a node.\n - `\"NODE\"` is a whole node.\n - `\"NODE_GROUP\"` is a group of nodes that act together, such as a rack.\n - `\"NONE\"` is no entity.",
 							Type:        []string{"string"},
 							Format:      "",
 							Enum:        []interface{}{"DEVICE", "NODE", "NODE_GROUP", "NONE"},
@@ -2281,7 +2285,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "RemediationRequest is one remediation attempt on an entity, with one recovery action. The remediation stage creates it, and the Incident of the entity owns it. A remediation plugin that supports the action accepts the request, does the action, and reports the result in the conditions Accepted and Succeeded. More than one plugin can run in a cluster, but only one accepts a request. The plugin owns the status. Nobody can change the spec.\n\nIt replaces the maintenance resources of fault-remediation of NVSentinel, such as the RebootNode of janitor. The core fills it from the Incident and the PipelinePolicies, with no template. With tracing, the annotation accelerator-health.node.x-k8s.io/traceparent holds the trace context of the pass that created the request (see TraceparentAnnotation).",
+				Description: "RemediationRequest is one remediation attempt on an entity, with one recovery action.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -2356,7 +2360,8 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 					},
 					"items": {
 						SchemaProps: spec.SchemaProps{
-							Type: []string{"array"},
+							Description: "Items are the RemediationRequests.",
+							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
@@ -2384,7 +2389,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 				Properties: map[string]spec.Schema{
 					"impactSelector": {
 						SchemaProps: spec.SchemaProps{
-							Description: "ImpactSelector selects the entity to remediate: a node, or a device of the node. The core does not remediate node groups yet.",
+							Description: "ImpactSelector selects the entity to remediate: a node, or a device of the node.",
 							Default:     map[string]interface{}{},
 							Ref:         ref(v1alpha1.EntitySelector{}.OpenAPIModelName()),
 						},
@@ -2399,7 +2404,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 					},
 					"parameters": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Parameters are the parameters of the remediation section of the rule that decided the remediation. They go to the plugin with no change.",
+							Description: "Parameters are the parameters of the remediation section of the rule that decided the remediation.",
 							Type:        []string{"object"},
 							AdditionalProperties: &spec.SchemaOrBool{
 								Allows: true,
@@ -2438,7 +2443,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Conditions are Accepted and Succeeded. When the plugin refuses the request, or the action fails, the remediation of the entity ends.",
+							Description: "Conditions are Accepted and Succeeded.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -2461,12 +2466,12 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "RemediationSection is the remediation of the failures of a rule. The core remediates with the recovery ladder of the Incident, one request at a time for an entity. It runs only the first step of the ladder yet: a refusal or a failure of the RemediationRequest ends the remediation.",
+				Description: "RemediationSection is the remediation of the failures of a rule.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"enabled": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Enabled is true when the stage remediates the node. It is false when the rule stops the pipeline at the remediation, for example to keep a node for an investigation. The core then creates no RemediationRequest. The node stays quarantined until a new report changes the Incident, or until someone deletes the Incident.",
+							Description: "Enabled is true when the stage remediates the node, and false when the pipeline stops at the remediation.",
 							Default:     false,
 							Type:        []string{"boolean"},
 							Format:      "",
@@ -2474,7 +2479,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 					},
 					"parameters": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Parameters go to the remediation plugin with no change, in the RemediationRequest.",
+							Description: "Parameters are the parameters of the RemediationRequest, for the remediation plugin.",
 							Type:        []string{"object"},
 							AdditionalProperties: &spec.SchemaOrBool{
 								Allows: true,
@@ -2498,12 +2503,12 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "RemediationStatus is the remediation of the node of a drained Incident. The remediation stage decides it once, after the drain. It records the decision before it creates the RemediationRequest. A later change of the labels of the node then does not change the decision. After a restart, the stage finds the request by the recorded name. It replaces the fault-remediation status and the remediation state annotation of NVSentinel. The condition Remediated is the state of the remediation.",
+				Description: "RemediationStatus is the remediation of the node of a drained Incident.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"ruleSet": {
 						SchemaProps: spec.SchemaProps{
-							Description: "RuleSet is the rule of the PipelinePolicies whose remediation section decided the remediation: the name of the policy and of the rule, such as gpu-nodes/default.",
+							Description: "RuleSet is the rule whose remediation section decided the remediation, such as gpu-nodes/default.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -2517,26 +2522,26 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 					},
 					"target": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Target is the entity of the action: the node, or a device of the node for a recovery at the scope of a device. It is inside the drain: after a partial drain, the stage remediates only the devices of the drain.",
+							Description: "Target is the entity of the action: the node, or a device of the node.",
 							Ref:         ref(v1alpha1.EntitySelector{}.OpenAPIModelName()),
 						},
 					},
 					"request": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Request is the name of the RemediationRequest of the remediation.",
+							Description: "Request is the name of the RemediationRequest.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
 					},
 					"startTime": {
 						SchemaProps: spec.SchemaProps{
-							Description: "StartTime is the time when the stage decided the remediation, before it created the RemediationRequest.",
+							Description: "StartTime is the time when the stage decided the remediation.",
 							Ref:         ref(v1.Time{}.OpenAPIModelName()),
 						},
 					},
 					"observedGeneration": {
 						SchemaProps: spec.SchemaProps{
-							Description: "ObservedGeneration is the generation of the Incident when the stage decided the remediation. A later generation keeps the decision.",
+							Description: "ObservedGeneration is the generation of the Incident when the stage decided the remediation.",
 							Type:        []string{"integer"},
 							Format:      "int64",
 						},
@@ -2553,7 +2558,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ReportImp
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "ReportImpact is the entity that an incident impacts: the Impact message of the incident gRPC API. At most one of id, name and label identifies the entity, as the identifier oneof of the gRPC API does.",
+				Description: "ReportImpact is the entity that an incident impacts: the Impact message of the incident gRPC API.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"scope": {
@@ -2566,35 +2571,35 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ReportImp
 					},
 					"componentKind": {
 						SchemaProps: spec.SchemaProps{
-							Description: "ComponentKind is the kind of the entity, such as GPU or node. It has at most 64 bytes.",
+							Description: "ComponentKind is the kind of the entity, such as GPU or node.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
 					},
 					"id": {
 						SchemaProps: spec.SchemaProps{
-							Description: "ID is the ID of the entity, such as the ID of a device. It has at most 253 bytes.",
+							Description: "ID is the ID of the entity, such as the ID of a device.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
 					},
 					"name": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Name is the name of the entity, such as the name of a node. It has at most 253 bytes.",
+							Description: "Name is the name of the entity, such as the name of a node.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
 					},
 					"label": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Label is a label of a group of entities, such as rack=rack-10. It has at most 381 bytes.",
+							Description: "Label is a label of a group of entities, such as rack=rack-10.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
 					},
 					"node": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Node is the node of the entity. For a device, it is the node that has the device. It is the name of a node: a DNS subdomain.",
+							Description: "Node is the name of the node of the entity: for a device, the node that has the device.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -2610,12 +2615,12 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Revalidat
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "RevalidationSection is the validation of the node after its failures are resolved. After a remediation that succeeded, the rule that matches all the failures of the spec, the resolved ones too, decides. The stage runs the tests in one ValidationRequest with the trigger Revalidation, and the node returns to service only when it passes the tests. An enabled section with no test passes the node at once. A section with `enabled: false` stops the pipeline: the node stays quarantined.",
+				Description: "RevalidationSection is the validation of the node after its failures are resolved.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"enabled": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Enabled is true when the stage validates the node. It is false when the rule stops the pipeline at the validation: the node is not released.",
+							Description: "Enabled is true when the stage validates the node, and false when the rule stops the pipeline at the validation.",
 							Default:     false,
 							Type:        []string{"boolean"},
 							Format:      "",
@@ -2655,19 +2660,19 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Revalidat
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "RevalidationStatus is the validation of the node of an Incident after its failures are resolved. After a remediation that succeeded, the revalidation stage decides once, from the rule of the PipelinePolicies that matches all the failures of the spec. It runs the tests of the rule in one ValidationRequest. A rule that names no test passes the node at once. The quarantine stage releases the node only when the condition Revalidated is Succeeded or Skipped. It replaces the ValidationRequest of fault-quarantine of NVSentinel at the end of a quarantine. The condition Revalidated is its state.",
+				Description: "RevalidationStatus is the validation of the node of an Incident after its failures are resolved.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"request": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Request is the name of the ValidationRequest of the revalidation. It is empty when the rule names no test: the node passes with no validation.",
+							Description: "Request is the name of the ValidationRequest, or empty when the rule names no test.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
 					},
 					"ruleSet": {
 						SchemaProps: spec.SchemaProps{
-							Description: "RuleSet is the rule of the PipelinePolicies whose revalidation section decided the tests: the name of the policy and of the rule, such as gpu-nodes/default. It is the rule with the highest priority that matches a failure of the spec after the resolution, a resolved failure too.",
+							Description: "RuleSet is the rule whose revalidation section decided the tests, such as gpu-nodes/default.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -2679,7 +2684,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Revalidat
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Tests are the ValidationTests of the revalidation: the tests of the revalidation section of the rule. They are empty when the rule names no test. They replace the validation annotation of the Node in NVSentinel.",
+							Description: "Tests are the ValidationTests of the revalidation section of the rule.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -2693,7 +2698,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Revalidat
 					},
 					"startTime": {
 						SchemaProps: spec.SchemaProps{
-							Description: "StartTime is the time when the stage decided the validation, before it created the ValidationRequest.",
+							Description: "StartTime is the time when the stage decided the validation.",
 							Ref:         ref(v1.Time{}.OpenAPIModelName()),
 						},
 					},
@@ -2729,7 +2734,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Rule(ref 
 					},
 					"expression": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Expression is a CEL expression that returns a bool, such as `incident.type == 'NodeFailed'`. An expression that reads a label or a field that does not exist fails. Test for it first, such as with `'example.com/pool' in node.metadata.labels`.",
+							Description: "Expression is a CEL expression that returns a bool, such as `incident.type == 'NodeFailed'`.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -2737,7 +2742,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Rule(ref 
 					},
 					"namespace": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Namespace is a glob pattern of the namespaces of the pods that a Pod rule reads, such as `team-*`. With no namespace, the rule reads the pods of all the namespaces.",
+							Description: "Namespace is a glob pattern of the namespaces of the pods that a Pod rule reads, such as `team-*`.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -2758,7 +2763,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Schedulin
 				Properties: map[string]spec.Schema{
 					"cordon": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Cordon is true when the gate cordons the nodes. The core uncordons a node when its tests pass.",
+							Description: "Cordon is true when the gate cordons the nodes.",
 							Type:        []string{"boolean"},
 							Format:      "",
 						},
@@ -2770,7 +2775,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Schedulin
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Taints are the taints of the gate. The core removes them from a node when its tests pass. Put the tolerations of the other taints of the node in the template of the test.",
+							Description: "Taints are the taints of the gate.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -2822,7 +2827,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_SkippedSt
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Tests are the tests that could not get the minimum number of nodes of a batch, with the batch failure policy Ignore.",
+							Description: "Tests are the tests that could not get the minimum number of nodes of a batch, with the policy Ignore.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -2844,7 +2849,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_TestGroup
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "TestGroupStatus is one run of tests on a group of nodes: a node, a batch of nodes, a node group, or a sub-group of it.",
+				Description: "TestGroupStatus is one run of tests on a group of nodes: a node, a batch, a node group, or a sub-group of it.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"name": {
@@ -2869,7 +2874,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_TestGroup
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Tests are the tests of the group. A plugin can run more than one test of a request in one run.",
+							Description: "Tests are the tests of the group.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -2948,7 +2953,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_TestGroup
 					},
 					"patch": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Patch is the strategic merge patch for the pods of the run, which the plugin sets with EnvironmentReady. It can set the node selection, the device requests and the environment variables of the pods.",
+							Description: "Patch is the strategic merge patch for the pods of the run, which the plugin sets with EnvironmentReady.",
 							Ref:         ref(runtime.RawExtension{}.OpenAPIModelName()),
 						},
 					},
@@ -2965,7 +2970,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Validatio
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "ValidationRequest runs validation tests on nodes and node groups, and records their outcome. The core creates one when a lifecycle rule triggers, or to revalidate a node before it returns to service. A cluster admin can also create one. Nobody can change the spec of a request.\n\nThe core runs each test on its targets in test groups. A test group is one run of a test on a batch of nodes, or on the nodes of a node group. When the test names a plugin, the plugin prepares the environment of each group, and sets the conditions of the group. With fault localization, the core divides a node group that fails into sub-groups. It runs the test on them until it finds the node or the group at fault.\n\nIt adds node groups, fault localization, and the outcome of each target from the design document.",
+				Description: "ValidationRequest runs validation tests on nodes and node groups, and records their outcome.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -3040,7 +3045,8 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Validatio
 					},
 					"items": {
 						SchemaProps: spec.SchemaProps{
-							Type: []string{"array"},
+							Description: "Items are the ValidationRequests.",
+							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
@@ -3105,28 +3111,28 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Validatio
 					},
 					"trigger": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Trigger is what caused the request. It tells the plugins how to run the tests, for example with a low priority for a periodic run. The default is OnDemand.",
+							Description: "Trigger is what caused the request.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
 					},
 					"priorityClassName": {
 						SchemaProps: spec.SchemaProps{
-							Description: "PriorityClassName is the PriorityClass of the test pods. The core sets a low one for periodic runs, so that workloads can preempt the tests. A plugin that runs its own workloads applies it too.",
+							Description: "PriorityClassName is the PriorityClass of the test pods.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
 					},
 					"publishIncident": {
 						SchemaProps: spec.SchemaProps{
-							Description: "PublishIncident is true when the core reports a target that fails a test as an incident, so that the target enters the pipeline.",
+							Description: "PublishIncident is true when the core reports a target that fails a test as an incident.",
 							Type:        []string{"boolean"},
 							Format:      "",
 						},
 					},
 					"localizeFaults": {
 						SchemaProps: spec.SchemaProps{
-							Description: "LocalizeFaults is true when the core looks for the node or the sub-group at fault in a node group that fails a test.",
+							Description: "LocalizeFaults is true when the core looks for the node or the sub-group at fault in a failed node group.",
 							Type:        []string{"boolean"},
 							Format:      "",
 						},
@@ -3138,7 +3144,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Validatio
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "LocalizeBy are the node label keys that divide a node group into sub-groups, one key for each level of nested groups. With no key, the core divides a group in halves. A plugin can also divide the groups of its kind.",
+							Description: "LocalizeBy are the node label keys that divide a node group into sub-groups, one key for each level.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -3163,7 +3169,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Validatio
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "ValidationRequestStatus is the progress and the outcome of the tests of a ValidationRequest. The core writes it, except the conditions and the patch of each test group, which the plugin of its tests writes.",
+				Description: "ValidationRequestStatus is the progress and the outcome of the tests of a ValidationRequest.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"phase": {
@@ -3213,7 +3219,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Validatio
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Results are the outcome of each test on each target, and on the node or the sub-group at fault that the fault localization found.",
+							Description: "Results are the outcome of each test on each target, and on each node or sub-group at fault.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -3299,7 +3305,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Validatio
 					},
 					"metrics": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Metrics are the measurements that the test reported, which `passIf` reads.",
+							Description: "Metrics are the measurements that the test reported.",
 							Type:        []string{"object"},
 							AdditionalProperties: &spec.SchemaOrBool{
 								Allows: true,
@@ -3342,7 +3348,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Validatio
 					},
 					"selector": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Selector selects a node group: the kind NodeGroup, and the label of its nodes, such as `example.com/rack=rack-10`.",
+							Description: "Selector selects a node group: the kind NodeGroup, and the label of its nodes, such as `rack=rack-10`.",
 							Ref:         ref(v1alpha1.EntitySelector{}.OpenAPIModelName()),
 						},
 					},
@@ -3358,7 +3364,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Validatio
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "ValidationTest registers an active test. An active test runs a workload on a node or a node group to check the health of its accelerators. A ValidationRequest or a LifecyclePolicy names the tests that it runs. A vendor or a cluster admin creates the ValidationTests.\n\nA test runs in one of three ways:\n\n  - The core runs the template, a Job or a Pod, on the target.\n  - A Kubernetes-native test runner runs the template: a custom resource,\n    such as the Certification of NVCRE. The core creates the resource with\n    the nodes of the run, and reads the outcome from its conditions.\n  - A plugin runs the test when the runner is not Kubernetes native. The\n    test names the plugin and has no template. A plugin can also prepare\n    the environment of a template, such as the interconnect domain of a\n    node group.\n\nIt holds one test and its test provider, in place of entries of the ValidationConfiguration of NVSentinel.",
+				Description: "ValidationTest is an active test: a workload that checks the health of the accelerators of a node or a node group.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -3426,7 +3432,8 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Validatio
 					},
 					"items": {
 						SchemaProps: spec.SchemaProps{
-							Type: []string{"array"},
+							Description: "Items are the ValidationTests.",
+							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
@@ -3476,73 +3483,73 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Validatio
 				Properties: map[string]spec.Schema{
 					"plugin": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Plugin is the name of the KnowledgePlugin object of a plugin that is not Kubernetes native. Such a plugin has no controller, so the shim calls it. With no template, the plugin runs the test, and writes its outcome to the ValidationRequest. With a template, the plugin prepares the environment of each run, and releases it after the run. A Kubernetes-native test runner, such as NVCRE, needs no plugin.",
+							Description: "Plugin is the name of the KnowledgePlugin object of a plugin that is not Kubernetes native.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
 					},
 					"template": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Template is the resource that the core creates for each run of the test, in its own namespace, with its own name.\n\nThe core runs a batch/v1 Job, or a v1 Pod for the tests before and after a workload. It applies the patch of the plugin to the pods. The pod runs once on its node. The core sets `nodeName`, `restartPolicy: Never`, `backoffLimit: 0` for a Job, and `activeDeadlineSeconds` to the timeout. It also adds a toleration of all the NoExecute taints, and sets the `priorityClassName` of the request.\n\nA test container exits 0 when the test passes, 1 when it fails, and 2 when it cannot tell. Any other exit code fails the test. The container can write its result as JSON to its termination message, with an `errorCode`, `metrics` and a `message`.\n\nAny other kind is the custom resource of a Kubernetes-native test runner, such as the Certification of NVCRE. The core writes the names of the nodes of the run at `nodesPath`, and reads the outcome from `successCondition` and `failureCondition`. The template holds the rest of the run, such as the thresholds of the test. The core deletes a resource that runs longer than the timeout.",
+							Description: "Template is the resource of each run of the test: a batch/v1 Job, a v1 Pod, or the custom resource of a runner.",
 							Ref:         ref(runtime.RawExtension{}.OpenAPIModelName()),
 						},
 					},
 					"nodesPath": {
 						SchemaProps: spec.SchemaProps{
-							Description: "NodesPath is the field where the core writes the names of the nodes of the run, as a list, such as `spec.target.nodeNames`. It applies only to the custom resource of a test runner, not to a Job or a Pod.",
+							Description: "NodesPath is the list field of the custom resource of a test runner that gets the nodes of the run.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
 					},
 					"successCondition": {
 						SchemaProps: spec.SchemaProps{
-							Description: "SuccessCondition is the condition of the custom resource of a test runner that reports that the run passed, such as Succeeded True.",
+							Description: "SuccessCondition is the condition of the custom resource of a test runner that tells that the run passed.",
 							Ref:         ref(v1alpha1.ConditionMatch{}.OpenAPIModelName()),
 						},
 					},
 					"failureCondition": {
 						SchemaProps: spec.SchemaProps{
-							Description: "FailureCondition is the condition of the custom resource of a test runner that reports that the run failed, such as Failed True. The deletion of the resource also fails the run.",
+							Description: "FailureCondition is the condition of the custom resource of a test runner that tells that the run failed.",
 							Ref:         ref(v1alpha1.ConditionMatch{}.OpenAPIModelName()),
 						},
 					},
 					"passIf": {
 						SchemaProps: spec.SchemaProps{
-							Description: "PassIf is a CEL expression that the result of a run must match for the test to pass, such as `double(status.metrics.busbw_gbps) >= 400.0`. It reads the result as the variable `status`, with its `errorCode`, `metrics` and `message`. The core applies it to a Job or a Pod, and a plugin applies it to its own tests. With no expression, the exit code decides. A test runner applies the thresholds of its template.",
+							Description: "PassIf is a CEL expression that the result of a run must match for the test to pass.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
 					},
 					"supportsBatchingNodes": {
 						SchemaProps: spec.SchemaProps{
-							Description: "SupportsBatchingNodes is true when one run of the test can test more than one node, such as a collective communication test.",
+							Description: "SupportsBatchingNodes is true when one run of the test can test more than one node.",
 							Type:        []string{"boolean"},
 							Format:      "",
 						},
 					},
 					"minimumNodesPerBatch": {
 						SchemaProps: spec.SchemaProps{
-							Description: "MinimumNodesPerBatch is the smallest number of nodes in one run. It must be 1 when the test does not support batches. The default is 1.",
+							Description: "MinimumNodesPerBatch is the smallest number of nodes in one run.",
 							Type:        []string{"integer"},
 							Format:      "int32",
 						},
 					},
 					"batchFailurePolicy": {
 						SchemaProps: spec.SchemaProps{
-							Description: "BatchFailurePolicy is what the core does when the targets of a request cannot give the minimum number of nodes of a batch. Fail fails the request, and Ignore skips the test. The default is Fail.",
+							Description: "BatchFailurePolicy is what the core does when the targets cannot give the minimum number of nodes of a batch.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
 					},
 					"timeout": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Timeout is the longest time of one attempt of a run. An attempt that takes longer fails with the reason TestTimeout. The default is 30m.",
+							Description: "Timeout is the longest time of one attempt of a run.",
 							Ref:         ref(v1.Duration{}.OpenAPIModelName()),
 						},
 					},
 					"retries": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Retries is how many times the core runs a failed attempt again before the run fails, from 0 to 10.",
+							Description: "Retries is how many times the core runs a failed attempt again before the run fails.",
 							Type:        []string{"integer"},
 							Format:      "int32",
 						},

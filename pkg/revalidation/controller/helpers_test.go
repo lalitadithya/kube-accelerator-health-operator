@@ -28,13 +28,17 @@ import (
 
 // The actions of the recovery ladders of the specs.
 const (
+	// reboot is the action that reboots the node.
 	reboot = "REBOOT"
-	reset  = "COMPONENT_RESET"
+	// reset is the action that resets a device.
+	reset = "COMPONENT_RESET"
 )
 
 // The ValidationTests of the specs.
 const (
+	// dcgmDiag is the name of the DCGM diagnostic test of the specs.
 	dcgmDiag = "dcgm-diag-test"
+	// ncclTest is the name of the NCCL test of the specs.
 	ncclTest = "nccl-test"
 )
 
@@ -42,8 +46,6 @@ const (
 func uniqueName(prefix string) string {
 	return prefix + "-" + utilrand.String(6)
 }
-
-// The rules of the tests.
 
 // incidentMatch matches the failures for which every expression is true.
 func incidentMatch(expressions ...string) v1alpha1.Match {
@@ -83,8 +85,7 @@ func withPriority(rule v1alpha1.PipelineRule, priority int32) v1alpha1.PipelineR
 	return rule
 }
 
-// loadPolicies creates a PipelinePolicy named name with rules, and reads the policies as the controller does when it
-// starts. It then deletes the policy, so the next spec reads its own.
+// loadPolicies creates a PipelinePolicy named name with rules, loads the policies, and deletes the PipelinePolicy.
 func loadPolicies(ctx context.Context, name string, rules ...v1alpha1.PipelineRule) *pipelinepolicy.Policies {
 	policy := &v1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
@@ -111,20 +112,17 @@ func loadTests(ctx context.Context, rules ...v1alpha1.PipelineRule) *pipelinepol
 	return loadPolicies(ctx, uniqueName("policy"), rules...)
 }
 
-// newReconciler returns the reconciler of the revalidation stage with policies, wired as the revalidation controller
-// wires it: it reads the Incidents and the requests from the cache, and the Nodes from the API server.
+// newReconciler returns a reconciler with policies: it reads the cache, and the Nodes from the API server.
 func newReconciler(policies *pipelinepolicy.Policies) *Reconciler {
 	return NewReconciler(cached, policies, requests.NewClient(cached, env.Client, env.Scheme), env.Client)
 }
 
-// revalidating returns a reconciler whose one rule turns the revalidation on for every failure, with tests. A rule
-// with no test passes the node with no validation.
+// revalidating returns a reconciler whose one rule turns the revalidation on for every failure, with tests.
 func revalidating(ctx context.Context, tests ...string) *Reconciler {
 	return newReconciler(loadTests(ctx, testsRule("default", incidentMatch("true"), tests...)))
 }
 
-// refusedWritesClient returns a client that reads the cache of the suite, and whose writes the API server refuses. The
-// user of envtest can impersonate a user with no permission.
+// refusedWritesClient returns a client that reads the cache of the suite, and whose writes the API server refuses.
 func refusedWritesClient() client.Client {
 	cfg := rest.CopyConfig(env.Config)
 	cfg.Impersonate = rest.ImpersonationConfig{UserName: "no-permissions"}
@@ -135,8 +133,7 @@ func refusedWritesClient() client.Client {
 	return c
 }
 
-// startManager runs the revalidation controller with policies in a manager, as the controller-manager does, and stops
-// it after the spec.
+// startManager runs the revalidation controller with policies in a manager until the end of the spec.
 func startManager(policies *pipelinepolicy.Policies) {
 	options := env.ManagerOptions()
 	options.Cache = CacheOptions()
@@ -176,8 +173,7 @@ func createNode(ctx context.Context, name string, nodeLabels map[string]string) 
 	return node
 }
 
-// createIncident creates the Incident of the node named name with entries, as the incident service does. It deletes
-// the Incident and its request after the spec, because envtest runs no garbage collector.
+// createIncident creates the Incident named name with entries, and deletes it and its request after the spec.
 func createIncident(ctx context.Context, name string, entries ...v1alpha1.IncidentEntry) *v1alpha1.Incident {
 	incident := &v1alpha1.Incident{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
@@ -245,8 +241,7 @@ func resolved(entry v1alpha1.IncidentEntry) v1alpha1.IncidentEntry {
 	return entry
 }
 
-// setEntries writes the failures of the Incident named name, as the incident service does: the Incident gets a new
-// generation.
+// setEntries writes the failures of the Incident named name as the incident service does: a new generation.
 func setEntries(ctx context.Context, name string, entries ...v1alpha1.IncidentEntry) {
 	incident := getIncident(ctx, name)
 	incident.Spec.Incidents = entries
@@ -271,13 +266,13 @@ func getIncident(ctx context.Context, name string) *v1alpha1.Incident {
 	return incident
 }
 
-// The other stages, which write their sections of the status as the quarantine, the drain and the remediation stages
-// do.
-
-// The field managers of the other stages, as their controllers name them.
+// The field managers of the other stages, with which the specs record the sections of these stages.
 const (
-	quarantineStage  = "quarantine"
-	drainStage       = "drainer"
+	// quarantineStage is the field manager of the quarantine stage.
+	quarantineStage = "quarantine"
+	// drainStage is the field manager of the drain stage.
+	drainStage = "drainer"
+	// remediationStage is the field manager of the remediation stage.
 	remediationStage = "remediation"
 )
 
@@ -289,8 +284,7 @@ func record(ctx context.Context, incident *v1alpha1.Incident, fieldOwner string,
 	return err
 }
 
-// recordQuarantine records the quarantine of the Incident named name, as the quarantine stage does: the condition
-// Quarantined with status and reason, and the quarantine section.
+// recordQuarantine records the quarantine section and the condition Quarantined of the Incident named name.
 func recordQuarantine(ctx context.Context, name string, quarantine *v1alpha1.QuarantineStatus,
 	status metav1.ConditionStatus, reason string) {
 	incident := getIncident(ctx, name)
@@ -311,15 +305,12 @@ func pauseQuarantine(ctx context.Context, name string) {
 		v1alpha1.ReasonPaused)
 }
 
-// endQuarantine records the end of the quarantine with reason, and no quarantine section. The quarantine stage ends a
-// quarantine only at its release, with Unquarantined, and the release removes the section.
+// endQuarantine records the end of the quarantine with reason and no section, as the release of the quarantine stage.
 func endQuarantine(ctx context.Context, name, reason string) {
 	recordQuarantine(ctx, name, nil, metav1.ConditionFalse, reason)
 }
 
-// uncordon uncordons the Node named name, as an operator does after the quarantine stage cordoned it. The specs record
-// the quarantine with no Node update, so it cordons the Node first. The quarantine stage cordons the node again and
-// records nothing: the condition Quarantined stays as it is.
+// uncordon cordons and then uncordons the Node named name, as an operator does after a quarantine.
 func uncordon(ctx context.Context, name string) {
 	for _, cordoned := range []bool{true, false} {
 		node := &corev1.Node{}
@@ -329,8 +320,7 @@ func uncordon(ctx context.Context, name string) {
 	}
 }
 
-// markDeleted deletes the Incident named name while the finalizer of the quarantine stage keeps it, as for a
-// quarantine that holds. The finalizer goes at the end of the spec, so the cleanup of the Incident can delete it.
+// markDeleted deletes the Incident named name while a finalizer of the quarantine stage keeps it until the spec ends.
 func markDeleted(ctx context.Context, name string) {
 	incident := getIncident(ctx, name)
 	incident.Finalizers = append(incident.Finalizers, v1alpha1.QuarantineFinalizer)
@@ -344,8 +334,7 @@ func markDeleted(ctx context.Context, name string) {
 	Expect(getIncident(ctx, name).DeletionTimestamp).NotTo(BeNil())
 }
 
-// recordDrain records the drain of the Incident named name, as the drain stage does: the condition Drained with
-// status and reason, and the drain section that started at start, with the devices of a partial drain.
+// recordDrain records the drain section and the condition Drained of the Incident named name.
 func recordDrain(ctx context.Context, name string, start time.Time, status metav1.ConditionStatus, reason string,
 	devices ...v1alpha1.EntitySelector) {
 	incident := getIncident(ctx, name)
@@ -361,9 +350,7 @@ func drain(ctx context.Context, name string, devices ...v1alpha1.EntitySelector)
 	recordDrain(ctx, name, time.Now(), metav1.ConditionTrue, v1alpha1.ReasonSucceeded, devices...)
 }
 
-// recordRemediation records the remediation of the Incident named name, as the remediation stage does: the section of
-// its decision with the request, and the condition Remediated with reason. An empty reason records the decision only,
-// with no condition Remediated: the remediation stage did not create the request yet.
+// recordRemediation records a remediation section of the Incident named name, and Remediated with a non-empty reason.
 func recordRemediation(ctx context.Context, name, reason string) {
 	incident := getIncident(ctx, name)
 
@@ -382,9 +369,7 @@ func recordRemediation(ctx context.Context, name, reason string) {
 		RuleSet: "gpu-nodes/default", Action: reboot, Request: stage.RequestName(name)}}, remediated)).To(Succeed())
 }
 
-// remediated records the condition Remediated with the generation of the Incident named name, as the remediation
-// stage does for each new generation: its current condition, or Succeeded when it has none. The revalidation stage
-// acts only after this record, and validates only a node whose remediation succeeded.
+// remediated records the current condition Remediated, or Succeeded, with the generation of the Incident named name.
 func remediated(ctx context.Context, name string) {
 	incident := getIncident(ctx, name)
 
@@ -398,8 +383,7 @@ func remediated(ctx context.Context, name string) {
 		&v1alpha1.IncidentStatus{Remediation: incident.Status.Remediation}, condition)).To(Succeed())
 }
 
-// skippedRemediation records the condition Remediated Skipped with the generation of the Incident named name, and no
-// remediation section. The remediation stage does so when the failures were resolved before the remediation started.
+// skippedRemediation records the condition Remediated Skipped with the generation of the Incident, and no section.
 func skippedRemediation(ctx context.Context, name string) {
 	incident := getIncident(ctx, name)
 	Expect(record(ctx, incident, remediationStage, &v1alpha1.IncidentStatus{},
@@ -410,8 +394,7 @@ func skippedRemediation(ctx context.Context, name string) {
 // keptRule is the rule of the revalidation sections that the specs record.
 const keptRule = "gpu-nodes/default"
 
-// drainedNode creates a Node, and its Incident with entries, quarantined and drained as the whole node. The Incident
-// has the condition Remediated of the generation. The revalidation stage validates it after its failures.
+// drainedNode creates a Node, and its Incident with entries, quarantined, drained and remediated.
 func drainedNode(ctx context.Context, entries func(node string) []v1alpha1.IncidentEntry) string {
 	name := uniqueName("node")
 	createNode(ctx, name, nil)
@@ -428,15 +411,13 @@ func rebootFailure(node string) []v1alpha1.IncidentEntry {
 	return []v1alpha1.IncidentEntry{nodeFailure(node, reboot)}
 }
 
-// synced waits until the cache has the live Incident named name and its live request, as before the pass that a
-// change queues.
+// synced waits until the cache has the live Incident named name and its live request.
 func synced(ctx context.Context, name string) {
 	waitCached(ctx, &v1alpha1.Incident{}, name)
 	waitCached(ctx, &v1alpha1.ValidationRequest{}, stage.RequestName(name))
 }
 
-// waitCached waits until the cache has the live object named name of the type of like: the same resourceVersion, or
-// no object.
+// waitCached waits until the cache has the live object of the type of like named name, or has no such object.
 func waitCached(ctx context.Context, like client.Object, name string) {
 	key := client.ObjectKey{Name: name}
 
@@ -552,8 +533,7 @@ func validationRequestsOf(ctx context.Context, name string) []v1alpha1.Validatio
 	return targeting
 }
 
-// setValidationPhase sets the phase of the ValidationRequest named name, as the lifecycle stage does, with the results
-// of a request that failed.
+// setValidationPhase sets the phase and the results of the ValidationRequest named name, as the lifecycle stage does.
 func setValidationPhase(ctx context.Context, name string, phase v1alpha1.ValidationPhase,
 	results ...v1alpha1.ValidationResult) {
 	request := validationRequest(ctx, name)
@@ -565,12 +545,9 @@ func setValidationPhase(ctx context.Context, name string, phase v1alpha1.Validat
 }
 
 // decideOnce runs the pass that decides the validation of the resolved Incident named name, and returns the decision.
-// The pass records the revalidation section: the name of the request, the rule and its tests, and the time and the
-// generation of the decision. It records the condition Revalidated InProgress in the same write. It creates no
-// ValidationRequest: the next pass creates the request.
 func decideOnce(ctx context.Context, r *Reconciler, name string) *v1alpha1.RevalidationStatus {
 	existing := validationRequestsOf(ctx, name)
-	start := time.Now().Truncate(time.Second) // the status keeps whole seconds
+	start := time.Now().Truncate(time.Second)
 
 	pass(ctx, r, name)
 
@@ -591,8 +568,7 @@ func decideOnce(ctx context.Context, r *Reconciler, name string) *v1alpha1.Reval
 	return decision
 }
 
-// startedRevalidation runs the two passes that start the revalidation of the resolved Incident named name: the
-// decision, and the create of its ValidationRequest. It returns the request.
+// startedRevalidation runs the passes that decide and create the ValidationRequest of the Incident named name.
 func startedRevalidation(ctx context.Context, r *Reconciler, name string) *v1alpha1.ValidationRequest {
 	decideOnce(ctx, r, name)
 

@@ -12,8 +12,6 @@ import (
 )
 
 var _ = Describe("The cache of the stage", func() {
-	// The other specs read the Incidents through the same transform, so a read of a field that the transform drops
-	// fails them.
 	It("keeps each field of an Incident that the stage reads, and drops the others", func() {
 		full := testenv.FullIncident()
 

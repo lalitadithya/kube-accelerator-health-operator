@@ -19,6 +19,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
+// TestBreaker runs the specs of the package.
 func TestBreaker(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Circuit Breaker Suite")
@@ -27,6 +28,7 @@ func TestBreaker(t *testing.T) {
 // configMapNamespace is the namespace of the ConfigMaps of the breakers, the namespace of the quarantine controller.
 const configMapNamespace = "quarantine-test"
 
+// env is the envtest environment of the suite.
 var env *testenv.Environment
 
 var _ = BeforeSuite(func(ctx SpecContext) {
@@ -45,8 +47,7 @@ var _ = AfterSuite(func() {
 	}
 })
 
-// A breaker counts every node and every Incident of the cluster, so each spec starts with neither, and deletes what it
-// creates.
+// Each spec starts with no node and no Incident, because a breaker counts all of them.
 var _ = BeforeEach(func(ctx SpecContext) {
 	Eventually(func(g Gomega) {
 		nodes := &corev1.NodeList{}
@@ -59,6 +60,7 @@ var _ = BeforeEach(func(ctx SpecContext) {
 	}).WithContext(ctx).Should(Succeed())
 })
 
+// nameCounter numbers the names of the objects of the specs.
 var nameCounter atomic.Int64
 
 // uniqueName returns a name for an object of one spec: the specs share the API server.
@@ -89,8 +91,7 @@ func createNode(ctx context.Context, name string) string {
 	return name
 }
 
-// createIncident creates an Incident whose condition Quarantined has status and reason, as the quarantine stage records
-// them, and deletes it after the spec.
+// createIncident creates an Incident whose condition Quarantined has status and reason, and deletes it after the spec.
 func createIncident(ctx context.Context, status metav1.ConditionStatus, reason string) {
 	incident := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: uniqueName("incident")}}
 
@@ -115,14 +116,12 @@ func createQuarantinedIncidents(ctx context.Context, count int) {
 	}
 }
 
-// newClient returns the Client of the breakers of the specs. The client of the API server takes the place of the cache
-// of the manager, so a breaker reads what a spec wrote at once.
+// newClient returns a Client that reads the API server in place of a cache, so a breaker sees each write at once.
 func newClient() *Client {
 	return NewClient(env.Client, env.Clientset)
 }
 
-// newBreaker creates a breaker of cfg, with its own ConfigMap, which it deletes after the spec. The Client of cfg is
-// newClient when it is not set.
+// newBreaker creates a breaker of cfg with its own ConfigMap, which it deletes after the spec.
 func newBreaker(ctx context.Context, cfg Config) *SlidingWindowBreaker {
 	if cfg.K8sClient == nil {
 		cfg.K8sClient = newClient()
@@ -141,8 +140,7 @@ func newBreaker(ctx context.Context, cfg Config) *SlidingWindowBreaker {
 	return b
 }
 
-// newTestBreaker creates totalNodes nodes, and a breaker with the bound tripPercentage in window. With initialState,
-// the ConfigMap of the breaker has that state before the breaker starts. It ports newTestBreaker of NVSentinel.
+// newTestBreaker creates totalNodes nodes, and a breaker of tripPercentage and window whose ConfigMap has initialState.
 func newTestBreaker(ctx context.Context, totalNodes int, tripPercentage float64, window time.Duration,
 	initialState State) *SlidingWindowBreaker {
 	createNodes(ctx, totalNodes)
@@ -162,8 +160,7 @@ func newTestBreaker(ctx context.Context, totalNodes int, tripPercentage float64,
 	})
 }
 
-// newStandingBoundBreaker creates one node, cordonedNodes Incidents whose quarantine holds, and a breaker with only the
-// cordoned bounds, so only they can trip it. It ports newStandingBoundBreaker of NVSentinel.
+// newStandingBoundBreaker creates one node, cordonedNodes quarantines, and a breaker with only the cordoned bounds.
 func newStandingBoundBreaker(ctx context.Context, maxCordonedNodes int, maxCordonedPercentage float64,
 	cordonedNodes int) *SlidingWindowBreaker {
 	createNodes(ctx, 1)
@@ -185,6 +182,7 @@ func newNoNodeBreaker(ctx context.Context, k8sClient *Client) *SlidingWindowBrea
 	})
 }
 
+// deleteConfigMapAfterSpec deletes the ConfigMap name of a breaker after the spec.
 func deleteConfigMapAfterSpec(name string) {
 	DeferCleanup(func(ctx context.Context) {
 		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
@@ -228,8 +226,7 @@ func expectClosed(ctx context.Context, b *SlidingWindowBreaker) {
 	Expect(storedState(ctx, b)).To(Equal(StateClosed))
 }
 
-// readerWithout returns a client of the API server whose scheme has only the types that register adds: a cache that
-// cannot serve the other types, whose reads fail.
+// readerWithout returns a client whose scheme has only the types of register, so its reads of other types fail.
 func readerWithout(register func(*runtime.Scheme) error) client.Reader {
 	scheme := runtime.NewScheme()
 	Expect(register(scheme)).To(Succeed())

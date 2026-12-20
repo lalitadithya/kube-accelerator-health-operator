@@ -10,15 +10,16 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
+// TestNodeQuarantine runs the specs of the package.
 func TestNodeQuarantine(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Node Quarantine Suite")
 }
 
+// env is the envtest environment of the suite.
 var env *testenv.Environment
 
 var _ = BeforeSuite(func() {
-	// The API server of envtest is slower when the suites of other packages run at the same time.
 	SetDefaultEventuallyTimeout(20 * time.Second)
 
 	var err error

@@ -13,10 +13,7 @@ import (
 // fullRuleSet is the rule set of the sections of FullIncident.
 const fullRuleSet = "gpu/default"
 
-// FullIncident returns an Incident with a value in each field. It has the metadata with the annotation of a trace
-// context, and two failures with impacts and recovery ladders. It also has the four sections of the status, and the
-// four conditions of the stages. The specs of the cache of each
-// controller give it to the transform of the controller, and check what stays.
+// FullIncident returns an Incident with a value in each field: the metadata, two failures, and the full status.
 func FullIncident() *v1alpha1.Incident {
 	at := metav1.NewTime(time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC))
 	condition := func(conditionType string) metav1.Condition {

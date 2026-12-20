@@ -19,9 +19,7 @@ import (
 // seedTimeout is the timeout of the client of SeedReports.
 const seedTimeout = 10 * time.Second
 
-// SeedReports writes reports to the database of MongoDB, as the apiserver stores them, but with no check. The reports
-// keep their names, UIDs and creation times. The resourceVersion of each report is the revision of its write, from 2
-// in a new database. An apiserver with --mongodb-database=database then serves them.
+// SeedReports writes reports to the database of MongoDB with no check, as the apiserver stores them.
 func SeedReports(ctx context.Context, replicaSet *mongodbtest.Server, database string,
 	reports ...*v1alpha1.IncidentReport) (err error) {
 	client, err := mongodb.Connect(ctx, replicaSet.URI, seedTimeout)
@@ -52,6 +50,7 @@ func SeedReports(ctx context.Context, replicaSet *mongodbtest.Server, database s
 
 // Reports reads the IncidentReports of an apiserver through its API, for the specs of their writers.
 type Reports struct {
+	// client is the REST client of the API group of the apiserver.
 	client *rest.RESTClient
 }
 

@@ -24,8 +24,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// servedCertificate returns the certificate that the address serves, after a TLS handshake that checks it with the
-// CA. A gRPC server needs the protocol h2 of ALPN.
+// servedCertificate returns the certificate that the address serves, after a TLS handshake with h2 and the CA.
 func servedCertificate(ctx context.Context, address string, ca []byte) *x509.Certificate {
 	GinkgoHelper()
 
@@ -53,8 +52,7 @@ func servedCertificate(ctx context.Context, address string, ca []byte) *x509.Cer
 	return certificate
 }
 
-// podToken creates a ServiceAccount that no flag allowlists, and its pod on node. It returns the token of the pod for
-// the audience of the apiserver, as the kubelet gets it for a projected volume: the token names node.
+// podToken returns the token of a new pod on node, as the kubelet gets it, for a service account with no privilege.
 func podToken(ctx context.Context, node *corev1.Node) bearer {
 	GinkgoHelper()
 
@@ -92,7 +90,6 @@ func expectNoIncident(ctx context.Context, node string) {
 }
 
 // incidentReasons returns the reasons of the open failures of the Incident of the node in the API server of envtest.
-// A resolved failure keeps the impact of its last failure, so the helper skips it.
 func incidentReasons(ctx context.Context, node string) []string {
 	GinkgoHelper()
 
@@ -170,8 +167,6 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 			Expect(full.reportAs(ctx, full.reporter, nodeFailure(node.Name))).To(Succeed())
 		})
 
-	// A CRITICAL or WARNING incident must suggest at least one remediation action. An incident that needs no
-	// remediation goes as INFO, or the policy turns the remediation off.
 	It("refuses a critical or warning incident with no action with InvalidArgument, and accepts it as INFO or "+
 		"RESOLVED", func(ctx SpecContext) {
 		node := newNode(ctx)
@@ -196,8 +191,6 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 		}
 	})
 
-	// The incident service keeps the entity, the reasons and the recovery ladder of a failure after its resolution,
-	// and sets only its status to False. A later report of the end changes nothing.
 	It("keeps the impact of a failure after its resolution, with the status False", func(ctx SpecContext) {
 		node := newNode(ctx)
 		Expect(full.report(ctx, nodeFailure(node.Name))).To(Succeed())
@@ -222,7 +215,6 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 		Expect(again.ResourceVersion).To(Equal(resolved.ResourceVersion), "a resolved failure does not change")
 	})
 
-	// The flags turn off each limit: no interceptor counts the requests, or takes a token.
 	It("has no rate limit when the limits are off: a node sends more than 2 requests in a minute, and an impact "+
 		"changes its state more than 2 times in 5 minutes", func(ctx SpecContext) {
 		node := newNode(ctx)
@@ -238,8 +230,7 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 	})
 })
 
-// A whole apiserver with the primary limit of the design: 2 requests a minute for each node. The secondary limit is
-// off. Each spec reports for new nodes, so the specs do not share limits.
+// A whole apiserver with only the primary limit of the design: 2 requests a minute for each node.
 var _ = Describe("The primary rate limits of the incident gRPC API of the apiserver", Ordered, func() {
 	var full *fullServer
 
@@ -258,7 +249,6 @@ var _ = Describe("The primary rate limits of the incident gRPC API of the apiser
 			Expect(incidentReasons(ctx, node.Name)).To(ConsistOf("DeviceFellOffBus", "GpuXidError"))
 		})
 
-	// The INFO tier has a bucket of its own for each node: 4 requests a minute.
 	It("refuses the fifth INFO request of a node in a minute, and keeps the requests of the main tier of the node",
 		func(ctx SpecContext) {
 			node := newNode(ctx)
@@ -274,7 +264,6 @@ var _ = Describe("The primary rate limits of the incident gRPC API of the apiser
 			Expect(incidentReasons(ctx, node.Name)).To(ConsistOf("DeviceFellOffBus"))
 		})
 
-	// The interceptors run in the order authentication, authorization, primary limits, secondary limits.
 	It("uses no request of a node for a request that fails the authentication or the authorization",
 		func(ctx SpecContext) {
 			own, other := newNode(ctx), newNode(ctx)
@@ -292,8 +281,7 @@ var _ = Describe("The primary rate limits of the incident gRPC API of the apiser
 		})
 })
 
-// A whole apiserver with the secondary limit of the design: 2 state changes of each impact in 5 minutes. The primary
-// limit is off, so that one node can send more than 2 requests in a minute.
+// A whole apiserver with only the secondary limit of the design: 2 state changes of each impact in 5 minutes.
 var _ = Describe("The secondary rate limits of the incident gRPC API of the apiserver", Ordered, func() {
 	var full *fullServer
 
@@ -301,7 +289,6 @@ var _ = Describe("The secondary rate limits of the incident gRPC API of the apis
 		full = startFullServer(ctx, apiservertesting.Options{}, "--grpc-secondary-rate-limit-enabled=true")
 	})
 
-	// While an impact has no token left, the interceptor refuses each report of it, also a resend.
 	It("refuses the third state change of an impact in 5 minutes with ResourceExhausted, and writes nothing of it; "+
 		"a resend that changes nothing does not count", func(ctx SpecContext) {
 		node := newNode(ctx)

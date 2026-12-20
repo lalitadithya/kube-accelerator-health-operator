@@ -28,7 +28,6 @@ var _ = g.Describe("The metric of the errors of the rule sets", func() {
 		Expect([]float64{testutil.ToFloat64(fails), testutil.ToFloat64(matches)}).To(Equal([]float64{2, 0}))
 	})
 
-	// The apiserver and the controller-manager serve other registries: each binary registers the metric.
 	g.It("is in no registry until a binary registers it", func() {
 		Expect(prometheus.DefaultRegisterer.Unregister(evaluationErrors)).To(BeFalse())
 		Expect(ctrlmetrics.Registry.Unregister(evaluationErrors)).To(BeFalse())

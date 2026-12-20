@@ -38,8 +38,7 @@ const (
 	otherAgent = "e2e-force-override"
 )
 
-// scalePolicy is the PipelinePolicy of the scale spec. It has the rule of basicMatchPolicy, and the breaker of the
-// scale test of NVSentinel: it trips at scalePercentage of the nodes in 10 minutes.
+// scalePolicy is basicMatchPolicy with the breaker of the scale test of NVSentinel: scalePercentage in 10 minutes.
 func scalePolicy() *v1alpha1.PipelinePolicy {
 	return withBreaker(basicMatchPolicy(), "e2e-scale", v1alpha1.CircuitBreaker{
 		Window:                 &metav1.Duration{Duration: 10 * time.Minute},
@@ -52,15 +51,10 @@ var _ = Describe("Quarantine circuit breaker at scale", Ordered, func() {
 		policy    = scalePolicy()
 		configMap = breaker.ConfigMapName(policy.Name, breakerName)
 
-		// namespace is the namespace of the pods of the scale spec.
 		namespace string
-
-		// nodes are the nodes that get a failure: one node more than the limit of the breaker.
-		nodes []string
-		// limit is the number of quarantines that trips the breaker.
-		limit int
-		// blocked are the nodes that the breaker keeps out of quarantine.
-		blocked []string
+		nodes     []string
+		limit     int
+		blocked   []string
 	)
 
 	BeforeAll(func(ctx SpecContext) {
@@ -68,7 +62,6 @@ var _ = Describe("Quarantine circuit breaker at scale", Ordered, func() {
 
 		namespace = f.CreateNamespace(ctx, scalePrefix, nil)
 
-		// The breaker counts all the nodes of the cluster. The breaker of NVSentinel counts only the GPU nodes.
 		all, err := f.Clientset.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 		Expect(err).NotTo(HaveOccurred())
 
@@ -81,8 +74,6 @@ var _ = Describe("Quarantine circuit breaker at scale", Ordered, func() {
 
 	// NVSentinel: scale_test.go: TestScaleHealthEvents: Create one pod per GPU on each node and wait for ready
 	It("runs pods with large metadata on each KWOK node", func(ctx SpecContext) {
-		// A KWOK node has no GPU, so the pods request none. The large annotation and environment variable load the API
-		// server and the informers of the controllers.
 		kwokNodes, err := f.Nodes(ctx, framework.KWOK)
 		Expect(err).NotTo(HaveOccurred())
 
@@ -129,7 +120,6 @@ var _ = Describe("Quarantine circuit breaker at scale", Ordered, func() {
 		quarantined, err := cordoned(ctx, nodes)
 		Expect(err).NotTo(HaveOccurred())
 
-		// The breaker checks the count before each quarantine. Thus it trips before the quarantine after the limit.
 		Expect(quarantined).To(HaveLen(limit))
 
 		blocked = nil
@@ -150,10 +140,6 @@ var _ = Describe("Quarantine circuit breaker at scale", Ordered, func() {
 	// NVSentinel: scale_test.go: TestScaleHealthEvents: Force override also blocked when circuit breaker TRIPPED
 	It("drops a new report of a blocked node while the breaker is TRIPPED, and keeps the node out of quarantine",
 		func(ctx SpecContext) {
-			// The stage has no force override. The spec reports the failure again, from another agent. The
-			// safeguards of the apiserver drop it: the breaker of its only policy is TRIPPED. The apiserver gets
-			// the state from its informer. After a restart, it is ready only with the state, so the drop does not
-			// depend on the time of the watch.
 			Expect(f.RestartControllers(ctx, framework.APIServer)).To(Succeed())
 
 			node := blocked[0]
@@ -172,9 +158,6 @@ var _ = Describe("Quarantine circuit breaker at scale", Ordered, func() {
 
 	// NVSentinel: scale_test.go: TestScaleHealthEvents: Reset circuit breaker and validate blocked nodes are not cordoned
 	It("quarantines the blocked nodes after a reset of the breaker", func(ctx SpecContext) {
-		// NVSentinel resets the breaker with the cursor CREATE, which skips the failures of the trip. Thus its blocked
-		// nodes get no cordon. The stage supports only the cursor RESUME: after the reset, it quarantines the blocked
-		// nodes for their open failures.
 		Expect(setBreakerState(ctx, configMap, breaker.StateClosed)).To(Succeed())
 		Expect(f.RestartControllers(ctx, framework.Quarantine)).To(Succeed())
 
@@ -187,8 +170,6 @@ var _ = Describe("Quarantine circuit breaker at scale", Ordered, func() {
 	})
 
 	// NVSentinel: scale_test.go: TestScaleHealthEvents: Send healthy events and validate cordoned nodes are uncordoned
-	// The prototype differs on purpose: the policy has only a quarantine section, so the end of each failure pauses its
-	// quarantine, and no release comes. The deletion of each Incident lifts the quarantine.
 	It("lifts the quarantine of each node at the deletion of its Incident after its failure ends",
 		func(ctx SpecContext) {
 			incidents := make([]*framework.IncidentBuilder, 0, len(nodes))

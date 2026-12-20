@@ -13,7 +13,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 )
 
-// The node of the Incidents of the specs.
+// nodeName is the node of the Incidents of the specs.
 const nodeName = "node-1"
 
 // uniqueName returns a name for an object of one spec: the specs share the API server.
@@ -29,8 +29,7 @@ func policy(name string, rules ...v1alpha1.PipelineRule) *v1alpha1.PipelinePolic
 	}
 }
 
-// withPolicies creates the policies, and reads them as a controller does when it starts. It then deletes the policies,
-// so the next spec reads its own.
+// withPolicies creates the policies, loads them as a controller does when it starts, and deletes them.
 func withPolicies(ctx context.Context, policies ...*v1alpha1.PipelinePolicy) (*pipelinepolicy.Policies, error) {
 	for _, p := range policies {
 		Expect(env.Client.Create(ctx, p)).To(Succeed())
@@ -75,8 +74,7 @@ func stop(name string, priority int32, match v1alpha1.Match) v1alpha1.PipelineRu
 		Remediation: &v1alpha1.RemediationSection{Enabled: false}}
 }
 
-// noRemediation is a rule named name with no remediation section: it decides only the revalidation of the failures
-// that match matches.
+// noRemediation is a rule named name with no remediation section, which decides only the revalidation.
 func noRemediation(name string, priority int32, match v1alpha1.Match) v1alpha1.PipelineRule {
 	return v1alpha1.PipelineRule{Name: name, Priority: priority, Match: match,
 		Revalidation: &v1alpha1.RevalidationSection{Enabled: false}}

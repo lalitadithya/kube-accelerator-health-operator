@@ -17,18 +17,20 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 )
 
-// The size of the order test: the writers, the clients (one for each apiserver), and the creates of each writer.
+// The size of the order test.
 const (
+	// orderWriters is the number of the writers.
 	orderWriters = 12
+
+	// orderClients is the number of the clients, one for each apiserver.
 	orderClients = 3
+
+	// orderCreates is the number of the creates of each writer.
 	orderCreates = 40
 )
 
+// MongoDB does not document that the counter gives the revisions in commit order: the spec checks it on the stream.
 var _ = Describe("The MongoDB driver with the writers of several apiservers", func() {
-	// MongoDB does not document that the order of the revisions of the counter is the order of the commits. A
-	// transaction that increments the counter before the commit of an earlier increment gets a write conflict. It then
-	// starts again with a newer snapshot. This spec checks the result, through the change stream: the stream sends the
-	// writes in the order of their commits.
 	It("gives the revisions in the order of the commits: each revision once, with no gap, to a watch of the change "+
 		"stream in order, also to a watch that starts after the writes",
 		func(ctx SpecContext) {
@@ -70,7 +72,6 @@ var _ = Describe("The MongoDB driver with the writers of several apiservers", fu
 
 			wg.Wait()
 
-			// Each writer creates its Pods and increments the shared Pod once for each create.
 			total := int64(2 * orderWriters * orderCreates)
 			Expect(written).To(HaveLen(int(total)))
 
@@ -84,7 +85,6 @@ var _ = Describe("The MongoDB driver with the writers of several apiservers", fu
 			Expect(revisions[0]).To(Equal(start + 1))
 			Expect(revisions[len(revisions)-1]).To(Equal(start + total))
 
-			// A watch that starts after the writes gets them again from the oplog, in the same order.
 			late := watchFrom(ctx, stores[0], start)
 
 			for _, watcher := range []watch.Interface{w, late} {
@@ -104,7 +104,6 @@ var _ = Describe("The MongoDB driver with the writers of several apiservers", fu
 })
 
 // incrementShared increments the label count of the shared Pod with a compare-and-swap, and returns the revision.
-// The writers of the other apiservers change the same Pod, so the layer reads it again after a conflict.
 func incrementShared(ctx context.Context, s *mvcc.Store) int64 {
 	GinkgoHelper()
 

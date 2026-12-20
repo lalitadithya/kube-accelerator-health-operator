@@ -25,10 +25,7 @@ import (
 // readSamples is the number of the reads of each kind in each measurement.
 const readSamples = 300
 
-// The measurement of the reads of the consistent reads of the storage layer, and of the linearizable reads that a
-// change of them would add. A consistent get, the reads again of an update or a delete, and a consistent list of the
-// store read a majority snapshot. A read of the counter with the read concern linearizable shows that the primary
-// still has its role. The measurement runs on a replica set of three containers, with no writes and with one writer.
+// The measurement compares the majority snapshot reads of the store with linearizable reads of MongoDB.
 var _ = Describe("The reads of the storage layer on a MongoDB replica set", Label("benchmark"), Ordered, func() {
 	var replicaSet *mongodbtest.ReplicaSet
 

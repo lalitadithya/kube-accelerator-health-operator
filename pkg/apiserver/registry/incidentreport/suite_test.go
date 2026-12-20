@@ -22,10 +22,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb/mongodbtest"
 )
 
-// TestIncidentReport runs the specs of the storage of the IncidentReports. The
-// storage keeps the reports of each spec in a new database of MongoDB: the
-// replica set of MONGODB_URI, or a container that the suite starts. The suite
-// starts no API server.
+// TestIncidentReport runs the specs of the storage of the IncidentReports.
 func TestIncidentReport(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "IncidentReport Storage Suite")
@@ -35,8 +32,9 @@ func TestIncidentReport(t *testing.T) {
 var now = time.Date(2026, time.December, 17, 12, 0, 0, 0, time.UTC)
 
 var (
-	// replicaSet is the MongoDB of the suite, and mongoClient is the client of its storages.
-	replicaSet  *mongodbtest.Server
+	// replicaSet is the MongoDB of the suite.
+	replicaSet *mongodbtest.Server
+	// mongoClient is the client of the storages of the suite.
 	mongoClient *mongo.Client
 )
 
@@ -52,10 +50,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	DeferCleanup(func() { Expect(mongodb.Disconnect(mongoClient)).To(Succeed()) })
 })
 
-// newStorage returns the storage of the reports, in a new database of MongoDB, and a clock at now. Its scheme has
-// the types of the apiserver, as the scheme of the server, and it keeps the JSON of v1alpha1. The reports go to the
-// database with no check, so they keep their names and creation times. The revision of each write is its
-// resourceVersion, from 2.
+// newStorage returns the storage of the reports in a new database of MongoDB, with the reports and a clock at now.
 func newStorage(reports ...*v1alpha1.IncidentReport) *REST {
 	GinkgoHelper()
 
@@ -85,8 +80,7 @@ func newStorage(reports ...*v1alpha1.IncidentReport) *REST {
 	return storage
 }
 
-// nodeFailure returns a report of a critical failure of the node, created age
-// before now. The agent suggests a reboot.
+// nodeFailure returns a report of a critical failure of the node, created age before now, with the action REBOOT.
 func nodeFailure(name, node string, age time.Duration) *v1alpha1.IncidentReport {
 	return &v1alpha1.IncidentReport{
 		ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: metav1.NewTime(now.Add(-age))},
@@ -101,9 +95,7 @@ func nodeFailure(name, node string, age time.Duration) *v1alpha1.IncidentReport 
 	}
 }
 
-// gpuFailure returns a report of a critical failure of a GPU of the node,
-// created age before now. The agent suggests a reset of the GPU, then a
-// reboot.
+// gpuFailure returns a report of a critical failure of a GPU of the node, created age before now.
 func gpuFailure(name, node, gpu string, age time.Duration) *v1alpha1.IncidentReport {
 	return &v1alpha1.IncidentReport{
 		ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: metav1.NewTime(now.Add(-age))},

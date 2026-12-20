@@ -23,8 +23,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/preflight"
 )
 
-// post sends body to path of the apiserver as the user of config, with the content type of an AdmissionReview. It
-// returns the status code and the body of the answer.
+// post sends the AdmissionReview body to path as the user of config, and returns the status code and the answer.
 func post(ctx context.Context, config *rest.Config, path string, body []byte) (int, []byte) {
 	GinkgoHelper()
 
@@ -46,8 +45,7 @@ func post(ctx context.Context, config *rest.Config, path string, body []byte) (i
 	return response.StatusCode, answer.Bytes()
 }
 
-// The apiserver serves the preflight admission webhook of the lifecycle stage on its secure port, with its
-// certificate. The kube-apiserver calls a webhook with no credentials.
+// The preflight webhook of the lifecycle stage, which the apiserver serves on its secure port with no credentials.
 var _ = Describe("The preflight webhook of the apiserver", func() {
 	It("answers an AdmissionReview at the path of the webhook with no credentials", func(ctx SpecContext) {
 		pod, err := json.Marshal(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default"}})
@@ -70,15 +68,11 @@ var _ = Describe("The preflight webhook of the apiserver", func() {
 		Expect(review.Response.Allowed).To(BeTrue())
 		Expect(review.Response.Patch).To(BeEmpty())
 
-		// The other paths still need a user with the rights.
 		code, _ = post(ctx, anonymous, groupVersionPath+"/incidentreports", body)
 		Expect(code).To(Equal(http.StatusForbidden))
 	})
 
 	// NVSentinel: preflight/pkg/webhook/handler_test.go: TestHandleMutate/valid non-GPU pod returns allowed without patch
-	// A MutatingWebhookConfiguration sends the pods of one namespace to the webhook of the apiserver, with the CA of its
-	// certificate. The chart has no such configuration yet. A second webhook of the configuration fails for a probe pod,
-	// so the spec knows when the API server reads the configuration. Then a pod that the webhook admits proves the call.
 	It("admits a pod unchanged when the API server calls it", func(ctx SpecContext) {
 		namespace := "preflight-" + utilrand.String(6)
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}
@@ -136,8 +130,7 @@ var _ = Describe("The preflight webhook of the apiserver", func() {
 	})
 })
 
-// podWebhook returns a webhook that the API server calls at url for the creation of each pod of the namespace that
-// objects selects. A failure of the call refuses the pod. The CA of the apiserver checks the certificate.
+// podWebhook returns a webhook that the API server calls at url for each new pod of namespace that objects selects.
 func podWebhook(name, url, namespace string, objects *metav1.LabelSelector) admissionregistrationv1.MutatingWebhook {
 	return admissionregistrationv1.MutatingWebhook{
 		Name:         name,

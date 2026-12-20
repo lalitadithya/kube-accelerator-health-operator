@@ -48,8 +48,7 @@ func create(ctx context.Context, object client.Object) {
 	DeferCleanup(func(ctx SpecContext) { Expect(client.IgnoreNotFound(env.Client.Delete(ctx, object))).To(Succeed()) })
 }
 
-// privilegedToken returns a token of the service account for the audience of the apiserver. A privileged caller of
-// the gRPC API needs a token that is bound to a pod of the account on a Node.
+// privilegedToken returns a token of the account for the audience of the apiserver, with its pod on a new Node.
 func privilegedToken(ctx context.Context, account string) bearer {
 	GinkgoHelper()
 
@@ -83,9 +82,7 @@ func spanOf(spans []tracingtest.Span, id string) tracingtest.Span {
 	return tracingtest.Span{}
 }
 
-// The chain of one trace across two processes: an apiserver in the process of the spec, and the quarantine controller
-// as its binary. Both send their spans to a collector in the process of the spec, through --tracing-config-file. The
-// cleanups run in the reverse order: the controller lifts the quarantine of the Incident before it stops.
+// The trace of a report across an apiserver in the process of the spec and the binary of the quarantine controller.
 var _ = Describe("The trace of a report", func() {
 	It("runs from the Report through the write of the Incident to the pass of the quarantine and its API calls",
 		func(ctx SpecContext) {
@@ -116,7 +113,7 @@ var _ = Describe("The trace of a report", func() {
 			Expect(err).NotTo(HaveOccurred())
 			DeferCleanup(server.Stop)
 
-			startReplica("--controller=quarantine", "--leader-elect=false",
+			startReplica("--controllers=quarantine", "--leader-elect=false",
 				"--leader-elect-resource-namespace="+leaseNamespace, "--tracing-config-file="+config)
 
 			roots := x509.NewCertPool()
@@ -168,7 +165,7 @@ var _ = Describe("The trace of a report", func() {
 
 				for _, span := range spans {
 					if span.Name == "quarantine.reconcile" && span.ParentSpanID == write.SpanID {
-						g.Expect(span.Service).To(Equal("accelerator-health-quarantine"))
+						g.Expect(span.Service).To(Equal("accelerator-health-controller-manager"))
 						passes = append(passes, span)
 					}
 				}

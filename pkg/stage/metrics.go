@@ -1,9 +1,5 @@
 package stage
 
-// This file is the metrics that the stages share, on /metrics of each controller-manager pod. Each stage writes its
-// section and its condition only through Record. So Record counts the transitions of the conditions, and observes the
-// durations from the times of the status. No label has a node name: the cardinality must not grow with the fleet.
-
 import (
 	"time"
 
@@ -15,12 +11,16 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// The labels of the metrics. labelStage is also the key of the stage in the logs.
+// The labels of the metrics.
 const (
-	labelStage     = "stage"
+	// labelStage is the label of the stage, and the key of the stage in the logs.
+	labelStage = "stage"
+	// labelCondition is the label of the type of a condition.
 	labelCondition = "condition"
-	labelStatus    = "status"
-	labelReason    = "reason"
+	// labelStatus is the label of the status of a condition.
+	labelStatus = "status"
+	// labelReason is the label of the reason of a condition.
+	labelReason = "reason"
 )
 
 var (
@@ -42,8 +42,7 @@ var (
 		Buckets: prometheus.ExponentialBuckets(0.1, 2, 22),
 	}, []string{labelStage, labelReason})
 
-	// stageStartDelay is the time from the event that allows a stage to its start: the failure for the quarantine,
-	// the quarantine for the drain, and the drain for the remediation.
+	// stageStartDelay is the time from the event that allows a stage to its start, by stage.
 	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: nodeQuarantineDuration
 	// NVSentinel: fault-remediation/pkg/metrics/metrics.go: crGenerateDuration
 	stageStartDelay = prometheus.NewHistogramVec(prometheus.HistogramOpts{
@@ -69,13 +68,12 @@ var (
 	})
 )
 
+// init registers the metrics of the stages with the registry of controller-runtime.
 func init() {
 	metrics.Registry.MustRegister(stageTransitions, stageDuration, stageStartDelay, ruleSetMatches, recoveryDuration)
 }
 
-// observeRecord records the metrics of a write of Record: the transition of the condition, the duration and the start
-// delay of the stage, a new rule set, and the recovery at the release. before is the Incident before the write, and
-// now the time of the write.
+// observeRecord records the metrics of a write of Record, with before the Incident before the write, and now its time.
 func observeRecord(stage string, before *v1alpha1.Incident, section *v1alpha1.IncidentStatus,
 	condition metav1.Condition, now time.Time) {
 	if ruleSet, previous := ruleSetsOf(section, &before.Status); ruleSet != "" && ruleSet != previous {
@@ -95,8 +93,7 @@ func observeRecord(stage string, before *v1alpha1.Incident, section *v1alpha1.In
 	observeTransition(stage, before, section, condition, now)
 }
 
-// observeTransition observes the times of a transition of the condition of a stage: the duration of the stage at its
-// end, its start delay at its start, and the recovery of the node at the release.
+// observeTransition observes the duration of a stage at its end, its start delay, and the recovery of the node.
 func observeTransition(stage string, before *v1alpha1.Incident, section *v1alpha1.IncidentStatus,
 	condition metav1.Condition, now time.Time) {
 	if start := startTimeOf(section); start != nil &&
@@ -115,7 +112,6 @@ func observeTransition(stage string, before *v1alpha1.Incident, section *v1alpha
 }
 
 // ruleSetsOf returns the rule set of the section of a write, and the rule set of the same section before the write.
-// The section of the quarantine has no rule set.
 func ruleSetsOf(section, before *v1alpha1.IncidentStatus) (string, string) {
 	switch {
 	case section.Drain != nil:
@@ -154,9 +150,7 @@ func startTimeOf(status *v1alpha1.IncidentStatus) *metav1.Time {
 	}
 }
 
-// allowedAt returns the time of the event that allowed the start that condition records, and whether the condition is
-// such a start: the quarantine after the last failure that opened, the drain after the quarantine, and the
-// remediation after the drain.
+// allowedAt returns the time of the event that allowed the start that condition records, and whether it is a start.
 func allowedAt(before *v1alpha1.Incident, condition metav1.Condition) (time.Time, bool) {
 	switch {
 	case condition.Type == v1alpha1.ConditionQuarantined && condition.Status == metav1.ConditionTrue:

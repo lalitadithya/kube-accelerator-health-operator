@@ -37,8 +37,7 @@ func admissionReview(pod *corev1.Pod, uid types.UID, namespace string) []byte {
 	return body
 }
 
-// post sends body to the handler of the webhook, as the apiserver serves it at Path. It returns the HTTP response and
-// the AdmissionReview that the response holds.
+// post sends body to the handler of the webhook at Path, and returns the response and the AdmissionReview in it.
 func post(body []byte) (*httptest.ResponseRecorder, admissionv1.AdmissionReview) {
 	GinkgoHelper()
 
@@ -72,8 +71,6 @@ func gpuPod() *corev1.Pod {
 
 var _ = Describe("The preflight webhook", func() {
 	// NVSentinel: preflight/pkg/webhook/handler_test.go: TestHandleMutate/invalid body returns 400
-	// A deliberate difference: the admission handler of controller-runtime answers a body that it cannot decode with
-	// the HTTP status 200. Its AdmissionReview denies the request with the code 400.
 	It("denies a request whose body is not an AdmissionReview with the code 400", func() {
 		rec, review := post([]byte("not-json"))
 
@@ -84,8 +81,7 @@ var _ = Describe("The preflight webhook", func() {
 	})
 
 	// NVSentinel: preflight/pkg/webhook/handler_test.go: TestHandleMutate/invalid pod JSON returns not allowed
-	// As in NVSentinel, the object reads as a pod with no fields, which the webhook admits.
-	It("admits a request whose object is not a pod spec", func() {
+	It("admits a request whose object is not a pod spec, as a pod with no fields", func() {
 		rec, review := post([]byte(`{
 			"apiVersion": "admission.k8s.io/v1",
 			"kind": "AdmissionReview",
@@ -115,8 +111,7 @@ var _ = Describe("The preflight webhook", func() {
 	})
 
 	// NVSentinel: preflight/pkg/webhook/handler_test.go: TestHandleMutate/response UID matches request
-	// The scaffold admits each pod unchanged, also a pod that requests GPUs.
-	It("answers with the UID of the request, with no patch", func() {
+	It("answers a pod that requests GPUs with the UID of the request, with no patch", func() {
 		rec, review := post(admissionReview(gpuPod(), "test-uid-abc", "default"))
 
 		Expect(rec.Code).To(Equal(http.StatusOK))

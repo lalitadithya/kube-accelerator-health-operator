@@ -1,8 +1,5 @@
 package validation
 
-// This file is step 1 of a pass: the preconditions of a ValidationRequest. A request starts only when no other request
-// runs on its nodes. An in-memory claim takes the place of the active-validation-request annotation of the node.
-
 import (
 	"context"
 	"fmt"
@@ -19,9 +16,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// checkPreconditions is step 1. It reports whether the pass goes on to step 2. A deleted request gets no pass: the
-// garbage collector deletes its test resources. A Pending request waits, with no timeout, while another request holds
-// one of its nodes. The end or the deletion of that request queues it again.
+// checkPreconditions is step 1: it skips a deleted request, and a Pending request whose node another request holds.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.Reconcile
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.reconcilePending
 func (r *Reconciler) checkPreconditions(ctx context.Context, validationRequest *v1alpha1.ValidationRequest) (bool,
@@ -59,8 +54,7 @@ func (r *Reconciler) nodesHeld(ctx context.Context, validationRequest *v1alpha1.
 	return true, nil
 }
 
-// classifyPendingNodes splits the target nodes of the request into the nodes that exist and the deleted nodes. It
-// writes no validation-session annotation, and it does not check the readiness criteria.
+// classifyPendingNodes splits the target nodes of the request into the nodes that exist and the deleted nodes.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.classifyPendingNodes
 func (r *Reconciler) classifyPendingNodes(ctx context.Context,
 	validationRequest *v1alpha1.ValidationRequest) (existingNodes map[string]bool, deletedNodes []string, err error) {
@@ -85,9 +79,7 @@ func (r *Reconciler) classifyPendingNodes(ctx context.Context,
 	return existingNodes, deletedNodes, nil
 }
 
-// nodeHolder returns the name of another request that runs on one of nodes, or "" when the nodes are free. It reads
-// the requests from the cache. The claims cover a request that a pass started, and that the cache does not show as
-// Running yet.
+// nodeHolder returns the name of another request that runs on one of nodes, or "" when the nodes are free.
 func (r *Reconciler) nodeHolder(ctx context.Context, validationRequest *v1alpha1.ValidationRequest,
 	nodes map[string]bool) (string, error) {
 	for _, node := range slices.Sorted(maps.Keys(nodes)) {
@@ -112,8 +104,7 @@ func (r *Reconciler) nodeHolder(ctx context.Context, validationRequest *v1alpha1
 	return "", nil
 }
 
-// holdsNode reports whether the request other holds a node. claimed is the UID of the request that the controller
-// started last on the node. A request that the cache does not show as Running holds the node only through that claim.
+// holdsNode reports whether other holds a node: it is Running, or it is the claimed request and has not ended.
 func holdsNode(other *v1alpha1.ValidationRequest, claimed types.UID) bool {
 	switch other.Status.Phase {
 	case v1alpha1.ValidationPhaseRunning:
@@ -123,7 +114,6 @@ func holdsNode(other *v1alpha1.ValidationRequest, claimed types.UID) bool {
 	case v1alpha1.ValidationPhasePending:
 		fallthrough
 	default:
-		// The phase of a new request is empty.
 		return other.UID == claimed
 	}
 }
@@ -147,8 +137,7 @@ func (r *Reconciler) claimOf(node string) types.UID {
 	return r.claims[node]
 }
 
-// fetchDeletedNodes returns the nodes of the test group g that no longer exist. It does not check the readiness
-// criteria.
+// fetchDeletedNodes returns the nodes of the test group g that no longer exist.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_nodes.go: ValidationRequestReconciler.fetchDeletedAndNotReadyNodes
 func (r *Reconciler) fetchDeletedNodes(ctx context.Context, g *v1alpha1.TestGroupStatus) ([]string, error) {
 	var deletedNodes []string
@@ -167,8 +156,7 @@ func (r *Reconciler) fetchDeletedNodes(ctx context.Context, g *v1alpha1.TestGrou
 	return deletedNodes, nil
 }
 
-// nodeExists reports whether the node exists. It reads the cache first. The cache can lag a new node, so it reads the
-// API server when the cache does not have the node.
+// nodeExists reports whether the node exists in the cache, or else in the API server.
 func (r *Reconciler) nodeExists(ctx context.Context, name string) (bool, error) {
 	return kubeclient.GetCachedOrLive(ctx, r.Client, r.APIReader, client.ObjectKey{Name: name}, &corev1.Node{})
 }

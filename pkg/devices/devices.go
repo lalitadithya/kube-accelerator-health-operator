@@ -1,8 +1,3 @@
-// Package devices holds the device kinds of the pod device mapper, and the device annotation that the mapper writes
-// on a pod. A partial drain reads them to find the pods of a failed device. It ports partial_remediation.go and
-// pod_device_annotation.go of the NVSentinel data models. The kind of a device in an Incident, such as GPU, replaces
-// the entity type of a health event, such as GPU_UUID. The Incident gives the scope of a recovery, so a kind has no
-// scoped actions.
 package devices
 
 // NVSentinel: data-models/pkg/model/pod_device_annotation.go
@@ -20,15 +15,14 @@ import (
 // NVSentinel: data-models/pkg/model/pod_device_annotation.go: PodDeviceAnnotationName
 const PodDeviceAnnotationName = "dgxc.nvidia.com/devices"
 
-// DeviceAnnotation is the value of the annotation: the devices of the pod, by the resource name of a device plugin or
-// the name of a DRA driver.
+// DeviceAnnotation is the value of the annotation: the devices of the pod.
 // NVSentinel: data-models/pkg/model/pod_device_annotation.go: DeviceAnnotation
 type DeviceAnnotation struct {
+	// Devices maps the resource name of a device plugin, or the name of a DRA driver, to the IDs of the devices.
 	Devices map[string][]string `json:"devices"`
 }
 
-// Kinds maps the kind of a device in an Incident, such as GPU, to the entries of the kind. It is
-// partialRemediationEntityTypes in the configuration of the pod device mapper.
+// Kinds maps the kind of a device in an Incident, such as GPU, to the entries of the kind.
 // NVSentinel: data-models/pkg/model/partial_remediation.go: PartialRemediationEntityTypes
 type Kinds map[string]Kind
 
@@ -39,14 +33,12 @@ type Kind struct {
 	Devices []Device `json:"devices"`
 }
 
-// Device is one entry of a kind: a device-plugin entry sets ResourceNames, and a DRA entry sets Driver, DeviceClasses
-// and EntityValueAttribute.
+// Device is one entry of a kind: a device-plugin entry with ResourceNames, or a DRA entry with Driver.
 // NVSentinel: data-models/pkg/model/partial_remediation.go: PartialRemediationDevice
 type Device struct {
 	// ResourceNames are the exact resource names that pods request, such as nvidia.com/gpu.
 	ResourceNames []string `json:"resourceNames"`
-	// ReplicaSeparator, for a device-plugin entry, separates the device ID from a replica suffix that the plugin adds
-	// when it shares one device. The pod device mapper records only the part before its first occurrence.
+	// ReplicaSeparator separates the device ID from the replica suffix of a shared device, for a device-plugin entry.
 	ReplicaSeparator string `json:"replicaSeparator"`
 	// Driver is the name that the kubelet reports for an allocated DRA device.
 	Driver string `json:"driver"`
@@ -56,8 +48,7 @@ type Device struct {
 	EntityValueAttribute string `json:"entityValueAttribute"`
 }
 
-// Load reads the device kinds from the JSON file at path, and validates them. The Helm chart renders the file from the
-// configuration of the pod device mapper. An empty path gives no kind.
+// Load reads and validates the device kinds of the JSON file at path, or returns no kind for an empty path.
 // NVSentinel: pod-device-mapper/pkg/config/config.go: LoadPartialRemediationEntityTypes
 func Load(path string) (Kinds, error) {
 	if path == "" {
@@ -81,7 +72,7 @@ func Load(path string) (Kinds, error) {
 	return kinds, nil
 }
 
-// Validate reports every entry that a drain cannot use. It does not check the conflicts between entries.
+// Validate reports every entry that a drain cannot use.
 // NVSentinel: data-models/pkg/model/partial_remediation.go: PartialRemediationEntityTypes.Validate
 func (t Kinds) Validate() error {
 	var errs []error
@@ -113,6 +104,7 @@ func (t Kinds) Names() []string {
 	return t.sortedNames()
 }
 
+// sortedNames returns the sorted names of the kinds.
 // NVSentinel: data-models/pkg/model/partial_remediation.go: PartialRemediationEntityTypes.sortedNames
 func (t Kinds) sortedNames() []string {
 	names := make([]string, 0, len(t))
@@ -125,6 +117,7 @@ func (t Kinds) sortedNames() []string {
 	return names
 }
 
+// validate returns an error when the entry is not a complete device-plugin entry or a complete DRA entry.
 // NVSentinel: data-models/pkg/model/partial_remediation.go: PartialRemediationDevice.validate
 func (d Device) validate() error {
 	isDevicePlugin := len(d.ResourceNames) > 0
@@ -145,6 +138,7 @@ func (d Device) validate() error {
 	}
 }
 
+// validateDRA returns an error when the DRA entry lacks a field, or names an empty DeviceClass.
 // NVSentinel: data-models/pkg/model/partial_remediation.go: PartialRemediationDevice.validateDRA
 func (d Device) validateDRA() error {
 	if d.Driver == "" || len(d.DeviceClasses) == 0 || d.EntityValueAttribute == "" {
@@ -154,6 +148,7 @@ func (d Device) validateDRA() error {
 	return validateNames("deviceClasses", d.DeviceClasses)
 }
 
+// validateNames returns an error when names has an empty name.
 // NVSentinel: data-models/pkg/model/partial_remediation.go: validateNames
 func validateNames(field string, names []string) error {
 	if slices.Contains(names, "") {
@@ -211,8 +206,7 @@ func (e Kind) DriverForDeviceClass(deviceClass string) (string, bool) {
 	return "", false
 }
 
-// AnnotationKeys returns the names under which the pod device annotation lists devices of the kind: its resource
-// names and its DRA driver names.
+// AnnotationKeys returns the keys of the kind in the pod device annotation: its resource names and its driver names.
 // NVSentinel: data-models/pkg/model/partial_remediation.go: PartialRemediationEntityType.AnnotationKeys
 func (e Kind) AnnotationKeys() []string {
 	return append(e.ResourceNames(), e.Drivers()...)

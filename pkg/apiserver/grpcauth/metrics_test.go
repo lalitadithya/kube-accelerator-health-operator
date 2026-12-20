@@ -53,7 +53,6 @@ var _ = Describe("The metrics of the authentication and of the authorization", f
 		Expect(authenticate("Basic dXNlcjpwYXNzd29yZA==")).NotTo(Succeed())
 		Expect(authenticate("Bearer not-a-token")).NotTo(Succeed())
 
-		// The second request of a token finds the verdict in the cache.
 		token, _, _ := podToken(ctx, audience)
 		Expect(authenticate("Bearer " + token)).To(Succeed())
 		Expect(authenticate("Bearer " + token)).To(Succeed())

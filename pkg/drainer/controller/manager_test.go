@@ -26,8 +26,7 @@ func trigger(ctx context.Context, name string) {
 	Expect(env.Client.Patch(ctx, incident, patch)).To(Succeed())
 }
 
-// triggerUntil queues passes of the Incident until check passes. A pass can read a pod cache that lags the last
-// change of a pod, so one trigger is not always enough.
+// triggerUntil queues passes of the Incident until check passes, because the pod cache can lag a change of a pod.
 func triggerUntil(ctx context.Context, name string, check func(g Gomega)) {
 	Eventually(func(g Gomega) {
 		trigger(ctx, name)
@@ -62,8 +61,6 @@ var _ = Describe("The drainer in a manager", func() {
 	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_LiveNodeReadFails_NeverDecides/held faults to decide
-	// A cache read cannot fail, so a Node that the cache does not have replaces the failed read of NVSentinel. The
-	// Node watch queues the Incident when the Node comes.
 	It("decides nothing until the Node of the Incident comes, and then drains it", func(ctx SpecContext) {
 		evictPolicy(ctx)
 		name := uniqueName("node")
@@ -117,7 +114,6 @@ var _ = Describe("The drainer in a manager", func() {
 
 	It("deletes the pods of DeleteAfterTimeout at their timeout, with no change of a pod or of the Incident",
 		func(ctx SpecContext) {
-			// The shortest timeout of a pod policy is one minute, so the drain started 55 seconds ago.
 			ruleSet := v1alpha1.RuleSetName(createPolicy(ctx, drainRule(timeoutPolicy(nil, time.Minute))), "drain")
 			node := createNode(ctx, nil)
 			namespace := createNamespace(ctx)
@@ -186,7 +182,6 @@ var _ = Describe("The drainer in a manager", func() {
 				Should(BeTrue())
 		}
 
-		// The first node waits for its pod while the others end.
 		for _, node := range nodes[1:] {
 			endPod(ctx, namespace, node.Name+"-app")
 			triggerUntil(ctx, node.Name, func(g Gomega) {

@@ -20,21 +20,26 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// The states of the pipeline that a [StateRecorder] records. The first six are the values of the state label
-// dgxc.nvidia.com/nvsentinel-state. StateReleased is the removal of the label at the end of the quarantine.
+// The states of the pipeline that a [StateRecorder] records, as the values of the state label of NVSentinel.
 // NVSentinel: commons/pkg/statemanager/statemanager.go: QuarantinedLabelValue
 const (
-	StateQuarantined          = "quarantined"
-	StateDraining             = "draining"
-	StateDrainSucceeded       = "drain-succeeded"
-	StateRemediating          = "remediating"
+	// StateQuarantined is the state after the quarantine.
+	StateQuarantined = "quarantined"
+	// StateDraining is the state during the drain.
+	StateDraining = "draining"
+	// StateDrainSucceeded is the state after the drain.
+	StateDrainSucceeded = "drain-succeeded"
+	// StateRemediating is the state during the remediation.
+	StateRemediating = "remediating"
+	// StateRemediationSucceeded is the state after a remediation that succeeded.
 	StateRemediationSucceeded = "remediation-succeeded"
-	StateRemediationFailed    = "remediation-failed"
-	StateReleased             = "released"
+	// StateRemediationFailed is the state after a remediation that failed.
+	StateRemediationFailed = "remediation-failed"
+	// StateReleased is the state after the release of the quarantine, when NVSentinel removes the state label.
+	StateReleased = "released"
 )
 
-// PipelineState returns the state of the pipeline that the conditions of the Incident record: the latest stage, as
-// the state label of NVSentinel. It returns "" before the quarantine.
+// PipelineState returns the state of the pipeline that the conditions of the Incident record, or "" before it.
 func PipelineState(incident *v1alpha1.Incident) string {
 	conditions := incident.Status.Conditions
 	reason := func(conditionType string) string { return v1alpha1.ConditionReason(conditions, conditionType) }
@@ -59,25 +64,24 @@ func PipelineState(incident *v1alpha1.Incident) string {
 	}
 }
 
-// StateRecorder records each change of the [PipelineState] of the Incident of a node, from a watch: [InOrder] checks
-// their order. It also keeps the last version of the Incident, and the last version of each deleted Incident. The TTL
-// controller deletes the Incident after the release of the node, so a check after the release reads the
-// last version. A new Incident of the node after a deletion adds its states to the same record.
+// StateRecorder records each change of the [PipelineState] of the Incident of a node, from a watch.
 // NVSentinel: tests/helpers/kube.go: labelWatcherState
 type StateRecorder struct {
-	mu     sync.Mutex
+	// mu guards the fields that the watch writes.
+	mu sync.Mutex
+	// states are the recorded states, in order, also of a later Incident of the node.
 	states []string
 	// last is the last version of the Incident that the watch delivered.
 	last *v1alpha1.Incident
-	// deleted is the last version of each deleted Incident, in order, and waited is the number of these versions that
-	// WaitForDeletion returned.
+	// deleted is the last version of each deleted Incident, in order.
 	deleted []*v1alpha1.Incident
-	waited  int
-	stop    context.CancelFunc
+	// waited is the number of the versions of deleted that WaitForDeletion returned.
+	waited int
+	// stop stops the watch.
+	stop context.CancelFunc
 }
 
-// RecordStates starts a [StateRecorder] for the Incident of the node. DeferCleanup stops it after the spec, or after
-// the container of an Ordered container.
+// RecordStates starts a [StateRecorder] for the Incident of the node, and stops it after the spec.
 // NVSentinel: tests/helpers/kube.go: StartNodeLabelWatcher
 func (f *Framework) RecordStates(ctx context.Context, node string) *StateRecorder {
 	ginkgo.GinkgoHelper()
@@ -90,7 +94,6 @@ func (f *Framework) RecordStates(ctx context.Context, node string) *StateRecorde
 	list := &v1alpha1.IncidentList{}
 	gomega.Expect(watcher.List(ctx, list, client.MatchingFieldsSelector{Selector: selector})).To(gomega.Succeed())
 
-	// The retry watcher starts the watch again after an error, from the last event. Thus it gets each event.
 	lw := &cache.ListWatch{
 		WatchFuncWithContext: func(ctx context.Context, options metav1.ListOptions) (watch.Interface, error) {
 			options.FieldSelector = selector.String()
@@ -151,9 +154,7 @@ func (r *StateRecorder) Last() *v1alpha1.Incident {
 	return r.last.DeepCopy()
 }
 
-// WaitForDeletion waits for the next deletion of the Incident that the watch delivers, and returns the last version of
-// the Incident. That version has each condition that a stage recorded. Each call returns the next deletion, so a spec
-// with a second Incident of the node gets the deletion of each Incident in order.
+// WaitForDeletion waits for the next deletion of the Incident, and returns its last version with each condition.
 func (r *StateRecorder) WaitForDeletion(ctx context.Context) *v1alpha1.Incident {
 	ginkgo.GinkgoHelper()
 
@@ -176,8 +177,7 @@ func (r *StateRecorder) WaitForDeletion(ctx context.Context) *v1alpha1.Incident 
 	return deleted.DeepCopy()
 }
 
-// add records the state of the Incident when it is not the last recorded state, and keeps the Incident as the last
-// version.
+// add keeps the Incident as the last version, and records its state when it is not the last recorded state.
 func (r *StateRecorder) add(incident *v1alpha1.Incident) {
 	state := PipelineState(incident)
 
@@ -200,8 +200,7 @@ func (r *StateRecorder) markDeleted(incident *v1alpha1.Incident) {
 	r.deleted = append(r.deleted, incident.DeepCopy())
 }
 
-// InOrder returns an error when the expected states are not in the observed states in the same order. Other states
-// can come between them, as the label watcher of NVSentinel lets a fast change skip a label.
+// InOrder returns an error when the expected states are not in the observed states in the same order.
 func InOrder(observed []string, expected ...string) error {
 	next := 0
 

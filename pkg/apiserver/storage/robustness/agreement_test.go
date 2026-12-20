@@ -13,28 +13,26 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// The agreement of the revision witness and porcupine on random histories. A generator runs a model store: each
-// operation takes effect at one time in its interval, in the order of these times, and the commits are the writes
-// that took effect. Both checks must pass each such history. Then a random change of each history goes to both checks.
-// The witness passes only a history with a linearization, and then porcupine finds one for each key. Thus a change
-// that porcupine rejects and the witness passes is a disagreement.
-
 const (
 	// randomHistories is the number of the histories of the generator in one spec.
 	randomHistories = 3000
 
-	// randomOperations, randomClients and randomKeys are the size of a history of the generator. Few keys and
-	// clients give many conflicts.
+	// randomOperations is the number of the operations of a history of the generator.
 	randomOperations = 24
-	randomClients    = 3
+
+	// randomClients is the number of the clients of a history of the generator: few clients give many conflicts.
+	randomClients = 3
 )
 
-// randomKeys are the keys of the histories of the generator.
+// randomKeys are the keys of the histories of the generator: few keys give many conflicts.
 var randomKeys = []string{keyA, keyB}
 
 // generator makes random histories of a model store.
 type generator struct {
-	rng    *rand.Rand
+	// rng gives the random numbers of the histories.
+	rng *rand.Rand
+
+	// tokens counts the tokens of the writes.
 	tokens int
 }
 
@@ -50,8 +48,7 @@ func (g *generator) duration(n int) time.Duration {
 	return time.Duration(g.rng.IntN(n*1000)) * time.Microsecond
 }
 
-// history returns a random history with a linearization. An operation of a client starts after the end of its
-// operation before. A write with an unknown outcome takes effect or not, and its end can come before its effect.
+// history returns a random history with a linearization: a write with an unknown outcome can end before its effect.
 func (g *generator) history() *history {
 	h := &history{start: 10, initial: map[string]itemState{}, watches: map[string][]session{}}
 	state := map[string]itemState{}
@@ -90,7 +87,6 @@ func (g *generator) history() *history {
 				o.token = g.token()
 			}
 
-			// A write with an unknown outcome can start long before its effect, and end before it.
 			if g.rng.IntN(5) == 0 {
 				o.outcome = outcomeUnknown
 				o.start = max(free[client]+time.Microsecond, at-g.duration(50))

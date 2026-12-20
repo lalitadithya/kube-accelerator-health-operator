@@ -9,14 +9,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// The specs of this file port the specs of the rule set evaluator of fault-quarantine. The quarantine stage evaluates
-// the rules of its stage with [Evaluator.First], and applies the actions of the rule that wins. A CEL rule returns its
-// result or an error, never both. So the spec of NVSentinel with a mock rule that matches and fails at once has no
-// port.
-
 var _ = g.Describe("First, for the rule sets of the quarantine stage", func() {
-	// expectMatching evaluates one rule set with First, and checks whether it matches. wantErrRule is the rule that the
-	// error names, or empty for no error.
 	expectMatching := func(ruleSet testRuleSet, wantMatched bool, wantErrRule string) {
 		winner, matched, err := first(compileRuleSets([]testRuleSet{ruleSet}), fullInput())
 
@@ -32,8 +25,6 @@ var _ = g.Describe("First, for the rule sets of the quarantine stage", func() {
 			return
 		}
 
-		// First joins the errors of the rule sets that fail. A rule set reports only the first rule that fails, but the
-		// any rule set of fault-quarantine joins the errors of all its rules.
 		Expect(joinedErrors(err)).To(HaveLen(1))
 		expectEvaluationError(err, ruleSet.Name)
 		Expect(err).To(MatchError(ContainSubstring(wantErrRule + ": ")))
@@ -66,9 +57,6 @@ var _ = g.Describe("First, for the rule sets of the quarantine stage", func() {
 		g.Entry("every rule fails", ruleSetAll("all", 1, incidentFails, nodeFails), false, "match.all[0]"),
 	)
 
-	// ADR-040 of NVSentinel lets an operator keep a node out of the quarantine with a label. The rule sets of its chart
-	// skip the nodes with that label, and the same Node rules work here. The node comes from the API server, as from the
-	// node informer of fault-quarantine. It has the hostname label, as the test nodes of NVSentinel have the GPU label.
 	g.DescribeTable("evaluates a Node rule that skips the nodes with an opt-out label",
 		func(ctx context.Context, expression string, nodeLabels map[string]string, wantMatched bool) {
 			node := createNode(ctx, nodeLabels)
@@ -111,9 +99,8 @@ var _ = g.Describe("First, for the rule sets of the quarantine stage", func() {
 		// NVSentinel: fault-quarantine/pkg/evaluator/rule_evaluator_test.go: TestNodeToSkipLabelRuleEvaluator/combined expression: no opt-out labels — quarantine proceeds
 		g.Entry("the combined rule does not skip a node with no opt-out label", combinedOptOutRule,
 			map[string]string{}, true),
-		// The legacy clause skips the node by itself, so a rule without it fails this entry.
 		// NVSentinel: fault-quarantine/pkg/evaluator/rule_evaluator_test.go: TestNodeToSkipLabelRuleEvaluator/combined expression: legacy k8saas=false skips quarantine (backwards compat)
-		g.Entry("the combined rule skips a node with the legacy label false", combinedOptOutRule,
+		g.Entry("the legacy clause of the combined rule skips a node with the legacy label false", combinedOptOutRule,
 			map[string]string{legacyOptOutLabel: "false"}, false),
 	)
 
@@ -130,13 +117,18 @@ var _ = g.Describe("First, for the rule sets of the quarantine stage", func() {
 
 // The opt-out labels of the nodes of NVSentinel, and the Node rules of its chart that skip the nodes with them.
 const (
+	// legacyOptOutLabel is the legacy opt-out label of NVSentinel.
 	legacyOptOutLabel = "k8saas.nvidia.com/ManagedByNVSentinel"
-	managedLabel      = "nvsentinel.dgxc.nvidia.com/managed"
+	// managedLabel is the opt-out label of ADR-040.
+	managedLabel = "nvsentinel.dgxc.nvidia.com/managed"
 
+	// legacyOptOutRule skips the nodes with the legacy label false.
 	legacyOptOutRule = `!('` + legacyOptOutLabel + `' in node.metadata.labels && ` +
 		`node.metadata.labels['` + legacyOptOutLabel + `'] == "false")`
+	// managedOptOutRule skips the nodes with the managed label false.
 	managedOptOutRule = `!('` + managedLabel + `' in node.metadata.labels && ` +
 		`node.metadata.labels['` + managedLabel + `'] == "false")`
+	// combinedOptOutRule skips the nodes with one of the two labels false, as the chart of NVSentinel does.
 	combinedOptOutRule = legacyOptOutRule + ` &&
             ` + managedOptOutRule
 )
@@ -152,8 +144,6 @@ var _ = g.Describe("Compile, for the rule sets of the quarantine stage", func() 
 		Any: []v1alpha1.Rule{{Kind: "UnknownKind", Expression: ""}},
 	}}}
 
-	// Compile returns no evaluator when a rule set does not compile. fault-quarantine returns the evaluators of the other
-	// rule sets with the error, but its controller does not start either.
 	g.DescribeTable("compiles every rule set, or fails",
 		func(ruleSets []testRuleSet, wantNames []string, wantErr error) {
 			evaluator, err := Compile(ruleSets)
@@ -179,8 +169,6 @@ var _ = g.Describe("Compile, for the rule sets of the quarantine stage", func() 
 		g.Entry("no rule set", []testRuleSet{}, []string{}, nil),
 	)
 
-	// compileRules returns no rule when one rule does not compile. fault-quarantine returns the evaluators of the other
-	// rules with the error.
 	g.DescribeTable("compiles the rules of a list, or fails",
 		func(listRules []v1alpha1.Rule, wantCount int, wantErr error) {
 			compiled, err := compileRules("all", listRules)
@@ -227,7 +215,10 @@ var _ = g.Describe("Compile, for the rule sets of the quarantine stage", func() 
 })
 
 var (
-	validRule             = v1alpha1.Rule{Kind: v1alpha1.RuleKindIncident, Expression: `incident.status == "True"`}
-	invalidKindRule       = v1alpha1.Rule{Kind: "UnknownKind", Expression: ""}
+	// validRule is an Incident rule that compiles.
+	validRule = v1alpha1.Rule{Kind: v1alpha1.RuleKindIncident, Expression: `incident.status == "True"`}
+	// invalidKindRule is a rule of a kind that no stage reads.
+	invalidKindRule = v1alpha1.Rule{Kind: "UnknownKind", Expression: ""}
+	// invalidExpressionRule is an Incident rule that does not parse.
 	invalidExpressionRule = v1alpha1.Rule{Kind: v1alpha1.RuleKindIncident, Expression: "invalid syntax"}
 )

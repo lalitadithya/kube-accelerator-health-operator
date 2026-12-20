@@ -1,10 +1,3 @@
-// Package testenv starts the Kubernetes API server for the tests of the controllers, with the CRDs of the chart. The
-// envtest suites of the lifecycle-manager and of the janitor of NVSentinel do the same. The tests use only this API
-// server, never a fake client.
-//
-// envtest runs no other component of a cluster. No scheduler binds a pod, and no kubelet runs or ends one. No garbage
-// collector deletes the objects of a deleted owner, or removes the finalizer of a foreground deletion. A test does
-// that work itself when it needs it.
 package testenv
 
 import (
@@ -33,7 +26,6 @@ import (
 )
 
 // DefaultKubernetesVersion is the version of the envtest API server that Start uses when KUBEBUILDER_ASSETS is empty.
-// It is the ENVTEST_K8S_VERSION of the Makefile.
 const DefaultKubernetesVersion = "1.37.0"
 
 // Environment is a running API server, with the clients of the tests.
@@ -47,12 +39,11 @@ type Environment struct {
 	// Clientset is the typed clientset of the built-in types.
 	Clientset kubernetes.Interface
 
+	// env runs the API server and etcd.
 	env *envtest.Environment
 }
 
-// Start starts an API server and etcd, and installs the CRDs of the chart: the CRDs of the folder crds, and the CRDs of
-// the CRD mode in the folder files/crds. It finds the binaries in KUBEBUILDER_ASSETS, which "make test" sets, or in
-// the directory where setup-envtest installs DefaultKubernetesVersion.
+// Start starts an API server and etcd, and installs the CRDs of the chart.
 func Start() (*Environment, error) {
 	root, err := repositoryRoot()
 	if err != nil {
@@ -97,16 +88,12 @@ func (e *Environment) Stop() error {
 	return e.env.Stop()
 }
 
-// AddUser adds a user with its own client certificate, in the groups, and returns the user. Its configuration connects
-// to this API server, which authorizes it with RBAC. The specs of the apiserver, an aggregated API server, use such
-// users: the apiserver authenticates and authorizes its clients with this API server.
+// AddUser adds a user in the groups with its own client certificate, and returns the user, which RBAC authorizes.
 func (e *Environment) AddUser(name string, groups ...string) (*envtest.AuthenticatedUser, error) {
 	return e.env.AddUser(envtest.User{Name: name, Groups: groups}, e.Config)
 }
 
-// ManagerOptions returns the options of a manager of the controllers under test. It has no metrics server, no health
-// probes and no leader election. It also skips the check of unique controller names, so several tests of a package
-// can each run a manager with the same controllers.
+// ManagerOptions returns the options of a manager of the controllers under test.
 func (e *Environment) ManagerOptions() ctrl.Options {
 	return ctrl.Options{
 		Scheme:                 e.Scheme,
@@ -116,8 +103,7 @@ func (e *Environment) ManagerOptions() ctrl.Options {
 	}
 }
 
-// ForegroundDeletingClient returns a client that does the work of the garbage collector after a foreground delete. It
-// removes the finalizer of the foreground deletion, so the object goes.
+// ForegroundDeletingClient returns a client that removes the finalizer of a foreground deletion after the delete.
 // NVSentinel: lifecycle-manager/internal/controller/suite_test.go: BeforeSuite
 func (e *Environment) ForegroundDeletingClient() client.WithWatch {
 	return interceptor.NewClient(e.Client, interceptor.Funcs{

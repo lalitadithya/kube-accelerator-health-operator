@@ -22,8 +22,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
-// podGroupGVK is the kind of the stand-in PodGroup, with spec.minMember as the PodGroup of KAI. The environment has no
-// gang scheduler, so the specs install its CRD. A pod with podGroupAnnotation is in the PodGroup of that name.
+// podGroupGVK is the kind of the stand-in PodGroup, with spec.minMember as the PodGroup of KAI.
 var podGroupGVK = schema.GroupVersionKind{Group: "e2e.accelerator-health.node.x-k8s.io", Version: "v1alpha1",
 	Kind: "PodGroup"}
 
@@ -38,19 +37,22 @@ const gangScheduler = "e2e"
 
 // The keys of the ConfigMap of a gang in NVSentinel. The prototype defines no format for it yet.
 const (
-	gangKeyID            = "gang_id"
+	// gangKeyID is the key of the ID of the gang.
+	gangKeyID = "gang_id"
+	// gangKeyExpectedCount is the key of the number of the pods of the gang.
 	gangKeyExpectedCount = "expected_count"
-	gangKeyPeers         = "peers"
-	gangKeyMasterAddr    = "master_addr"
-	gangKeyMasterPort    = "master_port"
+	// gangKeyPeers is the key of the peers of the gang, one peer on each line.
+	gangKeyPeers = "peers"
+	// gangKeyMasterAddr is the key of the address of the master of the gang.
+	gangKeyMasterAddr = "master_addr"
+	// gangKeyMasterPort is the key of the port of the master of the gang.
+	gangKeyMasterPort = "master_port"
 )
 
-// preflightChecks are the ValidationTests of the Preflight rule, as the two init containers of the preflight
-// configuration of the test of NVSentinel.
+// preflightChecks are the ValidationTests of the Preflight rule, as the two init containers of the test of NVSentinel.
 var preflightChecks = []string{"e2e-preflight-check-1", "e2e-preflight-check-2"}
 
-// podTest returns a ValidationTest with a Pod template, as a check of the preflight of NVSentinel. Its container has
-// the name of the test, and exits 0.
+// podTest returns a ValidationTest with a Pod template, whose container has the name of the test and exits 0.
 func podTest(name string) *v1alpha1.ValidationTest {
 	GinkgoHelper()
 
@@ -63,9 +65,7 @@ func podTest(name string) *v1alpha1.ValidationTest {
 	})
 }
 
-// preflightPolicy returns a LifecyclePolicy with a Preflight rule, as the preflight configuration of the test of
-// NVSentinel. The rule selects the pods of the namespaces that match the glob pattern. It runs preflightChecks, and
-// finds the gangs from the stand-in PodGroups.
+// preflightPolicy returns a LifecyclePolicy whose Preflight rule runs preflightChecks on the pods of the namespaces.
 func preflightPolicy(namespacePattern string) *v1alpha1.LifecyclePolicy {
 	tests := make([]v1alpha1.ValidationTestReference, 0, len(preflightChecks))
 	for _, name := range preflightChecks {
@@ -94,14 +94,9 @@ func preflightPolicy(namespacePattern string) *v1alpha1.LifecyclePolicy {
 	}
 }
 
-// The preflight test of NVSentinel creates a gang of two pods on two real nodes, in a namespace that enables preflight.
-// The webhook adds the checks to the pods as init containers, and the gang controller writes the peers of the gang to a
-// ConfigMap. Here a stand-in PodGroup replaces the PodGroup of KAI.
 var _ = Describe("The preflight checks", Ordered, func() {
 	const podGroupName = "e2e-gang"
 
-	// prefix starts the name of the namespace of the gang. The Preflight rule selects the namespace with the pattern
-	// `<prefix>-*`.
 	const prefix = "e2e-preflight"
 
 	var (
@@ -137,11 +132,6 @@ var _ = Describe("The preflight checks", Ordered, func() {
 	})
 
 	// NVSentinel: preflight_test.go: TestPreflightEndToEnd: webhook injected per-container inheritance config on both pods
-	// BLOCKED: The preflight webhook admits each pod unchanged (pkg/lifecycle/preflight/webhook.go:39). The apiserver
-	// serves it, but the chart registers no MutatingWebhookConfiguration for it. The webhook must add the checks of the
-	// Preflight rules to the pods. The chart must register it with the CA bundle of the certificate of the apiserver.
-	// The checks of the prototype do not inherit the environment and the volume mounts of the workload, as
-	// examples/validationtest.yaml says.
 	PIt("adds the checks of the Preflight rule and the gang volume to each pod of the gang", func(ctx SpecContext) {
 		for _, name := range pods {
 			pod, err := f.GetPod(ctx, namespace, name)
@@ -154,8 +144,6 @@ var _ = Describe("The preflight checks", Ordered, func() {
 	})
 
 	// NVSentinel: preflight_test.go: TestPreflightEndToEnd: preflight init containers pass (exitCode=0)
-	// BLOCKED: The preflight webhook admits each pod unchanged (pkg/lifecycle/preflight/webhook.go:39), so the pods
-	// have no checks. The webhook must add the checks of the Preflight rules to the pods as init containers.
 	PIt("runs the checks to their end before the workload starts", func(ctx SpecContext) {
 		f.WaitForPodsRunning(ctx, namespace, pods)
 
@@ -172,9 +160,6 @@ var _ = Describe("The preflight checks", Ordered, func() {
 	})
 
 	// NVSentinel: preflight_test.go: TestPreflightEndToEnd: gang ConfigMap has expected_count=2 and 2 peers
-	// BLOCKED: The gang controller only logs the gang pods (pkg/lifecycle/gang/controller.go:92). It must write the
-	// peers of each gang to the ConfigMap of the gang volume. The prototype defines no keys for that ConfigMap, so the
-	// spec uses the keys of NVSentinel. The chart must also let the lifecycle controller read the PodGroups.
 	PIt("writes the peers of the gang to the ConfigMap of the gang", func(ctx SpecContext) {
 		configMap := gangConfigMap(ctx, namespace, pods[0])
 
@@ -190,8 +175,6 @@ var _ = Describe("The preflight checks", Ordered, func() {
 	})
 
 	// NVSentinel: preflight_test.go: TestPreflightEndToEnd: gang ConfigMap is garbage-collected with PodGroup owner
-	// BLOCKED: The gang controller only logs the gang pods (pkg/lifecycle/gang/controller.go:92). It must create the
-	// ConfigMap of each gang, with the PodGroup of the gang as its owner.
 	PIt("deletes the ConfigMap of the gang with its PodGroup", func(ctx SpecContext) {
 		configMap := gangConfigMap(ctx, namespace, pods[0])
 
@@ -212,8 +195,7 @@ var _ = Describe("The preflight checks", Ordered, func() {
 	})
 })
 
-// gangConfigMap returns the ConfigMap of the gang volume of the pod, with its name and namespace only. The webhook adds
-// the volume when the API server admits the pod, so the volume does not change after.
+// gangConfigMap returns the ConfigMap of the gang volume of the pod, with its name and its namespace only.
 func gangConfigMap(ctx context.Context, namespace, pod string) *corev1.ConfigMap {
 	GinkgoHelper()
 

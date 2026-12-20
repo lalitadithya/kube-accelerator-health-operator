@@ -20,7 +20,6 @@ type testBuilder func(name string, opts ...testOption) *v1alpha1.ValidationTest
 var _ = Describe("ValidationRequest controller", func() {
 	Context("group construction", func() {
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller group construction request for one node and one test
-		// Each entry runs the test with one kind of template.
 		DescribeTable("request for one node and one test",
 			func(ctx SpecContext, newTest testBuilder, r report, result v1alpha1.ValidationResult) {
 				h := newHarness(ctx, newTest("basic"))
@@ -63,8 +62,6 @@ var _ = Describe("ValidationRequest controller", func() {
 		)
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller group construction batches multiple nodes into one group when node batching is true
-		// A deliberate difference: the controller runs each test on one node at a time (nodesPerRun), so each node
-		// gets its own test group.
 		It("runs a test that supports batches of nodes in a test group for each node", func(ctx SpecContext) {
 			h := newHarness(ctx, jobTest("basic", withBatching()))
 			vrName, node1, node2 := h.name("vr"), h.name("node1"), h.name("node2")
@@ -158,8 +155,6 @@ var _ = Describe("ValidationRequest controller", func() {
 		})
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller pending phase fails immediately when the batch minimum is not met and BatchFailurePolicyFail is fail
-		// A deliberate difference: the controller runs each test on one node, so a batch minimum above one node always
-		// fails.
 		It("fails immediately when the batch minimum is not met and BatchFailurePolicyFail is fail",
 			func(ctx SpecContext) {
 				h := newHarness(ctx, jobTest("basic", withBatchMinimum(2, v1alpha1.BatchFailurePolicyFail)))
@@ -257,7 +252,6 @@ var _ = Describe("ValidationRequest controller", func() {
 				vrName, nodeName := h.name("vr"), h.name("node")
 				h.createNodes(ctx, nodeName)
 				h.createRequest(ctx, vrName, []string{nodeName}, "test-a", "test-b")
-				// The test resource of the failed attempt stays in its foreground deletion.
 				h.holdDeletions = true
 
 				vr := h.passUntil(ctx, vrName, v1alpha1.ValidationPhaseRunning, 5)
@@ -279,7 +273,6 @@ var _ = Describe("ValidationRequest controller", func() {
 				Expect(runningGroupName).NotTo(BeEmpty())
 				Expect(pendingGroupName).NotTo(BeEmpty())
 
-				// The attempt has a retry, so its test group goes back to Pending, not to Failed.
 				h.finish(ctx, runningTest, runningObject, failed)
 				afterFailure := h.passes(ctx, vrName, 5)
 
@@ -302,7 +295,6 @@ var _ = Describe("ValidationRequest controller", func() {
 			})
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller running phase runs groups concurrently when MaxConcurrentGroups is greater than 1 and groups have no node overlap
-		// The controller has no MaxConcurrentGroups: it starts every test group whose node is free.
 		It("runs groups concurrently when groups have no node overlap", func(ctx SpecContext) {
 			h := newHarness(ctx, jobTest("basic"))
 			vrName, node1, node2 := h.name("vr"), h.name("node1"), h.name("node2")
@@ -317,8 +309,6 @@ var _ = Describe("ValidationRequest controller", func() {
 		})
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller running phase does not start a pending group after another group fails
-		// The controller has no MaxConcurrentGroups: the pending test group waits for the node that it shares with the
-		// test group that fails.
 		It("does not start a pending group after another group fails", func(ctx SpecContext) {
 			h := newHarness(ctx, jobTest("test-a"), jobTest("test-b"))
 			vrName, nodeName := h.name("vr"), h.name("node")
@@ -361,8 +351,6 @@ var _ = Describe("ValidationRequest controller", func() {
 		})
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller running phase fails a pending group without starting it when its nodes are deleted below the batch minimum with BatchFailurePolicyFail is set to fail
-		// The controller has no MaxConcurrentGroups, so test-b waits for the nodes of test-a. test-a ignores a batch
-		// below its minimum. So the deletion of node2 fails only the pending test group of test-b on node2.
 		It("fails a pending group without starting it when its node is deleted below the batch minimum with BatchFailurePolicyFail is set to fail",
 			func(ctx SpecContext) {
 				h := newHarness(ctx, jobTest("test-a", withBatchFailurePolicy(v1alpha1.BatchFailurePolicyIgnore)),
@@ -377,7 +365,6 @@ var _ = Describe("ValidationRequest controller", func() {
 					v1alpha1.ValidationPhasePending: 2,
 				}))
 
-				// Delete node2 while the test groups of test-a run. Then the test group of test-a on node1 passes.
 				deleteNode(ctx, node2)
 				h.finish(ctx, "test-a", lastObject(group(vr, "test-a", node1)), passed)
 
@@ -407,7 +394,6 @@ var _ = Describe("ValidationRequest controller", func() {
 
 				vr := h.passUntil(ctx, vrName, v1alpha1.ValidationPhaseRunning, 5)
 
-				// Delete node2 while the test groups of test-a run. Then the test group of test-a on node1 passes.
 				deleteNode(ctx, node2)
 				h.finish(ctx, "test-a", lastObject(group(vr, "test-a", node1)), passed)
 
@@ -453,7 +439,6 @@ var _ = Describe("ValidationRequest controller", func() {
 				vrName, nodeName := h.name("vr"), h.name("node")
 				h.createNodes(ctx, nodeName)
 				h.createRequest(ctx, vrName, []string{nodeName}, "basic")
-				// The garbage collector leaves the foreground deletion in place until the spec lets it go.
 				h.holdDeletions = true
 
 				vr := h.passUntil(ctx, vrName, v1alpha1.ValidationPhaseRunning, 5)
@@ -471,7 +456,6 @@ var _ = Describe("ValidationRequest controller", func() {
 				Expect(exists).To(BeTrue())
 				Expect(job.GetDeletionTimestamp()).NotTo(BeNil())
 
-				// The garbage collector removes the finalizer of the foreground deletion.
 				h.holdDeletions = false
 				h.collectGarbage(ctx)
 
@@ -482,7 +466,6 @@ var _ = Describe("ValidationRequest controller", func() {
 
 	Context("group failures", func() {
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller group failures failures marks the request as failed when no retries configured
-		// Each entry fails the test as one kind of template reports a failure.
 		DescribeTable("marks the request as failed when no retries configured",
 			func(ctx SpecContext, newTest func(name string) *v1alpha1.ValidationTest, r report,
 				result v1alpha1.ValidationResult) {
@@ -648,7 +631,6 @@ var _ = Describe("ValidationRequest controller", func() {
 			Expect(vr.Status.TestGroups[0].Attempts).To(HaveLen(1))
 			Expect(vr.Status.TestGroups[0].Attempts[0].Phase).To(Equal(v1alpha1.ValidationPhaseFailed))
 
-			// The format: the pass after the record of the failed attempt deletes its test resource.
 			h.passes(ctx, vrName, 1)
 			_, exists := h.object(ctx, "basic", firstObjectName)
 			Expect(exists).To(BeFalse())
@@ -659,14 +641,12 @@ var _ = Describe("ValidationRequest controller", func() {
 		})
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller group failures failures fails the attempt with TestTimeout
-		// A timeout of 0 means no limit here, so the attempt runs past a short timeout.
 		It("fails the attempt with TestTimeout", func(ctx SpecContext) {
 			h := newHarness(ctx, jobTest("basic", withTimeout(time.Second)))
 			vrName, nodeName := h.name("vr"), h.name("node")
 			h.createNodes(ctx, nodeName)
 			h.createRequest(ctx, vrName, []string{nodeName}, "basic")
 
-			// The format: the passes that start the attempt can take longer than its timeout, so the loop runs them all.
 			Eventually(func(g Gomega) {
 				g.Expect(h.pass(ctx, vrName)).To(Succeed())
 				g.Expect(get(ctx, vrName).Status.Phase).To(Equal(v1alpha1.ValidationPhaseFailed))
@@ -713,7 +693,6 @@ var _ = Describe("ValidationRequest controller", func() {
 
 	Context("node deletion while running", func() {
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller node deletion while running fails the group even with retries configured when a deleted node violates the batch minimum (non-retryable)
-		// A test group has one node, so the deleted node drops it below its minimum of one.
 		It("fails the group even with retries configured when a deleted node violates the batch minimum (non-retryable)",
 			func(ctx SpecContext) {
 				h := newHarness(ctx, jobTest("basic", withRetries(2)))
@@ -723,7 +702,6 @@ var _ = Describe("ValidationRequest controller", func() {
 
 				h.passUntil(ctx, vrName, v1alpha1.ValidationPhaseRunning, 5)
 
-				// Delete one node while its group runs.
 				deleteNode(ctx, node2)
 				vr := h.passes(ctx, vrName, 1)
 
@@ -828,7 +806,6 @@ var _ = Describe("ValidationRequest controller", func() {
 			})
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller multiple requests blocks a second request in pending from node overlap, unblocks when the first request fails
-		// The controller keeps no validation-state label on the node, so the spec checks no label.
 		It("blocks a second request in pending from node overlap, unblocks when the first request fails",
 			func(ctx SpecContext) {
 				h := newHarness(ctx, jobTest("basic"))
@@ -853,8 +830,6 @@ var _ = Describe("ValidationRequest controller", func() {
 
 	Context("request deletion", func() {
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller request deletion releases node annotations and removes the finalizer
-		// A deliberate difference: the request has no finalizer, and the node has no annotation. A deleted request goes
-		// at once and frees its node. The garbage collector deletes the test resources that it controls.
 		It("releases the node of a deleted running request, which has no finalizer", func(ctx SpecContext) {
 			h := newHarness(ctx, jobTest("basic"))
 			nodeName, vrA, vrB := h.name("node"), h.name("vr-a"), h.name("vr-b")
@@ -888,7 +863,6 @@ var _ = Describe("ValidationRequest controller", func() {
 
 				vr := h.passUntil(ctx, vrName, v1alpha1.ValidationPhaseRunning, 5)
 
-				// The plugin of the test reports that it prepared the environment of the test group.
 				vr.Status.TestGroups[0].Conditions = []metav1.Condition{{
 					Type: v1alpha1.ConditionEnvironmentReady, Status: metav1.ConditionTrue, Reason: "Prepared",
 					Message: "set by the plugin", LastTransitionTime: metav1.Now(),
@@ -910,8 +884,6 @@ var _ = Describe("ValidationRequest controller", func() {
 
 	Context("test resources", func() {
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller scheduling gate renders all template context fields into the provider resource
-		// The controller has no Go templates. It creates the template of the test runner as it is, with the nodes at
-		// nodesPath, and with its own name, namespace and owner.
 		It("renders the template, the nodes of the group, and the identity into the test runner resource",
 			func(ctx SpecContext) {
 				vt := runnerTest("basic")
@@ -956,7 +928,6 @@ var _ = Describe("ValidationRequest controller", func() {
 
 	Context("with the manager", func() {
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller group construction request for one node and one test
-		// The controller runs in a manager: the change of the Job of the attempt queues the request.
 		It("runs a request to its end on the events of its test resources", func(ctx SpecContext) {
 			h := newHarness(ctx, jobTest("basic"))
 			vrName, nodeName := h.name("vr"), h.name("node")
@@ -968,7 +939,6 @@ var _ = Describe("ValidationRequest controller", func() {
 			Eventually(func(g Gomega) {
 				vr := get(ctx, vrName)
 				g.Expect(vr.Status.Phase).To(Equal(v1alpha1.ValidationPhaseRunning))
-				// The format: the record of the phase Running comes one pass before the start of the attempt.
 				g.Expect(hasRunningAttempt(vr)).To(BeTrue())
 				h.finishRunning(ctx, vr, passed)
 			}).Should(Succeed())
@@ -1002,7 +972,6 @@ var _ = Describe("ValidationRequest controller", func() {
 		})
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller multiple requests blocks a second request in pending from node overlap, unblocks when the first request succeeds
-		// The controller runs in a manager: the end of the first request queues the second one.
 		It("starts a request that waits for its node when the request that runs on the node ends",
 			func(ctx SpecContext) {
 				h := newHarness(ctx, jobTest("basic"))
@@ -1027,7 +996,6 @@ var _ = Describe("ValidationRequest controller", func() {
 				Eventually(func(g Gomega) {
 					vr := get(ctx, vrB)
 					g.Expect(vr.Status.Phase).To(Equal(v1alpha1.ValidationPhaseRunning))
-					// The format: the record of the phase Running comes one pass before the start of the attempt.
 					g.Expect(hasRunningAttempt(vr)).To(BeTrue())
 					h.finishRunning(ctx, vr, passed)
 				}).Should(Succeed())
@@ -1036,8 +1004,6 @@ var _ = Describe("ValidationRequest controller", func() {
 			})
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller group failures failures fails the attempt with TestTimeout
-		// The controller runs in a manager: nothing changes during the attempt, and the requeue after the timeout of the
-		// test catches it.
 		It("fails the attempt with TestTimeout when nothing else queues the request", func(ctx SpecContext) {
 			h := newHarness(ctx, jobTest("basic", withTimeout(2*time.Second)))
 			vrName, nodeName := h.name("vr"), h.name("node")
@@ -1054,7 +1020,6 @@ var _ = Describe("ValidationRequest controller", func() {
 		})
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller node deletion while running skips the test and marks the group successful when a deleted node violates the batch minimum and BatchFailurePolicyIgnore is set
-		// The controller runs in a manager: the deletion of the Node queues the request.
 		It("ends the run of a deleted node on the deletion of the Node", func(ctx SpecContext) {
 			h := newHarness(ctx, jobTest("basic", withBatchFailurePolicy(v1alpha1.BatchFailurePolicyIgnore)))
 			vrName, nodeName := h.name("vr"), h.name("node")
@@ -1062,7 +1027,6 @@ var _ = Describe("ValidationRequest controller", func() {
 			h.startController(ctx)
 			h.createRequest(ctx, vrName, []string{nodeName}, "basic")
 
-			// The format: the record of the phase Running comes one pass before the start of the attempt.
 			Eventually(func() bool { return hasRunningAttempt(get(ctx, vrName)) }).Should(BeTrue())
 
 			deleteNode(ctx, nodeName)

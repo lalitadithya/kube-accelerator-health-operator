@@ -5,8 +5,7 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// chainedLookupExpression is the chained lookup() of the kubernetes-object-monitor chart of NVSentinel, which reaches a
-// node through a pod.
+// chainedLookupExpression is the chained lookup() of the kubernetes-object-monitor chart, from a pod to its node.
 const chainedLookupExpression = `
 lookup('v1', 'Node', '',
   lookup('v1', 'Pod', resource.metadata.namespace, resource.status.podName).spec.nodeName
@@ -101,7 +100,6 @@ var _ = Describe("LookupTargets", func() {
 		Entry("no lookup at all", `resource.status.phase != 'Running'`, []LookupTarget(nil)),
 	)
 
-	// The arguments of lookup() read the watched object, so its cache keeps those fields too.
 	// NVSentinel: commons/pkg/celfields/lookups_test.go: TestLookupTargets_LookupArguments_StillReadTheResource
 	It("keeps the reads of the watched object in the arguments of lookup()", func() {
 		compiled := compile(newTestEnv(), chainedLookupExpression)
@@ -112,8 +110,6 @@ var _ = Describe("LookupTargets", func() {
 		Expect(paths).To(Equal([][]string{{"metadata", "namespace"}, {"status", "podName"}}))
 	})
 
-	// The walk stops at the use of the whole watched object, before the second lookup() of the same GVK. A cache pruned
-	// to the fields of the first call drops the fields of the second call.
 	// NVSentinel: commons/pkg/celfields/lookups_test.go: TestLookupTargets_WalkStoppedEarly_DropsThePathsGatheredSoFar
 	It("drops the paths gathered before the walk stopped", func() {
 		compiled := compile(newTestEnv(),
@@ -130,7 +126,6 @@ var _ = Describe("LookupTargets", func() {
 		Expect(targets[0].Paths).To(BeNil())
 	})
 
-	// The environment of the rules has no lookup function, so no call roots a chain that the cache serves.
 	// NVSentinel: commons/pkg/celfields/lookups_test.go: TestLookupTargets_NoLookupFunc_ReturnsNothing
 	It("returns nothing when the environment has no lookup function", func() {
 		compiled := compile(newTestEnv(), `lookup('v1', 'Pod', 'ns', 'a').spec.nodeName != ''`)

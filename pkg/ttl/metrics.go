@@ -1,8 +1,5 @@
 package ttl
 
-// This file is the metrics of the TTL controller, on /metrics of the TTL pods: the deletions of the Incidents by rule,
-// and the collector of the state of the Incidents, which the leader serves.
-
 import (
 	"context"
 
@@ -25,12 +22,12 @@ var deletions = prometheus.NewCounterVec(prometheus.CounterOpts{
 var ruleLabels = map[rule]string{nodeGone: "node_gone", nodeReplaced: "node_replaced", released: "released",
 	expired: "expired"}
 
+// init registers the metric deletions.
 func init() {
 	metrics.Registry.MustRegister(deletions)
 }
 
-// serveStateMetrics adds to mgr a runnable that serves the collector of the state of the Incidents of the cache while
-// the replica leads. Thus only one replica exports the counts.
+// serveStateMetrics serves the collector of the state of the Incidents of the cache while the replica leads.
 func serveStateMetrics(mgr ctrl.Manager) error {
 	collector := stage.NewIncidentCollector(mgr.GetCache())
 

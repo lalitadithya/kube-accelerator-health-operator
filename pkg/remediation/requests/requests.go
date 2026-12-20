@@ -1,6 +1,3 @@
-// Package requests creates the RemediationRequests of the remediation stage, and reads their state. It ports the
-// remediation and crstatus packages of fault-remediation, for one kind of request that the core fills from the
-// Incident, with no template.
 package requests
 
 // NVSentinel: fault-remediation/pkg/crstatus/checker.go
@@ -19,17 +16,23 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 )
 
-// CRState is the state of a RemediationRequest. It adds CRStateRefused for a request that its plugin refused.
+// CRState is the state of a RemediationRequest, with CRStateRefused for a request that its plugin refused.
 // NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRState
 type CRState string
 
+// The states of a RemediationRequest.
 // NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRStateNotFound
 const (
-	CRStateNotFound   CRState = "NotFound"
+	// CRStateNotFound is the state of a request that does not exist, or that is not the request of the remediation.
+	CRStateNotFound CRState = "NotFound"
+	// CRStateInProgress is the state of a request that did not end.
 	CRStateInProgress CRState = "InProgress"
-	CRStateSucceeded  CRState = "Succeeded"
-	CRStateFailed     CRState = "Failed"
-	CRStateRefused    CRState = "Refused"
+	// CRStateSucceeded is the state of a request whose condition Succeeded is True.
+	CRStateSucceeded CRState = "Succeeded"
+	// CRStateFailed is the state of a request whose condition Succeeded is False.
+	CRStateFailed CRState = "Failed"
+	// CRStateRefused is the state of a request whose plugin set the condition Accepted to False.
+	CRStateRefused CRState = "Refused"
 )
 
 // fieldManager is the field manager of the applies of the remediation controller.
@@ -39,25 +42,20 @@ const fieldManager = "remediation"
 // NVSentinel: fault-remediation/pkg/remediation/remediation.go: FaultRemediationClient
 // NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRStatusChecker
 type Client struct {
-	client client.Client // the client of the manager, which reads from the cache
-	reader client.Reader // reads the API server
+	// client is the client of the manager, which reads from the cache.
+	client client.Client
+	// reader reads the API server.
+	reader client.Reader
+	// scheme gives the kind of the Incident for the owner reference of a request.
 	scheme *runtime.Scheme
 }
 
-// NewClient returns a Client that reads and writes with c, the client of the manager. It reads the API server with
-// reader where the cache can lag.
+// NewClient returns a Client that reads and writes with c, and reads the API server with reader.
 func NewClient(c client.Client, reader client.Reader, scheme *runtime.Scheme) *Client {
 	return &Client{client: c, reader: reader, scheme: scheme}
 }
 
-// GetCRState returns the state of the RemediationRequest named crName of action on target for incident, with the
-// condition that decides it. A request that does not exist is CRStateNotFound: the remediation stage creates it while a
-// failure is open. A request with the name can be the request of another Incident, or of another target or action.
-// It is not the request of the remediation, so it is CRStateNotFound too. The stage then tries to create the request,
-// and fails until the name is free (see Create).
-//
-// A read error that is not NotFound says nothing about the request, so GetCRState returns it. NotFound for such an
-// error creates a second request for a remediation that runs, and InProgress hides the error.
+// GetCRState returns the state of the request crName of action on target, and the condition that gives the state.
 // NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRStatusChecker.GetCRState
 func (c *Client) GetCRState(ctx context.Context, incident *v1alpha1.Incident, crName string,
 	target v1alpha1.EntitySelector, action string) (CRState, *metav1.Condition, error) {
@@ -78,8 +76,7 @@ func (c *Client) GetCRState(ctx context.Context, incident *v1alpha1.Incident, cr
 	return state, condition, nil
 }
 
-// Get returns the RemediationRequest named name, or nil when there is none. It reads the cache, then the API server
-// when the cache does not have the request. The cache can lag a request that the last pass created.
+// Get returns the RemediationRequest named name from the cache, else from the API server, or nil when there is none.
 func (c *Client) Get(ctx context.Context, name string) (*v1alpha1.RemediationRequest, error) {
 	request := &v1alpha1.RemediationRequest{}
 
@@ -91,8 +88,7 @@ func (c *Client) Get(ctx context.Context, name string) (*v1alpha1.RemediationReq
 	return request, nil
 }
 
-// checkCondition reads the state of a request from its condition Succeeded: True gives CRStateSucceeded, and False
-// gives CRStateFailed. Else the request is in progress, unless its plugin set Accepted to False.
+// checkCondition reads the state of a request from its conditions Succeeded and Accepted.
 // NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRStatusChecker.checkCondition
 func checkCondition(request *v1alpha1.RemediationRequest) (CRState, *metav1.Condition) {
 	conditionStatus, condition := findConditionStatus(request.Status.Conditions, v1alpha1.ConditionSucceeded)
@@ -112,8 +108,7 @@ func checkCondition(request *v1alpha1.RemediationRequest) (CRState, *metav1.Cond
 	return CRStateInProgress, nil
 }
 
-// findConditionStatus returns the status of the condition of type completeConditionType, with the condition, or ""
-// when the request has no such condition.
+// findConditionStatus returns the status and the condition of type completeConditionType, or "" when there is none.
 // NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRStatusChecker.findConditionStatus
 func findConditionStatus(conditions []metav1.Condition, completeConditionType string) (string, *metav1.Condition) {
 	for i := range conditions {
@@ -126,12 +121,7 @@ func findConditionStatus(conditions []metav1.Condition, completeConditionType st
 	return "", nil
 }
 
-// Create creates the RemediationRequest named name of action on target, with the parameters of the rule, with a
-// server-side apply. The Incident controls the request: the request goes with the Incident, and a change of the request
-// queues the Incident. A request with the name that the Incident controls counts as created, with its creation time,
-// when it has the target and the action. When another object holds the name, or a request of the Incident has another
-// target or action, Create returns an error that [kubeclient.IsCollision] reports: the request of another action is not
-// the request of the decision.
+// Create applies the RemediationRequest named name of action on target with parameters, which incident controls.
 // NVSentinel: fault-remediation/pkg/remediation/remediation.go: FaultRemediationClient.createMaintenanceCR
 // NVSentinel: fault-remediation/pkg/remediation/remediation.go: FaultRemediationClient.createOrReuseMaintenanceCR
 func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, name string, target v1alpha1.EntitySelector,
@@ -149,8 +139,6 @@ func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, name s
 		},
 	}
 
-	// The reference does not block the deletion of the Incident, so the controller needs no permission to update the
-	// finalizers of the Incident.
 	if err := controllerutil.SetControllerReference(incident, request, c.scheme,
 		controllerutil.WithBlockOwnerDeletion(false)); err != nil {
 		return nil, fmt.Errorf("failed to set the owner of RemediationRequest %s: %w", name, err)

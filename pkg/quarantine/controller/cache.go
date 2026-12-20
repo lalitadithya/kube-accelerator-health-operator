@@ -1,8 +1,5 @@
 package controller
 
-// This file says what the cache of the quarantine stage keeps of the Incidents and of the Nodes. The cache of
-// production and the caches of the specs get the same options from CacheOptions.
-
 import (
 	"encoding/json"
 	"fmt"
@@ -21,9 +18,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// CacheOptions returns the options of the cache of the manager of the stage. keys are the label and annotation keys of
-// the Nodes that the stage reads: NodeKeys gives them for the quarantine sections of the policies. The cache keeps only
-// what the stage reads (see cachedIncident and NodeTransform), and no managed fields.
+// CacheOptions returns the options of the cache of the stage for the Node keys keys, with no managed fields.
 func CacheOptions(keys nodecache.Keys) cache.Options {
 	return cache.Options{
 		DefaultTransform: cache.TransformStripManagedFields(),
@@ -34,15 +29,7 @@ func CacheOptions(keys nodecache.Keys) cache.Options {
 	}
 }
 
-// cachedIncident returns the part of incident that the stage reads. Each cache keeps the part of stage.CachedIncident.
-// The stage also reads:
-//   - the creation time, for the metrics of the recovery at the release;
-//   - its own finalizer;
-//   - the failures of the spec: a rule of a policy can read each field of a failure;
-//   - the quarantine section, its own section of the status.
-//
-// The cache drops the labels, the annotations, the node UID and the other sections of the status. The release reads
-// the revalidation stage only through the condition Revalidated.
+// cachedIncident returns the part of incident that the stage reads: its creation time, finalizer, failures and section.
 func cachedIncident(incident *v1alpha1.Incident) *v1alpha1.Incident {
 	kept := stage.CachedIncident(incident)
 	kept.CreationTimestamp = incident.CreationTimestamp
@@ -53,9 +40,7 @@ func cachedIncident(incident *v1alpha1.Incident) *v1alpha1.Incident {
 	return kept
 }
 
-// NodeKeys returns the label and annotation keys of the Nodes that the stage reads: the keys that the Node rules of
-// the rules with a quarantine section read, and the label keys of these sections. A rule that reads the labels or the
-// annotations as a whole keeps all of them.
+// NodeKeys returns the Node keys that the rules with a quarantine section read, and the label keys of these sections.
 func NodeKeys(policies *pipelinepolicy.Policies) nodecache.Keys {
 	keys := nodecache.NewPruningKeys()
 
@@ -74,9 +59,7 @@ func NodeKeys(policies *pipelinepolicy.Policies) nodecache.Keys {
 	return keys
 }
 
-// NodeTransform returns the transform of the Nodes in the cache of the stage. It keeps what the stage reads (see
-// cachedNode), and it drops the status and the managed fields. The rules cannot read the managed fields, as
-// nodecache.StripForRules says.
+// NodeTransform returns the transform of the Nodes of the cache, which keeps the part of cachedNode.
 // NVSentinel: fault-quarantine/pkg/nodecache/nodecache.go: Keys.Transform
 func NodeTransform(keys nodecache.Keys) toolscache.TransformFunc {
 	return func(obj any) (any, error) {
@@ -89,17 +72,7 @@ func NodeTransform(keys nodecache.Keys) toolscache.TransformFunc {
 	}
 }
 
-// cachedNode returns the part of node that the stage reads:
-//   - the name, the UID and the resourceVersion. A rule can read each field of the metadata, so a Node rule also keeps
-//     the other metadata;
-//   - the spec, with the cordon and the taints;
-//   - the labels and the annotations that keys names;
-//   - the labels that the field manager of the stage owns. A quarantine of an earlier policy can hold such a label,
-//     and its release removes it;
-//   - the labels of extra, the label keys of a record (see nodeClient.withRecordedLabels).
-//
-// With a Node rule, a nil map stays nil, and a map that is not nil stays not nil. Thus a rule sees the map as the API
-// server gives it. With no Node rule, an empty map becomes nil.
+// cachedNode returns the part of node that the stage reads, with the labels of extra, the label keys of a record.
 func cachedNode(node *v1.Node, keys nodecache.Keys, extra ...string) *v1.Node {
 	objectMeta := metav1.ObjectMeta{Name: node.Name, UID: node.UID, ResourceVersion: node.ResourceVersion}
 	if keys.HasNodeRule() {
@@ -114,9 +87,7 @@ func cachedNode(node *v1.Node, keys nodecache.Keys, extra ...string) *v1.Node {
 	return &v1.Node{ObjectMeta: objectMeta, Spec: node.Spec}
 }
 
-// withoutEmpty returns in, or nil for an empty map when no Node rule exists. For a nil map, a guard of a rule such as
-// `"pool" in node.metadata.labels` fails with "no such key", and does not give false. So with a Node rule, an empty
-// map stays empty.
+// withoutEmpty returns in, or nil for an empty map when no Node rule exists.
 // NVSentinel: node-drainer/pkg/informers/informers.go: withoutEmpty
 func withoutEmpty(in map[string]string, keys nodecache.Keys) map[string]string {
 	if len(in) > 0 || keys.HasNodeRule() {
@@ -126,8 +97,7 @@ func withoutEmpty(in map[string]string, keys nodecache.Keys) map[string]string {
 	return nil
 }
 
-// ownLabels returns the keys of the labels that the field manager of the stage owns, from the managed fields of a
-// Node. The merge patches of the stage give them to the field manager Name.
+// ownLabels returns the keys of the labels of a Node that the field manager Name owns, from its managed fields.
 func ownLabels(managedFields []metav1.ManagedFieldsEntry) []string {
 	var keys []string
 

@@ -37,12 +37,13 @@ func flagSet(s *ServerRunOptions) *pflag.FlagSet {
 
 // The flags of the MongoDB mode, as in the chart.
 const (
-	uriFile  = "--mongodb-uri-file=/var/run/apiserver/mongodb/uri"
+	// uriFile is the flag of the file of the connection string.
+	uriFile = "--mongodb-uri-file=/var/run/apiserver/mongodb/uri"
+	// database is the flag of the database.
 	database = "--mongodb-database=accelerator-health"
 )
 
-// parse returns the options of the apiserver after the flags in args, completed. The specs run outside a pod, so
-// parse sets the namespace of the circuit breakers first, as a flag does: a flag of args can set another one.
+// parse returns the completed options of args, after a flag of the circuit breaker namespace that args can change.
 func parse(args ...string) CompletedOptions {
 	GinkgoHelper()
 
@@ -64,7 +65,6 @@ var _ = Describe("The options of the apiserver", func() {
 		Expect(recommended.Admission).To(BeNil())
 		Expect(recommended.CoreAPI).To(BeNil())
 		Expect(recommended.EgressSelector).To(BeNil())
-		// The aggregator of the kube-apiserver audits and traces each request.
 		Expect(recommended.Audit).To(BeNil())
 		Expect(recommended.Traces).To(BeNil())
 		Expect(recommended.Features.EnablePriorityAndFairness).To(BeFalse())
@@ -72,20 +72,13 @@ var _ = Describe("The options of the apiserver", func() {
 		Expect(recommended.Features.EnableContentionProfiling).To(BeFalse())
 		Expect(recommended.SecureServing.BindPort).To(Equal(10250))
 		Expect(recommended.SecureServing.Required).To(BeTrue())
-		// The aggregator of the kube-apiserver sends many requests over one HTTP/2 connection.
 		Expect(recommended.SecureServing.HTTP2MaxStreamsPerConnection).To(Equal(1000))
-		// The kubelet probes the apiserver with no credentials, and the kube-apiserver calls a webhook with none.
 		Expect(recommended.Authorization.AlwaysAllowPaths).To(ContainElements("/livez", "/readyz", preflight.Path))
 		Expect(s.GenericServerRunOptions.ShutdownDelayDuration).To(BeZero())
-		// The CRD mode, unless --mongodb-uri-file selects the MongoDB mode.
 		Expect(s.MongoDB()).To(BeFalse())
 		Expect(parse(uriFile, database).MongoDB()).To(BeTrue())
-		// The gRPC API of the incident service, with the defaults of the deployment platform connector of NVSentinel.
-		// The history is off.
 		Expect(s.GRPC.BindPort).To(Equal(50051))
 		Expect(s.GRPC.MaxConnectionAge).To(Equal(10 * time.Minute))
-		// The callers send a token of this audience. The client of the TokenReviews has the limits of the central
-		// platform connector of NVSentinel. The rate limits are on, with the limits of the design.
 		Expect(s.TokenAudience).To(Equal(DefaultTokenAudience))
 		Expect(s.PrivilegedServiceAccounts).To(BeEmpty())
 		Expect(s.TokenReviewQPS).To(BeEquivalentTo(1000))
@@ -94,8 +87,8 @@ var _ = Describe("The options of the apiserver", func() {
 			InfoPerMinute: 4, InfoBurst: 4}))
 		Expect(s.SecondaryLimits).To(Equal(grpcratelimit.SecondaryLimits{Enabled: true, Changes: 2,
 			Window: 5 * time.Minute}))
-		Expect(s.KubeAPIQPS).To(BeEquivalentTo(20))
-		Expect(s.KubeAPIBurst).To(Equal(30))
+		Expect(s.KubeAPIQPS).To(BeEquivalentTo(300))
+		Expect(s.KubeAPIBurst).To(Equal(600))
 		Expect(s.HistoryEnabled).To(BeFalse())
 		Expect(parse("--history-enabled").HistoryEnabled).To(BeTrue())
 	})
@@ -111,7 +104,6 @@ var _ = Describe("The options of the apiserver", func() {
 			Expect(parse(database).Validate()).To(ConsistOf(MatchError(ContainSubstring(
 				"--mongodb-database needs --mongodb-uri-file: with no file, the apiserver keeps nothing in MongoDB"))))
 
-			// The flag of SQLite, and --serve-incidents, are gone: --mongodb-uri-file selects the mode.
 			for _, flag := range []string{"--sqlite-path=/var/lib/apiserver/incidentreports.db", "--serve-incidents"} {
 				Expect(flagSet(NewServerRunOptions()).Parse([]string{flag})).To(MatchError(ContainSubstring(
 					"unknown flag")), flag)
@@ -121,7 +113,6 @@ var _ = Describe("The options of the apiserver", func() {
 	It("turn on DetectCacheInconsistency by default, and let --feature-gates turn it off", func() {
 		Expect(utilfeature.DefaultFeatureGate.Enabled(features.DetectCacheInconsistency)).To(BeTrue())
 
-		// --feature-gates sets the values of the gate as Set does. A copy keeps the gate of the process as it is.
 		gate := utilfeature.DefaultMutableFeatureGate.DeepCopy()
 		Expect(gate.Set("DetectCacheInconsistency=false")).To(Succeed())
 		Expect(gate.Enabled(features.DetectCacheInconsistency)).To(BeFalse())
@@ -146,7 +137,6 @@ var _ = Describe("The options of the apiserver", func() {
 			MatchError(ContainSubstring(`--mongodb-database "a.b" is not a database name of MongoDB`)),
 			MatchError(ContainSubstring("--mongodb-timeout must be more than 0"))))
 
-		// A name of 63 bytes is the longest.
 		Expect(parse("--mongodb-uri-file=/uri", "--mongodb-database="+strings.Repeat("d", 63)).
 			Validate()).To(BeEmpty())
 		Expect(parse("--mongodb-uri-file=/uri", "--mongodb-database="+strings.Repeat("d", 64)).
@@ -181,7 +171,6 @@ var _ = Describe("The options of the apiserver", func() {
 		}
 	})
 
-	// The tracing of the apiserver is its own: the generic server only records the spans of its traces.
 	It("read the file of --tracing-config-file when they complete, and refuse a file that they cannot read",
 		func() {
 			Expect(parse().Tracing).To(BeNil())
@@ -200,8 +189,6 @@ var _ = Describe("The options of the apiserver", func() {
 			Expect(err).To(MatchError(ContainSubstring("failed to read the tracing configuration")))
 		})
 
-	// The gRPC API serves the certificate and the TLS settings of the secure port. Thus it has no TLS flags of its own,
-	// and no plaintext.
 	It("have no TLS flags of the gRPC API, and no plaintext mode", func() {
 		for _, flag := range []string{"--grpc-tls-insecure-development-mode", "--grpc-tls-cert-file=/tls.crt",
 			"--grpc-tls-private-key-file=/tls.key", "--grpc-tls-cipher-suites=TLS_AES_128_GCM_SHA256",
@@ -226,7 +213,6 @@ var _ = Describe("The options of the apiserver", func() {
 		Expect(parse("--grpc-privileged-service-accounts=Monitoring:switch-monitor").Validate()).To(ConsistOf(
 			MatchError(ContainSubstring("is not the username of a service account"))))
 
-		// The values of a limit that is off must be valid too.
 		Expect(parse("--grpc-primary-rate-limit-enabled=false", "--grpc-primary-rate-limit-per-minute=0",
 			"--grpc-primary-rate-limit-burst=0", "--grpc-primary-rate-limit-info-per-minute=0",
 			"--grpc-primary-rate-limit-info-burst=0", "--grpc-secondary-rate-limit-changes=0",
@@ -238,7 +224,6 @@ var _ = Describe("The options of the apiserver", func() {
 			MatchError(ContainSubstring("--grpc-secondary-rate-limit-changes must be positive")),
 			MatchError(ContainSubstring("--grpc-secondary-rate-limit-window must be positive"))))
 
-		// The flags of the names before the primary and the secondary limits, and of a list of audiences, are gone.
 		for _, flag := range []string{"--grpc-token-audiences=a", "--grpc-requests-per-node-per-minute=2",
 			"--grpc-request-burst-per-node=2", "--grpc-state-changes-per-impact=2", "--grpc-state-change-window=5m"} {
 			Expect(flagSet(NewServerRunOptions()).Parse([]string{flag})).To(MatchError(ContainSubstring(
@@ -251,7 +236,6 @@ var _ = Describe("The options of the apiserver", func() {
 		Expect(off.Validate()).To(BeEmpty())
 	})
 
-	// In a pod, Complete reads the namespace of the pod. The specs run outside a pod.
 	It("need the namespace of the circuit breakers outside a pod", func() {
 		Expect(parse().CircuitBreakerNamespace).To(Equal("breakers"))
 		Expect(parse("--circuit-breaker-namespace=").Validate()).To(ConsistOf(
@@ -264,7 +248,6 @@ var _ = Describe("The options of the apiserver", func() {
 			MatchError(ContainSubstring("--grpc-port 0 must be between 1 and 65535")),
 			MatchError(ContainSubstring("--kube-api-qps must be positive"))))
 
-		// The controllers run in the controller-manager, and the incident service creates the reports in its requests.
 		for _, flag := range []string{"--incident-ttl=1h", "--leader-elect=true", "--history-qps=10",
 			"--history-burst=20", "--incidents-from-apiserver=true", "--history-queue-size=10",
 			"--history-workers=4", "--history-timeout=10s", "--history-cache-size=4096"} {

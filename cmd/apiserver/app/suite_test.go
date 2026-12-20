@@ -25,15 +25,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
-// TestAPIServer runs the apiserver in process against envtest. The apiserver authenticates and authorizes its clients
-// with envtest, with the rights of the chart. The specs send their requests to the apiserver directly, because envtest
-// has no aggregator.
-//
-// The suite runs three apiservers in the MongoDB mode, with the options of the command, each on its own database of
-// MongoDB. The specs of get and list read an apiserver with two reports. The specs of create write to a second
-// apiserver, so the first keeps its reports. The specs of the Incidents read and write the third, through the watch
-// cache. The specs of the incident service run whole apiservers of their own in both modes, with their gRPC servers.
-// The specs of two replicas run two apiservers on one database.
+// TestAPIServer runs the specs of the apiserver in process against envtest, with the rights of the chart.
 func TestAPIServer(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "API Server Suite")
@@ -63,14 +55,13 @@ var (
 	// anonymous is the client configuration of the apiserver with reports, with no credentials.
 	anonymous *rest.Config
 
-	// writer and reader are the client configurations of the apiserver of the create specs. writer is writerUser, and
-	// reader is viewerUser.
+	// writer and reader are the client configurations of writerUser and viewerUser for the apiserver of the creates.
 	writer, reader *rest.Config
 
-	// incidentsServer is the apiserver that serves the Incidents through the watch cache, and incidentsAdmin is its
-	// client configuration for a user in the group system:masters.
+	// incidentsServer is the apiserver that serves the Incidents through the watch cache.
 	incidentsServer *apiservertesting.TestServer
-	incidentsAdmin  *rest.Config
+	// incidentsAdmin is the client configuration of incidentsServer for a user in the group system:masters.
+	incidentsAdmin *rest.Config
 
 	// serverKubeconfig is the kubeconfig of the user of the apiservers, and certDir holds their certificate.
 	serverKubeconfig, certDir string
@@ -138,8 +129,6 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	serverKubeconfig, err = apiservertesting.AddServerUser(ctx, env, certDir)
 	Expect(err).NotTo(HaveOccurred())
 
-	// The whole apiservers read the PipelinePolicies when they start. This policy keeps the node failures of the
-	// specs: the safeguards drop the incidents that no rule can select.
 	nodeFailures := &v1alpha1.PipelinePolicy{ObjectMeta: metav1.ObjectMeta{Name: "apiserver-specs"},
 		Spec: v1alpha1.PipelinePolicySpec{Rules: []v1alpha1.PipelineRule{{Name: "node-failures",
 			Match: v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindIncident,
@@ -149,28 +138,23 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 
 	kubeconfig := serverKubeconfig
 
-	// The options of the read and write apiservers: the clock of the table, and MongoDB below.
-	clock := apiservertesting.Options{Clock: testingclock.NewFakePassiveClock(now)}
+	readWriteOptions := apiservertesting.Options{Clock: testingclock.NewFakePassiveClock(now)}
 
-	// The MongoDB of the apiservers is the replica set of MONGODB_URI, or a container that the suite starts with
-	// docker.
 	replicaSet, err = mongodbtest.Start(ctx, mongodbtest.Options{URI: os.Getenv(mongodbtest.URIEnv)})
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(replicaSet.Stop)
 
-	clock.MongoDB = replicaSet
+	readWriteOptions.MongoDB = replicaSet
 
-	// The first apiserver serves the reports that the suite writes to its database first.
 	readDatabase := replicaSet.NewDatabase()
 	Expect(apiservertesting.SeedReports(ctx, replicaSet, readDatabase, nodeReport, gpuReport)).To(Succeed())
 
-	readServer, err := apiservertesting.StartTestServer(ctx, kubeconfig, certDir, clock,
+	readServer, err := apiservertesting.StartTestServer(ctx, kubeconfig, certDir, readWriteOptions,
 		"--mongodb-database="+readDatabase)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(readServer.Stop)
 
-	// The second apiserver finds the certificate of the first apiserver in certDir, and uses it too.
-	writeServer, err := apiservertesting.StartTestServer(ctx, kubeconfig, certDir, clock)
+	writeServer, err := apiservertesting.StartTestServer(ctx, kubeconfig, certDir, readWriteOptions)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(writeServer.Stop)
 
@@ -191,12 +175,11 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 		}).Should(Equal(http.StatusOK), config.Host)
 	}
 
-	// The binding of the writer must work before the first spec.
 	writer, err = writeServer.WriterConfig(ctx, env, writerUser)
 	Expect(err).NotTo(HaveOccurred())
 
 	incidentsServer, err = apiservertesting.StartTestServer(ctx, kubeconfig, certDir, apiservertesting.Options{
-		Clock: clock.Clock, MongoDB: replicaSet})
+		Clock: readWriteOptions.Clock, MongoDB: replicaSet})
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(incidentsServer.Stop)
 
@@ -204,8 +187,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	Expect(err).NotTo(HaveOccurred())
 })
 
-// userConfig adds a user with a client certificate of the API server of envtest, in the groups, and returns its client
-// configuration of the apiserver.
+// userConfig adds a user of envtest in the groups, and returns its client configuration of the apiserver.
 func userConfig(testServer *apiservertesting.TestServer, name string, groups ...string) *rest.Config {
 	GinkgoHelper()
 
@@ -215,8 +197,7 @@ func userConfig(testServer *apiservertesting.TestServer, name string, groups ...
 	return config
 }
 
-// readerBinding binds the ClusterRole of the readers to the subject, and deletes the binding after the suite or the
-// spec.
+// readerBinding binds the ClusterRole of the readers to the subject until the end of the suite or of the spec.
 func readerBinding(ctx context.Context, subject rbacv1.Subject) {
 	GinkgoHelper()
 
@@ -231,8 +212,7 @@ func readerBinding(ctx context.Context, subject rbacv1.Subject) {
 	})
 }
 
-// tryGet sends a GET of path to the apiserver as the user of config, with the Accept header when it is not empty. It
-// returns the status code and the body, or 0 when the apiserver does not answer.
+// tryGet sends a GET of path as the user of config, and returns the status code and the body, or 0 with no answer.
 func tryGet(ctx context.Context, config *rest.Config, path, accept string) (int, []byte) {
 	httpClient, err := rest.HTTPClientFor(config)
 	if err != nil {

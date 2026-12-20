@@ -27,22 +27,17 @@ import (
 
 // The ValidationTests of the specs.
 const (
-	// smokeTestName is a Job test that sleeps 5 seconds and passes, as the test e2e-smoke-test of the Tilt values of
-	// NVSentinel. It does not support batches of nodes.
+	// smokeTestName is a Job test that sleeps 5 seconds and passes, as e2e-smoke-test of the Tilt values of NVSentinel.
 	smokeTestName = "e2e-smoke-test"
 
-	// runnerTestName is a test of the stand-in test runner, with the values of the test nccl-loopback of the NVCRE
-	// values of NVSentinel.
+	// runnerTestName is a test of the stand-in test runner, as nccl-loopback of the NVCRE values of NVSentinel.
 	runnerTestName = "e2e-nccl-loopback"
 )
 
 // testImage is the image of the test pods. A real node pulls it from Docker Hub once. KWOK runs no image.
 const testImage = "busybox:1.36"
 
-// runnerGVK is the kind of the stand-in test runner. It has the shape of the Certification of NVCRE: the nodes of a run
-// are at spec.target.nodeNames, and the conditions Succeeded and Failed give the outcome. The Tilt environment of
-// NVSentinel installs the CRD of NVCRE, but not its controller. Here the specs install the CRD of the stand-in, and do
-// the work of its controller.
+// runnerGVK is the kind of the stand-in test runner, in the shape of the Certification of NVCRE.
 var runnerGVK = schema.GroupVersionKind{Group: "e2e.accelerator-health.node.x-k8s.io", Version: "v1alpha1",
 	Kind: "Certification"}
 
@@ -51,13 +46,15 @@ const runnerResource = "certifications"
 
 // The conditions of the stand-in test runner, as the conditions of a Certification of NVCRE.
 const (
+	// runnerInProgress is the condition of a run that has not ended.
 	runnerInProgress = "InProgress"
-	runnerSucceeded  = "Succeeded"
-	runnerFailed     = "Failed"
+	// runnerSucceeded is the condition of a run that passed.
+	runnerSucceeded = "Succeeded"
+	// runnerFailed is the condition of a run that failed.
+	runnerFailed = "Failed"
 )
 
-// aggregateToLifecycle is the label of the ClusterRoles whose rules the chart gives to the lifecycle controller in its
-// namespace. A test runner adds such a ClusterRole for its custom resource.
+// aggregateToLifecycle is the label of the ClusterRoles that the chart aggregates for the lifecycle controller.
 const aggregateToLifecycle = "accelerator-health.node.x-k8s.io/aggregate-to-lifecycle"
 
 // validationTest returns a ValidationTest with the spec and the template.
@@ -72,8 +69,7 @@ func validationTest(name string, spec v1alpha1.ValidationTestSpec, template map[
 	return &v1alpha1.ValidationTest{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec}
 }
 
-// jobTest returns a ValidationTest that runs the shell script in a Job, as a test of the k8s-job-provider of
-// NVSentinel. The core sets the node, the restart policy and the backoff limit of the Job.
+// jobTest returns a ValidationTest that runs the script in a Job, as a test of the k8s-job-provider of NVSentinel.
 func jobTest(name, script string) *v1alpha1.ValidationTest {
 	GinkgoHelper()
 
@@ -93,8 +89,7 @@ func smokeTest() *v1alpha1.ValidationTest {
 	return jobTest(smokeTestName, "sleep 5")
 }
 
-// runnerCategories are the categories of the template of runnerTest, as the category of the test nccl-loopback of
-// NVSentinel. The core copies the template to each run, with the nodes of the run.
+// runnerCategories are the categories of the template of runnerTest, as the category of nccl-loopback of NVSentinel.
 func runnerCategories() []any {
 	return []any{map[string]any{
 		"domain":  "communication",
@@ -103,8 +98,7 @@ func runnerCategories() []any {
 	}}
 }
 
-// runnerTest returns the ValidationTest of e2e-nccl-loopback, which runs on the stand-in test runner. As the test
-// nccl-loopback of NVSentinel, it supports batches of nodes, with at least one node in a batch.
+// runnerTest returns the ValidationTest of e2e-nccl-loopback, with batches of one node or more, as nccl-loopback.
 func runnerTest() *v1alpha1.ValidationTest {
 	GinkgoHelper()
 
@@ -122,9 +116,7 @@ func runnerTest() *v1alpha1.ValidationTest {
 	})
 }
 
-// installCRD creates the CRD of a namespaced kind with no schema for its spec and its status. It first deletes the CRD
-// of an earlier run, and then waits until the API server serves the kind. DeferCleanup deletes the CRD, and the API
-// server deletes its custom resources with it.
+// installCRD creates the CRD of a namespaced kind with no schema, and waits until the API server serves the kind.
 func installCRD(ctx context.Context, gvk schema.GroupVersionKind, plural string) {
 	GinkgoHelper()
 
@@ -172,14 +164,10 @@ func installCRD(ctx context.Context, gvk schema.GroupVersionKind, plural string)
 		"the API server does not serve %s", gvk)
 }
 
-// allowLifecycle gives the lifecycle controller the rights on the custom resources of a test runner in its namespace,
-// as a test runner does. It adds a ClusterRole with the label of the aggregation rule of the chart. Then it waits until
-// the API server allows each verb to the service account of the lifecycle controller. DeferCleanup deletes the
-// ClusterRole.
+// allowLifecycle gives the lifecycle controller the rights on the kind in its namespace, as a test runner does.
 func allowLifecycle(ctx context.Context, gvk schema.GroupVersionKind, plural string) {
 	GinkgoHelper()
 
-	// The format: the controller creates a test resource with a server-side apply, which needs create and patch.
 	verbs := []string{"get", "list", "watch", "create", "patch", "delete"}
 	role := &rbacv1.ClusterRole{
 		ObjectMeta: metav1.ObjectMeta{Name: "e2e-lifecycle-" + plural, Labels: map[string]string{
@@ -195,12 +183,8 @@ func allowLifecycle(ctx context.Context, gvk schema.GroupVersionKind, plural str
 		Expect(f.DeleteAndWait(ctx, role.DeepCopy())).To(Succeed())
 	})
 
-	deployment, err := f.Clientset.AppsV1().Deployments(framework.Namespace).Get(ctx, framework.Lifecycle,
-		metav1.GetOptions{})
-	Expect(err).NotTo(HaveOccurred())
-
 	user := fmt.Sprintf("system:serviceaccount:%s:%s", framework.Namespace,
-		deployment.Spec.Template.Spec.ServiceAccountName)
+		framework.ServiceAccountOf(framework.Lifecycle))
 
 	for _, verb := range verbs {
 		Eventually(ctx, func(g Gomega) {
@@ -216,8 +200,7 @@ func allowLifecycle(ctx context.Context, gvk schema.GroupVersionKind, plural str
 	}
 }
 
-// toUnstructured converts a typed object to an unstructured object, without its status. The scheme of the framework
-// client does not have every API group, such as the group of the CRDs.
+// toUnstructured converts a typed object to an unstructured object with no status, for a group that the scheme lacks.
 func toUnstructured(obj runtime.Object) *unstructured.Unstructured {
 	GinkgoHelper()
 
@@ -231,8 +214,7 @@ func toUnstructured(obj runtime.Object) *unstructured.Unstructured {
 	return u
 }
 
-// createValidationRequest creates a ValidationRequest of a cluster admin, which runs the tests on the nodes, and
-// returns its name. The cleanup of each node deletes the request.
+// createValidationRequest creates an on-demand ValidationRequest of the tests on the nodes, and returns its name.
 func createValidationRequest(ctx context.Context, nodes []string, tests ...string) string {
 	GinkgoHelper()
 
@@ -261,8 +243,7 @@ func getValidationRequest(ctx context.Context, name string) (*v1alpha1.Validatio
 	return request, nil
 }
 
-// waitForPhase waits until the ValidationRequest has the phase, and returns the request, as
-// WaitForValidationRequestPhase of NVSentinel. It stops at once when the request ends with another phase.
+// waitForPhase waits until the ValidationRequest has the phase, and returns it. Another end phase stops it at once.
 func waitForPhase(ctx context.Context, name string, phase v1alpha1.ValidationPhase) *v1alpha1.ValidationRequest {
 	GinkgoHelper()
 
@@ -298,8 +279,7 @@ func describeRequest(request *v1alpha1.ValidationRequest) string {
 	return string(status)
 }
 
-// runnerResources returns the custom resources of the stand-in test runner that the ValidationRequest controls, as
-// WaitForCertificationCount of NVSentinel finds the Certifications of a request.
+// runnerResources returns the resources of the stand-in test runner that the ValidationRequest controls.
 func runnerResources(ctx context.Context, request string) ([]unstructured.Unstructured, error) {
 	list := &unstructured.UnstructuredList{}
 	list.SetGroupVersionKind(runnerGVK.GroupVersion().WithKind(runnerGVK.Kind + "List"))
@@ -320,8 +300,7 @@ func runnerResources(ctx context.Context, request string) ([]unstructured.Unstru
 	return found, nil
 }
 
-// completeRunnerResource does the work of the controller of the stand-in test runner, as FinishCertification of
-// NVSentinel. It sets the conditions of a run that passed: Succeeded is True, and InProgress and Failed are False.
+// completeRunnerResource sets the conditions of a run that passed, as FinishCertification of NVSentinel.
 func completeRunnerResource(ctx context.Context, name string) error {
 	resource := &unstructured.Unstructured{}
 	resource.SetGroupVersionKind(runnerGVK)

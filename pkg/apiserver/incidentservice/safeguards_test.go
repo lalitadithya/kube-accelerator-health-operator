@@ -26,8 +26,7 @@ import (
 // breakerName is the name of the circuit breaker of each policy of the specs with a breaker.
 const breakerName = "nodes"
 
-// reasonRule returns a rule of the quarantine stage that matches the failures of the reason. One incident with the
-// reason makes it match.
+// reasonRule returns a rule of the quarantine stage that one incident with the reason makes match.
 func reasonRule(name, reason string) v1alpha1.PipelineRule {
 	return expressionRule(name, "incident.impact.exists(i, '"+reason+"' in i.reasons)")
 }
@@ -35,8 +34,7 @@ func reasonRule(name, reason string) v1alpha1.PipelineRule {
 // twoGPUs is a rule expression that matches a failure of two or more GPUs: it needs two incidents.
 const twoGPUs = "incident.type == 'DeviceFailed' && size(incident.impact) >= 2"
 
-// createPolicy creates a PipelinePolicy with the rules, and deletes it after the spec. With withBreaker, the policy
-// has the circuit breaker breakerName.
+// createPolicy creates a PipelinePolicy with the rules, and the circuit breaker breakerName for withBreaker.
 func createPolicy(ctx context.Context, withBreaker bool, rules ...v1alpha1.PipelineRule) *v1alpha1.PipelinePolicy {
 	GinkgoHelper()
 
@@ -55,8 +53,7 @@ func createPolicy(ctx context.Context, withBreaker bool, rules ...v1alpha1.Pipel
 	return policy
 }
 
-// startSafeguards reads the PipelinePolicies, as the apiserver does at its start, and starts the watch of the
-// ConfigMaps of a new namespace. It returns the safeguards and the namespace. The watch stops after the spec.
+// startSafeguards reads the PipelinePolicies, and returns the safeguards and the new namespace of their watch.
 func startSafeguards(ctx context.Context) (*Safeguards, string) {
 	GinkgoHelper()
 
@@ -86,8 +83,7 @@ func startSafeguards(ctx context.Context) (*Safeguards, string) {
 	return NewSafeguards(policies, watch), namespace
 }
 
-// setBreakerState writes the state to the ConfigMap of the breaker of the policy, as the quarantine stage does, and
-// waits until the safeguards see it.
+// setBreakerState writes the state of the breaker of the policy, and waits until the safeguards see it.
 func setBreakerState(ctx context.Context, safeguards *Safeguards, namespace string, policy *v1alpha1.PipelinePolicy,
 	state breaker.State) {
 	GinkgoHelper()
@@ -195,7 +191,6 @@ var _ = Describe("The safeguards of the incident path", func() {
 			Expect(report(ctx, NewIncidentService(env.Client, env.Client, true, safeguards), dropped)).To(Succeed())
 
 			expectNoIncident(ctx, name)
-			// The batch wrote no Incident, so the reply waited for the report.
 			expectReport(ctx, dropped)
 			Expect(droppedOf(dropNoRule)).To(Equal(before + 1))
 		})
@@ -213,7 +208,6 @@ var _ = Describe("The safeguards of the incident path", func() {
 			createNode(ctx, name)
 			cleanupIncident(name)
 
-			// The failure of the GPU is a failure of another type: no rule can select it.
 			service := NewIncidentService(env.Client, env.Client, false, safeguards)
 			Expect(report(ctx, service, failure(name, "GpuXidError"), failure(name, "NvLinkDown"),
 				deviceFailure(name, "gpu-0", "UnknownCheck"))).To(Succeed())
@@ -221,13 +215,8 @@ var _ = Describe("The safeguards of the incident path", func() {
 			Expect(incidentReasonsOf(getIncident(ctx, name))).To(ConsistOf("GpuXidError", "NvLinkDown"))
 		})
 
-	// A rule that fails to evaluate for an open incident is an error, not a match. The write of the node fails with
-	// FailedPrecondition, and the reply names the rule and the error of the evaluation. The nodes before it in the
-	// batch keep their writes, as for each failed write. The report path still creates the IncidentReport of each
-	// incident. The client sends the batch again, and the error repeats until the policy or the incident changes.
 	It("fail the write of a node with FailedPrecondition when a rule cannot be evaluated for its open incident",
 		func(ctx SpecContext) {
-			// CEL gives false for false && error, so the rule fails only for the failures of NvLinkDown.
 			broken := expressionRule("broken", "incident.impact.exists(i, 'NvLinkDown' in i.reasons) && "+
 				"incident.impact[3].selector.kind == 'GPU'")
 			policy := createPolicy(ctx, false, reasonRule("xid", "GpuXidError"), broken)
@@ -260,9 +249,6 @@ var _ = Describe("The safeguards of the incident path", func() {
 			expectReport(ctx, nvlink)
 		})
 
-	// The service reads no Node: a Node condition counts as a match, so a rule that a Node could select keeps its
-	// incidents. Its Incident conditions still decide. The Node is not data of the service, so this is a design
-	// choice, not an error.
 	It("count a Node condition of a rule as a match, and keep only the incidents that its Incident conditions match",
 		func(ctx SpecContext) {
 			training := v1alpha1.PipelineRule{Name: "training",
@@ -286,7 +272,6 @@ var _ = Describe("The safeguards of the incident path", func() {
 			Expect(incidentReasonsOf(getIncident(ctx, name))).To(ConsistOf("GpuDoubleBitEccError"))
 		})
 
-	// A dropped end of a failure would keep the node in quarantine.
 	It("never drop a RESOLVED incident", func(ctx SpecContext) {
 		createPolicy(ctx, false, reasonRule("xid", "GpuXidError"))
 		safeguards, _ := startSafeguards(ctx)
@@ -295,7 +280,6 @@ var _ = Describe("The safeguards of the incident path", func() {
 		createNode(ctx, name)
 		cleanupIncident(name)
 
-		// The failure came before the policy changed: a service with no safeguards writes it.
 		Expect(report(ctx, newService(false), failure(name, "UnknownCheck"))).To(Succeed())
 
 		before := droppedOf(dropNoRule)
@@ -350,8 +334,6 @@ var _ = Describe("The safeguards of the incident path", func() {
 			Expect(incidentReasonsOf(getIncident(ctx, name))).To(ConsistOf("GpuXidError"))
 		})
 
-	// The interceptor of the secondary limits takes a token for the impact of each batch. A dropped incident changes no
-	// state, so the settle gives its token back.
 	It("take no token of the secondary limits for a dropped incident", func(ctx SpecContext) {
 		createPolicy(ctx, false, reasonRule("xid", "GpuXidError"))
 		safeguards, _ := startSafeguards(ctx)
@@ -372,8 +354,6 @@ var _ = Describe("The safeguards of the incident path", func() {
 	})
 })
 
-// The write of a node decides after it reads the Incident of the node: a rule reads the failures that the incidents
-// of the node give together, in the order of the batch.
 var _ = Describe("The safeguards of the incident path, on the merged failures", func() {
 	It("keep an incident that joins a failure that a rule selects, in the same batch and in a later batch",
 		func(ctx SpecContext) {
@@ -387,7 +367,6 @@ var _ = Describe("The safeguards of the incident path, on the merged failures", 
 			before := droppedOf(dropNoRule)
 			service := NewIncidentService(env.Client, env.Client, false, safeguards)
 
-			// The incident that no rule selects comes first in the batch.
 			Expect(report(ctx, service, failure(name, "UnknownCheck"), failure(name, "GpuXidError"))).To(Succeed())
 			Expect(report(ctx, service, failure(name, "NvLinkDown"))).To(Succeed())
 
@@ -396,7 +375,6 @@ var _ = Describe("The safeguards of the incident path, on the merged failures", 
 			Expect(droppedOf(dropNoRule)).To(Equal(before))
 		})
 
-	// This is the limit of a rule that one incident makes match: the incidents of earlier batches are not merged.
 	It("drop an incident that comes in a batch before the incident that makes its failure match",
 		func(ctx SpecContext) {
 			createPolicy(ctx, false, reasonRule("xid", "GpuXidError"))
@@ -417,8 +395,6 @@ var _ = Describe("The safeguards of the incident path, on the merged failures", 
 			Expect(droppedOf(dropNoRule)).To(Equal(before + 1))
 		})
 
-	// A rule that counts the impacts needs the incidents of the GPUs together. Each incident of a failure of its type
-	// stays, so that the count can match across batches.
 	It("keep each incident of a failure type that a rule with a count of the impacts can select",
 		func(ctx SpecContext) {
 			policy := createPolicy(ctx, false, expressionRule("two-gpus", twoGPUs))
@@ -434,7 +410,6 @@ var _ = Describe("The safeguards of the incident path, on the merged failures", 
 			Expect(report(ctx, service, deviceFailure(name, "gpu-0", "GpuXidError"))).To(Succeed())
 			Expect(report(ctx, service, deviceFailure(name, "gpu-1", "GpuXidError"))).To(Succeed())
 
-			// The rule cannot select a failure of the node: its type is not DeviceFailed.
 			Expect(report(ctx, service, failure(name, "UnknownCheck"))).To(Succeed())
 
 			incident := getIncident(ctx, name)
@@ -464,8 +439,6 @@ var _ = Describe("The safeguards of the incident path, on the merged failures", 
 		Expect(droppedOf(dropBreakerTripped)).To(Equal(before + 1))
 	})
 
-	// A change of the severity moves the reason to the failure of the new type. The failure that the reason leaves
-	// changes too, so a rule that selects that failure keeps the incident.
 	It("keep an incident whose reason moves from a failure that a rule selects", func(ctx SpecContext) {
 		createPolicy(ctx, false, expressionRule("degraded", "incident.type == 'DeviceDegraded'"))
 		safeguards, _ := startSafeguards(ctx)
@@ -500,8 +473,7 @@ func dryRun(incident *incidentv1.Incident) *incidentv1.Incident {
 	return incident
 }
 
-// The service does not process an INFO incident or an incident with the dry-run flag, whatever the policies. Each such
-// incident still gets its report. The policy "all" selects each other incident.
+// The policy "all" of the specs selects each incident that the service processes.
 var _ = Describe("The safeguards of the incident path, for the incidents that the service does not process", func() {
 	It("drop an INFO incident and a dry-run incident before the rules: no Incident, a report each, and a success",
 		func(ctx SpecContext) {
@@ -524,7 +496,6 @@ var _ = Describe("The safeguards of the incident path, for the incidents that th
 			Expect(droppedOf(dropDryRun)).To(Equal(dryRuns + 1))
 		})
 
-	// The end of a failure with the dry-run flag is a dry run too: the failure stays open.
 	It("drop a RESOLVED incident with the dry-run flag", func(ctx SpecContext) {
 		createPolicy(ctx, false, expressionRule("all", "true"))
 		safeguards, _ := startSafeguards(ctx)
@@ -545,7 +516,6 @@ var _ = Describe("The safeguards of the incident path, for the incidents that th
 		Expect(droppedOf(dropDryRun)).To(Equal(dryRuns + 1))
 	})
 
-	// Merged into the failure of the node, the reason GpuXidError would make the rule select the other incident.
 	It("leave the INFO and the dry-run incidents out of the merged failures", func(ctx SpecContext) {
 		createPolicy(ctx, false, reasonRule("xid", "GpuXidError"))
 		safeguards, _ := startSafeguards(ctx)
@@ -562,7 +532,6 @@ var _ = Describe("The safeguards of the incident path, for the incidents that th
 		expectNoIncident(ctx, name)
 	})
 
-	// These drops need no policy.
 	It("drop them also with no safeguards", func(ctx SpecContext) {
 		name := uniqueName("no-safeguards")
 		createNode(ctx, name)
@@ -575,11 +544,8 @@ var _ = Describe("The safeguards of the incident path, for the incidents that th
 	})
 })
 
-// The two paths of Report: the reply is the result of the incident path. The report path is made slow with an
-// interceptor of the client of the service.
+// The specs make the report path slow with an interceptor of the client of the service.
 var _ = Describe("The two paths of a report", func() {
-	// slowReports returns a client of the suite whose creates of an IncidentReport wait for delay, or until their
-	// context ends.
 	slowReports := func(delay time.Duration) client.Client {
 		return interceptor.NewClient(env.Client, interceptor.Funcs{Create: func(ctx context.Context,
 			c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
@@ -622,7 +588,6 @@ var _ = Describe("The two paths of a report", func() {
 		incident := failure(name, "DeviceFellOffBus")
 		Expect(report(ctx, newService(false), incident)).To(Succeed())
 
-		// The resend changes no Incident.
 		delay := time.Second
 		start := time.Now()
 		Expect(report(ctx, NewIncidentService(slowReports(delay), env.Client, true, nil), incident)).To(Succeed())

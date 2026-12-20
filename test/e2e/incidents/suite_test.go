@@ -1,8 +1,5 @@
 //go:build e2e
 
-// Package incidents holds the end-to-end tests of the Incidents: the TTL controller, and the writes of the incident
-// service of the apiserver for a Node that someone deleted or created again. They also test the node condition
-// controller, and the history of the incidents in the apiserver.
 package incidents
 
 import (
@@ -19,14 +16,13 @@ import (
 // f is the framework of the specs. BeforeSuite connects it to the cluster.
 var f *framework.Framework
 
+// TestIncidents runs the end-to-end specs of the Incidents.
 func TestIncidents(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Incidents end-to-end suite")
 }
 
-// allIncidentsPolicy is the PipelinePolicy of the suite: its rule selects each incident, so the safeguards of the
-// apiserver keep the incidents of the specs. It has only a remediation section that is off, so it changes no stage. A
-// spec that needs a remediation gives its rule a higher priority.
+// allIncidentsPolicy is the PipelinePolicy of the suite: its rule selects each incident, and turns no stage on.
 func allIncidentsPolicy() *v1alpha1.PipelinePolicy {
 	return &v1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "e2e-all-incidents"},
@@ -42,6 +38,5 @@ func allIncidentsPolicy() *v1alpha1.PipelinePolicy {
 var _ = BeforeSuite(func(ctx SpecContext) {
 	f = framework.Setup(ctx)
 
-	// UsePolicies restarts the apiserver, which reads the policies when it starts.
 	f.UsePolicies(ctx, nil, allIncidentsPolicy())
 })

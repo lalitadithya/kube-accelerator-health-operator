@@ -29,8 +29,7 @@ import (
 // incidentSchema is the name of the OpenAPI model of an Incident: the model names of the Go types of the CRDs.
 const incidentSchema = "io.x-k8s.node.accelerator-health.v1alpha1.Incident"
 
-// incidentsClient returns a client of the Incidents of the apiserver for the user of config. It has the scheme of the
-// controllers with --incidents-from-apiserver: the Incidents are in the group of the apiserver.
+// incidentsClient returns a client of the Incidents in the group of the apiserver, for the user of config.
 func incidentsClient(config *rest.Config) client.WithWatch {
 	GinkgoHelper()
 
@@ -40,8 +39,7 @@ func incidentsClient(config *rest.Config) client.WithWatch {
 	return c
 }
 
-// newIncident returns the Incident of the node, with an open failure and the UID of the Node, as the incident service
-// writes it.
+// newIncident returns the Incident of the node with an open failure and a Node UID, as the incident service writes it.
 func newIncident(name string) *v1alpha1.Incident {
 	return &v1alpha1.Incident{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
@@ -123,7 +121,6 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 				HaveField("Verbs", ConsistOf("get", "patch", "update")))))
 	})
 
-	// In the CRD mode, the Incidents and the IncidentReports are custom resources of the kube-apiserver.
 	It("serves no API group in the CRD mode", func(ctx SpecContext) {
 		crdMode, err := apiservertesting.StartTestServer(ctx, serverKubeconfig, certDir, apiservertesting.Options{})
 		Expect(err).NotTo(HaveOccurred())
@@ -196,8 +193,6 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 				And(HaveField("Manager", "drainer"), HaveField("Subresource", "status"))))
 			Expect(stored.Generation).To(BeEquivalentTo(1), "a write of the status keeps the generation")
 
-			// The conditions are a list map by type, so an apply with no section removes only the fields of its field
-			// manager.
 			released := v1alpha1.StageCondition(stored, v1alpha1.ConditionQuarantined,
 				metav1.ConditionFalse, v1alpha1.ReasonUnquarantined, "Released")
 			applyStatus(ctx, c, stored, "quarantine",
@@ -238,7 +233,6 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 		Expect(incident.Generation).To(BeEquivalentTo(2))
 	})
 
-	// The CRD has the format date-time for the time of an entry. The apiserver decodes it as a metav1.Time.
 	It("keeps the lastTransitionTime of each entry, and refuses a time that is not RFC 3339, as the CRD does",
 		func(ctx SpecContext) {
 			c := incidentsClient(incidentsAdmin)
@@ -306,8 +300,6 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 		Expect(event.Object).To(HaveField("ObjectMeta.Name", "watch"))
 	})
 
-	// The cache serves this list from its snapshot. The storage reads an earlier revision only at a recorded time of
-	// its state. Else a list at an earlier revision that the cache does not hold gets 410 Expired.
 	It("serves a list at an exact earlier resourceVersion from the snapshot of the watch cache", func(ctx SpecContext) {
 		c := incidentsClient(incidentsAdmin)
 		incident := createIncident(ctx, c, "snapshot")
@@ -325,7 +317,6 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 			HaveField("ObjectMeta.Labels", BeEmpty()))))
 	})
 
-	// Server-side apply and kubectl explain find the model of a kind by its extension x-kubernetes-group-version-kind.
 	It("serves the OpenAPI v3 model of an Incident: the kind of its group, and the conditions as a list map by type",
 		func(ctx SpecContext) {
 			code, body := get(ctx, incidentsAdmin, "/openapi/v3/"+strings.TrimPrefix(groupVersionPath, "/"),
@@ -377,9 +368,7 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 	})
 })
 
-// bindReader binds a ClusterRole that reads the incidents of the API group to the user, and waits until the API server
-// of envtest allows it. Thus the apiserver keeps no earlier refusal of the user. It deletes the objects at the end of
-// the spec.
+// bindReader binds a ClusterRole that reads the incidents of group to user, and waits until envtest allows it.
 func bindReader(ctx context.Context, user, group string) {
 	GinkgoHelper()
 

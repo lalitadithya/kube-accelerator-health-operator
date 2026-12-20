@@ -13,8 +13,7 @@ import (
 	"k8s.io/klog/v2"
 )
 
-// applyFormat applies the logging configuration with the format, as the commands do, and writes the logs into out.
-// The configuration goes back to the default after the spec.
+// applyFormat applies the logging configuration with the format and the output out, until the end of the spec.
 func applyFormat(format string, out *bytes.Buffer) {
 	GinkgoHelper()
 
@@ -72,7 +71,6 @@ var _ = Describe("The JSON log format", func() {
 		Expect(lines[0]).To(HaveKeyWithValue("msg", "A line of klog"))
 		Expect(lines[1]).To(HaveKeyWithValue("name", "worker-1"))
 
-		// The JSON logger adds the values, so the start line does not add them again.
 		Expect(Unlogged()).To(BeEmpty())
 	})
 

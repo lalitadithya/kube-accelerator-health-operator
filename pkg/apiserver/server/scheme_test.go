@@ -28,8 +28,6 @@ var _ = Describe("The scheme of the apiserver", func() {
 	})
 
 	// Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apiserver/scheme_test.go: TestRoundTripTypes
-	// The round trip of apimachinery needs a *testing.T, so the spec does its JSON steps: internal, v1alpha1, JSON,
-	// v1alpha1, internal. A random object fills every field, so a field that a conversion drops fails the spec.
 	DescribeTable("keeps every field of a random object through v1alpha1 and JSON",
 		func(kind string) {
 			filler := fuzzer.FuzzerFor(metafuzzer.Funcs, rand.NewSource(GinkgoRandomSeed()), Codecs)
@@ -61,14 +59,11 @@ var _ = Describe("The scheme of the apiserver", func() {
 				Expect(apiequality.Semantic.DeepEqual(original, decoded)).To(BeTrue(),
 					"the round trip changed the object:\n%s", string(data))
 
-				// A deep copy shares no data with the original: a change of the copy keeps the decoded object equal.
 				fuzzer.ValueFuzz(object)
 				Expect(apiequality.Semantic.DeepEqual(original, decoded)).To(BeTrue(),
 					"a change of the deep copy changed the original")
 			}
 		},
-		// The internal version and v1alpha1 of each kind are one Go type. A report uses the type of v1alpha1, and an
-		// Incident uses the type of the CRD.
 		Entry("IncidentReport", "IncidentReport"),
 		Entry("IncidentReportList", "IncidentReportList"),
 		Entry("Incident", "Incident"),

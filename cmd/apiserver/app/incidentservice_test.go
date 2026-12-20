@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"net/http"
+	"reflect"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -27,8 +29,7 @@ import (
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 )
 
-// reporterAccount is the service account in the namespace default that the whole apiservers of the specs allowlist:
-// a privileged caller, which may report for each node.
+// reporterAccount is the privileged service account, in the namespace default, of the whole apiservers of the specs.
 const reporterAccount = "incident-reporter"
 
 // bearer is the token of a caller, as gRPC credentials of each call. The gRPC API needs TLS for them.
@@ -44,8 +45,7 @@ func (bearer) RequireTransportSecurity() bool {
 	return true
 }
 
-// accountToken returns a token of the service account in the namespace default for the audience, from the
-// TokenRequest API. It creates the account when it does not exist. The token is bound to no pod, so it names no node.
+// accountToken returns a token of the account in the namespace default for the audience, with no pod and no node.
 func accountToken(ctx context.Context, account, audience string) bearer {
 	GinkgoHelper()
 
@@ -60,10 +60,7 @@ func accountToken(ctx context.Context, account, audience string) bearer {
 	return bearer(request.Status.Token)
 }
 
-// reporterToken returns a token of the service account in the namespace default for the audience of the apiserver.
-// The token is bound to a pod of the account on a new Node, as a privileged caller needs: the kube-apiserver puts the
-// pod and the node in the token. It creates the account when it does not exist, and deletes the pod and the Node at the
-// end of the container.
+// reporterToken returns a token of the account for the audience of the apiserver, with its pod on a new Node.
 func reporterToken(ctx context.Context, account string) bearer {
 	GinkgoHelper()
 
@@ -95,6 +92,7 @@ func reporterToken(ctx context.Context, account string) bearer {
 
 // fullServer is a whole apiserver with the history on, as its command runs it, with a client of its gRPC API.
 type fullServer struct {
+	// server is the whole apiserver.
 	server *apiservertesting.TestServer
 	// incidents reports incidents to its gRPC API, over TLS with the certificate of the apiserver.
 	incidents incidentv1.IncidentServiceV1Client
@@ -102,9 +100,7 @@ type fullServer struct {
 	reporter bearer
 }
 
-// startFullServer starts a whole apiserver with the history on, the options and the flags, and stops it at the end of
-// the container. The apiserver allowlists reporterAccount. Its rate limits are off: a container that tests a limit
-// turns it on with a flag.
+// startFullServer starts a whole apiserver with the history on, the options and the flags, until the container ends.
 func startFullServer(ctx context.Context, options apiservertesting.Options, flags ...string) *fullServer {
 	GinkgoHelper()
 
@@ -174,8 +170,7 @@ func (s *fullServer) reportAs(ctx context.Context, token bearer, incidents ...*i
 	return err
 }
 
-// expectWritten checks the Incident and the IncidentReport of the failure that c reads. The Incident has the UID of
-// the Node and the field manager of the service. The report has the name and the hash that the service gives.
+// expectWritten checks the Incident of the node and a report of the failure that c reads.
 func expectWritten(ctx context.Context, c client.Client, node *corev1.Node, failure *incidentv1.Incident) {
 	GinkgoHelper()
 
@@ -185,24 +180,49 @@ func expectWritten(ctx context.Context, c client.Client, node *corev1.Node, fail
 	Expect(incident.Spec.Incidents).To(ConsistOf(HaveField("Type", v1alpha1.IncidentTypeNodeFailed)))
 	Expect(incident.ManagedFields).To(ContainElement(HaveField("Manager", incidentservice.FieldManager)))
 
-	want, err := convert.IncidentReport(failure)
-	Expect(err).NotTo(HaveOccurred())
-	Expect(want.Name).To(HaveLen(12))
-
-	report := &v1alpha1.IncidentReport{}
-	Expect(c.Get(ctx, client.ObjectKey{Name: want.Name}, report)).To(Succeed())
-	Expect(report.Spec).To(BeComparableTo(want.Spec))
-	Expect(report.Annotations).To(HaveKeyWithValue(v1alpha1.HashAnnotation, want.Annotations[v1alpha1.HashAnnotation]))
-	Expect(report.ManagedFields).To(ContainElement(HaveField("Manager", incidentservice.FieldManager)))
+	Expect(reportsOf(ctx, c, failure)).To(ContainElement(And(HaveField("Name", MatchRegexp(uuidName)),
+		HaveField("ManagedFields", ContainElement(HaveField("Manager", incidentservice.FieldManager))))))
 }
 
-// The specs of the incident service in the CRD mode. The apiserver runs as its command runs it. Its gRPC server writes
-// the Incidents and then the IncidentReports to the API server of envtest. It has the rights that the chart gives to
-// the apiserver.
+// specJSON returns the JSON value of a report spec, which a comparison reads with no order of the keys.
+func specJSON(spec *v1alpha1.IncidentReportSpec) any {
+	GinkgoHelper()
+
+	data, err := json.Marshal(spec)
+	Expect(err).NotTo(HaveOccurred())
+
+	var value any
+	Expect(json.Unmarshal(data, &value)).To(Succeed())
+
+	return value
+}
+
+// reportsOf returns the IncidentReports that c reads with the spec of the report of the incident.
+func reportsOf(ctx context.Context, c client.Client, incident *incidentv1.Incident) []v1alpha1.IncidentReport {
+	GinkgoHelper()
+
+	spec, err := convert.IncidentReportSpec(incident)
+	Expect(err).NotTo(HaveOccurred())
+
+	want := specJSON(&spec)
+	list := &v1alpha1.IncidentReportList{}
+	Expect(c.List(ctx, list)).To(Succeed())
+
+	var reports []v1alpha1.IncidentReport
+
+	for i := range list.Items {
+		if reflect.DeepEqual(specJSON(&list.Items[i].Spec), want) {
+			reports = append(reports, list.Items[i])
+		}
+	}
+
+	return reports
+}
+
+// The incident service in the CRD mode, which writes the Incidents and then the IncidentReports to envtest.
 var _ = Describe("The apiserver with its incident service in the CRD mode", Ordered, func() {
 	var (
-		full *fullServer
-		// admin is the client configuration of the apiserver for a user in system:masters.
+		full  *fullServer
 		admin *rest.Config
 	)
 
@@ -232,7 +252,6 @@ var _ = Describe("The apiserver with its incident service in the CRD mode", Orde
 		}).Should(ContainSubstring("[+]grpc ok"))
 	})
 
-	// The shutdown stops the gRPC server first, and the API last. A clean shutdown returns no error.
 	It("stops its gRPC server and its API at a clean shutdown", func(ctx SpecContext) {
 		Expect(full.server.Stop()).To(Succeed())
 
@@ -244,14 +263,10 @@ var _ = Describe("The apiserver with its incident service in the CRD mode", Orde
 	})
 })
 
-// The specs of the incident service in the MongoDB mode. The service writes the Incidents and the IncidentReports
-// with the loopback client of the apiserver. The user of the apiserver has no right in the group of the apiserver, as
-// in the chart: the loopback user has every right in its own server.
+// The incident service in the MongoDB mode, which writes with the loopback client of the apiserver.
 var _ = Describe("The apiserver with its incident service in the MongoDB mode", Ordered, func() {
 	var (
-		full *fullServer
-		// admin is the client configuration of the apiserver for a user in system:masters. served reads the Incidents
-		// and the IncidentReports of the apiserver as that user.
+		full   *fullServer
 		admin  *rest.Config
 		served client.Client
 	)
@@ -275,25 +290,25 @@ var _ = Describe("The apiserver with its incident service in the MongoDB mode", 
 			Expect(full.report(ctx, failure)).To(Succeed())
 			expectWritten(ctx, served, node, failure)
 
-			// The custom resources do not get the Incident.
 			Expect(apierrors.IsNotFound(env.Client.Get(ctx, client.ObjectKey{Name: node.Name},
 				&v1alpha1.Incident{}))).To(BeTrue())
 		})
 
-	It("creates no report for a resend that does not change the Incident", func(ctx SpecContext) {
+	It("creates a new report for a resend that does not change the Incident", func(ctx SpecContext) {
 		node := newNode(ctx)
 		failure := nodeFailure(node.Name)
 		Expect(full.report(ctx, failure)).To(Succeed())
 
-		before := &v1alpha1.IncidentReportList{}
-		Expect(served.List(ctx, before)).To(Succeed())
+		written := &v1alpha1.Incident{}
+		Expect(served.Get(ctx, client.ObjectKey{Name: node.Name}, written)).To(Succeed())
+		before := reportsOf(ctx, served, failure)
 
 		Expect(full.report(ctx, failure)).To(Succeed())
 
-		after := &v1alpha1.IncidentReportList{}
-		Expect(served.List(ctx, after)).To(Succeed())
-		Expect(after.ResourceVersion).To(Equal(before.ResourceVersion))
-		Expect(after.Items).To(HaveLen(len(before.Items)))
+		again := &v1alpha1.Incident{}
+		Expect(served.Get(ctx, client.ObjectKey{Name: node.Name}, again)).To(Succeed())
+		Expect(again.ResourceVersion).To(Equal(written.ResourceVersion))
+		Expect(reportsOf(ctx, served, failure)).To(HaveLen(len(before) + 1))
 	})
 
 	It("adds the readiness of the gRPC server and of the storage to /readyz", func(ctx SpecContext) {

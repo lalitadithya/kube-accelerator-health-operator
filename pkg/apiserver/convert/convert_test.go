@@ -22,9 +22,11 @@ import (
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 )
 
-// The JSON forms of two measurements: an Int64Value of 48, and of 79. The JSON of an int64 is a string.
+// The JSON forms of two Int64Value measurements: the JSON of an int64 is a string.
 const (
+	// xid48 is the JSON form of an Int64Value of 48.
 	xid48 = `{"@type":"type.googleapis.com/google.protobuf.Int64Value","value":"48"}`
+	// xid79 is the JSON form of an Int64Value of 79.
 	xid79 = `{"@type":"type.googleapis.com/google.protobuf.Int64Value","value":"79"}`
 )
 
@@ -41,8 +43,7 @@ func measurement(message proto.Message) *anypb.Any {
 	return value
 }
 
-// fullIncident returns an incident with each field set: a double bit ECC error of a GPU, as a GPU health monitor
-// reports it.
+// fullIncident returns an incident with each field set: a double bit ECC error of a GPU from a GPU health monitor.
 func fullIncident() *incidentv1.Incident {
 	return &incidentv1.Incident{
 		Impact: &incidentv1.Impact{Scope: incidentv1.ScopeType_DEVICE, ComponentKind: "GPU",
@@ -83,7 +84,6 @@ var _ = Describe("The conversion of an incident to the spec of an IncidentReport
 		}))
 	})
 
-	// proto3 sends no value for 0, so an incident with no field set is a CRITICAL fault of a DEVICE.
 	It("converts an incident with no field set to the zero values of the enums, and no other field", func() {
 		spec, err := IncidentReportSpec(&incidentv1.Incident{})
 		Expect(err).NotTo(HaveOccurred())
@@ -113,7 +113,6 @@ var _ = Describe("The conversion of an incident to the spec of an IncidentReport
 			v1alpha1.ReportImpact{Scope: v1alpha1.ScopeNone}),
 	)
 
-	// The validation of the apiserver refuses a number that the API does not name.
 	DescribeTable("keeps the name of the status in the gRPC API",
 		func(status incidentv1.IncidentStatus, expected v1alpha1.ReportStatus) {
 			spec, err := IncidentReportSpec(&incidentv1.Incident{Status: status})
@@ -127,7 +126,6 @@ var _ = Describe("The conversion of an incident to the spec of an IncidentReport
 		Entry("a number that the API does not name", incidentv1.IncidentStatus(7), v1alpha1.ReportStatus("7")),
 	)
 
-	// protojson adds random whitespace after some commas. The conversion removes it.
 	DescribeTable("converts a measurement to the JSON form of its google.protobuf.Any, with no whitespace",
 		func(message proto.Message, expected string) {
 			spec, err := IncidentReportSpec(&incidentv1.Incident{
@@ -177,15 +175,11 @@ var _ = Describe("The conversion of an incident to the spec of an IncidentReport
 		}, "start_timestamp_utc"),
 	)
 
-	// The incident service sends the report as JSON. The server of the apiserver decodes it, sets the annotation of the
-	// hash again, and its validation compares the name with the hash. The JSON keeps the start time to its second.
-	It("gives the report a name of 12 characters that the apiserver accepts after the JSON of a request", func() {
-		incident := fullIncident()
-		incident.StartTimestampUtc = timestamppb.New(start.Add(250 * time.Millisecond))
-
-		report, err := IncidentReport(incident)
+	It("gives the report a UUID name that the apiserver accepts after the JSON of a request", func() {
+		report, err := IncidentReport(fullIncident())
 		Expect(err).NotTo(HaveOccurred())
-		Expect(report.Name).To(HaveLen(12))
+		Expect(report.Name).To(MatchRegexp(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`))
+		Expect(report.Annotations).To(BeEmpty())
 
 		body, err := runtime.Encode(server.Codecs.LegacyCodec(v1alpha1.APIGroupVersion), report)
 		Expect(err).NotTo(HaveOccurred())
@@ -195,9 +189,19 @@ var _ = Describe("The conversion of an incident to the spec of an IncidentReport
 
 		received, ok := decoded.(*v1alpha1.IncidentReport)
 		Expect(ok).To(BeTrue())
-		Expect(received.SetHashName()).To(Succeed())
-		Expect(received.Annotations).To(Equal(report.Annotations))
+		Expect(received.Name).To(Equal(report.Name))
 		Expect(validation.ValidateIncidentReport(received)).To(BeEmpty())
+	})
+
+	It("gives each report of the same incident a new name", func() {
+		first, err := IncidentReport(fullIncident())
+		Expect(err).NotTo(HaveOccurred())
+
+		second, err := IncidentReport(fullIncident())
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(second.Spec).To(Equal(first.Spec))
+		Expect(second.Name).NotTo(Equal(first.Name))
 	})
 
 	It("gives no report for an incident that the validation of the apiserver refuses", func() {
@@ -207,37 +211,4 @@ var _ = Describe("The conversion of an incident to the spec of an IncidentReport
 		_, err := IncidentReport(incident)
 		Expect(err).To(MatchError(ContainSubstring("spec.agent")))
 	})
-
-	// Step 5 of the README shows these names. The incidents are the incidents of its demo, with the agent and the
-	// impact of a node fault that the health check client sets. When a spec of this table fails, update the README.
-	DescribeTable("gives the reports of the demo of the README the names that the README shows",
-		func(impact *incidentv1.Impact, reason string, status incidentv1.IncidentStatus,
-			ladder []*incidentv1.RecoveryStep, name string) {
-			spec, err := IncidentReportSpec(&incidentv1.Incident{Impact: impact, Agent: "health-check-client",
-				Reason: reason, Status: status, RecoveryLadder: ladder})
-			Expect(err).NotTo(HaveOccurred())
-
-			hash, err := v1alpha1.Hash(&spec)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(hash[:v1alpha1.NameLength]).To(Equal(name))
-		},
-		Entry("the failure of the node", demoNode, "DeviceFellOffBus", incidentv1.IncidentStatus_CRITICAL,
-			[]*incidentv1.RecoveryStep{{Scope: incidentv1.ScopeType_NODE, SuggestedAction: "REBOOT"}}, "98cdf3073ed8"),
-		Entry("the end of the failure of the node", demoNode, "DeviceFellOffBus",
-			incidentv1.IncidentStatus_RESOLVED, nil, "9548a1e400c1"),
-		Entry("the failure of the GPU", demoGPU, "GpuDoubleBitEccError", incidentv1.IncidentStatus_CRITICAL,
-			[]*incidentv1.RecoveryStep{{Scope: incidentv1.ScopeType_DEVICE, SuggestedAction: "COMPONENT_RESET"}},
-			"25bce2221279"),
-		Entry("the end of the failure of the GPU", demoGPU, "GpuDoubleBitEccError",
-			incidentv1.IncidentStatus_RESOLVED, nil, "9eda2962d03a"),
-	)
 })
-
-// The impacts of the demo of the README: the fault of a node, and the fault of the GPU that the README shows.
-var (
-	demoNode = &incidentv1.Impact{Scope: incidentv1.ScopeType_NODE, ComponentKind: "node",
-		Identifier: &incidentv1.Impact_Name{Name: "accelerator-health-worker"}, Node: "accelerator-health-worker"}
-	demoGPU = &incidentv1.Impact{Scope: incidentv1.ScopeType_DEVICE, ComponentKind: "GPU",
-		Identifier: &incidentv1.Impact_Id{Id: "gpu-04bf42ba-2fb4-6e4b-0211-29fef69f8b71"},
-		Node:       "accelerator-health-worker2"}
-)

@@ -1,8 +1,3 @@
-// Package controller implements the remediation stage. After the drain stage drained the node of an Incident, the stage
-// creates a RemediationRequest that a remediation plugin performs. The remediation sections of the PipelinePolicies
-// decide it. It records the remediation in the status of the Incident. It only remediates: the revalidation stage
-// validates the node after the failures are resolved. It ports fault-remediation of NVSentinel in Kubernetes mode, for
-// the first step of the recovery ladder.
 package controller
 
 import (
@@ -31,20 +26,18 @@ type Reconciler struct {
 	// client reads the Incidents from the cache of the manager, and writes the status of the stage.
 	client client.Client
 	// writes holds the replies of the last writes of the stage, for a cache that lags them.
-	writes   *stage.LastWrites
+	writes *stage.LastWrites
+	// policies holds the PipelinePolicies that the controller reads when it starts.
 	policies *pipelinepolicy.Policies
-	// parameters are the parameters of the remediation section of each rule, by the name of the rule. The
-	// RemediationRequest of a recorded decision gets them.
+	// parameters holds the parameters of the remediation section of each rule, by the name of the rule.
 	parameters map[string]map[string]string
-	requests   *requests.Client
-	// nodes reads the Nodes from the API server. The controller keeps no Node cache, as fault-remediation does: it
-	// reads a Node only when a pass needs one.
+	// requests creates the RemediationRequests and reads their state.
+	requests *requests.Client
+	// nodes reads the Nodes from the API server.
 	nodes client.Reader
 }
 
-// NewReconciler returns the Reconciler of the remediation stage. It reads the Incidents with c, the client of the
-// manager, and writes them with c. It decides with the remediation sections of policies. nodes must read the Nodes from
-// the API server.
+// NewReconciler returns the Reconciler of the remediation stage, with the parameters of each rule of policies.
 // NVSentinel: fault-remediation/pkg/reconciler/reconciler.go: NewFaultRemediationReconciler
 func NewReconciler(c client.Client, policies *pipelinepolicy.Policies, requests *requests.Client,
 	nodes client.Reader) *Reconciler {
@@ -57,9 +50,7 @@ func NewReconciler(c client.Client, policies *pipelinepolicy.Policies, requests 
 		parameters: parameters, requests: requests, nodes: nodes}
 }
 
-// SetupWithManager registers the controller with mgr. Each change of an Incident queues the Incident, so each write of
-// the status queues the next pass. A change of a RemediationRequest queues the Incident that controls it. So a request
-// in progress needs no poll, unlike the maintenance CRs of fault-remediation.
+// SetupWithManager registers the controller with mgr, with a watch of the Incidents and of their RemediationRequests.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.WatchNodeStore
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
@@ -84,29 +75,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	incident = r.writes.Latest(incident)
 
-	// Step 1: check the preconditions.
 	proceed, err := r.checkPreconditions(ctx, incident)
 	if err != nil || !proceed {
 		return reconcile.Result{}, err
 	}
 
-	// Step 2: make the decision.
 	decision, err := r.decide(ctx, incident)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
 
-	// Step 3: persist the decision when it changed. The write ends the pass, and its event queues the next pass. A
-	// decision that cannot go on ends the pass with its failure, also with no write.
 	if decisionChanged(incident, decision) || decision.failure != nil {
 		return reconcile.Result{}, r.persistDecision(ctx, incident, decision)
 	}
 
-	// Step 4: execute the decision as it is. A step that fails returns no condition.
 	condition, requeueAfter, err := r.execute(ctx, incident, decision)
 
-	// Step 5: persist the condition when it changed, or when it has an older generation. The pass then returns the
-	// error of step 4, and the rate limiter runs it again.
 	if stage.ConditionChanged(incident, condition) {
 		if err := r.persistCondition(ctx, incident, condition); err != nil {
 			return reconcile.Result{}, err
@@ -116,15 +100,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	return reconcile.Result{RequeueAfter: requeueAfter}, err
 }
 
-// decisionChanged reports whether step 3 records the decision: its remediation section differs from the recorded one,
-// or its condition changed. A function of its own keeps Reconcile under the complexity limit of the linter.
+// decisionChanged reports whether the remediation section or the condition of d differs from the record.
 func decisionChanged(incident *v1alpha1.Incident, d decision) bool {
 	return !equality.Semantic.DeepEqual(d.remediation, incident.Status.Remediation) ||
 		stage.ConditionChanged(incident, d.condition)
 }
 
-// persistDecision is step 3. It records the remediation section of the decision with the condition of the decision,
-// when either changed. Then it returns the failure of a decision that cannot go on, so the pass fails.
+// persistDecision is step 3: it records d when it changed, and then returns the failure of d.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.recordRemediation
 func (r *Reconciler) persistDecision(ctx context.Context, incident *v1alpha1.Incident, d decision) error {
 	if decisionChanged(incident, d) {
@@ -136,7 +118,7 @@ func (r *Reconciler) persistDecision(ctx context.Context, incident *v1alpha1.Inc
 	return d.failure
 }
 
-// persistCondition is step 5. It records the condition with the recorded remediation section.
+// persistCondition is step 5: it records the condition with the recorded remediation section.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.recordRemediation
 func (r *Reconciler) persistCondition(ctx context.Context, incident *v1alpha1.Incident,
 	condition metav1.Condition) error {

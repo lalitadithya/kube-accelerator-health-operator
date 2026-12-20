@@ -10,6 +10,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
+// TestRequests runs the specs of the RemediationRequests of the remediation stage.
 func TestRequests(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Remediation Requests Suite")

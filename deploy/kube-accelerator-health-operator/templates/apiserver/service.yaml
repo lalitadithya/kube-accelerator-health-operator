@@ -1,6 +1,4 @@
-# The address of the apiserver in the cluster. The APIService sends the
-# requests of the API group of the apiserver to apiserver.<namespace>.svc:443.
-# The knowledge plugins report incidents to the gRPC port.
+# The Service of the apiserver: the API on the port 443, and the incident gRPC API on the gRPC port.
 apiVersion: v1
 kind: Service
 metadata:

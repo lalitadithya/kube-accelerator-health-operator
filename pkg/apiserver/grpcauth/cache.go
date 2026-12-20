@@ -9,29 +9,23 @@ import (
 )
 
 const (
-	// cacheMaxEntries is the default number of the verdicts of the cache. Each verdict is the token of one caller.
-	// The limit stops a caller with many tokens from a growth of the cache with no end. A large cluster sets a larger
-	// size with WithCacheSize.
+	// cacheMaxEntries is the default number of the verdicts of the cache, so that its memory has a limit.
 	// NVSentinel: commons/pkg/grpcauth/cache.go: cacheMaxEntries
 	cacheMaxEntries = 4096
 
-	// cacheTTL is the time that the cache keeps a verdict, for each caller. Only a TokenReview finds that the pod of a
-	// token is gone. Thus the TTL is the time in which the token of a deleted pod still works. The token can be valid
-	// for an hour, so the cache does not use its expiry. The TTL is the default of the cache of the webhook
-	// authenticator of the kube-apiserver.
+	// cacheTTL is the time that the cache keeps a verdict, as in the webhook authenticator of the kube-apiserver.
 	// NVSentinel: commons/pkg/grpcauth/cache.go: cacheTTL
 	cacheTTL = 2 * time.Minute
 )
 
-// verdictCache keeps the successful verdicts by the hash of their token. The requests of one caller then cost one
-// TokenReview in cacheTTL, and not one each. It keeps no refusal: a refused token gets a TokenReview each time.
+// verdictCache keeps the accepted verdicts by the hash of their token, and no refusal.
 // NVSentinel: commons/pkg/grpcauth/cache.go: verdictCache
 type verdictCache struct {
+	// entries are the identities of the accepted tokens, each with its expiry.
 	entries *cache.LRUExpireCache
 }
 
-// newVerdictCache returns a cache of at most maxEntries verdicts. The NVSentinel cache uses the LRU of
-// hashicorp/golang-lru with an expiry in each entry. The LRU of apimachinery keeps the expiry itself.
+// newVerdictCache returns a cache of at most maxEntries verdicts, with the LRU cache of apimachinery.
 // NVSentinel: commons/pkg/grpcauth/cache.go: newVerdictCache
 func newVerdictCache(maxEntries int, c clock.PassiveClock) *verdictCache {
 	return &verdictCache{entries: cache.NewLRUExpireCacheWithClock(maxEntries, c)}

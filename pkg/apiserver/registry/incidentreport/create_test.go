@@ -17,8 +17,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// requestContext returns the context of a request of the server for a cluster-scoped resource: the namespace of the
-// request is empty.
+// requestContext returns the context of a request for a cluster-scoped resource: its namespace is empty.
 func requestContext() context.Context {
 	return genericapirequest.WithNamespace(genericapirequest.NewContext(), metav1.NamespaceNone)
 }
@@ -28,15 +27,11 @@ func newReport(node string) *v1alpha1.IncidentReport {
 	return &v1alpha1.IncidentReport{Spec: nodeFailure("", node, 0).Spec}
 }
 
-// hashOf returns the hash of the spec of report.
-func hashOf(report *v1alpha1.IncidentReport) string {
-	GinkgoHelper()
+// uuidName matches the name that the apiserver gives to a report: a UUID in lowercase.
+const uuidName = `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`
 
-	hash, err := v1alpha1.Hash(&report.Spec)
-	Expect(err).NotTo(HaveOccurred())
-
-	return hash
-}
+// storedName is a UUID name that a request of a spec sets.
+const storedName = "3f6c2a9e-8b1d-4e7f-a052-9c4d1e6b7a38"
 
 // create creates report in storage with the options, and returns the report that the storage returns.
 func create(storage *REST, report *v1alpha1.IncidentReport, opts *metav1.CreateOptions) (*v1alpha1.IncidentReport,
@@ -60,18 +55,15 @@ func expectNoReport(storage *REST) {
 }
 
 var _ = Describe("A create of an IncidentReport", func() {
-	It("names the report with the first 12 characters of the hash of its spec, and sets its metadata", func() {
+	It("names a report that has no name with a UUID, and sets its metadata", func() {
 		storage := newStorage()
 
 		created, err := create(storage, newReport("node-1"), &metav1.CreateOptions{})
 		Expect(err).NotTo(HaveOccurred())
 
-		hash := hashOf(created)
-		Expect(created.Name).To(HaveLen(12))
-		Expect(created.Name).To(Equal(hash[:v1alpha1.NameLength]))
-		Expect(created.Annotations).To(HaveKeyWithValue(v1alpha1.HashAnnotation, hash))
+		Expect(created.Name).To(MatchRegexp(uuidName))
+		Expect(created.Annotations).To(BeEmpty())
 		Expect(created.UID).NotTo(BeEmpty())
-		// The storage keeps JSON, so a time comes back in the local time zone.
 		Expect(created.CreationTimestamp.Time).To(BeTemporally("==", now))
 		Expect(created.ResourceVersion).To(Equal("2"))
 
@@ -80,24 +72,23 @@ var _ = Describe("A create of an IncidentReport", func() {
 		Expect(got).To(Equal(created))
 	})
 
-	It("accepts a report with the name of its hash", func() {
+	It("accepts a report with a UUID name", func() {
 		report := newReport("node-1")
-		report.Name = hashOf(report)[:v1alpha1.NameLength]
+		report.Name = storedName
 
 		created, err := create(newStorage(), report, &metav1.CreateOptions{})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(created.Name).To(Equal(report.Name))
+		Expect(created.Name).To(Equal(storedName))
 	})
 
-	It("refuses a report with another name, tells the name of the hash, and writes nothing", func() {
+	It("refuses a report with a name that is not a UUID, and writes nothing", func() {
 		storage := newStorage()
 		report := newReport("node-1")
 		report.Name = "report-1"
-		want := hashOf(report)[:v1alpha1.NameLength]
 
 		_, err := create(storage, report, &metav1.CreateOptions{})
 		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
-		Expect(err).To(MatchError(ContainSubstring(`metadata.name: Invalid value: "report-1": must be ` + want)))
+		Expect(err).To(MatchError(ContainSubstring(`metadata.name: Invalid value: "report-1": must be a UUID`)))
 		expectNoReport(storage)
 	})
 
@@ -130,60 +121,49 @@ var _ = Describe("A create of an IncidentReport", func() {
 		expectNoReport(storage)
 	})
 
-	It("writes nothing for a resend with the same startTime: the reply is AlreadyExists", func() {
+	It("gives a resend of a report a new name: the storage keeps both reports", func() {
 		storage := newStorage()
-		first := newReport("node-1")
-		first.Spec.StartTime = &metav1.Time{Time: now.Add(-time.Hour)}
 
-		created, err := create(storage, first, &metav1.CreateOptions{})
+		first, err := create(storage, newReport("node-1"), &metav1.CreateOptions{})
 		Expect(err).NotTo(HaveOccurred())
 
-		resend := newReport("node-1")
-		resend.Spec.StartTime = &metav1.Time{Time: now.Add(-time.Hour)}
-
-		_, err = create(storage, resend, &metav1.CreateOptions{})
-		Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "%v", err)
+		resend, err := create(storage, newReport("node-1"), &metav1.CreateOptions{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(resend.Name).NotTo(Equal(first.Name))
+		Expect(resend.Spec).To(Equal(first.Spec))
 
 		list, err := storage.List(requestContext(), nil)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(list).To(HaveField("ResourceVersion", "2"), "the revision moved")
-		Expect(list).To(HaveField("Items", ConsistOf(HaveField("UID", created.UID))))
+		Expect(list).To(HaveField("Items", ConsistOf(HaveField("UID", first.UID), HaveField("UID", resend.UID))))
 	})
 
-	// A name has 12 hexadecimal characters, so the first collision is expected near 20 million reports. The spec
-	// stores a report under the name of another spec, with the annotation of its own hash, as a collision does.
-	It("refuses a report whose name collides with the name of a stored report: the reply is Conflict", func() {
-		first, second := newReport("node-1"), newReport("node-2")
-		Expect(first.SetHashName()).To(Succeed())
-		Expect(second.SetHashName()).To(Succeed())
+	It("refuses a report with the name of a stored report: the reply is AlreadyExists, and it writes nothing",
+		func() {
+			stored := nodeFailure(storedName, "node-1", time.Hour)
+			storage := newStorage(stored)
 
-		stored := first.DeepCopy()
-		stored.Name = second.Name
-		storage := newStorage(stored)
+			report := newReport("node-2")
+			report.Name = storedName
 
-		_, err := create(storage, newReport("node-2"), &metav1.CreateOptions{})
-		Expect(apierrors.IsConflict(err)).To(BeTrue(), "%v", err)
-		Expect(err).To(MatchError(And(ContainSubstring(second.Name), ContainSubstring(hashOf(first)),
-			ContainSubstring(hashOf(second)))))
+			_, err := create(storage, report, &metav1.CreateOptions{})
+			Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "%v", err)
 
-		list, err := storage.List(requestContext(), nil)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(list).To(HaveField("ResourceVersion", "2"), "the revision moved")
-		Expect(list).To(HaveField("Items", ConsistOf(HaveField("Spec", first.Spec))))
-	})
+			list, err := storage.List(requestContext(), nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(list).To(HaveField("ResourceVersion", "2"), "the revision moved")
+			Expect(list).To(HaveField("Items", ConsistOf(HaveField("Spec", stored.Spec))))
+		})
 
 	It("writes nothing for a dry run, and returns the report with its name", func() {
 		storage := newStorage()
 
 		created, err := create(storage, newReport("node-1"), &metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(created.Name).To(HaveLen(12))
+		Expect(created.Name).To(MatchRegexp(uuidName))
 		Expect(created.ResourceVersion).To(BeEmpty())
 		expectNoReport(storage)
 	})
 
-	// The apiserver has no admission. A later version can turn it on: its validation runs after the checks of the
-	// storage, as in the generic registry of k8s.io/apiserver.
 	It("returns the error of the admission, and writes nothing", func() {
 		storage := newStorage()
 		denied := apierrors.NewForbidden(internalversion.IncidentReportsResource, "", errors.New("denied by a policy"))

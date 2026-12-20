@@ -12,10 +12,6 @@ import (
 )
 
 var _ = Describe("The cache of the drainer", func() {
-	// The passes of the other specs read the Incidents through the same transform, so a read of a field that the
-	// transform drops fails them.
-	// The drainer reads the quarantine stage only through the condition Quarantined, so the cache drops the
-	// quarantine section, as the sections of the other stages.
 	It("keeps the spec, its own section and all the conditions, and drops the sections of the other stages", func() {
 		full := testenv.FullIncident()
 

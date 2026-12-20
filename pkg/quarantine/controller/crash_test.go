@@ -12,14 +12,9 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// The specs of a pass that stops between its two writes, or whose write fails. The two writes are the update of the
-// Node and the record in the Incident. A ValidatingAdmissionPolicy denies the write, so the pass ends there, as at a
-// crash. A new stage is the restart.
-
 var _ = Describe("A pass whose write fails", func() {
 	var nicTaint = corev1.Taint{Key: "nvidia.com/nic-fault", Value: "true", Effect: corev1.TaintEffectNoSchedule}
 
-	// quarantineWithXid quarantines a new node for a GpuXidError failure, and returns the stage and the failure.
 	quarantineWithXid := func(ctx context.Context, name string, rules ...v1alpha1.PipelineRule) (*quarantineStage,
 		v1alpha1.IncidentEntry) {
 		GinkgoHelper()
@@ -68,10 +63,6 @@ var _ = Describe("A pass whose write fails", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_crash_test.go: TestNodeStoreLoop_CrashAfterStartNodeUpdate_RecordsTheSessionOnce
-	// BUG: writeQuarantine updates the Node before it records the quarantine. After a stop between the two writes, the
-	// next pass finds the cordon and the taint with no record. It records them as PreExisting, so the release leaves
-	// them. fault-quarantine writes its annotations in the Node update itself. Needed: the record of the quarantine
-	// before, or with, its Node update.
 	PIt("lifts at the release the cordon and the taint of a quarantine whose Node update a stage made before it stopped",
 		func(ctx context.Context) {
 			name := uniqueName("crash-start-release")
@@ -97,8 +88,6 @@ var _ = Describe("A pass whose write fails", func() {
 		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestNewPlan_NodesAndViews_ChooseTheFirstStep1Rule/an uncordon of a start that a crash left unrecorded records the cancel
-	// fault-quarantine finds its entry in the annotation of the Node, and records the cancel. Here the open failure
-	// still needs the quarantine, so the next pass cordons the node again and records the quarantine.
 	It("cordons the node again when someone uncordons it after a stop between the Node update and the record",
 		func(ctx context.Context) {
 			name := uniqueName("crash-start-uncordon")
@@ -152,7 +141,7 @@ var _ = Describe("A pass whose write fails", func() {
 			createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", true))
 			allow := denyUpdates(ctx, node, "")
 
-			s.mustPass(ctx, name) // the finalizer comes first
+			s.mustPass(ctx, name)
 			expectFailedPass(ctx, s, name)
 			expectFailedPass(ctx, s, name)
 
@@ -216,10 +205,6 @@ var _ = Describe("A pass whose write fails", func() {
 		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_FaultOpensAgainWhileTheCacheLags_KeepsTheNodeCordoned
-	// BUG: releaseResolved decides from the Incident of the informers, and the record of the release has no
-	// resourceVersion. When the informers lag, the stage releases an Incident whose failure is open again. New pods
-	// can then go to the failed node. Needed: read the Incident from the API server before the Node update of the
-	// release.
 	PIt("keeps the node quarantined when its failure opens again before a release that reads a lagging Incident",
 		func(ctx context.Context) {
 			name := uniqueName("lagging-incident")
@@ -228,7 +213,6 @@ var _ = Describe("A pass whose write fails", func() {
 			s.recordNoValidation(ctx, name)
 			s.syncInformers(ctx)
 
-			// The pass gets the Incident from the informers before they deliver the failure that opens again.
 			lagging := getIncident(ctx, name)
 			setFailures(ctx, name, failure)
 			Expect(s.runPass(ctx, lagging)).To(Succeed())
@@ -237,10 +221,6 @@ var _ = Describe("A pass whose write fails", func() {
 		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreLoop_RefusedFault_DoesNotHoldBackOtherFaults/fault whose rule label an admission webhook refuses with 403
-	// BUG: writeQuarantine applies the cordon, the taint and the label of the rule that decides in one Node update.
-	// When the API server refuses one of them, each pass fails, and the node gets no quarantine. fault-quarantine
-	// applies the actions of each fault in its own update, so a refused action does not hold back the others. One rule
-	// decides each quarantine here. Needed: a fallback after a refusal (400, 403 or 422) that applies the other actions.
 	PIt("applies the cordon and the taint of the rule when the API server refuses its label",
 		func(ctx context.Context) {
 			const refusedLabel = "example.com/refused"

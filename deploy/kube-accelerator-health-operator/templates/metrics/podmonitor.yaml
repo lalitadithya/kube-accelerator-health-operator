@@ -1,13 +1,5 @@
 {{- if .Values.metrics.podMonitor.enabled }}
-# The scrapes of the pods of the release by a Prometheus of the Prometheus
-# Operator. An endpoint scrapes each pod that has a port with its name:
-#   - https: the apiserver. The CA of the ConfigMap apiserver-ca signs its
-#     certificate.
-#   - https-metrics: the controllers. Each has a self-signed certificate, so
-#     the scrape does not check it.
-#   - metrics: the pod device mapper of NVSentinel, over plain HTTP.
-# The token of the service account metrics-reader authenticates the scrapes
-# of the apiserver and of the controllers.
+# The scrapes of the apiserver (port https), the controller-manager (port https-metrics) and the mapper (port metrics).
 {{- $interval := .Values.metrics.podMonitor.interval }}
 apiVersion: monitoring.coreos.com/v1
 kind: PodMonitor

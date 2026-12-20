@@ -33,21 +33,21 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// The field managers of the other stages, as their controllers name them. The specs record the sections of these
-// stages as they do.
+// The field managers of the other stages, as their controllers name them.
 const (
-	drainStage        = "drainer"
+	// drainStage is the field manager of the drain stage.
+	drainStage = "drainer"
+	// revalidationStage is the field manager of the revalidation stage.
 	revalidationStage = "revalidation"
 )
 
+// nameCounter numbers the names of the objects of the specs.
 var nameCounter atomic.Int64
 
 // uniqueName returns a name for an object of one spec: the specs share the API server.
 func uniqueName(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, nameCounter.Add(1))
 }
-
-// The policies of the specs.
 
 // incidentMatch matches the failures for which every expression is true.
 func incidentMatch(expressions ...string) v1alpha1.Match {
@@ -64,6 +64,7 @@ func matchAll() v1alpha1.Match {
 	return incidentMatch("true")
 }
 
+// pipelinePolicy returns a PipelinePolicy with the name and the rules.
 func pipelinePolicy(name string, rules ...v1alpha1.PipelineRule) *v1alpha1.PipelinePolicy {
 	return &v1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
@@ -78,21 +79,23 @@ func sectionRule(name string, match v1alpha1.Match, section v1alpha1.QuarantineS
 	return v1alpha1.PipelineRule{Name: name, Match: match, Quarantine: &section}
 }
 
+// cordonRule returns a rule that cordons the node of a failure of match.
 func cordonRule(name string, match v1alpha1.Match) v1alpha1.PipelineRule {
 	return sectionRule(name, match, v1alpha1.QuarantineSection{Cordon: &v1alpha1.Cordon{}})
 }
 
+// taintRule returns a rule that taints the node of a failure of match.
 func taintRule(name string, match v1alpha1.Match, key, value string, effect corev1.TaintEffect) v1alpha1.PipelineRule {
 	return sectionRule(name, match,
 		v1alpha1.QuarantineSection{Taint: &corev1.Taint{Key: key, Value: value, Effect: effect}})
 }
 
+// labelRule returns a rule that labels the node of a failure of match.
 func labelRule(name string, match v1alpha1.Match, key, value string) v1alpha1.PipelineRule {
 	return sectionRule(name, match, v1alpha1.QuarantineSection{Label: &v1alpha1.QuarantineLabel{Key: key, Value: value}})
 }
 
-// optOutRule returns a rule whose quarantine section has `enabled: false`: it keeps the nodes of its failures out of
-// the quarantine.
+// optOutRule returns a rule whose quarantine section has enabled false, which keeps its failures out of the quarantine.
 func optOutRule(name string, match v1alpha1.Match) v1alpha1.PipelineRule {
 	return v1alpha1.PipelineRule{Name: name, Match: match, Quarantine: &v1alpha1.QuarantineSection{}}
 }
@@ -107,34 +110,28 @@ func createPolicies(ctx context.Context, policies ...client.Object) {
 	}
 }
 
-// quarantineStage is the quarantine controller of a spec, as newQuarantineController of cmd/controller-manager/app
-// builds it. The cache of the stage has the options of the cache of production for the policies of the spec. The specs
-// call its passes in place of the workqueue.
+// quarantineStage is the quarantine controller of a spec, as the controller-manager builds it.
 type quarantineStage struct {
 	*Reconciler
 	// informers is the cache of the manager of the stage.
 	informers cache.Cache
 }
 
-// startStage reads the policies and their circuit breakers, as the controller does when it starts. It starts the cache
-// of the stage with the options of production for the policies.
+// startStage starts the stage with the policies and their circuit breakers, as the controller does at its start.
 func startStage(ctx context.Context) *quarantineStage {
 	GinkgoHelper()
 
 	return startStageWith(ctx, nil, nil)
 }
 
-// startStageWith starts the stage with the informers nodeInformers for the Nodes. Its circuit breakers count the nodes
-// and the Incidents of breakerInformers. A nil reader is the cache of the stage, which also holds the Incidents of the
-// passes.
+// startStageWith starts the stage with the readers of the Nodes and of the breakers; nil is the cache of the stage.
 func startStageWith(ctx context.Context, nodeInformers, breakerInformers client.Reader) *quarantineStage {
 	GinkgoHelper()
 
 	return startStageWithNodes(ctx, nodeInformers, breakerInformers, env.Clientset.CoreV1().Nodes())
 }
 
-// startStageWithNodes starts the stage as startStageWith does. The stage reads the Nodes from the API server and
-// patches them with nodes.
+// startStageWithNodes starts the stage as startStageWith does, and reads and patches the Nodes with nodes.
 func startStageWithNodes(ctx context.Context, nodeInformers, breakerInformers client.Reader,
 	nodes typedcorev1.NodeInterface) *quarantineStage {
 	GinkgoHelper()
@@ -162,18 +159,19 @@ func startStageWithNodes(ctx context.Context, nodeInformers, breakerInformers cl
 
 // nodeRequests counts the requests of a client to one Node: the reads and the patches.
 type nodeRequests struct {
+	// reads and patches count the GET and the PATCH requests.
 	reads, patches atomic.Int32
 }
 
 // roundTripperFunc is an http.RoundTripper of a function.
 type roundTripperFunc func(*http.Request) (*http.Response, error)
 
+// RoundTrip calls f with the request.
 func (f roundTripperFunc) RoundTrip(request *http.Request) (*http.Response, error) {
 	return f(request)
 }
 
-// countingNodes returns a client of the Nodes of the API server of the suite. It counts its requests to the Node name
-// in requests.
+// countingNodes returns a client of the Nodes that counts its requests to the Node name in requests.
 func countingNodes(name string, requests *nodeRequests) typedcorev1.NodeInterface {
 	GinkgoHelper()
 
@@ -215,8 +213,7 @@ func setRules(ctx context.Context, policy *v1alpha1.PipelinePolicy, rules ...v1a
 	})).To(Succeed())
 }
 
-// startCache starts a cache of the API server with options, the options of a cache of production. It waits until the
-// cache has the Nodes and the Incidents. The cache stops when the spec ends.
+// startCache starts a cache with options, waits until it has the Nodes and the Incidents, and stops it after the spec.
 func startCache(ctx context.Context, options cache.Options) cache.Cache {
 	GinkgoHelper()
 
@@ -241,8 +238,7 @@ func startCache(ctx context.Context, options cache.Options) cache.Cache {
 	return started
 }
 
-// cachedClient returns a client that reads from c, as the client of a manager reads its cache, and writes to the API
-// server.
+// cachedClient returns a client that reads from c, as the client of a manager does, and writes to the API server.
 func cachedClient(c cache.Cache) client.Client {
 	GinkgoHelper()
 
@@ -261,8 +257,7 @@ func newStage(ctx context.Context, policies ...client.Object) *quarantineStage {
 	return startStage(ctx)
 }
 
-// pass runs one pass of the stage for the Incident of the node, after the informers have the objects of the API
-// server.
+// pass runs one pass of the stage for the Incident name, after the cache has the objects of the API server.
 func (s *quarantineStage) pass(ctx context.Context, name string) (reconcile.Result, error) {
 	GinkgoHelper()
 
@@ -278,9 +273,7 @@ func (s *quarantineStage) syncInformers(ctx context.Context) {
 	syncCache(ctx, s.informers)
 }
 
-// runPass runs the steps of one pass of the stage on incident, which can be older than the Incident of the
-// informers. It is the block of Reconcile after the read of the Incident. The steps get the part of incident that the
-// cache keeps.
+// runPass runs the block of Reconcile after its read on the cached part of incident, which can be older than the cache.
 func (s *quarantineStage) runPass(ctx context.Context, incident *v1alpha1.Incident) error {
 	incident = cachedIncident(incident.DeepCopy())
 
@@ -365,6 +358,7 @@ func syncCache(ctx context.Context, c client.Reader) {
 	}
 }
 
+// listVersions returns the resource versions of the objects of list in reader, by name.
 func listVersions(ctx context.Context, g Gomega, reader client.Reader, list client.ObjectList) map[string]string {
 	list, ok := list.DeepCopyObject().(client.ObjectList)
 	g.Expect(ok).To(BeTrue())
@@ -386,8 +380,7 @@ func listVersions(ctx context.Context, g Gomega, reader client.Reader, list clie
 	return versions
 }
 
-// runController runs the controller and its watches in a manager, as cmd/controller-manager/app does, with the
-// policies that exist. The manager stops when the spec ends, or when the spec calls the returned function.
+// runController runs the controller in a manager with the policies that exist, until the spec ends or calls stop.
 func runController() (stop func()) {
 	GinkgoHelper()
 
@@ -430,14 +423,10 @@ func runController() (stop func()) {
 	return stop
 }
 
-// Nodes.
-
 // notReadyTaint is the taint that the admission plugin TaintNodesByCondition of the API server adds to a new Node.
 const notReadyTaint = "node.kubernetes.io/not-ready"
 
-// createNode creates a Node with the options. The Node has the hostname label that the kubelet sets, so a rule that
-// reads the labels can evaluate. It removes the taint that the API server adds to a new Node. Thus the Node has only
-// the taints of the options, as a ready Node does.
+// createNode creates a ready Node with the options and the hostname label that the kubelet sets, and returns it.
 func createNode(ctx context.Context, name string, options ...func(*corev1.Node)) *corev1.Node {
 	GinkgoHelper()
 
@@ -454,16 +443,19 @@ func createNode(ctx context.Context, name string, options ...func(*corev1.Node))
 	return getNode(ctx, name)
 }
 
+// cordoned cordons the node.
 func cordoned(node *corev1.Node) {
 	node.Spec.Unschedulable = true
 }
 
+// withTaints returns an option that adds the taints to a Node.
 func withTaints(taints ...corev1.Taint) func(*corev1.Node) {
 	return func(node *corev1.Node) {
 		node.Spec.Taints = append(node.Spec.Taints, taints...)
 	}
 }
 
+// withLabels returns an option that sets the labels on a Node.
 func withLabels(labels map[string]string) func(*corev1.Node) {
 	return func(node *corev1.Node) {
 		if node.Labels == nil {
@@ -476,6 +468,7 @@ func withLabels(labels map[string]string) func(*corev1.Node) {
 	}
 }
 
+// getNode reads the Node name from the API server.
 func getNode(ctx context.Context, name string) *corev1.Node {
 	GinkgoHelper()
 
@@ -501,10 +494,12 @@ func updateNode(ctx context.Context, name string, mutate func(*corev1.Node)) {
 	})).To(Succeed())
 }
 
+// uncordon uncordons the node.
 func uncordon(node *corev1.Node) {
 	node.Spec.Unschedulable = false
 }
 
+// removeTaint returns a change that removes the taints with the key from a Node.
 func removeTaint(key string) func(*corev1.Node) {
 	return func(node *corev1.Node) {
 		var taints []corev1.Taint
@@ -540,13 +535,7 @@ func taintsOf(node *corev1.Node) []corev1.Taint {
 	return taints
 }
 
-// Incidents.
-
-// The incident service writes a fatal report of a check on a GPU as an open DeviceFailed entry, and other reports as
-// DeviceDegraded entries. The GPU is the impact, and the check is its reason. Thus a rule set of fault-quarantine for a
-// check matches the reason, and isFatal matches DeviceFailed.
-
-// checkFailure is the open failure of a report of the check on the GPU.
+// checkFailure is the open failure of a report of the check on the GPU: DeviceFailed when fatal, else DeviceDegraded.
 func checkFailure(check, gpu string, fatal bool) v1alpha1.IncidentEntry {
 	incidentType := v1alpha1.IncidentTypeDeviceDegraded
 	if fatal {
@@ -557,16 +546,17 @@ func checkFailure(check, gpu string, fatal bool) v1alpha1.IncidentEntry {
 		Impact: []v1alpha1.Impact{{Selector: v1alpha1.EntitySelector{Kind: "GPU", Match: gpu}, Reasons: []string{check}}}}
 }
 
-// checkMatch matches the failures of the check.
+// checkMatch matches the failures of the check, which is the reason of the GPU impact of a failure.
 func checkMatch(check string) v1alpha1.Match {
 	return incidentMatch(checkExpression(check))
 }
 
-// fatalCheckMatch matches the fatal failures of the check.
+// fatalCheckMatch matches the fatal failures of the check, as isFatal of fault-quarantine does.
 func fatalCheckMatch(check string) v1alpha1.Match {
 	return incidentMatch(checkExpression(check), "incident.type == 'DeviceFailed'")
 }
 
+// checkExpression returns the expression of an Incident rule that matches the failures of the check.
 func checkExpression(check string) string {
 	return fmt.Sprintf("has(incident.impact) && incident.impact.exists(i, has(i.reasons) && '%s' in i.reasons)", check)
 }
@@ -608,6 +598,7 @@ func setFailures(ctx context.Context, name string, entries ...v1alpha1.IncidentE
 	})).To(Succeed())
 }
 
+// getIncident reads the Incident name from the API server.
 func getIncident(ctx context.Context, name string) *v1alpha1.Incident {
 	GinkgoHelper()
 
@@ -657,8 +648,6 @@ func removeIncident(ctx context.Context, name string) {
 	Expect(client.IgnoreNotFound(env.Client.Delete(ctx, incident))).To(Succeed())
 }
 
-// The other stages, which write their sections of the status as the drain and the revalidation stages do.
-
 // recordFullDrain records the drain of the whole node, as the drain stage does.
 func (s *quarantineStage) recordFullDrain(ctx context.Context, name string) {
 	GinkgoHelper()
@@ -671,8 +660,7 @@ func (s *quarantineStage) recordFullDrain(ctx context.Context, name string) {
 	Expect(err).NotTo(HaveOccurred())
 }
 
-// recordRevalidation records the revalidation of the node, as the revalidation stage does: the reason of the condition
-// Revalidated, and the ValidationRequest of the revalidation, which is empty when the node gets no validation.
+// recordRevalidation records Revalidated with reason, and the request and tests, as the revalidation stage does.
 func (s *quarantineStage) recordRevalidation(ctx context.Context, name, reason, request string, tests ...string) {
 	GinkgoHelper()
 
@@ -694,8 +682,6 @@ func (s *quarantineStage) recordRevalidation(ctx context.Context, name, reason, 
 	Expect(err).NotTo(HaveOccurred())
 }
 
-// ValidationRequests.
-
 // createValidationRequest creates a ValidationRequest of the tests on the nodes.
 func createValidationRequest(ctx context.Context, name string, nodes []string,
 	tests ...string) *v1alpha1.ValidationRequest {
@@ -715,8 +701,7 @@ func createValidationRequest(ctx context.Context, name string, nodes []string,
 	return vr
 }
 
-// setValidationPhase sets the phase of the ValidationRequest, as the lifecycle stage does, with a completion time for
-// a request that ended.
+// setValidationPhase sets the phase and the end time of the ValidationRequest, as the lifecycle stage does.
 func setValidationPhase(ctx context.Context, name string, phase v1alpha1.ValidationPhase) {
 	GinkgoHelper()
 
@@ -740,9 +725,7 @@ func deleteObject(ctx context.Context, obj client.Object) {
 	Expect(client.IgnoreNotFound(env.Client.Delete(ctx, obj))).To(Succeed())
 }
 
-// frozenInformers returns informers that have the objects of the API server as they are now, and then stop. They lag
-// behind each later change, as informers do before they deliver an event. A stopped informer still serves its
-// objects.
+// frozenInformers returns informers that have the objects of the API server as they are now, and then stop.
 func frozenInformers(ctx context.Context) cache.Cache {
 	GinkgoHelper()
 
@@ -752,8 +735,7 @@ func frozenInformers(ctx context.Context) cache.Cache {
 	return frozenCache(ctx, CacheOptions(NodeKeys(policies)))
 }
 
-// frozenCache returns a cache with options that has the objects of the API server as they are now, and then stops, as
-// frozenInformers does.
+// frozenCache returns a cache with options that has the objects of the API server as they are now, and then stops.
 func frozenCache(ctx context.Context, options cache.Options) cache.Cache {
 	GinkgoHelper()
 
@@ -782,18 +764,14 @@ func frozenCache(ctx context.Context, options cache.Options) cache.Cache {
 	return frozen
 }
 
-// denyUpdates makes the API server deny each update of the object, or of its subresource when subresource is not
-// empty. A ValidatingAdmissionPolicy denies them, as an admission webhook or an unavailable API server can. It returns
-// a function that lifts the denial. Both wait until the API server applies the change of the policy.
+// denyUpdates makes the API server deny each update of the object or its subresource, until the spec calls allow.
 func denyUpdates(ctx context.Context, obj client.Object, subresource string) (allow func()) {
 	GinkgoHelper()
 
 	return denyUpdatesUnless(ctx, obj, subresource, "false", nil)
 }
 
-// denyUpdatesUnless makes the API server deny each update of the object, or of its subresource, for which the CEL
-// expression is false. probe changes a copy of the object into an update that the policy denies, to check that the
-// API server applies the policy. probe is nil for an expression that denies each update.
+// denyUpdatesUnless denies the updates for which expression is false; probe makes an update that the policy denies.
 func denyUpdatesUnless(ctx context.Context, obj client.Object, subresource, expression string,
 	probe func(client.Object)) (allow func()) {
 	GinkgoHelper()
@@ -865,8 +843,7 @@ func denyUpdatesUnless(ctx context.Context, obj client.Object, subresource, expr
 	return func() { lift(ctx) }
 }
 
-// dryRunUpdate sends a dry-run update of the current object, or of its subresource. When probe is not nil, probe
-// changes the object first.
+// dryRunUpdate sends a dry-run update of the current object or its subresource, after the change of probe.
 func dryRunUpdate(ctx context.Context, obj client.Object, subresource string, probe func(client.Object)) error {
 	current, ok := obj.DeepCopyObject().(client.Object)
 	if !ok {
@@ -888,8 +865,7 @@ func dryRunUpdate(ctx context.Context, obj client.Object, subresource string, pr
 	return env.Client.Update(ctx, current, client.DryRunAll)
 }
 
-// countUpdates watches the Node or the Incident. It returns a function that returns how many times the object changed
-// since, after the watch delivered its last change.
+// countUpdates watches the Node or the Incident, and returns a function that counts its updates since the call.
 func countUpdates(ctx context.Context, obj client.Object) (count func() int) {
 	GinkgoHelper()
 

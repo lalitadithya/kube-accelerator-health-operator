@@ -11,9 +11,6 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// The specs of the chain of the stages: the generation of a condition, the check of the stage before, and the scope
-// of a drain that the spec gives.
-
 // withCondition returns an Incident of generation with a condition Drained of observedGeneration.
 func withCondition(generation, observedGeneration int64) *v1alpha1.Incident {
 	return &v1alpha1.Incident{
@@ -32,8 +29,7 @@ func gpuEntry(entryType v1alpha1.IncidentType, status metav1.ConditionStatus, gp
 	return withFirstStep(entryType, status, reset, gpus...)
 }
 
-// withFirstStep returns an entry of the type with an impact on each GPU of gpus, whose recovery ladder starts with
-// step. A step with no action gives an impact with no recovery ladder.
+// withFirstStep returns an entry with an impact on each GPU of gpus, with a recovery ladder of step when step is set.
 func withFirstStep(entryType v1alpha1.IncidentType, status metav1.ConditionStatus, step v1alpha1.RecoveryStep,
 	gpus ...string) v1alpha1.IncidentEntry {
 	entry := v1alpha1.IncidentEntry{Type: entryType, Status: status}
@@ -54,7 +50,6 @@ var _ = Describe("The generation of the condition of a stage", func() {
 		func(ctx context.Context) {
 			incident := createIncident(ctx, "record-generation")
 
-			// The condition has no generation: the record gives it one.
 			condition := quarantined(incident)
 			condition.ObservedGeneration = 0
 
@@ -67,8 +62,6 @@ var _ = Describe("The generation of the condition of a stage", func() {
 				HaveField("ObservedGeneration", incident.Generation))
 			Expect(CaughtUp(incident, v1alpha1.ConditionQuarantined)).To(BeTrue())
 
-			// A change of the spec gives the Incident a new generation. The condition of the stage does not have it
-			// until the stage records it again.
 			incident.Spec.Incidents[0].Message = "XID 79"
 			Expect(env.Client.Update(ctx, incident)).To(Succeed())
 
@@ -164,8 +157,6 @@ var _ = Describe("The scope of a drain", func() {
 			},
 			[]v1alpha1.EntitySelector(nil), true),
 		// NVSentinel: fault-remediation/pkg/reconciler/drain_scope_test.go: TestDrainCoversAction/partial drain does not cover an action on the full node
-		// The scope covers each action of the remediation: a recovery that starts with an action on the node needs
-		// the whole node.
 		Entry("the whole node for a failure of a device whose recovery starts with a reboot of the node",
 			[]v1alpha1.IncidentEntry{withFirstStep(v1alpha1.IncidentTypeDeviceFailed, metav1.ConditionTrue,
 				v1alpha1.RecoveryStep{Scope: v1alpha1.ScopeNode, Action: "REBOOT"}, "gpu-0")},
@@ -194,8 +185,6 @@ var _ = Describe("The scope of a drain", func() {
 	)
 
 	// NVSentinel: node-drainer/pkg/evaluator/evaluator_integration_test.go: TestDrainScopeFor_VaryingEventShapes_ReturnsEntityAndMatchingScope/no entities at all
-	// The scope differs on purpose: NVSentinel drains the whole node, and the scope gives an error, so the drain
-	// retries, as for a scoped action with no entity in NVSentinel.
 	It("is an error for an open failure of a device that names no device, unless the node needs a full drain", func() {
 		unnamed := v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeDeviceDegraded, Status: metav1.ConditionUnknown}
 

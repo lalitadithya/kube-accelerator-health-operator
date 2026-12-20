@@ -19,6 +19,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
+// TestValidation runs the specs of the validation controller.
 func TestValidation(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Validation Controller Suite")
@@ -27,15 +28,11 @@ func TestValidation(t *testing.T) {
 var (
 	// env is the API server of the suite.
 	env *testenv.Environment
-	// informers is the informer cache that the passes read, with the options of the cache of the manager of the
-	// lifecycle controller. It holds the index of the requests by node, which SetupWithManager registers in the
-	// controller-manager.
+	// informers is the informer cache of the passes, with the cache options and the node index of the controller.
 	informers cache.Cache
-	// testObjects is the cache of the test resources, with the options of the cache of the test resources of the
-	// lifecycle controller. It watches each namespace: each spec has its own test namespace.
+	// testObjects is the cache of the test resources in each namespace: each spec has its own test namespace.
 	testObjects cache.Cache
-	// cached is the client of the passes: it reads the cache, and writes to the API server, as the client of the
-	// manager does.
+	// cached is the client of the passes: it reads the cache and writes to the API server, as the manager client does.
 	cached client.Client
 	// stopInformers stops the informer caches.
 	stopInformers context.CancelFunc
@@ -54,8 +51,6 @@ var _ = BeforeSuite(func() {
 	env, err = testenv.Start()
 	Expect(err).NotTo(HaveOccurred())
 
-	// Install the CRD of the test runner of the suite, as the suite of the lifecycle-manager installs the CRD of its
-	// TestJob from testdata/crds.
 	_, err = envtest.InstallCRDs(env.Config, envtest.CRDInstallOptions{
 		Scheme: env.Scheme,
 		CRDs:   []*apiextensionsv1.CustomResourceDefinition{testRunCRD()},

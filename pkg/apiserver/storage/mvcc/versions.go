@@ -2,30 +2,22 @@ package mvcc
 
 import "sync"
 
-// versions holds, by key, the mod revision and the create revision of the last version of each key. The store records
-// the versions that it reads at the current revision, writes and watches. A suggestion of the watch cache for an
-// update or a delete has a mod revision, but no create revision. versions then gives the create revision of that
-// version to the driver, which can write with no read of its own (see Previous).
-//
-// A mod revision names one version of one key: two writes never share a revision. Thus the create revision of a known
-// mod revision is exact. A driver that uses it also compares it.
-//
-// A delete that the store does or watches removes its key, and so does a read that finds no entry. Another apiserver
-// can delete a key while the watch of this store is down. That key stays until the next list of the whole resource,
-// in one page or in pages (see prune). The watch cache makes such a list after each error of its watch. A read of an
-// older revision records nothing: a delete after that revision can have removed its key.
+// versions holds the mod revision and the create revision of the last known version of each key.
 type versions struct {
-	mu   sync.Mutex
+	// mu guards keys.
+	mu sync.Mutex
+
+	// keys holds the last known version of each key.
 	keys map[string]version
 }
 
 // version is one version of a key: its mod revision and its create revision.
 type version struct {
+	// mod is the mod revision of the version, and create is its create revision.
 	mod, create int64
 }
 
-// record keeps the create revision of the version of key at mod, unless the store knows a later version of key. It
-// keeps nothing for an unknown create revision.
+// record keeps the version of key at mod with its known create revision, unless the store knows a later version.
 func (v *versions) record(key string, mod, create int64) {
 	if create <= 0 {
 		return
@@ -45,8 +37,7 @@ func (v *versions) record(key string, mod, create int64) {
 	v.keys[key] = version{mod: mod, create: create}
 }
 
-// forget removes key when the store knows no version of key after mod: after a delete at mod, or after a read at mod
-// that found no entry.
+// forget removes key, unless the store knows a version after mod: after a delete, or a read that found no entry.
 func (v *versions) forget(key string, mod int64) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -56,9 +47,7 @@ func (v *versions) forget(key string, mod int64) {
 	}
 }
 
-// prune removes the keys from start to end that a list of the resource at revision did not have. A list reads all the
-// keys in that range. It keeps a key when the store knows a later version of it. Each page of a list in pages prunes
-// in its own keys, at the revision of the list. Thus the pages of a list of any size remove each deleted key.
+// prune removes the keys from start to end, with no later version, that a list at revision did not have.
 func (v *versions) prune(revision int64, seen map[string]struct{}, start, end string) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -70,8 +59,7 @@ func (v *versions) prune(revision int64, seen map[string]struct{}, start, end st
 	}
 }
 
-// createRevision returns the create revision of the version of key at mod, or 0 when the store does not know that
-// version.
+// createRevision returns the create revision of the version of key at mod, or 0 for an unknown version.
 func (v *versions) createRevision(key string, mod int64) int64 {
 	v.mu.Lock()
 	defer v.mu.Unlock()

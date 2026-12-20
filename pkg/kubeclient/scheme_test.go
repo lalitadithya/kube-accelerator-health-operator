@@ -36,8 +36,6 @@ var _ = Describe("The scheme of the clients of the pipeline", func() {
 		Entry("Node", &corev1.Node{}, corev1.SchemeGroupVersion.WithKind("Node")),
 	)
 
-	// The stages create the requests of an Incident with the controller reference of the scheme, so the reference
-	// follows the group of the Incidents.
 	It("gives the requests of an Incident a controller reference to the Incident of the apiserver", func() {
 		incident := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: "node-1", UID: "uid-1"}}
 		request := &v1alpha1.RemediationRequest{ObjectMeta: metav1.ObjectMeta{Name: "node-1-a1"}}

@@ -1,9 +1,7 @@
 FROM public.ecr.aws/docker/library/golang:1.27.5-trixie@sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c AS builder
 ARG TARGETOS
 ARG TARGETARCH
-# The version of the product, and the git commit and the date of the build. The linker sets them, so that the start
-# line of each log and the flag --version show them. The build never sets the gitVersion of component-base: the generic
-# apiserver reads it as its Kubernetes version.
+# The version, the git commit and the build date of the logs and of --version (not the gitVersion of component-base).
 ARG VERSION=dev
 ARG GIT_COMMIT=none
 ARG BUILD_DATE=unknown

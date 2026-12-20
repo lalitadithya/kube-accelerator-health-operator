@@ -22,17 +22,22 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// The fake nodes of KWOK, from kwok/node.yaml. As in NVSentinel, the label type=kwok marks them. KWOK manages each
-// node with the annotation. The taint keeps the DaemonSets of the environment off the nodes, and the pods of
-// [Framework.CreatePods] tolerate it.
+// The fake nodes of KWOK, from kwok/node.yaml.
 const (
-	KWOKLabel      = "type"
+	// KWOKLabel is the label that marks the KWOK nodes, as in NVSentinel.
+	KWOKLabel = "type"
+	// KWOKLabelValue is the value of KWOKLabel on a KWOK node.
 	KWOKLabelValue = "kwok"
+	// KWOKAnnotation is the annotation of a node that KWOK manages.
 	KWOKAnnotation = "kwok.x-k8s.io/node"
-	KWOKTaintKey   = "kwok.x-k8s.io/node"
+	// KWOKTaintKey is the key of the taint that keeps the DaemonSets of the environment off the KWOK nodes.
+	KWOKTaintKey = "kwok.x-k8s.io/node"
+	// KWOKNodePrefix is the prefix of the names of the KWOK nodes.
 	KWOKNodePrefix = "kwok-node-"
 
-	kwokNamespace  = "kube-system"
+	// kwokNamespace is the namespace of the KWOK controller.
+	kwokNamespace = "kube-system"
+	// kwokController is the Deployment of the KWOK controller.
 	kwokController = "kwok-controller"
 )
 
@@ -59,8 +64,7 @@ func (p Pool) String() string {
 	return "KWOK"
 }
 
-// EnsureKWOKNodes creates the fake nodes kwok-node-0 to kwok-node-<count-1> that do not exist, and waits until KWOK
-// reports each node Ready. It returns the names of the nodes.
+// EnsureKWOKNodes creates the KWOK nodes 0 to count-1 that do not exist, and returns their names when they are Ready.
 func (f *Framework) EnsureKWOKNodes(ctx context.Context, count int) ([]string, error) {
 	names := make([]string, 0, count)
 
@@ -92,9 +96,7 @@ func (f *Framework) EnsureKWOKNodes(ctx context.Context, count int) ([]string, e
 //go:embed kwok/node.yaml
 var kwokNodeTemplate string
 
-// CreateKWOKNode creates a fake node from the template of the KWOK nodes of Tilt. mutate, when it is not nil, changes
-// the node before its creation: for example, a new node can join the cluster cordoned, or with more labels. KWOK
-// reports the node Ready.
+// CreateKWOKNode creates a fake node from the template of the KWOK nodes of Tilt, changed with mutate when not nil.
 func (f *Framework) CreateKWOKNode(ctx context.Context, name string, mutate func(*corev1.Node)) error {
 	node := &corev1.Node{}
 	if err := yaml.Unmarshal([]byte(strings.ReplaceAll(kwokNodeTemplate, "NODE_NAME", name)), node); err != nil {
@@ -122,8 +124,7 @@ func (f *Framework) DeleteNode(ctx context.Context, name string) error {
 	return f.WaitForGone(ctx, node)
 }
 
-// Nodes returns the names of the nodes of the pool, in name order. For the pool [Real], these are the worker nodes of
-// kind: the nodes that are not KWOK nodes and not control plane nodes.
+// Nodes returns the names of the nodes of the pool in name order; the [Real] nodes are the worker nodes of kind.
 // NVSentinel: tests/helpers/kube.go: GetAllNodesNames
 // NVSentinel: tests/helpers/kube.go: AllRealNodeNames
 func (f *Framework) Nodes(ctx context.Context, pool Pool) ([]string, error) {
@@ -147,9 +148,7 @@ func (f *Framework) Nodes(ctx context.Context, pool Pool) ([]string, error) {
 	return names, nil
 }
 
-// SelectNode returns a clean node of the pool: [Framework.NodeResidue] finds nothing on it. It fails the spec when no
-// node is clean: an earlier test did not clean up its node. DeferCleanup cleans the node with [Framework.CleanupNode]
-// after the spec, or after the container of an Ordered container.
+// SelectNode returns a clean node of the pool, or fails the spec, and cleans the node after the spec.
 // NVSentinel: tests/helpers/kube.go: SelectTestNodeFromUnusedPool
 func (f *Framework) SelectNode(ctx context.Context, pool Pool) string {
 	ginkgo.GinkgoHelper()
@@ -200,9 +199,7 @@ func (f *Framework) SelectNodes(ctx context.Context, pool Pool, count int) []str
 	return selected
 }
 
-// NodeResidue describes what the earlier tests left on the node, or returns "" for a clean node. A clean node is
-// schedulable and Ready, and it has no Incident. It has no label with [TestLabelPrefix]. Its taints are only the taints
-// of KWOK and of Kubernetes.
+// NodeResidue describes what the earlier tests left on the node, or returns "" for a clean node.
 // NVSentinel: tests/helpers/kube.go: hasQuarantineResidue
 func (f *Framework) NodeResidue(ctx context.Context, name string) (string, error) {
 	node := &corev1.Node{}
@@ -244,14 +241,9 @@ func (f *Framework) NodeResidue(ctx context.Context, name string) (string, error
 	return strings.Join(residue, ", "), nil
 }
 
-// CleanupNode returns the node to its clean state. It deletes the Incident of
-// the node, and waits until it is gone: the quarantine stage lifts any quarantine of a deleted Incident, and then
-// removes its finalizer. The garbage collector deletes the requests of the Incident, and the cleanup deletes the
-// requests of the node that are left. At the end it uncordons the node, and removes the test labels and the taints of
-// the tests: with no Incident, nothing applies the quarantine again. A KWOK node that is gone is created again.
+// CleanupNode returns the node to its clean state: no Incident, no request, no cordon, no test label and no test taint.
 // NVSentinel: tests/helpers/fault_quarantine.go: TeardownQuarantineTest
 func (f *Framework) CleanupNode(ctx context.Context, name string) error {
-	// The foreground deletion starts the deletion of the requests at once. The Incident does not wait for them.
 	incident := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name}}
 	if err := f.DeleteAndWait(ctx, incident, client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil {
 		return err
@@ -264,8 +256,7 @@ func (f *Framework) CleanupNode(ctx context.Context, name string) error {
 	return f.cleanNodeObject(ctx, name)
 }
 
-// cleanNodeObject uncordons the node, and removes the test labels and the taints of the tests. It creates a KWOK node
-// that is gone again.
+// cleanNodeObject uncordons the node and removes the test labels and taints, or creates a KWOK node that is gone again.
 func (f *Framework) cleanNodeObject(ctx context.Context, name string) error {
 	err := f.Client.Get(ctx, types.NamespacedName{Name: name}, &corev1.Node{})
 	if apierrors.IsNotFound(err) && strings.HasPrefix(name, KWOKNodePrefix) {
@@ -342,7 +333,7 @@ func (f *Framework) GetNode(ctx context.Context, name string) (*corev1.Node, err
 	return node, nil
 }
 
-// deleteRequestsOfNode deletes the requests of the node that are left after its Incident is gone (see requestsOfNode).
+// deleteRequestsOfNode deletes the requests of the node that are left after its Incident is gone.
 func (f *Framework) deleteRequestsOfNode(ctx context.Context, name string) error {
 	requests, err := f.requestsOfNode(ctx, name)
 	if err != nil {
@@ -358,8 +349,7 @@ func (f *Framework) deleteRequestsOfNode(ctx context.Context, name string) error
 	return nil
 }
 
-// requestsOfNode returns the requests of the node: the RemediationRequests that its Incident controls or controlled,
-// and the ValidationRequests and the DrainRequests of the node.
+// requestsOfNode returns the RemediationRequests, the ValidationRequests and the DrainRequests of the node.
 func (f *Framework) requestsOfNode(ctx context.Context, name string) ([]client.Object, error) {
 	var requests []client.Object
 

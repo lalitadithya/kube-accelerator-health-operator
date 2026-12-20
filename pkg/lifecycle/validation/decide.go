@@ -1,9 +1,5 @@
 package validation
 
-// This file is step 2 of a pass: the decision of the status of a ValidationRequest, with the reads of the end of the
-// attempts. The status writes of the lifecycle-manager moved to steps 3 and 5. Step 2 also plans its deletions and the
-// start of the attempts, and step 4 applies the plan.
-
 import (
 	"context"
 	"fmt"
@@ -18,11 +14,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// decide is step 2. It returns the decided status of validationRequest, on a copy. It builds the test groups of a new
-// request, and reads the end of the running attempts from their test resources. An ended request keeps its status. A
-// test group whose test resource the step cannot read stops the decision: the decision keeps the recorded status, and
-// carries the error to step 4. Step 4 then deletes the test resources of the finished attempts, as
-// cleanupAfterReconcileFailure does, and returns the error.
+// decide is step 2: it decides the status of a copy of validationRequest, and plans the actions of step 4.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.Reconcile
 func (r *Reconciler) decide(ctx context.Context, validationRequest *v1alpha1.ValidationRequest) (decision, error) {
 	decided := decision{request: validationRequest.DeepCopy()}
@@ -45,7 +37,6 @@ func (r *Reconciler) decide(ctx context.Context, validationRequest *v1alpha1.Val
 		return decision{}, err
 	}
 
-	// Step 4 acts only on a status that step 3 recorded: a decision that changes the status ends the pass.
 	if !equality.Semantic.DeepEqual(decided.request.Status, validationRequest.Status) {
 		return decided, nil
 	}
@@ -57,13 +48,7 @@ func (r *Reconciler) decide(ctx context.Context, validationRequest *v1alpha1.Val
 	return decided, nil
 }
 
-// planActions plans the actions of step 4 on the recorded status. The test resources of the finished attempts go
-// first, also for an ended request. A running request with no failed test group then starts an attempt of each pending
-// test group whose node is free (see planStart). The deletions and the creates of a pass are one action: the step of
-// the test groups. A plan that changes the status, such as a test group whose node is gone, is recorded first.
-//
-// A decision with an error only deletes. A read of the cache that fails then goes to the log, because the pass returns
-// the error of the decision, as cleanupAfterReconcileFailure does.
+// planActions plans the actions of step 4 on the recorded status: the deletions first, and then the starts.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.reconcileRunning
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.cleanupAfterReconcileFailure
 func (r *Reconciler) planActions(ctx context.Context, d *decision) error {
@@ -94,8 +79,7 @@ func (r *Reconciler) planActions(ctx context.Context, d *decision) error {
 	return r.planStarts(ctx, d)
 }
 
-// reconcileInit starts a new request: the phase Pending, with the start time. It runs the Pending phase in the same
-// step, so the first record of a request with free nodes has its test groups.
+// reconcileInit starts a new request, and runs its Pending phase too, so that its first record has its test groups.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.reconcileInit
 func (r *Reconciler) reconcileInit(ctx context.Context, validationRequest *v1alpha1.ValidationRequest) error {
 	now := metav1.Now()
@@ -109,14 +93,7 @@ func (r *Reconciler) reconcileInit(ctx context.Context, validationRequest *v1alp
 	return r.reconcilePending(ctx, validationRequest, true)
 }
 
-// reconcilePending builds the test groups of a pending request. The request skips its deleted nodes. It ends with no
-// Running phase when:
-//   - none of its nodes exists: it succeeds, whatever the BatchFailurePolicy;
-//   - the request skips every test for its batch minimum: it succeeds;
-//   - a test cannot run on a target: it fails (see [buildInitialTestGroups]).
-//
-// A new request stays Pending while another request holds one of its nodes. `initializing` is true for a new request:
-// step 1 checks the nodes of a request that is Pending already.
+// reconcilePending builds the test groups of a pending request, or ends a request that has nothing to run.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.reconcilePending
 func (r *Reconciler) reconcilePending(ctx context.Context, validationRequest *v1alpha1.ValidationRequest,
 	initializing bool) error {
@@ -165,12 +142,7 @@ func (r *Reconciler) reconcilePending(ctx context.Context, validationRequest *v1
 	return nil
 }
 
-// reconcileRunning updates the running test groups from their test resources. Step 4 starts the pending test groups.
-// The lifecycle-manager also limits the number of running test groups with maxConcurrentGroups. This controller has
-// no such limit. After a test group fails, no other test group starts.
-//
-// The request ends when no test group runs, and no test group is pending or one failed. It fails when a test group
-// failed, unless the request skipped all of its nodes.
+// reconcileRunning updates the running test groups from their test resources, and ends a request that is done.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.reconcileRunning
 func (r *Reconciler) reconcileRunning(ctx context.Context, validationRequest *v1alpha1.ValidationRequest) error {
 	hasFailedTestGroups, hasRunningTestGroups, hasPendingTestGroups, err := r.reconcileTestGroups(ctx, validationRequest)
@@ -187,7 +159,6 @@ func (r *Reconciler) reconcileRunning(ctx context.Context, validationRequest *v1
 }
 
 // completeValidationRequest decides the terminal phase, with the skipped nodes and tests and the completion time.
-// Step 4 of the pass after the record deletes the test resources of the finished attempts.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.completeValidationRequest
 func (r *Reconciler) completeValidationRequest(ctx context.Context,
 	validationRequest *v1alpha1.ValidationRequest, phase v1alpha1.ValidationPhase,
@@ -208,15 +179,13 @@ func (r *Reconciler) completeValidationRequest(ctx context.Context,
 		"skippedTests", skippedTestNames, "results", len(validationRequest.Status.Results))
 }
 
-// transitionValidationRequestToRunning decides the phase Running for the test groups of the request. Step 4 of the
-// pass after the record starts them.
+// transitionValidationRequestToRunning decides the phase Running of the request, and claims its nodes.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.transitionValidationRequestToRunning
 func (r *Reconciler) transitionValidationRequestToRunning(validationRequest *v1alpha1.ValidationRequest,
 	deletedNodes []string, skippedTests []string) {
 	validationRequest.Status.Phase = v1alpha1.ValidationPhaseRunning
 	validationRequest.Status.Skipped = buildSkippedStatus(validationRequest.Status.Skipped, deletedNodes, skippedTests)
 
-	// The claim comes before the record of the phase Running, as the lifecycle-manager sets its annotation first.
 	r.claim(validationRequest)
 }
 
@@ -226,7 +195,6 @@ func (r *Reconciler) reconcileTestGroups(ctx context.Context,
 	validationRequest *v1alpha1.ValidationRequest) (hasFailed, hasRunning, hasPending bool, err error) {
 	for i := range validationRequest.Status.TestGroups {
 		currentTestGroup := &validationRequest.Status.TestGroups[i]
-		// The update can change the phase, so it comes before the count.
 		if currentTestGroup.Phase == v1alpha1.ValidationPhaseRunning {
 			if err := r.reconcileRunningTestGroup(ctx, validationRequest, currentTestGroup); err != nil {
 				return false, false, false, err
@@ -247,9 +215,7 @@ func (r *Reconciler) reconcileTestGroups(ctx context.Context,
 	return hasFailed, hasRunning, hasPending, nil
 }
 
-// reconcileRunningTestGroup ends the running attempt of a test group when its node is gone, its test resource
-// finished, or its test timed out. A failed attempt sends the test group back to Pending while the test has retries,
-// and fails the test group after the last retry.
+// reconcileRunningTestGroup ends the attempt of a test group when its node is gone, it finished, or it timed out.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.reconcileRunningTestGroup
 func (r *Reconciler) reconcileRunningTestGroup(ctx context.Context,
 	validationRequest *v1alpha1.ValidationRequest, currentTestGroup *v1alpha1.TestGroupStatus) error {
@@ -257,8 +223,6 @@ func (r *Reconciler) reconcileRunningTestGroup(ctx context.Context,
 
 	testConfigForGroup, unsupported := r.testOf(currentTestGroup)
 	if testConfigForGroup == nil || unsupported != "" {
-		// The test changed after the attempt started, and the controller started again. It cannot read the state
-		// of the attempt.
 		return r.finalizeTestGroupAttempt(ctx, validationRequest, currentTestGroup, testGroupAttempt,
 			v1alpha1.ValidationPhaseFailed, v1alpha1.ValidationPhaseFailed, v1alpha1.ValidationFailureTestFailed, nil,
 			testReport{outcome: v1alpha1.ValidationOutcomeUnknown, message: unsupported})
@@ -287,10 +251,6 @@ func (r *Reconciler) reconcileRunningTestGroup(ctx context.Context,
 
 	var attemptFailureReason v1alpha1.ValidationFailureReason
 
-	// The order of the checks matters:
-	//  1. A deleted node comes first. Its attempt fails with NodeDeleted, never BatchMinimumNotMet. It is the only
-	//     failed attempt that can succeed the test group: the BatchFailurePolicy Ignore skips the test.
-	//  2. Success comes before the timeout. A late pass can see the timeout of an attempt that passed in time.
 	switch {
 	case len(deletedNodes) > 0:
 		failedNodes = deletedNodes
@@ -325,9 +285,7 @@ func attemptTimedOut(attempt *v1alpha1.AttemptStatus, timeout time.Duration) boo
 	return timeout > 0 && time.Since(attempt.StartTime.Time) >= timeout
 }
 
-// checkAttemptObjectStatus reads the status of the test resource of an attempt. A test resource that does not exist
-// reads as a failure. A finished attempt whose test resource the controller deleted looks the same. So it reports a
-// failure only when the request is current.
+// checkAttemptObjectStatus reads the test resource of an attempt, and reports a failure only for a current request.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.checkAttemptObjectStatus
 func (r *Reconciler) checkAttemptObjectStatus(ctx context.Context,
 	validationRequest *v1alpha1.ValidationRequest, testCfg *test,
@@ -346,9 +304,7 @@ func (r *Reconciler) checkAttemptObjectStatus(ctx context.Context,
 	return succeeded, failed, report, nil
 }
 
-// finalizeTestGroupAttempt ends the attempt of the test group. When the test group ends, it records the result of
-// its test: the report of a passed attempt, or of the last failed attempt. A test group that succeeds because the
-// request skipped its test records no result.
+// finalizeTestGroupAttempt ends the attempt, and records the result of a passed attempt or of a failed test group.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.finalizeTestGroupAttempt
 func (r *Reconciler) finalizeTestGroupAttempt(ctx context.Context, validationRequest *v1alpha1.ValidationRequest,
 	currentTestGroup *v1alpha1.TestGroupStatus, testGroupAttempt *v1alpha1.AttemptStatus,
@@ -372,9 +328,7 @@ func (r *Reconciler) finalizeTestGroupAttempt(ctx context.Context, validationReq
 	return nil
 }
 
-// checkValidationRequestIsCurrent reads the request from the API server, and returns an error when the cached request
-// is stale. A stale request can fail an attempt that passed, and create a test resource for a retry that no status
-// records.
+// checkValidationRequestIsCurrent returns an error when the API server has a newer version of the cached request.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.checkValidationRequestIsCurrent
 func (r *Reconciler) checkValidationRequestIsCurrent(ctx context.Context,
 	validationRequest *v1alpha1.ValidationRequest) error {
@@ -391,6 +345,7 @@ func (r *Reconciler) checkValidationRequestIsCurrent(ctx context.Context,
 	return nil
 }
 
+// terminalPhase returns Failed when a test group failed, unless the request skipped all of its nodes.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: terminalPhase
 func terminalPhase(hasFailedTestGroups bool, validationRequest *v1alpha1.ValidationRequest) v1alpha1.ValidationPhase {
 	if hasFailedTestGroups && !allNodesSkipped(validationRequest) {
@@ -409,9 +364,7 @@ func (r *Reconciler) testOf(group *v1alpha1.TestGroupStatus) (*test, string) {
 	return r.Tests.get(group.Tests[0])
 }
 
-// finishedObjects returns the test resources of the finished attempts that the cache still has: step 4 deletes them.
-// The controller has no kind for a test that it cannot run. The garbage collector deletes such a test resource with
-// the request. On an error, it also returns the test resources that it found before it.
+// finishedObjects returns the test resources of the finished attempts in the cache, and on an error those found first.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.cleanupFinishedTestGroupObjects
 func (r *Reconciler) finishedObjects(ctx context.Context,
 	validationRequest *v1alpha1.ValidationRequest) ([]testObject, error) {
@@ -443,8 +396,7 @@ func (r *Reconciler) finishedObjects(ctx context.Context,
 	return objects, nil
 }
 
-// finishedAttemptObject returns the name of the test resource of the last attempt of group. It reports false when
-// that attempt has no test resource, or has not finished.
+// finishedAttemptObject returns the name of the test resource of the last attempt of group, when that attempt ended.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.cleanupFinishedTestGroupObjects
 func finishedAttemptObject(group *v1alpha1.TestGroupStatus) (string, bool) {
 	if len(group.Attempts) == 0 {
@@ -460,8 +412,7 @@ func finishedAttemptObject(group *v1alpha1.TestGroupStatus) (string, bool) {
 	return attempt.ObjectName, true
 }
 
-// planStarts plans an attempt of each pending test group whose node is free (see planStart). The lifecycle-manager
-// also stops at maxConcurrentGroups running test groups.
+// planStarts plans an attempt of each pending test group whose node is free.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.startPendingTestGroups
 func (r *Reconciler) planStarts(ctx context.Context, d *decision) error {
 	validationRequest := d.request
@@ -496,10 +447,7 @@ func (r *Reconciler) planStarts(ctx context.Context, d *decision) error {
 	return nil
 }
 
-// planStart plans an attempt of a pending test group, and returns its test resource, or nil when the test group does
-// not start. runningTestGroupNodes holds the nodes of the running test groups. The nodes of the test group join it
-// when the attempt starts, or when the test resource of the previous attempt still exists. A test group whose node is
-// gone, or whose test the controller cannot run, gets a new status instead, which step 3 records.
+// planStart plans an attempt of a pending test group, and returns its test resource, or nil when it does not start.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.startPendingTestGroup
 func (r *Reconciler) planStart(ctx context.Context, validationRequest *v1alpha1.ValidationRequest,
 	currentPendingTestGroup *v1alpha1.TestGroupStatus, runningTestGroupNodes map[string]bool) (*testObject, error) {
@@ -525,7 +473,6 @@ func (r *Reconciler) planStart(ctx context.Context, validationRequest *v1alpha1.
 
 	testCfg, unsupported := r.testOf(currentPendingTestGroup)
 	if testCfg == nil || unsupported != "" {
-		// The test changed after the request started, and the controller started again.
 		currentPendingTestGroup.Phase = v1alpha1.ValidationPhaseFailed
 		recordResults(validationRequest, currentPendingTestGroup,
 			testReport{outcome: v1alpha1.ValidationOutcomeUnknown, message: unsupported})
@@ -553,10 +500,7 @@ func anyNodeIn(nodes []string, set map[string]bool) bool {
 	return false
 }
 
-// checkPendingTestGroupBlocked reports whether a pending test group cannot start. A deleted node can end the test
-// group before it starts. The test resource of the previous attempt blocks the test group until the garbage collector
-// deletes it, for example after a foreground deletion. blockedByPendingDeletion is true then: the test group holds its
-// node as a running test group does.
+// checkPendingTestGroupBlocked reports whether a pending test group cannot start, and whether it holds its node.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.checkPendingTestGroupBlocked
 func (r *Reconciler) checkPendingTestGroupBlocked(ctx context.Context,
 	validationRequest *v1alpha1.ValidationRequest,

@@ -15,7 +15,9 @@ import (
 
 // candidate is what the specs compare of a Candidate: the action and the entity that it acts on.
 type candidate struct {
+	// action is the action of the first step.
 	action string
+	// target is the entity that the action acts on.
 	target v1alpha1.EntitySelector
 }
 
@@ -40,8 +42,6 @@ var _ = Describe("The remediation candidates of an Incident", func() {
 			Expect(candidatesOf(incidentOf(entries...))).To(Equal(want))
 		},
 		// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestShouldSkipEvent/Skip NONE action
-		// The prototype differs on purpose: NONE is an action as any other. The incident service refuses a CRITICAL or
-		// WARNING report with no action, so a failure that needs no remediation comes as INFO.
 		Entry("a first step NONE is an action as any other", []v1alpha1.IncidentEntry{
 			failure(v1alpha1.IncidentTypeNodeFailed, impact(onNode(), step(v1alpha1.ScopeNode, "NONE"))),
 		}, []candidate{{action: "NONE", target: onNode()}}),
@@ -53,7 +53,6 @@ var _ = Describe("The remediation candidates of an Incident", func() {
 			failure(v1alpha1.IncidentTypeNodeFailed, impact(onNode(), step(v1alpha1.ScopeNode, "RESTART_VM"))),
 		}, []candidate{{action: "RESTART_VM", target: onNode()}}),
 		// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestShouldSkipEvent/Process custom action with group config
-		// The prototype has no configuration of the actions.
 		Entry("a custom action is a candidate as it is", []v1alpha1.IncidentEntry{
 			failure(v1alpha1.IncidentTypeNodeFailed, impact(onNode(), step(v1alpha1.ScopeNode, "REPLACE_DISK"))),
 		}, []candidate{{action: "REPLACE_DISK", target: onNode()}}),
@@ -63,7 +62,6 @@ var _ = Describe("The remediation candidates of an Incident", func() {
 		}, nil),
 	)
 
-	// The drain of the generation covers each candidate (see stage.DrainScope).
 	DescribeTable("are decided on the first impacted device of the failure",
 		func(ctx SpecContext, first, second string) {
 			policies := loadPolicies(ctx, policy(uniqueName("policy"), rule("all", 0, incidentMatch("true"))))
@@ -120,7 +118,6 @@ var _ = Describe("The decision of the remediation sections of the PipelinePolici
 			Expect(decision).To(Equal(&Decision{RuleSet: v1alpha1.RuleSetName(name, "hold"), Stopped: true}))
 		})
 
-	// A rule with no remediation section is a disabled rule set of NVSentinel for this stage: the next rule decides.
 	// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_Winner/DisabledRuleSet_IsSkipped
 	It("goes on to the next rule after a rule with no remediation section", func(ctx SpecContext) {
 		name := uniqueName("policy")
@@ -137,7 +134,6 @@ var _ = Describe("The decision of the remediation sections of the PipelinePolici
 		Expect(decision.Candidate.Step.Action).To(Equal("REBOOT"))
 	})
 
-	// One rule decides for all the candidates, and the failure that it matches gives the action.
 	It("takes the action of the first candidate whose failure the rule matches", func(ctx SpecContext) {
 		name := uniqueName("policy")
 		policies := loadPolicies(ctx, policy(name, rule("gpus", 0, incidentMatch("incident.type == 'DeviceFailed'"))))
@@ -203,7 +199,6 @@ var _ = Describe("The decision of the remediation sections of the PipelinePolici
 	)
 
 	// NVSentinel: fault-remediation/pkg/config/rule_sets_test.go: TestValidateRuleSets/InvalidName_ReturnsErrInvalidName
-	// The CRD of the PipelinePolicy validates the name of a rule, so the API server refuses the policy.
 	It("cannot have a rule whose name is not a DNS label", func(ctx SpecContext) {
 		err := env.Client.Create(ctx, policy(uniqueName("policy"), rule("Bad_Name", 0, incidentMatch("true"))))
 

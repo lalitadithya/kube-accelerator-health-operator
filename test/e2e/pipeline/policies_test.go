@@ -17,35 +17,39 @@ import (
 // policyName is the name of the PipelinePolicy of the suite.
 const policyName = "e2e-pipeline"
 
-// The rules of the policy, which the conditions of an Incident name. Each rule has the section of one stage, as the
-// rules of the earlier policies of each stage.
+// The names of the rules of the policy, which the conditions of an Incident name.
 const (
-	basicMatchRule       = "basic-match-rule"
-	gpuFatalErrorRule    = "gpu-fatal-error"
-	allModesRule         = "all-modes"
-	failedNodesRule      = "failed-nodes"
+	// basicMatchRule is the name of the quarantine rule of basic-matching-configmap.yaml.
+	basicMatchRule = "basic-match-rule"
+	// gpuFatalErrorRule is the name of the quarantine rule of the GPU fatal errors of the Tilt environment.
+	gpuFatalErrorRule = "gpu-fatal-error"
+	// allModesRule is the name of the drain rule of nd-all-modes.yaml.
+	allModesRule = "all-modes"
+	// failedNodesRule is the name of the remediation rule.
+	failedNodesRule = "failed-nodes"
+	// postRebootValidation is the name of the revalidation rule with a test after a reboot.
 	postRebootValidation = "post-reboot-validation"
-	releaseRule          = "release"
+	// releaseRule is the name of the revalidation rule with no test.
+	releaseRule = "release"
 )
 
-// The prefixes of the names of the namespaces of the pods of the tests, one for each mode of nd-all-modes.yaml of
-// NVSentinel. The drain rule selects the namespaces with the patterns `<prefix>-*`.
+// The prefixes of the namespaces of the pods, one for each mode of nd-all-modes.yaml of NVSentinel.
 const (
-	immediatePrefix       = "e2e-pipeline-immediate"
+	// immediatePrefix starts the namespaces of the pods of the mode Evict.
+	immediatePrefix = "e2e-pipeline-immediate"
+	// allowCompletionPrefix starts the namespaces of the pods of the mode WaitForCompletion.
 	allowCompletionPrefix = "e2e-pipeline-allowcompletion"
-	deleteTimeoutPrefix   = "e2e-pipeline-delete-timeout"
+	// deleteTimeoutPrefix starts the namespaces of the pods of the mode DeleteAfterTimeout.
+	deleteTimeoutPrefix = "e2e-pipeline-delete-timeout"
 )
 
-// deleteAfterTimeout is the timeout of the pod policy DeleteAfterTimeout: deleteAfterTimeoutMinutes of
-// nd-all-modes.yaml.
+// deleteAfterTimeout is the timeout of the mode DeleteAfterTimeout: deleteAfterTimeoutMinutes of nd-all-modes.yaml.
 const deleteAfterTimeout = time.Minute
 
-// dcgmDiagTest is the ValidationTest that a node passes after the reboot, as in the validation rule set of
-// basic-matching-configmap.yaml.
+// dcgmDiagTest is the ValidationTest after a reboot, as in the validation rule set of basic-matching-configmap.yaml.
 const dcgmDiagTest = "dcgm-diag-test"
 
-// failedTypes matches each failure of a node or of a device. The incidents of the tests are critical, so they fail
-// the node or the device, as the fatal health events of NVSentinel.
+// failedTypes matches each failure of a node or of a device, as the fatal health events of NVSentinel.
 const failedTypes = "incident.type in ['NodeFailed', 'DeviceFailed']"
 
 // aggregatedNodeHealthTaint is the taint of basic-matching-configmap.yaml.
@@ -58,15 +62,12 @@ func smokePolicies() []client.Object {
 	return []client.Object{pipelinePolicy(basicMatchQuarantine()), dcgmDiagTestPolicy()}
 }
 
-// defaultPolicies are the policies of the fault management tests: the configuration of fault-quarantine and of
-// fault-remediation in the Tilt environment of NVSentinel, and nd-all-modes.yaml.
+// defaultPolicies are the policies of the fault management tests: the Tilt environment of NVSentinel, and nd-all-modes.
 func defaultPolicies() []client.Object {
 	return []client.Object{pipelinePolicy(gpuFatalErrorQuarantine()), dcgmDiagTestPolicy()}
 }
 
-// pipelinePolicy returns the PipelinePolicy of the suite, with the quarantine rule, and the rules of the drain, of the
-// remediation and of the revalidation. For equal priorities, the first rule wins: postRebootRevalidation comes before
-// releaseRevalidation.
+// pipelinePolicy returns the PipelinePolicy of the suite with the quarantine rule, and the rules of the other stages.
 func pipelinePolicy(quarantine v1alpha1.PipelineRule) *v1alpha1.PipelinePolicy {
 	return &v1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: policyName},
@@ -89,8 +90,7 @@ func basicMatchQuarantine() v1alpha1.PipelineRule {
 	}
 }
 
-// gpuFatalErrorQuarantine is the GPU fatal error ruleset of fault-quarantine in the Tilt environment of NVSentinel. It
-// only cordons a node for each failure.
+// gpuFatalErrorQuarantine is the GPU fatal error rule set of the Tilt environment of NVSentinel: it only cordons.
 func gpuFatalErrorQuarantine() v1alpha1.PipelineRule {
 	return v1alpha1.PipelineRule{
 		Name:       gpuFatalErrorRule,
@@ -99,8 +99,7 @@ func gpuFatalErrorQuarantine() v1alpha1.PipelineRule {
 	}
 }
 
-// allModesDrain is the drain rule of nd-all-modes.yaml: each namespace of the tests has its own mode. The drain does
-// not wait for the pods of the other namespaces, as for the system namespaces of NVSentinel.
+// allModesDrain is the drain rule of nd-all-modes.yaml: the namespaces of each prefix have their own mode.
 func allModesDrain() v1alpha1.PipelineRule {
 	return v1alpha1.PipelineRule{
 		Name: allModesRule,
@@ -120,8 +119,7 @@ func allModesDrain() v1alpha1.PipelineRule {
 	}
 }
 
-// failedNodesRemediation is the remediation rule of the suite. It remediates each failure, as fault-remediation in the
-// Tilt environment of NVSentinel. A remediation plugin refuses an action that it does not support.
+// failedNodesRemediation is the remediation rule of the suite: it remediates each failure, as the Tilt environment.
 func failedNodesRemediation() v1alpha1.PipelineRule {
 	return v1alpha1.PipelineRule{
 		Name:        failedNodesRule,
@@ -130,8 +128,7 @@ func failedNodesRemediation() v1alpha1.PipelineRule {
 	}
 }
 
-// postRebootRevalidation is the validation rule set of basic-matching-configmap.yaml: a node that a failure reboots
-// passes dcgmDiagTest. The failures of the other recovery actions get the rule releaseRevalidation.
+// postRebootRevalidation is the validation rule set of basic-matching-configmap.yaml: dcgmDiagTest after a reboot.
 func postRebootRevalidation() v1alpha1.PipelineRule {
 	return v1alpha1.PipelineRule{
 		Name: postRebootValidation,
@@ -144,9 +141,7 @@ func postRebootRevalidation() v1alpha1.PipelineRule {
 	}
 }
 
-// releaseRevalidation turns the revalidation on with no test for each failure. After a remediation that succeeded, the
-// node passes at once, as the node of a failure with no validation rule set of NVSentinel. After a remediation that
-// failed, the quarantine holds the node.
+// releaseRevalidation turns on the revalidation with no test, so a node passes at once after a remediation succeeds.
 func releaseRevalidation() v1alpha1.PipelineRule {
 	return v1alpha1.PipelineRule{
 		Name:         releaseRule,
@@ -155,13 +150,11 @@ func releaseRevalidation() v1alpha1.PipelineRule {
 	}
 }
 
-// dcgmDiagTestJob is the template of dcgmDiagTestPolicy. The Job runs the pause image, which each node of kind has.
-// The command `/pause -v` writes the version of pause and exits 0, so the test passes.
+// dcgmDiagTestJob is the template of dcgmDiagTestPolicy: a Job that passes with `/pause -v` of the pause image of kind.
 const dcgmDiagTestJob = `{"apiVersion": "batch/v1", "kind": "Job", "spec": {"template": {"spec": {"containers": [` +
 	`{"name": "test", "image": "` + framework.PauseImage + `", "command": ["/pause", "-v"]}]}}}}`
 
-// dcgmDiagTestPolicy is a simulated dcgmDiagTest that passes at once, as examples/validationtest-simulated.yaml. On a
-// KWOK node, KWOK completes the Job at once.
+// dcgmDiagTestPolicy is a simulated dcgmDiagTest that passes at once, as examples/validationtest-simulated.yaml.
 func dcgmDiagTestPolicy() *v1alpha1.ValidationTest {
 	return &v1alpha1.ValidationTest{
 		ObjectMeta: metav1.ObjectMeta{Name: dcgmDiagTest},

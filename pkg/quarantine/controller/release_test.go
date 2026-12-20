@@ -14,21 +14,16 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// The specs of the release of a node after its validation. The specs do the part of the revalidation stage, which
-// creates the ValidationRequest and records Revalidated. They also do the part of the lifecycle stage, which sets the
-// phase of the requests. The quarantine stage reads only the condition Revalidated.
-
+// memoryTaint is the taint of memoryRule.
 var memoryTaint = corev1.Taint{Key: "nvidia.com/gpu-memory-error", Value: "true", Effect: corev1.TaintEffectNoSchedule}
 
-// memoryRule cordons and taints the node of a fatal GpuMemoryError failure. Its priority is higher than the priority
-// of the GpuXidError rule, so it decides when its failure joins a quarantine of a GpuXidError failure.
+// memoryRule cordons and taints the node of a fatal GpuMemoryError failure, with a priority over the GpuXidError rule.
 func memoryRule() v1alpha1.PipelineRule {
 	return withPriority(sectionRule("gpu-memory-critical", fatalCheckMatch("GpuMemoryError"),
 		v1alpha1.QuarantineSection{Cordon: &v1alpha1.Cordon{}, Taint: memoryTaint.DeepCopy()}), 10)
 }
 
-// startValidation creates the ValidationRequest of the tests for the node of the Incident, and records it. The
-// revalidation stage does the same after the failures of the node end.
+// startValidation creates the ValidationRequest of the tests for the node, and records it, as the revalidation does.
 func (s *quarantineStage) startValidation(ctx context.Context, name string, tests ...string) string {
 	GinkgoHelper()
 
@@ -39,8 +34,7 @@ func (s *quarantineStage) startValidation(ctx context.Context, name string, test
 	return request
 }
 
-// endValidation sets the phase of the ValidationRequest, and records it, as the lifecycle and the revalidation stages
-// do.
+// endValidation sets the phase of the ValidationRequest, and records it, as the lifecycle and revalidation stages do.
 func (s *quarantineStage) endValidation(ctx context.Context, name, request string, phase v1alpha1.ValidationPhase,
 	tests ...string) {
 	GinkgoHelper()
@@ -78,8 +72,6 @@ var _ = Describe("The release of a node", func() {
 	)
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestSkippedWhenValidationDisabled
-	// The revalidation stage decides the tests (see its controller). A rule that names no test passes the node at
-	// once. A node whose failures were resolved before their repair gets no validation: Skipped.
 	DescribeTable("lifts the whole quarantine when the node gets no validation",
 		func(ctx context.Context, reason, message string) {
 			name := uniqueName("no-tests")
@@ -104,9 +96,6 @@ var _ = Describe("The release of a node", func() {
 		Entry("failures that were resolved before their repair", v1alpha1.ReasonSkipped, skipped),
 	)
 
-	// The failures resolve after the remediation. The quarantine pauses with the generation of the resolution, and
-	// holds the node. The drain and the remediation stages record their ends again with that generation, and the
-	// revalidation stage starts. The release comes after the validation.
 	It("pauses with the generation of a resolution after the remediation, and releases the node after its validation",
 		func(ctx context.Context) {
 			name := uniqueName("repaired")
@@ -140,8 +129,6 @@ var _ = Describe("The release of a node", func() {
 		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestSkippedWhenNoRuleSetMatches
-	// A rule that names no test takes the place of no validation rule set of NVSentinel. With no rule, the pipeline
-	// stops at the validation, and the quarantine holds the node.
 	It("lifts the quarantine of each failure when the node gets no validation", func(ctx context.Context) {
 		name := uniqueName("no-matching-tests")
 		s := newStage(ctx,
@@ -150,7 +137,6 @@ var _ = Describe("The release of a node", func() {
 		xid, memory := checkFailure("GpuXidError", "gpu-0", true), checkFailure("GpuMemoryError", "gpu-1", true)
 		createIncident(ctx, name, xid)
 		s.settle(ctx, name)
-		// The rule of the later failure has the higher priority, so it decides, and the quarantine grows.
 		setFailures(ctx, name, xid, memory)
 		s.settle(ctx, name)
 		Expect(taintsOf(getNode(ctx, name))).To(ConsistOf(xidTaint, memoryTaint))
@@ -165,8 +151,6 @@ var _ = Describe("The release of a node", func() {
 		expectReleased(ctx, name)
 	})
 
-	// The cache keeps the labels of the policies, and the labels that the field manager of the stage owns. The label of
-	// this spec is in neither after the change of the policy, but the record still names it.
 	It("removes a label of an earlier policy that another field manager changed, with no Node patch before the "+
 		"release", func(ctx context.Context) {
 		name := uniqueName("stale-label")
@@ -179,12 +163,10 @@ var _ = Describe("The release of a node", func() {
 		earlier.settle(ctx, name)
 		Expect(getNode(ctx, name).Labels).To(HaveKeyWithValue(key, "active"))
 
-		// Another field manager changes the label and sets it back, so it owns the label now.
 		updateNode(ctx, name, func(node *corev1.Node) { node.Labels[key] = "changed" })
 		updateNode(ctx, name, func(node *corev1.Node) { node.Labels[key] = "active" })
 		Expect(ownLabels(getNode(ctx, name).ManagedFields)).NotTo(ContainElement(key))
 
-		// The rule cordons the node now, and no longer sets the label. The stage reads the policies when it starts.
 		setRules(ctx, policy, cordonRule("cordon", checkMatch("GpuXidError")))
 		requests := &nodeRequests{}
 		s := startStageWithNodes(ctx, nil, nil, countingNodes(name, requests))
@@ -237,7 +219,6 @@ var _ = Describe("The release of a node", func() {
 			s.settle(ctx, name)
 		})
 
-		// resolve resolves the failures after a full drain, and starts the validation of the node.
 		resolve := func(ctx context.Context) string {
 			GinkgoHelper()
 
@@ -252,7 +233,6 @@ var _ = Describe("The release of a node", func() {
 		}
 
 		// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestCreatedWhenEventDrained
-		// The revalidation stage decides the tests after the resolution (see its controller).
 		It("holds the node while its validation runs, and releases it when the validation succeeds",
 			func(ctx context.Context) {
 				setFailures(ctx, name, resolvedFailure(xid), memory)
@@ -273,15 +253,12 @@ var _ = Describe("The release of a node", func() {
 
 		// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestCreationFailureKeepsNodeQuarantined
 		It("holds the node until the revalidation stage decides its validation", func(ctx context.Context) {
-			// The revalidation stage could not create the ValidationRequest: it recorded no revalidation yet.
 			setFailures(ctx, name, resolvedFailure(xid), resolvedFailure(memory))
 			s.settle(ctx, name)
 
 			expectHeld(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonPaused, waitsForValidation, xidTaint, memoryTaint)
 		})
 
-		// Each link of the chain: the release reads the condition Revalidated only when it has the generation of the
-		// Incident. A validation of an earlier generation does not release the node.
 		It("holds the node until the condition Revalidated has the generation of the resolved Incident",
 			func(ctx context.Context) {
 				s.recordFullDrain(ctx, name)
@@ -301,8 +278,6 @@ var _ = Describe("The release of a node", func() {
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check retains the gate and fails the request when a quarantine starts before release/quarantine during the test fails the attempt
 		It("holds the node again when a failure opens again during its validation", func(ctx context.Context) {
-			// The lifecycle-manager fails the attempt. Here the quarantine holds again when a failure opens again, and
-			// the validation does not release the node.
 			request := resolve(ctx)
 
 			setFailures(ctx, name, xid, resolvedFailure(memory))
@@ -317,7 +292,6 @@ var _ = Describe("The release of a node", func() {
 		})
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check fails a request that completes from Pending when the node is not ready at release
-		// BUG: the delete of a failed ValidationRequest no longer releases the node; the quarantine reads only the condition Revalidated since the controllers were split (one role per controller).
 		PIt("holds a node that failed its validation until someone deletes the failed ValidationRequest",
 			func(ctx context.Context) {
 				request := resolve(ctx)
@@ -336,9 +310,6 @@ var _ = Describe("The release of a node", func() {
 			})
 
 		// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ManualUncordonWithCancellation
-		// fault-quarantine cancels the quarantine at the uncordon. Here the hold stays, and the stage cordons the node
-		// again.
-		// The message of the hold now names its end: the deletion of the Incident.
 		It("holds a node that failed its validation, and cordons it again when an operator uncordons it",
 			func(ctx context.Context) {
 				request := resolve(ctx)
@@ -361,7 +332,6 @@ var _ = Describe("The release of a node", func() {
 			})
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check lets a later request with the same tests clear the failed entry and release the node
-		// BUG: a later ValidationRequest with the same tests no longer clears a failed one; the quarantine reads only the condition Revalidated since the controllers were split (one role per controller).
 		PIt("releases a node that failed its validation when a later ValidationRequest with the same tests succeeds",
 			func(ctx context.Context) {
 				request := resolve(ctx)
@@ -382,14 +352,11 @@ var _ = Describe("The release of a node", func() {
 			})
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check releases the gate when the last request is deleted and the node is ready
-		// The lifecycle-manager releases the node. Here the revalidation stage creates the request again, and the node
-		// waits for it.
 		It("holds the node when someone deletes the ValidationRequest of its validation, until the new request succeeds",
 			func(ctx context.Context) {
 				request := resolve(ctx)
 
 				deleteObject(ctx, &v1alpha1.ValidationRequest{ObjectMeta: metav1.ObjectMeta{Name: request}})
-				// The revalidation stage creates the request again with the same name (advanceRevalidation).
 				createValidationRequest(ctx, request, []string{name}, tests...)
 				s.recordRevalidation(ctx, name, v1alpha1.ReasonInProgress, request, tests...)
 				s.settle(ctx, name)
@@ -404,8 +371,6 @@ var _ = Describe("The release of a node", func() {
 			})
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check keeps the gate when a deleted request was not the last session entry
-		// The lifecycle-manager keeps the gate for the other request of the session. Here the revalidation stage creates
-		// the deleted request again, and the node waits for it.
 		It("holds the node when someone deletes its ValidationRequest while another request of the node runs",
 			func(ctx context.Context) {
 				request := resolve(ctx)
@@ -413,7 +378,6 @@ var _ = Describe("The release of a node", func() {
 				createValidationRequest(ctx, other, []string{name}, "basic")
 
 				deleteObject(ctx, &v1alpha1.ValidationRequest{ObjectMeta: metav1.ObjectMeta{Name: request}})
-				// The revalidation stage creates the request again with the same name (advanceRevalidation).
 				createValidationRequest(ctx, request, []string{name}, tests...)
 				s.recordRevalidation(ctx, name, v1alpha1.ReasonInProgress, request, tests...)
 				s.settle(ctx, name)
@@ -425,8 +389,6 @@ var _ = Describe("The release of a node", func() {
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check retains the gate when the last request is deleted while the node fails readiness
 		It("holds the node after someone deleted its ValidationRequest, until a new request succeeds",
 			func(ctx context.Context) {
-				// As the lifecycle-manager, the stage keeps the node until a later request succeeds. Here the
-				// revalidation stage creates the deleted request again after the failures end (advanceRevalidation).
 				request := resolve(ctx)
 				setFailures(ctx, name, xid, resolvedFailure(memory))
 				s.settle(ctx, name)
@@ -471,7 +433,6 @@ var _ = Describe("The release of a node", func() {
 			s.settle(ctx, name)
 		}
 
-		// A failure of node B opens again before the request ends.
 		setFailures(ctx, nodeB, failure)
 		setValidationPhase(ctx, request, v1alpha1.ValidationPhaseSucceeded)
 		for _, name := range []string{nodeA, nodeB} {
@@ -502,8 +463,7 @@ func expectGone(ctx context.Context, name string) {
 	Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the Incident %s is not gone: %v", name, err)
 }
 
-// The specs of the deletion step: the deletion of an Incident lifts its quarantine, whatever the failures and the
-// validation say.
+// The deletion of an Incident lifts its quarantine, whatever the failures and the validation say.
 var _ = Describe("The deletion of an Incident", func() {
 	const failedTest = "dcgm-diag-test"
 
@@ -595,7 +555,7 @@ var _ = Describe("The deletion of an Incident", func() {
 		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), fullRule()))
 		createNode(ctx, name)
 		createIncident(ctx, name, failure)
-		s.mustPass(ctx, name) // the finalizer comes first
+		s.mustPass(ctx, name)
 		Expect(getIncident(ctx, name).Finalizers).To(ContainElement(v1alpha1.QuarantineFinalizer))
 		before := getNode(ctx, name)
 
@@ -617,10 +577,8 @@ var _ = Describe("The deletion of an Incident", func() {
 
 		deleteIncident(ctx, name)
 		s.syncInformers(ctx)
-		// The steps get the part of the Incident that the cache keeps.
 		incident, node := cachedIncident(getIncident(ctx, name)), getNode(ctx, name)
 
-		// The format: steps 1 and 2 change nothing in the cluster. The release is a decision that step 4 executes.
 		proceed, finalizer, err := s.checkPreconditions(ctx, incident)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(proceed).To(BeTrue(), "a deleted Incident whose quarantine holds on its Node goes on to step 2")

@@ -7,8 +7,7 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// TestGRPCServer runs the specs of the package. They call the interceptors of the server directly, so the suite starts
-// no server.
+// TestGRPCServer runs the specs of the gRPC server.
 func TestGRPCServer(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "gRPC Server Suite")

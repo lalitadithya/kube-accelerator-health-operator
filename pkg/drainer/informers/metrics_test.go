@@ -17,7 +17,6 @@ var _ = Describe("The metrics of the actions on the pods", func() {
 		namespace := createNamespace(ctx)
 		pods := env.Clientset.CoreV1().Pods(namespace)
 
-		// runningPod creates a pod with the phase Running. The eviction of a pending pod ignores the budgets.
 		runningPod := func(name string) *corev1.Pod {
 			pod, err := pods.Create(ctx, &corev1.Pod{
 				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: map[string]string{"app": name}},
@@ -34,7 +33,6 @@ var _ = Describe("The metrics of the actions on the pods", func() {
 			return pod
 		}
 
-		// envtest runs no disruption controller. So the budget has no status, and it refuses each eviction.
 		minAvailable := intstr.FromInt32(1)
 		_, err := env.Clientset.PolicyV1().PodDisruptionBudgets(namespace).Create(ctx, &policyv1.PodDisruptionBudget{
 			ObjectMeta: metav1.ObjectMeta{Name: "blocked", Namespace: namespace},

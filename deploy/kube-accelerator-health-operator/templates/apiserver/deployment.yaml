@@ -1,9 +1,4 @@
-# The apiserver: the front door of the pipeline. Each replica serves each API:
-# the incident gRPC API and the preflight webhook, and in the MongoDB mode the
-# aggregated API of the Incidents and of the IncidentReports. The
-# kube-apiserver then sends the requests of its API group to the replicas.
-# While no replica is available, the discovery of the kube-apiserver is not
-# complete, and the deletion of each namespace waits.
+# The apiserver: the incident gRPC API, the preflight webhook, and in the MongoDB mode the API of the Incidents.
 {{- $mongoDB := include "kube-accelerator-health-operator.mongoDB" . }}
 apiVersion: apps/v1
 kind: Deployment
@@ -13,9 +8,10 @@ metadata:
   labels:
     {{- include "kube-accelerator-health-operator.apiserver.labels" . | nindent 4 }}
 spec:
+  {{- if not .Values.apiserver.autoscaling.enabled }}
   replicas: {{ .Values.apiserver.replicas }}
-  # The apiserver keeps no state of its own, so a rollout starts a new pod
-  # before it stops an old one. The APIs stay available.
+  {{- end }}
+  # The apiserver keeps no state, so a rollout starts a new pod before it stops an old one.
   strategy:
     type: RollingUpdate
     rollingUpdate:
@@ -29,14 +25,9 @@ spec:
       labels:
         {{- include "kube-accelerator-health-operator.apiserver.selectorLabels" . | nindent 8 }}
     spec:
-      # The apiserver sends the TokenReviews and the SubjectAccessReviews of its
-      # requests with the token of this service account.
+      # The account of the TokenReviews and the SubjectAccessReviews of the apiserver.
       serviceAccountName: apiserver
-      # The shutdown stops the gRPC server, which waits up to 20 seconds for
-      # its requests in flight, while the API serves for the shutdown delay.
-      # Then it waits up to 60 seconds for the requests in flight of the API:
-      # the default of --request-timeout. The grace period is 5 seconds longer,
-      # so that SIGKILL does not stop the shutdown.
+      # Longer than the shutdown: the gRPC server stops in 20 seconds, then the API in 60 seconds (--request-timeout).
       terminationGracePeriodSeconds: {{ add (max .Values.apiserver.shutdownDelaySeconds 20) 65 }}
       {{- with .Values.apiserver.nodeSelector }}
       nodeSelector:
@@ -46,6 +37,29 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- if .Values.apiserver.topologySpread.enabled }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          nodeAffinityPolicy: Honor
+          nodeTaintsPolicy: Honor
+          matchLabelKeys:
+            - pod-template-hash
+          labelSelector:
+            matchLabels:
+              {{- include "kube-accelerator-health-operator.apiserver.selectorLabels" . | nindent 14 }}
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          nodeAffinityPolicy: Honor
+          nodeTaintsPolicy: Honor
+          matchLabelKeys:
+            - pod-template-hash
+          labelSelector:
+            matchLabels:
+              {{- include "kube-accelerator-health-operator.apiserver.selectorLabels" . | nindent 14 }}
+      {{- end }}
       containers:
         - name: apiserver
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
@@ -54,8 +68,7 @@ spec:
             - /apiserver
           args:
             - --secure-port={{ .Values.apiserver.port }}
-            # One certificate for each port: the secure port, with the API and
-            # the preflight webhook, and the gRPC port.
+            # One certificate for each port: the secure port (the API and the preflight webhook), and the gRPC port.
             - --tls-cert-file=/var/run/apiserver/tls/tls.crt
             - --tls-private-key-file=/var/run/apiserver/tls/tls.key
             - --shutdown-delay-duration={{ .Values.apiserver.shutdownDelaySeconds }}s
@@ -77,9 +90,9 @@ spec:
             - --grpc-secondary-rate-limit-window={{ .secondaryRateLimit.window }}
             {{- end }}
             - --history-enabled={{ .Values.apiserver.history.enabled }}
-            # The safeguards of the incident service read the states of the
-            # circuit breakers. The quarantine controller keeps them in
-            # ConfigMaps of the namespace of the release.
+            - --kube-api-qps={{ .Values.apiserver.kubeAPIQPS }}
+            - --kube-api-burst={{ .Values.apiserver.kubeAPIBurst | int }}
+            # The namespace of the ConfigMaps of the circuit breakers, which the safeguards read.
             - --circuit-breaker-namespace={{ .Release.Namespace }}
             - --v={{ .Values.apiserver.logLevel }}
             - --logging-format={{ .Values.logFormat }}
@@ -87,8 +100,7 @@ spec:
             - --tracing-config-file={{ include "kube-accelerator-health-operator.tracingFile" . }}
             {{- end }}
             {{- if $mongoDB }}
-            # The MongoDB mode: the apiserver serves the Incidents and the
-            # IncidentReports from MongoDB.
+            # The MongoDB mode: the apiserver serves the Incidents and the IncidentReports from MongoDB.
             {{- with .Values.apiserver.mongodb }}
             - --mongodb-uri-file=/var/run/apiserver/mongodb/{{ required "apiserver.mongodb.uriSecret.key is necessary with MongoDB" .uriSecret.key }}
             - --mongodb-database={{ required "apiserver.mongodb.database is necessary with MongoDB" .database }}
@@ -108,9 +120,7 @@ spec:
             - name: grpc
               containerPort: {{ .Values.apiserver.grpcPort }}
               protocol: TCP
-          # /readyz and /livez are on the secure port. The apiserver allows them
-          # with no credentials. /readyz fails at once after SIGTERM, and while
-          # the gRPC server does not serve.
+          # /readyz and /livez are on the secure port, with no credentials. /readyz fails at once after SIGTERM.
           readinessProbe:
             httpGet:
               path: /readyz
@@ -150,14 +160,12 @@ spec:
             {{- toYaml . | nindent 12 }}
           {{- end }}
       volumes:
-        # The server certificate of each port: the Secret of the values. The
-        # apiserver loads it again when it changes.
+        # The server certificate of each port. The apiserver loads it again when it changes.
         - name: tls
           secret:
             secretName: {{ required "apiserver.tls.secretName is necessary: the Secret of the certificate of the apiserver" .Values.apiserver.tls.secretName }}
         {{- if $mongoDB }}
-        # The connection string of MongoDB. It can hold credentials, so it
-        # comes from a Secret, never from a flag or an environment variable.
+        # The connection string of MongoDB, which can hold credentials: it comes only from a Secret.
         - name: mongodb
           secret:
             secretName: {{ required "apiserver.mongodb.uriSecret.name is necessary with apiserver.mongodb.enabled" .Values.apiserver.mongodb.uriSecret.name }}

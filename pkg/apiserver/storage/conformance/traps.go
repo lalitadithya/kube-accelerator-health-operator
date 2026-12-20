@@ -26,10 +26,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 )
 
-// describeTraps adds the specs of the traps of a storage on a database, from the bugs of kine, k8s-dqlite and the
-// stores of NVSentinel. They check the pages of a list after writes, the ends of a key range, and an aborted write.
-// They check the refusal of a TTL and of an unsafe delete. They check each read and write of an object that does not
-// decode: a list, a watch, a get, an update and a delete. They also check that a watch of the store sends no bookmark.
+// describeTraps adds the specs of the traps of a storage on a database.
 func describeTraps(options Options) {
 	ginkgo.Describe("in the traps of a storage on a database", func() {
 		var e *env
@@ -68,8 +65,7 @@ func describeTraps(options Options) {
 	})
 }
 
-// continueAfterWrite checks the continue tokens of a list with a write before each page. Each page reads the revision
-// of the first page, so the pages give the list as it was then.
+// continueAfterWrite checks that the pages of a list with a write before each page give the list at its first page.
 func continueAfterWrite(ctx context.Context, e *env) {
 	for _, name := range []string{"a", "b", "c"} {
 		e.create(ctx, "ns", name, nil)
@@ -91,8 +87,7 @@ func continueAfterWrite(ctx context.Context, e *env) {
 	gomega.Expect(names).To(gomega.Equal([]string{"a", "b", "c"}))
 }
 
-// writesDuringList checks a list with a selector and a limit that reads many internal pages, with a write after each
-// page. The selector drops most objects, so the store reads larger pages until the list has its limit.
+// writesDuringList checks a list whose selector drops most objects, with a write after each internal page.
 func writesDuringList(ctx context.Context, e *env) {
 	var want []string
 
@@ -157,10 +152,8 @@ func writesDuringList(ctx context.Context, e *env) {
 	gomega.Expect(writes.Load()).To(gomega.BeNumerically(">", 5), "the list reads several internal pages")
 }
 
-// keyOrder checks the byte order of the keys, and the ends of a key range.
+// keyOrder checks the byte order of the keys, and that a list reads no value that does not decode next to its prefix.
 func keyOrder(ctx context.Context, e *env) {
-	// The driver has keys next to the prefix: the prefix with no slash, and the first key after the prefix.
-	// They do not decode, so a list that reads one fails.
 	for _, outside := range []string{"/pods", "/pods0", "/pods\xff", "/pod"} {
 		_, err := e.driver.Write(ctx, outside, []byte("outside"), 0, mvcc.Previous{})
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
@@ -170,7 +163,6 @@ func keyOrder(ctx context.Context, e *env) {
 		e.create(ctx, "utf8", name, nil)
 	}
 
-	// A name of an object is JSON, so the keys that are not UTF-8 hold objects with other names.
 	e.raw(ctx, "/pods/raw/a\xff\xff", "ffff")
 	e.raw(ctx, "/pods/raw/a\xff", "ff")
 	e.raw(ctx, "/pods/raw/a", "a")
@@ -180,13 +172,11 @@ func keyOrder(ctx context.Context, e *env) {
 	gomega.Expect(podNames(all)).To(gomega.Equal([]string{"a", "7f", "ff", "ffff", "a", nestedName, "aa",
 		"a\u00e9", "a\u4e16", "a\U0001F600", "b"}))
 
-	// A recursive key is a directory: the list of utf8/a has utf8/a/b, and not utf8/aa.
 	dir := &example.PodList{}
 	gomega.Expect(e.store.GetList(ctx, resourcePrefix+"utf8/a", storage.ListOptions{Recursive: true,
 		Predicate: storage.Everything}, dir)).To(gomega.Succeed())
 	gomega.Expect(podNames(dir)).To(gomega.Equal([]string{nestedName}))
 
-	// The pages of a list go over the keys with high bytes in UTF-8. A continue token is JSON too.
 	var pages []string
 
 	for token := ""; ; {
@@ -207,13 +197,10 @@ func keyOrder(ctx context.Context, e *env) {
 	gomega.Expect(stats.ObjectCount).To(gomega.BeEquivalentTo(11))
 }
 
-// abortedWrite checks that a write that fails its compare or has no value writes nothing, and takes no revision. It
-// also checks an update and a delete, with and without the previous entry of the store. A create revision of another
-// entry fails the compare, as a mod revision of another entry does.
+// abortedWrite checks that a failed compare, or a create with no value, writes nothing and takes no revision.
 func abortedWrite(ctx context.Context, e *env) {
 	before := e.current(ctx)
 
-	// A nil value with the expected revision 0 is a create with no value, not a delete of a key that does not exist.
 	_, err := e.driver.Write(ctx, keyA, nil, 0, mvcc.Previous{})
 	gomega.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("a create needs a value")))
 	gomega.Expect(e.current(ctx)).To(gomega.Equal(before))
@@ -241,7 +228,6 @@ func abortedWrite(ctx context.Context, e *env) {
 		Value: []byte("1")})
 	gomega.Expect(err).To(gomega.MatchError(mvcc.ErrConflict))
 
-	// With no previous entry, the driver finds the create revision itself.
 	updated, err := e.driver.Write(ctx, keyA, []byte("2"), created, mvcc.Previous{})
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
@@ -269,7 +255,6 @@ func abortedWrite(ctx context.Context, e *env) {
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	gomega.Expect(entry).To(gomega.BeNil())
 
-	// A delete with no previous entry reads the entry for its tombstone.
 	again, err := e.driver.Write(ctx, keyA, []byte("4"), 0, mvcc.Previous{})
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
@@ -278,8 +263,7 @@ func abortedWrite(ctx context.Context, e *env) {
 	gomega.Expect(removed).To(gomega.Equal(again + 1))
 }
 
-// ttlRefused checks that the store refuses a TTL: a create or an update with one fails, and takes no revision. With
-// no error, an object with a TTL would never expire.
+// ttlRefused checks that a create or an update with a TTL fails, and takes no revision.
 func ttlRefused(ctx context.Context, e *env) {
 	before := e.current(ctx)
 
@@ -308,13 +292,7 @@ func ttlRefused(ctx context.Context, e *env) {
 	gomega.Expect(e.current(ctx)).To(gomega.Equal(before))
 }
 
-// unsafeDeleteRefused checks that a delete with ExpectTransformOrDecodeError never deletes: the store has no unsafe
-// delete of a corrupt object. A healthy object gets InvalidObj, also with a suggestion, and a key with no object gets
-// NotFound. An object that does not decode gets MethodNotAllowed (405), and no call of the validation: the registry
-// calls the validation to stop a dry run. The message has the fix, and names the document (see Driver.Locate).
-//
-// The registry and the API send the 405 as it is. ErrorToAPIStatus of the handlers reads only the type of the error,
-// so a wrapped 405 would get to the client as a 500.
+// unsafeDeleteRefused checks that an unsafe delete never deletes, and that the API sends the 405 of a corrupt object.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/registry/generic/registry/corrupt_obj_deleter.go: corruptObjectDeleter
 func unsafeDeleteRefused(ctx context.Context, e *env) {
 	healthy := e.create(ctx, "ns", "healthy", nil)
@@ -358,8 +336,7 @@ func unsafeDeleteRefused(ctx context.Context, e *env) {
 	gomega.Expect(e.current(ctx)).To(gomega.Equal(before))
 }
 
-// corruptList checks that a list ends with a corrupt-object error at an object that does not decode. A short list
-// would hide the object from the client. A page before the object still works.
+// corruptList checks the corrupt-object error of a list at a value that does not decode, and a page before it.
 func corruptList(ctx context.Context, e *env) {
 	e.create(ctx, "ns", "a", nil)
 	corruptKey := e.corrupt(ctx, "ns", "b")
@@ -377,8 +354,7 @@ func corruptList(ctx context.Context, e *env) {
 		Predicate: limit(1, first.Continue)}, &example.PodList{}))
 }
 
-// corruptError checks that err is the corrupt-object error of key, with the error of the codec in it. The API answers
-// it with InternalError, as for etcd3.
+// corruptError checks that err is the corrupt-object error of key, with the error of the codec in it.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/corrupt_obj_deleter.go: corruptObjectDeleter.Get
 func corruptError(key string, err error) {
 	ginkgo.GinkgoHelper()
@@ -388,10 +364,7 @@ func corruptError(key string, err error) {
 	gomega.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("json")))
 }
 
-// corruptWatch checks that a watch ends at an event whose value does not decode: exactly one ERROR event, with the
-// status InternalError, then the end of the watch. It reads each event until the channel closes. A watch that skips
-// the event would leave the watch cache with the old object, and with no error. A watch that sends a later event, or
-// a second ERROR event, fails too.
+// corruptWatch checks that a watch ends at a value that does not decode, with exactly one ERROR event of InternalError.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/testing/watcher_tests.go: RunWatchErrorIsBlockingFurtherEvents
 func corruptWatch(ctx context.Context, e *env) {
 	start := e.create(ctx, "ns", "a", nil)
@@ -413,8 +386,7 @@ func corruptWatch(ctx context.Context, e *env) {
 	gomega.Expect(status.Reason).To(gomega.Equal(metav1.StatusReasonInternalError), "%#v", status)
 }
 
-// untilClosed reads each event of w until its channel closes. It fails at the first event after an ERROR event, and
-// when the channel stays open for timeout.
+// untilClosed reads the events of w until its channel closes, and fails at an event after an ERROR event or a timeout.
 func untilClosed(w watch.Interface, timeout time.Duration) []watch.Event {
 	ginkgo.GinkgoHelper()
 
@@ -448,8 +420,7 @@ func eventTypes(events []watch.Event) []watch.EventType {
 	return types
 }
 
-// corruptWrites checks a get, an update and a delete of an object that does not decode. Each one gives the
-// corrupt-object error of the key, which the API answers with InternalError. The object and the revision stay.
+// corruptWrites checks the corrupt-object error of a get, an update and a delete of a value that does not decode.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/testing/store_tests.go: RunTestTransformationFailure
 func corruptWrites(ctx context.Context, e *env) {
 	corruptKey := e.corrupt(ctx, "ns", "b")
@@ -477,9 +448,7 @@ func corruptWrites(ctx context.Context, e *env) {
 	gomega.Expect(e.current(ctx)).To(gomega.Equal(before))
 }
 
-// noBookmarks checks that a watch of the store that allows bookmarks gets no BOOKMARK event, also after a write
-// outside its key. The conformance test RunTestWatchDispatchBookmarkEvents with false, as etcd3 runs it, cannot fail
-// on a bookmark.
+// noBookmarks checks that a watch of the store that allows bookmarks gets no BOOKMARK event, also after another write.
 func noBookmarks(ctx context.Context, e *env) {
 	watched := e.create(ctx, "ns", "watched", nil)
 
@@ -499,17 +468,25 @@ func noBookmarks(ctx context.Context, e *env) {
 // errDryRun is the error of the validation of a dry run of an unsafe delete, as the registry gives it.
 var errDryRun = errors.New("aborting unsafe delete, dry run requested")
 
-// The times of the traps of a watch: the longest wait for an event, and the time for which no bookmark may come.
+// The times of the traps of a watch.
 const (
+	// watchTimeout is the longest wait for the end of a watch.
 	watchTimeout = 10 * time.Second
+
+	// bookmarkWait is the time for which no bookmark may come.
 	bookmarkWait = 3 * time.Second
 )
 
 // The names and the keys that the traps use more than once.
 const (
-	keptName   = "kept"
+	// keptName is the name of the Pod that the trap of the TTL updates.
+	keptName = "kept"
+
+	// nestedName is a name with a slash: its key is under the key of the name a.
 	nestedName = "a/b"
-	keyA       = "/pods/ns/a"
+
+	// keyA is the key of the writes of the trap of an aborted write.
+	keyA = "/pods/ns/a"
 )
 
 // pod returns a Pod with the namespace and the name.

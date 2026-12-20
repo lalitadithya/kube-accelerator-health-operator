@@ -69,8 +69,7 @@ func beCode(code codes.Code, message string) OmegaMatcher {
 	)
 }
 
-// call runs the interceptor for a request of the caller. Its handler counts its calls, and runs handle with its
-// context.
+// call runs the interceptor for a request of the caller, with a handler that counts its calls and runs handle.
 func call(interceptor grpc.UnaryServerInterceptor, caller *grpcauth.Caller, req any, calls *int,
 	handle func(ctx context.Context)) error {
 	ctx := context.Background()
@@ -121,7 +120,6 @@ var _ = Describe("The interceptor of the primary limits", func() {
 	It("counts a request of a node-local caller for the node of its token", func() {
 		interceptor := NewPrimaryInterceptor(reportMethod, keysOf, DefaultPrimaryLimits, clock)
 
-		// The authorization refuses another node before this interceptor. The node of the token is the key.
 		Expect(call(interceptor, nodeLocal, []string{"node-b"}, &calls, nil)).To(Succeed())
 		Expect(call(interceptor, nodeLocal, []string{"node-c"}, &calls, nil)).To(Succeed())
 		Expect(call(interceptor, nodeLocal, []string{"node-a"}, &calls, nil)).
@@ -137,7 +135,6 @@ var _ = Describe("The interceptor of the primary limits", func() {
 			Expect(call(interceptor, privileged, []string{"busy", "idle"}, &calls, nil)).
 				To(beCode(codes.ResourceExhausted, "the node busy has no request left"))
 
-			// The refused batch took no token of the other node.
 			Expect(call(interceptor, privileged, []string{"idle"}, &calls, nil)).To(Succeed())
 			Expect(call(interceptor, privileged, []string{"idle"}, &calls, nil)).To(Succeed())
 			Expect(calls).To(Equal(4))
@@ -180,7 +177,6 @@ var _ = Describe("The interceptor of the primary limits", func() {
 		Expect(call(interceptor, nodeLocal, info, &calls, nil)).To(Succeed())
 	})
 
-	// RESOLVED carries no severity, so the end of an information counts in the main tier.
 	It("give a batch the INFO tier only when each of its incidents has the status INFO", func() {
 		Expect(tierOf(nil)).To(Equal(criticalTier))
 		Expect(tierOf(batch())).To(Equal(criticalTier))
@@ -207,7 +203,6 @@ var _ = Describe("The interceptor of the secondary limits", func() {
 		calls = 0
 	})
 
-	// commit keeps the tokens of all the impacts of the request, as a handler that changes the state of each.
 	commit := func(keys ...string) func(ctx context.Context) {
 		return func(ctx context.Context) { ReservationsFromContext(ctx).Commit(keys...) }
 	}
@@ -222,7 +217,6 @@ var _ = Describe("The interceptor of the secondary limits", func() {
 			"the impact node-a/Node/node-a has no state change left: the secondary limit is 2 state changes in 5m0s"))
 		Expect(calls).To(Equal(2))
 
-		// The bucket gets 2 tokens in 5 minutes: one in 2.5 minutes.
 		clock.SetTime(clock.Now().Add(150 * time.Second))
 		Expect(call(interceptor, nodeLocal, impact, &calls, commit(impact...))).To(Succeed())
 	})
@@ -250,8 +244,6 @@ var _ = Describe("The interceptor of the secondary limits", func() {
 			interceptor := NewSecondaryInterceptor(reportMethod, keysOf, DefaultSecondaryLimits, clock)
 			impact := []string{"node-a/Node/node-a"}
 
-			// A handler that changes nothing commits nothing: many resends take no token. The time moves in the
-			// handler, as for a real write.
 			for range 5 {
 				Expect(call(interceptor, nodeLocal, impact, &calls, func(ctx context.Context) {
 					clock.SetTime(clock.Now().Add(time.Millisecond))
@@ -259,7 +251,6 @@ var _ = Describe("The interceptor of the secondary limits", func() {
 				})).To(Succeed())
 			}
 
-			// A handler that does not know the reservations, such as a handler that fails early, also takes no token.
 			for range 5 {
 				Expect(call(interceptor, nodeLocal, impact, &calls, nil)).To(Succeed())
 			}
@@ -291,7 +282,6 @@ var _ = Describe("The interceptor of the secondary limits", func() {
 		Expect(b.entries).To(HaveLen(2))
 		Expect(testutil.GetGaugeMetricValue(size)).To(Equal(2.0))
 
-		// 2 changes in 5 minutes fill a burst of 2 in 5 minutes.
 		_, _, _, ok = b.reserve(start.Add(5*time.Minute), []string{"node-c/Node/node-c"})
 		Expect(ok).To(BeTrue())
 		Expect(b.entries).To(HaveLen(1))

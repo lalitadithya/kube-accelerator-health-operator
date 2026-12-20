@@ -18,12 +18,17 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
-// The conditions of the specs: the types of failure of an Incident.
+// The node conditions of the types of failure of an Incident, and the values of the specs.
 const (
-	nodeFailed     = corev1.NodeConditionType(v1alpha1.IncidentTypeNodeFailed)
-	nodeDegraded   = corev1.NodeConditionType(v1alpha1.IncidentTypeNodeDegraded)
-	deviceFailed   = corev1.NodeConditionType(v1alpha1.IncidentTypeDeviceFailed)
-	conditionsGPU  = "gpu-e2e-conditions"
+	// nodeFailed is the node condition of a failure of the node.
+	nodeFailed = corev1.NodeConditionType(v1alpha1.IncidentTypeNodeFailed)
+	// nodeDegraded is the node condition of a degradation of the node.
+	nodeDegraded = corev1.NodeConditionType(v1alpha1.IncidentTypeNodeDegraded)
+	// deviceFailed is the node condition of a failure of a device.
+	deviceFailed = corev1.NodeConditionType(v1alpha1.IncidentTypeDeviceFailed)
+	// conditionsGPU is the UUID of the GPU of the specs.
+	conditionsGPU = "gpu-e2e-conditions"
+	// degradedReason is the reason of the degradation of the specs.
 	degradedReason = "ThermalLimitReached"
 )
 
@@ -44,8 +49,7 @@ func nodeCondition(ctx context.Context, node string, conditionType corev1.NodeCo
 	return nil, nil
 }
 
-// waitForNodeCondition waits until the node has the condition of the given type with the status and the reason, and
-// returns it.
+// waitForNodeCondition waits until the node has the condition of the type with the status and the reason.
 func waitForNodeCondition(ctx context.Context, node string, conditionType corev1.NodeConditionType,
 	conditionStatus corev1.ConditionStatus, reason string) *corev1.NodeCondition {
 	GinkgoHelper()
@@ -100,10 +104,7 @@ func patchNodeStatus(ctx context.Context, node, patch string) {
 		To(Succeed())
 }
 
-// The node condition controller runs in its own Deployment, on the replica that leads. The specs use KWOK nodes. KWOK
-// patches the status of its nodes with a strategic merge patch, which merges the conditions by type. Thus the
-// conditions of the controller stay on a KWOK node, as on a node with a kubelet. The specs need no policy: a condition
-// does not depend on the quarantine.
+// The node condition controller runs in the controller-manager, on the replica that leads, and needs no policy.
 var _ = Describe("The node condition controller", func() {
 	It("applies a failure of the node to the condition NodeFailed, and keeps the conditions of KWOK",
 		func(ctx SpecContext) {
@@ -128,8 +129,6 @@ var _ = Describe("The node condition controller", func() {
 		})
 
 	// NVSentinel: gpu_health_monitor_test.go: TestGPUHealthMonitorMultipleErrors: Inject multiple errors and verify all conditions appear
-	// NVSentinel writes a node Event for a non-fatal event. The incident service keeps a degraded failure in the
-	// Incident, so it gets its own condition.
 	It("applies a degradation and a failure of a device to their own conditions", func(ctx SpecContext) {
 		node := f.SelectNode(ctx, framework.KWOK)
 
@@ -145,7 +144,6 @@ var _ = Describe("The node condition controller", func() {
 	})
 
 	// NVSentinel: smoke_test.go: TestFatalHealthEvent: Node condition becomes healthy
-	// The open failure of the node keeps the Incident, so the resolved failure of the GPU shows on the Node.
 	It("sets the condition of a resolved failure False, while another failure stays open", func(ctx SpecContext) {
 		node := f.SelectNode(ctx, framework.KWOK)
 
@@ -158,7 +156,6 @@ var _ = Describe("The node condition controller", func() {
 		waitForNodeCondition(ctx, node, nodeFailed, corev1.ConditionTrue, nodeconditions.ReasonFailureOpen)
 	})
 
-	// The Incident is the source of truth: the controller applies again a condition that someone removes or changes.
 	DescribeTable("applies a condition again that someone else removes or changes",
 		func(ctx SpecContext, patch string) {
 			node := f.SelectNode(ctx, framework.KWOK)
@@ -178,7 +175,6 @@ var _ = Describe("The node condition controller", func() {
 		Entry("a change", `{"status":{"conditions":[{"type":"NodeFailed","status":"False","message":"edited"}]}}`),
 	)
 
-	// The deletion is the exit of an Incident: the controller removes its conditions, and then its finalizer.
 	It("removes the conditions of the Incident from the node when someone deletes the Incident", func(ctx SpecContext) {
 		node := f.SelectNode(ctx, framework.KWOK)
 
@@ -193,8 +189,6 @@ var _ = Describe("The node condition controller", func() {
 		waitForNodeCondition(ctx, node, corev1.NodeReady, corev1.ConditionTrue, "KubeletReady")
 	})
 
-	// The suite turns on no stage, so the pipeline stops at the quarantine, and the TTL controller keeps the resolved
-	// Incident. Its deletion is the exit: the node keeps no condition of the Incident.
 	It("leaves no condition on the node after the end of the failures and the deletion of the Incident",
 		func(ctx SpecContext) {
 			node := f.SelectNode(ctx, framework.KWOK)
@@ -209,8 +203,6 @@ var _ = Describe("The node condition controller", func() {
 			waitForNoNodeCondition(ctx, node)
 		})
 
-	// Rule 1 of the TTL controller. The conditions go with the Node, so the finalizer of the controller does not keep the
-	// Incident. The cleanup of the spec creates the KWOK node again, with no condition of the Incident.
 	It("lets the Incident of a node that someone deletes go", func(ctx SpecContext) {
 		node := f.SelectNode(ctx, framework.KWOK)
 

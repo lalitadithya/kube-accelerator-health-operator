@@ -1,9 +1,5 @@
 package controller
 
-// This file is the business logic of steps 2 and 4 of a pass, for the first step of the recovery ladder. The
-// remediation section and the condition Remediated of the Incident replace the NodeHealth section, the state annotation
-// and the state label of the Node. The RemediationRequest replaces the maintenance CR, with no template.
-
 import (
 	"cmp"
 	"context"
@@ -23,24 +19,21 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// decision is the decision of step 2: the remediation section, the condition Remediated of the pass, and the
-// RemediationRequest that step 4 creates. Step 4 applies the decision as it is, and checks nothing again.
+// decision is the decision of step 2, which step 4 applies as it is.
 type decision struct {
+	// remediation is the remediation section of the decision.
 	remediation *v1alpha1.RemediationStatus
-	condition   metav1.Condition
-	// failure is the error of a pass that cannot go on, such as a lost rule. The pass records the condition, which
-	// shows the cause, and returns failure. The rate limiter then runs the pass again.
+	// condition is the condition Remediated of the pass.
+	condition metav1.Condition
+	// failure is the error of a pass that cannot go on: the pass records the condition, and then fails.
 	failure error
-	// create is true when step 4 creates the RemediationRequest of the section, with parameters. The condition of
-	// the pass is then the condition after the create. A decision that creates nothing has the condition of the pass.
-	create     bool
+	// create is true when step 4 creates the RemediationRequest of the section.
+	create bool
+	// parameters holds the parameters of the RemediationRequest that step 4 creates.
 	parameters map[string]string
 }
 
-// decide is step 2. Step 1 lets it decide only after the drain of the generation. It follows the RemediationRequest of
-// a remediation in progress (see decideRequest). A remediation that ended keeps its condition, which gets the new
-// generation. While a failure is open, a node with no remediation section gets a decision (see decideNewRemediation).
-// A resolved Incident with no remediation section gets Skipped (see decideSkipped).
+// decide is step 2: it follows a request in progress, keeps an ended remediation, or decides a new one or Skipped.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.decideCandidates
 func (r *Reconciler) decide(ctx context.Context, incident *v1alpha1.Incident) (decision, error) {
 	remediation := incident.Status.Remediation
@@ -59,9 +52,7 @@ func (r *Reconciler) decide(ctx context.Context, incident *v1alpha1.Incident) (d
 	}
 }
 
-// decideSkipped decides for a resolved Incident whose remediation never started. The rules read all the failures, the
-// resolved ones too. When the rule that decides turns the remediation on, the condition is Skipped: the revalidation
-// stage counts it as done. Else the policy stops the remediation, and the stage writes nothing.
+// decideSkipped gives Skipped to a resolved Incident with no remediation, when its rule turns the remediation on.
 func (r *Reconciler) decideSkipped(ctx context.Context, incident *v1alpha1.Incident) (decision, error) {
 	on, err := r.turnsOn(ctx, incident, pipelinepolicy.AllFailures(incident))
 	if err != nil || !on {
@@ -73,7 +64,6 @@ func (r *Reconciler) decideSkipped(ctx context.Context, incident *v1alpha1.Incid
 }
 
 // turnsOn reports whether the rule that decides the remediation of failures on the live Node turns the remediation on.
-// A Node that does not exist turns nothing on.
 func (r *Reconciler) turnsOn(ctx context.Context, incident *v1alpha1.Incident,
 	failures []*v1alpha1.IncidentEntry) (bool, error) {
 	node, err := nodecache.ReadForRules(ctx, r.nodes, incident.Name)
@@ -93,15 +83,7 @@ func (r *Reconciler) turnsOn(ctx context.Context, incident *v1alpha1.Incident,
 	return rule.Section != nil && rule.Section.Enabled, nil
 }
 
-// decideNewRemediation decides the remediation. The candidates are the open failures whose recovery ladder starts with
-// an action. The drain of the generation covers each candidate: the scope of a drain covers each action of the
-// remediation (see stage.DrainScope), so the stage checks no scope. The rules read the failures of the candidates and
-// the live Node. When no rule with a remediation section matches, or the rule turns the remediation off, the policy
-// stops the remediation: the stage writes nothing. It decides nothing while the Node does not exist.
-//
-// With no candidate, and a policy that turns the remediation on for the open failures, the condition is Failed, and
-// the pass fails. The incident service refuses a CRITICAL or WARNING report with no action, so only a direct write
-// of the spec gives such a failure.
+// decideNewRemediation decides the remediation of the open failures whose recovery ladder starts with an action.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.decideCandidate
 // NVSentinel: fault-remediation/pkg/reconciler/stop.go: FaultRemediationReconciler.readNodeForRuleSets
 func (r *Reconciler) decideNewRemediation(ctx context.Context, incident *v1alpha1.Incident) (decision, error) {
@@ -114,7 +96,7 @@ func (r *Reconciler) decideNewRemediation(ctx context.Context, incident *v1alpha
 
 	node, err := nodecache.ReadForRules(ctx, r.nodes, incident.Name)
 	if apierrors.IsNotFound(err) {
-		return decision{}, nil // the Node is gone: the TTL controller deletes the Incident
+		return decision{}, nil
 	}
 
 	if err != nil {
@@ -140,11 +122,7 @@ func (r *Reconciler) decideNewRemediation(ctx context.Context, incident *v1alpha
 	return decision{remediation: remediation, condition: decidedCondition(incident, remediation, candidates)}, nil
 }
 
-// decided returns the remediation section of a decision of a rule that turns the remediation on, with the generation
-// of the Incident. A first step at the scope of a node group has the action and no target: its condition is Failed,
-// as for an action with no remediation configuration in fault-remediation. The stage remediates only nodes and devices
-// yet. Else the decision has its target, and the name of its RemediationRequest, and its start is the time of the
-// decision.
+// decided returns the remediation section of the decision of a rule that turns the remediation on.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.newRecord
 func decided(incident *v1alpha1.Incident, result *evaluator.Decision) *v1alpha1.RemediationStatus {
 	step := result.Candidate.Step
@@ -163,9 +141,7 @@ func decided(incident *v1alpha1.Incident, result *evaluator.Decision) *v1alpha1.
 	return remediation
 }
 
-// decidedCondition returns the condition Remediated of a new decision: InProgress for a decision with a
-// RemediationRequest, in the same write as the decision. Step 4 then creates the request. A decision with no request
-// gets its end: Failed for a first step at the scope of a node group.
+// decidedCondition returns the condition Remediated of a new decision: InProgress with a request, else Failed.
 // NVSentinel: fault-remediation/pkg/reconciler/stop.go: FaultRemediationReconciler.evaluateStop
 func decidedCondition(incident *v1alpha1.Incident, remediation *v1alpha1.RemediationStatus,
 	candidates []evaluator.Candidate) metav1.Condition {
@@ -177,9 +153,7 @@ func decidedCondition(incident *v1alpha1.Incident, remediation *v1alpha1.Remedia
 		scopeMessage(candidates, remediation.Action))
 }
 
-// decideNoAction decides for open failures with no recovery step that has an action. A policy that turns the
-// remediation on for them gives Failed, and the pass fails and runs again: a CRITICAL or WARNING failure needs an
-// action. Else the policy stops the remediation, and the stage writes nothing.
+// decideNoAction decides Failed for open failures with no action, when the rule turns the remediation on.
 func (r *Reconciler) decideNoAction(ctx context.Context, incident *v1alpha1.Incident) (decision, error) {
 	on, err := r.turnsOn(ctx, incident, pipelinepolicy.OpenFailures(incident))
 	if err != nil || !on {
@@ -193,8 +167,7 @@ func (r *Reconciler) decideNoAction(ctx context.Context, incident *v1alpha1.Inci
 			"remediation as INFO, or turn the remediation off in the policy"), failure: err}, nil
 }
 
-// scopeMessage says why the stage does not remediate action: the first step of the failure is at the scope of a node
-// group. The candidate of action gives the failure and the scope.
+// scopeMessage says why the stage does not remediate action: the first step is at the scope of a node group.
 func scopeMessage(candidates []evaluator.Candidate, action string) string {
 	for _, candidate := range candidates {
 		if scope := candidate.Step.Scope; candidate.Step.Action == action && scope != v1alpha1.ScopeNode &&
@@ -208,9 +181,7 @@ func scopeMessage(candidates []evaluator.Candidate, action string) string {
 		"remediated yet", action, v1alpha1.ScopeNode, v1alpha1.ScopeDevice)
 }
 
-// execute is step 4. It applies the decision as it is. A decision to create creates the RemediationRequest of the
-// remediation in progress, and returns InProgress. A request that another object controls holds the name: the pass
-// fails, and the next pass tries again. A decision that creates nothing returns its condition.
+// execute is step 4: it creates the request of a decision to create and returns InProgress, else the condition of d.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.advanceRecords
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.createRequest
 func (r *Reconciler) execute(ctx context.Context, incident *v1alpha1.Incident,
@@ -228,14 +199,7 @@ func (r *Reconciler) execute(ctx context.Context, incident *v1alpha1.Incident,
 	return running(incident, remediation), 0, nil
 }
 
-// decideRequest follows the RemediationRequest of a remediation in progress, and returns the decision with its
-// condition: InProgress while the request runs, then the end of the request. A request that failed, or that its
-// plugin refused, gives Failed. No timer ends a remediation, as in fault-remediation. A request that the Incident does
-// not control, or a request of another target or action, is not its request. A remediation with a request and no
-// target is an error.
-//
-// Step 1 lets the stage act only after the drain of the generation: it records the end of a request only then. For a
-// request that does not exist, see decideCreate.
+// decideRequest follows the RemediationRequest of a remediation in progress until the request ends.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.advancePending
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.advanceRunning
 func (r *Reconciler) decideRequest(ctx context.Context, incident *v1alpha1.Incident,
@@ -272,12 +236,7 @@ func (r *Reconciler) decideRequest(ctx context.Context, incident *v1alpha1.Incid
 	return decision{remediation: remediation, condition: ended}, nil
 }
 
-// decideCreate decides a remediation in progress whose RemediationRequest does not exist. The Incident is the source
-// of truth. Thus step 4 creates the request, also again after its deletion, with the parameters of the recorded rule.
-// fault-remediation fails the remediation instead. While a failure is open, with no open failure that still needs the
-// action, the remediation fails with no request. After the resolution, the decision of the stage stands: the request
-// runs to its end. When the PipelinePolicies lost the remediation section of the recorded rule, the condition shows
-// the cause, and the pass fails.
+// decideCreate decides the create of a RemediationRequest that does not exist, with the parameters of its rule.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.advancePending
 func (r *Reconciler) decideCreate(ctx context.Context, incident *v1alpha1.Incident,
 	remediation *v1alpha1.RemediationStatus, resolved bool) decision {
@@ -290,8 +249,6 @@ func (r *Reconciler) decideCreate(ctx context.Context, incident *v1alpha1.Incide
 				"more", remediation.Action))}
 	}
 
-	// The remediation does not choose another rule when the PipelinePolicies lost the remediation section of the
-	// recorded rule. The controller reads the policies only when it starts, and a start queues each Incident.
 	parameters, ok := r.parameters[remediation.RuleSet]
 	if !ok {
 		err := fmt.Errorf("the PipelinePolicies have no remediation section in the rule %s of the decision",
@@ -312,8 +269,7 @@ func running(incident *v1alpha1.Incident, remediation *v1alpha1.RemediationStatu
 		"Waiting for the RemediationRequest %s to remediate the node with %s", remediation.Request, remediation.Action))
 }
 
-// requestRuns reports whether the remediation has a RemediationRequest that did not end: the condition Remediated is
-// InProgress.
+// requestRuns reports whether the remediation has a RemediationRequest that did not end: the condition is InProgress.
 func requestRuns(incident *v1alpha1.Incident) bool {
 	remediation := incident.Status.Remediation
 
@@ -321,9 +277,7 @@ func requestRuns(incident *v1alpha1.Incident) bool {
 		v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionRemediated) == v1alpha1.ReasonInProgress
 }
 
-// drainDone reports whether the drain stage is done for the generation: the condition Drained is Succeeded, or Skipped
-// when the failures were resolved before the drain started. Step 1 checks that the condition has the generation of the
-// Incident.
+// drainDone reports whether the condition Drained has the reason Succeeded or Skipped.
 func drainDone(incident *v1alpha1.Incident) bool {
 	switch v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionDrained) {
 	case v1alpha1.ReasonSucceeded, v1alpha1.ReasonSkipped:

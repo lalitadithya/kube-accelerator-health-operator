@@ -30,8 +30,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// quarantineStage is the field manager of the quarantine stage, as its controller names it. The specs record the
-// quarantine as it does.
+// quarantineStage is the field manager of the quarantine stage, with which the specs record the quarantine.
 const quarantineStage = "quarantine"
 
 // names counts the objects that the specs create, so each object has a name of its own.
@@ -42,8 +41,7 @@ func uniqueName(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, names.Add(1))
 }
 
-// gpuKinds are the device kinds of the default configuration of the pod device mapper of NVSentinel: the GPUs of the
-// device plugin of NVIDIA and of its DRA driver.
+// gpuKinds returns the GPU kind of the default pod device mapper of NVSentinel, for its device plugin and DRA driver.
 func gpuKinds() devices.Kinds {
 	return devices.Kinds{"GPU": {Devices: []devices.Device{
 		{ResourceNames: []string{"nvidia.com/gpu", "nvidia.com/pgpu", "nvidia.com/gpu.shared"}, ReplicaSeparator: "::"},
@@ -51,8 +49,7 @@ func gpuKinds() devices.Kinds {
 	}}}
 }
 
-// cachedClient returns a client that reads the Incidents from the cache of the suite, and writes them to the API
-// server. The client of the manager of the drainer does the same with its cache.
+// cachedClient returns a client that reads the Incidents from the suite cache, and writes them to the API server.
 func cachedClient() client.Client {
 	GinkgoHelper()
 
@@ -74,9 +71,7 @@ func loadPolicies(ctx context.Context) (*pipelinepolicy.Policies, *evaluator.Sec
 	return policies, sections
 }
 
-// newDrainer returns a drainer that starts now, as after a restart. It reads the PipelinePolicies once. It reads the
-// pods and the nodes from the API server, so each read sees the last write. kinds are the device kinds of the pod
-// device mapper.
+// newDrainer returns a drainer that starts now, and reads the pods and the nodes from the API server, with kinds.
 func newDrainer(ctx context.Context, kinds devices.Kinds) *Reconciler {
 	policies, sections := loadPolicies(ctx)
 	podInformers := informers.NewInformers(env.Client, env.Clientset, kinds)
@@ -116,8 +111,7 @@ func startManager(ctx context.Context, kinds devices.Kinds) {
 	})
 }
 
-// createPolicy creates a PipelinePolicy with rules, deletes it at the end of the spec, and returns its name. A drainer
-// reads every PipelinePolicy when it starts, so each spec deletes its own before the next spec starts a drainer.
+// createPolicy creates a PipelinePolicy with rules, deletes it at the end of the spec, and returns its name.
 func createPolicy(ctx context.Context, rules ...v1alpha1.PipelineRule) string {
 	policy := &v1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: uniqueName("policy")},
@@ -141,8 +135,7 @@ func incidentMatch(expression string) v1alpha1.Match {
 	return v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindIncident, Expression: expression}}}
 }
 
-// drainRule returns a rule named drain that matches every node, with a drain section that moves the pods with
-// podPolicies.
+// drainRule returns a rule named drain for every node, with a drain section that moves the pods with podPolicies.
 func drainRule(podPolicies ...v1alpha1.PodPolicy) v1alpha1.PipelineRule {
 	return namedDrainRule("drain", nodeMatch("true"), podPolicies...)
 }
@@ -160,8 +153,7 @@ func withPriority(rule v1alpha1.PipelineRule, priority int32) v1alpha1.PipelineR
 	return rule
 }
 
-// stopRule returns a rule named name with priority and match, and a drain section that turns the drain off. It is the
-// stop rule set of NVSentinel.
+// stopRule returns a rule named name with priority and match, and a drain section that turns the drain off.
 func stopRule(name string, priority int32, match v1alpha1.Match) v1alpha1.PipelineRule {
 	return v1alpha1.PipelineRule{Name: name, Priority: priority, Match: match,
 		Drain: &v1alpha1.DrainSection{Enabled: false}}
@@ -184,8 +176,7 @@ func labelled(key, value string) *metav1.LabelSelector {
 	return &metav1.LabelSelector{MatchLabels: map[string]string{key: value}}
 }
 
-// createNode creates a Node with labels and the hostname label that the kubelet sets. It deletes the Node at the end
-// of the spec.
+// createNode creates a Node with labels and the hostname label, and deletes it at the end of the spec.
 func createNode(ctx context.Context, labels map[string]string) *corev1.Node {
 	name := uniqueName("node")
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name,
@@ -199,8 +190,7 @@ func createNode(ctx context.Context, labels map[string]string) *corev1.Node {
 	return node
 }
 
-// createNamespace creates a namespace with a unique name. envtest runs no namespace controller, so the namespace and
-// its objects stay after the spec; their names are unique, so no other spec reads them.
+// createNamespace creates a namespace with a unique name, which stays after the spec.
 func createNamespace(ctx context.Context) string {
 	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: uniqueName("ns")}}
 	Expect(env.Client.Create(ctx, namespace)).To(Succeed())
@@ -233,8 +223,7 @@ func ownedBy(apiVersion, kind string) podOption {
 	}
 }
 
-// createPod creates a pod bound to the node, and force-deletes it at the end of the spec. envtest runs no kubelet,
-// so the pod stays Pending until a spec sets its status.
+// createPod creates a pod of the node, and force-deletes it at the end of the spec.
 func createPod(ctx context.Context, namespace, name, nodeName string, options ...podOption) *corev1.Pod {
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
@@ -252,8 +241,7 @@ func createPod(ctx context.Context, namespace, name, nodeName string, options ..
 	return pod
 }
 
-// setPodStatus sets the phase of the pod and its condition Ready, as the kubelet reports them. A zero readySince
-// leaves the pod with no condition Ready.
+// setPodStatus sets the phase and the condition Ready of the pod, or no condition Ready for a zero readySince.
 func setPodStatus(ctx context.Context, pod *corev1.Pod, phase corev1.PodPhase, ready corev1.ConditionStatus,
 	readySince time.Time) {
 	current := &corev1.Pod{}
@@ -281,8 +269,7 @@ func completePod(ctx context.Context, pod *corev1.Pod) {
 	setPodStatus(ctx, pod, corev1.PodSucceeded, corev1.ConditionFalse, time.Now())
 }
 
-// endPod deletes the pod with no grace period, as the kubelet does when the containers of a deleted pod end. It
-// ignores a pod that is gone.
+// endPod deletes the pod with no grace period, as the kubelet does when the containers of a deleted pod end.
 func endPod(ctx context.Context, namespace, name string) {
 	err := env.Clientset.CoreV1().Pods(namespace).Delete(ctx, name,
 		metav1.DeleteOptions{GracePeriodSeconds: new(int64(0))})
@@ -291,8 +278,7 @@ func endPod(ctx context.Context, namespace, name string) {
 	}
 }
 
-// evicted reports whether the drainer evicted or deleted the pod: it is gone, or it terminates. envtest runs no
-// kubelet, so an evicted pod stays in termination until a spec ends it.
+// evicted reports whether the drainer evicted or deleted the pod: it is gone, or it has a deletion time.
 func evicted(ctx context.Context, namespace, name string) bool {
 	pod := &corev1.Pod{}
 
@@ -318,10 +304,7 @@ func gone(ctx context.Context, namespace, name string) bool {
 	return false
 }
 
-// blockEvictions creates a PodDisruptionBudget for the one ready pod with the label key=value. It returns a function
-// that deletes the budget. envtest runs no disruption controller, so the spec writes the status, with
-// `disruptionsAllowed` 0. The API server then refuses each eviction of the pod at once, with 429. With no status, the
-// API server answers with a Retry-After of 10 seconds, and client-go waits.
+// blockEvictions creates a PodDisruptionBudget that refuses the eviction of the pod key=value, and returns its delete.
 func blockEvictions(ctx context.Context, namespace, key, value string) func() {
 	budget := &policyv1.PodDisruptionBudget{
 		ObjectMeta: metav1.ObjectMeta{Name: uniqueName("pdb"), Namespace: namespace},
@@ -367,8 +350,7 @@ func gpuImpact(gpu string) v1alpha1.Impact {
 	}
 }
 
-// gpuFailure returns the open failure of the GPUs, as the incident service aggregates the failures of devices in one
-// entry.
+// gpuFailure returns the open failure of the GPUs, which the incident service aggregates in one entry.
 func gpuFailure(gpus ...string) v1alpha1.IncidentEntry {
 	entry := v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeDeviceFailed, Status: metav1.ConditionTrue,
 		Message: "GpuDoubleBitEccError"}
@@ -384,8 +366,7 @@ func gpu(id string) v1alpha1.EntitySelector {
 	return v1alpha1.EntitySelector{Kind: "GPU", Match: id}
 }
 
-// createIncident creates the Incident of the node with the failures, as the incident service does, and deletes it at
-// the end of the spec.
+// createIncident creates the Incident of the node with the failures, and deletes it at the end of the spec.
 func createIncident(ctx context.Context, node string, failures ...v1alpha1.IncidentEntry) *v1alpha1.Incident {
 	incident := &v1alpha1.Incident{
 		ObjectMeta: metav1.ObjectMeta{Name: node},
@@ -414,8 +395,7 @@ func updateSpec(ctx context.Context, name string, change func(spec *v1alpha1.Inc
 	Expect(env.Client.Update(ctx, incident)).To(Succeed())
 }
 
-// resolveAll resolves every failure of the Incident, as the incident service does when the reporters resolve them.
-// Each resolved failure keeps its impact.
+// resolveAll resolves every failure of the Incident, as the incident service does, and keeps each impact.
 func resolveAll(ctx context.Context, name string) {
 	updateSpec(ctx, name, func(spec *v1alpha1.IncidentSpec) {
 		for i := range spec.Incidents {
@@ -424,8 +404,7 @@ func resolveAll(ctx context.Context, name string) {
 	})
 }
 
-// recordQuarantine records the condition Quarantined of the Incident, with the quarantine section q, as the
-// quarantine stage does.
+// recordQuarantine records the condition Quarantined and the quarantine section q, as the quarantine stage does.
 func recordQuarantine(ctx context.Context, name string, q *v1alpha1.QuarantineStatus,
 	status metav1.ConditionStatus, reason string) {
 	incident := getIncident(ctx, name)
@@ -446,8 +425,7 @@ func endQuarantine(ctx context.Context, name, reason string) {
 	recordQuarantine(ctx, name, getIncident(ctx, name).Status.Quarantine, metav1.ConditionFalse, reason)
 }
 
-// markDeleted deletes the Incident named name while the finalizer of the quarantine stage keeps it, as for a
-// quarantine that holds. The finalizer goes at the end of the spec, so the cleanup of the Incident can delete it.
+// markDeleted deletes the Incident while the finalizer of the quarantine stage keeps it, until the end of the spec.
 func markDeleted(ctx context.Context, name string) {
 	incident := getIncident(ctx, name)
 	incident.Finalizers = append(incident.Finalizers, v1alpha1.QuarantineFinalizer)
@@ -461,9 +439,7 @@ func markDeleted(ctx context.Context, name string) {
 	Expect(getIncident(ctx, name).DeletionTimestamp).NotTo(BeNil())
 }
 
-// seedDrain records the drain section and the condition Drained, as a drainer recorded them before a restart. The
-// condition has the message of the drainer for InProgress, and for the end of a drain. So a pass with no change does
-// not record the condition again.
+// seedDrain records the drain section and the condition Drained, with the messages of the drainer, as before a restart.
 func seedDrain(ctx context.Context, name string, drain *v1alpha1.DrainStatus, status metav1.ConditionStatus,
 	reason string) {
 	incident := getIncident(ctx, name)
@@ -498,8 +474,7 @@ func haveDrained(status metav1.ConditionStatus, reason, message string) OmegaMat
 		HaveField("Message", ContainSubstring(message)))
 }
 
-// waitForCache waits until the cache of the suite has the Incident as the API server has it. Then a check that reads
-// the cache sees the Incident of the pass.
+// waitForCache waits until the cache of the suite has the Incident as the API server has it.
 func waitForCache(ctx context.Context, incident *v1alpha1.Incident) {
 	Eventually(func(g Gomega) {
 		cached := &v1alpha1.Incident{}
@@ -508,8 +483,7 @@ func waitForCache(ctx context.Context, incident *v1alpha1.Incident) {
 	}).WithContext(ctx).Should(Succeed())
 }
 
-// runPass runs the steps of one pass of the drainer on incident, which can be older than the Incident of the cache. It
-// is the block of Reconcile after the read of the Incident. The steps get the part of incident that the cache keeps.
+// runPass runs the steps of Reconcile after the read, on incident, which can be older than the cached Incident.
 func runPass(ctx context.Context, r *Reconciler, incident *v1alpha1.Incident) (reconcile.Result, error) {
 	incident = cachedIncident(incident.DeepCopy())
 
@@ -538,8 +512,7 @@ func runPass(ctx context.Context, r *Reconciler, incident *v1alpha1.Incident) (r
 	return reconcile.Result{RequeueAfter: requeueAfter}, err
 }
 
-// pass runs one pass of the drainer for the Incident name, as the controller does, after the cache has the Incident
-// of the API server.
+// pass runs one pass of the drainer for the Incident name, after the cache has the Incident of the API server.
 func pass(ctx context.Context, r *Reconciler, name string) (reconcile.Result, error) {
 	waitForCache(ctx, getIncident(ctx, name))
 
@@ -554,9 +527,7 @@ func mustPass(ctx context.Context, r *Reconciler, name string) reconcile.Result 
 	return result
 }
 
-// decideOnce runs the pass that decides the drain of the Incident name, and returns the decision. The pass records
-// the drain section with the generation of the Incident, and the condition Drained of the decision in the same write:
-// InProgress for a drain that starts.
+// decideOnce runs the pass that decides the drain of the Incident name, checks its record, and returns the decision.
 func decideOnce(ctx context.Context, r *Reconciler, name string) *v1alpha1.DrainStatus {
 	GinkgoHelper()
 
@@ -574,9 +545,7 @@ func decideOnce(ctx context.Context, r *Reconciler, name string) *v1alpha1.Drain
 	return decided.Status.Drain
 }
 
-// startDrain runs the pass that starts a new drain of the Incident name, and returns the decision. The pass decides
-// the drain and its start, and records the condition InProgress with the decision. Each later pass runs one step of
-// the drain.
+// startDrain runs the pass that starts a new drain of the Incident name, checks InProgress, and returns the decision.
 func startDrain(ctx context.Context, r *Reconciler, name string) *v1alpha1.DrainStatus {
 	GinkgoHelper()
 
@@ -587,8 +556,7 @@ func startDrain(ctx context.Context, r *Reconciler, name string) *v1alpha1.Drain
 	return decision
 }
 
-// catchUp records the condition Quarantined again with the generation of the Incident. The quarantine stage does so
-// after a change of the spec that does not change the quarantine.
+// catchUp records the condition Quarantined again with the generation of the Incident, as the quarantine stage does.
 func catchUp(ctx context.Context, name string) {
 	GinkgoHelper()
 
@@ -599,18 +567,15 @@ func catchUp(ctx context.Context, name string) {
 	Expect(err).NotTo(HaveOccurred())
 }
 
-// waitResult is the result of a pass of a drain that runs and waits for its pods with no time limit.
-// The format: a change of a pod queues the next pass, in place of a poll every 30 s in the low priority.
+// waitResult is the result of a pass of a drain that waits for its pods with no time limit: no requeue.
 var waitResult = reconcile.Result{}
 
-// deadlineResult matches the result of a pass of a drain that runs and waits for a time limit in about limit: the time
-// when a deleted pod counts as stuck, or the timeout of DeleteAfterTimeout. No change of a pod marks such a limit.
+// deadlineResult matches the result of a pass of a drain that waits for a time limit in about limit.
 func deadlineResult(limit time.Duration) gomegatypes.GomegaMatcher {
 	return And(HaveField("RequeueAfter", BeNumerically("~", limit, 5*time.Second)), HaveField("Priority", BeNil()))
 }
 
-// expectRefusedEviction runs one pass of a drain whose eviction the API server refuses with 429, as for a
-// PodDisruptionBudget. The pass fails, and the rate limiter of the controller runs it again.
+// expectRefusedEviction runs one pass of a drain whose eviction the API server refuses with 429, and checks the error.
 func expectRefusedEviction(ctx context.Context, r *Reconciler, name string) {
 	GinkgoHelper()
 

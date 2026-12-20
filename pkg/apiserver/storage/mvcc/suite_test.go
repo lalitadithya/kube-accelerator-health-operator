@@ -25,10 +25,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 )
 
-// TestMVCC runs the specs of the policies of the storage layer that the conformance tests of k8s.io/apiserver do not
-// pin. They check the refusals of the narrow contract, a watch from a list, and a driver whose watch fails. They also
-// check a list at an older revision, and a resourceVersion of an earlier database. The specs use a new database of the
-// replica set of MONGODB_URI, or of a container of the suite.
+// TestMVCC runs the specs of the policies of the storage layer that the conformance tests do not pin.
 func TestMVCC(t *testing.T) {
 	RegisterFailHandler(Fail)
 	SetDefaultEventuallyTimeout(5 * time.Second)
@@ -36,8 +33,10 @@ func TestMVCC(t *testing.T) {
 }
 
 var (
-	// replicaSet is the MongoDB of the suite, and mongoClient is the client of the drivers of the specs.
-	replicaSet  *mongodbtest.Server
+	// replicaSet is the MongoDB of the suite.
+	replicaSet *mongodbtest.Server
+
+	// mongoClient is the client of the drivers of the specs.
 	mongoClient *mongo.Client
 )
 
@@ -55,18 +54,21 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 
 // The example types of k8s.io/apiserver, as in the conformance tests.
 var (
+	// scheme holds the example types.
 	scheme = runtime.NewScheme()
-	codec  = serializer.NewCodecFactory(scheme).LegacyCodec(examplev1.SchemeGroupVersion)
+
+	// codec encodes the example types in the version v1.
+	codec = serializer.NewCodecFactory(scheme).LegacyCodec(examplev1.SchemeGroupVersion)
 )
 
+// init adds the example types to the scheme.
 func init() {
 	metav1.AddToGroupVersion(scheme, metav1.SchemeGroupVersion)
 	utilruntime.Must(example.AddToScheme(scheme))
 	utilruntime.Must(examplev1.AddToScheme(scheme))
 }
 
-// openDriver opens the MongoDB driver of the example Pods in the database, and closes it at the end of the spec. Two
-// drivers of one database are two apiservers.
+// openDriver opens a MongoDB driver of the example Pods in the database, and closes it at the end of the spec.
 func openDriver(ctx context.Context, database string) *mongodb.Driver {
 	GinkgoHelper()
 
@@ -77,8 +79,7 @@ func openDriver(ctx context.Context, database string) *mongodb.Driver {
 	return d
 }
 
-// newStore returns a store of the example Pods in a new database of MongoDB. It closes the store at the end of the
-// spec.
+// newStore returns a store of the example Pods in a new database of MongoDB, and closes it at the end of the spec.
 func newStore(ctx context.Context) *mvcc.Store {
 	GinkgoHelper()
 
@@ -114,8 +115,7 @@ func create(ctx context.Context, s storage.Interface, prefix string, n int) stri
 	return out.ResourceVersion
 }
 
-// list lists all the Pods of the store, and returns the resourceVersion of the list. A MongoDB driver then knows the
-// cluster time of that revision, as after the list of the watch cache.
+// list lists all the Pods of the store, and returns the resourceVersion of the list.
 func list(ctx context.Context, s *mvcc.Store) string {
 	GinkgoHelper()
 

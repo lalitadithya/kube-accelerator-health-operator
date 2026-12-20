@@ -1,11 +1,3 @@
-// Package grpcratelimit holds the rate limits of the incident gRPC API, as gRPC interceptors. The design of the
-// pipeline has two kinds of limits. The primary limits stop a client that floods the apiserver with requests: the
-// requests of INFO incidents only have a tier of their own. The secondary limits stop a client that changes the state
-// of an incident too frequently: each change is a write of the Incident. Each limit is a token bucket of
-// golang.org/x/time/rate for each key.
-//
-// Each replica of the apiserver keeps its own limits, with no shared state. Thus the limit of the cluster is up to the
-// number of the replicas times each limit.
 package grpcratelimit
 
 import (
@@ -16,25 +8,31 @@ import (
 	"k8s.io/component-base/metrics"
 )
 
-// buckets keeps a token bucket for each key. It drops the bucket of a key with no use for the time that fills an empty
-// bucket: then a new bucket is the same. Thus its memory has a bound: the keys of the last fill time.
+// buckets keeps a token bucket for each key, and drops the bucket of a key with no use for the idle time.
 type buckets struct {
+	// limit is the number of the tokens that a bucket gets in a second.
 	limit rate.Limit
+	// burst is the size of a bucket.
 	burst int
-	// idle is the time that fills an empty bucket.
+	// idle is the time that fills an empty bucket: after it, a new bucket is the same.
 	idle time.Duration
 	// size is the gauge of the number of the buckets.
 	size metrics.GaugeMetric
 
-	mu        sync.Mutex
-	entries   map[string]*bucket
+	// mu guards entries and lastSweep.
+	mu sync.Mutex
+	// entries are the buckets by key.
+	entries map[string]*bucket
+	// lastSweep is the time of the last sweep.
 	lastSweep time.Time
 }
 
 // bucket is the token bucket of a key, and the time of its last use.
 type bucket struct {
+	// limiter is the token bucket.
 	limiter *rate.Limiter
-	last    time.Time
+	// last is the time of the last use of the bucket.
+	last time.Time
 }
 
 // newBuckets returns the buckets of limit tokens a second, with a burst. The gauge size gets their number.
@@ -48,9 +46,7 @@ func newBuckets(limit rate.Limit, burst int, size metrics.GaugeMetric) *buckets 
 	}
 }
 
-// reserve takes one token at now from the bucket of each key, when each bucket has a token at once. Else it takes
-// none, and returns the first key with no token, and the time until that key has a token. Each reservation gives its
-// token back with CancelAt.
+// reserve takes one token from the bucket of each key, or takes none and returns the first empty key and its wait.
 func (b *buckets) reserve(now time.Time, keys []string) ([]*rate.Reservation, string, time.Duration, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

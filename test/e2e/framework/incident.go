@@ -2,7 +2,9 @@ package framework
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"reflect"
 
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
@@ -18,22 +20,24 @@ import (
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 )
 
-// The defaults of [NewIncident]: a GPU fell off the bus, and the recovery is a reboot of the node. This is the default
-// event of the tests of NVSentinel: XID 79, with the recommended action RESTART_VM.
+// The defaults of [NewIncident], as the default event of the tests of NVSentinel: XID 79 and a reboot.
 const (
-	DefaultAgent  = "e2e"
+	// DefaultAgent is the agent of the incidents of the tests.
+	DefaultAgent = "e2e"
+	// DefaultReason is the reason of a GPU that fell off the bus.
 	DefaultReason = "DeviceFellOffBus"
+	// DefaultAction is the reboot of the node.
 	DefaultAction = "REBOOT"
 )
 
 // IncidentBuilder builds an incident of the IncidentServiceV1 API.
 // NVSentinel: tests/helpers/healthevent.go: HealthEventTemplate
 type IncidentBuilder struct {
+	// incident is the incident that the builder builds.
 	incident *incidentv1.Incident
 }
 
-// NewIncident returns a builder of a critical failure of the node, with [DefaultAgent], [DefaultReason], and a
-// recovery ladder with one step: [DefaultAction] on the node.
+// NewIncident returns a builder of a critical failure of the node, with the defaults and one step: [DefaultAction].
 // NVSentinel: tests/helpers/healthevent.go: NewHealthEvent
 func NewIncident(node string) *IncidentBuilder {
 	return &IncidentBuilder{incident: &incidentv1.Incident{
@@ -71,15 +75,13 @@ func (b *IncidentBuilder) Warning() *IncidentBuilder {
 	return b
 }
 
-// Info makes the incident an information, which has the status INFO. The apiserver does not process it: with the
-// history on, it keeps only its report.
+// Info makes the incident an information with the status INFO, which the apiserver keeps only as a report.
 func (b *IncidentBuilder) Info() *IncidentBuilder {
 	b.incident.Status = incidentv1.IncidentStatus_INFO
 	return b
 }
 
-// DryRun sets the dry-run flag of the incident. The apiserver does not process it, also when it is RESOLVED: with the
-// history on, it keeps only its report.
+// DryRun sets the dry-run flag of the incident, which the apiserver then keeps only as a report, also when RESOLVED.
 func (b *IncidentBuilder) DryRun() *IncidentBuilder {
 	b.incident.DryRun = true
 	return b
@@ -93,8 +95,7 @@ func (b *IncidentBuilder) Resolved() *IncidentBuilder {
 	return b
 }
 
-// WithDevice makes the impact a device of the node, for example the GPU with the given UUID. The recovery ladder does
-// not change: use [IncidentBuilder.WithLadder] for a device step.
+// WithDevice makes the impact a device of the node, such as a GPU with its UUID, and keeps the recovery ladder.
 func (b *IncidentBuilder) WithDevice(kind, id string) *IncidentBuilder {
 	b.incident.Impact.Scope = incidentv1.ScopeType_DEVICE
 	b.incident.Impact.ComponentKind = kind
@@ -115,8 +116,7 @@ func (b *IncidentBuilder) WithTests(tests ...string) *IncidentBuilder {
 	return b
 }
 
-// WithMeasurement adds a measurement to the incident: the message, as a google.protobuf.Any. The history of the
-// incident service keeps the measurements, and the name of an IncidentReport includes them.
+// WithMeasurement adds the message to the measurements of the incident under key, as a google.protobuf.Any.
 func (b *IncidentBuilder) WithMeasurement(key string, message proto.Message) *IncidentBuilder {
 	ginkgo.GinkgoHelper()
 
@@ -137,19 +137,55 @@ func Step(scope incidentv1.ScopeType, action string) *incidentv1.RecoveryStep {
 	return &incidentv1.RecoveryStep{Scope: scope, SuggestedAction: action}
 }
 
-// ReportName returns the name that the incident service gives to the IncidentReport of the incident: the first
-// characters of the hash of the spec of the report.
-func ReportName(b *IncidentBuilder) (string, error) {
-	report, err := convert.IncidentReport(b.incident)
+// Reports returns the IncidentReports of the mode that have the spec of the report of the incident.
+func (f *Framework) Reports(ctx context.Context, b *IncidentBuilder) ([]v1alpha1.IncidentReport, error) {
+	spec, err := convert.IncidentReportSpec(b.incident)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
-	return report.Name, nil
+	want, err := specJSON(&spec)
+	if err != nil {
+		return nil, err
+	}
+
+	list := &v1alpha1.IncidentReportList{}
+	if err := f.Client.List(ctx, list); err != nil {
+		return nil, fmt.Errorf("list the IncidentReports: %w", err)
+	}
+
+	var reports []v1alpha1.IncidentReport
+
+	for i := range list.Items {
+		got, err := specJSON(&list.Items[i].Spec)
+		if err != nil {
+			return nil, err
+		}
+
+		if reflect.DeepEqual(got, want) {
+			reports = append(reports, list.Items[i])
+		}
+	}
+
+	return reports, nil
 }
 
-// Report sends the incidents to the incident gRPC API of the apiserver in one batch, and fails the spec when the API
-// returns an error.
+// specJSON returns the JSON value of a report spec, which a comparison reads with no order of the keys.
+func specJSON(spec *v1alpha1.IncidentReportSpec) (any, error) {
+	data, err := json.Marshal(spec)
+	if err != nil {
+		return nil, fmt.Errorf("encode the spec of a report: %w", err)
+	}
+
+	var value any
+	if err := json.Unmarshal(data, &value); err != nil {
+		return nil, fmt.Errorf("decode the spec of a report: %w", err)
+	}
+
+	return value, nil
+}
+
+// Report sends the incidents to the incident gRPC API in one batch, and fails the spec on an error of the API.
 // NVSentinel: tests/helpers/healthevent.go: SendHealthEvent
 func (f *Framework) Report(ctx context.Context, incidents ...*IncidentBuilder) {
 	ginkgo.GinkgoHelper()
@@ -157,8 +193,7 @@ func (f *Framework) Report(ctx context.Context, incidents ...*IncidentBuilder) {
 	gomega.Expect(f.TryReport(ctx, incidents...)).To(gomega.Succeed())
 }
 
-// TryReport sends the incidents to the incident gRPC API of the apiserver in one batch, and returns the error of the
-// API. For example, the API refuses a failure of a Node that does not exist with Unavailable.
+// TryReport sends the incidents to the incident gRPC API in one batch, and returns the error of the API.
 func (f *Framework) TryReport(ctx context.Context, incidents ...*IncidentBuilder) error {
 	batch := make([]*incidentv1.Incident, 0, len(incidents))
 	for _, b := range incidents {
@@ -168,8 +203,7 @@ func (f *Framework) TryReport(ctx context.Context, incidents ...*IncidentBuilder
 	return f.Incidents.Report(ctx, batch...)
 }
 
-// TryReportAs sends the incidents in one batch with the token, or with no token for an empty token, and returns the
-// error of the API.
+// TryReportAs sends the incidents in one batch with the token, or with no token for an empty token.
 func (f *Framework) TryReportAs(ctx context.Context, token string, incidents ...*IncidentBuilder) error {
 	batch := make([]*incidentv1.Incident, 0, len(incidents))
 	for _, b := range incidents {
@@ -179,9 +213,7 @@ func (f *Framework) TryReportAs(ctx context.Context, token string, incidents ...
 	return f.Incidents.ReportAs(ctx, token, batch...)
 }
 
-// ResolveNode reports the end of each open failure in the Incident of the node: one RESOLVED incident for each
-// impact, with no reason, so that the incident service removes the full impact. It does nothing when the node has no
-// Incident.
+// ResolveNode reports a RESOLVED incident with no reason, which ends the whole impact, for each impact of the Incident.
 // NVSentinel: tests/helpers/healthevent.go: SendHealthyEvent
 func (f *Framework) ResolveNode(ctx context.Context, node string) error {
 	incident, err := f.GetIncident(ctx, node)
@@ -223,8 +255,7 @@ func (f *Framework) GetIncident(ctx context.Context, node string) (*v1alpha1.Inc
 	return incident, nil
 }
 
-// Condition returns the condition of the given type of the Incident of the node. It returns nil when the node has no
-// Incident, or when the Incident has no such condition.
+// Condition returns the condition of the type of the Incident of the node, or nil when there is none.
 func (f *Framework) Condition(ctx context.Context, node, conditionType string) *metav1.Condition {
 	incident, err := f.GetIncident(ctx, node)
 	if err != nil {
@@ -234,8 +265,7 @@ func (f *Framework) Condition(ctx context.Context, node, conditionType string) *
 	return meta.FindStatusCondition(incident.Status.Conditions, conditionType)
 }
 
-// WaitForCondition waits until the Incident of the node has the condition of the given type, with the status and the
-// reason. An empty reason matches each reason. It returns the condition.
+// WaitForCondition waits until the condition of the Incident of the node has the status, and the reason if not empty.
 func (f *Framework) WaitForCondition(ctx context.Context, node, conditionType string,
 	conditionStatus metav1.ConditionStatus, reason string,
 ) *metav1.Condition {

@@ -1,16 +1,3 @@
-// Package mongodb is a driver of the storage layer mvcc on a replica set of MongoDB 8.0 or later. Only a replica set
-// has transactions and change streams. Each resource has two collections: <resource>_meta holds the revision counter,
-// and <resource>_objects holds each current entry.
-//
-// One transaction does each write, and it increments the counter first. Two writes conflict on the counter, so the
-// revisions are dense, in commit order. A change stream on <resource>_objects feeds the watch. A read at an older
-// revision and the start of a watch use recorded cluster times, with the rule of clusterTimes. The document of the
-// counter also keeps the cluster times of the last revisions for each process: see sharedTimes.
-//
-// An update and a create send three commands: the increment of the counter, the write of the entry, and the commit. A
-// delete sends four: the tombstone is a replace, then a delete. The increment also records the cluster time of the
-// last write of the process: see sharedTimes. The store gives the values of the entry that a write replaces: see
-// mvcc.Previous. Thus the transaction reads nothing.
 package mongodb
 
 import (
@@ -42,48 +29,51 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 )
 
-// MaxValueSize is the largest value that the driver writes: the default limit of a request of etcd, 1.5 MiB. A
-// document of MongoDB has a limit of 16 MiB.
+// MaxValueSize is the largest value that the driver writes: the default request limit of etcd, 1.5 MiB.
 const MaxValueSize = 3 << 19
 
 // revisionID is the ID of the document of the counter in <resource>_meta.
 const revisionID = "revision"
 
 // sharedTimes is the number of the slots of cluster times in the document of the counter.
-//
-// The write of revision R gives two pairs. Its transaction reads R-1 in its snapshot. The operation time of its
-// increment comes after that snapshot and before its commit, and no other write commits in that time: the state of
-// exactly R-1. The reply of its commit is the state of exactly R, but only when the client sent the commit once: a
-// commit again answers with a later time. Thus the driver keeps that pair only for one commit (see commitMonitor). The
-// slots keep the pairs: see slotDelay. A read that needs a slot before its record is ErrTooOld.
 const sharedTimes = 1024
 
-// slotDelay is the time for which the pending slots of a process wait for the next write of the process. Then a timer
-// records them, but the timer reads them under writeMu, and a write can hold writeMu up to the client timeout. The
-// increment and the timer record the slots with $max, so a late record never takes a slot back from a later revision
-// (see slotFields).
+// slotDelay is the wait of the pending slots of a process for its next write, before the timer records them.
 const slotDelay = 100 * time.Millisecond
 
 // slotRetryDelay is the wait of the timer before it records a pending slot again, after a failed record.
 const slotRetryDelay = time.Second
 
-// flushTimeout is the longest time of the write of a slot by the timer, or at Close.
-const flushTimeout = 10 * time.Second
-
 // The fields of the documents.
 const (
-	fieldID        = "_id"
-	fieldValue     = "value"
-	fieldRev       = "rev"
+	// fieldID is the ID of a document: the key of an entry in hex, or revisionID.
+	fieldID = "_id"
+
+	// fieldValue is the value of an entry, or of the counter.
+	fieldValue = "value"
+
+	// fieldRev is the mod revision of an entry, or the revision of a slot.
+	fieldRev = "rev"
+
+	// fieldCreateRev is the create revision of an entry.
 	fieldCreateRev = "createRev"
-	fieldDeleted   = "deleted"
-	fieldTimes     = "times"
-	fieldAt        = "at"
+
+	// fieldDeleted marks a tombstone.
+	fieldDeleted = "deleted"
+
+	// fieldTimes holds the slots of the cluster times in the document of the counter.
+	fieldTimes = "times"
+
+	// fieldAt is the cluster time of a slot.
+	fieldAt = "at"
 )
 
 // The suffixes of the names of the collections of a resource.
 const (
-	metaSuffix    = "_meta"
+	// metaSuffix ends the name of the collection of the counter.
+	metaSuffix = "_meta"
+
+	// objectsSuffix ends the name of the collection of the entries.
 	objectsSuffix = "_objects"
 )
 
@@ -96,14 +86,13 @@ const (
 	codeSnapshotTooOld = 239
 )
 
-// errTooLarge is the error of a value larger than MaxValueSize. It has the code and the message of the error of etcd
-// for a request that is too large. The handlers of k8s.io/apiserver then write the object again with no managedFields,
-// as for etcd.
+// errTooLarge is the error of etcd for a value over MaxValueSize: the handlers then write again with no managedFields.
 var errTooLarge = tooLargeError{}
 
 // tooLargeError is the type of errTooLarge.
 type tooLargeError struct{}
 
+// Error returns the message of the error of etcd for a request that is too large.
 func (tooLargeError) Error() string {
 	return "etcdserver: request is too large"
 }
@@ -113,37 +102,33 @@ func (tooLargeError) Code() codes.Code {
 	return codes.InvalidArgument
 }
 
-// Driver is an mvcc.Driver on MongoDB for one resource. The client belongs to the caller: Close
-// does not disconnect it.
+// Driver is an mvcc.Driver on MongoDB for one resource.
 type Driver struct {
+	// client is the client of MongoDB, which the caller owns; its timeout (--mongodb-timeout) limits each operation.
 	client *mongo.Client
 
 	// resource is the resource of the driver, in the labels of the metrics.
 	resource string
 
+	// meta and objects are the collections <resource>_meta and <resource>_objects.
 	meta, objects *mongo.Collection
 
 	// counter reads the counter of the revisions with the read concern linearizable.
 	counter *mongo.Collection
 
-	// writeMu serializes the writes of the resource in the process: each resource has its own Driver. Thus the
-	// process does not abort its own transactions on the counter of the resource. The transactions of other processes
-	// still conflict on the counter, and MongoDB runs them again. So does the update of the timer of the slots, which
-	// runs out of writeMu. It also guards pending, flush and closed.
+	// writeMu serializes the writes of the resource in the process, and guards pending, flush and closed.
 	writeMu sync.Mutex
 
 	// times are the cluster times of the last revisions that the driver saw. A watch starts its change stream there.
 	times clusterTimes
 
-	// shared is the number of the slots of the cluster times in the document of the counter: sharedTimes. A spec
-	// sets fewer.
+	// shared is the number of the slots in the document of the counter: sharedTimes, or fewer in a spec.
 	shared int64
 
-	// delay is the wait of a pending slot for the next write: slotDelay. A spec sets another delay.
+	// delay is the wait of the pending slots for the next write: slotDelay, or another delay in a spec.
 	delay time.Duration
 
-	// pending are the slots of the last write of the process that the document of the counter does not have yet.
-	// The next write records them in its increment, or flush records them after delay.
+	// pending are the slots of the last write that the document of the counter does not have yet.
 	pending []slotTime
 
 	// flush is the timer of pending.
@@ -155,21 +140,30 @@ type Driver struct {
 
 // slotTime is a revision and the cluster time of the state of exactly that revision.
 type slotTime struct {
+	// revision is the revision of the slot.
 	revision int64
-	at       bson.Timestamp
+
+	// at is the cluster time of the state of exactly revision.
+	at bson.Timestamp
 }
 
 var _ mvcc.Driver = &Driver{}
 
 // object is the document of the current entry of a key in <resource>_objects, or of the tombstone of a delete.
 type object struct {
-	Key       string `bson:"_id"`
-	Value     []byte `bson:"value"`
-	Rev       int64  `bson:"rev"`
-	CreateRev int64  `bson:"createRev"`
+	// Key is the ID of the document: the key of the entry in hex.
+	Key string `bson:"_id"`
 
-	// Deleted marks the tombstone of a delete: the last value, at the revision of the delete. The transaction of the
-	// delete then deletes the document, so a read never finds a tombstone.
+	// Value is the value of the entry.
+	Value []byte `bson:"value"`
+
+	// Rev is the mod revision of the entry.
+	Rev int64 `bson:"rev"`
+
+	// CreateRev is the create revision of the entry.
+	CreateRev int64 `bson:"createRev"`
+
+	// Deleted marks the tombstone of a delete: the last value, at the revision of the delete.
 	Deleted bool `bson:"deleted,omitempty"`
 }
 
@@ -196,19 +190,23 @@ func document(id string, value []byte, revision, created int64, deleted bool) bs
 
 // counterDocument is the document of the counter in <resource>_meta. The reads of the value leave out the times.
 type counterDocument struct {
+	// Value is the value of the counter: the current revision.
 	Value int64 `bson:"value"`
 }
 
-// timesDocument is the document of the counter in <resource>_meta, with the slots of the cluster times that a read
-// asks for. The name of a slot is its number in decimal.
+// timesDocument is the document of the counter in <resource>_meta, with the slots that a read asks for.
 type timesDocument struct {
+	// Times holds the slots, by their number in decimal.
 	Times map[string]sharedTime `bson:"times"`
 }
 
 // sharedTime is a slot of the document of the counter: the cluster time of the state of exactly a revision.
 type sharedTime struct {
-	Rev int64          `bson:"rev"`
-	At  bson.Timestamp `bson:"at"`
+	// Rev is the revision of the slot.
+	Rev int64 `bson:"rev"`
+
+	// At is the cluster time of the state of exactly Rev.
+	At bson.Timestamp `bson:"at"`
 }
 
 // counterValue is the projection of a read of the value of the counter.
@@ -219,15 +217,12 @@ func (d *Driver) timeSlot(revision int64) string {
 	return fmt.Sprintf("%s.%d", fieldTimes, revision%d.shared)
 }
 
-// encodeKey returns the key as the ID of its document: the bytes of the key in lowercase hex. MongoDB compares strings
-// by their UTF-8 bytes, but a string of BSON must be UTF-8, and binary data sorts by its length first. The hex form
-// keeps the byte order of each key, also of a key that is not UTF-8, as the layer and its tests need.
+// encodeKey returns the key as the ID of its document: the bytes of the key in lowercase hex.
 func encodeKey(key string) string {
 	return hex.EncodeToString([]byte(key))
 }
 
-// Locate implements mvcc.Driver. The entry of key is the document with the _id encodeKey(key) in the collection
-// <resource>_objects. The name has the form <database>.<collection> of MongoDB.
+// Locate implements mvcc.Driver: it names the _id of key and the collection <database>.<resource>_objects.
 func (d *Driver) Locate(key string) string {
 	return fmt.Sprintf("the _id %q in the MongoDB collection %q", encodeKey(key),
 		d.objects.Database().Name()+"."+d.objects.Name())
@@ -252,9 +247,7 @@ func nonNil(value []byte) []byte {
 	return value
 }
 
-// NewDecorator returns a generic.StorageDecorator that keeps each resource of a registry in the database of client,
-// in the collections of the name of the resource. The client belongs to the caller: the destroy function of a storage
-// closes its driver, but not the client.
+// NewDecorator returns a generic.StorageDecorator that keeps each resource in its collections in the database.
 func NewDecorator(client *mongo.Client, database string) generic.StorageDecorator {
 	return func(config *storagebackend.ConfigForResource, resourcePrefix string,
 		keyFunc func(runtime.Object) (string, error), newFunc, newListFunc func() runtime.Object,
@@ -269,8 +262,7 @@ func NewDecorator(client *mongo.Client, database string) generic.StorageDecorato
 	}
 }
 
-// Open returns the driver of resource in the database. It creates the collections and the document of the counter
-// when they do not exist. Two processes can open a resource at the same time.
+// Open returns the driver of resource in the database, and creates its collections and its counter when needed.
 func Open(ctx context.Context, client *mongo.Client, database, resource string) (*Driver, error) {
 	RegisterMetrics()
 
@@ -311,9 +303,7 @@ func (d *Driver) bootstrap(ctx context.Context, db *mongo.Database, resource str
 	return err
 }
 
-// Close implements mvcc.Driver. It stops the timer of the pending slot, and records the slot. A failure of that write
-// is not an error of Close: a read that needs the slot gets ErrTooOld. Close does not disconnect the client. The change
-// stream of a watch closes when its watch ends.
+// Close implements mvcc.Driver: it stops the timer and records the pending slots, with no error for a failed record.
 func (d *Driver) Close() error {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
@@ -328,9 +318,7 @@ func (d *Driver) Close() error {
 	return nil
 }
 
-// snapshot runs fn with a context of a new session with snapshot reads. Each read of fn reads the same majority
-// snapshot of the database. The snapshot is at the cluster time at, or it is the newest snapshot for nil. It returns
-// the cluster time of the snapshot.
+// snapshot runs the reads of fn on one majority snapshot, at the cluster time at or the newest, and returns its time.
 func (d *Driver) snapshot(ctx context.Context, at *bson.Timestamp, fn func(ctx context.Context) error) (bson.Timestamp,
 	error) {
 	opts := options.Session().SetSnapshot(true)
@@ -398,9 +386,7 @@ func (d *Driver) Get(ctx context.Context, key string) (*mvcc.Entry, int64, error
 	return result, revision, err
 }
 
-// Revision implements mvcc.Driver. GetCurrentResourceVersion and the watch cache read the current revision, so it
-// must not be older than a write that a client saw. A majority read on a primary that lost its role can be older, so
-// the driver reads the counter with the read concern linearizable.
+// Revision implements mvcc.Driver with a linearizable read, which is never older than a write that a client saw.
 func (d *Driver) Revision(ctx context.Context) (int64, error) {
 	current, err := readCounter(ctx, d.counter)
 	if err == nil {
@@ -419,15 +405,7 @@ func (d *Driver) Backend() string {
 var transactionOptions = options.Transaction().SetReadConcern(readconcern.Snapshot()).
 	SetWriteConcern(writeconcern.Majority()).SetReadPreference(readpref.Primary())
 
-// Write implements mvcc.Driver. One transaction increments the counter, and does the compare-and-swap of the entry. A
-// failed compare aborts the transaction, so it takes no revision. It returns mvcc.ErrConflict, and the driver of
-// MongoDB does not run the transaction again: the layer reads the entry again first. The driver runs a transaction
-// again after a conflict with a transaction of another process.
-//
-// The driver records the operation time of the increment for the revision of the write. That time is before the
-// commit, so a watch from the revision can start there. The increment of the counter records the pending slots of the
-// process, and the pairs of this write become the pending slots: see sharedTimes. An aborted transaction records no
-// slot, so the pending slots stay.
+// Write implements mvcc.Driver with one transaction, and makes the two times of the write the pending slots.
 func (d *Driver) Write(ctx context.Context, key string, value []byte, expected int64, previous mvcc.Previous) (int64,
 	error) {
 	if expected == 0 && value == nil {
@@ -484,8 +462,7 @@ func (d *Driver) Write(ctx context.Context, key string, value []byte, expected i
 	return w.revision, nil
 }
 
-// withTransaction runs fn in a transaction of the session with the options of a write, and counts each run of fn
-// after the first one: MongoDB runs the transaction again after a conflict with a transaction of another process.
+// withTransaction runs fn in a transaction with the options of a write, and counts each run after the first one.
 func (d *Driver) withTransaction(ctx context.Context, session *mongo.Session,
 	fn func(ctx context.Context) (any, error)) (any, error) {
 	runs := 0
@@ -503,7 +480,7 @@ func (d *Driver) withTransaction(ctx context.Context, session *mongo.Session,
 	return result, err
 }
 
-// setPending makes slots the pending slots, and starts the timer that records them after delay. writeMu must be held.
+// setPending makes slots the pending slots, and starts the timer that records them. The caller holds writeMu.
 func (d *Driver) setPending(slots []slotTime) {
 	d.pending = slots
 	if len(slots) > 0 {
@@ -511,7 +488,7 @@ func (d *Driver) setPending(slots []slotTime) {
 	}
 }
 
-// startFlush starts the timer of the pending slot, unless Close ran. writeMu must be held.
+// startFlush starts the timer of the pending slots, unless Close ran. The caller holds writeMu.
 func (d *Driver) startFlush(after time.Duration) {
 	if d.closed {
 		return
@@ -526,27 +503,21 @@ func (d *Driver) startFlush(after time.Duration) {
 	d.flush.Reset(after)
 }
 
-// flushPending records the pending slots when no write of the process came within delay. It holds writeMu only to
-// read and to clear pending, not during the update. So a write never waits for the update, also when MongoDB does not
-// answer: it ends at its own client timeout. A write in that time records the same pairs in its increment, and the
-// update keeps the later revision of each slot. After a failure, the timer tries again after slotRetryDelay, unless a
-// write recorded the slots first.
+// flushPending records the pending slots in the client timeout, unless a write or Close did it, and retries a failure.
 func (d *Driver) flushPending() {
 	d.writeMu.Lock()
 	slots := d.pending
 	d.writeMu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), flushTimeout)
-	defer cancel()
-
-	err := d.recordSlots(ctx, slots)
+	err := d.recordSlots(context.Background(), slots)
 
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 
+	recordedElsewhere := !slices.Equal(d.pending, slots)
+
 	switch {
-	case !slices.Equal(d.pending, slots):
-		// A write recorded these slots in its increment, and started the timer of its own slots.
+	case recordedElsewhere:
 	case err != nil:
 		slotRecordFailures.WithLabelValues(d.resource).Inc()
 		klog.V(2).InfoS("Failed to record the cluster times of revisions", "slots", len(slots), "err", err)
@@ -556,13 +527,9 @@ func (d *Driver) flushPending() {
 	}
 }
 
-// recordPending records the pending slots, and clears them when the record works. It reports whether no slot is
-// pending. writeMu must be held: Close holds it, so no write comes after Close.
+// recordPending records and clears the pending slots in the client timeout, and reports success, under writeMu.
 func (d *Driver) recordPending() bool {
-	ctx, cancel := context.WithTimeout(context.Background(), flushTimeout)
-	defer cancel()
-
-	if err := d.recordSlots(ctx, d.pending); err != nil {
+	if err := d.recordSlots(context.Background(), d.pending); err != nil {
 		slotRecordFailures.WithLabelValues(d.resource).Inc()
 		klog.V(2).InfoS("Failed to record the cluster times of revisions", "slots", len(d.pending), "err", err)
 
@@ -586,9 +553,7 @@ func (d *Driver) recordSlots(ctx context.Context, slots []slotTime) error {
 	return err
 }
 
-// slotFields returns the fields of slots for $max. $max keeps the later revision in each slot: MongoDB compares two
-// documents field by field, and the revision is the first field of a slot. Thus a late record never takes a slot back
-// from a later revision. Of two slots in one field, it gives the later one.
+// slotFields returns the fields of slots for $max, with the later revision of two slots in one field.
 func (d *Driver) slotFields(slots []slotTime) bson.D {
 	latest := map[string]slotTime{}
 
@@ -614,13 +579,14 @@ func sharedSlot(slot slotTime) bson.D {
 
 // written is the result of the transaction of a write: its revision, and the operation time of its increment.
 type written struct {
+	// revision is the revision of the write.
 	revision int64
-	from     bson.Timestamp
+
+	// from is the operation time of the increment: the state of exactly revision-1.
+	from bson.Timestamp
 }
 
-// write is the transaction of a write of id. The increment of the counter also records the pending slots. The
-// operation time of a command in a transaction is the last applied time of the member when the command runs: after
-// the snapshot of the transaction, and before its commit.
+// write is the transaction of a write of id: the increment of the counter, then the write of the entry.
 func (d *Driver) write(ctx context.Context, id string, value []byte, expected int64, previous mvcc.Previous,
 	pending []slotTime) (written, error) {
 	update := d.increment(pending)
@@ -651,8 +617,7 @@ func (d *Driver) write(ctx context.Context, id string, value []byte, expected in
 	return w, err
 }
 
-// increment returns the update of the increment of the counter, which also records the pending slots with $max, as
-// the timer does (see slotFields).
+// increment returns the update of the counter: the increment, and the record of the pending slots with $max.
 func (d *Driver) increment(pending []slotTime) bson.D {
 	update := bson.D{{Key: "$inc", Value: bson.D{{Key: fieldValue, Value: int64(1)}}}}
 	if len(pending) == 0 {
@@ -662,8 +627,7 @@ func (d *Driver) increment(pending []slotTime) bson.D {
 	return append(update, bson.E{Key: "$max", Value: d.slotFields(pending)})
 }
 
-// sharedTimeOf returns the cluster time of the state of revision from the document of the counter, and reports
-// whether the document has it. The slot of revision can hold a later revision, or nothing.
+// sharedTimeOf returns the cluster time of the state of revision from its slot, and reports whether the slot has it.
 func (d *Driver) sharedTimeOf(ctx context.Context, revision int64) (bson.Timestamp, bool, error) {
 	var document timesDocument
 	if err := d.meta.FindOne(ctx, bson.D{{Key: fieldID, Value: revisionID}},
@@ -690,11 +654,7 @@ func (d *Driver) create(ctx context.Context, id string, value []byte, revision i
 	return err
 }
 
-// replace updates or deletes the entry of id when its mod revision is expected and its create revision is the one of
-// previous. It reads nothing: previous gives the create revision, and the last value of a delete. An update replaces
-// the document, so the change event of the update has the whole document. A delete first replaces the document with
-// its tombstone, then deletes it. The change event of the tombstone has the last value and the revision of the delete.
-// A key with no document, another mod revision and another create revision all fail the filter: mvcc.ErrConflict.
+// replace updates or deletes the entry of id with no read when its revisions match, else it returns mvcc.ErrConflict.
 func (d *Driver) replace(ctx context.Context, id string, value []byte, expected, revision int64,
 	previous mvcc.Previous) error {
 	replacement := document(id, value, revision, previous.CreateRevision, false)
@@ -719,8 +679,7 @@ func (d *Driver) replace(ctx context.Context, id string, value []byte, expected,
 	return err
 }
 
-// change updates or deletes the entry of id when its mod revision is expected, as replace does. The store did not give
-// the create revision, or the last value of a delete, so the transaction reads the entry first.
+// change updates or deletes the entry of id as replace does, after a read of its create revision and its last value.
 func (d *Driver) change(ctx context.Context, id string, value []byte, expected, revision int64) error {
 	var current object
 

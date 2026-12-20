@@ -21,34 +21,27 @@ import (
 // policyName is the name of each policy of the suite.
 const policyName = "e2e-remediation"
 
-// The rules of the policy of the suite, as policy/rule. The status of an Incident names the rule that decided each
-// stage.
+// The rule sets of the policy of the suite, as policy/rule, which the status of an Incident names for each stage.
 var (
-	quarantineRuleSet  = v1alpha1.RuleSetName(policyName, "basic-match-rule")
-	drainRuleSet       = v1alpha1.RuleSetName(policyName, "all-nodes")
+	// quarantineRuleSet is the rule set of the quarantine, as basic-matching-configmap.yaml of NVSentinel.
+	quarantineRuleSet = v1alpha1.RuleSetName(policyName, "basic-match-rule")
+	// drainRuleSet is the rule set of the drain, as nd-all-modes.yaml of NVSentinel.
+	drainRuleSet = v1alpha1.RuleSetName(policyName, "all-nodes")
+	// remediationRuleSet is the rule set of the remediation, as the fault-remediation that Tilt deploys.
 	remediationRuleSet = v1alpha1.RuleSetName(policyName, "default")
 )
 
-// workloadPrefix starts the name of each namespace of the workloads of the specs. The drain rule of the suite evicts
-// only the pods of these namespaces.
+// workloadPrefix starts the namespaces of the workloads, whose pods are the only pods that the drain rule evicts.
 const workloadPrefix = "e2e-remediation-"
 
 // basicMatchTaint is the taint of the quarantine, as the taint of `basic-matching-configmap.yaml` of NVSentinel.
 var basicMatchTaint = corev1.Taint{Key: "AggregatedNodeHealth", Value: "False", Effect: corev1.TaintEffectNoSchedule}
 
-// pipelineControllers are the controllers that read the policies of the suite. The revalidation controller reads the
-// PipelinePolicy too, and records the end of the validation that the release of the quarantine waits for.
+// pipelineControllers are the controllers that read the policies of the suite, with the revalidation controller.
 var pipelineControllers = []string{framework.Quarantine, framework.Drainer, framework.Remediation,
 	framework.Revalidation}
 
-// pipelinePolicies returns the policy of the suite. Each of its rules has the section of one stage, so each stage
-// keeps the rule name of the earlier policies. The quarantine rule cordons and taints a node for each failure of a
-// node or of a device, as `basic-matching-configmap.yaml` of NVSentinel. The drain rule evicts the pods of the
-// workloads of the specs, as `nd-all-modes.yaml`. The remediation rule remediates the same failures, as the
-// configuration of fault-remediation that Tilt deploys.
-//
-// The revalidation rule names no test, so the quarantine stage releases the node after the remediation and the end of
-// the failures.
+// pipelinePolicies returns the policy of the suite, with one rule for each stage.
 func pipelinePolicies() []client.Object {
 	failed := v1alpha1.Rule{Kind: v1alpha1.RuleKindIncident, Expression: "incident.type in ['NodeFailed', 'DeviceFailed']"}
 
@@ -86,12 +79,10 @@ func pipelinePolicies() []client.Object {
 	}}
 }
 
-// stopLabel is the node label that the stop rule of [stopPolicy] matches, as the label
-// e2e.nvsentinel.nvidia.com/remediation-stop of `fr-stop-rule-set.toml` of NVSentinel.
+// stopLabel is the node label of the stop rule of [stopPolicy], as e2e.nvsentinel.nvidia.com/remediation-stop.
 const stopLabel = framework.TestLabelPrefix + "remediation-stop"
 
-// stopPolicy returns the PipelinePolicy of `fr-stop-rule-set.toml` of NVSentinel. Its rule turns the remediation off
-// for each node with [stopLabel]. Its priority is higher than the priority of the default rule of the suite.
+// stopPolicy returns `fr-stop-rule-set.toml` of NVSentinel: it turns off the remediation of a node with [stopLabel].
 func stopPolicy() *v1alpha1.PipelinePolicy {
 	return &v1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: policyName + "-stop"},
@@ -108,9 +99,7 @@ func stopPolicy() *v1alpha1.PipelinePolicy {
 	}
 }
 
-// waitForQuarantine waits until the quarantine of the suite holds the node: the node is cordoned and has the taint,
-// and the condition Quarantined names the rule. It ports the wait for the cordon of TriggerFullRemediationFlow of
-// NVSentinel.
+// waitForQuarantine waits until the node has the cordon and the taint, and the condition Quarantined names the rule.
 func waitForQuarantine(ctx context.Context, node string) {
 	GinkgoHelper()
 
@@ -127,10 +116,7 @@ func waitForQuarantine(ctx context.Context, node string) {
 	Expect(condition.Message).To(ContainSubstring(quarantineRuleSet))
 }
 
-// waitForRelease waits until the TTL controller deletes the Incident of the node after the release. It
-// returns the last version of the Incident from states. The quarantine released the node: the condition
-// Quarantined is False with the reason Unquarantined. The release removes the cordon and the taint before it records
-// the condition.
+// waitForRelease waits for the release of the node, checks it, and returns the last version of its Incident.
 func waitForRelease(ctx context.Context, node string, states *framework.StateRecorder) *v1alpha1.Incident {
 	GinkgoHelper()
 
@@ -146,10 +132,7 @@ func waitForRelease(ctx context.Context, node string, states *framework.StateRec
 	return released
 }
 
-// expectRemediation checks the remediation section of the Incident of the node: the rule set, the action, the target
-// and the request. The section replaces the remediation decision that fault-remediation records on the health event.
-// The decision also records a generation of the Incident. The start time and the generation change from run to run,
-// so the comparison leaves them out.
+// expectRemediation checks that the remediation section of the node is want, apart from the time and the generation.
 func expectRemediation(ctx context.Context, node string, want v1alpha1.RemediationStatus) {
 	GinkgoHelper()
 
@@ -181,8 +164,7 @@ func requestUIDs(ctx context.Context, node string) ([]types.UID, error) {
 	return uids, nil
 }
 
-// waitForNewRemediationRequest waits until the Incident of the node controls a RemediationRequest with a UID that is
-// not in old, and returns the request. A new request can reuse the name of a deleted one.
+// waitForNewRemediationRequest waits for a RemediationRequest of the Incident with a UID not in old, and returns it.
 func waitForNewRemediationRequest(ctx context.Context, node string, old ...types.UID) *v1alpha1.RemediationRequest {
 	GinkgoHelper()
 
@@ -203,8 +185,7 @@ func waitForNewRemediationRequest(ctx context.Context, node string, old ...types
 	return found
 }
 
-// consistentlyRemediationRequests checks for [framework.NeverTimeout] that the Incident of the node controls only the
-// RemediationRequests with the UIDs uids. It ports WaitForNoCR of NVSentinel.
+// consistentlyRemediationRequests checks that the Incident of the node controls only the requests with the uids.
 func consistentlyRemediationRequests(ctx context.Context, node string, uids ...types.UID) {
 	GinkgoHelper()
 

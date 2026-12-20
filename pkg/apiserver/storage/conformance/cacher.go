@@ -42,16 +42,24 @@ const (
 type cacheEnv struct {
 	*env
 
-	cacher    *cacherstorage.Cacher
+	// cacher is the watch cache of the test.
+	cacher *cacherstorage.Cacher
+
+	// delegator is the storage of the test: the cacher in front of the store.
 	delegator *cacherstorage.CacheDelegator
 }
 
 // cacheSetup holds the options of the cacher of a test, as the tests of the cacher have them.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go: setupOptions
 type cacheSetup struct {
-	keyFunc      func(runtime.Object) (string, error)
+	// keyFunc returns the key of an object.
+	keyFunc func(runtime.Object) (string, error)
+
+	// indexerFuncs are the trigger functions of the cacher.
 	indexerFuncs storage.IndexerFuncs
-	indexers     cache.Indexers
+
+	// indexers are the indexes of the cacher.
+	indexers cache.Indexers
 }
 
 // cacheOption changes the options of the cacher of a test.
@@ -140,15 +148,10 @@ func newCacheEnv(t *testing.T, options Options, cacheOptions ...cacheOption) *ca
 	ctx, cancel := context.WithTimeout(t.Context(), readyTimeout)
 	defer cancel()
 
-	// The tests expect a cache that serves the reads at once.
 	if err := cacher.Wait(ctx); err != nil {
 		t.Fatalf("the cache did not get ready: %v", err)
 	}
 
-	// After the cache gets ready, the dispatcher of the cacher can wait up to 10 ms before it serves its queue of 100
-	// events. Each write adds two events to the queue. A stop of the cacher in that time never ends when the queue is
-	// full. The dispatcher stops, and the reflector waits for a free place in the queue. The writes of the tests are
-	// fast, so the tests start after that time.
 	time.Sleep(dispatcherStart)
 
 	return c
@@ -192,22 +195,14 @@ type cacheEntry struct {
 	// skip is the reason why the test skips a part, or empty for a test that must not skip.
 	skip string
 
-	// noCheck is the reason why the consistency checker of the cache does not check each checkPeriod in the test, or
-	// empty. The gate DetectCacheInconsistency still starts the checker.
+	// noCheck is the reason why the consistency checker of the cache does not check each checkPeriod, or empty.
 	noCheck string
 
+	// run runs the test against the cache env.
 	run func(ctx context.Context, t *testing.T, c *cacheEnv)
 }
 
-// describeCacher adds a table. Each entry runs one conformance test through the watch cache over a new store, with
-// the arguments that the tests of the cacher give it. As describeConformance, it runs the test as a subtest of the
-// suite. With StoreFeatures, the table runs in an ordered container that sets the feature checker of the apiserver
-// for its specs only.
-//
-// The gate DetectCacheInconsistency is on, as in the apiserver: each delegator starts and stops its consistency
-// checker. The checker compares the cache with the store each checkPeriod. A mismatch panics (see CheckCaches), so it
-// stops the suite at any time of a test. Two tests cannot use it: see keyOfOtherName. The entry consistency.Checker
-// runs a check itself, and waits for a check of the checker. No upstream function of the table needs the gate off.
+// describeCacher adds a table: each entry runs one conformance test through the watch cache, as a subtest.
 func describeCacher(options Options) {
 	tableEntries := make([]ginkgo.TableEntry, 0, len(cacheEntries))
 
@@ -263,8 +258,7 @@ func describeCacher(options Options) {
 	})
 }
 
-// cacheCreate waits after each create until the watch cache has the object. The tests of the cacher do this for the
-// tests of the streamed lists.
+// cacheCreate waits after each create until the watch cache has the object, for the tests of the streamed lists.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go: createWrapper
 type cacheCreate struct {
 	*cacherstorage.CacheDelegator
@@ -293,10 +287,7 @@ func (c cacheCreate) Create(ctx context.Context, key string, obj, out runtime.Ob
 		})
 }
 
-// checkDigests writes Pods through the watch cache: creates, an update and a delete. When the cache has the last
-// write, the consistency checker of the cache compares the cache with the store at the revision of the cache. The gate
-// DetectCacheInconsistency does the same in an apiserver. Then the spec waits until the checker of the delegator has
-// passed a check after the writes: it runs each checkPeriod, and a mismatch panics.
+// checkDigests compares the cache with the store after writes, and waits for a passed check of the delegator.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/cacher/consistency/checker.go: Checker.check
 func checkDigests(ctx context.Context, t *testing.T, c *cacheEnv) {
 	t.Helper()
@@ -339,8 +330,7 @@ func checkDigests(ctx context.Context, t *testing.T, c *cacheEnv) {
 	}
 }
 
-// writePods creates five Pods through the watch cache, updates one and deletes one. It returns the resourceVersion of
-// the delete: the last write.
+// writePods creates five Pods through the watch cache, updates one, deletes one, and returns the last resourceVersion.
 func writePods(ctx context.Context, t *testing.T, c *cacheEnv) string {
 	t.Helper()
 
@@ -379,30 +369,13 @@ func snapshots(enabled bool) map[featuregate.Feature]bool {
 	return map[featuregate.Feature]bool{features.ListFromCacheSnapshot: enabled}
 }
 
-// keyOfOtherName is the reason why the consistency checker does not check each checkPeriod in RunTestKeySchema and
-// RunTestGuaranteedUpdate. Each test writes an object at a key that is not the key of its name: an object with no
-// name at four keys, and the Pod test-ns/foo at /pods/non-existing. The cache keys each object by its name, so it
-// differs from the store, and the checker panics. The registry of the apiserver writes each object at the key of its
-// name.
+// keyOfOtherName is the reason why RunTestKeySchema and RunTestGuaranteedUpdate get no periodic consistency check.
 const keyOfOtherName = "the test writes an object at a key that is not the key of its name"
 
-// skipWatchFromZero is the reason why RunTestWatchFromZero skips its second half. The tests of the cacher give it a
-// compaction of the history of the watch cache. That compaction needs the state that the cacher does not export. The
-// half checks the watch cache, not the store.
+// skipWatchFromZero is the reason why RunTestWatchFromZero skips its second half, which checks only the watch cache.
 const skipWatchFromZero = "no compaction of the history of the watch cache: it needs the unexported state of the cacher"
 
-// cacheEntries are the conformance tests that the tests of the cacher run, with their arguments. The parts with a codec
-// that fails, or with the internal state of the cacher, are not here. RunTestWatchFromZero gets no compaction: see
-// skipWatchFromZero. RunTestConsistentList gets consistentReadsSupported false: the store sends no progress
-// notification, so the cache never gets to the revision of a write outside its prefix. In the apiserver, each revision
-// is an event of the cache. The tests of the streamed lists need the feature checker of the apiserver. The other tests
-// need:
-//
-//   - a TTL: RunTestCreateWithTTL, RunTestGuaranteedUpdateWithTTL.
-//   - history: RunTestCompactRevision, RunTestList.
-//   - an unsafe delete: RunTestDeleteWithConflictAndMissingExpectedTransformOrDecodeError,
-//     RunTestDeleteExpectedTransformOrDecodeError.
-//
+// cacheEntries are the conformance tests that the tests of the cacher run, with their arguments.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go
 var cacheEntries = []cacheEntry{
 	{name: "RunTestCreate", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
@@ -468,7 +441,6 @@ var cacheEntries = []cacheEntry{
 	{name: "RunTestGetListRecursivePrefix", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
 		storagetesting.RunTestGetListRecursivePrefix(ctx, t, c.delegator)
 	}},
-	// A snapshot of the cache, or the store at the time of the first page, serves the pages after the first one.
 	{name: "RunTestListPaging", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
 		storagetesting.RunTestListPaging(ctx, t, c.delegator)
 	}},
@@ -485,8 +457,6 @@ var cacheEntries = []cacheEntry{
 		run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
 			storagetesting.RunTestNamespaceScopedList(ctx, t, c.delegator)
 		}},
-	// The tests of the cacher do not run it. Through the cache, each update gets the object of the cache as a
-	// suggestion.
 	{name: "RunTestGuaranteedUpdate", noCheck: keyOfOtherName, run: func(ctx context.Context, t *testing.T,
 		c *cacheEnv) {
 		storagetesting.RunTestGuaranteedUpdate(ctx, t, transformerStore{Interface: c.delegator, driver: c.driver},
@@ -557,7 +527,5 @@ var cacheEntries = []cacheEntry{
 	{name: "RunWatchListMatchSingle", watchList: true, run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
 		storagetesting.RunWatchListMatchSingle(ctx, t, cacheCreate{c.delegator})
 	}},
-	// Not a conformance test of k8s.io/apiserver: the consistency checker of the cache, which the gate
-	// DetectCacheInconsistency runs in an apiserver.
 	{name: "consistency.Checker", run: checkDigests},
 }

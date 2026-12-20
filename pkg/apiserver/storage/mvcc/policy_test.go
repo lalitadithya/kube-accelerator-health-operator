@@ -40,7 +40,6 @@ var _ = Describe("The storage layer", func() {
 				Expect(apierrors.IsBadRequest(err)).To(BeTrue(), "%+v: %v", opts, err)
 			}
 
-			// The reflector of the watch cache lists, and then watches: it never asks for a watch-list.
 			Expect(s.IsWatchListSemanticsUnSupported()).To(BeTrue())
 		})
 
@@ -57,7 +56,6 @@ var _ = Describe("The storage layer", func() {
 
 		create(ctx, s, "later", 1)
 
-		// The driver recorded the time of the snapshot of the first page.
 		next := &example.PodList{}
 		pred.Continue = first.Continue
 		Expect(s.GetList(ctx, "/pods/", storage.ListOptions{Recursive: true, Predicate: pred}, next)).To(Succeed())
@@ -69,14 +67,11 @@ var _ = Describe("The storage layer", func() {
 			exact)).To(Succeed())
 		Expect(exact.Items).To(HaveLen(3))
 
-		// The write after the revision 3 recorded the time of its state in the document of the counter.
 		older := &example.PodList{}
 		Expect(s.GetList(ctx, "/pods/", storage.ListOptions{Recursive: true, Predicate: storage.Everything,
 			ResourceVersion: "3", ResourceVersionMatch: metav1.ResourceVersionMatchExact}, older)).To(Succeed())
 		Expect(older.Items).To(HaveLen(2))
 
-		// The document keeps the times of the last 1024 revisions: sharedTimes of the MongoDB driver. After 1024 more
-		// writes, it has no time of the revision 2, and the process recorded none.
 		create(ctx, s, "evict", 1024)
 
 		err := s.GetList(ctx, "/pods/", storage.ListOptions{Recursive: true, Predicate: storage.Everything,
@@ -137,7 +132,6 @@ var _ = Describe("The storage layer", func() {
 			start := create(ctx, s, "before", 3)
 			w := watchFrom(ctx, s, start)
 
-			// The server answers each wait of the stream with no event after its await time.
 			Consistently(w.ResultChan()).WithTimeout(1500 * time.Millisecond).ShouldNot(Receive())
 
 			last := create(ctx, s, "after", 1)
@@ -155,7 +149,6 @@ var _ = Describe("The storage layer", func() {
 			start := create(ctx, s, "start", 1)
 			w := watchFrom(ctx, s, start)
 
-			// Another driver of the database writes, as another apiserver does.
 			data, err := runtime.Encode(codec, &example.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ns",
 				Name: "other"}})
 			Expect(err).NotTo(HaveOccurred())

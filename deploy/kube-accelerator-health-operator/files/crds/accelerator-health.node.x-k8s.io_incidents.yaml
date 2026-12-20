@@ -17,26 +17,8 @@ spec:
   - name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: |-
-          Incident is the open failures of an entity: a node or a node group. The
-          incident service of the apiserver writes its spec from the reports of the
-          health checks, the analyzers and the validators. The stages of the pipeline
-          write their progress to its status. The node condition controller applies
-          each type of failure to a condition of the Node with the same type, such as
-          NodeFailed.
-
-          An entity has at most one Incident. The type of a failure follows the scope
-          of its recovery. For example, a device failure whose first recovery step
-          acts on the whole node is a failure of the node. The incident service does
-          not support node groups yet.
-
-          When someone deletes an Incident, the quarantine stage lifts its quarantine
-          from the Node. The node condition controller removes the conditions of the
-          Incident from the Node. Each then removes its finalizer. The garbage
-          collector then deletes the requests of the Incident. The TTL controller
-          deletes an Incident whose Node is gone or replaced. It also deletes a
-          resolved Incident whose quarantine was released or Skipped, and an
-          Incident that is older than the TTL.
+        description: Incident is the failures of one entity, a node or a node group,
+          and the progress of the pipeline on them.
         properties:
           apiVersion:
             description: |-
@@ -56,49 +38,40 @@ spec:
           metadata:
             type: object
           spec:
-            description: Spec is the open failures. Only the incident service writes
-              it.
+            description: Spec is the failures of the entity.
             properties:
               incidents:
-                description: |-
-                  Incidents are the failures of the entity. The type of a failure gives
-                  the scope of its remediation: device, node or node group.
+                description: Incidents are the failures of the entity, one for each
+                  type.
                 items:
                   description: IncidentEntry is one failure of the entity of an Incident.
                   properties:
                     impact:
-                      description: |-
-                        Impact is the entities that the failure impacts. A node has a limited
-                        number of entities that can fail.
+                      description: Impact is the entities that the failure impacts.
                       items:
-                        description: |-
-                          Impact is one entity that a failure impacts, and the recovery that the
-                          reporters suggest for it.
+                        description: Impact is one entity that a failure impacts,
+                          and the recovery that the reporters suggest for it.
                         properties:
                           reasons:
-                            description: |-
-                              Reasons are the reasons of the failure that the reporters gave, in
-                              PascalCase, such as ThermalLimitReached.
+                            description: Reasons are the reasons of the failure that
+                              the reporters gave, in PascalCase, such as ThermalLimitReached.
                             items:
                               type: string
                             type: array
                           recoveryLadder:
-                            description: |-
-                              RecoveryLadder is the recovery steps that the reporters suggest, the
-                              preferred step first.
+                            description: RecoveryLadder is the recovery steps that
+                              the reporters suggest, the preferred step first.
                             items:
                               description: RecoveryStep is one step of a recovery
                                 ladder.
                               properties:
                                 action:
-                                  description: |-
-                                    Action is the recovery action that the reporters suggest, such as RESET
-                                    or REBOOT.
+                                  description: Action is the recovery action that
+                                    the reporters suggest, such as RESET or REBOOT.
                                   type: string
                                 scope:
-                                  description: |-
-                                    Scope is the scope of the recovery. It can differ from the scope of the
-                                    impact.
+                                  description: Scope is the scope of the recovery,
+                                    which can differ from the scope of the impact.
                                   enum:
                                   - DEVICE
                                   - NODE
@@ -111,14 +84,13 @@ spec:
                             description: Selector selects the impacted entity.
                             properties:
                               kind:
-                                description: |-
-                                  Kind is the kind of the entity: a device kind such as GPU, Node, or
-                                  NodeGroup.
+                                description: 'Kind is the kind of the entity: a device
+                                  kind such as GPU, Node, or NodeGroup.'
                                 type: string
                               match:
-                                description: |-
-                                  Match identifies the entity of its kind. It is the ID of a device, the
-                                  name of a node, or the label of a node group, such as `rack=rack-10`.
+                                description: 'Match identifies the entity: the ID
+                                  of a device, the name of a node, or the label of
+                                  a node group.'
                                 type: string
                             required:
                             - kind
@@ -128,13 +100,8 @@ spec:
                         type: object
                       type: array
                     lastTransitionTime:
-                      description: |-
-                        LastTransitionTime is the last time that the status changed, as in a
-                        condition. The incident service sets it only when it changes the
-                        status: when the failure opens, and when it is resolved. Thus it gives
-                        the age of an open failure. The rules of the policies do not read it: a
-                        pass runs after a change, not at a time, so a rule on the time would not
-                        run again when the time passes.
+                      description: LastTransitionTime is the last time that the status
+                        changed.
                       format: date-time
                       type: string
                     message:
@@ -142,18 +109,15 @@ spec:
                         failure.
                       type: string
                     status:
-                      description: |-
-                        Status is True while the failure is open, False after it is resolved,
-                        and Unknown when its state is not known. A resolved entry keeps the
-                        impact of its last failure: the entity, the reasons and the recovery
-                        ladder.
+                      description: Status is True while the failure is open, False
+                        after it is resolved, and Unknown when its state is not known.
                       enum:
                       - "True"
                       - "False"
                       - Unknown
                       type: string
                     type:
-                      description: Type is the kind of failure.
+                      description: Type is the kind of the failure.
                       enum:
                       - DeviceFailed
                       - DeviceDegraded
@@ -168,13 +132,8 @@ spec:
                   type: object
                 type: array
               nodeUID:
-                description: |-
-                  NodeUID is the UID of the Node when the incident service created the
-                  Incident. The service sets it, and it does not change after that. A new
-                  Node with the name of the Incident has another UID: the TTL controller
-                  then deletes the Incident, because it belongs to the earlier Node. An
-                  Incident of an earlier version of the service has no NodeUID until the
-                  next write of the service.
+                description: NodeUID is the UID of the Node when the incident service
+                  created the Incident.
                 type: string
             type: object
             x-kubernetes-validations:
@@ -185,9 +144,8 @@ spec:
             description: Status is the progress of the pipeline.
             properties:
               conditions:
-                description: |-
-                  Conditions are the states of the stages of the pipeline: Quarantined,
-                  Drained, Remediated and Revalidated.
+                description: 'Conditions are the states of the stages of the pipeline:
+                  Quarantined, Drained, Remediated and Revalidated.'
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -250,25 +208,19 @@ spec:
                 description: Drain is the drain of the node.
                 properties:
                   devices:
-                    description: |-
-                      Devices are the devices of a partial drain. The drain is partial when
-                      the recovery of each open failure is at the scope of a device. It then
-                      moves only the pods that use these devices. Devices is empty for a
-                      drain of the whole node. A new failure that needs the whole node widens
-                      a partial drain to the whole node.
+                    description: Devices are the devices of a partial drain, or empty
+                      for a drain of the whole node.
                     items:
                       description: 'EntitySelector selects an entity: a device, a
                         node or a node group.'
                       properties:
                         kind:
-                          description: |-
-                            Kind is the kind of the entity: a device kind such as GPU, Node, or
-                            NodeGroup.
+                          description: 'Kind is the kind of the entity: a device kind
+                            such as GPU, Node, or NodeGroup.'
                           type: string
                         match:
-                          description: |-
-                            Match identifies the entity of its kind. It is the ID of a device, the
-                            name of a node, or the label of a node group, such as `rack=rack-10`.
+                          description: 'Match identifies the entity: the ID of a device,
+                            the name of a node, or the label of a node group.'
                           type: string
                       required:
                       - kind
@@ -277,21 +229,16 @@ spec:
                     type: array
                     x-kubernetes-list-type: atomic
                   observedGeneration:
-                    description: |-
-                      ObservedGeneration is the generation of the Incident when the stage
-                      decided the drain.
+                    description: ObservedGeneration is the generation of the Incident
+                      when the stage decided the drain.
                     format: int64
                     type: integer
                   ruleSet:
-                    description: |-
-                      RuleSet is the rule of the PipelinePolicies whose drain section decided
-                      the drain: the name of the policy and of the rule, such as
-                      gpu-nodes/default.
+                    description: RuleSet is the rule whose drain section decided the
+                      drain, such as gpu-nodes/default.
                     type: string
                   startTime:
-                    description: |-
-                      StartTime is the time when the drain started. The timeouts of the pod
-                      policies count from it.
+                    description: StartTime is the time when the drain started.
                     format: date-time
                     type: string
                 type: object
@@ -300,9 +247,8 @@ spec:
                   node.
                 properties:
                   cordonPreExisting:
-                    description: |-
-                      CordonPreExisting is true when the node had a cordon before the
-                      quarantine. The end of the quarantine does not uncordon the node.
+                    description: CordonPreExisting is true when the node had a cordon
+                      before the quarantine.
                     type: boolean
                   cordoned:
                     description: Cordoned is true when the quarantine keeps the node
@@ -311,24 +257,20 @@ spec:
                   labels:
                     description: Labels are the labels of the quarantine.
                     items:
-                      description: |-
-                        AppliedLabel is a label of a quarantine, with the priority and the order of
-                        the rule that set its value.
+                      description: AppliedLabel is a label of a quarantine, with the
+                        priority and the order of the rule that set its value.
                       properties:
                         key:
                           description: Key is the key of the label.
                           type: string
                         order:
-                          description: |-
-                            Order is the place of the rule among the rules of all the policies. It
-                            settles equal priorities.
+                          description: Order is the place of the rule that set the
+                            value, among the rules of all the policies.
                           format: int32
                           type: integer
                         priority:
-                          description: |-
-                            Priority is the priority of the rule that set the value. At a later
-                            failure of the node, a rule with a lower priority does not change the
-                            value.
+                          description: Priority is the priority of the rule that set
+                            the value.
                           format: int32
                           type: integer
                         value:
@@ -352,9 +294,8 @@ spec:
                           description: Key is the key of the taint.
                           type: string
                         preExisting:
-                          description: |-
-                            PreExisting is true when the node had the taint before the quarantine.
-                            The end of the quarantine does not remove it.
+                          description: PreExisting is true when the node had the taint
+                            before the quarantine.
                           type: boolean
                         value:
                           description: Value is the value of the taint.
@@ -371,87 +312,67 @@ spec:
                 description: Remediation is the remediation of the node.
                 properties:
                   action:
-                    description: |-
-                      Action is the recovery action: the first step of the recovery ladder
-                      of the failure that the rule matched.
+                    description: 'Action is the recovery action: the first step of
+                      the recovery ladder of the failure that the rule matched.'
                     type: string
                   observedGeneration:
-                    description: |-
-                      ObservedGeneration is the generation of the Incident when the stage
-                      decided the remediation. A later generation keeps the decision.
+                    description: ObservedGeneration is the generation of the Incident
+                      when the stage decided the remediation.
                     format: int64
                     type: integer
                   request:
-                    description: Request is the name of the RemediationRequest of
-                      the remediation.
+                    description: Request is the name of the RemediationRequest.
                     type: string
                   ruleSet:
-                    description: |-
-                      RuleSet is the rule of the PipelinePolicies whose remediation section
-                      decided the remediation: the name of the policy and of the rule, such
-                      as gpu-nodes/default.
+                    description: RuleSet is the rule whose remediation section decided
+                      the remediation, such as gpu-nodes/default.
                     type: string
                   startTime:
-                    description: |-
-                      StartTime is the time when the stage decided the remediation, before
-                      it created the RemediationRequest.
+                    description: StartTime is the time when the stage decided the
+                      remediation.
                     format: date-time
                     type: string
                   target:
-                    description: |-
-                      Target is the entity of the action: the node, or a device of the node
-                      for a recovery at the scope of a device. It is inside the drain: after a
-                      partial drain, the stage remediates only the devices of the drain.
+                    description: 'Target is the entity of the action: the node, or
+                      a device of the node.'
                     properties:
                       kind:
-                        description: |-
-                          Kind is the kind of the entity: a device kind such as GPU, Node, or
-                          NodeGroup.
+                        description: 'Kind is the kind of the entity: a device kind
+                          such as GPU, Node, or NodeGroup.'
                         type: string
                       match:
-                        description: |-
-                          Match identifies the entity of its kind. It is the ID of a device, the
-                          name of a node, or the label of a node group, such as `rack=rack-10`.
+                        description: 'Match identifies the entity: the ID of a device,
+                          the name of a node, or the label of a node group.'
                         type: string
                     required:
                     - kind
                     type: object
                 type: object
               revalidation:
-                description: |-
-                  Revalidation is the validation of the node after its failures are
-                  resolved.
+                description: Revalidation is the validation of the node after its
+                  failures are resolved.
                 properties:
                   observedGeneration:
-                    description: |-
-                      ObservedGeneration is the generation of the Incident when the stage
-                      decided the validation.
+                    description: ObservedGeneration is the generation of the Incident
+                      when the stage decided the validation.
                     format: int64
                     type: integer
                   request:
-                    description: |-
-                      Request is the name of the ValidationRequest of the revalidation. It is
-                      empty when the rule names no test: the node passes with no validation.
+                    description: Request is the name of the ValidationRequest, or
+                      empty when the rule names no test.
                     type: string
                   ruleSet:
-                    description: |-
-                      RuleSet is the rule of the PipelinePolicies whose revalidation section
-                      decided the tests: the name of the policy and of the rule, such as
-                      gpu-nodes/default. It is the rule with the highest priority that
-                      matches a failure of the spec after the resolution, a resolved failure
-                      too.
+                    description: RuleSet is the rule whose revalidation section decided
+                      the tests, such as gpu-nodes/default.
                     type: string
                   startTime:
-                    description: |-
-                      StartTime is the time when the stage decided the validation, before it
-                      created the ValidationRequest.
+                    description: StartTime is the time when the stage decided the
+                      validation.
                     format: date-time
                     type: string
                   tests:
-                    description: |-
-                      Tests are the ValidationTests of the revalidation: the tests of the
-                      revalidation section of the rule. They are empty when the rule names no
-                      test. They replace the validation annotation of the Node in NVSentinel.
+                    description: Tests are the ValidationTests of the revalidation
+                      section of the rule.
                     items:
                       type: string
                     maxItems: 16

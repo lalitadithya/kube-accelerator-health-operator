@@ -7,50 +7,80 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/go-logr/logr"
 	"go.opentelemetry.io/otel"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	componenttracing "k8s.io/component-base/tracing"
+	"k8s.io/controller-manager/pkg/clientbuilder"
+	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/config"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
+	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/config"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/options"
+	drainercontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodeconditions"
+	quarantinecontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/controller"
+	remediationcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/controller"
+	revalidationcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/revalidation/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ttl"
 )
 
-// gracefulShutdownTimeout is the longest wait for the reconciles in flight at shutdown. The termination grace period
-// of the pod must be longer.
+// gracefulShutdownTimeout is the longest wait for the reconciles in flight at shutdown.
 const gracefulShutdownTimeout = 20 * time.Second
 
-// Config is the configuration of the controller-manager: the controller that the process runs, and its manager.
+// serviceName is the name of the process in its logs and its traces.
+const serviceName = "controller-manager"
+
+// Config is the configuration of the controller-manager: its controllers and its manager.
 type Config struct {
+	// Options are the options of the process.
 	Options options.CompletedOptions
 
-	// Controller is the controller of the process, from its constructor.
-	Controller *Controller
+	// Controllers are the controllers that run, in the order of the pipeline.
+	Controllers []*RunningController
 
-	// Manager runs the controller, the metrics and health endpoints, and the leader election.
+	// Manager runs the controllers, the shared cache, the endpoints and the leader election.
 	Manager ctrl.Manager
 
-	// TracerProvider records the spans of the passes and of their API calls in a sampled trace. It is also the global
-	// tracer provider of the process (see stage.Traced).
+	// TracerProvider records the spans of the passes and of their API calls in a sampled trace.
 	TracerProvider componenttracing.TracerProvider
 }
 
-type completedConfig struct {
-	Options options.CompletedOptions
+// RunningController is a controller of the process, with the manager as the controller sees it.
+type RunningController struct {
+	// Name is the name of the controller.
+	Name string
 
+	// Controller is the controller that its constructor returns.
 	Controller *Controller
 
+	// Manager is the manager as the controller sees it: its view of the shared cache, and its clients.
+	Manager ctrl.Manager
+}
+
+// completedConfig is the Config after Complete.
+type completedConfig struct {
+	// Options are the options of the process.
+	Options options.CompletedOptions
+
+	// Controllers are the controllers that run, in the order of the pipeline.
+	Controllers []*RunningController
+
+	// Manager runs the controllers, the shared cache, the endpoints and the leader election.
 	Manager ctrl.Manager
 
+	// TracerProvider records the spans of the passes and of their API calls in a sampled trace.
 	TracerProvider componenttracing.TracerProvider
 }
 
@@ -64,87 +94,221 @@ type CompletedConfig struct {
 func (c *Config) Complete() CompletedConfig {
 	return CompletedConfig{&completedConfig{
 		Options:        c.Options,
-		Controller:     c.Controller,
+		Controllers:    c.Controllers,
 		Manager:        c.Manager,
 		TracerProvider: c.TracerProvider,
 	}}
 }
 
-// NewConfig creates the resources of the controller of the process, but runs none of them. The constructor of the
-// controller reads what it needs at the start, such as its policies. Then NewConfig creates the manager, with its
-// client, the cache that the controller asks for, its endpoints and its leader election.
-//
-// The controller starts no trace. Its passes continue the traces of their objects, and its clients record the API
-// calls of a pass in its trace. NewConfig sets the global tracer provider of the process for the passes.
-func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, error) {
-	name := opts.Controller()
+// controllerSettings are the settings of the client and of the reconcilers of one controller.
+type controllerSettings struct {
+	// client is the rate limit of the client of the controller.
+	client config.ClientConfiguration
+	// concurrentReconciles is the number of passes that each reconciler of the controller runs at the same time.
+	concurrentReconciles int
+	// fieldManager is the field manager of the writes of the controller.
+	fieldManager string
+}
 
-	constructor, ok := NewControllerDescriptors()[name]
-	if !ok {
-		return nil, fmt.Errorf("no controller %q", name)
+// settingsOf returns the settings of the controller name in cfg.
+func settingsOf(name string, cfg config.ControllerManagerConfiguration) (controllerSettings, error) {
+	switch name {
+	case options.Quarantine:
+		return controllerSettings{cfg.Quarantine.Client, 1, quarantinecontroller.Name}, nil
+	case options.Drainer:
+		return controllerSettings{cfg.Drainer.Client, cfg.Drainer.ConcurrentReconciles, drainercontroller.Name}, nil
+	case options.Remediation:
+		return controllerSettings{cfg.Remediation.Client, cfg.Remediation.ConcurrentReconciles,
+			remediationcontroller.Name}, nil
+	case options.Revalidation:
+		return controllerSettings{cfg.Revalidation.Client, cfg.Revalidation.ConcurrentReconciles,
+			revalidationcontroller.Name}, nil
+	case options.Lifecycle:
+		return controllerSettings{cfg.Lifecycle.Client, 1, options.Lifecycle}, nil
+	case options.TTL:
+		return controllerSettings{cfg.TTL.Client, cfg.TTL.ConcurrentReconciles, ttl.Name}, nil
+	case options.NodeConditions:
+		return controllerSettings{cfg.NodeConditions.Client, cfg.NodeConditions.ConcurrentReconciles,
+			nodeconditions.Name}, nil
+	default:
+		return controllerSettings{}, fmt.Errorf("no controller %q", name)
+	}
+}
+
+// NewConfig creates the controllers and the manager of the process, but runs none of them.
+// Kubernetes: cmd/kube-controller-manager/app/controllermanager.go: CreateControllerContext
+func NewConfig(ctx context.Context, opts options.CompletedOptions, logger logr.Logger) (*Config, error) {
+	var componentConfig config.ControllerManagerConfiguration
+	if err := opts.ApplyTo(&componentConfig); err != nil {
+		return nil, err
 	}
 
-	restConfig, err := restConfig(opts.Kubeconfig)
+	base, err := restConfig(opts.Kubeconfig)
 	if err != nil {
 		return nil, err
 	}
 
-	restConfig.QPS = opts.KubeAPIQPS
-	restConfig.Burst = opts.KubeAPIBurst
-	restConfig = rest.AddUserAgent(restConfig, name)
-
-	tracerProvider, err := tracing.NewProvider(ctx, opts.Tracing, "accelerator-health-"+name, tracing.ChildSampler())
+	tracerProvider, err := tracing.NewProvider(ctx, opts.Tracing, "accelerator-health-"+serviceName,
+		tracing.ChildSampler())
 	if err != nil {
 		return nil, err
 	}
 
 	otel.SetTracerProvider(tracerProvider)
-	restConfig.Wrap(componenttracing.WrapperFor(tracerProvider))
 
-	scheme := kubeclient.NewScheme(opts.IncidentsFromAPIServer)
-
-	reader, err := client.New(restConfig, client.Options{Scheme: scheme})
-	if err != nil {
-		return nil, fmt.Errorf("failed to create the client of the API server: %w", err)
-	}
-
-	controller, err := constructor(ctx, ControllerContext{Options: opts, RESTConfig: restConfig, Scheme: scheme,
-		Reader: reader})
+	manager, err := newManagerClients(base, opts, tracerProvider)
 	if err != nil {
 		return nil, err
 	}
 
-	mgr, err := newManager(restConfig, scheme, opts, controller.Cache)
+	shared := sharedClients{builder: newClientBuilder(opts, base, manager.clientset), tracerProvider: tracerProvider,
+		scheme: kubeclient.NewScheme(opts.IncidentsFromAPIServer), mapper: manager.mapper}
+
+	controllers, clients, err := newControllers(ctx, opts, componentConfig, shared, logger)
 	if err != nil {
 		return nil, err
 	}
 
-	return &Config{Options: opts, Controller: controller, Manager: mgr, TracerProvider: tracerProvider}, nil
+	mgr, err := newManager(manager.config, shared.scheme, shared.mapper, opts, newSharedCache(controllers).options(),
+		logger)
+	if err != nil {
+		return nil, err
+	}
+
+	running, err := runningControllers(mgr, opts, componentConfig, controllers, clients, logger)
+	if err != nil {
+		return nil, err
+	}
+
+	return &Config{Options: opts, Controllers: running, Manager: mgr, TracerProvider: tracerProvider}, nil
 }
 
-// newManager creates the manager of the controller with the options of its cache, and its health and readiness
-// checks. Its replicas elect a leader, and only the leader runs the controller. The builder of each reconciler of the
-// controller takes the number of its concurrent passes from the options of the manager: --concurrent-reconciles.
-func newManager(restConfig *rest.Config, scheme *runtime.Scheme, opts options.CompletedOptions,
-	cacheOptions cache.Options) (ctrl.Manager, error) {
+// managerClients are the clients of the manager: the shared informers, the leader election and the token requests.
+type managerClients struct {
+	// config is the configuration of the client of the manager.
+	config *rest.Config
+	// mapper is the REST mapper of the manager and of the controllers.
+	mapper meta.RESTMapper
+	// clientset is the typed client of the manager.
+	clientset kubernetes.Interface
+}
+
+// newManagerClients returns the clients of the manager, with the credentials of base and --kube-api-qps.
+func newManagerClients(base *rest.Config, opts options.CompletedOptions,
+	tracerProvider componenttracing.TracerProvider) (*managerClients, error) {
+	cfg := withRateLimit(rest.AddUserAgent(rest.CopyConfig(base), serviceName),
+		config.ClientConfiguration{QPS: opts.KubeAPIQPS, Burst: opts.KubeAPIBurst})
+	cfg.Wrap(componenttracing.WrapperFor(tracerProvider))
+
+	httpClient, err := rest.HTTPClientFor(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create the HTTP client of the manager: %w", err)
+	}
+
+	mapper, err := apiutil.NewDynamicRESTMapper(cfg, httpClient)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create the REST mapper: %w", err)
+	}
+
+	clientset, err := kubernetes.NewForConfigAndClient(cfg, httpClient)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create the clientset of the manager: %w", err)
+	}
+
+	return &managerClients{config: cfg, mapper: mapper, clientset: clientset}, nil
+}
+
+// sharedClients are what the clients of all the controllers share.
+type sharedClients struct {
+	// builder gives the configuration of the client of each controller.
+	builder clientbuilder.ControllerClientBuilder
+	// tracerProvider records the spans of the API calls.
+	tracerProvider componenttracing.TracerProvider
+	// scheme is the scheme of the clients.
+	scheme *runtime.Scheme
+	// mapper is the REST mapper of the clients.
+	mapper meta.RESTMapper
+}
+
+// newControllers creates the clients of each enabled controller, and the controller with its constructor.
+func newControllers(ctx context.Context, opts options.CompletedOptions, cfg config.ControllerManagerConfiguration,
+	shared sharedClients, logger logr.Logger) (map[string]*Controller, map[string]*controllerClients, error) {
+	controllers := map[string]*Controller{}
+	clients := map[string]*controllerClients{}
+
+	for _, name := range opts.EnabledControllers() {
+		settings, err := settingsOf(name, cfg)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		if clients[name], err = newControllerClients(shared.builder, name, settings.client, shared.tracerProvider,
+			shared.scheme, shared.mapper); err != nil {
+			return nil, nil, err
+		}
+
+		constructor := NewControllerDescriptors()[name]
+		if controllers[name], err = constructor(klog.NewContext(ctx, controllerLogger(logger, name)),
+			ControllerContext{Options: opts, ComponentConfig: cfg, RESTConfig: clients[name].config,
+				Scheme: shared.scheme, Reader: clients[name].reader, Clientset: clients[name].clientset}); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	return controllers, clients, nil
+}
+
+// runningControllers returns the enabled controllers in the order of the pipeline, each with its manager view.
+func runningControllers(mgr ctrl.Manager, opts options.CompletedOptions, cfg config.ControllerManagerConfiguration,
+	controllers map[string]*Controller, clients map[string]*controllerClients,
+	logger logr.Logger) ([]*RunningController, error) {
+	var running []*RunningController
+
+	for _, name := range opts.EnabledControllers() {
+		settings, err := settingsOf(name, cfg)
+		if err != nil {
+			return nil, err
+		}
+
+		view, err := newControllerManager(mgr, clients[name], controllers[name].View, settings.fieldManager,
+			controllerLogger(logger, name), settings.concurrentReconciles)
+		if err != nil {
+			return nil, err
+		}
+
+		running = append(running, &RunningController{Name: name, Controller: controllers[name], Manager: view})
+	}
+
+	return running, nil
+}
+
+// controllerLogger returns the logger of the controller name: logger with the module of the controller.
+func controllerLogger(logger logr.Logger, name string) logr.Logger {
+	return logger.WithValues("module", name)
+}
+
+// newManager creates the manager with the shared cache, the health checks and one leader election.
+func newManager(restConfig *rest.Config, scheme *runtime.Scheme, mapper meta.RESTMapper,
+	opts options.CompletedOptions, cacheOptions cache.Options, logger logr.Logger) (ctrl.Manager, error) {
 	leaderElection := opts.LeaderElection
 	shutdownTimeout := gracefulShutdownTimeout
 
 	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
-		Scheme:                     scheme,
-		Cache:                      cacheOptions,
-		Controller:                 config.Controller{MaxConcurrentReconciles: opts.ConcurrentReconciles},
-		Metrics:                    metricsOptions(opts),
-		HealthProbeBindAddress:     opts.HealthProbeBindAddress,
-		LeaderElection:             leaderElection.LeaderElect,
-		LeaderElectionResourceLock: leaderElection.ResourceLock,
-		LeaderElectionID:           leaderElection.ResourceName,
-		LeaderElectionNamespace:    leaderElection.ResourceNamespace,
-		LeaseDuration:              &leaderElection.LeaseDuration.Duration,
-		RenewDeadline:              &leaderElection.RenewDeadline.Duration,
-		RetryPeriod:                &leaderElection.RetryPeriod.Duration,
-		// The process ends when the manager stops. Thus the leader releases the lease at once, and another replica
-		// does not wait for it to expire.
+		Scheme: scheme,
+		MapperProvider: func(*rest.Config, *http.Client) (meta.RESTMapper, error) {
+			return mapper, nil
+		},
+		Cache:                         cacheOptions,
+		Logger:                        logger.WithValues("module", serviceName),
+		Metrics:                       metricsOptions(opts),
+		HealthProbeBindAddress:        opts.HealthProbeBindAddress,
+		LeaderElection:                leaderElection.LeaderElect,
+		LeaderElectionResourceLock:    leaderElection.ResourceLock,
+		LeaderElectionID:              leaderElection.ResourceName,
+		LeaderElectionNamespace:       leaderElection.ResourceNamespace,
+		LeaseDuration:                 &leaderElection.LeaseDuration.Duration,
+		RenewDeadline:                 &leaderElection.RenewDeadline.Duration,
+		RetryPeriod:                   &leaderElection.RetryPeriod.Duration,
 		LeaderElectionReleaseOnCancel: true,
 		GracefulShutdownTimeout:       &shutdownTimeout,
 	})
@@ -163,8 +327,7 @@ func newManager(restConfig *rest.Config, scheme *runtime.Scheme, opts options.Co
 	return mgr, nil
 }
 
-// metricsOptions returns the options of the metrics endpoint. A secure endpoint authenticates and authorizes each
-// request with the kube-apiserver, as the scaffold of kubebuilder does.
+// metricsOptions returns the options of the metrics endpoint, which checks each request when it is secure.
 func metricsOptions(opts options.CompletedOptions) metricsserver.Options {
 	metricsOptions := metricsserver.Options{BindAddress: opts.MetricsBindAddress, SecureServing: opts.MetricsSecure}
 	if opts.MetricsSecure {
@@ -174,8 +337,7 @@ func metricsOptions(opts options.CompletedOptions) metricsserver.Options {
 	return metricsOptions
 }
 
-// informersSynced is a readiness check. It passes when the informers of c, such as the informer of the Incidents, hold
-// the objects of the API server.
+// informersSynced is a readiness check that passes when the informers of c hold the objects of the API server.
 func informersSynced(c cache.Cache) healthz.Checker {
 	return func(req *http.Request) error {
 		ctx, cancel := context.WithTimeout(req.Context(), time.Second)
@@ -189,8 +351,7 @@ func informersSynced(c cache.Cache) healthz.Checker {
 	}
 }
 
-// restConfig returns the configuration of the client of the API server: the kubeconfig file, or the in-cluster
-// configuration when kubeconfig is empty. It never uses the default kubeconfig of the user.
+// restConfig returns the configuration of kubeconfig, or the in-cluster one, and never the default kubeconfig.
 func restConfig(kubeconfig string) (*rest.Config, error) {
 	if kubeconfig == "" {
 		config, err := rest.InClusterConfig()

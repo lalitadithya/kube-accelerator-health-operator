@@ -8,15 +8,10 @@ import (
 	"k8s.io/component-base/metrics/legacyregistry"
 )
 
-// consistencyMetric is the metric of the consistency checker of the watch cache: the checks of each resource, by
-// their status.
+// consistencyMetric is the metric of the consistency checker of the watch cache: its checks by resource and status.
 const consistencyMetric = "apiserver_storage_consistency_checks_total"
 
-// CheckCaches makes the consistency checker of each new watch cache compare the cache with its store each period. A
-// mismatch panics, as with KUBE_WATCHCACHE_CONSISTENCY_CHECKER=true, so it stops the tests. CheckCaches returns a
-// function that sets the values before it again. The checker of a cache reads them at its start and at a mismatch, so
-// call both functions when no cache runs. The gate DetectCacheInconsistency starts the checkers. The checks count in
-// the metric of the checker: see ConsistencyChecks.
+// CheckCaches makes each new consistency checker of a watch cache check each period, and panic at a mismatch.
 // Kubernetes: test/integration/metrics/metrics_test.go: overrideConsistencyCheckerTimings
 func CheckCaches(period time.Duration) (restore func()) {
 	cachermetrics.Register()
@@ -29,9 +24,7 @@ func CheckCaches(period time.Duration) (restore func()) {
 	}
 }
 
-// ConsistencyChecks returns the number of the checks of the consistency checkers of the watch caches of a resource,
-// by their status. The count starts with the process. The status is success, or error when the checker could not
-// compare. A mismatch panics after CheckCaches, so no check has the status failure.
+// ConsistencyChecks returns the number of the checks of the watch caches of a resource since the start, by status.
 // Kubernetes: test/integration/metrics/metrics_test.go: parseConsistencyCheckMetric
 func ConsistencyChecks(resource string) (map[string]int, error) {
 	families, err := legacyregistry.DefaultGatherer.Gather()

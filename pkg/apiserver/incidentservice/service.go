@@ -1,11 +1,3 @@
-// Package incidentservice is the IncidentServiceV1 gRPC API of the apiserver. It
-// ports the request handler of the deployment platform connector of
-// NVSentinel. A batch takes two paths at the same time. The incident path
-// writes the incidents to the Incidents of their nodes, except the incidents
-// that the safeguards drop, and gives the reply. With the history on, the
-// report path creates an IncidentReport for each incident of the batch. The
-// interceptors of the gRPC server authenticate and authorize the caller, and
-// apply the rate limits, before the service.
 package incidentservice
 
 import (
@@ -33,25 +25,20 @@ import (
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 )
 
-// FieldManager is the field manager of the writes of the Incidents and of the IncidentReports: the name of the
-// service, as each controller uses its name.
+// FieldManager is the field manager of the writes of the Incidents and of the IncidentReports.
 const FieldManager = "incident-service"
 
-// The errors of a write for a node whose Incident the service cannot write. The reply is Unavailable, and the plugin
-// sends the batch again.
+// The errors of a write for a node whose Incident the service cannot write: the reply is Unavailable.
 var (
-	// ErrNoNode means that the Node of the incidents does not exist. The service writes no Incident for it.
+	// ErrNoNode means that the Node of the incidents does not exist.
 	ErrNoNode = errors.New("the Node does not exist")
 
-	// ErrEarlierNode means that the Incident of the node belongs to an earlier Node with the same name. The TTL
-	// controller deletes such an Incident. The next batch after the delete creates a new Incident.
+	// ErrEarlierNode means that the Incident of the node belongs to an earlier Node with the same name.
 	// NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer.go: ErrEarlierNode
 	ErrEarlierNode = errors.New("the Incident belongs to an earlier Node with the same name: the TTL controller " +
 		"deletes it")
 
-	// ErrDeleted means that someone deleted the Incident of the node, and the batch opens a failure. The Incident
-	// waits for the finalizers of the quarantine stage and of the node condition controller. The failure would go with
-	// the Incident, so the service does not write it. The next batch after the delete creates a new Incident.
+	// ErrDeleted means that the batch opens a failure in a deleted Incident, which waits for its finalizers.
 	ErrDeleted = errors.New("the Incident is deleted, and waits for its finalizer: a batch after the delete " +
 		"creates a new Incident")
 )
@@ -66,11 +53,10 @@ type IncidentService struct {
 	// nodes reads the metadata of the Nodes.
 	nodes client.Reader
 
-	// history creates the IncidentReports.
+	// history tells whether the service creates the IncidentReports.
 	history bool
 
-	// safeguards drop the incidents that the pipeline would not act on. Nil drops only the INFO and the dry-run
-	// incidents.
+	// safeguards drop the incidents that the pipeline would not act on; nil drops only the INFO and dry-run incidents.
 	safeguards *Safeguards
 
 	// clock gives the lastTransitionTime of an entry whose status a write changes.
@@ -80,9 +66,7 @@ type IncidentService struct {
 	tracer trace.Tracer
 }
 
-// NewIncidentService returns an IncidentService that writes the Incidents with c, and reads the Nodes with nodes.
-// With history, it also creates the IncidentReports with c. The safeguards drop incidents in the writes; nil drops
-// only the INFO and the dry-run incidents.
+// NewIncidentService returns an IncidentService that writes with c, reads the Nodes with nodes, and has the safeguards.
 func NewIncidentService(c client.Client, nodes client.Reader, history bool, safeguards *Safeguards,
 	options ...Option) *IncidentService {
 	RegisterMetrics()
@@ -97,41 +81,13 @@ func NewIncidentService(c client.Client, nodes client.Reader, history bool, safe
 	return s
 }
 
-// Report takes a batch of incidents on two paths, each in its own goroutine
-// with its own context from the request. It accepts only the faults of nodes
-// and of devices. Any other incident makes the reply InvalidArgument for the
-// full batch, before the paths start.
-//
-//   - The report path creates an IncidentReport for each incident of the
-//     batch, in the order of the batch, with the history on (see
-//     createReports). Also a dropped incident and an incident that changes no
-//     Incident get a report. An identical resend has the same report names, so
-//     it adds no report.
-//   - The incident path writes the incidents to the Incidents of their
-//     nodes, except the incidents that the safeguards drop (see
-//     writeIncidents). Its result is the reply.
-//
-// When the incident path wrote at least one Incident, Report stops the report
-// path if it still runs, and replies at once. Thus a report can be lost, and
-// the metric of the lost reports counts it. When the incident path wrote no
-// Incident, Report waits for the report path before it replies: a dropped or
-// an unchanged incident always gets its report. A resend then also creates a
-// report that a cancel stopped before.
-//
-// The interceptor of the secondary limits took a token for each impact of the
-// batch. Report keeps the token of each impact whose state its write changed:
-// it opened a resolved impact, or resolved an open impact. It gives back each
-// other token, on each return path: the impacts that did not change, the
-// dropped incidents, and all the impacts of a batch that fails or writes
-// nothing. A batch that fails after the write of earlier nodes keeps the
-// tokens of their changed impacts, because those changes took place.
+// Report writes the incidents of a batch on the incident path, and creates their IncidentReports on the report path.
 // NVSentinel: platform-connectors/pkg/server/platform_connector_server.go: PlatformConnectorServer.handle
 // NVSentinel: platform-connectors/pkg/server/platform_connector_server.go: batchFailure
 func (s *IncidentService) Report(ctx context.Context, incidents *incidentv1.Incidents) (*emptypb.Empty, error) {
 	reservations := grpcratelimit.ReservationsFromContext(ctx)
 	defer reservations.Settle()
 
-	// The authentication put the caller into the logger of ctx.
 	klog.FromContext(ctx).V(4).Info("Incidents received", "count", len(incidents.GetIncidents()))
 
 	nodes, err := byNode(incidents.GetIncidents())
@@ -175,21 +131,15 @@ func (s *IncidentService) Report(ctx context.Context, incidents *incidentv1.Inci
 	return &emptypb.Empty{}, nil
 }
 
-// incidentResult is the result of the incident path: the number of the Incidents that it wrote, and the error of the
-// reply.
+// incidentResult is the result of the incident path.
 type incidentResult struct {
+	// written is the number of the Incidents that the path wrote.
 	written int
-	err     error
+	// err is the error of the reply.
+	err error
 }
 
-// writeIncidents is the incident path. It writes the incidents to the Incidents of their nodes, and counts the
-// incidents that the safeguards drop in the writes. The writes follow the order of the node names, so that a batch
-// that comes again takes the same path. It commits the tokens of the impacts whose state a write changed.
-//
-// When a write fails, it returns Unavailable, and the plugin sends the batch again. A second write of an incident does
-// not change the Incident. A rule that fails to evaluate gives FailedPrecondition (see ErrRuleEvaluation). It returns
-// the number of the Incidents that it wrote, also with an error: the writes of the nodes before the failed write
-// stand.
+// writeIncidents is the incident path: it writes the incidents of each node, and counts the written Incidents.
 func (s *IncidentService) writeIncidents(ctx context.Context, nodes map[string][]*incidentv1.Incident,
 	reservations *grpcratelimit.Reservations) (int, error) {
 	written := 0
@@ -235,18 +185,7 @@ type nodeWrite struct {
 	dropped []droppedIncident
 }
 
-// write applies the incidents of a node to the Incident with the name of the
-// node. It creates the Incident, or updates its spec. The safeguards decide
-// after the read of the Incident, and the dropped incidents do not apply.
-// After a conflict with another write, such as the write of another replica,
-// it reads the Incident again and decides and applies again: the result of
-// that attempt counts. Incidents that change nothing write nothing and read no
-// Node, so a recovery creates no Incident.
-//
-// A write reads the UID of the Node first. A new Incident gets it, and so
-// does an Incident with no UID. The write fails for a Node that does not
-// exist, and for an Incident of an earlier Node with the same name. It also
-// fails when the batch opens a failure in a deleted Incident.
+// write applies the incidents of a node to the Incident with the name of the node, again after a conflict.
 func (s *IncidentService) write(ctx context.Context, node string, incidents []*incidentv1.Incident) (nodeWrite,
 	error) {
 	var result nodeWrite
@@ -278,8 +217,6 @@ func (s *IncidentService) writeOnce(ctx context.Context, node string, incidents 
 		return nodeWrite{}, err
 	}
 
-	// A deleted Incident waits for its finalizers. A batch that opens a failure needs a new Incident, so the batch
-	// applies to an empty spec.
 	if incident.DeletionTimestamp != nil {
 		kept, dropped, err := s.safeguards.keep(node, &v1alpha1.IncidentSpec{}, incidents)
 		if err != nil || !apply(&v1alpha1.IncidentSpec{}, node, kept) {
@@ -324,7 +261,6 @@ func (s *IncidentService) writeOnce(ctx context.Context, node string, incidents 
 }
 
 // create creates the Incident of the node with the incidents that the safeguards keep, and the UID of the Node.
-// Incidents that open no failure create no Incident and read no Node.
 func (s *IncidentService) create(ctx context.Context, node string, incidents []*incidentv1.Incident) (nodeWrite,
 	error) {
 	kept, dropped, err := s.safeguards.keep(node, &v1alpha1.IncidentSpec{}, incidents)
@@ -361,8 +297,7 @@ func (s *IncidentService) create(ctx context.Context, node string, incidents []*
 	return result, nil
 }
 
-// checkNode reads the UID of the Node of the Incident before an update. It sets the UID in an Incident with none. It
-// returns ErrEarlierNode when the Incident has the UID of another Node.
+// checkNode sets the UID of the Node in an Incident with none, or returns ErrEarlierNode for the UID of another Node.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer.go: Writer.checkNode
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer.go: ownerError
 func (s *IncidentService) checkNode(ctx context.Context, incident *v1alpha1.Incident) error {
@@ -383,8 +318,7 @@ func (s *IncidentService) checkNode(ctx context.Context, incident *v1alpha1.Inci
 	return nil
 }
 
-// nodeUID reads the metadata of the Node from the API server, and returns the UID of the Node. It returns ErrNoNode
-// when the Node does not exist. The read gets no spec and no status, so it costs little.
+// nodeUID returns the UID of the Node from a read of its metadata only, or ErrNoNode when the Node does not exist.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer.go: Writer.nodeUID
 func (s *IncidentService) nodeUID(ctx context.Context, node string) (types.UID, error) {
 	metadata := &metav1.PartialObjectMetadata{}

@@ -11,10 +11,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// The specs of the controller in a manager, with its watches: the Incidents and the Nodes.
-
-// eventuallyQuarantined waits until the controller quarantines the node, with the condition Quarantined and the
-// cordon.
+// eventuallyQuarantined waits until the controller quarantines the node: the condition Quarantined and the cordon.
 func eventuallyQuarantined(ctx context.Context, name string) {
 	GinkgoHelper()
 
@@ -75,8 +72,6 @@ var _ = Describe("The controller", func() {
 	})
 
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check retains the gate and fails the request when a quarantine starts before release/healthy control releases normally
-	// BUG: a node with an unfinished ValidationRequest no longer waits for it, and the stage no longer watches the
-	// ValidationRequests; the quarantine reads only the condition Revalidated since the controllers were split (one role per controller).
 	PIt("releases a node when the last unfinished ValidationRequest of the node succeeds", func(ctx context.Context) {
 		name := uniqueName("released-by-request")
 		rule := xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError"))
@@ -89,8 +84,6 @@ var _ = Describe("The controller", func() {
 		createIncident(ctx, name, failure)
 		eventuallyQuarantined(ctx, name)
 
-		// The spec does the part of the other stages. The condition Revalidated is Succeeded while the request still
-		// runs.
 		others := &quarantineStage{}
 		others.recordFullDrain(ctx, name)
 		setFailures(ctx, name, resolvedFailure(failure))
@@ -100,7 +93,6 @@ var _ = Describe("The controller", func() {
 		Eventually(func() string { return quarantined(ctx, name).Reason }).Should(Equal(v1alpha1.ReasonPaused))
 		Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
 
-		// Only the ValidationRequest changes: its watch queues the Incident of the node.
 		setValidationPhase(ctx, request, v1alpha1.ValidationPhaseSucceeded)
 
 		Eventually(func(g Gomega) {

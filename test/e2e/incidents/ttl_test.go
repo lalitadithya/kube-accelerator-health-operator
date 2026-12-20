@@ -16,10 +16,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
-// cordonPolicy is a PipelinePolicy whose rule cordons the node of each failure with the default reason of the tests.
-// The rule turns each later stage on: a stage with no rule stops the pipeline, and the node gets no release. The drain
-// selects no pod, and the revalidation names no test. So the release comes after the remediation and the end of the
-// failures. Its priority puts it before the rule of the suite, whose remediation is off.
+// cordonPolicy is a PipelinePolicy that cordons the node of a failure of the default reason, and turns each stage on.
 func cordonPolicy() *v1alpha1.PipelinePolicy {
 	return &v1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "e2e-ttl"},
@@ -64,12 +61,9 @@ func waitForIncidentGone(ctx context.Context, node string) {
 	Expect(f.WaitForGone(ctx, &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node}})).To(Succeed())
 }
 
-// The TTL controller runs in its own Deployment, on the replica that leads. It deletes an Incident at once for rules 1
-// to 3. Rule 4, the TTL of 14 days, is too long for a test.
+// The TTL controller runs in the controller-manager, on the replica that leads.
 var _ = Describe("The TTL controller", Ordered, func() {
 	BeforeAll(func(ctx SpecContext) {
-		// The controllers keep a policy until they start again. Thus the cleanup restarts them after the deletion of
-		// the policy, and the other specs of the suite run with no policy of a stage.
 		DeferCleanup(func(ctx context.Context) {
 			Expect(f.RestartControllers(ctx, pipelineControllers...)).To(Succeed())
 		})
@@ -86,7 +80,6 @@ var _ = Describe("The TTL controller", Ordered, func() {
 		Expect(incident.Spec.NodeUID).To(Equal(n.UID))
 	})
 
-	// Rule 1. The quarantine stage removes its finalizer for a Node that is gone, so the Incident goes at once.
 	It("deletes the Incident of a node that someone deletes, and the incident service writes no Incident for the node",
 		func(ctx SpecContext) {
 			node := f.SelectNode(ctx, framework.KWOK)
@@ -103,18 +96,14 @@ var _ = Describe("The TTL controller", Ordered, func() {
 			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "error: %v", err)
 		})
 
-	// Rule 2. No TTL controller runs while someone deletes the Node and creates it again. When the TTL controller runs
-	// again, the Node has another UID than the Incident.
 	It("deletes the Incident of a node that someone creates again with the same name", func(ctx SpecContext) {
 		node := f.SelectNode(ctx, framework.KWOK)
 		earlier := quarantine(ctx, node)
 
-		replicas, err := f.ScaleController(ctx, framework.TTL, 0)
 		DeferCleanup(func(ctx context.Context) {
-			_, err := f.ScaleController(ctx, framework.TTL, replicas)
-			Expect(err).NotTo(HaveOccurred())
+			Expect(f.StartController(ctx, framework.TTL)).To(Succeed())
 		})
-		Expect(err).NotTo(HaveOccurred())
+		Expect(f.StopController(ctx, framework.TTL)).To(Succeed())
 
 		Expect(f.DeleteNode(ctx, node)).To(Succeed())
 		Expect(f.CreateKWOKNode(ctx, node, nil)).To(Succeed())
@@ -125,17 +114,14 @@ var _ = Describe("The TTL controller", Ordered, func() {
 		Expect(replacement.UID).NotTo(Equal(earlier.Spec.NodeUID))
 		Expect(f.GetIncident(ctx, node)).To(HaveField("UID", earlier.UID), "no TTL controller deletes the Incident")
 
-		_, err = f.ScaleController(ctx, framework.TTL, replicas)
-		Expect(err).NotTo(HaveOccurred())
+		Expect(f.StartController(ctx, framework.TTL)).To(Succeed())
 
 		waitForIncidentGone(ctx, node)
 
-		// The next failure of the node gets a new Incident, with the UID of the new Node.
 		f.Report(ctx, framework.NewIncident(node))
 		Expect(f.GetIncident(ctx, node)).To(HaveField("Spec.NodeUID", replacement.UID))
 	})
 
-	// Rule 3. The spec does the work of the remediation plugin. The release comes after the end of the failure.
 	It("deletes the Incident of a node after the release of its quarantine", func(ctx SpecContext) {
 		node := f.SelectNode(ctx, framework.KWOK)
 		states := f.RecordStates(ctx, node)

@@ -16,18 +16,16 @@ import (
 // serviceAccountPrefix starts the username of a service account: system:serviceaccount:<namespace>:<name>.
 const serviceAccountPrefix = "system:serviceaccount:"
 
-// Caller is the authenticated caller of a request: the identity of its token, the service account of the identity,
-// and its right to report for each node.
+// Caller is the authenticated caller of a request: the identity of its token, its service account and its privilege.
 type Caller struct {
 	Identity
 
-	// Namespace and ServiceAccount are the service account of the token. They are empty for another kind of user.
-	Namespace      string
+	// Namespace is the namespace of the service account of the token, or empty for another kind of user.
+	Namespace string
+	// ServiceAccount is the name of the service account of the token, or empty for another kind of user.
 	ServiceAccount string
 
-	// Privileged tells that the service account is in the allowlist of the apiserver. A privileged caller may report
-	// for each node, for example a monitor of the switches of a rack, with the token of a scheduled pod. Each other
-	// caller may report only for the node of its pod.
+	// Privileged tells that the service account is in the allowlist, so that the caller may report for each node.
 	Privileged bool
 }
 
@@ -49,15 +47,14 @@ func CallerFromContext(ctx context.Context) *Caller {
 	return caller
 }
 
-// Authenticator authenticates a token, and returns the identity of its caller. A nil error comes with an identity.
-// *Validator is an Authenticator.
+// Authenticator authenticates a token, and returns the identity of its caller.
 // NVSentinel: platform-connectors/pkg/auth/nodebinding.go: TokenValidator
 type Authenticator interface {
+	// Authenticate returns the identity of the caller of the token with a nil error, or an error.
 	Authenticate(ctx context.Context, token string) (*Identity, error)
 }
 
-// PrivilegedUsernames returns the usernames of the service accounts <namespace>:<name>. An entry that the
-// kube-apiserver can never give as a username is an error, so it stops the start.
+// PrivilegedUsernames returns the usernames of the service accounts <namespace>:<name>, or an error for a bad entry.
 // NVSentinel: platform-connectors/pkg/auth/nodebinding.go: crossNodeSet
 func PrivilegedUsernames(accounts []string) (map[string]struct{}, error) {
 	usernames := make(map[string]struct{}, len(accounts))
@@ -79,11 +76,7 @@ func PrivilegedUsernames(accounts []string) (map[string]struct{}, error) {
 	return usernames, nil
 }
 
-// NewUnaryServerInterceptor returns a gRPC interceptor that authenticates each request with the bearer token of its
-// metadata. It puts the caller in the context of the request, for the handler. A request with no token, with a token
-// that the TokenReview refuses, or with a token for another audience is Unauthenticated. When the TokenReview API is
-// not available, the request is Unavailable, and the caller sends it again. The interceptor has no mode that lets a
-// request through with no authentication.
+// NewUnaryServerInterceptor returns an interceptor that authenticates each request and puts its caller in the context.
 // NVSentinel: platform-connectors/pkg/auth/nodebinding.go: NewNodeBindingInterceptor
 // NVSentinel: platform-connectors/pkg/auth/nodebinding.go: nodeBinder.resolveScope
 func NewUnaryServerInterceptor(authenticator Authenticator,
@@ -106,15 +99,12 @@ func NewUnaryServerInterceptor(authenticator Authenticator,
 			return nil, err
 		}
 
-		// A nil identity with a nil error breaks the contract of Authenticator. It fails the request, and does not
-		// stop the server.
 		if identity == nil {
 			return nil, status.Error(codes.Internal, "the token validation returned no identity")
 		}
 
 		caller := newCaller(identity, privileged)
 
-		// Each later line of the call names the caller, and so does the log line of the call.
 		logger := klog.FromContext(ctx).WithValues("caller", caller.Username)
 		logger.V(4).Info("Caller authenticated", "privileged", caller.Privileged, "node", caller.NodeName)
 
@@ -126,8 +116,7 @@ func NewUnaryServerInterceptor(authenticator Authenticator,
 	}
 }
 
-// newCaller returns the caller of an identity. The identity names a service account when its username has the prefix
-// of a service account.
+// newCaller returns the caller of an identity, with the service account that its username names.
 func newCaller(identity *Identity, privileged map[string]struct{}) *Caller {
 	caller := &Caller{Identity: *identity.Clone()}
 

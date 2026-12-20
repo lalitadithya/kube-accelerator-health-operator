@@ -1,9 +1,5 @@
 package grpcauth
 
-// This file is the metrics of the authentication and of the authorization of the gRPC API, on /metrics of the
-// apiserver. The gRPC code of a refusal mixes reasons, so each check counts its own refusals with their reason. The
-// REST client metrics of the apiserver have the count and the duration of the TokenReviews.
-
 import (
 	"sync"
 
@@ -11,9 +7,10 @@ import (
 	"k8s.io/component-base/metrics/legacyregistry"
 )
 
-// The namespace and the subsystem of the metrics of the package.
 const (
+	// metricsNamespace is the namespace of the metrics of the package.
 	metricsNamespace = "accelerator_health"
+	// metricsSubsystem is the subsystem of the metrics of the package.
 	metricsSubsystem = "grpc"
 )
 
@@ -47,13 +44,17 @@ const (
 
 // The scopes of an authorized request, in the metric authDecisions.
 const (
-	scopeNodeLocal  = "node_local"
+	// scopeNodeLocal is a caller that may report only for the node of its token.
+	scopeNodeLocal = "node_local"
+	// scopePrivileged is a caller that may report for each node.
 	scopePrivileged = "privileged"
 )
 
 // The results of a read of the cache of the verdicts, in the metric tokenCacheRequests.
 const (
-	cacheHit  = "hit"
+	// cacheHit is a read that finds a verdict.
+	cacheHit = "hit"
+	// cacheMiss is a read that finds no verdict.
 	cacheMiss = "miss"
 )
 
@@ -88,11 +89,11 @@ var (
 		StabilityLevel: metrics.ALPHA,
 	}, []string{"result"})
 
+	// registerMetrics registers the metrics once.
 	registerMetrics sync.Once
 )
 
-// RegisterMetrics adds the metrics of the authentication and of the authorization to the registry of /metrics. Each
-// scope, reason and result starts at 0, so that an alert sees the first refusal. A second call does nothing.
+// RegisterMetrics adds the metrics to the registry of /metrics, with each label value at 0; a second call does nothing.
 func RegisterMetrics() {
 	registerMetrics.Do(func() {
 		legacyregistry.MustRegister(authDecisions, authRefusals, tokenCacheRequests)

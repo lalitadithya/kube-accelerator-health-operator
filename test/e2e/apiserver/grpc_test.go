@@ -21,8 +21,7 @@ import (
 // healthCheckSelector selects the pods of the DaemonSet of the health check client of the Tiltfile.
 const healthCheckSelector = "app.kubernetes.io/name=health-check-client"
 
-// The incident gRPC API of the apiserver, through a port forward and TLS with the CA bundle of the chart. The client
-// of the framework sends the token of the pod of an allowlisted service account. These specs send other tokens.
+// The incident gRPC API of the apiserver, through a port forward and TLS with the CA bundle of the chart.
 var _ = Describe("The incident gRPC API of the apiserver", func() {
 	It("refuses a report with no token with Unauthenticated", func(ctx SpecContext) {
 		err := f.TryReportAs(ctx, "", framework.NewIncident("e2e-no-token-node"))
@@ -54,7 +53,6 @@ var _ = Describe("The incident gRPC API of the apiserver", func() {
 		Expect(status.Code(err)).To(Equal(codes.PermissionDenied), "%v", err)
 	})
 
-	// The reports end a failure that no node has, so they change no Incident.
 	It("refuses the token of the allowlisted service account with no pod with PermissionDenied, and takes its token "+
 		"of a scheduled pod for another node", func(ctx SpecContext) {
 		reporter, err := f.Clientset.CoreV1().Pods(framework.Namespace).Get(ctx, framework.ReporterPod, getOptions)

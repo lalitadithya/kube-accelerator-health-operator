@@ -1,9 +1,5 @@
 package mvcc
 
-// This file is the metrics of the storage, on /metrics of the apiserver. A decorator of each driver times the requests
-// of the driver, so that each backend gets the metrics. The store also records the list, decode and event metrics of
-// k8s.io/apiserver, as the etcd3 store does. It does not record the metrics with etcd in their name.
-
 import (
 	"context"
 	"errors"
@@ -17,10 +13,17 @@ import (
 
 // The operations of a driver, in the labels of the metrics.
 const (
-	operationGet      = "get"
-	operationRange    = "range"
+	// operationGet is the label of a get.
+	operationGet = "get"
+
+	// operationRange is the label of a range.
+	operationRange = "range"
+
+	// operationRevision is the label of a read of the current revision.
 	operationRevision = "revision"
-	operationWrite    = "write"
+
+	// operationWrite is the label of a write.
+	operationWrite = "write"
 )
 
 // requestBuckets are the buckets of the duration of a request of a driver, in seconds, from 0.5 ms to 30 s.
@@ -48,11 +51,11 @@ var (
 		StabilityLevel: metrics.ALPHA,
 	}, []string{"resource", "operation", "error"})
 
+	// registerMetrics runs the registration of the metrics once.
 	registerMetrics sync.Once
 )
 
-// RegisterMetrics adds the metrics of the storage to the registry of /metrics. A second call does nothing. The generic
-// server registers the metrics of k8s.io/apiserver.
+// RegisterMetrics adds the metrics of the storage to the registry of /metrics. A second call does nothing.
 func RegisterMetrics() {
 	registerMetrics.Do(func() {
 		legacyregistry.MustRegister(requestDuration, requestErrors)
@@ -61,6 +64,7 @@ func RegisterMetrics() {
 
 // backendNamer is a driver that names its backend, such as mongodb.
 type backendNamer interface {
+	// Backend returns the name of the backend.
 	Backend() string
 }
 
@@ -91,6 +95,7 @@ func errorKind(err error) string {
 type instrumented struct {
 	Driver
 
+	// resource is the resource of the driver, in the labels of the metrics.
 	resource string
 }
 

@@ -11,30 +11,34 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 )
 
-// The history of a run, and its checks. Each value that a client writes has a token, so a check finds the write of
-// each commit. An update also has the token of the version that it replaced (prev). A delete has the last value, thus
-// its token. The reference watch gives the commits in the order of their revisions.
-
 // maxErrors is the largest number of errors that one check reports.
 const maxErrors = 20
 
 // commit is one write that the database committed: an event of the reference watch, at its revision.
 type commit struct {
+	// revision is the revision of the write.
 	revision int64
-	kind     watch.EventType
-	key      string
 
-	// token is the token of the value of the write. For a delete, it is the token of the last value.
+	// kind is the type of the event of the write.
+	kind watch.EventType
+
+	// key is the key of the write.
+	key string
+
+	// token is the token of the value of the write, or of the last value for a delete.
 	token string
 
-	// prev is the token of the version that an update replaced. It is empty for a create and a delete.
+	// prev is the token of the version that an update replaced, or empty for a create and a delete.
 	prev string
 }
 
 // itemState is the version of a key in a read: the mod revision and the token of its value.
 type itemState struct {
+	// revision is the mod revision of the version.
 	revision int64
-	token    string
+
+	// token is the token of the value.
+	token string
 }
 
 // opKind is the kind of an operation of a client.
@@ -42,10 +46,19 @@ type opKind int
 
 // The kinds of operations.
 const (
+	// opCreate is a create.
 	opCreate opKind = iota
+
+	// opUpdate is an update.
 	opUpdate
+
+	// opDelete is a delete.
 	opDelete
+
+	// opGet is a get.
 	opGet
+
+	// opList is a list.
 	opList
 )
 
@@ -59,26 +72,33 @@ func (k opKind) isWrite() bool {
 	return k == opCreate || k == opUpdate || k == opDelete
 }
 
-// outcome is the result of an operation: done, refused with no write, or unknown, as after a timeout. A read that
-// failed is refused.
+// outcome is the result of an operation: done, refused with no write, or unknown.
 type outcome int
 
 // The outcomes of an operation.
 const (
+	// outcomeDone is an operation that is done.
 	outcomeDone outcome = iota
+
+	// outcomeRefused is a write that the storage refused with no write, or a read that failed.
 	outcomeRefused
+
+	// outcomeUnknown is a write with an unknown outcome, as after a timeout.
 	outcomeUnknown
 )
 
 // readMode is the guarantee of a read.
 type readMode int
 
-// The modes of a read. A consistent read is at the current revision, and it must be linearizable. A cached read is
-// at any revision of the run, such as a read of the watch cache with the resourceVersion 0. An exact read is a list at
-// the revision of the request.
+// The modes of a read.
 const (
+	// readConsistent is a read at the current revision, which must be linearizable.
 	readConsistent readMode = iota
+
+	// readCached is a read at any revision of the run, such as a read of the watch cache at the resourceVersion 0.
 	readCached
+
+	// readExact is a list at the revision of its request.
 	readExact
 )
 
@@ -89,11 +109,20 @@ func (m readMode) String() string {
 
 // op is one operation of a client, with its times from the start of the run.
 type op struct {
-	client     string
-	kind       opKind
-	key        string
+	// client is the name of the client.
+	client string
+
+	// kind is the kind of the operation.
+	kind opKind
+
+	// key is the key of a write or of a get.
+	key string
+
+	// start and end are the times of the call and of the return.
 	start, end time.Duration
-	outcome    outcome
+
+	// outcome is the outcome of the operation.
+	outcome outcome
 
 	// token is the token of the value of a create or an update.
 	token string
@@ -101,20 +130,26 @@ type op struct {
 	// revision is the revision of a write that is done, or the revision of a list.
 	revision int64
 
-	// prev is the token of the version that a done update or a done delete replaced. An update returns the token of
-	// that version in its object, and a delete returns that version.
+	// prev is the token of the version that a done update or a done delete replaced, as the write returns it.
 	prev string
 
-	// mode is the guarantee of a read, and requested is the revision that an exact read asks for.
-	mode      readMode
+	// mode is the guarantee of a read.
+	mode readMode
+
+	// requested is the revision that an exact read asks for.
 	requested int64
 
-	// items is the result of a list: the version of each key, and keys are its keys in the order of the list. found
-	// and item are the result of a get.
+	// items is the result of a list: the version of each key.
 	items map[string]itemState
-	keys  []string
+
+	// keys are the keys of a list, in the order of the list.
+	keys []string
+
+	// found tells that a get has an object.
 	found bool
-	item  itemState
+
+	// item is the version that a get found.
+	item itemState
 
 	// path names the read for the report, such as "store get".
 	path string
@@ -123,19 +158,24 @@ type op struct {
 	err string
 }
 
-// session is a part of a watch: the events from the revision start, until the watch ended or the run ended. A watch
-// that resumes after an error starts a new session at its last revision. relisted tells that the client listed
-// again before the session, so the session does not continue the session before it.
+// session is a part of a watch: the events from the revision start, until the watch or the run ended.
 type session struct {
-	start    int64
-	events   []commit
+	// start is the revision after which the session sends the events.
+	start int64
+
+	// events are the events of the session.
+	events []commit
+
+	// relisted tells that the client listed again before the session, which then does not continue the one before.
 	relisted bool
 }
 
 // history is the record of a run.
 type history struct {
-	// start is the revision before the run, and initial is the state then.
-	start   int64
+	// start is the revision before the run.
+	start int64
+
+	// initial is the state at start.
 	initial map[string]itemState
 
 	// commits are the writes of the database in the order of their revisions.
@@ -144,9 +184,10 @@ type history struct {
 	// ops are the operations of the clients.
 	ops []op
 
-	// watches are the sessions of each watch, by the name of the watch. resumable names the watches that must never
-	// list again: a watch of the store resumes at its last revision.
-	watches   map[string][]session
+	// watches are the sessions of each watch, by the name of the watch.
+	watches map[string][]session
+
+	// resumable names the watches that must never list again: a watch of the store resumes at its last revision.
 	resumable map[string]bool
 }
 
@@ -226,8 +267,7 @@ func (h *history) statesAt(revisions []int64) map[int64]map[string]itemState {
 	return states
 }
 
-// checkDense checks that the revisions of the commits are dense, in order, from start+1. It reports each gap and each
-// revision out of order once.
+// checkDense checks that the revisions of the commits are dense and in order from start+1.
 func (h *history) checkDense() []error {
 	var errs []error
 
@@ -245,8 +285,7 @@ func (h *history) checkDense() []error {
 	return errs
 }
 
-// checkVersions checks the compare-and-swap of each commit: a create of a key with no object, an update of the version
-// before it, and a delete with the last value of the key. Thus no update is lost.
+// checkVersions checks the compare-and-swap of each commit against the version of its key before it: no lost update.
 func (h *history) checkVersions() []error {
 	var errs []error
 
@@ -278,13 +317,7 @@ func (h *history) checkVersions() []error {
 	return errs
 }
 
-// checkWrites checks the writes of the clients against the commits:
-//   - a done write has the commit of its revision, with its key, kind and token, and the version that it replaced;
-//   - no two done writes have one revision, also two deletes with no token;
-//   - a refused write has no commit, and a write with an unknown outcome has at most one;
-//   - each commit is the write of a client: a create or an update with its token, or a delete;
-//   - the commits are in the real-time order of the writes: a write that ended before another started has an earlier
-//     revision. A write with an unknown outcome can commit after it ended: it has only the lower bound.
+// checkWrites checks the writes of the clients against the commits, and the commits against the writes.
 func (h *history) checkWrites() []error {
 	var errs []error
 
@@ -393,11 +426,7 @@ func kindOf(kind opKind) watch.EventType {
 	}
 }
 
-// deleteWriters matches each commit of a delete with the delete that did it. It returns the start of that
-// delete for each commit, and an error for each commit with no delete. A done delete has the revision of its commit.
-// A delete with an unknown outcome can do one commit of its key, after each write that ended before the delete
-// started. The commits of a key take, in order, the free unknown delete with the earliest start. An earlier start can
-// do each commit of a later start, so the match finds a delete when one exists.
+// deleteWriters returns the start of the delete of each commit of a delete, and an error for a commit with no delete.
 func (h *history) deleteWriters() (map[int64]time.Duration, []error) {
 	done := doneWrites(h.ops)
 	starts := map[int64]time.Duration{}
@@ -469,8 +498,11 @@ func (h *history) checkRealTime(byToken map[string][]commit) []error {
 
 // writeTimes are the writes that are done, by the time of their end, with the largest revision up to each one.
 type writeTimes struct {
+	// ends are the ends of the writes, in order.
 	ends []time.Duration
-	max  []int64
+
+	// max is the largest revision of the writes up to each end.
+	max []int64
 }
 
 // doneWrites returns the writes of ops that are done, in the order of their end.
@@ -507,16 +539,19 @@ func (t writeTimes) maxBefore(at time.Duration) int64 {
 	return t.max[i-1]
 }
 
-// commitStarts are the starts of the writes of the commits, in the order of the revisions. latest[i] is the latest
-// start of the writes of the commits up to revisions[i], and writer[i] is the revision of that write.
+// commitStarts are the starts of the writes of the commits, in the order of the revisions.
 type commitStarts struct {
+	// revisions are the revisions of the commits.
 	revisions []int64
-	latest    []time.Duration
-	writer    []int64
+
+	// latest is the latest start of the writes of the commits up to each revision.
+	latest []time.Duration
+
+	// writer is the revision of the write of each latest start.
+	writer []int64
 }
 
-// commitStarts returns the starts of the writes of the commits. The start of a commit of a create or an update is the
-// start of the write with its token. The start of a commit of a delete is the start of its delete: see deleteWriters.
+// commitStarts returns the start of the write of each commit: the write with its token, or its delete.
 func (h *history) commitStarts() commitStarts {
 	byToken := map[string]time.Duration{}
 
@@ -549,8 +584,7 @@ func (h *history) commitStarts() commitStarts {
 	return s
 }
 
-// latestUpTo returns the latest start of the writes of the commits up to revision, and the revision of that write. It
-// returns -1 for no commit.
+// latestUpTo returns the latest start of the writes of the commits up to revision and its revision, or -1 for none.
 func (s commitStarts) latestUpTo(revision int64) (time.Duration, int64) {
 	i := sort.Search(len(s.revisions), func(i int) bool { return s.revisions[i] > revision })
 	if i == 0 {
@@ -560,10 +594,7 @@ func (s commitStarts) latestUpTo(revision int64) (time.Duration, int64) {
 	return s.latest[i-1], s.writer[i-1]
 }
 
-// checkWatches checks each session of each watch: the events after its start, each revision once, in order, as the
-// commits are. A watch that resumes starts its next session at its last revision, unless it listed again. A watch
-// that skips commits when it lists again is exact only within each session, so a resumable watch must never list
-// again. The last session of each watch has the last commit.
+// checkWatches checks the sessions of each watch, their starts, and that the last session ends at the last commit.
 func (h *history) checkWatches() []error {
 	var errs []error
 
@@ -637,11 +668,7 @@ func checkSession(name string, s session, byRevision map[int64]commit) []error {
 	return errs
 }
 
-// checkReads checks the result of each read that is done, then the order of the consistent reads and of the refused
-// writes. A list has each key once, in the order of the keys, and equals the fold of the commits up to its revision.
-// An exact list has the revision of its request. A get has a version of its key, or no object, at a revision of the
-// run. A refused create reports an object, and a refused update or delete no object: the check places it as a
-// consistent read.
+// checkReads checks the result of each done read, then the order of the consistent reads and of the refused writes.
 func (h *history) checkReads() []error {
 	var (
 		errs       []error
@@ -701,15 +728,7 @@ func (h *history) checkReads() []error {
 	return append(errs, h.checkConsistentReads(consistent, versions)...)
 }
 
-// checkConsistentReads checks that the consistent reads are linearizable. The revisions order the writes, so the
-// check places each read at a revision between two commits. That revision is:
-//   - a revision of the result of the read;
-//   - at least the revision of each write that ended before the read started;
-//   - at least the place of each consistent read that ended before the read started;
-//   - before the revision of each write that started after the read ended.
-//
-// The check takes the reads in the order of their starts, and places each one at the smallest such revision. A
-// smaller place never stops a later read, so the check finds a place for each read when the reads have places.
+// checkConsistentReads checks that the consistent reads are linearizable: it places each one, in the order of starts.
 func (h *history) checkConsistentReads(reads []*op, versions map[string][]commit) []error {
 	var errs []error
 
@@ -772,8 +791,7 @@ func sorted(keys []string) bool {
 	return true
 }
 
-// refusedWrite returns the error of a refused write with no place: its key does not have the state that the refusal
-// reports at a revision that its time allows.
+// refusedWrite returns the error of a refused write whose key has the reported state at no revision of its time.
 func refusedWrite(r *op, lower int64) error {
 	state := "no object"
 	if r.kind == opCreate {
@@ -784,8 +802,7 @@ func refusedWrite(r *op, lower int64) error {
 		"from %d that its time allows", r.kind, r.key, r.client, r.start, r.end, r.err, state, state, lower)
 }
 
-// staleRead returns the error of a consistent read with no place: its result is older than a write or a read before
-// it.
+// staleRead returns the error of a consistent read whose result is older than a write or a read before it.
 func staleRead(r *op, written, floor int64, floorOf string) error {
 	result := fmt.Sprintf("the revision %d", r.revision)
 	if r.kind == opGet {
@@ -804,17 +821,27 @@ func staleRead(r *op, written, floor int64, floorOf string) error {
 
 // placedRead is a consistent read with its place, for the reads that start later.
 type placedRead struct {
-	end      time.Duration
+	// end is the end of the read.
+	end time.Duration
+
+	// revision is the place of the read.
 	revision int64
-	client   string
+
+	// client is the client of the read.
+	client string
 }
 
 // placedReads is a heap of placed reads by their end.
 type placedReads []placedRead
 
-func (p placedReads) Len() int           { return len(p) }
+// Len implements heap.Interface.
+func (p placedReads) Len() int { return len(p) }
+
+// Less implements heap.Interface: the read that ends first comes first.
 func (p placedReads) Less(i, j int) bool { return p[i].end < p[j].end }
-func (p placedReads) Swap(i, j int)      { p[i], p[j] = p[j], p[i] }
+
+// Swap implements heap.Interface.
+func (p placedReads) Swap(i, j int) { p[i], p[j] = p[j], p[i] }
 
 // Push implements heap.Interface.
 func (p *placedReads) Push(x any) {
@@ -835,8 +862,7 @@ func (p *placedReads) Pop() any {
 // noEnd is a revision after each revision of a run.
 const noEnd = int64(1) << 62
 
-// place returns the smallest revision at or after lower at which the result of a read is the state, and reports
-// whether one exists. A list has its own revision. A get has the revisions of its result: see spans.
+// place returns the smallest revision from lower at which the result of a read is the state, if one exists.
 func place(r *op, versions []commit, lower int64) (int64, bool) {
 	if r.kind == opList {
 		return r.revision, r.revision >= lower
@@ -851,11 +877,7 @@ func place(r *op, versions []commit, lower int64) (int64, bool) {
 	return 0, false
 }
 
-// spans returns the revisions at which the key of a get has the result of the get, in order. Each pair has a first
-// revision and the revision after the last one. A get that found an object has the revisions of that version of the
-// key: from its commit to the next commit of the key. A get with no object has the revisions before the first version,
-// and from each delete to the next commit of the key. A refused create has the revisions of each version, and a
-// refused update or delete the revisions with no object.
+// spans returns the ranges of the revisions at which the key of a read has its result: pairs of a first and an end.
 func spans(r *op, versions []commit) [][2]int64 {
 	switch {
 	case r.kind == opCreate:
@@ -892,8 +914,7 @@ func spans(r *op, versions []commit) [][2]int64 {
 	return spans
 }
 
-// presentSpans returns the revisions at which the key has an object, in order: from each version to the next commit of
-// the key.
+// presentSpans returns the ranges of the revisions at which the key has an object, in order.
 func presentSpans(versions []commit) [][2]int64 {
 	var spans [][2]int64
 

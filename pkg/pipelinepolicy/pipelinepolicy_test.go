@@ -14,8 +14,11 @@ import (
 
 // The expressions of the rules of the specs.
 const (
-	anyFailure   = "true"
-	nodeFailed   = "incident.type == 'NodeFailed'"
+	// anyFailure matches each failure.
+	anyFailure = "true"
+	// nodeFailed matches a failure of the type NodeFailed.
+	nodeFailed = "incident.type == 'NodeFailed'"
+	// deviceFailed matches a failure of the type DeviceFailed.
 	deviceFailed = "incident.type == 'DeviceFailed'"
 	// failsToEvaluate reads an impact that the failures of the specs do not have.
 	failsToEvaluate = "incident.impact[3].selector.kind == 'GPU'"
@@ -51,8 +54,6 @@ var _ = Describe("Load", func() {
 			Expect(rules[1].Order).To(Equal(int32(0)))
 		})
 
-	// Each stage loads the rules of all the stages. A rule that does not compile stops each stage, also a stage that
-	// the rule has no section of.
 	It("fails when a rule does not compile, and names the policy and the rule", func(ctx context.Context) {
 		policy := createPolicy(ctx, uniqueName("gpu"), withRemediation(rule("ok", 0, anyFailure), true),
 			withQuarantine(rule("broken", 0, "incident.type =="), true))
@@ -126,7 +127,6 @@ var _ = Describe("Decide", func() {
 		Expect(decision.Name).To(Equal(v1alpha1.RuleSetName(a, "r")))
 	})
 
-	// The stage reads the field: a section with `enabled: false` turns the stage off.
 	It("returns the section of the rule that decides, also with enabled false", func(ctx context.Context) {
 		policy := createPolicy(ctx, uniqueName("gpu"), withDrain(rule("hold", 10, nodeFailed), false),
 			withDrain(rule("drain", 1, anyFailure), true))
@@ -191,8 +191,6 @@ var _ = Describe("Decide", func() {
 		Entry("a node without the label", map[string]string{}, false),
 	)
 
-	// The rule that fails could have won. The drain and the remediation then return the error, and the quarantine and
-	// the revalidation use the next rule, as their NVSentinel ports do.
 	It("goes on after a rule that fails to evaluate, and names that rule in the error", func(ctx context.Context) {
 		policy := createPolicy(ctx, uniqueName("gpu"), withQuarantine(rule("broken", 10, failsToEvaluate), true),
 			withQuarantine(rule("next", 1, anyFailure), true))
@@ -216,7 +214,6 @@ var _ = Describe("Decide", func() {
 		Expect(decision.Name).To(Equal(v1alpha1.RuleSetName(policy, "drain")))
 	})
 
-	// The four controllers make the same call, with their own Stage. Each one gets the rule that decides its stage.
 	It("gives each stage the rule with the highest priority that has its section", func(ctx context.Context) {
 		policy := createPolicy(ctx, uniqueName("gpu"),
 			withQuarantine(rule("quarantine-only", 40, anyFailure), true),
@@ -299,8 +296,7 @@ var _ = Describe("Precedes", func() {
 	)
 })
 
-// The incident service has no Node: a Node condition counts as a match. A rule that fails to evaluate is not a match:
-// the error names it, and the incident service writes nothing.
+// The incident service has no Node, so a Node rule matches, and a rule that fails to evaluate does not match.
 var _ = Describe("MatchingPolicies", func() {
 	It("returns the policies with a rule of any stage that can select the failure, in the order of their names",
 		func(ctx context.Context) {
@@ -336,8 +332,7 @@ var _ = Describe("MatchingPolicies", func() {
 	})
 })
 
-// The incident service keeps each incident of a failure type that a rule with a count of the impacts can select. The
-// rule reads only the type and the status: the impacts and the message are not known.
+// The incident service keeps each incident of a type that a rule with a count of the impacts can select.
 var _ = Describe("AggregatePolicies", func() {
 	It("returns the policies with a rule that can need more than one incident and can match a failure of the type",
 		func(ctx context.Context) {

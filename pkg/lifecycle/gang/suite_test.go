@@ -12,6 +12,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
+// TestGang runs the specs of the gang controller.
 func TestGang(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Gang Suite")

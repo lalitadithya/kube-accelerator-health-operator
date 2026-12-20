@@ -21,15 +21,16 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 )
 
-// The size of the spec of the boundary of a list and a watch: the writers of other apiservers, and the writes of each
-// phase. The phases are before the list, between the list and the watch, and after the start of the watch.
+// The size of the spec of the boundary of a list and a watch.
 const (
+	// boundaryWriters is the number of the writers of other apiservers.
 	boundaryWriters = 3
-	boundaryWrites  = 30
+
+	// boundaryWrites is the number of the writes before the list, before the watch, and after the start of the watch.
+	boundaryWrites = 30
 )
 
-// expectExpired checks that the next event of the watch is the ERROR event Expired (410), and that the watch then
-// ends. The reflector of the watch cache then lists again.
+// expectExpired checks that the next event of the watch is the ERROR event Expired (410), and that the watch ends.
 func expectExpired(w watch.Interface) {
 	GinkgoHelper()
 
@@ -130,7 +131,6 @@ var _ = Describe("The MongoDB driver with a change stream", func() {
 			list)).To(Succeed())
 		start := revisionOf(list.ResourceVersion)
 
-		// Some writes come between the list and the watch, and more after the start of the watch.
 		listed := count()
 		Eventually(count).Should(BeNumerically(">=", listed+boundaryWrites))
 
@@ -165,7 +165,7 @@ var _ = Describe("The MongoDB driver with a change stream", func() {
 	})
 
 	It("sends each type of event with the revision of its write: ADDED, MODIFIED, and DELETED with the last state "+
-		"at the revision of the delete", func(ctx SpecContext) {
+		"at the revision of the delete, and nothing for the delete of the tombstone", func(ctx SpecContext) {
 		s, _ := newStore(ctx, client, server.NewDatabase())
 		w := watchFrom(ctx, s, listAll(ctx, s))
 
@@ -188,7 +188,6 @@ var _ = Describe("The MongoDB driver with a change stream", func() {
 			Expect(event.Object).To(Equal(expected.pod))
 		}
 
-		// The delete of the tombstone sends nothing.
 		Consistently(w.ResultChan()).WithTimeout(time.Second).ShouldNot(Receive())
 	})
 
@@ -245,7 +244,6 @@ var _ = Describe("The MongoDB driver with a change stream", func() {
 				createPod(ctx, second, fmt.Sprintf("second-%d", i)))
 		}
 
-		// From the last write to the first, so that no event of an earlier watch gives the time of the revision.
 		for i := len(revisions) - 2; i >= 0; i -= 2 {
 			w := watchFrom(ctx, first, revisions[i])
 

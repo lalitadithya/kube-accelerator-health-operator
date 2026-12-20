@@ -1,8 +1,3 @@
-// Package evaluator decides the drain of a node and its next step, as the
-// drain sections of the PipelinePolicies say. It ports the evaluator of
-// node-drainer for the built-in drain of the whole node or of the pods of the
-// failed devices. It supports the modes Evict, DeleteAfterTimeout and
-// WaitForCompletion.
 package evaluator
 
 import (
@@ -13,13 +8,15 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 )
 
-// NodeDrainEvaluator decides the drain of a node with the drain sections of the PipelinePolicies. It also gives the
-// next step of a drain that runs.
+// NodeDrainEvaluator decides the drain of a node, and gives the next step of a drain that runs.
 // NVSentinel: node-drainer/pkg/evaluator/types.go: NodeDrainEvaluator
 type NodeDrainEvaluator struct {
+	// informers reads the pods of the node.
 	informers *informers.Informers
-	policies  *pipelinepolicy.Policies
-	sections  *Sections
+	// policies are the PipelinePolicies that decide a drain.
+	policies *pipelinepolicy.Policies
+	// sections are the drain sections of the policies, with their compiled pod policies.
+	sections *Sections
 }
 
 // DrainAction is the next step of a drain.
@@ -29,8 +26,7 @@ type DrainAction int
 // The steps of a drain.
 // NVSentinel: node-drainer/pkg/evaluator/types.go: ActionWait
 const (
-	// ActionWait waits for a change of the pods. The drain stage does not wait for WaitDelay, the delay of
-	// node-drainer.
+	// ActionWait waits for a change of the pods.
 	ActionWait DrainAction = iota
 	// ActionEvictImmediate evicts the pods of the mode Evict.
 	ActionEvictImmediate
@@ -45,21 +41,25 @@ const (
 // DrainActionResult is the next step of a drain, with the pods that it acts on.
 // NVSentinel: node-drainer/pkg/evaluator/types.go: DrainActionResult
 type DrainActionResult struct {
-	Action     DrainAction
+	// Action is the next step.
+	Action DrainAction
+	// Namespaces are the namespaces of the pods of the node.
 	Namespaces []string
-	Timeout    time.Duration
-	WaitDelay  time.Duration // for ActionWait
-	PodFilter  informers.PodFilter
-	// Devices are the devices of a partial drain, the PartialDrainEntity of NVSentinel: the action selects only the
-	// pods that use them. nil is a drain of the whole node.
+	// Timeout is the timeout of the pod policy of the step.
+	Timeout time.Duration
+	// WaitDelay is the delay of ActionWait in node-drainer, which the drain stage does not use.
+	WaitDelay time.Duration
+	// PodFilter selects the pods of the mode of the step.
+	PodFilter informers.PodFilter
+	// Devices are the devices of a partial drain, the PartialDrainEntity of NVSentinel, or nil for the whole node.
 	Devices []v1alpha1.EntitySelector
-	// NextDeadline is the first time when a pod of the drain crosses a time limit, such as the end of its grace
-	// period. The drain then needs a pass, also when no pod changes. It is zero when no limit comes.
+	// NextDeadline is the first time when a pod of the drain crosses a time limit, or zero for none.
 	NextDeadline time.Time
 	// Pods are the selected pods of the step, as namespace/name, in their order. The step reads no pod again.
 	Pods []string
 }
 
+// drainActionNames are the names of the actions in the logs.
 // NVSentinel: node-drainer/pkg/evaluator/types.go: drainActionNames
 var drainActionNames = map[DrainAction]string{
 	ActionWait:             "Wait",
@@ -79,11 +79,11 @@ func (a DrainAction) String() string {
 	return "Unknown"
 }
 
-// Decision is the drain decision of a node: the rule that decides it, and whether the drain stops. RuleSet is empty
-// when no rule with a drain section matches. It keeps only the rule and the stop: the stage has only the built-in
-// drain, and the Incident gives the devices.
+// Decision is the drain decision of a node: the rule that decides it, and whether the drain stops.
 // NVSentinel: data-models/protobufs/health_event.proto: DrainDecision
 type Decision struct {
+	// RuleSet is the rule that decides, or empty when no rule with a drain section matches.
 	RuleSet string
+	// Stopped is true when the drain does not run.
 	Stopped bool
 }

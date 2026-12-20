@@ -1,7 +1,5 @@
 package controller
 
-// This file writes the finalizer of the stage to the Incidents.
-
 import (
 	"context"
 	"encoding/json"
@@ -17,11 +15,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// applyFinalizer adds the finalizer of the stage to the Incident, or removes it, with a server-side apply of the field
-// manager of the stage. Thus a deleted Incident stays until its quarantine ends. The finalizers are a set: the apply
-// changes only the finalizer of the stage, so it does not conflict with another write. The apply has the UID of the
-// Incident, so it never creates an Incident. A removal from an Incident that is gone succeeds. A finalizer of the stage
-// that another field manager owns needs a merge patch (see removeFinalizerOfAnotherManager).
+// applyFinalizer adds or removes the finalizer of the stage with an apply that carries the UID of the Incident.
 func (r *Reconciler) applyFinalizer(ctx context.Context, incident *v1alpha1.Incident, present bool) error {
 	apply, err := r.finalizerApply(incident, present)
 	if err != nil {
@@ -30,7 +24,6 @@ func (r *Reconciler) applyFinalizer(ctx context.Context, incident *v1alpha1.Inci
 
 	err = r.client.Apply(ctx, client.ApplyConfigurationFromUnstructured(apply), client.FieldOwner(Name))
 	if err != nil && !present && apierrors.IsConflict(err) {
-		// The API server refuses an apply with the UID of an Incident that is gone with a conflict.
 		if gone, getErr := r.gone(ctx, incident); gone && getErr == nil {
 			return nil
 		}
@@ -44,13 +37,10 @@ func (r *Reconciler) applyFinalizer(ctx context.Context, incident *v1alpha1.Inci
 		return r.removeFinalizerOfAnotherManager(ctx, apply)
 	}
 
-	// The client writes the reply of the API server into apply.
 	return r.writes.Remember(apply)
 }
 
-// finalizerApply returns the apply of the finalizer of the stage to the Incident: its name, its UID, and the finalizer
-// when present is set. The scheme of the client gives the group of the Incidents: the group of the CRD, or of the
-// apiserver.
+// finalizerApply returns the apply of the finalizer to the Incident, in the API group of the scheme of the client.
 func (r *Reconciler) finalizerApply(incident *v1alpha1.Incident, present bool) (*unstructured.Unstructured, error) {
 	metadata := map[string]any{"name": incident.Name, "uid": string(incident.UID)}
 	if present {
@@ -68,10 +58,7 @@ func (r *Reconciler) finalizerApply(incident *v1alpha1.Incident, present bool) (
 	return apply, nil
 }
 
-// removeFinalizerOfAnotherManager removes the finalizer of the stage from applied, the Incident that the apply
-// returned, with a merge patch. It is an exception to the server-side apply. Another field manager owns the finalizer,
-// such as the merge patch of an earlier version of the stage. An apply removes only the fields of its own field
-// manager. The patch has the resourceVersion of applied, so it fails with a conflict after another write.
+// removeFinalizerOfAnotherManager removes the finalizer of the stage from applied with a merge patch.
 func (r *Reconciler) removeFinalizerOfAnotherManager(ctx context.Context, applied *unstructured.Unstructured) error {
 	finalizers := slices.DeleteFunc(slices.Clone(applied.GetFinalizers()), func(finalizer string) bool {
 		return finalizer == v1alpha1.QuarantineFinalizer

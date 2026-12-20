@@ -20,9 +20,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// expectRevalidating checks that the Incident named name controls one ValidationRequest of tests, with the trigger
-// Revalidation. It also checks that the condition Revalidated waits for the request. The section keeps the decision
-// of the current generation, which comes before the request.
+// expectRevalidating checks that the Incident named name waits for its one ValidationRequest of tests.
 func expectRevalidating(ctx context.Context, name string, tests ...string) *v1alpha1.ValidationRequest {
 	incident := getIncident(ctx, name)
 
@@ -78,8 +76,6 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 			drain(ctx, name)
 		}),
 		// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestCreatedWhenComponentResetEventFullyDrained
-		// The failure of a GPU needs only a partial drain. A failure of the node in the same Incident needs the whole
-		// node, so the drain moved its pods.
 		Entry("the failure of a GPU, with a failure of the node", func(ctx context.Context, name string) {
 			createIncident(ctx, name, gpuFailure("GPU-0", v1alpha1.ScopeDevice, reset), nodeFailure(name, reboot))
 			quarantine(ctx, name)
@@ -95,7 +91,6 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 	)
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestCreatedWhenEventDrained
-	// The stage runs all the tests of the rule in one ValidationRequest. It writes nothing while a failure is open.
 	It("waits until every failure is resolved, then runs each test of the rule", func(ctx SpecContext) {
 		r := revalidating(ctx, dcgmDiag, ncclTest)
 		name := uniqueName("node")
@@ -123,7 +118,6 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestSkippedWhenNoRuleSetMatches
-	// The pipeline stops at the validation: the quarantine stage does not release the node.
 	It("writes nothing, and creates no ValidationRequest, when no rule has a revalidation section",
 		func(ctx SpecContext) {
 			r := newReconciler(loadTests(ctx))
@@ -139,8 +133,6 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_PartialDrain_NeverCreatesValidationRequest
-	// The stage differs on purpose: the quarantine stage releases a node only after its validation, or when no
-	// validation is configured. So a node that the rules give tests gets its validation also after a drain of one GPU.
 	It("validates the node after a drain of one GPU, with the tests of the rule", func(ctx SpecContext) {
 		r := revalidating(ctx, dcgmDiag)
 		name := uniqueName("node")
@@ -157,11 +149,8 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 		expectRevalidating(ctx, name, dcgmDiag)
 	})
 
-	// The stage reads the remediation only through the condition Remediated. A remediation that the resolution skipped
-	// gives no validation: the condition is Skipped, and the quarantine stage then releases the node.
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestFullyDrainedInSession_Views_NeedASucceededWholeNodeDrain/no section of node-drainer
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestFullyDrainedInSession_Views_NeedASucceededWholeNodeDrain/a running drain
-	// The stage differs on purpose: it reads no drain section, and has no rule of a full drain.
 	DescribeTable("records Skipped, with no ValidationRequest, after a remediation that the resolution skipped",
 		func(ctx SpecContext, drained func(ctx context.Context, name string)) {
 			r := revalidating(ctx, dcgmDiag)
@@ -198,8 +187,6 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 	)
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationWhenNoEventIsLeftInStoreFollowsTheNodeState/remediation failed after the drain
-	// The stage differs on purpose: a remediation that failed gives no validation and no release. The condition Failed
-	// holds the quarantine until someone deletes the Incident.
 	It("records Failed, with no ValidationRequest, after a remediation that failed", func(ctx SpecContext) {
 		r := revalidating(ctx, dcgmDiag)
 		name := drainedNode(ctx, rebootFailure)
@@ -217,8 +204,6 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 		Expect(getIncident(ctx, name).ResourceVersion).To(Equal(failed), "the condition stays")
 	})
 
-	// The stage reads the quarantine through no condition. The drain stage writes nothing while the quarantine does
-	// not hold the node, so the remediation stage records no condition Remediated. The stage then writes nothing.
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestFullyDrainedInSession_Views_NeedASucceededWholeNodeDrain/a session that no longer holds the node
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestFullyDrainedInSession_Views_NeedASucceededWholeNodeDrain/no section of fault-quarantine
 	DescribeTable("writes nothing, and creates no ValidationRequest, when the quarantine does not hold the node",
@@ -245,8 +230,6 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 	)
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestSkippedWhenManuallyUncordoned
-	// fault-quarantine skips the validation of a node that someone uncordoned. Here the quarantine stage cordons the
-	// node again, so the stage validates the node.
 	It("creates the ValidationRequest after someone uncordons the node", func(ctx SpecContext) {
 		r := revalidating(ctx, dcgmDiag)
 		name := drainedNode(ctx, rebootFailure)
@@ -279,7 +262,6 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(deleted.ResourceVersion), "the stage decides nothing")
 		},
 		Entry("the first request", func(context.Context, *Reconciler, string) {}),
-		// Step 4 creates the request of a decision in the next pass.
 		Entry("the request of a decision", func(ctx context.Context, r *Reconciler, name string) {
 			decideOnce(ctx, r, name)
 		}),
@@ -303,7 +285,6 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 			Expect(revalidatedOf(ctx, name)).To(BeNil())
 			Expect(validationRequestsOf(ctx, name)).To(BeEmpty())
 
-			// The remediation stage records the end of the request of the resolved Incident.
 			recordRemediation(ctx, name, v1alpha1.ReasonSucceeded)
 			decideOnce(ctx, r, name)
 			pass(ctx, r, name)
@@ -311,12 +292,9 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 			expectRevalidating(ctx, name, dcgmDiag)
 		},
 		// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationWhenNoEventIsLeftInStoreFollowsTheNodeState/still draining
-		// fault-quarantine waits for a drain that runs. The stage also waits for a remediation that runs.
 		Entry("InProgress", v1alpha1.ReasonInProgress),
 	)
 
-	// Each link of the chain: the stage acts on a change of the spec only after the remediation stage recorded the new
-	// generation. It reads no section of the remediation stage.
 	It("waits after a change of the spec until the condition Remediated has the new generation, then validates",
 		func(ctx SpecContext) {
 			r := revalidating(ctx, dcgmDiag)
@@ -341,10 +319,6 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 			Expect(revalidatedOf(ctx, name)).To(HaveField("ObservedGeneration", waiting.Generation))
 		})
 
-	// A revalidation that ended is final. The stage records its condition again for each new generation, so the
-	// quarantine stage reads the current outcome at the release.
-	// BUG: next iteration: drain escalation and multiple faults. The stage writes nothing while a failure is open. So
-	// the condition keeps the generation of the first resolution until the failure that opens again ends.
 	PIt("records the end of a revalidation again for each new generation", func(ctx SpecContext) {
 		r := revalidating(ctx, dcgmDiag)
 		name := drainedNode(ctx, rebootFailure)
@@ -356,7 +330,6 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 		failed := revalidatedOf(ctx, name)
 		Expect(failed).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonFailed))
 
-		// A failure opens again, and ends again.
 		for _, change := range []func(){
 			func() { setEntries(ctx, name, rebootFailure(name)...) },
 			func() { resolveAll(ctx, name) },
@@ -381,7 +354,6 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 		remediated(ctx, name)
 		decideOnce(ctx, r, name)
 
-		// The pass after the decision creates the request, and the controller stops before step 5.
 		created, err := requests.NewClient(env.Client, env.Client, env.Scheme).Create(ctx, getIncident(ctx, name),
 			stage.RequestName(name), []string{dcgmDiag})
 		Expect(err).NotTo(HaveOccurred())
@@ -431,7 +403,6 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 			Cache: &client.CacheOptions{Reader: unstarted}})
 		Expect(err).NotTo(HaveOccurred())
 
-		// The format: the pass reads the Incident once, in Reconcile, and a failed read fails the pass.
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
 
 		Expect(err).To(MatchError(ContainSubstring("the cache is not started")))
@@ -466,7 +437,6 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 	)
 
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check releases the gate when the last request is deleted and the node is ready
-	// The lifecycle-manager releases the node. Here the stage creates the request again, and the node waits for it.
 	It("creates its ValidationRequest again when someone deletes it, with the same tests", func(ctx SpecContext) {
 		r := revalidating(ctx, dcgmDiag)
 		name := drainedNode(ctx, rebootFailure)
@@ -502,7 +472,6 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 				Tests: []string{dcgmDiag}, Trigger: v1alpha1.ValidationTriggerRevalidation},
 		})).To(Succeed())
 
-		// The format: the collision fails the pass, and the rate limiter retries it, in place of a 30 s requeue.
 		_, err := reconcileOnce(ctx, r, name)
 		Expect(kubeclient.IsCollision(err)).To(BeTrue(), "error: %v", err)
 		Expect(revalidatedOf(ctx, name)).To(Equal(running))
@@ -510,11 +479,6 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestFullyDrainedInSession_Views_NeedASucceededWholeNodeDrain/a drain of an earlier session
-	// BUG: next iteration: drain escalation and multiple faults. The drain of an earlier quarantine counts, so the
-	// stage tests a node that nobody drained since its release. fullyDrainedInSession of fault-quarantine counts only a
-	// drain of the current session. The root is in other stages: the quarantine stage quarantines the node again on
-	// the same Incident, and the drain stage keeps the drain that ended. A fix: the drain stage drains again after the
-	// last transition of Quarantined to True.
 	PIt("does not count the drain of an earlier quarantine of the Incident", func(ctx SpecContext) {
 		r := revalidating(ctx, dcgmDiag)
 		name := uniqueName("node")
@@ -523,14 +487,11 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 		quarantine(ctx, name)
 		recordDrain(ctx, name, time.Now().Add(-time.Hour), metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
 
-		// The failure is resolved before the remediation, and the quarantine stage releases the node.
 		resolveAll(ctx, name)
 		skippedRemediation(ctx, name)
 		pass(ctx, r, name)
 		endQuarantine(ctx, name, v1alpha1.ReasonUnquarantined)
 
-		// A new failure quarantines the node again, and the incident service resolves it with no drain since the
-		// release.
 		setEntries(ctx, name, rebootFailure(name)...)
 		quarantine(ctx, name)
 		recordRemediation(ctx, name, v1alpha1.ReasonSucceeded)

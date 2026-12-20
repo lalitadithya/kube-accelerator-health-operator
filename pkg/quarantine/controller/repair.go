@@ -1,10 +1,5 @@
 package controller
 
-// This file finds the parts of a quarantine that the Node lacks. For a quarantine that holds, step 4 applies them
-// again: the repair. The status of the Incident is the source of truth, and step 4 keeps the Node in line with it, as
-// a level-triggered controller does. Step 1 of the pass of fault-quarantine cancels the quarantine instead
-// (cancelSession in nodestore_loop.go).
-
 import (
 	"fmt"
 	"slices"
@@ -14,9 +9,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// missingParts returns the parts of the quarantine q that node lacks: the cordon of a quarantine that cordons the
-// node, each taint with its key, effect and value, and each label with its value. The repair applies the record as it
-// is, also the cordon and the taints that the node had before the quarantine.
+// missingParts returns the parts of q that node lacks: its cordon, and each taint and label with its value.
 // NVSentinel: fault-quarantine/pkg/informer/node_informer.go: NodeInformer.DetectManualChange
 func missingParts(node *v1.Node, q *v1alpha1.QuarantineStatus) []string {
 	var missing []string

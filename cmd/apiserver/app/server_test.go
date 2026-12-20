@@ -24,8 +24,7 @@ import (
 const (
 	// tableMediaType is the media type of the table of kubectl get.
 	tableMediaType = "application/json;as=Table;g=meta.k8s.io;v=v1"
-	// aggregatedDiscoveryMediaType is the media type of the aggregated discovery, which the kube-apiserver reads from
-	// an aggregated API server.
+	// aggregatedDiscoveryMediaType is the media type of the aggregated discovery that the kube-apiserver reads.
 	aggregatedDiscoveryMediaType = "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList"
 	// incidentReportSchema is the name of the OpenAPI schema of an IncidentReport.
 	incidentReportSchema = "io.x-k8s.node.accelerator-health.v1alpha1.IncidentReport"
@@ -185,7 +184,6 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 				Expect(first.Items).To(HaveLen(1))
 				Expect(first.Continue).NotTo(BeEmpty())
 
-				// The history writes a report between two pages of kubectl.
 				_, created, err := createReport(ctx, writer, newReport("node-paged-3"), nil)
 				Expect(err).NotTo(HaveOccurred())
 
@@ -248,7 +246,6 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 	})
 
 	Describe("the verbs that it does not serve", func() {
-		// The apiserver serves no profiles of the Go runtime and no debug flags, also to a user in system:masters.
 		It("serves no /debug/pprof and no /debug/flags path", func(ctx SpecContext) {
 			for _, path := range []string{"/debug/pprof/", "/debug/flags/"} {
 				code, body := get(ctx, admin, path, "")

@@ -37,33 +37,28 @@ type Event struct {
 	// Value is the value after the write. For a delete, it is the last value before the delete.
 	Value []byte
 
-	// CreateRevision is the create revision of the entry of the write. For a delete, it is the create revision of the
-	// deleted entry.
+	// CreateRevision is the create revision of the entry of the write, also of the deleted entry of a delete.
 	CreateRevision int64
 }
 
-// Previous is what the store knows of the entry that a write replaces: the entry at the expected revision, as a read
-// gave it. With it, a driver can write with no read of its own. A zero field tells the driver nothing: the driver then
-// reads the entry itself.
+// Previous is what the store knows of the entry that a write replaces, so that the driver needs no read of its own.
 type Previous struct {
 	// CreateRevision is the create revision of the entry, or 0 when the store does not know it.
 	CreateRevision int64
 
-	// Value is the value of the entry, or nil when the store does not know it. A delete keeps it in its tombstone, so
-	// the event of the delete has it. It can be the same object in other bytes, such as an object of the watch cache
-	// that the store encoded again.
+	// Value is the value of the entry, or nil when the store does not know it.
 	Value []byte
 }
 
 // RangeRequest selects the keys from Start, included, to End, excluded, in the byte order of the keys.
 type RangeRequest struct {
+	// Start is the first key of the range.
 	Start string
 
 	// End is the first key after the range. An empty End selects all the keys from Start.
 	End string
 
-	// Revision is the revision of the read. 0 reads the current revision. A driver reads an older revision only when
-	// it still has exactly that state. Else the error is ErrTooOld.
+	// Revision is the revision of the read, or 0 for the current revision.
 	Revision int64
 
 	// Limit is the largest number of entries in the response. 0 means no limit.
@@ -100,49 +95,31 @@ var (
 	ErrFutureRevision = errors.New("mvcc: the revision is newer than the current revision")
 )
 
-// Driver stores the entries of the keys and a counter of revisions, and sends its writes to a watch as they commit. It
-// does not decode or check: Store does that. The revisions are dense. Each write gets the next revision in the same
-// atomic step as the write. Thus the order of the revisions is the order of the commits. A new driver has the revision
-// 1, as etcd.
-//
-// A driver keeps the value slices of a write. The caller does not change them after the write, and does not change
-// the slices of a read.
+// Driver stores the entries of the keys and a counter of revisions, and sends its writes to a watch as they commit.
 type Driver interface {
-	// Get returns the current entry of key, or nil when the key has no entry, and the current revision. Both come
-	// from one snapshot.
+	// Get returns the current entry of key, or nil for no entry, and the current revision, from one snapshot.
 	Get(ctx context.Context, key string) (*Entry, int64, error)
 
-	// Range returns the entries of a range at a revision, from one snapshot. The error is ErrTooOld for an older
-	// revision that the driver cannot read exactly, and ErrFutureRevision for a revision after the current revision.
+	// Range returns the entries of a range at a revision from one snapshot, or ErrTooOld or ErrFutureRevision.
 	Range(ctx context.Context, request RangeRequest) (*RangeResponse, error)
 
-	// Revision returns the current revision. It is never older than a write that a client saw.
+	// Revision returns the current revision, which is never older than a write that a client saw.
 	Revision(ctx context.Context) (int64, error)
 
-	// Write writes value at key when expected is the mod revision of key, and returns the revision of the write. An
-	// expected revision of 0 means that the key has no entry: the write creates it. A nil value deletes the entry. The
-	// error is ErrConflict when the mod revision of key is not expected, and then the driver writes nothing. previous
-	// is the entry at expected, as far as the store knows it. A driver that uses its create revision also compares it,
-	// so a create revision of another entry gives ErrConflict.
+	// Write writes value at key, or deletes key for a nil value, when expected is its mod revision (0 for no entry).
 	Write(ctx context.Context, key string, value []byte, expected int64, previous Previous) (int64, error)
 
-	// Locate names the place of the entry of key in the database, such as the collection and the ID of its
-	// document. The store puts it in an error that tells the operator to repair or remove the entry.
+	// Locate names the place of the entry of key in the database, such as the collection and the ID of its document.
 	Locate(key string) string
 
 	// Close releases the resources of the driver.
 	Close() error
 
-	// Watch returns the writes after the revision after, in the order of their revisions, as they commit. The writes
-	// of other processes come too. The sequence ends when ctx ends, or with an error when the watch cannot go on: the
-	// watch cache then lists again. It never ends with no error while ctx runs. The error wraps ErrTooOld when the
-	// driver cannot start at after.
+	// Watch returns the writes after the revision after in order, as they commit, and ends only with ctx or an error.
 	Watch(ctx context.Context, after int64) iter.Seq2[Event, error]
 }
 
-// ReadRevision returns the revision of a read at requested: the current revision for 0. The error is ErrFutureRevision
-// for a revision after current, and ErrTooOld for a revision before oldest, the oldest revision that the driver can
-// read exactly. A driver checks it in the snapshot of its read.
+// ReadRevision returns the revision of a read at requested, or current for 0, and checks it against oldest and current.
 func ReadRevision(requested, current, oldest int64) (int64, error) {
 	switch {
 	case requested == 0:
@@ -156,9 +133,7 @@ func ReadRevision(requested, current, oldest int64) (int64, error) {
 	}
 }
 
-// NewRangeResponse returns the response of a request with the entries of the range in key order. It keeps the first
-// entries up to the limit of the request, and sets More when it drops entries. count is the number of the keys of the
-// range, for a request that asks for it.
+// NewRangeResponse returns the response of a request: the entries up to its limit, and More when it drops entries.
 func NewRangeResponse(request RangeRequest, entries []Entry, revision, count int64) *RangeResponse {
 	response := &RangeResponse{Entries: entries, Revision: revision}
 	if request.Count {

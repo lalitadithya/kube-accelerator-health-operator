@@ -12,12 +12,10 @@ import (
 var _ = Describe("The time limits of the pods of a drain", func() {
 	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
 
-	// deleted returns a pod that someone deleted at ago before now, with the grace period of the API.
 	deleted := func(ago time.Duration) *corev1.Pod {
 		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{DeletionTimestamp: new(metav1.NewTime(now.Add(-ago)))}}
 	}
 
-	// notReady returns a pod whose condition Ready is False since ago before now.
 	notReady := func(ago time.Duration) *corev1.Pod {
 		return &corev1.Pod{Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{
 			Type: corev1.PodReady, Status: corev1.ConditionFalse, LastTransitionTime: metav1.NewTime(now.Add(-ago)),

@@ -16,6 +16,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
+// TestInformers runs the specs of the drain informers.
 func TestInformers(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Drainer Informers Suite")
@@ -48,8 +49,7 @@ func uniqueName(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, names.Add(1))
 }
 
-// createNamespace creates a namespace with a unique name. envtest runs no namespace controller, so the namespace and
-// its objects stay after the spec; their names are unique, so no other spec reads them.
+// createNamespace creates a namespace with a unique name, which stays after the spec.
 func createNamespace(ctx context.Context) string {
 	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: uniqueName("ns")}}
 	Expect(env.Client.Create(ctx, namespace)).To(Succeed())
@@ -57,8 +57,7 @@ func createNamespace(ctx context.Context) string {
 	return namespace.Name
 }
 
-// forceDelete deletes the pod with no grace period, as the kubelet does after the containers end. It ignores a pod
-// that is gone.
+// forceDelete deletes the pod with no grace period, as the kubelet does after the containers end.
 func forceDelete(ctx context.Context, namespace, name string) {
 	err := env.Clientset.CoreV1().Pods(namespace).Delete(ctx, name,
 		metav1.DeleteOptions{GracePeriodSeconds: new(int64(0))})

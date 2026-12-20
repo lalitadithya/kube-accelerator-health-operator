@@ -1,7 +1,4 @@
-# The local development cluster: kind, with a local registry that Tilt pushes
-# the images to. The apiserver and the controllers run on the control plane
-# node, and the health check client runs on each worker node. Create the cluster with
-# "make cluster-create".
+# The development cluster: kind, with a local registry for the images of Tilt. Create it with "make cluster-create".
 apiVersion: ctlptl.dev/v1alpha1
 kind: Registry
 name: ctlptl-registry

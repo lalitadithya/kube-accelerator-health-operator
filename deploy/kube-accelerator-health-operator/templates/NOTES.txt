@@ -9,36 +9,25 @@ CA in the ConfigMap apiserver-ca. A caller may report only for the node of its
 pod, unless apiserver.grpc.privilegedServiceAccounts lists its account. Such a
 privileged account must send the projected token of a pod on a node.
 
-It writes the incidents of each node to the Incident of the node, which is
-named after the node:
+It writes the incidents of each node to the Incident with the name of the node:
 
   kubectl get incidents
 
-The safeguards of the incident service drop each incident with the status INFO
-or with the dry-run flag: the service does not process them. They also drop an
-incident that no rule of the PipelinePolicies can select, and an incident
-whose policies all have a TRIPPED circuit breaker. A rule selects an incident
-when it matches the failure of the incident alone, or a failure that the
-incident changes in the Incident of its node. Each incident of a failure type
-that a rule with a count, such as size(incident.impact) >= 2, can match stays.
-The safeguards never drop a RESOLVED incident with no dry-run flag, which ends
-a failure. A dropped incident writes nothing, and the reply is a success. A
-rule that fails to evaluate for an open incident is an error, not a match: the
-service writes nothing for the node, and the reply is FailedPrecondition. The
-metric accelerator_health_incident_service_incident_writes_total counts it with
-the result rule_error. The apiserver reads the PipelinePolicies when it starts,
-as the controllers do.
+The safeguards of the incident service drop an incident with the status INFO or
+the dry-run flag, an incident that no rule of the PipelinePolicies can select,
+and an incident whose policies all have a TRIPPED circuit breaker. They never
+drop the end of a failure. A rule that fails to evaluate gives the reply
+FailedPrecondition. The apiserver reads the PipelinePolicies when it starts.
 After a change of a policy, restart it with the controllers:
 
-  kubectl --namespace {{ .Release.Namespace }} rollout restart deployment/apiserver
+  kubectl --namespace {{ .Release.Namespace }} rollout restart deployment/apiserver deployment/controller-manager
 
 {{- if .Values.apiserver.history.enabled }}
 
 The history is on: the incident service creates an IncidentReport for each
-incident that it receives, also for a dropped incident. After the write of an
-Incident, the reply stops the reports that are not created yet; the metric
-accelerator_health_incident_service_lost_reports_total counts them. To list
-the reports:
+incident that it receives, also for a dropped incident. The metric
+accelerator_health_incident_service_lost_reports_total counts the lost reports.
+To list the reports:
 
   kubectl get incidentreports
 {{- end }}
@@ -58,10 +47,9 @@ Its logs:
 
   kubectl logs --namespace {{ .Release.Namespace }} deployment/apiserver --follow
 
-The controller-manager runs each controller in a Deployment of its own, with
---controller. The logs of a controller:
+The controller-manager runs the controllers in one Deployment, with --controllers={{ join "," .Values.controllerManager.controllers }}. Its logs:
 
-  kubectl logs --namespace {{ .Release.Namespace }} deployment/<controller> --follow
+  kubectl logs --namespace {{ .Release.Namespace }} deployment/controller-manager --follow
 
 The controllers:
 
@@ -75,12 +63,27 @@ The controllers:
   {{ .Release.Namespace }}, and reconciles the new Nodes and the pods of the
   gangs. It reads the ValidationTests when it starts.
 - ttl: deletes the Incidents of the nodes that are gone, replaced or released,
-  and each Incident after {{ .Values.ttl.incidentTTL }}.
+  and each Incident after {{ .Values.controllerManager.ttl.incidentTTL }}.
 - nodeconditions: applies each type of failure of an Incident to a condition of
   its Node.
+{{- if .Values.controllerManager.useServiceAccountCredentials }}
+
+Each controller sends its requests with the token of its own ServiceAccount, <controller>-controller.
+{{- end }}
+{{- with .Values.controllerManager.verticalPodAutoscaler }}
+{{- if .enabled }}
+{{- if $.Capabilities.APIVersions.Has "autoscaling.k8s.io/v1/VerticalPodAutoscaler" }}
+
+The VerticalPodAutoscaler controller-manager sets the CPU and the memory of the controller-manager, with the update mode {{ include "kube-accelerator-health-operator.vpaUpdateMode" $ }}.
+{{- else }}
+
+The cluster does not serve the API autoscaling.k8s.io/v1 VerticalPodAutoscaler, so the chart created no VerticalPodAutoscaler for the controller-manager. Install the Vertical Pod Autoscaler, and upgrade the release.
+{{- end }}
+{{- end }}
+{{- end }}
 
 The metrics are on /metrics of the secure port of the apiserver, and of the
-port https-metrics of each controller. A scrape needs a token with the right
+port https-metrics of the controller-manager. A scrape needs a token with the right
 of the ClusterRole {{ .Release.Namespace }}-metrics-reader.
 {{- if .Values.metrics.podMonitor.enabled }}
 The PodMonitor {{ .Release.Name }} scrapes them with a token of the service

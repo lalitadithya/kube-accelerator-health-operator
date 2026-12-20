@@ -17,14 +17,11 @@ import (
 // systemNamespace is the namespace of the system pods of the specs.
 const systemNamespace = "kube-system"
 
-// deleteTimeout is the timeout of the pod policy with the mode DeleteAfterTimeout, as deleteAfterTimeoutMinutes in
-// nd-all-modes.yaml of NVSentinel.
+// deleteTimeout is the timeout of the mode DeleteAfterTimeout, as deleteAfterTimeoutMinutes in nd-all-modes.yaml.
 const deleteTimeout = time.Minute
 
 // NVSentinel: node_drainer_test.go: TestNodeDrainerEvictionModes
 var _ = Describe("The drain modes", Ordered, func() {
-	// The prefixes of the names of the namespaces of the modes. The pod policies of Evict and DeleteAfterTimeout select
-	// their namespaces with the pattern `<prefix>-*`.
 	const (
 		immediatePrefix       = "e2e-immediate"
 		allowCompletionPrefix = "e2e-allowcompletion"
@@ -43,9 +40,6 @@ var _ = Describe("The drain modes", Ordered, func() {
 		allowCompletion = f.CreateNamespace(ctx, allowCompletionPrefix, nil)
 		deleteAfter = f.CreateNamespace(ctx, deleteAfterPrefix, nil)
 
-		// The pod policies replace the configuration of nd-all-modes.yaml. The first pod policy keeps the pods of the
-		// system namespaces, as systemNamespaces does. The last pod policy waits for the pods of all the other
-		// namespaces, as a userNamespaces entry "*" with the mode AllowCompletion does.
 		f.UsePolicies(ctx, policyControllers, drainerPolicy(quarantineRule(nil), drainRule(
 			podPolicy(v1alpha1.DrainModeSkip, "kube-*"),
 			podPolicy(v1alpha1.DrainModeEvict, immediatePrefix+"-*"),
@@ -105,7 +99,6 @@ var _ = Describe("The drain modes", Ordered, func() {
 			systemNamespace: systemPods, allowCompletion: waitPods,
 		})
 
-		// The check stops 5 seconds before the timeout. A deletion before the check also fails it.
 		By("DeleteAfterTimeout: the pods stay until the timeout from the start of the drain")
 		if wait := time.Until(start.Add(deleteTimeout - 5*time.Second)); wait > 0 {
 			consistentlyPodsStay(ctx, wait, map[string][]string{allowCompletion: waitPods, deleteAfter: deletePods})
@@ -122,7 +115,6 @@ var _ = Describe("The drain modes", Ordered, func() {
 		Expect(f.DeletePods(ctx, allowCompletion, waitPods)).To(Succeed())
 		f.WaitForPodsDeleted(ctx, allowCompletion, waitPods)
 
-		// The rule of the drain replaces the drain method BuiltIn of NVSentinel.
 		condition := f.WaitForCondition(ctx, node, v1alpha1.ConditionDrained, metav1.ConditionTrue,
 			v1alpha1.ReasonSucceeded)
 		Expect(condition.Message).To(Equal("Drained the node with the rule " + drainRuleSet))
@@ -136,11 +128,6 @@ var _ = Describe("The drain modes", Ordered, func() {
 	})
 
 	// NVSentinel: node_drainer_test.go: TestNodeDrainerEvictionModes: drainer resumes work after restart
-	// ResetNodeAndTriggerDrain of NVSentinel resolves the failures, and reports a new failure after the release.
-	// NVSentinel drains the node again in a new session. Here the policy has no remediation section, so the pipeline
-	// stops at the remediation: the end of the failures pauses the quarantine, and no release comes. The spec deletes
-	// the Incident, which lifts the quarantine. So the new failure gets a new Incident, and the drain stage drains the
-	// node again.
 	It("drains the node again for a failure after the end of its quarantine", func(ctx SpecContext) {
 		earlier, err := f.GetIncident(ctx, node)
 		Expect(err).NotTo(HaveOccurred())
@@ -162,7 +149,6 @@ var _ = Describe("The drain modes", Ordered, func() {
 
 	// NVSentinel: node_drainer_test.go: TestNodeDrainerEvictionModes: drainer resumes work after restart
 	It("continues a drain after a restart of the drainer", func(ctx SpecContext) {
-		// The spec starts with a new Incident: the cleanup of the node deletes the Incident of the spec above.
 		Expect(f.CleanupNode(ctx, node)).To(Succeed())
 		Expect(f.SetNodeLabels(ctx, node, map[string]string{drainLabel: "true"})).To(Succeed())
 
@@ -175,7 +161,6 @@ var _ = Describe("The drain modes", Ordered, func() {
 
 		Expect(f.RestartControllers(ctx, framework.Drainer)).To(Succeed())
 
-		// The drain keeps its decision after the restart, and waits for the pods.
 		Consistently(ctx, func(g Gomega) {
 			incident, err := f.GetIncident(ctx, node)
 			g.Expect(err).NotTo(HaveOccurred())

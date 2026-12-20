@@ -1,8 +1,5 @@
 package incidentservice
 
-// This file is the metrics of the incident service, on /metrics of the apiserver. The names have the prefix
-// accelerator_health_incident_service_. No label has a node name: the cardinality must not grow with the fleet.
-
 import (
 	"errors"
 	"sync"
@@ -14,16 +11,16 @@ import (
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 )
 
-// The namespace and the subsystem of the metrics of the service.
 const (
+	// metricsNamespace is the namespace of the metrics of the service.
 	metricsNamespace = "accelerator_health"
+	// metricsSubsystem is the subsystem of the metrics of the service.
 	metricsSubsystem = "incident_service"
 )
 
 // The reasons of a lost IncidentReport, in the metric lostReports.
 const (
-	// lostCancelled is a report that the reply stopped: the incident path wrote an Incident, and the report path had
-	// not created the report yet.
+	// lostCancelled is a report that the reply stopped after the write of an Incident.
 	lostCancelled = "cancelled"
 	// lostFailed is a report whose create or conversion failed.
 	lostFailed = "failed"
@@ -31,24 +28,33 @@ const (
 
 // The results of the write of the Incident of a node, in the metric incidentWrites.
 const (
-	writeCreated     = "created"
-	writeUpdated     = "updated"
-	writeUnchanged   = "unchanged"
-	writeNoNode      = "no_node"
+	// writeCreated is a write that created the Incident.
+	writeCreated = "created"
+	// writeUpdated is a write that updated the Incident.
+	writeUpdated = "updated"
+	// writeUnchanged is a write that changed nothing.
+	writeUnchanged = "unchanged"
+	// writeNoNode is a write for a Node that does not exist.
+	writeNoNode = "no_node"
+	// writeEarlierNode is a write to the Incident of an earlier Node with the same name.
 	writeEarlierNode = "earlier_node"
-	writeDeleted     = "deleted"
-	writeTooLarge    = "too_large"
-	writeInvalid     = "invalid"
-	writeRuleError   = "rule_error"
-	writeFailed      = "error"
+	// writeDeleted is a write that opens a failure in a deleted Incident.
+	writeDeleted = "deleted"
+	// writeTooLarge is a write of an Incident that is too large for the storage.
+	writeTooLarge = "too_large"
+	// writeInvalid is a write of an Incident that the validation refuses.
+	writeInvalid = "invalid"
+	// writeRuleError is a write that failed because a rule failed to evaluate.
+	writeRuleError = "rule_error"
+	// writeFailed is a write that failed with another error.
+	writeFailed = "error"
 )
 
 // statusOther is the label of a status that the proto does not name.
 const statusOther = "other"
 
 var (
-	// droppedIncidents counts the incidents that the safeguards dropped, by reason: info, dry-run, no-rule or
-	// breaker-tripped.
+	// droppedIncidents counts the incidents that the safeguards dropped, by reason.
 	droppedIncidents = metrics.NewCounterVec(&metrics.CounterOpts{
 		Namespace:      metricsNamespace,
 		Subsystem:      metricsSubsystem,
@@ -99,11 +105,11 @@ var (
 		StabilityLevel: metrics.ALPHA,
 	})
 
+	// registerMetrics registers the metrics once.
 	registerMetrics sync.Once
 )
 
-// RegisterMetrics adds the metrics of the incident service to the registry of /metrics. Each reason and result starts
-// at 0, so that an alert sees the first lost report or the first failed write. A second call does nothing.
+// RegisterMetrics adds the metrics to the registry of /metrics, with each label value at 0; a second call does nothing.
 func RegisterMetrics() {
 	registerMetrics.Do(func() {
 		legacyregistry.MustRegister(droppedIncidents, lostReports, incidentsReceived, incidentWrites, impactChanges)

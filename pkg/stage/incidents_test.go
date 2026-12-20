@@ -17,12 +17,13 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
-// The specs of the records of the stages in the status of an Incident, and of the reads of a cache that lags them.
-
 // The field managers of the stages, as their controllers name them.
 const (
-	quarantineStage   = "quarantine"
-	drainStage        = "drainer"
+	// quarantineStage is the field manager of the quarantine stage.
+	quarantineStage = "quarantine"
+	// drainStage is the field manager of the drain stage.
+	drainStage = "drainer"
+	// revalidationStage is the field manager of the revalidation stage.
 	revalidationStage = "revalidation"
 )
 
@@ -45,6 +46,7 @@ func createIncident(ctx context.Context, name string) *v1alpha1.Incident {
 	return incident
 }
 
+// getIncident reads the Incident named name from the API server.
 func getIncident(ctx context.Context, name string) *v1alpha1.Incident {
 	GinkgoHelper()
 
@@ -67,11 +69,8 @@ func keepAll(incident *v1alpha1.Incident) *v1alpha1.Incident {
 
 var _ = Describe("The record of a stage", func() {
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_view_changed_test.go: TestNodeStoreLoop_CancelLosesToAnotherSection_RecordsAfterTheRequeue
-	// The quarantine stage no longer cancels a quarantine, so the spec records the release in place of the cancel.
 	It("records the release of a quarantine over a record of another stage that came after the read of the pass",
 		func(ctx context.Context) {
-			// The record of a stage is a server-side apply of its own section, with no resourceVersion. Thus it does
-			// not conflict with the record of another stage, and both stay.
 			read := createIncident(ctx, "view-changed")
 			_, err := Record(ctx, env.Client, read, quarantineStage,
 				&v1alpha1.IncidentStatus{Quarantine: &v1alpha1.QuarantineStatus{Cordoned: true}}, quarantined(read))
@@ -99,9 +98,8 @@ var _ = Describe("The record of a stage", func() {
 				HaveField("Reason", v1alpha1.ReasonInProgress))
 		})
 
-	// A quarantine whose rules apply nothing to the node holds the node with an empty section. The section must stay,
-	// so the next pass sees a quarantine, and not a node with no quarantine.
-	It("keeps an empty quarantine section, and removes it at the release", func(ctx context.Context) {
+	It("keeps the empty section of a quarantine that changes nothing on the node, and removes it at the "+
+		"release", func(ctx context.Context) {
 		incident := createIncident(ctx, "empty-quarantine")
 
 		_, err := Record(ctx, env.Client, incident, quarantineStage,
@@ -161,10 +159,6 @@ var _ = Describe("The record of a stage", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_NoEvidence_NeverReleases/object deleted and a new object written
-	// BUG: Record says that the UID of its apply makes it fail on another object with the same name. The API server
-	// does not check the UID of a server-side apply of the status. Thus the record for a deleted Incident goes to the
-	// new Incident with its name. Needed: a UID check that the API server does, such as a JSON patch with a test of
-	// /metadata/uid.
 	PIt("does not record a stage of an Incident in another Incident that has its name", func(ctx context.Context) {
 		earlier := createIncident(ctx, "written-again")
 		Expect(env.Client.Delete(ctx, earlier)).To(Succeed())
@@ -181,8 +175,6 @@ var _ = Describe("The record of a stage", func() {
 		Expect(getIncident(ctx, earlier.Name).Status.Conditions).To(BeEmpty())
 	})
 
-	// The format of the controllers: a write has no retry loop. It returns its error at once, and the rate limiter of
-	// the controller runs the pass again.
 	It("returns a failed record at once, and the next record of the stage goes on", func(ctx context.Context) {
 		incident := createIncident(ctx, "refused-record")
 		allow := denyStatusUpdates(ctx, incident.Name)
@@ -224,8 +216,7 @@ func startCache() (c cache.Cache, stop func()) {
 	return c, stop
 }
 
-// cachedClient returns a client that reads the Incidents from c, as the client of a manager does, and writes them to
-// the API server.
+// cachedClient returns a client that reads the Incidents from c, as a manager does, and writes to the API server.
 func cachedClient(c cache.Cache) client.Client {
 	GinkgoHelper()
 
@@ -247,8 +238,7 @@ func cachedVersion(ctx context.Context, g Gomega, c cache.Cache, name string) st
 	return incident.ResourceVersion
 }
 
-// frozenCache returns a cache that has the Incident named name as the API server has it now, and then stops. A stopped
-// cache still serves its objects, so it lags each later change, as a cache does before it gets the event.
+// frozenCache returns a stopped cache with the Incident named name as it is now, which lags each later change.
 func frozenCache(ctx context.Context, name string) cache.Cache {
 	GinkgoHelper()
 
@@ -261,8 +251,7 @@ func frozenCache(ctx context.Context, name string) cache.Cache {
 	return frozen
 }
 
-// read reads the Incident named name as the pass of a stage does: from the cache of c, with the reply of the last
-// write of the stage while the cache lags it. It returns nil when the cache has no such Incident.
+// read reads the Incident named name from c with the last write of the stage, as a pass does, or nil for no Incident.
 func read(ctx context.Context, c client.Client, writes *LastWrites, name string) (*v1alpha1.Incident, error) {
 	incident := &v1alpha1.Incident{}
 	if err := c.Get(ctx, client.ObjectKey{Name: name}, incident); err != nil {
@@ -291,8 +280,6 @@ func record(ctx context.Context, c client.Client, writes *LastWrites, incident *
 
 var _ = Describe("The reads of a stage, with the replies of its last writes", func() {
 	// NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore_test.go: TestView_CacheLagsOwnWrite_ShowsTheWrite
-	// The write of another controller can queue a pass before the cache has the write of the stage. Without the reply,
-	// the quarantine stage then sees no record, takes its own cordon for a cordon of someone else, and never lifts it.
 	It("returns the reply of the last write of its stage while the cache holds an older version",
 		func(ctx context.Context) {
 			createIncident(ctx, "read-lag")
@@ -426,9 +413,7 @@ var _ = Describe("The part of an Incident that each cache keeps", func() {
 	})
 })
 
-// denyStatusUpdates makes the API server deny each write of the status of the Incident name, with a
-// ValidatingAdmissionPolicy. It returns a function that lifts the denial. Both wait until the API server applies the
-// change of the policy.
+// denyStatusUpdates makes the API server deny each status write of the Incident name, and returns the undo function.
 func denyStatusUpdates(ctx context.Context, name string) (allow func(context.Context)) {
 	GinkgoHelper()
 

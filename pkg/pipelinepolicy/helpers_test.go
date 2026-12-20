@@ -14,6 +14,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
+// nameCounter counts the names that uniqueName gives.
 var nameCounter atomic.Int64
 
 // uniqueName returns a name for an object of one spec: the specs share the API server.
@@ -47,8 +48,7 @@ func load(ctx context.Context) *Policies {
 	return policies
 }
 
-// rule returns a rule with name and priority that matches the failures for which expression is true. It has no
-// section: the specs add the sections that they need.
+// rule returns a rule with name, priority and no section, which matches the failures for which expression is true.
 func rule(name string, priority int32, expression string) v1alpha1.PipelineRule {
 	return v1alpha1.PipelineRule{Name: name, Priority: priority, Match: v1alpha1.Match{All: []v1alpha1.Rule{
 		{Kind: v1alpha1.RuleKindIncident, Expression: expression},

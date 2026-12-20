@@ -20,28 +20,29 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
-// drainerMargin is the time that a check waits after the deadline of a drain step. The drain stage requeues its pass
-// at the deadline, and the margin covers the queue of the stage and its API calls.
+// drainerMargin is the time that a check waits after a drain deadline, for the queue and the API calls of the stage.
 const drainerMargin = 30 * time.Second
 
 // gpusPerNode is the number of GPUs that the example DRA driver publishes on each real node.
 const gpusPerNode = 8
 
-// The GPUs of the incidents. NVSentinel reports the GPU by its index, here by an ID.
+// The IDs of the failed GPUs, where NVSentinel names a GPU by its index.
 const (
+	// gpu0 is the ID of the first GPU of a node.
 	gpu0 = "gpu-0"
+	// gpu1 is the ID of the second GPU of a node.
 	gpu1 = "gpu-1"
 )
 
-// The recovery actions of the incidents. A REBOOT is RESTART_VM or RESTART_BM of NVSentinel, which a remediation plugin
-// supports. No remediation plugin supports CONTACT_SUPPORT.
+// The recovery actions of the incidents.
 const (
-	reboot         = framework.DefaultAction
+	// reboot is the action REBOOT, which a remediation plugin supports: RESTART_VM or RESTART_BM of NVSentinel.
+	reboot = framework.DefaultAction
+	// contactSupport is the action CONTACT_SUPPORT, which no remediation plugin supports.
 	contactSupport = "CONTACT_SUPPORT"
 )
 
-// gpuFailure returns a critical failure of the GPU id. Its recovery is action on the whole node, as for a fatal health
-// event of a GPU of NVSentinel with the recommended action RESTART_VM. The incident service records it as NodeFailed.
+// gpuFailure returns a NodeFailed failure of the GPU id with the action on the node, as a fatal event of NVSentinel.
 func gpuFailure(node, id, action string) *framework.IncidentBuilder {
 	return framework.NewIncident(node).WithDevice(framework.GPU, id).
 		WithLadder(framework.Step(incidentv1.ScopeType_NODE, action))
@@ -57,8 +58,7 @@ func getIncident(ctx context.Context, node string) *v1alpha1.Incident {
 	return incident
 }
 
-// conditionReason returns the reason of the condition of the Incident of the node, or "" when it has no such
-// condition.
+// conditionReason returns the reason of a condition of the Incident of the node, or "" when the condition is absent.
 func conditionReason(ctx context.Context, node, conditionType string) string {
 	if condition := f.Condition(ctx, node, conditionType); condition != nil {
 		return condition.Reason
@@ -84,8 +84,7 @@ func haveTaint(taint corev1.Taint) OmegaMatcher {
 		HaveField("Effect", taint.Effect)))
 }
 
-// openFailure matches an open failure of an Incident of the given type, with an impact on each entity and on no other
-// entity.
+// openFailure matches an open failure of the type with an impact on each entity, and on no other entity.
 func openFailure(incidentType v1alpha1.IncidentType, entities ...v1alpha1.EntitySelector) OmegaMatcher {
 	impacts := make([]any, 0, len(entities))
 	for _, entity := range entities {
@@ -96,8 +95,7 @@ func openFailure(incidentType v1alpha1.IncidentType, entities ...v1alpha1.Entity
 		HaveField("Impact", ConsistOf(impacts...)))
 }
 
-// remediationRequestsOfNode returns the names of the RemediationRequests of the node: the requests that its Incident
-// controls, and the request of the first attempt.
+// remediationRequestsOfNode returns the names of the RemediationRequests of the Incident, and of the first attempt.
 func remediationRequestsOfNode(ctx context.Context, node string) ([]string, error) {
 	requests, err := f.RemediationRequestsOfIncident(ctx, node)
 	if err != nil {
@@ -123,8 +121,7 @@ func remediationRequestsOfNode(ctx context.Context, node string) ([]string, erro
 	return names, nil
 }
 
-// consistentlyNoRemediationRequest checks for timeout that the node has no RemediationRequest, as WaitForNoCR of
-// NVSentinel checks for the RebootNode of the node.
+// consistentlyNoRemediationRequest checks for timeout that the node has no request, as WaitForNoCR of NVSentinel.
 func consistentlyNoRemediationRequest(ctx context.Context, node string, timeout time.Duration) {
 	GinkgoHelper()
 
@@ -145,14 +142,12 @@ func drainStart(ctx context.Context, node string) time.Time {
 	return drain.StartTime.Time
 }
 
-// pastTimeout returns a time when the DeleteAfterTimeout step of a drain that started at start is past its timeout:
-// the timeout, and the margin of the drain stage.
+// pastTimeout returns a time after the DeleteAfterTimeout timeout and drainerMargin of a drain that started at start.
 func pastTimeout(start time.Time) time.Time {
 	return start.Add(deleteAfterTimeout + drainerMargin + 5*time.Second)
 }
 
-// consistentlyPodsRunning checks until the deadline, and for at least framework.NeverTimeout, that each pod is Running
-// with no deletion timestamp. It ports AssertPodsNeverDeleted of NVSentinel with the deadline of a drain.
+// consistentlyPodsRunning checks until the deadline, for NeverTimeout at least, that each pod runs with no deletion.
 func consistentlyPodsRunning(ctx context.Context, namespace string, pods []string, deadline time.Time) {
 	GinkgoHelper()
 

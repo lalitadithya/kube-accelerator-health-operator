@@ -34,19 +34,18 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle"
 )
 
-// maxPasses bounds the passes of a spec that runs a request to its end, as maxReconcileIterations does in the suite of
-// the lifecycle-manager.
+// maxPasses bounds the passes of a spec that runs a request to its end, as maxReconcileIterations does in NVSentinel.
 const maxPasses = 30
 
-// testRunGVK is the kind of the custom resource of the test runner of the suite, such as the Certification of NVCRE.
-// The specs play its controller, which reports the outcome with a condition. It stands for the TestJob of the suite of
-// the lifecycle-manager.
+// testRunGVK is the kind of the custom resource of the test runner of the suite, in place of the TestJob of NVSentinel.
 var testRunGVK = schema.GroupVersionKind{Group: "tests.example.com", Version: "v1alpha1", Kind: "TestRun"}
 
 // The test runner of the suite reports the outcome of a run with these conditions.
 const (
+	// conditionSucceeded is the condition of a run that passed.
 	conditionSucceeded = "Succeeded"
-	conditionFailed    = "Failed"
+	// conditionFailed is the condition of a run that failed.
+	conditionFailed = "Failed"
 )
 
 // testObjectKinds are the kinds of the test resources of the specs.
@@ -55,6 +54,7 @@ var testObjectKinds = []schema.GroupVersionKind{jobGVK, podGVK, testRunGVK}
 // quotaJobs is the object count quota of the Jobs of a namespace.
 const quotaJobs corev1.ResourceName = "count/jobs.batch"
 
+// testRunCRD returns the CRD of the test runner of the suite.
 func testRunCRD() *apiextensionsv1.CustomResourceDefinition {
 	preserveUnknownFields := ptr.To(true)
 
@@ -108,8 +108,7 @@ func withBatching() testOption {
 	return func(spec *v1alpha1.ValidationTestSpec) { spec.SupportsBatchingNodes = true }
 }
 
-// withBatchMinimum sets the minimum number of nodes of a batch of a test that supports batches, and the policy for a
-// batch below it.
+// withBatchMinimum sets the batch minimum of a test that supports batches, and the policy for a batch below it.
 func withBatchMinimum(minimum int32, policy v1alpha1.BatchFailurePolicy) testOption {
 	return func(spec *v1alpha1.ValidationTestSpec) {
 		spec.SupportsBatchingNodes = true
@@ -168,6 +167,7 @@ func runnerTest(name string, opts ...testOption) *v1alpha1.ValidationTest {
 	return vt
 }
 
+// validationTest returns the ValidationTest name with template and the options opts.
 func validationTest(name string, template map[string]any, opts ...testOption) *v1alpha1.ValidationTest {
 	raw, err := json.Marshal(template)
 	Expect(err).NotTo(HaveOccurred())
@@ -184,12 +184,12 @@ func validationTest(name string, template map[string]any, opts ...testOption) *v
 	return vt
 }
 
-// report is what a run of a test reports: the exit code and the termination message of its test container. The test
-// runner of the suite reports exit code 0 with its success condition, and any other code with its failure condition.
-// The message becomes the message of the condition.
+// report is what a run of a test reports: the exit code and the termination message of its test container.
 type report struct {
+	// exitCode is the exit code of the test container.
 	exitCode int32
-	message  string
+	// message is the termination message of the test container, or the message of the condition of a test runner.
+	message string
 }
 
 var (
@@ -199,22 +199,21 @@ var (
 	failed = report{exitCode: 1}
 )
 
-// harness runs the validation controller on the requests of a spec, with the ValidationTests and the test namespace of
-// the spec. A pass is one call of Reconcile on the cache of the suite. envtest runs no garbage collector and no
-// kubelet, so the harness ends the test resources that the controller deletes. The specs play the Job controller, the
-// kubelet and the test runner, which report the end of a run.
+// harness runs the validation controller on the requests of a spec, with the tests and the test namespace of the spec.
 type harness struct {
-	suffix    string
+	// suffix makes the names of the spec unique.
+	suffix string
+	// namespace is the namespace of the test resources.
 	namespace string
-	tests     *Tests
-	r         *Reconciler
-	// holdDeletions keeps the test resources that the controller deletes in the foreground, with their deletion
-	// timestamp, as a slow garbage collector does.
+	// tests are the ValidationTests of the spec.
+	tests *Tests
+	// r is the reconciler of the passes.
+	r *Reconciler
+	// holdDeletions keeps the deleted test resources in their foreground deletion, as a slow garbage collector does.
 	holdDeletions bool
 }
 
-// newHarness creates the ValidationTests tests, and a namespace for the test resources, and loads the tests as the
-// lifecycle controller of the controller-manager does.
+// newHarness creates the ValidationTests tests and a test namespace, and loads the tests as the controller does.
 func newHarness(ctx context.Context, tests ...*v1alpha1.ValidationTest) *harness {
 	GinkgoHelper()
 
@@ -312,8 +311,7 @@ func get(ctx context.Context, name string) *v1alpha1.ValidationRequest {
 	return vr
 }
 
-// pass runs one pass of the controller on the ValidationRequest name, once the cache shows what the spec set up.
-// Then the garbage collector ends the test resources that the pass deleted.
+// pass runs one pass on the ValidationRequest name once the cache is in sync, and then collects the garbage.
 func (h *harness) pass(ctx context.Context, name string) error {
 	GinkgoHelper()
 
@@ -337,8 +335,7 @@ func (h *harness) passes(ctx context.Context, name string, n int) *v1alpha1.Vali
 	return get(ctx, name)
 }
 
-// passUntil runs passes, which all succeed, until the ValidationRequest is in phase, as reconcileUntilPhase does in
-// NVSentinel.
+// passUntil runs passes until the request is in phase and a pass writes nothing, as reconcileUntilPhase does.
 func (h *harness) passUntil(ctx context.Context, name string, phase v1alpha1.ValidationPhase,
 	maxN int) *v1alpha1.ValidationRequest {
 	GinkgoHelper()
@@ -348,7 +345,6 @@ func (h *harness) passUntil(ctx context.Context, name string, phase v1alpha1.Val
 
 		Expect(h.pass(ctx, name)).To(Succeed())
 
-		// The format: a pass takes one action, so passUntil waits for a pass that writes no more in the phase.
 		if vr := get(ctx, name); vr.Status.Phase == phase && vr.ResourceVersion == before {
 			return vr
 		}
@@ -359,8 +355,7 @@ func (h *harness) passUntil(ctx context.Context, name string, phase v1alpha1.Val
 	return nil
 }
 
-// passOn runs the steps of one pass on vr, a request that can be older than the request of the cache. It is the block
-// of Reconcile after the read of the request.
+// passOn runs the steps of Reconcile after the read of the request on vr, which can be older than the cache.
 func (h *harness) passOn(ctx context.Context, vr *v1alpha1.ValidationRequest) (reconcile.Result, error) {
 	GinkgoHelper()
 
@@ -404,9 +399,7 @@ func hasRunningAttempt(vr *v1alpha1.ValidationRequest) bool {
 	return false
 }
 
-// run runs passes until the request name ends, and returns it with the times of its status cleared, as
-// runValidationRequestTest does in NVSentinel. After each pass of a request with a running attempt, run calls the next
-// hook. The last hook repeats.
+// run runs passes until the request name ends, as runValidationRequestTest does, and calls hooks between them.
 func (h *harness) run(ctx context.Context, name string,
 	hooks ...func(context.Context, *v1alpha1.ValidationRequest)) *v1alpha1.ValidationRequest {
 	GinkgoHelper()
@@ -427,7 +420,6 @@ func (h *harness) run(ctx context.Context, name string,
 
 			return vr
 		case v1alpha1.ValidationPhaseRunning:
-			// The format: the record of the phase Running comes one pass before the start of the attempts.
 			if len(hooks) > 0 && hasRunningAttempt(vr) {
 				hooks[min(hook, len(hooks)-1)](ctx, vr)
 				hook++
@@ -499,8 +491,7 @@ func countPhases(vr *v1alpha1.ValidationRequest) map[v1alpha1.ValidationPhase]in
 	return counts
 }
 
-// sync waits until the cache of the passes matches the API server for the requests, the Nodes and the test resources
-// of the spec. A pass then reads what the spec and the earlier passes wrote, as a pass of the controller does.
+// sync waits until the cache of the passes has the requests, the Nodes and the test resources of the API server.
 func (h *harness) sync(ctx context.Context) {
 	GinkgoHelper()
 
@@ -555,9 +546,7 @@ func (h *harness) collectGarbage(ctx context.Context) {
 	}
 }
 
-// finishDeletions does what the garbage collector and the kubelet do with the deleted test resources of namespace:
-// the garbage collector deletes the pods of a deleted Job and removes the finalizer of a foreground deletion, and the
-// kubelet ends a deleted pod.
+// finishDeletions ends the deleted test resources of namespace, as the garbage collector and the kubelet do.
 func finishDeletions(ctx context.Context, namespace string) error {
 	for _, gvk := range testObjectKinds {
 		list := listOf(gvk)
@@ -599,11 +588,10 @@ func finishDeletions(ctx context.Context, namespace string) error {
 	return nil
 }
 
-// deleteTestObjects deletes the test resources of the spec, as the garbage collector does with their request.
+// deleteTestObjects deletes the test resources of the spec, until no stale admission policy denies the deletion.
 func (h *harness) deleteTestObjects(ctx context.Context) {
 	GinkgoHelper()
 
-	// A ValidatingAdmissionPolicy of a spec that failed can deny a deletion for a moment after the spec removed it.
 	Eventually(func(g Gomega) {
 		for _, gvk := range testObjectKinds {
 			list := listOf(gvk)
@@ -664,8 +652,7 @@ func (h *harness) finishRunning(ctx context.Context, vr *v1alpha1.ValidationRequ
 	}
 }
 
-// finish ends the run of the test resource objectName of test with r, as the components that run it do. A run that
-// already ended keeps its report.
+// finish ends the run of the test resource objectName of test with r, unless the run already ended.
 func (h *harness) finish(ctx context.Context, test, objectName string, r report) {
 	GinkgoHelper()
 
@@ -681,9 +668,7 @@ func (h *harness) finish(ctx context.Context, test, objectName string, r report)
 	}
 }
 
-// finishJob does what the Job controller and the kubelet do for a Job that runs once. The Job controller creates the
-// pod, and the kubelet runs it and reports the exit of its test container. Then the Job controller reports the end of
-// the Job.
+// finishJob creates the pod of the Job and ends it with r, and ends the Job, as the Job controller and the kubelet do.
 func finishJob(ctx context.Context, key types.NamespacedName, r report) {
 	GinkgoHelper()
 
@@ -755,8 +740,7 @@ func finishPod(ctx context.Context, key types.NamespacedName, r report) {
 	endPod(ctx, pod, r)
 }
 
-// endPod reports the exit of the containers of pod, as the kubelet does: the test container, the first, exits with r,
-// and the others with 0.
+// endPod ends the containers of pod as the kubelet does: the first exits with r, and the others with 0.
 func endPod(ctx context.Context, pod *corev1.Pod, r report) {
 	GinkgoHelper()
 
@@ -788,8 +772,7 @@ func endPod(ctx context.Context, pod *corev1.Pod, r report) {
 	Expect(env.Client.Status().Update(ctx, pod)).To(Succeed())
 }
 
-// finishTestRun does what the controller of the test runner of the suite does: it reports the outcome of the run with
-// a condition, as updateObjectStatus does for the TestJob in NVSentinel.
+// finishTestRun reports r with a condition of the run, as updateObjectStatus does for the TestJob in NVSentinel.
 func finishTestRun(ctx context.Context, key types.NamespacedName, r report) {
 	GinkgoHelper()
 
@@ -822,8 +805,7 @@ func finishTestRun(ctx context.Context, key types.NamespacedName, r report) {
 	Expect(env.Client.Status().Update(ctx, u)).To(Succeed())
 }
 
-// denyDeletion makes the API server deny the deletion of the test resource objectName of test with a
-// ValidatingAdmissionPolicy, until the returned function allows it again.
+// denyDeletion makes the API server deny the deletion of objectName of test, until the returned function runs.
 func (h *harness) denyDeletion(ctx context.Context, test, objectName string) func(context.Context) {
 	GinkgoHelper()
 
@@ -896,9 +878,7 @@ func (h *harness) denyDeletion(ctx context.Context, test, objectName string) fun
 	}
 }
 
-// limitJobs sets an object count quota of one Job on the test namespace. The API server adds each Job that it admits
-// to the usage of the quota. The spec plays the quota controller, which takes a deleted Job off the usage (see
-// setJobsUsed).
+// limitJobs sets an object count quota of one Job on the test namespace, and waits until the API server applies it.
 func (h *harness) limitJobs(ctx context.Context) {
 	GinkgoHelper()
 
@@ -916,7 +896,6 @@ func (h *harness) limitJobs(ctx context.Context) {
 		}}},
 	}
 
-	// The quota admits no Job while one is in use, once the API server reads its usage.
 	h.setJobsUsed(ctx, 1)
 	Eventually(func() error {
 		return env.Client.Create(ctx, probe.DeepCopy(), client.DryRunAll)
@@ -945,9 +924,7 @@ func (h *harness) setJobsUsed(ctx context.Context, used int64) {
 	})).To(Succeed())
 }
 
-// startController runs the validation controller with a manager until the spec ends, as the controller-manager does.
-// The events of the requests, the Nodes and the test resources queue its passes. The suite plays the garbage collector
-// and the kubelet for the test resources that the controller deletes.
+// startController runs the validation controller in a manager until the spec ends, as the controller-manager does.
 func (h *harness) startController(ctx context.Context) {
 	GinkgoHelper()
 

@@ -24,8 +24,7 @@ func nodesOfRequest(req any) ([]string, error) {
 	return nodes, nil
 }
 
-// nodeLocalCaller returns the caller of the token of a pod on the node: not privileged, with the pod and the name of
-// the node, as the authentication puts it in the context.
+// nodeLocalCaller returns the caller of the token of a pod on the node, as the authentication puts it in the context.
 func nodeLocalCaller(node string) *Caller {
 	return &Caller{
 		Identity: Identity{Username: "system:serviceaccount:health:health-check", NodeName: node,

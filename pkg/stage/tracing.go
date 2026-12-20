@@ -1,8 +1,5 @@
 package stage
 
-// This file is the span of each pass of a controller. The pass continues the trace of the annotation of its object:
-// the trace of the last change of an Incident, or of the pass that created a request (see package tracing).
-
 import (
 	"context"
 	"time"
@@ -26,19 +23,15 @@ type traced[T any, PT interface {
 	*T
 	client.Object
 }] struct {
-	name       string
-	reader     client.Reader
+	// name is the name of the controller, which starts the name of each span.
+	name string
+	// reader reads the object of a pass, such as the cache of the manager.
+	reader client.Reader
+	// reconciler runs the passes in the spans.
 	reconciler reconcile.Reconciler
 }
 
-// Traced returns r with a span for each pass, named <name>.reconcile. The pass reads its object from reader, the
-// cache of the manager, as Reconcile does first. When the object has the annotation of a sampled trace, the span is a
-// child of that context, also for a pass that writes nothing. With no annotation, or with no tracing, the pass has no
-// span.
-//
-// The span has the name and the generation of the object and the reconcile ID. It records the error and the requeue
-// of the pass. The logger of the pass gets the trace ID and the span ID. The tracer is the global tracer provider: the
-// controller-manager sets it at the start. Each SetupWithManager wraps its reconciler with Traced.
+// Traced returns r with a span named <name>.reconcile for each pass of an object with a sampled trace annotation.
 func Traced[T any, PT interface {
 	*T
 	client.Object

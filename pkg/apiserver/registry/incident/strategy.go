@@ -14,10 +14,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// strategy is the strategy of the resource incidents: the strategy of a custom resource with a status subresource,
-// for the Go type of the Incident. A write of the resource keeps the status, and a change of the spec increments the
-// generation. The generic registry increments the generation at the first deletion of an Incident with finalizers.
-// Each method ports the method of the same name of customResourceStrategy, unless its comment tells otherwise.
+// strategy is the strategy of the resource incidents: the strategy of a custom resource with a status subresource.
 // Kubernetes: staging/src/k8s.io/apiextensions-apiserver/pkg/registry/customresource/strategy.go: NewStrategy
 type strategy struct {
 	runtime.ObjectTyper
@@ -50,8 +47,7 @@ func (strategy) PrepareForCreate(_ context.Context, obj runtime.Object) {
 	incident.Generation = 1
 }
 
-// PrepareForUpdate implements rest.RESTUpdateStrategy. An update keeps the status, and a change of the spec
-// increments the generation.
+// PrepareForUpdate implements rest.RESTUpdateStrategy: it keeps the status, and updates the generation.
 func (strategy) PrepareForUpdate(_ context.Context, obj, old runtime.Object) {
 	incident, previous := obj.(*v1alpha1.Incident), old.(*v1alpha1.Incident)
 	previous.Status.DeepCopyInto(&incident.Status)
@@ -61,9 +57,7 @@ func (strategy) PrepareForUpdate(_ context.Context, obj, old runtime.Object) {
 	}
 }
 
-// Validate implements rest.RESTCreateStrategy. The name of an Incident is a DNS subdomain, as the name of a custom
-// resource. The generic registry checks the other metadata. The apiserver does not check the OpenAPI schema of the CRD
-// yet.
+// Validate implements rest.RESTCreateStrategy: the name of an Incident is a DNS subdomain, as for a custom resource.
 func (strategy) Validate(_ context.Context, obj runtime.Object) field.ErrorList {
 	return validation.ValidateObjectMetaAccessor(&obj.(*v1alpha1.Incident).ObjectMeta, false,
 		validation.NameIsDNSSubdomain, field.NewPath("metadata"))
@@ -77,20 +71,17 @@ func (strategy) WarningsOnCreate(context.Context, runtime.Object) []string {
 // Canonicalize implements rest.RESTCreateStrategy. An Incident has no other form.
 func (strategy) Canonicalize(runtime.Object) {}
 
-// AllowCreateOnUpdate implements rest.RESTUpdateStrategy. An update does not create an Incident, as for a custom
-// resource. A server-side apply can create one.
+// AllowCreateOnUpdate implements rest.RESTUpdateStrategy: an update does not create an Incident, but an apply can.
 func (strategy) AllowCreateOnUpdate(context.Context) bool {
 	return false
 }
 
-// AllowUnconditionalUpdate implements rest.RESTUpdateStrategy. An update needs a resourceVersion, as for a custom
-// resource.
+// AllowUnconditionalUpdate implements rest.RESTUpdateStrategy: an update needs a resourceVersion.
 func (strategy) AllowUnconditionalUpdate(context.Context) bool {
 	return false
 }
 
-// ValidateUpdate implements rest.RESTUpdateStrategy. It checks only the rule of the CRD that the nodeUID does not
-// change, with the message of the rule.
+// ValidateUpdate implements rest.RESTUpdateStrategy: it checks only that a set nodeUID does not change.
 func (strategy) ValidateUpdate(_ context.Context, obj, old runtime.Object) field.ErrorList {
 	incident, previous := obj.(*v1alpha1.Incident), old.(*v1alpha1.Incident)
 	if previous.Spec.NodeUID != "" && incident.Spec.NodeUID != previous.Spec.NodeUID {
@@ -105,8 +96,7 @@ func (strategy) WarningsOnUpdate(context.Context, runtime.Object, runtime.Object
 	return nil
 }
 
-// statusStrategy is the strategy of the subresource incidents/status. An update of it changes only the status. Each
-// method ports the method of the same name of statusStrategy, unless its comment tells otherwise.
+// statusStrategy is the strategy of the subresource incidents/status, whose update changes only the status.
 // Kubernetes: staging/src/k8s.io/apiextensions-apiserver/pkg/registry/customresource/status_strategy.go: statusStrategy
 type statusStrategy struct {
 	strategy
@@ -120,8 +110,7 @@ func (statusStrategy) GetResetFields() map[fieldpath.APIVersion]*fieldpath.Set {
 	}
 }
 
-// PrepareForUpdate implements rest.RESTUpdateStrategy. The update keeps the stored Incident, with the new status and
-// the new managed fields.
+// PrepareForUpdate implements rest.RESTUpdateStrategy: only the status and the managed fields change.
 func (statusStrategy) PrepareForUpdate(_ context.Context, obj, old runtime.Object) {
 	incident := obj.(*v1alpha1.Incident)
 	status, managedFields := incident.Status, incident.ManagedFields

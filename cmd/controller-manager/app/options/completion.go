@@ -10,8 +10,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
-// inClusterNamespaceFile holds the namespace of the pod. Kubernetes mounts it with the token of the service account of
-// the pod.
+// inClusterNamespaceFile holds the namespace of the pod, next to the token of the service account of the pod.
 const inClusterNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
 
 // completedOptions is a private wrapper. It makes sure that Complete runs before Run.
@@ -28,29 +27,18 @@ type CompletedOptions struct {
 	*completedOptions
 }
 
-// Complete sets the defaults of Options that depend on the flags and on the environment. It runs after cobra parses
-// the flags. The lease of the leader election has the name of the controller, unless a flag sets it. In a pod, the
-// lease is in the namespace of the pod, unless a flag sets it. The same applies to the resources of the validation
-// tests of the lifecycle controller. Complete reads the file of --tracing-config-file.
+// Complete sets the defaults that depend on the flags and on the pod, and reads the file of --tracing-config-file.
 func (o *Options) Complete(_ context.Context) (CompletedOptions, error) {
 	if o == nil {
 		return CompletedOptions{completedOptions: &completedOptions{}}, nil
 	}
 
 	if o.LeaderElection.ResourceName == "" {
-		o.LeaderElection.ResourceName = o.Controller()
+		o.LeaderElection.ResourceName = LeaseName
 	}
 
 	if namespace, err := os.ReadFile(inClusterNamespaceFile); err == nil {
-		podNamespace := strings.TrimSpace(string(namespace))
-
-		if o.LeaderElection.ResourceNamespace == "" {
-			o.LeaderElection.ResourceNamespace = podNamespace
-		}
-
-		if o.Lifecycle.TestNamespace == "" && o.Controller() == Lifecycle {
-			o.Lifecycle.TestNamespace = podNamespace
-		}
+		o.completeNamespaces(strings.TrimSpace(string(namespace)))
 	}
 
 	tracingConfig, err := tracing.ReadConfiguration(o.TracingConfigFile)
@@ -61,4 +49,14 @@ func (o *Options) Complete(_ context.Context) (CompletedOptions, error) {
 	return CompletedOptions{
 		completedOptions: &completedOptions{Options: o, Tracing: tracingConfig},
 	}, nil
+}
+
+// completeNamespaces sets podNamespace as the namespace of the lease, of the ServiceAccounts and of the tests.
+func (o *Options) completeNamespaces(podNamespace string) {
+	for _, namespace := range []*string{&o.LeaderElection.ResourceNamespace, &o.ServiceAccountNamespace,
+		&o.Lifecycle.TestNamespace} {
+		if *namespace == "" {
+			*namespace = podNamespace
+		}
+	}
 }

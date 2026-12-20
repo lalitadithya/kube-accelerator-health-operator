@@ -18,27 +18,31 @@ import (
 
 // The exit codes of a test container.
 const (
-	exitCodePassed  = 0
+	// exitCodePassed is the exit code of a test that passed.
+	exitCodePassed = 0
+	// exitCodeUnknown is the exit code of a test that cannot tell.
 	exitCodeUnknown = 2
 )
 
 // maxMetrics is the most metrics of a result, as the API allows.
 const maxMetrics = 32
 
-// maxMessageLength is the maximum length of the message of a result, in bytes. It keeps the results of many targets
-// small enough for the request.
+// maxMessageLength is the most bytes of the message of a result, so that the results of many targets fit in a request.
 const maxMessageLength = 1024
 
 // testReport is the result of an attempt: its outcome, and what the test reported.
 type testReport struct {
-	outcome   v1alpha1.ValidationOutcome
+	// outcome is the outcome of the attempt.
+	outcome v1alpha1.ValidationOutcome
+	// errorCode is the error code that the test reported.
 	errorCode string
-	metrics   map[string]string
-	message   string
+	// metrics are the metrics that the test reported.
+	metrics map[string]string
+	// message is the message that the test reported.
+	message string
 }
 
-// recordResults sets report as the result of each test of group on the target of group. It replaces an earlier result
-// of the same test on the same target.
+// recordResults sets report as the result of each test of group on its target, in place of an earlier result.
 func recordResults(validationRequest *v1alpha1.ValidationRequest, group *v1alpha1.TestGroupStatus, report testReport) {
 	for _, testName := range group.Tests {
 		result := v1alpha1.ValidationResult{
@@ -61,8 +65,7 @@ func recordResults(validationRequest *v1alpha1.ValidationRequest, group *v1alpha
 	}
 }
 
-// jobReport reads the outcome of a Job that finished from its pod: the exit codes and the termination message of the
-// test containers. It reports false while the Job runs.
+// jobReport reads the outcome of a finished Job from its last pod, and reports false while the Job runs.
 func (r *Reconciler) jobReport(ctx context.Context, u *unstructured.Unstructured) (bool, testReport, error) {
 	job := &batchv1.Job{}
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, job); err != nil {
@@ -74,14 +77,12 @@ func (r *Reconciler) jobReport(ctx context.Context, u *unstructured.Unstructured
 		return false, testReport{}, nil
 	}
 
-	// Read the pods of the Job from the API server: the cache can lag the Job.
 	pods := &corev1.PodList{}
 	if err := r.APIReader.List(ctx, pods, client.InNamespace(job.Namespace),
 		client.MatchingLabels{batchv1.ControllerUidLabel: string(job.UID)}); err != nil {
 		return false, testReport{}, fmt.Errorf("list the pods of Job %q: %w", job.Name, err)
 	}
 
-	// The Job runs one pod, unless someone deleted a pod before it finished. The last pod ran the test.
 	slices.SortFunc(pods.Items, func(a, b corev1.Pod) int {
 		return a.CreationTimestamp.Compare(b.CreationTimestamp.Time)
 	})
@@ -92,7 +93,6 @@ func (r *Reconciler) jobReport(ctx context.Context, u *unstructured.Unstructured
 		}
 	}
 
-	// No test container of the Job exited, for example because someone deleted the pod.
 	if condition.Type == batchv1.JobComplete {
 		return true, testReport{outcome: v1alpha1.ValidationOutcomePassed}, nil
 	}
@@ -128,15 +128,11 @@ func podObjectReport(u *unstructured.Unstructured) (bool, testReport, error) {
 		return true, report, nil
 	}
 
-	// The Pod failed before a test container exited, for example because the kubelet rejected it.
 	return true, testReport{outcome: v1alpha1.ValidationOutcomeUnknown, message: truncateMessage(
 		fmt.Sprintf("%s: %s", pod.Status.Reason, pod.Status.Message))}, nil
 }
 
-// podReport reads the outcome of a test pod from its test containers, as the design document defines it. A test
-// container exits 0 when the test passes, 2 when it cannot tell, and with any other code when the test fails. The
-// termination message of the container that decides is the result (see [parseTerminationMessage]). It reports false
-// when no test container exited.
+// podReport reads the outcome of a test pod from the exit code and the termination message of decidingContainer.
 func podReport(pod *corev1.Pod) (testReport, bool) {
 	deciding := decidingContainer(pod)
 	if deciding == nil {
@@ -162,9 +158,7 @@ func podReport(pod *corev1.Pod) (testReport, bool) {
 	return report, true
 }
 
-// decidingContainer returns the state of the container that decides the outcome of a test pod, or nil when no
-// container exited. The first container, in the order of the pod, that does not exit 0 decides. When all exit 0, the
-// first container decides.
+// decidingContainer returns the first container that did not exit 0, or else the first, or nil when none exited.
 func decidingContainer(pod *corev1.Pod) *corev1.ContainerStateTerminated {
 	statuses := make(map[string]corev1.ContainerStatus, len(pod.Status.ContainerStatuses))
 	for _, status := range pod.Status.ContainerStatuses {
@@ -191,9 +185,7 @@ func decidingContainer(pod *corev1.Pod) *corev1.ContainerStateTerminated {
 	return deciding
 }
 
-// parseTerminationMessage reads the result that a test container wrote to its termination message: JSON with an
-// errorCode, metrics and a message. A metric can be a string or a number. A termination message that is not such JSON
-// is the message of the result.
+// parseTerminationMessage reads a result as JSON with an errorCode, metrics and a message, or else as a message.
 func parseTerminationMessage(message string) testReport {
 	message = strings.TrimSpace(message)
 	if message == "" {
@@ -241,9 +233,7 @@ func parseTerminationMessage(message string) testReport {
 	return report
 }
 
-// applyPassIf applies the passIf expression of the test to a report that passed: the test passes only when the
-// expression is true. An expression that fails, for example because the test wrote no result, gives the outcome
-// Unknown.
+// applyPassIf fails a passed report when the passIf expression of the test is false, or makes it Unknown on an error.
 func applyPassIf(testCfg *test, report testReport) testReport {
 	if testCfg.passIf == nil || report.outcome != v1alpha1.ValidationOutcomePassed {
 		return report

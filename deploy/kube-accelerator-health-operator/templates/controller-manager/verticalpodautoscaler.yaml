@@ -1,0 +1,32 @@
+{{- with .Values.controllerManager.verticalPodAutoscaler }}
+{{- if and .enabled ($.Capabilities.APIVersions.Has "autoscaling.k8s.io/v1/VerticalPodAutoscaler") }}
+# The VerticalPodAutoscaler of the controller-manager, between the requests of the chart and maxAllowed.
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata:
+  name: controller-manager
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" $ | nindent 4 }}
+spec:
+  targetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: controller-manager
+  updatePolicy:
+    updateMode: {{ include "kube-accelerator-health-operator.vpaUpdateMode" $ }}
+    # The updater acts on a Deployment with one replica.
+    minReplicas: 1
+  resourcePolicy:
+    containerPolicies:
+      - containerName: controller-manager
+        controlledResources:
+          - cpu
+          - memory
+        controlledValues: RequestsAndLimits
+        minAllowed:
+          {{- toYaml (required "controllerManager.resources.requests is necessary with the VerticalPodAutoscaler" $.Values.controllerManager.resources.requests) | nindent 10 }}
+        maxAllowed:
+          {{- toYaml .maxAllowed | nindent 10 }}
+{{- end }}
+{{- end }}

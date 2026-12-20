@@ -1,8 +1,3 @@
-// Package controller implements the revalidation stage. The stage acts after the resolution of the failures of an
-// Incident, when the remediation is done. The rule of the PipelinePolicies that decides on all the failures gives the
-// tests. The stage validates the node with a ValidationRequest, and records the decision and its end in the status of
-// the Incident. It reads the other stages only through the condition Remediated. It ports the post-remediation
-// validation of fault-quarantine of NVSentinel, with no rule of a full drain.
 package controller
 
 import (
@@ -30,20 +25,18 @@ type Reconciler struct {
 	// client reads the Incidents from the cache of the manager, and writes the status of the stage.
 	client client.Client
 	// writes holds the replies of the last writes of the stage, for a cache that lags them.
-	writes      *stage.LastWrites
-	policies    *pipelinepolicy.Policies
+	writes *stage.LastWrites
+	// policies holds the PipelinePolicies that the controller reads when it starts.
+	policies *pipelinepolicy.Policies
+	// validations creates the ValidationRequests and reads their state.
 	validations *requests.Client
-	// nodes reads the Nodes from the API server. The controller keeps no Node cache, as the remediation controller: it
-	// reads a Node only when a pass evaluates the rules.
+	// nodes reads the Nodes from the API server.
 	nodes client.Reader
-	// hasRules is true when a rule of the PipelinePolicies has a revalidation section. With no such rule, the policy
-	// stops each revalidation, and the stage needs no Node.
+	// hasRules is true when a rule of the PipelinePolicies has a revalidation section.
 	hasRules bool
 }
 
-// NewReconciler returns the Reconciler of the revalidation stage. It reads the Incidents with c, the client of the
-// manager, and writes them with c. It decides with the revalidation sections of policies. nodes must read the Nodes
-// from the API server.
+// NewReconciler returns the Reconciler of the revalidation stage, which decides with the rules of policies.
 func NewReconciler(c client.Client, policies *pipelinepolicy.Policies, validations *requests.Client,
 	nodes client.Reader) *Reconciler {
 	return &Reconciler{client: c, writes: stage.NewLastWrites(cachedIncident), policies: policies,
@@ -51,9 +44,7 @@ func NewReconciler(c client.Client, policies *pipelinepolicy.Policies, validatio
 		hasRules: len(pipelinepolicy.Rules(policies, pipelinepolicy.Revalidation)) > 0}
 }
 
-// SetupWithManager registers the controller with mgr. Each change of an Incident queues the Incident, so each write of
-// the status queues the next pass. A change of a ValidationRequest queues the Incident that controls it. So a request
-// in progress needs no poll.
+// SetupWithManager registers the controller with mgr, with a watch of the Incidents and of their ValidationRequests.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
@@ -76,30 +67,25 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	incident = r.writes.Latest(incident)
 
-	// Step 1: check the preconditions.
 	proceed, err := r.checkPreconditions(ctx, incident)
 	if err != nil || !proceed {
 		return reconcile.Result{}, err
 	}
 
-	// Step 2: make the decision.
 	decision, err := r.decide(ctx, incident)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
 
-	// Step 3: persist the decision when it changed. The write ends the pass, and its event queues the next pass.
 	if decisionChanged(incident, decision) {
 		return reconcile.Result{}, r.persistDecision(ctx, incident, decision)
 	}
 
-	// Step 4: execute the decision as it is.
 	condition, requeueAfter, err := r.execute(ctx, incident, decision)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
 
-	// Step 5: persist the condition when it changed, or when it has an older generation.
 	if stage.ConditionChanged(incident, condition) {
 		if err := r.persistCondition(ctx, incident, condition); err != nil {
 			return reconcile.Result{}, err
@@ -109,35 +95,33 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	return reconcile.Result{RequeueAfter: requeueAfter}, nil
 }
 
-// decision is the decision of step 2: the revalidation section, the condition Revalidated of the pass, and the
-// ValidationRequest that step 4 creates. Step 4 applies the decision as it is, and checks nothing again.
+// decision is the decision of step 2, which step 4 applies as it is.
 type decision struct {
+	// revalidation is the revalidation section of the decision.
 	revalidation *v1alpha1.RevalidationStatus
-	condition    metav1.Condition
-	// create is true when step 4 creates the ValidationRequest of the section. The condition of the pass is then the
-	// condition after the create.
+	// condition is the condition Revalidated of the pass.
+	condition metav1.Condition
+	// create is true when step 4 creates the ValidationRequest of the section.
 	create bool
 }
 
-// decisionChanged reports whether step 3 records the decision: its revalidation section differs from the recorded one,
-// or its condition changed. A function of its own keeps Reconcile under the complexity limit of the linter.
+// decisionChanged reports whether the revalidation section or the condition of d differs from the record.
 func decisionChanged(incident *v1alpha1.Incident, d decision) bool {
 	return !equality.Semantic.DeepEqual(d.revalidation, incident.Status.Revalidation) ||
 		stage.ConditionChanged(incident, d.condition)
 }
 
-// decide is step 2: it decides whether the node gets a validation (see revalidate.go).
+// decide is step 2: it decides whether the node gets a validation.
 func (r *Reconciler) decide(ctx context.Context, incident *v1alpha1.Incident) (decision, error) {
 	return r.decideRevalidation(ctx, incident)
 }
 
-// persistDecision is step 3. It records the revalidation section of the decision with the condition of the decision.
-// While a failure is open, the condition is the one of an earlier resolution, or none.
+// persistDecision is step 3: it records the revalidation section of d with the condition of d.
 func (r *Reconciler) persistDecision(ctx context.Context, incident *v1alpha1.Incident, d decision) error {
 	return r.record(ctx, incident, d.revalidation, d.condition)
 }
 
-// persistCondition is step 5. It records the condition with the recorded revalidation section.
+// persistCondition is step 5: it records the condition with the recorded revalidation section.
 func (r *Reconciler) persistCondition(ctx context.Context, incident *v1alpha1.Incident,
 	condition metav1.Condition) error {
 	return r.record(ctx, incident, incident.Status.Revalidation, condition)

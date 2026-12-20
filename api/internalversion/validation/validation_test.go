@@ -14,9 +14,8 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// hash is the hash annotation of the reports of the specs. The checks compare the name with it, but they do not hash
-// the spec: the storage sets the annotation.
-var hash = strings.Repeat("ab", 32)
+// reportName is the name of the reports of the specs: a UUID in lowercase.
+const reportName = "3f6c2a9e-8b1d-4e7f-a052-9c4d1e6b7a38"
 
 // measurement returns a measurement with an Int64Value.
 func measurement(value int) runtime.RawExtension {
@@ -27,10 +26,7 @@ func measurement(value int) runtime.RawExtension {
 // validReport returns a valid report with each field set: a double bit ECC error of a GPU.
 func validReport() *v1alpha1.IncidentReport {
 	return &v1alpha1.IncidentReport{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        hash[:v1alpha1.NameLength],
-			Annotations: map[string]string{v1alpha1.HashAnnotation: hash},
-		},
+		ObjectMeta: metav1.ObjectMeta{Name: reportName},
 		Spec: v1alpha1.IncidentReportSpec{
 			Impact: v1alpha1.ReportImpact{Scope: v1alpha1.ScopeDevice, ComponentKind: "GPU", ID: "gpu-1a2b",
 				Node: "node-1"},
@@ -66,11 +62,12 @@ var _ = Describe("The checks of a new IncidentReport", func() {
 	})
 
 	It("accept a report with only the agent, the status and the scope of the impact", func() {
-		report := &v1alpha1.IncidentReport{Spec: v1alpha1.IncidentReportSpec{
-			Impact: v1alpha1.ReportImpact{Scope: v1alpha1.ScopeNone},
-			Agent:  "health-check",
-			Status: v1alpha1.ReportStatusResolved,
-		}}
+		report := &v1alpha1.IncidentReport{ObjectMeta: metav1.ObjectMeta{Name: reportName},
+			Spec: v1alpha1.IncidentReportSpec{
+				Impact: v1alpha1.ReportImpact{Scope: v1alpha1.ScopeNone},
+				Agent:  "health-check",
+				Status: v1alpha1.ReportStatusResolved,
+			}}
 
 		Expect(ValidateIncidentReport(report)).To(BeEmpty())
 	})
@@ -90,7 +87,6 @@ var _ = Describe("The checks of a new IncidentReport", func() {
 			report.Spec.Measurements[fmt.Sprint(i)] = measurement(i)
 		}
 
-		// The JSON of the largest measurement has exactly MaxMeasurementBytes.
 		prefix := `{"@type":"type.googleapis.com/google.protobuf.StringValue","value":"`
 		report.Spec.Measurements[long(MaxTokenLength)] = runtime.RawExtension{
 			Raw: []byte(prefix + long(MaxMeasurementBytes-len(prefix)-2) + `"}`)}
@@ -100,15 +96,24 @@ var _ = Describe("The checks of a new IncidentReport", func() {
 		Expect(ValidateIncidentReport(report)).To(BeEmpty())
 	})
 
-	It("tell the name that the report must have", func() {
-		report := validReport()
-		report.Name = "report-1"
+	DescribeTable("refuse a name that is not a UUID in lowercase",
+		func(name string) {
+			report := validReport()
+			report.Name = name
 
-		Expect(ValidateIncidentReport(report)).To(ConsistOf(And(
-			HaveField("Type", field.ErrorTypeInvalid),
-			HaveField("Field", "metadata.name"),
-			HaveField("Detail", ContainSubstring("must be ababab")))))
-	})
+			Expect(ValidateIncidentReport(report)).To(ConsistOf(And(
+				HaveField("Type", field.ErrorTypeInvalid),
+				HaveField("Field", "metadata.name"),
+				HaveField("Detail", ContainSubstring("must be a UUID in lowercase")))))
+		},
+		Entry("no name", ""),
+		Entry("a name of a Kubernetes object", "report-1"),
+		Entry("the 12 characters of an earlier name", "98cdf3073ed8"),
+		Entry("a UUID in uppercase", strings.ToUpper(reportName)),
+		Entry("a UUID with no hyphens", strings.ReplaceAll(reportName, "-", "")),
+		Entry("a UUID in braces", "{"+reportName+"}"),
+		Entry("a UUID with more characters", reportName+"0"),
+	)
 
 	DescribeTable("refuse a report with one error",
 		func(change func(*v1alpha1.IncidentReport), errorType field.ErrorType, path string) {

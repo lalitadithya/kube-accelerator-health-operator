@@ -21,26 +21,8 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: |-
-          PipelinePolicy decides what the stages of the pipeline do with the failures
-          of a node: the quarantine, the drain, the remediation and the revalidation.
-          It also limits how many nodes the quarantine stage quarantines.
-
-          A rule has a section for each stage that it decides. For each stage, the
-          rule with the highest priority that matches and that has the section of the
-          stage decides. The `enabled` field of its section turns the stage on or off.
-          A rule with no section of a stage lets the next rule decide for that stage.
-          For equal priorities, the first rule wins, in the order of the policy names
-          and of the rules in each policy.
-
-          When no rule decides, or the section has `enabled: false`, the stage writes
-          nothing. The pipeline then stops at that stage for the Incident, until a
-          new report changes the Incident.
-
-          The rules and the circuit breakers of all the PipelinePolicies apply
-          together. Each controller reads the PipelinePolicies only when it starts. A
-          change of a policy takes effect after a restart of the controllers. A
-          controller does not start when a rule does not compile.
+        description: PipelinePolicy is the rules of the stages of the pipeline for
+          the failures of a node, and the circuit breakers.
         properties:
           apiVersion:
             description: |-
@@ -63,33 +45,15 @@ spec:
             description: Spec is the rules and the circuit breakers.
             properties:
               circuitBreakers:
-                description: |-
-                  CircuitBreakers limit how many nodes the quarantine stage quarantines.
-                  Only the quarantine stage reads them.
+                description: CircuitBreakers are the limits of the number of nodes
+                  that the quarantine stage quarantines.
                 items:
-                  description: |-
-                    CircuitBreaker stops the quarantines when too many nodes fail at the same
-                    time. Such a failure is more likely a fault of the cluster or of a health
-                    check than of the nodes. It counts the quarantines of all the nodes of the
-                    cluster, from all the rules. It trips when the count reaches one of its
-                    limits. After it trips, the core does not start or end quarantines until a
-                    cluster admin resets it.
-
-                    The state of the breaker is in the ConfigMap
-                    `circuit-breaker-<policy>-<name>`, in the namespace of the quarantine
-                    controller. Its key `status` is CLOSED or TRIPPED. To reset the breaker, set
-                    `status` to CLOSED and restart the quarantine controller. The key `cursor`
-                    must be RESUME, because the core does not support the cursor CREATE of
-                    fault-quarantine.
-
-                    To limit both a percentage and a number of nodes, such as 5% but not more
-                    than 10 nodes, use two breakers. The lower limit applies.
+                  description: CircuitBreaker stops the quarantines when too many
+                    nodes fail at the same time.
                   properties:
                     match:
-                      description: |-
-                        Match selects the nodes that the breaker guards, such as the nodes of a
-                        pool. It can read only the Node. The core does not support it yet: the
-                        quarantine controller does not start when a breaker has a match.
+                      description: Match selects the nodes that the breaker guards,
+                        such as the nodes of a pool, with Node rules.
                       properties:
                         all:
                           description: All matches when every rule matches.
@@ -98,11 +62,8 @@ spec:
                               a CEL expression.
                             properties:
                               expression:
-                                description: |-
-                                  Expression is a CEL expression that returns a bool, such as
-                                  `incident.type == 'NodeFailed'`. An expression that reads a label or a
-                                  field that does not exist fails. Test for it first, such as with
-                                  `'example.com/pool' in node.metadata.labels`.
+                                description: Expression is a CEL expression that returns
+                                  a bool, such as `incident.type == 'NodeFailed'`.
                                 maxLength: 4096
                                 minLength: 1
                                 type: string
@@ -115,10 +76,8 @@ spec:
                                 - Pod
                                 type: string
                               namespace:
-                                description: |-
-                                  Namespace is a glob pattern of the namespaces of the pods that a Pod
-                                  rule reads, such as `team-*`. With no namespace, the rule reads the pods
-                                  of all the namespaces.
+                                description: Namespace is a glob pattern of the namespaces
+                                  of the pods that a Pod rule reads, such as `team-*`.
                                 maxLength: 253
                                 type: string
                             required:
@@ -139,11 +98,8 @@ spec:
                               a CEL expression.
                             properties:
                               expression:
-                                description: |-
-                                  Expression is a CEL expression that returns a bool, such as
-                                  `incident.type == 'NodeFailed'`. An expression that reads a label or a
-                                  field that does not exist fails. Test for it first, such as with
-                                  `'example.com/pool' in node.metadata.labels`.
+                                description: Expression is a CEL expression that returns
+                                  a bool, such as `incident.type == 'NodeFailed'`.
                                 maxLength: 4096
                                 minLength: 1
                                 type: string
@@ -156,10 +112,8 @@ spec:
                                 - Pod
                                 type: string
                               namespace:
-                                description: |-
-                                  Namespace is a glob pattern of the namespaces of the pods that a Pod
-                                  rule reads, such as `team-*`. With no namespace, the rule reads the pods
-                                  of all the namespaces.
+                                description: Namespace is a glob pattern of the namespaces
+                                  of the pods that a Pod rule reads, such as `team-*`.
                                 maxLength: 253
                                 type: string
                             required:
@@ -181,12 +135,8 @@ spec:
                       anyOf:
                       - type: integer
                       - type: string
-                      description: |-
-                        MaxQuarantined limits the total. The breaker trips when the core holds
-                        this many of its nodes in quarantine at the same time, with no time
-                        window. It counts only the quarantines of the core, not the cordons of
-                        others. It is a number of nodes, or a percentage of the nodes of the
-                        breaker, rounded up.
+                      description: 'MaxQuarantined is the limit of the nodes in quarantine
+                        at the same time: a number, or a percentage of the nodes.'
                       maxLength: 4
                       x-kubernetes-int-or-string: true
                       x-kubernetes-validations:
@@ -197,14 +147,8 @@ spec:
                       anyOf:
                       - type: integer
                       - type: string
-                      description: |-
-                        MaxQuarantinedInWindow limits the rate of the quarantines. The breaker
-                        trips when the core quarantined this many of its nodes in the window.
-                        It is a number of nodes, or a percentage of the nodes of the breaker,
-                        rounded up. The core checks the breaker before each quarantine and each
-                        release, so the breaker trips at the first check after the count
-                        reaches the limit. A rate under the limit can still quarantine all the
-                        nodes over time: `maxQuarantined` limits the total.
+                      description: 'MaxQuarantinedInWindow is the limit of the quarantines
+                        in the window: a number, or a percentage of the nodes.'
                       maxLength: 4
                       x-kubernetes-int-or-string: true
                       x-kubernetes-validations:
@@ -219,9 +163,8 @@ spec:
                       type: string
                     window:
                       default: 5m
-                      description: |-
-                        Window is the period before now in which `maxQuarantinedInWindow`
-                        counts the quarantines, from 1s to 24h. The default is 5m.
+                      description: Window is the period before now in which `maxQuarantinedInWindow`
+                        counts the quarantines.
                       type: string
                       x-kubernetes-validations:
                       - message: must be from 1s to 24h
@@ -243,43 +186,29 @@ spec:
                 - name
                 x-kubernetes-list-type: map
               rules:
-                description: |-
-                  Rules decide the stages of the pipeline for the failures that they
-                  match.
+                description: Rules are the rules of the stages of the pipeline.
                 items:
-                  description: |-
-                    PipelineRule decides the stages of the pipeline for the failures that it
-                    matches. It has a section for each stage that it decides.
+                  description: 'PipelineRule is a rule of the stages of the pipeline:
+                    a match, and a section for each stage that it decides.'
                   properties:
                     drain:
-                      description: Drain decides how the workloads leave the quarantined
-                        node.
+                      description: 'Drain is the drain section: how the workloads
+                        leave the quarantined node.'
                       properties:
                         enabled:
-                          description: |-
-                            Enabled is true when the stage drains the node. It is false when the
-                            rule stops the pipeline at the drain. The core then does not remediate
-                            the node, and the node stays quarantined.
+                          description: Enabled is true when the stage drains the node,
+                            and false when the rule stops the pipeline at the drain.
                           type: boolean
                         onlyPodRequestingDevices:
-                          description: |-
-                            OnlyPodRequestingDevices is true when a drain of the whole node moves
-                            only the pods that use an accelerator device of the node. The devices
-                            are of the kinds that the knowledge plugins declare. The other pods,
-                            such as the infrastructure services, stay on the node. When it is
-                            false, the drain moves the pods that the pod policies select. The core
-                            does not support true yet: the drain controller does not start with it.
+                          description: OnlyPodRequestingDevices is true when a drain
+                            of the whole node moves only the pods that use an accelerator.
                           type: boolean
                         policies:
-                          description: |-
-                            Policies decide how each pod leaves the node: the first pod policy that
-                            selects the pod decides. A pod that no pod policy selects stays on the
-                            node, and the drain does not wait for it.
+                          description: Policies are the pod policies of the drain,
+                            in order.
                           items:
-                            description: |-
-                              PodPolicy decides how the pods that it selects leave the node. It selects
-                              the pods that match all of its selectors. A pod policy with no selector
-                              selects every pod.
+                            description: PodPolicy is how the pods that match all
+                              of its selectors leave the node.
                             properties:
                               mode:
                                 description: Mode is how the pods leave the node.
@@ -292,10 +221,8 @@ spec:
                                 - Skip
                                 type: string
                               namespaces:
-                                description: |-
-                                  Namespaces are glob patterns of the namespaces of the pods, such as
-                                  `training-*`. With no namespace, the pod policy selects all the
-                                  namespaces.
+                                description: Namespaces are glob patterns of the namespaces
+                                  of the pods, such as `training-*`.
                                 items:
                                   maxLength: 63
                                   minLength: 1
@@ -304,10 +231,9 @@ spec:
                                 type: array
                                 x-kubernetes-list-type: set
                               ownerKinds:
-                                description: |-
-                                  OwnerKinds are the kinds of the controller of the pod, as its owner
-                                  reference names them, such as StatefulSet or Job. A pod without a
-                                  controller matches none.
+                                description: OwnerKinds are the kinds of the controller
+                                  of the pod in its owner reference, such as StatefulSet
+                                  or Job.
                                 items:
                                   maxLength: 63
                                   minLength: 1
@@ -364,9 +290,9 @@ spec:
                                 type: object
                                 x-kubernetes-map-type: atomic
                               timeout:
-                                description: |-
-                                  Timeout is how long DeleteAfterTimeout waits before it deletes the pods
-                                  that are left, from the start of the drain. It is at least 1m.
+                                description: Timeout is the time from the start of
+                                  the drain until DeleteAfterTimeout deletes the pods
+                                  that are left.
                                 type: string
                                 x-kubernetes-validations:
                                 - message: must be at least 1m
@@ -392,10 +318,8 @@ spec:
                         rule: 'self.enabled ? has(self.policies) : !has(self.policies)
                           && !has(self.onlyPodRequestingDevices)'
                     match:
-                      description: |-
-                        Match selects the failures of the rule. It can read the Incident and the
-                        Node. An Incident rule reads one open failure of the Incident. The rule
-                        matches when it matches one of the open failures.
+                      description: Match is the condition of the rule on one failure
+                        of the Incident and on the Node.
                       properties:
                         all:
                           description: All matches when every rule matches.
@@ -404,11 +328,8 @@ spec:
                               a CEL expression.
                             properties:
                               expression:
-                                description: |-
-                                  Expression is a CEL expression that returns a bool, such as
-                                  `incident.type == 'NodeFailed'`. An expression that reads a label or a
-                                  field that does not exist fails. Test for it first, such as with
-                                  `'example.com/pool' in node.metadata.labels`.
+                                description: Expression is a CEL expression that returns
+                                  a bool, such as `incident.type == 'NodeFailed'`.
                                 maxLength: 4096
                                 minLength: 1
                                 type: string
@@ -421,10 +342,8 @@ spec:
                                 - Pod
                                 type: string
                               namespace:
-                                description: |-
-                                  Namespace is a glob pattern of the namespaces of the pods that a Pod
-                                  rule reads, such as `team-*`. With no namespace, the rule reads the pods
-                                  of all the namespaces.
+                                description: Namespace is a glob pattern of the namespaces
+                                  of the pods that a Pod rule reads, such as `team-*`.
                                 maxLength: 253
                                 type: string
                             required:
@@ -445,11 +364,8 @@ spec:
                               a CEL expression.
                             properties:
                               expression:
-                                description: |-
-                                  Expression is a CEL expression that returns a bool, such as
-                                  `incident.type == 'NodeFailed'`. An expression that reads a label or a
-                                  field that does not exist fails. Test for it first, such as with
-                                  `'example.com/pool' in node.metadata.labels`.
+                                description: Expression is a CEL expression that returns
+                                  a bool, such as `incident.type == 'NodeFailed'`.
                                 maxLength: 4096
                                 minLength: 1
                                 type: string
@@ -462,10 +378,8 @@ spec:
                                 - Pod
                                 type: string
                               namespace:
-                                description: |-
-                                  Namespace is a glob pattern of the namespaces of the pods that a Pod
-                                  rule reads, such as `team-*`. With no namespace, the rule reads the pods
-                                  of all the namespaces.
+                                description: Namespace is a glob pattern of the namespaces
+                                  of the pods that a Pod rule reads, such as `team-*`.
                                 maxLength: 253
                                 type: string
                             required:
@@ -490,35 +404,26 @@ spec:
                       pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                       type: string
                     priority:
-                      description: |-
-                        Priority orders the rules: for each stage, the rule with the highest
-                        priority that matches and that has the section of the stage wins. It
-                        also settles the conflicts between the labels of a quarantine.
+                      description: 'Priority is the priority of the rule: of the rules
+                        that match, the rule with the highest priority wins.'
                       format: int32
                       type: integer
                     quarantine:
-                      description: |-
-                        Quarantine decides how the quarantine stage keeps new workloads off the
-                        node.
+                      description: 'Quarantine is the quarantine section: how the
+                        quarantine stage keeps new workloads off the node.'
                       properties:
                         cordon:
-                          description: 'Cordon marks the node unschedulable. It is
-                            an empty object: `cordon: {}`.'
+                          description: 'Cordon marks the node unschedulable: an empty
+                            object, `cordon: {}`.'
                           type: object
                         enabled:
-                          description: |-
-                            Enabled is true when the stage quarantines the node. It is false when
-                            the rule keeps the node out of the quarantine. The pipeline then stops
-                            for the Incident.
+                          description: Enabled is true when the stage quarantines
+                            the node, and false when the rule keeps the node out of
+                            quarantine.
                           type: boolean
                         label:
-                          description: |-
-                            Label is a label that the quarantine adds to the node, for the
-                            workloads or the tools that select nodes by label. For two values of a
-                            key, the rule with the highest priority sets the value. While the
-                            quarantine holds, a later rule with a lower priority cannot replace the
-                            value. For equal priorities, the later rule wins, in the order of the
-                            policy names and of the rules in each policy.
+                          description: Label is the label of the quarantine, for the
+                            workloads or the tools that select nodes by label.
                           properties:
                             key:
                               description: Key is the key of the label.
@@ -534,10 +439,8 @@ spec:
                           - key
                           type: object
                         taint:
-                          description: |-
-                            Taint keeps the new pods that do not tolerate it off the node. Its
-                            effect is NoSchedule or PreferNoSchedule, not NoExecute: only the drain
-                            stage moves the pods of the node.
+                          description: Taint is the taint of the quarantine, with
+                            the effect NoSchedule or PreferNoSchedule.
                           properties:
                             effect:
                               description: |-
@@ -578,23 +481,18 @@ spec:
                         rule: self.enabled == (has(self.cordon) || has(self.taint)
                           || has(self.label))
                     remediation:
-                      description: Remediation decides whether the core remediates
-                        the drained node.
+                      description: 'Remediation is the remediation section: whether
+                        the core remediates the drained node.'
                       properties:
                         enabled:
-                          description: |-
-                            Enabled is true when the stage remediates the node. It is false when
-                            the rule stops the pipeline at the remediation, for example to keep a
-                            node for an investigation. The core then creates no RemediationRequest.
-                            The node stays quarantined until a new report changes the Incident, or
-                            until someone deletes the Incident.
+                          description: Enabled is true when the stage remediates the
+                            node, and false when the pipeline stops at the remediation.
                           type: boolean
                         parameters:
                           additionalProperties:
                             type: string
-                          description: |-
-                            Parameters go to the remediation plugin with no change, in the
-                            RemediationRequest.
+                          description: Parameters are the parameters of the RemediationRequest,
+                            for the remediation plugin.
                           maxProperties: 32
                           type: object
                       required:
@@ -604,19 +502,17 @@ spec:
                       - message: a disabled remediation sets no other field
                         rule: self.enabled || !has(self.parameters)
                     revalidation:
-                      description: |-
-                        Revalidation decides the tests that the node passes before it returns
-                        to service.
+                      description: 'Revalidation is the revalidation section: the
+                        tests that the node passes before it returns to service.'
                       properties:
                         enabled:
-                          description: |-
-                            Enabled is true when the stage validates the node. It is false when the
-                            rule stops the pipeline at the validation: the node is not released.
+                          description: Enabled is true when the stage validates the
+                            node, and false when the rule stops the pipeline at the
+                            validation.
                           type: boolean
                         tests:
-                          description: |-
-                            Tests are the ValidationTests that the node passes before it returns to
-                            service.
+                          description: Tests are the ValidationTests that the node
+                            passes before it returns to service.
                           items:
                             description: ValidationTestReference names a ValidationTest.
                             properties:

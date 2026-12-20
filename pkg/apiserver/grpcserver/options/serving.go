@@ -1,5 +1,3 @@
-// Package options holds the flags and the options of the gRPC server of the
-// apiserver, as k8s.io/apiserver/pkg/server/options does for kube-apiserver.
 package options
 
 import (
@@ -21,50 +19,38 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcserver"
 )
 
-// SecureServingOptions are the options of the gRPC listener. Their flags are
-// the flags of the secure port of kube-apiserver, with the prefix grpc-: the
-// HTTPS port of the API has the flags with no prefix. The TLS options have no
-// flags: the gRPC port serves the certificate and the TLS settings of the
-// secure port, so the apiserver has one certificate for all its ports.
+// SecureServingOptions are the options of the gRPC listener, of its connections and of its TLS.
 // NVSentinel: platform-connectors/pkg/central/config.go: Options
 // NVSentinel: platform-connectors/pkg/central/config.go: settings
 type SecureServingOptions struct {
-	// BindAddress is the IP address that the gRPC server listens on. An
-	// unspecified address (0.0.0.0 or ::) listens on all interfaces.
+	// BindAddress is the IP address that the gRPC server listens on, or an unspecified address for all the interfaces.
 	BindAddress net.IP
 	// BindPort is the TCP port that the gRPC server listens on.
 	BindPort int
-	// Listener is a bound listener, which ApplyTo uses in place of BindAddress
-	// and BindPort. It has no flag: the tests set it.
+	// Listener is a bound listener in place of BindAddress and BindPort, with no flag.
 	// Kubernetes: staging/src/k8s.io/apiserver/pkg/server/options/serving.go: SecureServingOptions.Listener
 	Listener net.Listener
 
-	// CertFile and KeyFile are the certificate of the server and its key: the
-	// files of the secure port. The server loads them again when they change,
-	// for example when cert-manager rotates them. ApplyTo requires them,
-	// because the token of a plugin crosses the pod network.
+	// CertFile is the certificate file of the secure port.
 	CertFile string
-	KeyFile  string
-	// CipherSuites and MinTLSVersion limit the TLS handshake. They are the
-	// settings of the secure port, with the names that kube-apiserver takes.
-	CipherSuites  []string
+	// KeyFile is the key file of the certificate.
+	KeyFile string
+	// CipherSuites are the cipher suites of the TLS handshake, as for the secure port.
+	CipherSuites []string
+	// MinTLSVersion is the minimum TLS version, as for the secure port.
 	MinTLSVersion string
 
-	// MaxConnectionAge and MaxConnectionIdle close the connections, so that a
-	// rollout spreads the plugins over the new replicas. gRPC changes the age
-	// of each connection by up to 10 percent. Thus the connections of a fleet
-	// do not expire at the same time.
-	MaxConnectionAge  time.Duration
+	// MaxConnectionAge is the longest age of a connection.
+	MaxConnectionAge time.Duration
+	// MaxConnectionIdle is the longest idle time of a connection.
 	MaxConnectionIdle time.Duration
-	// ReadBufferBytes and WriteBufferBytes are the sizes, in bytes, of the two
-	// buffers that gRPC keeps for each connection. They set most of the memory
-	// that each connected plugin costs.
-	ReadBufferBytes  int
+	// ReadBufferBytes is the size of the read buffer of each connection, in bytes.
+	ReadBufferBytes int
+	// WriteBufferBytes is the size of the write buffer of each connection, in bytes.
 	WriteBufferBytes int
 }
 
-// NewSecureServingOptions returns the SecureServingOptions with the defaults of
-// the deployment platform connector of NVSentinel.
+// NewSecureServingOptions returns the SecureServingOptions with the defaults of the platform connector of NVSentinel.
 func NewSecureServingOptions() *SecureServingOptions {
 	return &SecureServingOptions{
 		BindAddress:       net.ParseIP("0.0.0.0"),
@@ -84,19 +70,16 @@ func (s *SecureServingOptions) AddFlags(fs *pflag.FlagSet) {
 	}
 
 	fs.IPVar(&s.BindAddress, "grpc-bind-address", s.BindAddress,
-		"The IP address on which to listen for the --grpc-port port. An unspecified address (0.0.0.0 or ::) "+
-			"listens on all interfaces.")
-	fs.IntVar(&s.BindPort, "grpc-port", s.BindPort, "The port on which to serve the incident gRPC API. It serves "+
-		"TLS with the certificate, the cipher suites and the minimum version of the secure port.")
+		"Set the IP address that the incident gRPC API listens on.")
+	fs.IntVar(&s.BindPort, "grpc-port", s.BindPort, "Set the port of the incident gRPC API.")
 	fs.DurationVar(&s.MaxConnectionAge, "grpc-max-connection-age", s.MaxConnectionAge,
-		"How long a connection lives before the server closes it, so that a rollout spreads the plugins "+
-			"over the new replicas.")
+		"Set the longest age of a gRPC connection.")
 	fs.DurationVar(&s.MaxConnectionIdle, "grpc-max-connection-idle", s.MaxConnectionIdle,
-		"How long a connection can be idle before the server closes it.")
+		"Set the longest idle time of a gRPC connection.")
 	fs.IntVar(&s.ReadBufferBytes, "grpc-read-buffer-bytes", s.ReadBufferBytes,
-		"Size of the read buffer that gRPC keeps for each connection.")
+		"Set the size of the read buffer of each gRPC connection, in bytes.")
 	fs.IntVar(&s.WriteBufferBytes, "grpc-write-buffer-bytes", s.WriteBufferBytes,
-		"Size of the write buffer that gRPC keeps for each connection.")
+		"Set the size of the write buffer of each gRPC connection, in bytes.")
 }
 
 // Validate checks the options and returns every error that it finds.
@@ -114,8 +97,7 @@ func (s *SecureServingOptions) Validate() []error {
 	return append(errs, s.validateConnections()...)
 }
 
-// validateConnections checks the lifetimes and the buffer sizes of the
-// connections.
+// validateConnections checks the lifetimes and the buffer sizes of the connections.
 // NVSentinel: platform-connectors/pkg/central/config.go: settingsFromConfig
 // NVSentinel: platform-connectors/pkg/central/config.go: positiveInt
 // NVSentinel: platform-connectors/pkg/central/config.go: positiveDuration
@@ -149,11 +131,7 @@ func (s *SecureServingOptions) validateConnections() []error {
 	return errs
 }
 
-// ApplyTo binds the listener, unless Listener is set, and fills in config: the
-// connection lifetimes, the buffers and the TLS credentials. It loads the
-// certificate now, so that a bad certificate stops the start, and not the
-// first handshake. The gRPC API always serves TLS: the token of a plugin
-// crosses the pod network.
+// ApplyTo binds the listener, unless Listener is set, and fills in config with the connection options and the TLS.
 // NVSentinel: platform-connectors/pkg/central/role.go: New
 // NVSentinel: platform-connectors/pkg/central/role.go: role.Server
 // NVSentinel: platform-connectors/pkg/central/role.go: role.serverOptions
@@ -201,11 +179,7 @@ func (s *SecureServingOptions) ApplyTo(ctx context.Context, config **grpcserver.
 	return nil
 }
 
-// applyTLS adds the TLS credentials to info. Their certificate watcher loads
-// the certificate and the key again when they change. The handshakes use the
-// last pair that parsed, so a rotation in steps, such as a delete and then a
-// write, does not stop them. The watcher reads the files again on each file
-// event, and on a periodic poll.
+// applyTLS adds the TLS credentials to info, and the task of their certificate watcher to its background tasks.
 // NVSentinel: platform-connectors/pkg/central/tls.go: newCertWatcher
 // NVSentinel: platform-connectors/pkg/central/role.go: role.Server
 func (s *SecureServingOptions) applyTLS(info *grpcserver.SecureServingInfo) error {
@@ -230,8 +204,6 @@ func (s *SecureServingOptions) applyTLS(info *grpcserver.SecureServingInfo) erro
 		MinVersion:     minTLSVersion,
 	})))
 
-	// The watcher finds the rotations of the certificate only while it runs.
-	// Without this task, the listener serves the first pair forever.
 	info.Background = append(info.Background, func(ctx context.Context) error {
 		if err := cw.Start(ctx); err != nil && ctx.Err() == nil {
 			return fmt.Errorf("certificate watcher: %w", err)
@@ -243,9 +215,7 @@ func (s *SecureServingOptions) applyTLS(info *grpcserver.SecureServingInfo) erro
 	return nil
 }
 
-// host returns the host part of the listen address. It is empty for an
-// unspecified address, so that the server listens on all interfaces, IPv4 and
-// IPv6.
+// host returns the host part of the listen address, or empty for all the interfaces, IPv4 and IPv6.
 func (s *SecureServingOptions) host() string {
 	if s.BindAddress == nil || s.BindAddress.IsUnspecified() {
 		return ""

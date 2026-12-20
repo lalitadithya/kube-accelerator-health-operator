@@ -17,10 +17,13 @@ var errNotServing = errors.New("the gRPC server does not serve")
 
 // Server serves the gRPC services of the apiserver on the listener of its configuration.
 type Server struct {
-	grpcServer    *grpc.Server
+	// grpcServer serves the registered services.
+	grpcServer *grpc.Server
+	// secureServing holds the listener of the server.
 	secureServing *SecureServingInfo
 	// background holds the tasks of SecureServing.
-	background  []func(ctx context.Context) error
+	background []func(ctx context.Context) error
+	// stopTimeout is the longest wait for the requests in flight at the shutdown.
 	stopTimeout time.Duration
 
 	// serving is true from the start of Serve to the start of the shutdown.
@@ -32,8 +35,7 @@ func (s *Server) RegisterService(desc *grpc.ServiceDesc, impl any) {
 	s.grpcServer.RegisterService(desc, impl)
 }
 
-// ReadinessCheck returns nil while the server serves, and an error before it serves and from the start of its
-// shutdown.
+// ReadinessCheck returns nil while the server serves, and an error before it serves and after its shutdown starts.
 func (s *Server) ReadinessCheck() error {
 	if !s.serving.Load() {
 		return errNotServing
@@ -47,16 +49,14 @@ type preparedServer struct {
 	*Server
 }
 
-// PrepareRun does the work between the registration of the services and the start of the server: the metrics of
-// each method of the services start at zero.
+// PrepareRun sets the metrics of each method of the services to zero, after the registration of the services.
 func (s *Server) PrepareRun() preparedServer {
 	serverMetrics.InitializeMetrics(s.grpcServer)
 
 	return preparedServer{s}
 }
 
-// Run serves until ctx ends or the server fails. Then it shuts down in order: the background tasks, and then the
-// server. It returns nil after a clean shutdown.
+// Run serves until ctx ends or the server fails, and then shuts down; it returns nil after a clean shutdown.
 // NVSentinel: platform-connectors/pkg/bootstrap/run.go: serve
 func (s preparedServer) Run(ctx context.Context) error {
 	logger := klog.FromContext(ctx)
@@ -76,8 +76,6 @@ func (s preparedServer) Run(ctx context.Context) error {
 		s.serving.Store(true)
 		defer s.serving.Store(false)
 
-		// Serve returns nil after Stop or GracefulStop, or ErrServerStopped when they ran first. Both are the normal
-		// end of a shutdown, not an error.
 		if err := s.grpcServer.Serve(s.secureServing.Listener); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 			return fmt.Errorf("gRPC server: %w", err)
 		}
@@ -89,7 +87,6 @@ func (s preparedServer) Run(ctx context.Context) error {
 		<-gCtx.Done()
 		logger.Info("Shutting down the gRPC server", "cause", context.Cause(gCtx))
 
-		// The background tasks end before the server stops.
 		s.serving.Store(false)
 		stopBackground()
 		s.shutdown(ctx)
@@ -100,9 +97,7 @@ func (s preparedServer) Run(ctx context.Context) error {
 	return g.Wait()
 }
 
-// shutdown stops new connections, and gives the requests in flight a limited time to finish. GracefulStop waits for
-// each open connection, so one client that does not respond can block it forever. After the timeout, Stop closes all
-// the connections. Stop and GracefulStop also close the listener.
+// shutdown stops new connections, gives the requests in flight the stop timeout, and then closes all the connections.
 // NVSentinel: platform-connectors/pkg/bootstrap/run.go: shutdown
 func (s preparedServer) shutdown(ctx context.Context) {
 	done := make(chan struct{})

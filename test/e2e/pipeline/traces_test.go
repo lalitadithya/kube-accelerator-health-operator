@@ -13,10 +13,15 @@ import (
 
 // The names of the spans of the trace of a report.
 const (
-	reportSpan      = "incident.IncidentServiceV1/Report"
-	writeSpan       = "incidentservice.write"
-	quarantinePass  = "quarantine.reconcile"
-	drainerPass     = "drainer.reconcile"
+	// reportSpan is the span of the gRPC call Report.
+	reportSpan = "incident.IncidentServiceV1/Report"
+	// writeSpan is the span of the write of the incident service.
+	writeSpan = "incidentservice.write"
+	// quarantinePass is the span of a pass of the quarantine controller.
+	quarantinePass = "quarantine.reconcile"
+	// drainerPass is the span of a pass of the drain controller.
+	drainerPass = "drainer.reconcile"
+	// remediationPass is the span of a pass of the remediation controller.
 	remediationPass = "remediation.reconcile"
 )
 
@@ -55,9 +60,6 @@ func descends(spans []framework.Span, id, ancestor string) bool {
 	return false
 }
 
-// The E2E mode of the Tiltfile deploys Jaeger, and the chart sends each trace to it. A report of a failure starts a
-// trace, which the Incident keeps in its annotation. The passes of the stages continue it, and the RemediationRequest
-// carries it to a remediation plugin.
 var _ = Describe("The trace of a failure of a node", Ordered, func() {
 	var (
 		node, namespace string
@@ -97,7 +99,7 @@ var _ = Describe("The trace of a failure of a node", Ordered, func() {
 
 			quarantines := childrenOf(spans, write, quarantinePass)
 			g.Expect(quarantines).NotTo(BeEmpty(), "no pass of the quarantine")
-			g.Expect(quarantines[0].Service).To(Equal("accelerator-health-quarantine"))
+			g.Expect(quarantines[0].Service).To(Equal("accelerator-health-controller-manager"))
 
 			var patches, evictions []framework.Span
 
@@ -122,8 +124,6 @@ var _ = Describe("The trace of a failure of a node", Ordered, func() {
 				return
 			}
 
-			// In the MongoDB mode, the apiserver writes the Incident with its loopback client, and the commands of
-			// MongoDB are in the trace.
 			var commands []framework.Span
 
 			for _, span := range spans {

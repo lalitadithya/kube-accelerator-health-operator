@@ -14,24 +14,23 @@ import (
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 )
 
-// PrimaryLimits are the primary limits: the requests of each node in a minute, and their burst, in two tiers. Each
-// tier has a bucket of its own for each node.
+// PrimaryLimits are the primary limits: the requests of each node in a minute, and their burst, in two tiers.
 type PrimaryLimits struct {
-	// Enabled turns the limits of both tiers on. With false, the apiserver installs no interceptor of the primary
-	// limits.
+	// Enabled turns on the limits of both tiers.
 	Enabled bool
 
-	// PerMinute and Burst are the limits of the main tier: each request that is not of the INFO tier.
+	// PerMinute is the number of the requests of each node in a minute, in the main tier.
 	PerMinute float64
-	Burst     int
+	// Burst is the number of the requests of each node at one time, in the main tier.
+	Burst int
 
-	// InfoPerMinute and InfoBurst are the limits of the INFO tier: a request whose incidents all have the status INFO.
+	// InfoPerMinute is the number of the requests of each node in a minute, in the INFO tier.
 	InfoPerMinute float64
-	InfoBurst     int
+	// InfoBurst is the number of the requests of each node at one time, in the INFO tier.
+	InfoBurst int
 }
 
-// DefaultPrimaryLimits are the primary limits of the design: 2 requests a minute for each node, and 4 more requests a
-// minute of INFO incidents.
+// DefaultPrimaryLimits are the limits of the design: 2 requests of each node a minute, and 4 more INFO requests.
 var DefaultPrimaryLimits = PrimaryLimits{Enabled: true, PerMinute: 2, Burst: 2, InfoPerMinute: 4, InfoBurst: 4}
 
 // perSecond returns the tokens that a bucket gets in a second, for a limit of perMinute requests a minute.
@@ -43,8 +42,7 @@ func perSecond(perMinute float64) rate.Limit {
 type tier string
 
 const (
-	// criticalTier is the main tier: a request with an incident of the status CRITICAL, WARNING or RESOLVED. RESOLVED
-	// carries no severity, so the end of an information counts here too.
+	// criticalTier is the main tier: a request with an incident of the status CRITICAL, WARNING or RESOLVED.
 	criticalTier tier = "critical"
 	// infoTier is the tier of a request whose incidents all have the status INFO.
 	infoTier tier = "info"
@@ -60,16 +58,17 @@ var statusTiers = map[incidentv1.IncidentStatus]tier{
 
 // tierLimits are the buckets of a tier, and the limits that a refusal tells.
 type tierLimits struct {
+	// buckets are the token buckets of the tier, one for each node.
 	buckets *buckets
 	// requests names the requests of the tier in a refusal, such as "INFO request".
-	requests  string
+	requests string
+	// perMinute is the number of the requests of each node in a minute, for a refusal.
 	perMinute float64
-	burst     int
+	// burst is the number of the requests of each node at one time, for a refusal.
+	burst int
 }
 
-// tierOf returns the tier of a request: the tier of its incidents when they all have the same tier, else the main
-// tier, which has the strictest limits. Thus a request is of the INFO tier only when each of its incidents has the
-// status INFO. A request with no incident, or with a status that the proto does not name, is of the main tier.
+// tierOf returns the INFO tier for a request with only INFO incidents, and else the main tier.
 func tierOf(req any) tier {
 	incidents, _ := req.(*incidentv1.Incidents)
 	current := criticalTier
@@ -86,13 +85,7 @@ func tierOf(req any) tier {
 	return current
 }
 
-// NewPrimaryInterceptor returns an interceptor of the method that applies the primary limits to each request, after
-// the authorization, in the tier of tierOf. A request of a node-local caller counts for the node of its token. A
-// request of a privileged caller counts for each node of its batch, and each of these nodes must allow it. Thus a
-// monitor of many nodes does not use the requests of one node.
-//
-// Over a limit, the request is ResourceExhausted, and it takes no token. The handler does not run. A request of
-// another method goes to the handler. A nil clock is the real clock.
+// NewPrimaryInterceptor returns an interceptor of the method that applies the primary limits with the clock c.
 func NewPrimaryInterceptor(method string, nodesOf grpcauth.NodesOf, limits PrimaryLimits,
 	c clock.PassiveClock) grpc.UnaryServerInterceptor {
 	if c == nil {

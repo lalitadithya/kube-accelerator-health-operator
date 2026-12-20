@@ -1,8 +1,3 @@
-// Package controller implements the controller of the drain stage. It moves
-// the workloads off the quarantined nodes of the Incidents, as the drain
-// sections of the PipelinePolicies say. It records each drain in the status of
-// its Incident. It ports the node-drainer of NVSentinel in Kubernetes mode,
-// with the modes Evict, DeleteAfterTimeout and WaitForCompletion.
 package controller
 
 import (
@@ -32,13 +27,14 @@ type Reconciler struct {
 	// client reads the Incidents from the cache of the manager, and writes the status of the stage.
 	client client.Client
 	// writes holds the replies of the last writes of the stage, for a cache that lags them.
-	writes    *stage.LastWrites
+	writes *stage.LastWrites
+	// informers reads the pods and the nodes, and evicts and deletes pods.
 	informers *informers.Informers
+	// evaluator decides the drains and their next steps.
 	evaluator *evaluator.NodeDrainEvaluator
 }
 
-// NewReconciler returns a Reconciler that reads the Incidents with c, the client of the manager, and writes them with
-// c. It reads the pods and the nodes with informers, and decides the drains with evaluator.
+// NewReconciler returns a Reconciler with the client c of the manager, the informers and the evaluator.
 // NVSentinel: node-drainer/pkg/reconciler/reconciler.go: NewReconciler
 func NewReconciler(c client.Client, informers *informers.Informers,
 	evaluator *evaluator.NodeDrainEvaluator) *Reconciler {
@@ -50,10 +46,7 @@ func NewReconciler(c client.Client, informers *informers.Informers,
 	}
 }
 
-// SetupWithManager registers the controller with mgr. Each change of an Incident queues the Incident, so each write of
-// the status queues the next pass. A new Node queues its Incident, because a pass waits until the cache has the Node.
-// A change of a pod queues the Incident of its node while the drain of the node runs. So a drain that waits for its
-// pods needs no poll, unlike node-drainer.
+// SetupWithManager registers the controller with mgr: it watches the Incidents, the new Nodes and the pods.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.RunNodeStore
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
@@ -74,29 +67,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, err
 	}
 
-	// Step 1: check the preconditions.
 	proceed, err := r.checkPreconditions(ctx, incident)
 	if err != nil || !proceed {
 		return reconcile.Result{}, err
 	}
 
-	// Step 2: make the decision.
 	decision, err := r.decide(ctx, incident)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
 
-	// Step 3: persist the decision when it changed. The write ends the pass, and its event queues the next pass. A
-	// drain that cannot start ends the pass with its failure, also with no write.
 	if decisionChanged(incident, decision) || decision.failure != nil {
 		return reconcile.Result{}, r.persistDecision(ctx, incident, decision)
 	}
 
-	// Step 4: execute the decision as it is.
 	condition, requeueAfter, err := r.execute(ctx, incident, decision)
 
-	// Step 5: persist the condition when it changed, or when it has an older generation. The pass then returns the
-	// error of step 4, and the rate limiter runs it again.
 	if stage.ConditionChanged(incident, condition) {
 		if err := r.persistCondition(ctx, incident, condition); err != nil {
 			return reconcile.Result{}, err
@@ -106,14 +92,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	return reconcile.Result{RequeueAfter: requeueAfter}, err
 }
 
-// decisionChanged reports whether step 3 records the decision: its drain section differs from the recorded one, or its
-// condition changed. A function of its own keeps Reconcile under the complexity limit of the linter.
+// decisionChanged reports whether the drain section or the condition of the decision differs from the recorded one.
 func decisionChanged(incident *v1alpha1.Incident, d decision) bool {
 	return !equality.Semantic.DeepEqual(d.drain, incident.Status.Drain) || stage.ConditionChanged(incident, d.condition)
 }
 
-// getIncident reads the Incident named name from the cache of the manager. While the cache has an older version, it
-// returns the reply of the last write of the stage. It returns nil when the cache has no such Incident.
+// getIncident returns the cached Incident, the newer reply of the last write of the stage, or nil when it is gone.
 func (r *Reconciler) getIncident(ctx context.Context, name string) (*v1alpha1.Incident, error) {
 	incident := &v1alpha1.Incident{}
 	if err := r.client.Get(ctx, client.ObjectKey{Name: name}, incident); err != nil {
@@ -129,8 +113,7 @@ func (r *Reconciler) getIncident(ctx context.Context, name string) (*v1alpha1.In
 	return r.writes.Latest(incident), nil
 }
 
-// persistDecision is step 3. It records the drain section of the decision with the condition that the decision gives,
-// when the decision changed. Then it returns the failure of a drain that cannot start, so the pass fails.
+// persistDecision is step 3: it records the decision when it changed, and then returns the failure of the decision.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.recordDecisions
 func (r *Reconciler) persistDecision(ctx context.Context, incident *v1alpha1.Incident, d decision) error {
 	if decisionChanged(incident, d) {

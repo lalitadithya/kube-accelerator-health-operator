@@ -1,8 +1,5 @@
 package framework
 
-// This file reads the traces of the pipeline from Jaeger, which the Tiltfile deploys with E2E=1. The apiserver and
-// the controllers send their spans to it.
-
 import (
 	"context"
 	"encoding/json"
@@ -28,8 +25,10 @@ const (
 type Span struct {
 	// Service is the service.name of the process of the span.
 	Service string
-	Name    string
-	SpanID  string
+	// Name is the operation name of the span.
+	Name string
+	// SpanID is the ID of the span.
+	SpanID string
 	// ParentSpanID is the ID of the parent span, or empty for a root span.
 	ParentSpanID string
 	// Tags holds the attributes of the span, as strings.
@@ -40,6 +39,7 @@ type Span struct {
 
 // jaegerTraces is the reply of the query API of Jaeger for a trace.
 type jaegerTraces struct {
+	// Data holds the traces of the reply.
 	Data []struct {
 		Spans []struct {
 			SpanID        string `json:"spanID"`
@@ -62,8 +62,10 @@ type jaegerTraces struct {
 
 // jaegerField is a tag of a span, or a field of an event, in the query API of Jaeger.
 type jaegerField struct {
-	Key   string `json:"key"`
-	Value any    `json:"value"`
+	// Key is the name of the tag or of the field.
+	Key string `json:"key"`
+	// Value is the value of the tag or of the field.
+	Value any `json:"value"`
 }
 
 // TraceIDOf returns the trace ID of the annotation of the trace context of obj, or "" when obj has none.
@@ -86,8 +88,7 @@ func SpanIDOf(obj metav1.Object) string {
 	return spanContext.SpanID().String()
 }
 
-// Trace returns the spans of the trace with the ID traceID from Jaeger, through a port forward to its pod. It returns
-// no span while Jaeger does not have the trace: the processes send their spans in batches.
+// Trace returns the spans of the trace with the ID traceID from Jaeger, or no span while Jaeger does not have it.
 func (f *Framework) Trace(ctx context.Context, traceID string) ([]Span, error) {
 	pod, err := f.jaegerPod(ctx)
 	if err != nil {

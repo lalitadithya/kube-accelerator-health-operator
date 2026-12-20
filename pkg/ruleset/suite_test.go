@@ -1,7 +1,5 @@
 package ruleset
 
-// The specs import Ginkgo by name, as g, because a dot import of Ginkgo conflicts with the Entry of the package.
-
 import (
 	"fmt"
 	"sync/atomic"
@@ -13,14 +11,13 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
-// TestRuleSet runs the specs of the package on an API server with the CRDs of the chart. The rule sets of the stages
-// are the rules of the PipelinePolicies. The API server checks their shape, as Validate of the ruleset package of
-// NVSentinel checks the TOML configuration. Compile then checks the CEL of their rules.
+// TestRuleSet runs the specs of the package on an API server with the CRDs of the chart.
 func TestRuleSet(t *testing.T) {
 	RegisterFailHandler(g.Fail)
 	g.RunSpecs(t, "Rule Set Suite")
 }
 
+// env is the API server of the suite.
 var env *testenv.Environment
 
 var _ = g.BeforeSuite(func() {
@@ -36,6 +33,7 @@ var _ = g.AfterSuite(func() {
 	}
 })
 
+// nameCounter counts the names that uniqueName gives.
 var nameCounter atomic.Int64
 
 // uniqueName returns a name for an object of one spec: the specs share the API server.

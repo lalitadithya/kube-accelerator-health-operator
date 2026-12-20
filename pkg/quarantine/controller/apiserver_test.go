@@ -19,11 +19,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// The spec of the quarantine stage with --incidents-from-apiserver. The stage reads and records the Incidents of the
-// apiserver. The apiserver runs in process in the MongoDB mode, and keeps the Incidents in MongoDB. That is the
-// replica set of MONGODB_URI, or a container that the spec starts with docker. The stage reads the policies, and reads
-// and patches the Nodes, in the API server of envtest, as it does in a cluster. envtest has no aggregator, so the
-// client of the stage connects to the apiserver directly.
+// The spec of the stage with --incidents-from-apiserver, with the MongoDB of MONGODB_URI or of a container.
 var _ = Describe("The quarantine stage with the Incidents of the apiserver", func() {
 	It("quarantines the node of an Incident of the apiserver, and records the quarantine and the finalizer in it",
 		func(ctx SpecContext) {
@@ -44,7 +40,6 @@ var _ = Describe("The quarantine stage with the Incidents of the apiserver", fun
 			config, err := server.AdminConfig(ctx, env, "quarantine-admin")
 			Expect(err).NotTo(HaveOccurred())
 
-			// The clients and the cache of the Incidents have the scheme of --incidents-from-apiserver.
 			scheme := kubeclient.NewScheme(true)
 			apiserverClient, err := client.New(config, client.Options{Scheme: scheme})
 			Expect(err).NotTo(HaveOccurred())
@@ -61,8 +56,6 @@ var _ = Describe("The quarantine stage with the Incidents of the apiserver", fun
 			policies, err := pipelinepolicy.Load(ctx, env.Client)
 			Expect(err).NotTo(HaveOccurred())
 
-			// The cache of the Incidents has the options of production for the Incidents. The apiserver serves only
-			// the Incidents, so the cache has no options of the Nodes.
 			options := CacheOptions(NodeKeys(policies))
 			options.Scheme = scheme
 
@@ -97,8 +90,6 @@ var _ = Describe("The quarantine stage with the Incidents of the apiserver", fun
 
 			reconciler := NewReconciler(stageClient, nodeInformers, env.Clientset.CoreV1().Nodes(), policies, breakers)
 
-			// The first pass adds the finalizer of the stage, and the next pass quarantines the node. The queue of the
-			// controller runs the passes after each write.
 			incident := &v1alpha1.Incident{}
 			Eventually(func(g Gomega) {
 				syncCache(ctx, nodeInformers)
@@ -116,7 +107,6 @@ var _ = Describe("The quarantine stage with the Incidents of the apiserver", fun
 				HaveField("Subresource", "status"))))
 			Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
 
-			// The removal of the finalizer is an apply to the Incident of the apiserver too.
 			Expect(reconciler.applyFinalizer(ctx, incident, false)).To(Succeed())
 			Expect(apiserverClient.Get(ctx, client.ObjectKey{Name: name}, incident)).To(Succeed())
 			Expect(incident.Finalizers).NotTo(ContainElement(v1alpha1.QuarantineFinalizer))

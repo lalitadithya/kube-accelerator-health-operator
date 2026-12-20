@@ -34,8 +34,7 @@ func withBreaker(policy *v1alpha1.PipelinePolicy, name string, cb v1alpha1.Circu
 	return policy
 }
 
-// useBreakerState writes the state to the ConfigMap of a breaker before the controller reads it, as NVSentinel does
-// with its option CircuitBreakerState. DeferCleanup deletes the ConfigMap after the container.
+// useBreakerState writes the state to the ConfigMap of a breaker before the controller reads it, and deletes it after.
 func useBreakerState(ctx context.Context, configMap string, state breaker.State) {
 	GinkgoHelper()
 
@@ -47,9 +46,7 @@ func useBreakerState(ctx context.Context, configMap string, state breaker.State)
 	})
 }
 
-// setBreakerState writes the state and the cursor RESUME to the ConfigMap of a breaker, and creates the ConfigMap when
-// it does not exist. With the state CLOSED and a restart of the controller, this is the reset of the breaker. It ports
-// SetCircuitBreakerState of NVSentinel without the restart. The stage supports only the cursor RESUME.
+// setBreakerState writes the state and the cursor RESUME to the ConfigMap of a breaker, which it creates when absent.
 func setBreakerState(ctx context.Context, configMap string, state breaker.State) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		cm := &corev1.ConfigMap{}
@@ -87,8 +84,7 @@ func breakerState(ctx context.Context, configMap string) (string, error) {
 	return cm.Data["status"], nil
 }
 
-// expectQuarantined checks that the quarantine of basicMatchPolicy holds the node: the condition Quarantined is True,
-// and the node has the cordon and the taint of the rule.
+// expectQuarantined checks that the quarantine of basicMatchPolicy holds the node, with its cordon and its taint.
 func expectQuarantined(ctx context.Context, g Gomega, node string) {
 	incident, err := f.GetIncident(ctx, node)
 	g.Expect(err).NotTo(HaveOccurred())
@@ -102,8 +98,7 @@ func expectQuarantined(ctx context.Context, g Gomega, node string) {
 		HaveField("Value", basicMatchTaint.Value), HaveField("Effect", basicMatchTaint.Effect))))
 }
 
-// waitForPause waits until the end of the failures pauses the quarantine of the node. The policies of the suite have
-// only quarantine sections, so the pipeline stops at the drain: no release comes, and the quarantine holds the node.
+// waitForPause waits until the end of the failures pauses the quarantine of the node, which still holds the node.
 func waitForPause(ctx context.Context, node string) {
 	GinkgoHelper()
 
@@ -114,8 +109,7 @@ func waitForPause(ctx context.Context, node string) {
 	Expect(v1alpha1.QuarantineHolds(incident.Status.Conditions)).To(BeTrue(), "no quarantine holds the node %s", node)
 }
 
-// liftAfterPause waits until the end of the failures pauses the quarantine of the node (see waitForPause). Then it
-// deletes the Incident, which lifts the quarantine as a release does, and waits until the Incident is gone.
+// liftAfterPause waits for the pause of the quarantine of the node, then deletes the Incident and waits until it goes.
 func liftAfterPause(ctx context.Context, node string) {
 	GinkgoHelper()
 
@@ -123,8 +117,7 @@ func liftAfterPause(ctx context.Context, node string) {
 	Expect(f.DeleteAndWait(ctx, &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node}})).To(Succeed())
 }
 
-// expectNotQuarantined checks that no quarantine holds the node, and that the node has no cordon and no taint of
-// basicMatchPolicy. It ports AssertNodeNeverQuarantined of NVSentinel for one check.
+// expectNotQuarantined checks that no quarantine holds the node, and that it has no cordon and no basicMatchTaint.
 func expectNotQuarantined(ctx context.Context, g Gomega, node string) {
 	incident, err := f.GetIncident(ctx, node)
 	if !apierrors.IsNotFound(err) {

@@ -15,8 +15,6 @@ import (
 
 // NVSentinel: cold_start_test.go: TestNodeDrainerColdStart
 var _ = Describe("A drainer that starts", Ordered, func() {
-	// prefix starts the name of the namespace of the pods. The pod policy selects the namespace with the pattern
-	// `<prefix>-*`.
 	const prefix = "e2e-cold-start"
 
 	var node, namespace string
@@ -30,23 +28,16 @@ var _ = Describe("A drainer that starts", Ordered, func() {
 	})
 
 	// NVSentinel: cold_start_test.go: TestNodeDrainerColdStart: ND processes missed event via cold-start query
-	// The informer of the drainer lists each Incident when the drainer starts. This replaces the cold-start query of
-	// MongoDB. The resume token of the change stream has no counterpart, so the spec does not delete it.
 	It("drains the node of a failure that came while the drainer did not run", func(ctx SpecContext) {
 		By("Step 1: the pods of the node run")
 		pods := f.CreatePods(ctx, namespace, node, 1, framework.PodOptions{})
 		f.WaitForPodsRunning(ctx, namespace, pods)
 
 		By("Step 2: the drainer stops")
-		replicas, err := f.ScaleController(ctx, framework.Drainer, 0)
-		if replicas > 0 {
-			DeferCleanup(func(ctx context.Context) {
-				_, err := f.ScaleController(ctx, framework.Drainer, replicas)
-				Expect(err).NotTo(HaveOccurred())
-			})
-		}
-
-		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func(ctx context.Context) {
+			Expect(f.StartController(ctx, framework.Drainer)).To(Succeed())
+		})
+		Expect(f.StopController(ctx, framework.Drainer)).To(Succeed())
 
 		By("Step 3: the quarantine stage quarantines the node for a failure")
 		f.Report(ctx, framework.NewIncident(node))
@@ -66,8 +57,7 @@ var _ = Describe("A drainer that starts", Ordered, func() {
 		expectPodsRunning(ctx, namespace, pods...)
 
 		By("Step 6: the drainer starts")
-		_, err = f.ScaleController(ctx, framework.Drainer, replicas)
-		Expect(err).NotTo(HaveOccurred())
+		Expect(f.StartController(ctx, framework.Drainer)).To(Succeed())
 
 		By("Step 7: the drainer drains the node for the failure")
 		f.WaitForPodsDeleted(ctx, namespace, pods)

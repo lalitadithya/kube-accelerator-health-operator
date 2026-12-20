@@ -1,9 +1,5 @@
 package stage
 
-// This file is the collector of the state of the Incidents: the gauges that a scrape reads from the cache of the
-// Incidents. The NVSentinel TTL collector reads its store the same way. The TTL controller registers it while it leads,
-// so that the replicas do not double the counts.
-
 import (
 	"context"
 	"time"
@@ -18,17 +14,21 @@ import (
 
 // The descriptions of the gauges of the collector.
 var (
+	// incidentsDesc describes the gauge of the Incidents by the type, the status and the reason of each condition.
 	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: currentQuarantinedNodes
 	incidentsDesc = prometheus.NewDesc("accelerator_health_incidents",
 		"The Incidents by the type, the status and the reason of each of their conditions.",
 		[]string{labelCondition, labelStatus, labelReason}, nil)
+	// conditionAgeDesc describes the gauge of the age of the oldest condition of each type, status and reason.
 	// NVSentinel: node-drainer/pkg/metrics/metrics.go: awaitingCompletionEventTimestamp
 	conditionAgeDesc = prometheus.NewDesc("accelerator_health_incident_condition_age_seconds",
 		"The age of the oldest condition of the Incidents since its last transition, by type, status and reason.",
 		[]string{labelCondition, labelStatus, labelReason}, nil)
+	// openFailuresDesc describes the gauge of the open failures by type.
 	// NVSentinel: janitor/pkg/ttl/nodehealth.go: openFaults
 	openFailuresDesc = prometheus.NewDesc("accelerator_health_incident_open_failures",
 		"The open failures of the Incidents, by type.", []string{"type"}, nil)
+	// openFailureAgeDesc describes the gauge of the age of the oldest open failure of each type.
 	// NVSentinel: janitor/pkg/ttl/nodehealth.go: openFaultOldestAge
 	openFailureAgeDesc = prometheus.NewDesc("accelerator_health_incident_open_failure_oldest_age_seconds",
 		"The age of the oldest open failure of the Incidents since it opened, by type.", []string{"type"}, nil)
@@ -36,12 +36,13 @@ var (
 
 // incidentCollector reads the Incidents of a cache at each scrape.
 type incidentCollector struct {
+	// reader reads the Incidents, such as the cache of a manager.
 	reader client.Reader
-	now    func() time.Time
+	// now returns the time of a scrape.
+	now func() time.Time
 }
 
-// NewIncidentCollector returns the collector of the state of the Incidents of reader, such as the cache of a manager.
-// The cache must keep all the conditions, and the type, the status and the time of each failure.
+// NewIncidentCollector returns the collector of the Incidents of reader, a cache with the conditions and the failures.
 func NewIncidentCollector(reader client.Reader) prometheus.Collector {
 	return &incidentCollector{reader: reader, now: time.Now}
 }
@@ -59,6 +60,7 @@ func (c *incidentCollector) Describe(ch chan<- *prometheus.Desc) {
 
 // conditionKey is the labels of a condition in the gauges.
 type conditionKey struct {
+	// condition, status and reason are the type, the status and the reason of the condition.
 	condition, status, reason string
 }
 

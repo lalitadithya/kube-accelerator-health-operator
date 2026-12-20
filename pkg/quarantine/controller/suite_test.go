@@ -15,6 +15,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
+// TestQuarantineController runs the specs of the package.
 func TestQuarantineController(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Quarantine Controller Suite")
@@ -24,17 +25,17 @@ func TestQuarantineController(t *testing.T) {
 const breakerNamespace = "quarantine-test"
 
 var (
+	// env is the envtest environment of the suite.
 	env *testenv.Environment
-	// informers is the informer cache of the specs of the Node client. It has the options of the cache of the stage
-	// for the labels of these specs. Each stage of a spec has a cache of its own, with the options of the policies of
-	// the spec (see startStage).
-	informers      cache.Cache
-	stopInformers  context.CancelFunc
+	// informers is the cache of the specs of the Node client, with the label keys of nodeClientKeys.
+	informers cache.Cache
+	// stopInformers stops informers.
+	stopInformers context.CancelFunc
+	// informersError receives the error of informers when it stops.
 	informersError = make(chan error, 1)
 )
 
 var _ = BeforeSuite(func() {
-	// The API server of envtest is slower when the suites of other packages run at the same time.
 	SetDefaultEventuallyTimeout(20 * time.Second)
 
 	var err error
@@ -77,8 +78,7 @@ func withScheme(options cache.Options) cache.Options {
 	return options
 }
 
-// nodeClientKeys returns the keys of the Nodes that the cache of the specs of the Node client keeps: the keys of the
-// labels of their quarantines. In production, the label sections of the rules give them.
+// nodeClientKeys returns the label keys of the quarantines of the specs of the Node client, which the cache keeps.
 func nodeClientKeys() nodecache.Keys {
 	keys := nodecache.NewPruningKeys()
 	for _, key := range []string{"example.com/cordon-reason", faultLabelKey, "nvidia.com/network-fault", "label1",

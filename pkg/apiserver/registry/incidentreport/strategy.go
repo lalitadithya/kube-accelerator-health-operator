@@ -15,9 +15,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// strategy is the strategy of a create of an IncidentReport. The apiserver refuses generateName, so it never uses the
-// name generator: a create strategy must have one. The generic registry also needs a delete strategy, which the API
-// does not serve.
+// strategy is the create strategy of the IncidentReports, and the delete strategy that the generic registry needs.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/registry/wardle/flunder/strategy.go: flunderStrategy
 type strategy struct {
 	runtime.ObjectTyper
@@ -37,10 +35,7 @@ func (strategy) NamespaceScoped() bool {
 	return false
 }
 
-// PrepareForCreate implements rest.RESTCreateStrategy. It sets the creation
-// time from the clock, so that the specs can set the time. A report has no
-// status: the decoder of the server removes a status of a request, because the
-// type has none.
+// PrepareForCreate implements rest.RESTCreateStrategy: it sets the creation time from the clock.
 func (s strategy) PrepareForCreate(_ context.Context, obj runtime.Object) {
 	report, ok := obj.(*v1alpha1.IncidentReport)
 	if !ok {
@@ -60,12 +55,10 @@ func (strategy) Validate(_ context.Context, obj runtime.Object) field.ErrorList 
 	return validation.ValidateIncidentReport(report)
 }
 
-// WarningsOnCreate implements rest.RESTCreateStrategy. The apiserver sends no
-// warnings for a new report.
+// WarningsOnCreate implements rest.RESTCreateStrategy: a new report gets no warnings.
 func (strategy) WarningsOnCreate(context.Context, runtime.Object) []string {
 	return nil
 }
 
-// Canonicalize implements rest.RESTCreateStrategy. A report has no other
-// form.
+// Canonicalize implements rest.RESTCreateStrategy: a report has no other form.
 func (strategy) Canonicalize(runtime.Object) {}

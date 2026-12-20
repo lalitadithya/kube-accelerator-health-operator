@@ -17,23 +17,21 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
-// drainLabel marks the node of a spec. The drain rules of the specs match only a node with it. The cleanup of the node
-// removes it.
+// drainLabel marks the node of a spec: the drain rules of the specs match only a node with it.
 const drainLabel = framework.TestLabelPrefix + "drain"
 
-// The names of the policies and of the drain rule of the specs. Each Ordered container applies its own policies, as
-// each test of NVSentinel applies its own ConfigMap.
+// The names of the policy and of the drain rule of the specs.
 const (
-	policyName    = "e2e-drainer"
+	// policyName is the name of the PipelinePolicy of the specs.
+	policyName = "e2e-drainer"
+	// drainRuleName is the name of the drain rule of the specs.
 	drainRuleName = "drain"
 )
 
 // drainRuleSet is the name of drainRule in the status of an Incident.
 var drainRuleSet = v1alpha1.RuleSetName(policyName, drainRuleName)
 
-// policyControllers are the controllers that read the policies of the specs. Each Ordered container restarts all of
-// them, so that they read only the policies of the container. The revalidation controller reads the PipelinePolicy
-// too, and records the end of the validation that the release of the quarantine waits for.
+// policyControllers are the controllers that read the policies of the specs, with the revalidation controller.
 var policyControllers = []string{framework.Quarantine, framework.Drainer, framework.Remediation,
 	framework.Revalidation}
 
@@ -56,8 +54,7 @@ func failedRule() v1alpha1.PipelineRule {
 	}
 }
 
-// quarantineRule returns the rule that cordons the node of each failure. A label that is not nil is also a label of
-// the quarantine.
+// quarantineRule returns the rule that cordons the node of each failure, and also adds the label when it is not nil.
 func quarantineRule(label *v1alpha1.QuarantineLabel) v1alpha1.PipelineRule {
 	rule := failedRule()
 	rule.Quarantine = &v1alpha1.QuarantineSection{Enabled: true, Cordon: &v1alpha1.Cordon{}, Label: label}
@@ -65,16 +62,14 @@ func quarantineRule(label *v1alpha1.QuarantineLabel) v1alpha1.PipelineRule {
 	return rule
 }
 
-// withRemediation adds to rule a remediation section that remediates each failure with the first step of its
-// recovery ladder.
+// withRemediation adds to rule a section that remediates each failure with the first step of its recovery ladder.
 func withRemediation(rule v1alpha1.PipelineRule) v1alpha1.PipelineRule {
 	rule.Remediation = &v1alpha1.RemediationSection{Enabled: true}
 
 	return rule
 }
 
-// remediationPolicy returns a PipelinePolicy that only remediates each failure with the first step of its recovery
-// ladder. It has another name than drainerPolicy, so a spec can add it to the policy of its container.
+// remediationPolicy returns a second PipelinePolicy, next to drainerPolicy, that only remediates each failure.
 func remediationPolicy() *v1alpha1.PipelinePolicy {
 	policy := drainerPolicy(withRemediation(failedRule()))
 	policy.Name = policyName + "-remediation"
@@ -101,8 +96,7 @@ func nodeLabelMatch(key, value string) v1alpha1.Match {
 	return v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindNode, Expression: expression}}}
 }
 
-// podPolicy returns a pod policy with the mode for the pods of the namespaces. With no namespace, it selects the pods
-// of all the namespaces.
+// podPolicy returns a pod policy with the mode for the pods of the namespaces, or of all the namespaces for none.
 func podPolicy(mode v1alpha1.DrainMode, namespaces ...string) v1alpha1.PodPolicy {
 	return v1alpha1.PodPolicy{Namespaces: namespaces, Mode: mode}
 }
@@ -148,8 +142,7 @@ func expectPodsRunning(ctx context.Context, namespace string, names ...string) {
 	}
 }
 
-// consistentlyPodsStay checks for the duration that each pod of each namespace exists with no deletion. It is
-// framework.ConsistentlyPodsExist for more than one namespace, and for a duration other than NeverTimeout.
+// consistentlyPodsStay checks for the duration that each pod of each namespace exists with no deletion.
 func consistentlyPodsStay(ctx context.Context, duration time.Duration, pods map[string][]string) {
 	GinkgoHelper()
 

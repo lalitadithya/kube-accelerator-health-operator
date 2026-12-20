@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -37,14 +38,13 @@ const (
 	runLabel = framework.TestLabelPrefix + "run"
 )
 
+// getOptions are the options of the reads of the specs.
 var getOptions = metav1.GetOptions{}
 
-// apiServiceGVK is the kind of an APIService. The scheme of the framework does not have the types of the aggregator,
-// so the specs read the APIService as unstructured.
+// apiServiceGVK is the kind of an APIService, which the specs read as unstructured: the scheme lacks its type.
 var apiServiceGVK = schema.GroupVersionKind{Group: "apiregistration.k8s.io", Version: "v1", Kind: "APIService"}
 
-// reportsGroupVersion returns the group and the version of the IncidentReports of the mode: the group of the
-// apiserver in the MongoDB mode, else the group of the CRDs.
+// reportsGroupVersion returns the group and the version of the IncidentReports of the mode.
 func reportsGroupVersion() schema.GroupVersion {
 	if f.IncidentsFromAPIServer {
 		return v1alpha1.APIGroupVersion
@@ -95,15 +95,13 @@ func (c *reportsClient) list(ctx context.Context, opts ...client.ListOption) (*v
 	return list, c.List(ctx, list, opts...)
 }
 
-// create creates report with the name of its hash, as the incident service does, and as kubectl create does. The
-// custom resource needs the name; the apiserver checks it. It returns the status code of the reply, and the created
-// report or the error.
+// create creates report, with a new UUID name when it has none, and returns the status code and the report or error.
 func (c *reportsClient) create(ctx context.Context, report *v1alpha1.IncidentReport) (int,
 	*v1alpha1.IncidentReport, error) {
-	GinkgoHelper()
-
 	named := report.DeepCopy()
-	Expect(named.SetHashName()).To(Succeed())
+	if named.Name == "" {
+		named.Name = string(uuid.NewUUID())
+	}
 
 	result := c.group.Post().Resource("incidentreports").Body(named).Do(ctx)
 
@@ -115,9 +113,7 @@ func (c *reportsClient) create(ctx context.Context, report *v1alpha1.IncidentRep
 	return code, created, result.Into(created)
 }
 
-// newReport returns a report of an XID error of a GPU, as a writer sends it. The reports stay after a run, so a run of
-// the suite must not send the body of an earlier run. The run is in a measurement, and in a label, so that a list can
-// select the reports of the run. The start time is the start of the run, to its second.
+// newReport returns a report of an XID error of a GPU for the run, with the run in a measurement and in a label.
 func newReport(run string, xid int, start time.Time) *v1alpha1.IncidentReport {
 	return &v1alpha1.IncidentReport{
 		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{runLabel: run}},
@@ -140,16 +136,6 @@ func newReport(run string, xid int, start time.Time) *v1alpha1.IncidentReport {
 			ValidationTests: []string{"dcgm-diag"},
 		},
 	}
-}
-
-// nameOf returns the name of report: the first characters of the hash of its spec.
-func nameOf(report *v1alpha1.IncidentReport) string {
-	GinkgoHelper()
-
-	named := report.DeepCopy()
-	Expect(named.SetHashName()).To(Succeed())
-
-	return named.Name
 }
 
 // apiServiceCondition returns the condition of the type of the APIService of the apiserver, or nil when it has none.
@@ -175,8 +161,7 @@ func apiServiceCondition(ctx context.Context, conditionType string) (map[string]
 	return nil, nil
 }
 
-// getRaw sends a GET of path to the kube-apiserver with the Accept header, and returns the body. A label selector that
-// is not empty selects the items of a list.
+// getRaw sends a GET of path to the kube-apiserver with the Accept header and the label selector, and returns the body.
 func getRaw(ctx context.Context, path, accept, labelSelector string) ([]byte, error) {
 	request := f.Clientset.Discovery().RESTClient().Get().AbsPath(path).SetHeader("Accept", accept)
 	if labelSelector != "" {
@@ -199,8 +184,7 @@ func table(ctx context.Context, path, labelSelector string) *metav1.Table {
 	return result
 }
 
-// impersonated returns the configuration of the framework, with the impersonation of the user. The kube-apiserver
-// adds the group system:authenticated to the user.
+// impersonated returns the configuration of the framework, with the impersonation of the user.
 func impersonated(user string) *rest.Config {
 	config := rest.CopyConfig(f.Config)
 	config.Impersonate = rest.ImpersonationConfig{UserName: user}

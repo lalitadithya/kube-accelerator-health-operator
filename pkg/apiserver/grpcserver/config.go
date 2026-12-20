@@ -1,6 +1,3 @@
-// Package grpcserver holds the gRPC server of the apiserver: its listener, its connections and its run loop. It does
-// for the gRPC API what k8s.io/apiserver/pkg/server does for the HTTP API. The run loop ports the run loop of the
-// deployment platform connector of NVSentinel.
 package grpcserver
 
 import (
@@ -17,8 +14,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
-// defaultStopTimeout is the longest wait for the requests in flight at shutdown, so that one client that does not
-// respond cannot block the shutdown. The termination grace period of the pod must be longer.
+// defaultStopTimeout is the longest wait for the requests in flight at the shutdown.
 // NVSentinel: platform-connectors/pkg/central/role.go: stopTimeout
 const defaultStopTimeout = 20 * time.Second
 
@@ -31,8 +27,7 @@ type Config struct {
 	// StopTimeout is the longest wait for the requests in flight at shutdown.
 	StopTimeout time.Duration
 
-	// UnaryInterceptors run in order before the handler of each unary request, for example the authentication of the
-	// caller. The metrics and the log of the calls run before them.
+	// UnaryInterceptors run in order before the handler of each request, after the metrics and the log of the calls.
 	UnaryInterceptors []grpc.UnaryServerInterceptor
 
 	// TracerProvider starts the span of each call, before the interceptors. Nil starts no span.
@@ -48,8 +43,7 @@ type SecureServingInfo struct {
 	// ServerOptions secure and tune the connections: the transport credentials, the keepalive and the buffer sizes.
 	ServerOptions []grpc.ServerOption
 
-	// Background holds the tasks that run until the shutdown starts. The shutdown cancels their context. A task that
-	// returns an error stops the server. The certificate watcher is such a task.
+	// Background holds the tasks that run until the shutdown starts; a task that returns an error stops the server.
 	Background []func(ctx context.Context) error
 }
 
@@ -60,13 +54,14 @@ func NewConfig() *Config {
 	}
 }
 
+// completedConfig holds the Config after Complete.
 type completedConfig struct {
 	*Config
 }
 
 // CompletedConfig is the Config after Complete.
 type CompletedConfig struct {
-	// Only this package can create the private pointer, so a CompletedConfig comes from Complete.
+	// completedConfig is private, so that a CompletedConfig comes only from Complete.
 	*completedConfig
 }
 
@@ -87,16 +82,11 @@ func (c completedConfig) New() (*Server, error) {
 
 	RegisterMetrics()
 
-	// The metrics and the log of the calls are first. Thus they also count and log a call that an interceptor refuses,
-	// with its gRPC code.
 	interceptors := append([]grpc.UnaryServerInterceptor{serverMetrics.UnaryServerInterceptor(), logCalls},
 		c.UnaryInterceptors...)
 	options := append(slices.Clone(c.SecureServing.ServerOptions), grpc.ChainUnaryInterceptor(interceptors...),
 		grpc.StatsHandler(connectionStats{}))
 
-	// gRPC calls a stats handler before the interceptors, so the span of a call also covers a refusal, with its gRPC
-	// code. The endpoint is public: the span of a call starts a new trace, and the context that a caller sends is only
-	// a link. Thus a caller cannot choose the trace, or make the apiserver record it.
 	if c.TracerProvider != nil {
 		options = append(options, grpc.StatsHandler(otelgrpc.NewServerHandler(
 			otelgrpc.WithTracerProvider(c.TracerProvider), otelgrpc.WithPropagators(tracing.Propagator()),

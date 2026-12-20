@@ -17,11 +17,13 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
+// TestTestEnv runs the specs of the test environment.
 func TestTestEnv(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Test Environment Suite")
 }
 
+// env is the API server of the specs.
 var env *testenv.Environment
 
 var _ = BeforeSuite(func() {

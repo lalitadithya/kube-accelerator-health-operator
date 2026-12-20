@@ -33,19 +33,8 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: |-
-          RemediationRequest is one remediation attempt on an entity, with one
-          recovery action. The remediation stage creates it, and the Incident of the
-          entity owns it. A remediation plugin that supports the action accepts the
-          request, does the action, and reports the result in the conditions Accepted
-          and Succeeded. More than one plugin can run in a cluster, but only one
-          accepts a request. The plugin owns the status. Nobody can change the spec.
-
-          It replaces the maintenance resources of fault-remediation of NVSentinel,
-          such as the RebootNode of janitor. The core fills it from the Incident and
-          the PipelinePolicies, with no template. With tracing, the annotation
-          accelerator-health.node.x-k8s.io/traceparent holds the trace context of the
-          pass that created the request (see TraceparentAnnotation).
+        description: RemediationRequest is one remediation attempt on an entity, with
+          one recovery action.
         properties:
           apiVersion:
             description: |-
@@ -68,19 +57,16 @@ spec:
             description: Spec is the remediation that the core asks for.
             properties:
               impactSelector:
-                description: |-
-                  ImpactSelector selects the entity to remediate: a node, or a device of
-                  the node. The core does not remediate node groups yet.
+                description: 'ImpactSelector selects the entity to remediate: a node,
+                  or a device of the node.'
                 properties:
                   kind:
-                    description: |-
-                      Kind is the kind of the entity: a device kind such as GPU, Node, or
-                      NodeGroup.
+                    description: 'Kind is the kind of the entity: a device kind such
+                      as GPU, Node, or NodeGroup.'
                     type: string
                   match:
-                    description: |-
-                      Match identifies the entity of its kind. It is the ID of a device, the
-                      name of a node, or the label of a node group, such as `rack=rack-10`.
+                    description: 'Match identifies the entity: the ID of a device,
+                      the name of a node, or the label of a node group.'
                     type: string
                 required:
                 - kind
@@ -88,15 +74,13 @@ spec:
               parameters:
                 additionalProperties:
                   type: string
-                description: |-
-                  Parameters are the parameters of the remediation section of the rule
-                  that decided the remediation. They go to the plugin with no change.
+                description: Parameters are the parameters of the remediation section
+                  of the rule that decided the remediation.
                 maxProperties: 32
                 type: object
               recoveryAction:
-                description: |-
-                  RecoveryAction is the action to do on the entity: a step of the
-                  recovery ladder of the Incident, such as REBOOT.
+                description: 'RecoveryAction is the action to do on the entity: a
+                  step of the recovery ladder of the Incident, such as REBOOT.'
                 maxLength: 64
                 minLength: 1
                 type: string
@@ -112,9 +96,7 @@ spec:
               reports.
             properties:
               conditions:
-                description: |-
-                  Conditions are Accepted and Succeeded. When the plugin refuses the
-                  request, or the action fails, the remediation of the entity ends.
+                description: Conditions are Accepted and Succeeded.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

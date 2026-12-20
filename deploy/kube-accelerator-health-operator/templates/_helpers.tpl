@@ -17,115 +17,41 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
 {{/*
-Labels of the quarantine objects.
+Labels of the controller-manager objects.
 */}}
-{{- define "kube-accelerator-health-operator.quarantine.labels" -}}
+{{- define "kube-accelerator-health-operator.controllerManager.labels" -}}
 {{ include "kube-accelerator-health-operator.labels" . }}
-app.kubernetes.io/component: quarantine
+app.kubernetes.io/component: controller-manager
 {{- end }}
 
 {{/*
-Selector labels of the quarantine objects.
+Selector labels of the controller-manager objects.
 */}}
-{{- define "kube-accelerator-health-operator.quarantine.selectorLabels" -}}
+{{- define "kube-accelerator-health-operator.controllerManager.selectorLabels" -}}
 {{ include "kube-accelerator-health-operator.selectorLabels" . }}
-app.kubernetes.io/component: quarantine
+app.kubernetes.io/component: controller-manager
 {{- end }}
 
 {{/*
-Labels of the drainer objects.
+The names of the controllers of the controller-manager. The ServiceAccount of a controller is <name>-controller.
 */}}
-{{- define "kube-accelerator-health-operator.drainer.labels" -}}
-{{ include "kube-accelerator-health-operator.labels" . }}
-app.kubernetes.io/component: drainer
+{{- define "kube-accelerator-health-operator.controllers" -}}
+quarantine drainer remediation revalidation lifecycle ttl nodeconditions
 {{- end }}
 
 {{/*
-Selector labels of the drainer objects.
+The update mode of the VerticalPodAutoscaler: InPlaceOrRecreate, or Recreate when the CRD of the cluster lacks it.
 */}}
-{{- define "kube-accelerator-health-operator.drainer.selectorLabels" -}}
-{{ include "kube-accelerator-health-operator.selectorLabels" . }}
-app.kubernetes.io/component: drainer
-{{- end }}
-
-{{/*
-Labels of the remediation objects.
-*/}}
-{{- define "kube-accelerator-health-operator.remediation.labels" -}}
-{{ include "kube-accelerator-health-operator.labels" . }}
-app.kubernetes.io/component: remediation
-{{- end }}
-
-{{/*
-Selector labels of the remediation objects.
-*/}}
-{{- define "kube-accelerator-health-operator.remediation.selectorLabels" -}}
-{{ include "kube-accelerator-health-operator.selectorLabels" . }}
-app.kubernetes.io/component: remediation
-{{- end }}
-
-{{/*
-Labels of the revalidation objects.
-*/}}
-{{- define "kube-accelerator-health-operator.revalidation.labels" -}}
-{{ include "kube-accelerator-health-operator.labels" . }}
-app.kubernetes.io/component: revalidation
-{{- end }}
-
-{{/*
-Selector labels of the revalidation objects.
-*/}}
-{{- define "kube-accelerator-health-operator.revalidation.selectorLabels" -}}
-{{ include "kube-accelerator-health-operator.selectorLabels" . }}
-app.kubernetes.io/component: revalidation
-{{- end }}
-
-{{/*
-Labels of the lifecycle objects.
-*/}}
-{{- define "kube-accelerator-health-operator.lifecycle.labels" -}}
-{{ include "kube-accelerator-health-operator.labels" . }}
-app.kubernetes.io/component: lifecycle
-{{- end }}
-
-{{/*
-Selector labels of the lifecycle objects.
-*/}}
-{{- define "kube-accelerator-health-operator.lifecycle.selectorLabels" -}}
-{{ include "kube-accelerator-health-operator.selectorLabels" . }}
-app.kubernetes.io/component: lifecycle
-{{- end }}
-
-{{/*
-Labels of the TTL controller objects.
-*/}}
-{{- define "kube-accelerator-health-operator.ttl.labels" -}}
-{{ include "kube-accelerator-health-operator.labels" . }}
-app.kubernetes.io/component: ttl
-{{- end }}
-
-{{/*
-Selector labels of the TTL controller objects.
-*/}}
-{{- define "kube-accelerator-health-operator.ttl.selectorLabels" -}}
-{{ include "kube-accelerator-health-operator.selectorLabels" . }}
-app.kubernetes.io/component: ttl
-{{- end }}
-
-{{/*
-Labels of the node condition controller objects.
-*/}}
-{{- define "kube-accelerator-health-operator.nodeConditions.labels" -}}
-{{ include "kube-accelerator-health-operator.labels" . }}
-app.kubernetes.io/component: nodeconditions
-{{- end }}
-
-{{/*
-Selector labels of the node condition controller objects.
-*/}}
-{{- define "kube-accelerator-health-operator.nodeConditions.selectorLabels" -}}
-{{ include "kube-accelerator-health-operator.selectorLabels" . }}
-app.kubernetes.io/component: nodeconditions
+{{- define "kube-accelerator-health-operator.vpaUpdateMode" -}}
+{{- $mode := "InPlaceOrRecreate" -}}
+{{- $crd := lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "verticalpodautoscalers.autoscaling.k8s.io" -}}
+{{- range (dig "spec" "versions" list $crd) -}}
+{{- $modes := dig "schema" "openAPIV3Schema" "properties" "spec" "properties" "updatePolicy" "properties" "updateMode" "enum" list . -}}
+{{- if and (eq .name "v1") $modes (not (has "InPlaceOrRecreate" $modes)) -}}
+{{- $mode = "Recreate" -}}
+{{- end -}}
+{{- end -}}
+{{- $mode -}}
 {{- end }}
 
 {{/*
@@ -161,8 +87,7 @@ app.kubernetes.io/component: apiserver
 {{- end }}
 
 {{/*
-"true" in the MongoDB mode: the apiserver serves the Incidents and the
-IncidentReports from MongoDB, and the controllers use them there. Else "".
+"true" in the MongoDB mode, where the apiserver serves the Incidents and the IncidentReports. Else "".
 */}}
 {{- define "kube-accelerator-health-operator.mongoDB" -}}
 {{- if .Values.apiserver.mongodb.enabled }}
@@ -171,8 +96,7 @@ IncidentReports from MongoDB, and the controllers use them there. Else "".
 {{- end }}
 
 {{/*
-The API group of the IncidentReports: the group of the apiserver in the
-MongoDB mode, else the group of the CRDs.
+The API group of the IncidentReports: the group of the apiserver in the MongoDB mode, else the group of the CRDs.
 */}}
 {{- define "kube-accelerator-health-operator.reportsGroup" -}}
 {{- if include "kube-accelerator-health-operator.mongoDB" . -}}
@@ -183,9 +107,7 @@ accelerator-health.node.x-k8s.io
 {{- end }}
 
 {{/*
-The API groups of the Incidents in the rules of the apiserver and of the
-controllers: the group of the CRD, and the group of the apiserver when it
-serves them.
+The API groups of the Incidents in the RBAC rules: the group of the CRD, and in the MongoDB mode the group of the apiserver.
 */}}
 {{- define "kube-accelerator-health-operator.incidentGroups" -}}
 - accelerator-health.node.x-k8s.io
@@ -195,8 +117,7 @@ serves them.
 {{- end }}
 
 {{/*
-The path of the tracing configuration in the pods of the apiserver and of the
-controllers, from the ConfigMap tracing.
+The path of the tracing configuration in the pods, from the ConfigMap tracing.
 */}}
 {{- define "kube-accelerator-health-operator.tracingFile" -}}
 /etc/accelerator-health/tracing/tracing.yaml

@@ -11,7 +11,6 @@ import (
 
 var _ = Describe("The revalidation controller", func() {
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestCreatedWhenEventDrained
-	// fault-quarantine reads a change stream, and the lifecycle-manager runs the request.
 	It("revalidates a node as the Incident and its ValidationRequest change", func(ctx SpecContext) {
 		policies := loadTests(ctx, testsRule("failed-nodes", incidentMatch("incident.type == 'NodeFailed'"), dcgmDiag))
 		name := uniqueName("node")
@@ -33,7 +32,6 @@ var _ = Describe("The revalidation controller", func() {
 			g.Expect(revalidatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress))
 		}).Should(Succeed())
 
-		// Only the ValidationRequest changes: its watch queues the Incident that controls it.
 		setValidationPhase(ctx, stage.RequestName(name), v1alpha1.ValidationPhaseSucceeded)
 
 		Eventually(ctx, func(g Gomega) {

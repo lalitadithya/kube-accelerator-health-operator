@@ -17,9 +17,12 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 )
 
-// The load of the benchmark: the writers, as the stages that write the status of Incidents, and the time of the load.
+// The load of the benchmark.
 const (
-	benchmarkWriters  = 16
+	// benchmarkWriters is the number of the writers, as the stages that write the status of Incidents.
+	benchmarkWriters = 16
+
+	// benchmarkDuration is the time of the load.
 	benchmarkDuration = 5 * time.Second
 )
 
@@ -27,10 +30,8 @@ const (
 var statusFields = []byte(`{"f:status":{"f:conditions":{"k:{\"type\":\"Quarantined\"}":{".":{},"f:status":{},` +
 	`"f:reason":{},"f:message":{},"f:lastTransitionTime":{}}}}}`)
 
+// Each writer applies the status of its own object again and again: the counter of the resource limits the throughput.
 var _ = Describe("The MongoDB driver under a load of status writes", Label("benchmark"), func() {
-	// Each writer applies the status of its own object again and again, with its field manager, through the store.
-	// Each apply is a read, the update of the status and of managedFields, and a compare-and-swap. Each write takes
-	// the counter of the resource, so the counter limits the throughput.
 	DescribeTable("measures the writes per second and their latency",
 		func(ctx SpecContext, stores int) {
 			database := server.NewDatabase()
@@ -86,8 +87,7 @@ var _ = Describe("The MongoDB driver under a load of status writes", Label("benc
 	)
 })
 
-// applyStatus writes a new status condition of the Pod with the field manager, as a stage applies the status of its
-// Incident.
+// applyStatus writes a new status condition of the Pod with the field manager, as a stage applies its status.
 func applyStatus(ctx context.Context, s *mvcc.Store, name, manager string, n int) {
 	GinkgoHelper()
 

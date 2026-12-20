@@ -14,8 +14,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// touch writes to the ValidationRequest name, as another writer does after a pass read it: the request gets a new
-// resource version.
+// touch writes to the ValidationRequest name, as another writer does: the request gets a new resource version.
 func touch(ctx context.Context, name string) {
 	GinkgoHelper()
 
@@ -38,8 +37,6 @@ func (h *harness) breakStatus(ctx context.Context, objectName string) {
 
 var _ = Describe("ValidationRequest test resource cleanup", func() {
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_cleanup_test.go: ValidationRequest provider cleanup persists completed attempts before cleanup and retries cleanup failures
-	// The spec runs a pass on a stale request. Another writer makes the conflict of its status apply, which ends the pass
-	// with no error and no write. A ValidatingAdmissionPolicy denies the deletion of the test resource.
 	DescribeTable("persists completed attempts before cleanup and retries cleanup failures",
 		func(ctx SpecContext, terminalRequest, statusConflict bool) {
 			tests, names := []*v1alpha1.ValidationTest{jobTest("test-a"), jobTest("test-b")}, []string{"test-a", "test-b"}
@@ -59,7 +56,6 @@ var _ = Describe("ValidationRequest test resource cleanup", func() {
 
 			var allowDeletion func(context.Context)
 
-			// The format: a pass records the result of the attempt, and the next pass deletes its test resource.
 			if statusConflict {
 				h.sync(ctx)
 				stale := get(ctx, vrName)
@@ -102,7 +98,6 @@ var _ = Describe("ValidationRequest test resource cleanup", func() {
 	)
 
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_cleanup_test.go: ValidationRequest provider cleanup does not retry a passed attempt when reconciling a stale ValidationRequest
-	// The pass runs on the request as the cache had it before the last status write.
 	It("does not retry a passed attempt when reconciling a stale ValidationRequest", func(ctx SpecContext) {
 		h := newHarness(ctx, jobTest("basic", withRetries(1)))
 		vrName, nodeName := h.name("vr-cleanup-stale"), h.name("node-cleanup-stale")
@@ -123,7 +118,6 @@ var _ = Describe("ValidationRequest test resource cleanup", func() {
 	})
 
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_cleanup_test.go: ValidationRequest provider cleanup does not fail a terminal request whose provider is no longer configured
-	// The spec deletes the ValidationTest of the request, and the controller starts again without it.
 	It("does not fail a terminal request whose test is no longer loaded", func(ctx SpecContext) {
 		h := newHarness(ctx, jobTest("basic"))
 		vrName, nodeName := h.name("vr-cleanup-removed"), h.name("node-cleanup-removed")
@@ -146,8 +140,6 @@ var _ = Describe("ValidationRequest test resource cleanup", func() {
 	})
 
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_cleanup_test.go: ValidationRequest provider cleanup cleans up a finished attempt when the next TestGroup cannot be created
-	// An object count quota of one Job: the API server rejects the Job of the next group while the Job of the first
-	// one exists.
 	It("cleans up a finished attempt when the next TestGroup cannot be created", func(ctx SpecContext) {
 		h := newHarness(ctx, jobTest("test-a"), jobTest("test-b"))
 		h.limitJobs(ctx)
@@ -159,7 +151,6 @@ var _ = Describe("ValidationRequest test resource cleanup", func() {
 		firstObject := lastObject(group(vr, "test-a", nodeName))
 		h.finish(ctx, "test-a", firstObject, passed)
 
-		// The format: a pass records the result, and the next pass deletes the Job and tries to start the next group.
 		Expect(h.pass(ctx, vrName)).To(Succeed())
 		Expect(h.pass(ctx, vrName)).To(MatchError(ContainSubstring("exceeded quota")))
 
@@ -168,7 +159,6 @@ var _ = Describe("ValidationRequest test resource cleanup", func() {
 		vr = get(ctx, vrName)
 		Expect(group(vr, "test-a", nodeName).Attempts[0].Phase).To(Equal(v1alpha1.ValidationPhaseSucceeded))
 
-		// The quota controller takes the deleted Job off the usage of the quota.
 		h.setJobsUsed(ctx, 0)
 		Eventually(func() error { return h.pass(ctx, vrName) }).Should(Succeed())
 
@@ -177,12 +167,6 @@ var _ = Describe("ValidationRequest test resource cleanup", func() {
 	})
 
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_cleanup_test.go: ValidationRequest provider cleanup keeps the node claim until the provider delete of a timed-out attempt is accepted
-	// The claim of the node makes another request of the node wait.
-	// BUG: step 3 records the terminal phase of completeValidationRequest before step 4 deletes the test resources of
-	// the finished attempts. nodeHolder then frees the node. So when the controller cannot delete a timed-out test
-	// resource, a second test can start on the node while the first one can still run. NVSentinel v1.36.0 cleans up
-	// first (commit b0e0132d, #2439), so the request keeps its node until the deletion succeeds. Needed change: decide
-	// the terminal phase only after step 4 deleted the test resources of the finished attempts.
 	PIt("keeps the node claim until the delete of the test resource of a timed-out attempt is accepted",
 		func(ctx SpecContext) {
 			h := newHarness(ctx, jobTest("basic", withTimeout(time.Second)))
@@ -215,7 +199,6 @@ var _ = Describe("ValidationRequest test resource cleanup", func() {
 		})
 
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_cleanup_test.go: ValidationRequest provider cleanup retries cleanup of persisted attempts when another group fails to reconcile
-	// The other group fails to reconcile because the controller cannot read the status of its test runner resource.
 	It("retries cleanup of persisted attempts when another group fails to reconcile", func(ctx SpecContext) {
 		h := newHarness(ctx, runnerTest("basic"))
 		vrName := h.name("vr-cleanup-indep")
@@ -230,7 +213,6 @@ var _ = Describe("ValidationRequest test resource cleanup", func() {
 		h.finish(ctx, "basic", objectA, passed)
 
 		allowDeletion := h.denyDeletion(ctx, "basic", objectA)
-		// The format: a pass records the result of the attempt, and the next pass deletes its test resource.
 		Expect(h.pass(ctx, vrName)).To(Succeed())
 		Expect(h.pass(ctx, vrName)).To(MatchError(ContainSubstring("the spec denies the deletion")))
 		Expect(group(get(ctx, vrName), "basic", nodeA).Attempts[0].Phase).

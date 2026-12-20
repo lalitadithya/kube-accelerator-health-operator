@@ -20,9 +20,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
-// TestControllerManager runs the binary of the controller-manager against envtest, as the Deployments of the chart
-// run it. Each replica of a spec is a process of its own: controller-runtime refuses two controllers with the same
-// name in one process.
+// TestControllerManager runs the specs of the binary of the controller-manager against envtest, as the chart runs it.
 func TestControllerManager(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Controller Manager Suite")
@@ -30,23 +28,27 @@ func TestControllerManager(t *testing.T) {
 
 // The package of the binary, and the namespace of the leases.
 const (
+	// controllerManagerPackage is the package of the binary.
 	controllerManagerPackage = "github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager"
-	leaseNamespace           = "default"
+	// leaseNamespace is the namespace of the leases.
+	leaseNamespace = "default"
 )
 
 // The version data that the suite gives to the binary with linker flags, as the Dockerfile does.
 const (
+	// versionPackage is the package of the version of the product.
 	versionPackage = "github.com/lalitadithya/kube-accelerator-health-operator/pkg/version"
-	testVersion    = "v0.0.1-test"
-	testCommit     = "0123456789abcdef"
+	// testVersion is the version of the binary.
+	testVersion = "v0.0.1-test"
+	// testCommit is the commit of the binary.
+	testCommit = "0123456789abcdef"
 )
 
 var (
 	// env is the API server of the replicas.
 	env *testenv.Environment
 
-	// binary is the controller-manager that the suite builds. kubeconfig is the kubeconfig of its user, who is in the
-	// group system:masters.
+	// binary is the built controller-manager, and kubeconfig is the kubeconfig of its user in system:masters.
 	binary, kubeconfig string
 )
 
@@ -69,7 +71,6 @@ var _ = BeforeSuite(func() {
 	kubeconfig = filepath.Join(GinkgoT().TempDir(), "kubeconfig")
 	Expect(os.WriteFile(kubeconfig, config, 0o600)).To(Succeed())
 
-	// The linker flags of the Dockerfile give the version data to the binary.
 	binary, err = gexec.Build(controllerManagerPackage, "-ldflags", "-X "+versionPackage+".version="+testVersion+
 		" -X k8s.io/component-base/version.gitCommit="+testCommit)
 	Expect(err).NotTo(HaveOccurred())
@@ -78,19 +79,28 @@ var _ = BeforeSuite(func() {
 
 // replica is a process of the controller-manager, with the ports of its metrics and of its health checks.
 type replica struct {
-	session     *gexec.Session
+	// session is the process of the replica.
+	session *gexec.Session
+	// metricsPort is the port of the metrics endpoint.
 	metricsPort int
-	healthPort  int
+	// healthPort is the port of the health checks.
+	healthPort int
 }
 
-// startReplica runs the controller-manager with the flags args, and waits until it is ready. The replica serves its
-// metrics and its health checks on free ports of the loopback address. The metrics are plain HTTP, unless args turn
-// the secure metrics on. The process stops at the end of the spec.
+// startReplica starts a replica with args, plain metrics and the suite credentials, and waits until it is ready.
 func startReplica(args ...string) *replica {
 	GinkgoHelper()
 
+	return startReplicaAs(kubeconfig, args...)
+}
+
+// startReplicaAs runs the controller-manager as startReplica does, with the credentials of the kubeconfig file config.
+func startReplicaAs(config string, args ...string) *replica {
+	GinkgoHelper()
+
 	r := &replica{metricsPort: freePort(), healthPort: freePort()}
-	flags := append([]string{"--kubeconfig=" + kubeconfig, "--metrics-secure=false",
+	flags := append([]string{"--kubeconfig=" + config, "--metrics-secure=false",
+		"--use-service-account-credentials=false",
 		fmt.Sprintf("--metrics-bind-address=127.0.0.1:%d", r.metricsPort),
 		fmt.Sprintf("--health-probe-bind-address=127.0.0.1:%d", r.healthPort)}, args...)
 
@@ -108,8 +118,7 @@ func startReplica(args ...string) *replica {
 	return r
 }
 
-// stop sends SIGTERM to the replica, as the kubelet does at the end of a pod. Then it waits until the process ends
-// with the exit code 0.
+// stop sends SIGTERM to the replica, as the kubelet does, and waits until the process ends with the exit code 0.
 func (r *replica) stop() {
 	GinkgoHelper()
 
@@ -132,8 +141,7 @@ func (r *replica) ready() error {
 	return nil
 }
 
-// metric returns the sum of the samples of the metric name whose labels include label, such as
-// controller="incident-ttl". It returns -1 when the replica has no such sample.
+// metric returns the sum of the samples of the metric name with label, or -1 when the replica has no such sample.
 func (r *replica) metric(name, label string) (float64, error) {
 	resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/metrics", r.metricsPort))
 	if err != nil {

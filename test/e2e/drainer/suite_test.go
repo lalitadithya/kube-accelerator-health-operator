@@ -1,7 +1,5 @@
 //go:build e2e
 
-// Package drainer holds the end-to-end tests of the drain stage. They port the end-to-end tests of node-drainer of
-// NVSentinel.
 package drainer
 
 import (
@@ -16,6 +14,7 @@ import (
 // f is the framework of the specs. BeforeSuite connects it to the cluster.
 var f *framework.Framework
 
+// TestDrainer runs the specs of the drainer suite.
 func TestDrainer(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Drainer end-to-end suite")

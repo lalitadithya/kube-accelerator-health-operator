@@ -12,14 +12,7 @@ import (
 	"k8s.io/client-go/tools/cache"
 )
 
-// WithWatchCache returns a generic.StorageDecorator that serves the storage of decorator through the watch cache of
-// k8s.io/apiserver, as for etcd3. The decorator must give a Store of this package. The cache lists the
-// store, and then watches it from the revision of the list. The store serves the writes, the consistent reads and the
-// lists that the cache cannot serve. The destroy function stops the delegator, the cacher, then the store.
-//
-// The cache serves the streamed lists and the consistent reads only when the feature checker of k8s.io/apiserver
-// reports RequestWatchProgress. With no etcd in the process, the checker reports false: the apiserver changes the
-// checker for its stores before it builds the caches.
+// WithWatchCache returns a generic.StorageDecorator that serves the Store of decorator through the watch cache.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/registry/generic/registry/storage_factory.go: StorageWithCacher
 func WithWatchCache(decorator generic.StorageDecorator) generic.StorageDecorator {
 	return func(config *storagebackend.ConfigForResource, resourcePrefix string,
@@ -47,7 +40,6 @@ func WithWatchCache(decorator generic.StorageDecorator) generic.StorageDecorator
 			Codec:               config.Codec,
 		})
 		if err != nil {
-			// Unlike etcd3, the decorator closes the store that it cannot use.
 			destroy()
 
 			return nil, func() {}, err

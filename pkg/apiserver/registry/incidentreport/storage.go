@@ -1,6 +1,3 @@
-// Package incidentreport serves the IncidentReports as the resource incidentreports of the API of the apiserver:
-// create, get, list, and the table that kubectl prints. The generic registry of k8s.io/apiserver keeps them over a
-// storage.Interface, which the RESTOptions select.
 package incidentreport
 
 import (
@@ -12,6 +9,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/apiserver/pkg/registry/generic"
 	genericregistry "k8s.io/apiserver/pkg/registry/generic/registry"
 	"k8s.io/apiserver/pkg/registry/rest"
@@ -25,10 +23,7 @@ import (
 // Resource is the group and the resource of the IncidentReports.
 var Resource = internalversion.IncidentReportsResource
 
-// REST is the storage of the resource incidentreports. A report does not change after its create, so the resource has
-// no update, no patch and no delete. It serves no watch either, and its storage needs none. Discovery thus lists the
-// verbs create, get and list: the API server derives the verbs from the interfaces of REST. The resource is
-// cluster-scoped, as an Incident is.
+// REST is the storage of the resource incidentreports: a cluster-scoped resource with the verbs create, get and list.
 // metrics-server: pkg/api/node.go: nodeMetrics
 type REST struct {
 	// store is the generic registry of the reports. REST serves only some of its verbs.
@@ -51,8 +46,7 @@ var (
 	_ rest.TableConvertor       = &REST{}
 )
 
-// NewREST returns the storage of the reports. optsGetter gives the storage.Interface of the reports. The typer gives
-// the kind of a report in the errors of a create.
+// NewREST returns the storage of the reports, with the storage.Interface of optsGetter and the clock c.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/registry/wardle/flunder/etcd.go: NewREST
 func NewREST(typer runtime.ObjectTyper, optsGetter generic.RESTOptionsGetter, c clock.PassiveClock) (*REST, error) {
 	r := &REST{clock: c}
@@ -105,18 +99,12 @@ func (r *REST) GetSingularName() string {
 	return "incidentreport"
 }
 
-// ShortNames implements rest.ShortNamesProvider. No built-in resource of
-// Kubernetes 1.37 and no CRD of this repository has the short name ir.
+// ShortNames implements rest.ShortNamesProvider: the short name ir.
 func (r *REST) ShortNames() []string {
 	return []string{"ir"}
 }
 
-// Create adds a report, and returns the stored report. The apiserver sets the name of the report to the hash of its
-// spec. A request with no name gets the name, and a request with another name is Invalid.
-//
-// A report with the name of a stored report writes nothing. When the stored report has the same full hash, the new
-// report is a heartbeat, and the error is AlreadyExists. When the full hashes differ, the names collide, and the error
-// is Conflict. With the option dryRun, Create checks the report, but it writes nothing.
+// Create stores a new report, and gives a new UUID name to a report with no name.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/registry/generic/registry/store.go: Store.create
 func (r *REST) Create(ctx context.Context, obj runtime.Object, createValidation rest.ValidateObjectFunc,
 	options *metav1.CreateOptions) (runtime.Object, error) {
@@ -125,60 +113,11 @@ func (r *REST) Create(ctx context.Context, obj runtime.Object, createValidation 
 		return nil, apierrors.NewBadRequest(fmt.Sprintf("not an IncidentReport: %T", obj))
 	}
 
-	// The name comes before the registry, so that the registry does not generate a name from a generateName.
-	if err := setName(report); err != nil {
-		return nil, err
+	if report.Name == "" {
+		report.Name = string(uuid.NewUUID())
 	}
 
-	created, err := r.store.Create(ctx, report, createValidation, options)
-	if apierrors.IsAlreadyExists(err) {
-		return nil, r.existsError(ctx, report, err)
-	}
-
-	if err != nil {
-		return nil, err
-	}
-
-	return created, nil
-}
-
-// existsError returns the error of a create of report when a stored report has its name. The same full hash means
-// that report is a heartbeat of the stored report: the error stays AlreadyExists. Another full hash means that the
-// names of two reports collide: the error is Conflict, and the store keeps the stored report. The name never gets
-// longer, because then the name of a report would depend on the order of the writes.
-func (r *REST) existsError(ctx context.Context, report *v1alpha1.IncidentReport, alreadyExists error) error {
-	obj, err := r.store.Get(ctx, report.Name, &metav1.GetOptions{})
-	if err != nil {
-		return alreadyExists
-	}
-
-	stored, ok := obj.(*v1alpha1.IncidentReport)
-	if !ok {
-		return alreadyExists
-	}
-
-	storedHash, hash := stored.Annotations[v1alpha1.HashAnnotation], report.Annotations[v1alpha1.HashAnnotation]
-	if storedHash == hash {
-		return alreadyExists
-	}
-
-	return apierrors.NewConflict(Resource, report.Name, fmt.Errorf(
-		"the name collides with the name of a stored report: the stored report has the hash %s, and this report "+
-			"has the hash %s", storedHash, hash))
-}
-
-// setName sets the annotation of the hash of the spec of report, and its
-// name, when the report has none. It replaces the annotation of the request.
-// The validation of the strategy compares a name that the request sets with
-// the hash, such as the name that the incident service sets.
-func setName(report *v1alpha1.IncidentReport) error {
-	// Only a measurement that is not JSON makes the hash fail. The decoder of
-	// the server refuses such a value, so only a caller in Go can send one.
-	if err := report.SetHashName(); err != nil {
-		return apierrors.NewBadRequest(fmt.Sprintf("failed to hash the spec of the report: %v", err))
-	}
-
-	return nil
+	return r.store.Create(ctx, report, createValidation, options)
 }
 
 // Get implements rest.Getter.
@@ -191,8 +130,7 @@ func (r *REST) NewList() runtime.Object {
 	return r.store.NewList()
 }
 
-// List implements rest.Lister. A list has pages with a limit and a continue token: each page reads the revision of
-// the first page, on any replica, while the storage keeps the state of that revision.
+// List implements rest.Lister, with pages of a limit and a continue token.
 func (r *REST) List(ctx context.Context, opts *metainternalversion.ListOptions) (runtime.Object, error) {
 	return r.store.List(ctx, opts)
 }

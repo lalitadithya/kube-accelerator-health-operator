@@ -20,8 +20,7 @@ func uniqueName(prefix string) string {
 	return prefix + "-" + utilrand.String(6)
 }
 
-// createIncident creates the Incident of the node named name, the owner of its requests. It deletes the Incident and
-// its request after the spec, because envtest runs no garbage collector.
+// createIncident creates the Incident named name, and deletes it and its request after the spec.
 func createIncident(ctx context.Context, name string) *v1alpha1.Incident {
 	incident := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name}}
 	Expect(env.Client.Create(ctx, incident)).To(Succeed())
@@ -55,8 +54,7 @@ func nodeSelector(node string) v1alpha1.EntitySelector {
 	return v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node}
 }
 
-// createRequest creates the RemediationRequest named name for node, controlled by owner when it is not nil, and
-// deletes it after the spec.
+// createRequest creates the RemediationRequest named name for node, which owner controls when it is not nil.
 func createRequest(ctx context.Context, name, node string, owner *v1alpha1.Incident) *v1alpha1.RemediationRequest {
 	request := &v1alpha1.RemediationRequest{
 		ObjectMeta: metav1.ObjectMeta{Name: name},

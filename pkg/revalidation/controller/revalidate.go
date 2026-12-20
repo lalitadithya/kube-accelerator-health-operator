@@ -1,10 +1,5 @@
 package controller
 
-// This file is the business logic of steps 2 and 4 after the failures are resolved: it validates the node, the
-// Revalidate step of the design document. The revalidation section keeps the tests, in place of the validation
-// annotation of the Node. The section and the condition Revalidated record the ValidationRequest and its outcome. Then
-// the quarantine stage, not the lifecycle stage, lifts the quarantine (see release.go of the quarantine controller).
-
 import (
 	"context"
 	"fmt"
@@ -19,19 +14,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// decideRevalidation is step 2. Step 1 lets it decide only after the resolution of the failures, when the
-// remediation is done for the generation. A revalidation that ended keeps its condition, which gets the new
-// generation: the stages run only the first step of the recovery ladder yet. A revalidation in progress follows its
-// ValidationRequest (see decideRequest).
-//
-// Else the rule that decides on all the failures of the spec gives the policy. When no rule with a revalidation
-// section matches, or the rule turns the revalidation off, the stage writes nothing: the node is not released. With a
-// rule that turns it on, the condition Remediated decides:
-//   - Succeeded: the node gets the tests of the rule, in one ValidationRequest that the next pass creates. A rule that
-//     names no test passes the node at once: Succeeded, with no request.
-//   - Skipped: Skipped. A validation follows only a remediation that succeeded.
-//   - Failed: Failed. The node gets no validation, and the quarantine holds it.
-//
+// decideRevalidation is step 2: it keeps an ended revalidation, follows a request, or decides with the rule.
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.triggerValidationOnUnquarantine
 // NVSentinel: fault-quarantine/pkg/validation/validation.go: ValidationClient.FetchValidationTestsFromQuarantineSession
 func (r *Reconciler) decideRevalidation(ctx context.Context, incident *v1alpha1.Incident) (decision, error) {
@@ -74,8 +57,7 @@ func (r *Reconciler) decideRevalidation(ctx context.Context, incident *v1alpha1.
 	return decision{revalidation: revalidation, condition: running(incident, revalidation)}, nil
 }
 
-// remediationDone reports whether the remediation of the node is done for the generation: the condition Remediated is
-// Succeeded, Skipped or Failed. Step 1 checks that the condition has the generation of the Incident.
+// remediationDone reports whether the condition Remediated has the reason Succeeded, Skipped or Failed.
 func remediationDone(incident *v1alpha1.Incident) bool {
 	switch v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionRemediated) {
 	case v1alpha1.ReasonSucceeded, v1alpha1.ReasonSkipped, v1alpha1.ReasonFailed:
@@ -85,8 +67,7 @@ func remediationDone(incident *v1alpha1.Incident) bool {
 	}
 }
 
-// execute is step 4. It applies the decision as it is. A decision to create creates the ValidationRequest of the
-// revalidation in progress, and returns InProgress. A decision that creates nothing returns its condition.
+// execute is step 4: it creates the request of a decision to create and returns InProgress, else the condition of d.
 func (r *Reconciler) execute(ctx context.Context, incident *v1alpha1.Incident,
 	d decision) (metav1.Condition, time.Duration, error) {
 	if !d.create {
@@ -96,9 +77,7 @@ func (r *Reconciler) execute(ctx context.Context, incident *v1alpha1.Incident,
 	return r.createValidationRequestIfRequested(ctx, incident, d.revalidation)
 }
 
-// createValidationRequestIfRequested creates the ValidationRequest of the decision, with the tests that the stage
-// kept, and returns Revalidated InProgress. It creates the first request of a revalidation, and a request that is gone
-// again. When another object holds the name, the pass fails, and the next pass tries again.
+// createValidationRequestIfRequested creates the ValidationRequest of the decision, and returns InProgress.
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.createValidationRequestIfRequested
 func (r *Reconciler) createValidationRequestIfRequested(ctx context.Context, incident *v1alpha1.Incident,
 	decision *v1alpha1.RevalidationStatus) (metav1.Condition, time.Duration, error) {
@@ -121,10 +100,7 @@ func running(incident *v1alpha1.Incident, revalidation *v1alpha1.RevalidationSta
 			strings.Join(revalidation.Tests, ", ")))
 }
 
-// decideRequest reads the ValidationRequest of a revalidation in progress, and returns the decision with its condition:
-// InProgress while the request runs, then its end. A request that is gone runs again: step 4 creates it again with
-// the same tests. The lifecycle-manager removes a deleted request from the validation session of the node instead.
-// After a failure, the design document tries the next step of the recovery ladder, which the stages do not do yet.
+// decideRequest follows the ValidationRequest of a revalidation in progress until the request ends.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.advanceRunning
 func (r *Reconciler) decideRequest(ctx context.Context, incident *v1alpha1.Incident,
 	current *v1alpha1.RevalidationStatus) (decision, error) {

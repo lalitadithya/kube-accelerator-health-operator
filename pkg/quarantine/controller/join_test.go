@@ -14,11 +14,10 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/breaker"
 )
 
-// The specs of the failures that join a quarantine, of the passes with no work, and of a stage whose informers lag
-// behind its writes.
-
 var (
+	// gpuFaultTaint is the taint of gpuFaultRule.
 	gpuFaultTaint = corev1.Taint{Key: "nvidia.com/gpu-fault", Value: "true", Effect: corev1.TaintEffectNoSchedule}
+	// nicFaultTaint is the taint of nicFaultRule.
 	nicFaultTaint = corev1.Taint{Key: "nvidia.com/nic-fault", Value: "true", Effect: corev1.TaintEffectNoSchedule}
 )
 
@@ -27,8 +26,7 @@ func gpuFaultRule() v1alpha1.PipelineRule {
 	return sectionRule("gpu-fault", checkMatch("GpuFault"), v1alpha1.QuarantineSection{Taint: gpuFaultTaint.DeepCopy()})
 }
 
-// nicFaultRule taints the node of a NicFault failure, and cordons it when cordon is true. Its priority is higher than
-// the priority of gpuFaultRule, so it decides when its failure joins a quarantine of a GpuFault failure.
+// nicFaultRule taints the node of a NicFault failure, and cordons it for cordon, with a priority over gpuFaultRule.
 func nicFaultRule(cordon bool) v1alpha1.PipelineRule {
 	section := v1alpha1.QuarantineSection{Taint: nicFaultTaint.DeepCopy()}
 	if cordon {
@@ -56,8 +54,6 @@ var _ = Describe("A failure that joins a quarantine", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreLoop_MatchingFaults_QuarantineInOneNodeUpdate/two faults in one write
-	// fault-quarantine applies the actions of both faults. Here the rule with the highest priority decides the
-	// quarantine of both failures.
 	It("starts the quarantine of two failures of one write of the incident service in one Node update, with the rule "+
 		"that decides",
 		func(ctx context.Context) {
@@ -87,7 +83,6 @@ var _ = Describe("A failure that joins a quarantine", func() {
 		s.settle(ctx, name)
 		Expect(getNode(ctx, name).Spec.Unschedulable).To(BeFalse())
 
-		// A restart with a breaker, which has no quarantine in its window, and a limit of one node.
 		deleteObject(ctx, earlier)
 		policy := breakerPolicy(v1alpha1.CircuitBreaker{MaxQuarantinedInWindow: nodes(intstr.FromInt32(1))},
 			gpuFaultRule(), nicFaultRule(true))
@@ -191,8 +186,6 @@ var _ = Describe("A failure that joins a quarantine", func() {
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreLoop_OpenFaultAtARelease_QuarantinesWhenALabelMatchesIt
 	It("is a failure that no rule matched, which holds the quarantine, and joins it once a rule matches it",
 		func(ctx context.Context) {
-			// The quarantine stage releases only the node of a resolved Incident. Thus the open failure holds the
-			// quarantine, and joins it when a rule matches it.
 			const poolLabel = "example.com/pool"
 
 			name := uniqueName("unmatched-open")
@@ -297,14 +290,13 @@ var _ = Describe("A stage whose informers lag", func() {
 	})
 
 	It("fails the pass whose Node update conflicts, and quarantines the node in the next pass", func(ctx context.Context) {
-		// The format: a pass sends each request once. The rate limiter of the controller runs the pass again.
 		name := uniqueName("conflict")
 		createPolicies(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
 		createNode(ctx, name)
 		s := startStageWith(ctx, frozenInformers(ctx), nil)
 		updateNode(ctx, name, withLabels(map[string]string{"example.com/pool": "a"}))
 		createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", true))
-		s.mustPass(ctx, name) // the finalizer comes first
+		s.mustPass(ctx, name)
 
 		_, err := s.pass(ctx, name)
 		Expect(apierrors.IsConflict(err)).To(BeTrue(), "error: %v", err)

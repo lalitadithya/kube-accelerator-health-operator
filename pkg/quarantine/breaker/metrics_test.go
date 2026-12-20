@@ -28,7 +28,6 @@ var _ = Describe("The metrics of a breaker", func() {
 
 			Expect([]float64{state(StateClosed), state(StateTripped)}).To(Equal([]float64{1, 0}))
 
-			// 2 cordons use 2 of the threshold of 5 nodes: 50 percent of 10.
 			for i := range 2 {
 				b.AddCordonEvent(fmt.Sprintf("node%d", i))
 			}
@@ -50,7 +49,6 @@ var _ = Describe("The metrics of a breaker", func() {
 			Expect([]float64{state(StateClosed), state(StateTripped)}).To(Equal([]float64{0, 1}))
 		})
 
-	// The apiserver also uses the package, and serves another registry: the controller-manager registers the metrics.
 	It("are in no registry until a binary registers them", func() {
 		registry := prometheus.NewPedanticRegistry()
 

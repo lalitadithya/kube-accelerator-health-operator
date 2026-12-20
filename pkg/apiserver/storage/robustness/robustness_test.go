@@ -39,18 +39,14 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 )
 
-// The robustness tests run the storage layer of the apiserver on a replica set of three members of MongoDB, and
-// inject failures: a step-down, a paused primary, killed change streams, restarts, and a transaction that a dead
-// process leaves. Clients write and read through the watch cache and the store, and watches record each event. Then
-// the checks of history_test.go check the history. The robustness tests of etcd and the tests of kine and k8s-dqlite
-// do the same.
-
 const (
 	// keyCount is the number of the keys of a run. Few keys give many conflicts.
 	keyCount = 16
 
-	// writers and readers are the numbers of the clients of each apiserver.
+	// writers is the number of the writers of each apiserver.
 	writers = 4
+
+	// readers is the number of the readers of each apiserver.
 	readers = 2
 
 	// pageSize is the limit of each page of a paged list.
@@ -62,16 +58,19 @@ const (
 	// clientTimeout is the timeout of the clients of MongoDB, as the default of --mongodb-timeout.
 	clientTimeout = 10 * time.Second
 
-	// faultGap is the time of the traffic before each failure, and pauseTime is the time of a paused primary.
-	faultGap  = 3 * time.Second
+	// faultGap is the time of the traffic before each failure.
+	faultGap = 3 * time.Second
+
+	// pauseTime is the time of a paused primary.
 	pauseTime = 5 * time.Second
 
 	// stepDownSeconds is the time for which a primary that steps down does not stand for an election.
 	stepDownSeconds = 10
 
-	// healthTimeout is the longest wait for a healthy replica set after a failure. catchUpTimeout is the longest wait
-	// for the watches at the end of a run.
-	healthTimeout  = 2 * time.Minute
+	// healthTimeout is the longest wait for a healthy replica set after a failure.
+	healthTimeout = 2 * time.Minute
+
+	// catchUpTimeout is the longest wait for the watches at the end of a run.
 	catchUpTimeout = 2 * time.Minute
 
 	// retryDelay is the wait before a watch starts again, and before a list again.
@@ -80,31 +79,34 @@ const (
 	// emptySessions is the number of the sessions with no event after which a watch of the store lists again.
 	emptySessions = 5
 
-	// killAttempts is the largest number of the attempts to kill the cursors of the change streams. resumeWait is the
-	// longest wait after one attempt for the end of a session of the watch of each store.
+	// killAttempts is the largest number of the attempts to kill the cursors of the change streams.
 	killAttempts = 50
-	resumeWait   = time.Second
+
+	// resumeWait is the longest wait after one kill for the end of a session of the watch of each store.
+	resumeWait = time.Second
 
 	// causeLength is the length of the start of an error that the summary groups by.
 	causeLength = 90
 
-	// cacheCheckPeriod is the time between two consistency checks of each watch cache, as in the tests of the metric
-	// of the checker in Kubernetes.
+	// cacheCheckPeriod is the time between two consistency checks of each watch cache, as in the tests of Kubernetes.
 	cacheCheckPeriod = time.Second
 
 	// roundsEnv sets the number of the rounds of the failures of a run. The default is one round.
 	roundsEnv = "ROBUSTNESS_ROUNDS"
 
-	// timeoutEnv sets the timeout of the clients of the apiservers, such as 2s. The default is clientTimeout. A short
-	// timeout ends more writes with an unknown outcome during a failure.
+	// timeoutEnv sets the timeout of the clients of the apiservers, such as 2s. The default is clientTimeout.
 	timeoutEnv = "ROBUSTNESS_CLIENT_TIMEOUT"
 
-	// The labels of a value: its token, and the token of the version that an update replaced.
+	// tokenLabel is the label of the token of a value.
 	tokenLabel = "token"
-	prevLabel  = "prev"
 
-	// prefix is the prefix of the keys of the Pods, and namespace is the namespace of the Pods.
-	prefix    = "/pods/"
+	// prevLabel is the label of the token of the version that an update replaced.
+	prevLabel = "prev"
+
+	// prefix is the prefix of the keys of the Pods.
+	prefix = "/pods/"
+
+	// namespace is the namespace of the Pods.
 	namespace = "ns"
 
 	// referenceWatch is the name of the watch of the driver that gives the commits.
@@ -120,15 +122,9 @@ var _ = Describe("The storage layer on a MongoDB replica set with failures", Lab
 		replicaSet, err = mongodbtest.StartReplicaSet(ctx)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(replicaSet.Stop)
-
-		// The consistency checker of each watch cache runs during the failures, and a mismatch panics. The summary
-		// counts the checks from the metric of the checker.
 		DeferCleanup(conformance.CheckCaches(cacheCheckPeriod))
 	})
 
-	// The revision witness (history.check) and porcupine (history.checkLinearizable) check the same history. Porcupine
-	// checks only the operations of one key. Thus a failure of the witness on a list, a watch or the order of two keys
-	// is not a disagreement. A failure of porcupine with no error of the witness is a disagreement.
 	DescribeTable("keeps dense revisions, exact watches, lists that are the fold of the events, and linearizable "+
 		"reads and writes",
 		func(ctx SpecContext, servers int) {
@@ -138,7 +134,6 @@ var _ = Describe("The storage layer on a MongoDB replica set with failures", Lab
 			witness := h.check()
 			l := h.checkLinearizable(porcupineTimeout)
 
-			// The error of porcupine comes first: the report of a long list of errors cuts the end.
 			var errs []error
 
 			if err := l.err(); err != nil {
@@ -169,8 +164,7 @@ var _ = Describe("The storage layer on a MongoDB replica set with failures", Lab
 // digits are the numbers in an error, such as a key or a revision. The summary groups the errors with no numbers.
 var digits = regexp.MustCompile(`[0-9]+`)
 
-// visualize writes the visualization of porcupine into a new folder of the temporary folder, and returns where it is.
-// The folder stays after the run.
+// visualize writes the visualization of porcupine into a new temporary folder, which stays, and tells where it is.
 func visualize(l linearization) string {
 	dir, err := os.MkdirTemp("", "robustness-porcupine-")
 	if err != nil {
@@ -214,26 +208,41 @@ func rounds() int {
 }
 
 // server is one replica of the apiserver in a run: its own client of MongoDB, a driver, a store and a watch cache.
-// cacher is the delegator of the watch cache, as the registry of the apiserver uses it.
 type server struct {
-	name   string
-	store  *mvcc.Store
-	cache  *cacherstorage.Cacher
+	// name is the name of the apiserver, such as a.
+	name string
+
+	// store is the store of the apiserver.
+	store *mvcc.Store
+
+	// cache is the watch cache of the apiserver.
+	cache *cacherstorage.Cacher
+
+	// cacher is the delegator of the watch cache, as the registry of the apiserver uses it.
 	cacher *cacherstorage.CacheDelegator
 }
 
 // run is one robustness run on a new database: its apiservers, the reference watch, and the record of the history.
 type run struct {
+	// replicaSet is the replica set of the run.
 	replicaSet *mongodbtest.ReplicaSet
-	database   string
-	servers    []*server
-	keys       []string
+
+	// database is the new database of the run.
+	database string
+
+	// servers are the apiservers of the run.
+	servers []*server
+
+	// keys are the keys of the Pods of the run.
+	keys []string
 
 	// reference is the driver of the reference watch, on its own client.
 	reference *mongodb.Driver
 
-	// start is the revision before the clients start, and initial is the state then.
-	start   int64
+	// start is the revision before the clients start.
+	start int64
+
+	// initial is the state at start.
 	initial map[string]itemState
 
 	// clock is the start of the times of the operations.
@@ -248,14 +257,23 @@ type run struct {
 	// last is the last revision of each watch.
 	last map[string]*atomic.Int64
 
+	// traffic waits for the clients, and watchers for the watches.
 	traffic, watchers sync.WaitGroup
 
 	// mu guards the record: the operations, the sessions of the watches, the failures and the injected faults.
-	mu       sync.Mutex
-	ops      []op
-	watches  map[string][]session
+	mu sync.Mutex
+
+	// ops are the operations of the clients.
+	ops []op
+
+	// watches are the sessions of each watch, by the name of the watch.
+	watches map[string][]session
+
+	// failures are the failures that the run found itself.
 	failures []error
-	faults   []string
+
+	// faults describe the injected failures, for the summary.
+	faults []string
 
 	// checks counts the consistency checks of the watch caches in the run, by their status.
 	checks map[string]int
@@ -312,8 +330,7 @@ func (r *run) newServer(ctx context.Context, name string) *server {
 	return &server{name: name, store: s}
 }
 
-// startCache starts the watch cache of the server, as the apiserver builds it, and waits until it is ready. It stops
-// the cache at the end of the spec.
+// startCache starts the watch cache of the server as the apiserver does, and waits until it is ready.
 func (s *server) startCache(ctx context.Context) {
 	GinkgoHelper()
 
@@ -345,8 +362,7 @@ func (s *server) startCache(ctx context.Context) {
 	Expect(cacher.Wait(waitCtx)).To(Succeed())
 }
 
-// execute runs the clients and the watches with rounds rounds of the failures. It waits until each watch has each
-// commit, and returns the history.
+// execute runs the clients and the watches through rounds of failures, and returns the history of the run.
 func (r *run) execute(ctx context.Context, rounds int) *history {
 	GinkgoHelper()
 
@@ -388,8 +404,7 @@ func (r *run) execute(ctx context.Context, rounds int) *history {
 	return r.history(final)
 }
 
-// checkCaches compares the watch cache of each apiserver with its store at the revision of the cache. It uses the
-// consistency checker of the cache, as the gate DetectCacheInconsistency does.
+// checkCaches compares the watch cache of each apiserver with its store, with the consistency checker of the cache.
 func (r *run) checkCaches(ctx context.Context) {
 	for _, s := range r.servers {
 		digests, err := consistency.NewChecker(prefix, schema.GroupResource{Resource: "pods"},
@@ -405,8 +420,7 @@ func (r *run) checkCaches(ctx context.Context) {
 	}
 }
 
-// seed creates the first half of the keys through the store of the first apiserver. The state after it is the start
-// of the run. Each driver then reads that state, so that each watch can start there.
+// seed creates the first half of the keys, and reads them through each driver, so that each watch can start there.
 func (r *run) seed(ctx context.Context) {
 	GinkgoHelper()
 
@@ -474,8 +488,7 @@ func (r *run) storeSessions() map[string]int {
 	return counts
 }
 
-// resumed waits up to resumeWait until the watch of each store ended a session after before. Such a watch then
-// watches again from its last revision.
+// resumed waits up to resumeWait until the watch of each store ended a session after before, and tells whether it did.
 func (r *run) resumed(ctx context.Context, before map[string]int) bool {
 	deadline := time.Now().Add(resumeWait)
 
@@ -527,8 +540,7 @@ func (r *run) startWatches(ctx context.Context) {
 	}
 }
 
-// watchReference records the writes of the database with a watch of a driver on its own client. After an error, it
-// watches again from its last revision. It cannot list again: then the history is not complete, and the run fails.
+// watchReference records the writes of the database, and watches again from its last revision after an error.
 func (r *run) watchReference(ctx context.Context) {
 	after := r.start
 
@@ -569,16 +581,12 @@ func (r *run) watchReference(ctx context.Context) {
 	}
 }
 
-// isTransient reports whether the reference watch can watch again after err. Only a revision that is too old, or an
-// event that does not decode, stops it.
+// isTransient reports whether the reference watch can watch again after err: not after ErrTooOld or a decode error.
 func isTransient(err error) bool {
 	return !strings.Contains(err.Error(), mvcc.ErrTooOld.Error()) && !strings.Contains(err.Error(), "decode")
 }
 
-// watchStorage records the sessions of a watch of a store or of a watch cache, until ctx ends. At the end of a
-// session, it watches again from its last revision. It lists again when the watch cache refuses that revision with
-// the status 410, and after emptySessions sessions with no event. A store ends each watch with 410 at each error of
-// its driver, so a watch of the store watches again first.
+// watchStorage records the sessions of a watch until ctx ends, and lists after a 410 of the cache or empty sessions.
 func (r *run) watchStorage(ctx context.Context, name string, from storage.Interface, relistOnGone bool) {
 	after, relisted, empty := r.start, false, 0
 
@@ -606,8 +614,7 @@ func (r *run) watchStorage(ctx context.Context, name string, from storage.Interf
 	}
 }
 
-// watchSession records the events of one watch from the revision after, until the watch ends. It returns the error
-// that ended the watch, or nil when the watch closed.
+// watchSession records the events of one watch from the revision after, and returns the error that ended the watch.
 func (r *run) watchSession(ctx context.Context, name string, from storage.Interface, after int64) (session, error) {
 	s := session{start: after}
 
@@ -639,8 +646,7 @@ func (r *run) watchSession(ctx context.Context, name string, from storage.Interf
 	return s, nil
 }
 
-// relist lists the storage again with a consistent list until the list succeeds or ctx ends. It records the list,
-// and returns its revision: the start of the next session.
+// relist lists the storage again until the list succeeds or ctx ends, records it, and returns its revision.
 func (r *run) relist(ctx context.Context, name string, from storage.Interface) int64 {
 	for {
 		o := op{client: name, path: "relist", kind: opList, mode: readConsistent, start: r.now()}
@@ -703,8 +709,7 @@ func newRand(client string) *rand.Rand {
 	return rand.New(rand.NewPCG(uint64(GinkgoRandomSeed()), h.Sum64()))
 }
 
-// write does one write through the watch cache of an apiserver, as a handler of the apiserver does, and records it. A
-// create or an update has a new token, and an update also has the token of the version that it replaced.
+// write does one random write through the watch cache of an apiserver, as a handler does, and records it.
 func (r *run) write(ctx context.Context, s *server, client string, rng *rand.Rand) {
 	o := op{client: client, key: r.keys[rng.IntN(len(r.keys))], start: r.now()}
 	out := &example.Pod{}
@@ -740,8 +745,6 @@ func (r *run) write(ctx context.Context, s *server, client string, rng *rand.Ran
 		o.outcome, o.revision = outcomeDone, revisionOf(out.ResourceVersion)
 		r.written.Store(max(r.written.Load(), o.revision))
 
-		// An update returns its new version, with the token of the version that it replaced. A delete returns the
-		// version that it deleted.
 		switch o.kind {
 		case opUpdate:
 			o.prev = out.Labels[prevLabel]
@@ -763,12 +766,7 @@ func (r *run) token(client string) string {
 	return client + "-" + strconv.FormatInt(r.tokens.Add(1), 10)
 }
 
-// read does one read of a client, and records it. The reads are the reads of the apiserver:
-//   - a consistent get of the store;
-//   - a get and a list of the watch cache at any revision;
-//   - a consistent list of the watch cache;
-//   - an exact list of the store at an older revision;
-//   - paged lists that another apiserver continues.
+// read does one random read of the apiserver through the store or the watch cache, and records it.
 func (r *run) read(ctx context.Context, s, next *server, client string, rng *rand.Rand) {
 	o := op{client: client, kind: opList, mode: readConsistent, start: r.now()}
 
@@ -849,8 +847,7 @@ func getList(ctx context.Context, from storage.Interface, opts storage.ListOptio
 	return list, nil
 }
 
-// pagedList lists the Pods in pages of pageSize: the first page from first, and the other pages from rest with the
-// continue token. Each page must have the revision of the first page.
+// pagedList lists the Pods in pages from first and then from rest, and fails a page with another revision.
 func (r *run) pagedList(ctx context.Context, first, rest storage.Interface) (*example.PodList, error) {
 	predicate := storage.SelectionPredicate{Label: labels.Everything(), Field: fields.Everything(), Limit: pageSize}
 
@@ -883,9 +880,12 @@ func (r *run) pagedList(ctx context.Context, first, rest storage.Interface) (*ex
 	return all, nil
 }
 
-// fault is one failure of the replica set. inject returns a detail for the report.
+// fault is one failure of the replica set.
 type fault struct {
-	name   string
+	// name names the failure in the report.
+	name string
+
+	// inject injects the failure, and returns a detail for the report.
 	inject func(ctx context.Context, r *run) (string, error)
 }
 
@@ -914,9 +914,6 @@ var faults = []fault{
 		return fmt.Sprintf("member %d for %v", primary, pauseTime),
 			r.replicaSet.Unpause(context.WithoutCancel(ctx), primary)
 	}},
-	// After an earlier failure, a watch can have no change stream for a moment, and a kill can miss a cursor. Thus the
-	// kill runs again until the watch of each store ended its session and watches again. Then each round checks that a
-	// watch of the store resumes at its last revision and never lists again.
 	{name: "kill the cursors of the change streams", inject: func(ctx context.Context, r *run) (string, error) {
 		before := r.storeSessions()
 		killed := 0
@@ -965,8 +962,6 @@ var faults = []fault{
 
 		return fmt.Sprintf("member %d", primary), r.replicaSet.Restart(ctx, primary)
 	}},
-	// A process dies after the increment of the counter in its transaction: the writes of each apiserver wait until
-	// the server ends the transaction.
 	{name: "abandon a transaction that holds the counter", inject: func(ctx context.Context, r *run) (string, error) {
 		held, err := r.replicaSet.AbandonTransaction(ctx, r.database, counterCollection, bson.D{{Key: "_id",
 			Value: counterID}}, bson.D{{Key: "$inc", Value: bson.D{{Key: "value", Value: int64(1)}}}})
@@ -975,15 +970,16 @@ var faults = []fault{
 	}},
 }
 
-// The document of the counter of the revisions of the Pods in the database of the MongoDB driver: see
-// pkg/apiserver/storage/mongodb/driver.go.
+// The document of the counter of the revisions of the Pods, as the MongoDB driver keeps it.
 const (
+	// counterCollection is the collection of the counter.
 	counterCollection = "pods_meta"
-	counterID         = "revision"
+
+	// counterID is the ID of the document of the counter.
+	counterID = "revision"
 )
 
-// injectFaults injects the failures of rounds rounds, with traffic before each one. After each failure, it waits
-// until the replica set has a primary and two secondaries.
+// injectFaults injects rounds of failures, and waits after each one for a primary and two secondaries.
 func (r *run) injectFaults(ctx context.Context, rounds int) {
 	GinkgoHelper()
 
@@ -1011,8 +1007,7 @@ func (r *run) injectFaults(ctx context.Context, rounds int) {
 	sleep(ctx, faultGap)
 }
 
-// catchUp waits until each watch has the last commit, and returns its revision. A write that the end of the traffic
-// stopped can still commit, so catchUp waits a second first.
+// catchUp waits a second for the last writes, then until each watch has the last commit, and returns its revision.
 func (r *run) catchUp(ctx context.Context) int64 {
 	GinkgoHelper()
 
@@ -1052,7 +1047,6 @@ func (r *run) history(final int64) *history {
 	h := &history{start: r.start, initial: r.initial, ops: r.ops, watches: map[string][]session{},
 		resumable: map[string]bool{}}
 
-	// A watch of the store resumes at its last revision, so it never lists again.
 	for _, s := range r.servers {
 		h.resumable[s.name+"/store"] = true
 	}
@@ -1079,8 +1073,7 @@ func (r *run) history(final int64) *history {
 	return h
 }
 
-// summary describes a run: the failures, the commits, the check of porcupine, the consistency checks of the caches,
-// the outcomes of the operations, and the sessions of the watches.
+// summary describes the failures, the commits, the checks, the outcomes and the watch sessions of a run.
 func (r *run) summary(h *history, l linearization) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1155,9 +1148,7 @@ func commitOfEvent(e mvcc.Event) (commit, error) {
 	return newCommit(e.Type, e.Revision, e.Key, pod), nil
 }
 
-// commitOfObject returns the commit of an event of a watch of the storage layer. The object of a DELETED event has
-// the last value, with the revision of the delete. The watch cache wraps each object of an event in an object that
-// keeps its encodings.
+// commitOfObject returns the commit of an event of a watch of the storage layer, also of an object of the watch cache.
 func commitOfObject(eventType watch.EventType, obj runtime.Object) (commit, error) {
 	if cacheable, ok := obj.(runtime.CacheableObject); ok {
 		obj = cacheable.GetObject()
@@ -1214,8 +1205,7 @@ func itemsOf(pods []example.Pod) map[string]itemState {
 	return items
 }
 
-// revisionOf returns the revision of a resourceVersion, or -1 when it is not a number. A revision of -1 fails the
-// checks.
+// revisionOf returns the revision of a resourceVersion, or -1, which fails the checks, when it is not a number.
 func revisionOf(resourceVersion string) int64 {
 	revision, err := strconv.ParseInt(resourceVersion, 10, 64)
 	if err != nil {

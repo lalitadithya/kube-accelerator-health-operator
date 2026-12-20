@@ -1,8 +1,5 @@
 package controller
 
-// This file says what the cache of the revalidation stage keeps. The cache of production and the caches of the specs
-// get the same options from CacheOptions.
-
 import (
 	"fmt"
 
@@ -14,8 +11,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// CacheOptions returns the options of the cache of the manager of the stage. The cache keeps only what the stage reads
-// (see cachedIncident and TransformRequest), and no managed fields.
+// CacheOptions returns the options of the cache of the stage, which keeps only what the stage reads.
 func CacheOptions() cache.Options {
 	return cache.Options{
 		DefaultTransform: cache.TransformStripManagedFields(),
@@ -26,13 +22,7 @@ func CacheOptions() cache.Options {
 	}
 }
 
-// cachedIncident returns the part of incident that the stage reads. Each cache keeps the part of stage.CachedIncident.
-// The stage also reads:
-//   - the failures of the spec: a rule of a policy can read each field of a failure;
-//   - the revalidation section, its own section of the status.
-//
-// The cache drops the labels, the annotations, the finalizers, the node UID and the sections of the other stages. The
-// stage reads the remediation stage only through the condition Remediated.
+// cachedIncident returns stage.CachedIncident of incident with the failures and the revalidation section.
 func cachedIncident(incident *v1alpha1.Incident) *v1alpha1.Incident {
 	kept := stage.CachedIncident(incident)
 	kept.Spec.Incidents = incident.Spec.Incidents
@@ -41,13 +31,7 @@ func cachedIncident(incident *v1alpha1.Incident) *v1alpha1.Incident {
 	return kept
 }
 
-// TransformRequest is the transform of the ValidationRequests in the cache of the stage. It keeps what the stage reads
-// of a request:
-//   - its name, its UID, its resourceVersion, and its owner references, which give the Incident that controls it;
-//   - the phase, the skipped nodes and the conditions of its status;
-//   - the test, the outcome, the error code and the message of each result, for the message of a failure.
-//
-// The cache drops the labels, the annotations, the spec and the other fields of the status.
+// TransformRequest is the transform of the ValidationRequests in the cache: it keeps only what the stage reads.
 func TransformRequest(obj any) (any, error) {
 	request, ok := obj.(*v1alpha1.ValidationRequest)
 	if !ok {

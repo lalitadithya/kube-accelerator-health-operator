@@ -13,9 +13,6 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// The specs of a quarantine that someone else changes on the Node: step 4 of the pass applies the recorded quarantine
-// again, and records nothing. Then the specs of a quarantine whose Node is gone.
-
 // fullRule is the rule of the specs that cordons, taints and labels the node of a GpuXidError failure.
 func fullRule() v1alpha1.PipelineRule {
 	rule := xidRule("gpu-xid-errors", checkMatch("GpuXidError"))
@@ -43,7 +40,6 @@ func expectFullQuarantine(ctx context.Context, name string) {
 
 var _ = Describe("A quarantine that someone else changes on the Node", func() {
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ManualUncordonWithCancellation
-	// fault-quarantine cancels the quarantine. Here the Node watch queues the Incident, and the stage cordons it again.
 	It("cordons the node again when someone uncordons it", func(ctx context.Context) {
 		name := uniqueName("uncordon")
 		createPolicies(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", fatalCheckMatch("GpuXidError"))))
@@ -62,7 +58,6 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2ECordonAndTaint_ManualUncordon
-	// fault-quarantine cancels the quarantine, and leaves the taints and the labels. Here the quarantine holds.
 	It("cordons the node again, and keeps the taints and the labels of the quarantine, when someone uncordons it",
 		func(ctx context.Context) {
 			name := uniqueName("uncordon-left")
@@ -81,7 +76,6 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2ECordonAndTaint_ManualUntaint
-	// fault-quarantine cancels the quarantine, and leaves the cordon and the labels. Here the stage taints the node again.
 	It("taints the node again when someone removes a taint of the quarantine, and keeps the cordon and the labels",
 		func(ctx context.Context) {
 			name := uniqueName("untaint")
@@ -100,8 +94,6 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestSkippedWhenManuallyUncordoned
-	// fault-quarantine cancels the quarantine and skips the validation. Here the quarantine holds, and the revalidation
-	// stage validates the node after its failures (see its controller).
 	It("keeps its taint, and cordons the node again, when someone uncordons it", func(ctx context.Context) {
 		name := uniqueName("uncordon-tests")
 		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError"))))
@@ -121,7 +113,6 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/cancel_retry_test.go: TestE2E_UncordonAndUntaintInOneUpdate_EndsTheSession
-	// fault-quarantine ends the session once. Here the stage applies the whole quarantine again in one Node update.
 	It("cordons and taints the node again in one Node update when one update removes both", func(ctx context.Context) {
 		name := uniqueName("uncordon-untaint")
 		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
@@ -146,8 +137,6 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 
 	DescribeTable("is applied again by the first pass after a restart when someone changed the node while the stage was down",
 		func(ctx context.Context, rule v1alpha1.PipelineRule, change func(*corev1.Node), want []corev1.Taint) {
-			// fault-quarantine cancels the quarantine at its start. Here the first pass applies the recorded
-			// quarantine again.
 			name := uniqueName("restart")
 			earlier := newStage(ctx, pipelinePolicy(uniqueName("gpu"), rule))
 			createNode(ctx, name)
@@ -187,8 +176,6 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 
 	DescribeTable("holds while a failure is open after someone uncordons or untaints the node, until the release",
 		func(ctx context.Context, change func(*corev1.Node)) {
-			// fault-quarantine cancels the quarantine, and quarantines the node again only at a repeat of the fault.
-			// Here the stage applies the quarantine again, and the quarantine holds until the release.
 			name := uniqueName("held")
 			s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), fullRule()))
 			createNode(ctx, name)
@@ -229,7 +216,6 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 	)
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/cancel_retry_test.go: TestE2E_NewFault_EndsTheEarlierSessionFirst
-	// fault-quarantine ends the earlier session first. Here the quarantine holds, and the new failure joins it.
 	It("holds after someone uncordons the node, and a new failure joins it", func(ctx context.Context) {
 		name := uniqueName("new-failure")
 		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"),
@@ -251,8 +237,6 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_LateCallbackAfterAJoin_StillCancelsTheSession/a fault on another GPU
-	// fault-quarantine still cancels the session after the join. Here the pass applies the quarantine again, and the join
-	// adds its taint. The rule of the joined failure has the higher priority, so it decides.
 	It("cordons the node again, and adds the taint of a failure that joins in the same pass", func(ctx context.Context) {
 		name := uniqueName("repair-join")
 		nicTaint := corev1.Taint{Key: "nvidia.com/nic-fault", Value: "true", Effect: corev1.TaintEffectNoSchedule}
@@ -276,8 +260,6 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_crash_test.go: TestNodeStoreLoop_CrashAfterCancelRecord_CleansWithoutASecondRecord
-	// fault-quarantine cleans up after the record of its cancel. Here a restart after a repair finds the node as the
-	// record says.
 	It("writes nothing after a restart that follows a repair", func(ctx context.Context) {
 		name := uniqueName("after-repair")
 		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
@@ -297,7 +279,6 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_ReCordonBeforeTheRecord_StillCancels
-	// fault-quarantine cancels the quarantine. Here the pass compares the record with the Node, so the quarantine holds.
 	It("holds, with no write, when someone uncordons the node and cordons it again before the pass",
 		func(ctx context.Context) {
 			name := uniqueName("recordon")
@@ -384,8 +365,6 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 
 	It("keeps at the release a cordon that the node had before the quarantine, also after an uncordon and a repair",
 		func(ctx context.Context) {
-			// The release removes only what the record says that the stage added. A cordon of the stage goes, as in
-			// the specs above.
 			name := uniqueName("pre-existing-repaired")
 			s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
 			createNode(ctx, name, cordoned)
@@ -432,8 +411,6 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 
 var _ = Describe("A quarantine whose Node is gone", func() {
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreLoop_NodeCreatedAgainBehindTheCache_QuarantinesWhenTheCacheCatchesUp
-	// The spec runs the quarantine stage alone. In the pipeline, the TTL controller deletes the Incident of a Node that
-	// is gone or replaced.
 	It("waits with its finalizer while the Node is gone, and applies itself to a new Node with the name",
 		func(ctx context.Context) {
 			name := uniqueName("node-again")
@@ -459,7 +436,6 @@ var _ = Describe("A quarantine whose Node is gone", func() {
 		})
 
 	It("lets a deleted Incident go at once when its Node is gone", func(ctx context.Context) {
-		// The deletion of the Incident now lifts the quarantine of a Node that exists, so the Node goes first.
 		name := uniqueName("deleted-gone")
 		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
 		createNode(ctx, name)

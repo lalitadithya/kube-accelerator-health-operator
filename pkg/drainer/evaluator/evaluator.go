@@ -16,8 +16,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 )
 
-// NewNodeDrainEvaluator returns the evaluator of the drain sections of policies, with their pod policies in sections.
-// It reads the pods with informers.
+// NewNodeDrainEvaluator returns an evaluator of policies and their sections that reads the pods with informers.
 // NVSentinel: node-drainer/pkg/evaluator/evaluator.go: NewNodeDrainEvaluator
 func NewNodeDrainEvaluator(policies *pipelinepolicy.Policies, sections *Sections,
 	informers *informers.Informers) *NodeDrainEvaluator {
@@ -28,15 +27,7 @@ func NewNodeDrainEvaluator(policies *pipelinepolicy.Policies, sections *Sections
 	}
 }
 
-// EvaluateFault decides the drain of a quarantined node with no decision. The rule with the highest priority that
-// matches one of failures on the node, and that has a drain section, decides. A section with `enabled: false` stops the
-// drain, as a stop rule set of NVSentinel does. A node that no rule matches has no drain either. EvaluateFault writes
-// nothing and reads no pod, so the caller records the decision before any drain.
-//
-// A rule that fails to evaluate could have won. Thus EvaluateFault decides nothing, and returns the error.
-//
-// node is the cached Node. failures are the failures that the rules read: the open failures of the Incident, or all its
-// failures after the resolution.
+// EvaluateFault decides the drain of a quarantined node with no decision, from failures and the cached Node.
 // NVSentinel: node-drainer/pkg/evaluator/nodestore.go: NodeDrainEvaluator.EvaluateFault
 // NVSentinel: node-drainer/pkg/evaluator/evaluator.go: NodeDrainEvaluator.evaluateStop
 func (e *NodeDrainEvaluator) EvaluateFault(ctx context.Context, failures []*v1alpha1.IncidentEntry,
@@ -69,12 +60,7 @@ func (e *NodeDrainEvaluator) EvaluateFault(ctx context.Context, failures []*v1al
 // ErrRuleGone reports a recorded rule that the PipelinePolicies no longer have with a drain section.
 var ErrRuleGone = errors.New("the PipelinePolicies have no drain section in the recorded rule")
 
-// RecordedPodPolicies returns the pod policies of the drain section of the recorded rule ruleSet. Step 2 of the drain
-// stage reads them, and step 4 runs the drain with them.
-//
-// The PipelinePolicies can lose the drain section of the recorded rule. RecordedPodPolicies then returns ErrRuleGone:
-// the drain does not choose another rule, and the pass fails until a start of the controller reads the rule again.
-// NVSentinel waits with no error for a recorded method that it cannot run.
+// RecordedPodPolicies returns the pod policies of the drain section of the recorded rule ruleSet, or ErrRuleGone.
 // NVSentinel: node-drainer/pkg/evaluator/evaluator.go: NodeDrainEvaluator.guardRecordedDrainMethod
 func (e *NodeDrainEvaluator) RecordedPodPolicies(ruleSet string) (*PodPolicyMatcher, error) {
 	podPolicies, ok := e.sections.podPolicies[ruleSet]
@@ -85,23 +71,14 @@ func (e *NodeDrainEvaluator) RecordedPodPolicies(ruleSet string) (*PodPolicyMatc
 	return podPolicies, nil
 }
 
-// EvaluateRecordedDrain returns the next step of the drain of the node with the pod policies of the recorded rule and
-// the recorded devices: an eviction step of the pod policies, or ActionUpdateStatus when no selected pod stays. The
-// evaluation can force-delete overdue pods, so call it only after the status records the decision. nil devices is a
-// drain of the whole node.
+// EvaluateRecordedDrain returns the next step of a recorded drain, and can force-delete overdue pods of the mode Evict.
 // NVSentinel: node-drainer/pkg/evaluator/nodestore.go: NodeDrainEvaluator.EvaluateRecordedDrain
 func (e *NodeDrainEvaluator) EvaluateRecordedDrain(ctx context.Context, nodeName string, podPolicies *PodPolicyMatcher,
 	devices []v1alpha1.EntitySelector) (*DrainActionResult, error) {
 	return e.evaluatePodPolicyActions(ctx, nodeName, podPolicies, devices)
 }
 
-// evaluatePodPolicyActions reads each namespace once, and groups the selected pods by mode. It returns the step of
-// the first mode that has pods left. When no mode has pods left, the drain ends on this read: a pod that comes later is
-// for a later pass. NVSentinel reads the drain scope again before the end. Each step has the next time limit of the
-// pods of the drain.
-//
-// The forced deletion of the overdue pods of the mode Evict is the one action of its pass: the step is then a wait.
-// The deletions of the pods queue the next pass, which goes on with the next mode.
+// evaluatePodPolicyActions returns the step of the first mode that has selected pods left, or ActionUpdateStatus.
 // NVSentinel: node-drainer/pkg/evaluator/pod_policies.go: NodeDrainEvaluator.evaluatePodPolicyActions
 func (e *NodeDrainEvaluator) evaluatePodPolicyActions(ctx context.Context, nodeName string,
 	podPolicies *PodPolicyMatcher, devices []v1alpha1.EntitySelector) (*DrainActionResult, error) {
@@ -139,10 +116,7 @@ func (e *NodeDrainEvaluator) evaluatePodPolicyActions(ctx context.Context, nodeN
 	return &DrainActionResult{Action: ActionUpdateStatus}, nil
 }
 
-// deleteOverdueEvictions force-deletes the pods of the mode Evict when one of them stays longer than its grace period
-// and timeout after its deletion, with CheckIfObservedPodsAreEvictedInImmediateMode. It reports whether it deleted
-// them. It returns an error when the deletion leaves pods of the mode. A deletion is an API action, not a change of
-// fields, so it has no server-side apply. Only step 4 of the drain stage calls it, through EvaluateRecordedDrain.
+// deleteOverdueEvictions force-deletes the pods of the mode Evict when one is overdue, and reports whether it did so.
 // NVSentinel: node-drainer/pkg/evaluator/pod_policies.go: NodeDrainEvaluator.evaluatePodPolicyActions
 func (e *NodeDrainEvaluator) deleteOverdueEvictions(ctx context.Context, namespaces []string, nodeName string,
 	mode podMode, pods []*v1.Pod, devices []v1alpha1.EntitySelector, filter informers.PodFilter,
@@ -159,8 +133,7 @@ func (e *NodeDrainEvaluator) deleteOverdueEvictions(ctx context.Context, namespa
 	return true, nil
 }
 
-// waitAfterDeletion returns the step after a forced deletion: a wait, because the deletion is the one action of the
-// pass. The deletions of the pods queue the next pass.
+// waitAfterDeletion returns a wait after a forced deletion, because the deletion is the one action of the pass.
 func waitAfterDeletion(deadline time.Time, err error) (*DrainActionResult, error) {
 	if err != nil {
 		return nil, err
@@ -169,8 +142,7 @@ func waitAfterDeletion(deadline time.Time, err error) (*DrainActionResult, error
 	return &DrainActionResult{Action: ActionWait, NextDeadline: deadline}, nil
 }
 
-// nextDeadline returns the first time after now when a pod of podsByMode crosses a time limit of the drain. It returns
-// the zero time when no limit comes. fullDrain is true for a drain of the whole node.
+// nextDeadline returns the first time after now when a pod of podsByMode crosses a time limit, or the zero time.
 func nextDeadline(podsByMode map[podMode][]*v1.Pod, fullDrain bool, now time.Time) time.Time {
 	var next time.Time
 
@@ -188,13 +160,13 @@ func nextDeadline(podsByMode map[podMode][]*v1.Pod, fullDrain bool, now time.Tim
 // candidate is the mode of a group of pods, with its action.
 // NVSentinel: node-drainer/pkg/evaluator/pod_policies.go: NodeDrainEvaluator.evaluatePodPolicyActions
 type candidate struct {
-	mode   podMode
+	// mode is the mode of the pods.
+	mode podMode
+	// action is the step of the mode.
 	action DrainAction
 }
 
-// candidates returns the modes in the order of NVSentinel: Evict, then DeleteAfterTimeout, then WaitForCompletion.
-// Each timeout of DeleteAfterTimeout is a candidate of its own, the shortest first: the timeouts count from the start
-// of the drain, so the groups that wait longer have more time left.
+// candidates returns the modes in the order of NVSentinel, with each timeout of DeleteAfterTimeout, the shortest first.
 // NVSentinel: node-drainer/pkg/evaluator/pod_policies.go: NodeDrainEvaluator.evaluatePodPolicyActions
 func candidates(podsByMode map[podMode][]*v1.Pod) []candidate {
 	list := []candidate{{mode: podMode{mode: v1alpha1.DrainModeEvict}, action: ActionEvictImmediate}}
@@ -217,8 +189,7 @@ func candidates(podsByMode map[podMode][]*v1.Pod) []candidate {
 		action: ActionCheckCompletion})
 }
 
-// listPodsByMode reads each namespace once, and groups the pods by the mode of the first pod policy that selects
-// them.
+// listPodsByMode reads each namespace once, and groups the pods by the mode of the first pod policy that selects them.
 // NVSentinel: node-drainer/pkg/evaluator/pod_policies.go: NodeDrainEvaluator.listPodsByMode
 func (e *NodeDrainEvaluator) listPodsByMode(ctx context.Context, namespaces []string, nodeName string,
 	podPolicies *PodPolicyMatcher, devices []v1alpha1.EntitySelector) (map[podMode][]*v1.Pod, error) {

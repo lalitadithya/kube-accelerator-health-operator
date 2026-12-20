@@ -14,8 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// PauseImage is the image of the pods of the tests. The kind nodes have it, because it is the sandbox image of
-// containerd. It stops at once on SIGTERM.
+// PauseImage is the image of the pods of the tests: the sandbox image of containerd, which stops at once on SIGTERM.
 const PauseImage = "registry.k8s.io/pause:3.10"
 
 // PodOptions change the pods of [Framework.CreatePods].
@@ -23,8 +22,7 @@ type PodOptions struct {
 	// Labels are the labels of each pod.
 	Labels map[string]string
 
-	// Finalizers are the finalizers of each pod. After its deletion, a pod with a finalizer stays `Terminating`, as
-	// the pod of busybox-pod-with-finalizer.yaml of NVSentinel.
+	// Finalizers are the finalizers of each pod, which keep a deleted pod `Terminating`.
 	Finalizers []string
 
 	// Annotations are the annotations of each pod.
@@ -34,10 +32,7 @@ type PodOptions struct {
 	Mutate func(*corev1.Pod)
 }
 
-// CreateNamespace creates a namespace with the labels, and returns its name: the prefix, a dash, and 5 random
-// characters. A policy selects it with the pattern `<prefix>-*`. The random name keeps a namespace of an earlier run,
-// which can still terminate, out of the way. DeferCleanup deletes the namespace after the spec, or after the container
-// of an Ordered container.
+// CreateNamespace creates a namespace named prefix-<5 random characters> for the spec, and returns its name.
 // NVSentinel: tests/helpers/kube.go: CreateNamespace
 func (f *Framework) CreateNamespace(ctx context.Context, prefix string, labels map[string]string) string {
 	ginkgo.GinkgoHelper()
@@ -52,8 +47,7 @@ func (f *Framework) CreateNamespace(ctx context.Context, prefix string, labels m
 	return namespace.Name
 }
 
-// DeleteNamespace removes the finalizers of the pods of the namespace, deletes the namespace, and waits until it is
-// gone.
+// DeleteNamespace removes the finalizers of its pods, deletes the namespace, and waits until it is gone.
 // NVSentinel: tests/helpers/kube.go: DeleteNamespace
 func (f *Framework) DeleteNamespace(ctx context.Context, name string) error {
 	pods := &corev1.PodList{}
@@ -77,9 +71,7 @@ func (f *Framework) DeleteNamespace(ctx context.Context, name string) error {
 	return f.WaitForGone(ctx, namespace)
 }
 
-// CreatePods creates count pods on the node, in the namespace, and returns their names. The pods run [PauseImage],
-// and tolerate each taint: a pod of a test stays on its node after a quarantine, until the drain evicts it. As the
-// pods of busybox-pods.yaml of NVSentinel, they bind to the node with spec.nodeName, without the scheduler.
+// CreatePods creates count pods of [PauseImage] on the node in the namespace, and returns their names.
 // NVSentinel: tests/helpers/node_drainer.go: CreatePodsFromTemplate
 func (f *Framework) CreatePods(ctx context.Context, namespace, node string, count int, opts PodOptions) []string {
 	ginkgo.GinkgoHelper()

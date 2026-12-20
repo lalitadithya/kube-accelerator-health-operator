@@ -20,8 +20,6 @@ var _ = Describe("A rule that stops the remediation", Ordered, func() {
 	var node string
 
 	BeforeAll(func(ctx SpecContext) {
-		// The controller keeps a policy until it starts again. Thus the cleanup restarts it after the deletion of the
-		// policy, and the next specs run with the policies of the suite only.
 		DeferCleanup(func(ctx context.Context) {
 			Expect(f.RestartControllers(ctx, framework.Remediation, framework.Revalidation)).To(Succeed())
 		})
@@ -32,8 +30,6 @@ var _ = Describe("A rule that stops the remediation", Ordered, func() {
 	})
 
 	// NVSentinel: fault_remediation_rule_sets_test.go: TestFaultRemediationStopRuleSet: a matched node gets no CR and reads remediation-stopped
-	// The pipeline stops at the remediation: the stage writes no condition Remediated and no remediation section. The
-	// stop on the health event and the state label `remediation-stopped` of NVSentinel have no replacement.
 	It("quarantines and drains a node that the rule matches, but writes nothing and creates no RemediationRequest",
 		func(ctx SpecContext) {
 			f.Report(ctx, framework.NewIncident(node))
