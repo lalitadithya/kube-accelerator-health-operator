@@ -352,10 +352,13 @@ func recordQuarantine(ctx context.Context, name string, quarantine *v1alpha1.Qua
 	Expect(err).NotTo(HaveOccurred())
 }
 
+// cordonSection is the quarantine section of a plan that cordons the node.
+var cordonSection = v1alpha1.QuarantineStatus{Plan: &v1alpha1.QuarantinePlan{
+	Operation: v1alpha1.QuarantineOperationQuarantine, Cordon: &v1alpha1.Cordon{}}}
+
 // quarantine records a quarantine that cordons the node.
 func quarantine(ctx context.Context, name string) {
-	recordQuarantine(ctx, name, &v1alpha1.QuarantineStatus{Cordoned: true}, metav1.ConditionTrue,
-		v1alpha1.ReasonSucceeded)
+	recordQuarantine(ctx, name, cordonSection.DeepCopy(), metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
 }
 
 // endQuarantine records the end of the quarantine with reason and no section, as the release of the quarantine stage.
@@ -373,10 +376,10 @@ func uncordon(ctx context.Context, name string) {
 	}
 }
 
-// markDeleted deletes the Incident named name while a finalizer of the quarantine stage keeps it until the spec ends.
+// markDeleted deletes the Incident named name while a finalizer of a stage keeps it until the spec ends.
 func markDeleted(ctx context.Context, name string) {
 	incident := getIncident(ctx, name)
-	incident.Finalizers = append(incident.Finalizers, v1alpha1.QuarantineFinalizer)
+	incident.Finalizers = append(incident.Finalizers, v1alpha1.NodeConditionsFinalizer)
 	Expect(env.Client.Update(ctx, incident)).To(Succeed())
 	DeferCleanup(func(ctx SpecContext) {
 		Expect(client.IgnoreNotFound(env.Client.Patch(ctx, &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name}},
@@ -605,13 +608,12 @@ func drainedNode(ctx context.Context, entries func(node string) []v1alpha1.Incid
 	return name
 }
 
-// resolvedNode creates a Node, and its Incident with a resolved failure and a paused quarantine.
+// resolvedNode creates a Node, and its Incident with a resolved failure and a quarantine that waits for revalidation.
 func resolvedNode(ctx context.Context) string {
 	name := uniqueName("node")
 	createNode(ctx, name, nil)
 	createIncident(ctx, name, resolved(nodeFailure(name, reboot)))
-	recordQuarantine(ctx, name, &v1alpha1.QuarantineStatus{Cordoned: true}, metav1.ConditionFalse,
-		v1alpha1.ReasonPaused)
+	quarantine(ctx, name)
 
 	return name
 }

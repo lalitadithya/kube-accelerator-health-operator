@@ -23,8 +23,6 @@ const policyName = "e2e-remediation"
 
 // The rule sets of the policy of the suite, as policy/rule, which the status of an Incident names for each stage.
 var (
-	// quarantineRuleSet is the rule set of the quarantine, as basic-matching-configmap.yaml of NVSentinel.
-	quarantineRuleSet = v1alpha1.RuleSetName(policyName, "basic-match-rule")
 	// remediationRuleSet is the rule set of the remediation, as the fault-remediation that Tilt deploys.
 	remediationRuleSet = v1alpha1.RuleSetName(policyName, "default")
 )
@@ -97,7 +95,7 @@ func stopPolicy() *v1alpha1.PipelinePolicy {
 	}
 }
 
-// waitForQuarantine waits until the node has the cordon and the taint, and the condition Quarantined names the rule.
+// waitForQuarantine waits until the node has the cordon and the taint, and the condition Quarantined is Succeeded.
 func waitForQuarantine(ctx context.Context, node string) {
 	GinkgoHelper()
 
@@ -111,7 +109,7 @@ func waitForQuarantine(ctx context.Context, node string) {
 
 	condition := f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionTrue,
 		v1alpha1.ReasonSucceeded)
-	Expect(condition.Message).To(ContainSubstring(quarantineRuleSet))
+	Expect(condition.Message).To(Equal("Quarantined"))
 }
 
 // waitForRelease waits for the release of the node, checks it, and returns the last version of its Incident.

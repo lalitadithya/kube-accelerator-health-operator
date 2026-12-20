@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -12,14 +13,16 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// plan makes the DrainPlan of failure from its rule and the cached Node: nil with no failure, not enabled with no rule.
+// plan makes the DrainPlan of the open failure of failures from its rule and the Node: nil with none, off with no rule.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.decideFault
 // NVSentinel: commons/pkg/drain/drain.go: PartialDrainEntity
 func (r *Reconciler) plan(ctx context.Context, name string,
-	failure *v1alpha1.IncidentEntry) (plan *v1alpha1.DrainPlan, enabled bool, err error) {
-	if failure == nil {
+	failures []*v1alpha1.IncidentEntry) (plan *v1alpha1.DrainPlan, enabled bool, err error) {
+	if len(failures) == 0 || failures[0].Status != metav1.ConditionTrue {
 		return nil, true, nil
 	}
+
+	failure := failures[0]
 
 	node := &corev1.Node{}
 	if err = r.client.Get(ctx, client.ObjectKey{Name: name}, node); err != nil {

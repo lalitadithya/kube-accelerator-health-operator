@@ -132,8 +132,7 @@ var _ = Describe("SlidingWindowBreaker", func() {
 		// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestIsTripped_StandingBoundReached_Trips
 		It("trips the breaker when it is reached", func(ctx SpecContext) {
 			createNodes(ctx, 1)
-			createQuarantinedIncidents(ctx, 2)
-			createIncident(ctx, metav1.ConditionFalse, v1alpha1.ReasonPaused)
+			createQuarantinedIncidents(ctx, 3)
 
 			b := newBreaker(ctx, Config{Window: time.Minute, TripMaxCordonedNodes: 3})
 

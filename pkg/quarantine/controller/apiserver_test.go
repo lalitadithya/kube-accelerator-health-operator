@@ -22,7 +22,7 @@ import (
 
 // The spec of the stage with --incidents-from-apiserver, with the MongoDB of MONGODB_URI or of a container.
 var _ = Describe("The quarantine stage with the Incidents of the apiserver", func() {
-	It("quarantines the node of an Incident of the apiserver, and records the quarantine and the finalizer in it",
+	It("quarantines the node of an Incident of the apiserver, and records the quarantine in it",
 		func(ctx SpecContext) {
 			certDir := GinkgoT().TempDir()
 
@@ -80,16 +80,16 @@ var _ = Describe("The quarantine stage with the Incidents of the apiserver", fun
 				Eventually(cacheDone).Should(Receive(Not(HaveOccurred())))
 			})
 
-			stageClient, err := client.New(config, client.Options{Scheme: scheme,
-				Cache: &client.CacheOptions{Reader: incidents}})
-			Expect(err).NotTo(HaveOccurred())
-
 			nodeInformers := startCache(ctx, healthcache.QuarantineView(healthcache.QuarantineNodeKeys(policies)))
+
+			stageClient, err := client.New(config, client.Options{Scheme: scheme,
+				Cache: &client.CacheOptions{Reader: splitReader{incidents: incidents, nodes: nodeInformers}}})
+			Expect(err).NotTo(HaveOccurred())
 
 			breakers, err := LoadCircuitBreakers(ctx, policies, nodeInformers, env.Clientset, breakerNamespace)
 			Expect(err).NotTo(HaveOccurred())
 
-			reconciler := NewReconciler(stageClient, nodeInformers, env.Clientset.CoreV1().Nodes(), policies, breakers)
+			reconciler := NewReconciler(stageClient, env.Clientset.CoreV1().Nodes(), policies, breakers)
 
 			incident := &v1alpha1.Incident{}
 			Eventually(func(g Gomega) {
@@ -102,14 +102,12 @@ var _ = Describe("The quarantine stage with the Incidents of the apiserver", fun
 					Not(BeNil()), HaveField("Status", metav1.ConditionTrue)))
 			}).Should(Succeed())
 
-			Expect(incident.Finalizers).To(ContainElement(v1alpha1.QuarantineFinalizer))
-			Expect(incident.Status.Quarantine).To(Equal(&v1alpha1.QuarantineStatus{Cordoned: true}))
+			Expect(incident.Status.Quarantine).To(Equal(&v1alpha1.QuarantineStatus{
+				Plan: &v1alpha1.QuarantinePlan{Operation: v1alpha1.QuarantineOperationQuarantine,
+					Cordon: &v1alpha1.Cordon{}},
+				ObservedGeneration: incident.Generation}))
 			Expect(incident.ManagedFields).To(ContainElement(And(HaveField("Manager", Name),
 				HaveField("Subresource", "status"))))
 			Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
-
-			Expect(reconciler.applyFinalizer(ctx, incident, false)).To(Succeed())
-			Expect(apiserverClient.Get(ctx, client.ObjectKey{Name: name}, incident)).To(Succeed())
-			Expect(incident.Finalizers).NotTo(ContainElement(v1alpha1.QuarantineFinalizer))
 		})
 })

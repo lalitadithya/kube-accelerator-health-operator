@@ -3,7 +3,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"sync/atomic"
 	"time"
 
@@ -17,15 +16,12 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
-	"k8s.io/client-go/kubernetes"
-	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
-	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
@@ -38,6 +34,8 @@ import (
 const (
 	// drainStage is the field manager of the drain stage.
 	drainStage = "drainer"
+	// remediationStage is the field manager of the remediation stage.
+	remediationStage = "remediation"
 	// revalidationStage is the field manager of the revalidation stage.
 	revalidationStage = "revalidation"
 )
@@ -116,6 +114,34 @@ type quarantineStage struct {
 	*Reconciler
 	// informers is the cache of the manager of the stage.
 	informers cache.Cache
+	// reader reads the Incidents from informers, and the Nodes from the reader of the Nodes of the spec.
+	reader client.Reader
+}
+
+// splitReader reads the Nodes with nodes, and any other object with incidents.
+type splitReader struct {
+	// incidents reads the objects that are not Nodes.
+	incidents client.Reader
+	// nodes reads the Nodes.
+	nodes client.Reader
+}
+
+// Get reads a Node with nodes, and any other object with incidents.
+func (r splitReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*corev1.Node); ok {
+		return r.nodes.Get(ctx, key, obj, opts...)
+	}
+
+	return r.incidents.Get(ctx, key, obj, opts...)
+}
+
+// List lists the Nodes with nodes, and any other kind with incidents.
+func (r splitReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*corev1.NodeList); ok {
+		return r.nodes.List(ctx, list, opts...)
+	}
+
+	return r.incidents.List(ctx, list, opts...)
 }
 
 // startStage starts the stage with the policies and their circuit breakers, as the controller does at its start.
@@ -127,14 +153,6 @@ func startStage(ctx context.Context) *quarantineStage {
 
 // startStageWith starts the stage with the readers of the Nodes and of the breakers; nil is the cache of the stage.
 func startStageWith(ctx context.Context, nodeInformers, breakerInformers client.Reader) *quarantineStage {
-	GinkgoHelper()
-
-	return startStageWithNodes(ctx, nodeInformers, breakerInformers, env.Clientset.CoreV1().Nodes())
-}
-
-// startStageWithNodes starts the stage as startStageWith does, and reads and patches the Nodes with nodes.
-func startStageWithNodes(ctx context.Context, nodeInformers, breakerInformers client.Reader,
-	nodes typedcorev1.NodeInterface) *quarantineStage {
 	GinkgoHelper()
 
 	policies, err := pipelinepolicy.Load(ctx, env.Client)
@@ -152,66 +170,13 @@ func startStageWithNodes(ctx context.Context, nodeInformers, breakerInformers cl
 	breakers, err := LoadCircuitBreakers(ctx, policies, breakerInformers, env.Clientset, breakerNamespace)
 	Expect(err).NotTo(HaveOccurred())
 
+	reader := splitReader{incidents: stageInformers, nodes: nodeInformers}
+
 	return &quarantineStage{
-		Reconciler: NewReconciler(cachedClient(stageInformers), nodeInformers, nodes, policies, breakers),
+		Reconciler: NewReconciler(cachedClient(reader), env.Clientset.CoreV1().Nodes(), policies, breakers),
 		informers:  stageInformers,
+		reader:     reader,
 	}
-}
-
-// nodeRequests counts the requests of a client to one Node: the reads and the patches.
-type nodeRequests struct {
-	// reads and patches count the GET and the PATCH requests.
-	reads, patches atomic.Int32
-}
-
-// roundTripperFunc is an http.RoundTripper of a function.
-type roundTripperFunc func(*http.Request) (*http.Response, error)
-
-// RoundTrip calls f with the request.
-func (f roundTripperFunc) RoundTrip(request *http.Request) (*http.Response, error) {
-	return f(request)
-}
-
-// countingNodes returns a client of the Nodes that counts its requests to the Node name in requests.
-func countingNodes(name string, requests *nodeRequests) typedcorev1.NodeInterface {
-	GinkgoHelper()
-
-	config := rest.CopyConfig(env.Config)
-	config.Wrap(func(next http.RoundTripper) http.RoundTripper {
-		return roundTripperFunc(func(request *http.Request) (*http.Response, error) {
-			if request.URL.Path == "/api/v1/nodes/"+name {
-				switch request.Method {
-				case http.MethodGet:
-					requests.reads.Add(1)
-				case http.MethodPatch:
-					requests.patches.Add(1)
-				}
-			}
-
-			return next.RoundTrip(request)
-		})
-	})
-
-	clientset, err := kubernetes.NewForConfig(config)
-	Expect(err).NotTo(HaveOccurred())
-
-	return clientset.CoreV1().Nodes()
-}
-
-// setRules replaces the rules of the policy.
-func setRules(ctx context.Context, policy *v1alpha1.PipelinePolicy, rules ...v1alpha1.PipelineRule) {
-	GinkgoHelper()
-
-	Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		current := &v1alpha1.PipelinePolicy{}
-		if err := env.Client.Get(ctx, client.ObjectKeyFromObject(policy), current); err != nil {
-			return err
-		}
-
-		current.Spec.Rules = rules
-
-		return env.Client.Update(ctx, current)
-	})).To(Succeed())
 }
 
 // startCache starts a cache with options, waits until it has the Nodes and the Incidents, and stops it after the spec.
@@ -240,7 +205,7 @@ func startCache(ctx context.Context, options cache.Options) cache.Cache {
 }
 
 // cachedClient returns a client that reads from c, as the client of a manager does, and writes to the API server.
-func cachedClient(c cache.Cache) client.Client {
+func cachedClient(c client.Reader) client.Client {
 	GinkgoHelper()
 
 	cl, err := client.New(env.Config, client.Options{Scheme: env.Scheme, Cache: &client.CacheOptions{Reader: c}})
@@ -274,30 +239,29 @@ func (s *quarantineStage) syncInformers(ctx context.Context) {
 	syncCache(ctx, s.informers)
 }
 
-// runPass runs the block of Reconcile after its read on the cached part of incident, which can be older than the cache.
+// runPass runs one pass on the cached part of incident, which can be older than the cached Incident: the pass reads it.
 func (s *quarantineStage) runPass(ctx context.Context, incident *v1alpha1.Incident) error {
-	incident = healthcache.QuarantineIncident(incident.DeepCopy())
+	stale := healthcache.QuarantineIncident(incident.DeepCopy())
 
-	proceed, finalizer, err := s.checkPreconditions(ctx, incident)
-	if !proceed {
-		if finalizer != controllerutil.ContainsFinalizer(incident, v1alpha1.QuarantineFinalizer) {
-			return s.persistFinalizer(ctx, incident, finalizer)
+	c, err := client.NewWithWatch(env.Config, client.Options{Scheme: env.Scheme,
+		Cache: &client.CacheOptions{Reader: s.reader}})
+	Expect(err).NotTo(HaveOccurred())
+
+	reading := *s.Reconciler
+	reading.client = interceptor.NewClient(c, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch,
+		key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if into, ok := obj.(*v1alpha1.Incident); ok && key.Name == stale.Name {
+			stale.DeepCopyInto(into)
+
+			return nil
 		}
 
-		return err
-	}
+		return c.Get(ctx, key, obj, opts...)
+	}})
 
-	decision, err := s.decide(ctx, incident)
-	if err != nil {
-		return err
-	}
+	_, err = reading.Reconcile(ctx, stage.IncidentRequest(stale.Name))
 
-	condition, _, err := s.execute(ctx, decision)
-	if err != nil || !recordChanged(incident, decision.quarantine, condition) {
-		return err
-	}
-
-	return s.persistCondition(ctx, incident, decision.quarantine, condition)
+	return err
 }
 
 // mustPass runs one pass that succeeds.
@@ -399,7 +363,7 @@ func runController() (stop func()) {
 	breakers, err := LoadCircuitBreakers(ctx, policies, mgr.GetCache(), env.Clientset, breakerNamespace)
 	Expect(err).NotTo(HaveOccurred())
 
-	r := NewReconciler(mgr.GetClient(), mgr.GetCache(), env.Clientset.CoreV1().Nodes(), policies, breakers)
+	r := NewReconciler(mgr.GetClient(), env.Clientset.CoreV1().Nodes(), policies, breakers)
 	Expect(r.SetupWithManager(mgr)).To(Succeed())
 
 	done := make(chan error, 1)
@@ -659,6 +623,17 @@ func (s *quarantineStage) recordFullDrain(ctx context.Context, name string) {
 			ObservedGeneration: incident.Generation}},
 		v1alpha1.StageCondition(incident, v1alpha1.ConditionDrained, metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
 			"Drained the node"))
+	Expect(err).NotTo(HaveOccurred())
+}
+
+// recordRemediation records Remediated Succeeded, as the remediation stage does after a repair of the node.
+func (s *quarantineStage) recordRemediation(ctx context.Context, name string) {
+	GinkgoHelper()
+
+	incident := getIncident(ctx, name)
+	_, err := stage.Record(ctx, env.Client, incident, remediationStage, &v1alpha1.IncidentStatus{},
+		v1alpha1.StageCondition(incident, v1alpha1.ConditionRemediated, metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
+			"Recorded by the spec"))
 	Expect(err).NotTo(HaveOccurred())
 }
 

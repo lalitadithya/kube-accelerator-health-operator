@@ -6,7 +6,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
@@ -42,36 +41,23 @@ var _ = Describe("Quarantine of a node that is already cordoned", Ordered, func(
 		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
 	})
 
-	// NVSentinel: fault_quarantine_test.go: TestPreCordonedNodeHandling: FQ annotations added
-	It("records the quarantine, and the cordon that was on the node before it", func(ctx SpecContext) {
-		f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
-
-		incident, err := f.GetIncident(ctx, node)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(incident.Status.Quarantine).NotTo(BeNil())
-		Expect(incident.Status.Quarantine.Cordoned).To(BeTrue())
-		Expect(incident.Status.Quarantine.CordonPreExisting).To(BeTrue())
-		Expect(incident.Status.Quarantine.Taints).To(ContainElement(And(HaveField("Key", basicMatchTaint.Key),
-			HaveField("PreExisting", BeFalse()))))
-	})
-
 	// NVSentinel: fault_quarantine_test.go: TestPreCordonedNodeHandling: FQ clears its taints on healthy event
-	It("removes its taint at the lift after the failure ends, and keeps the cordon that was on the node before",
+	It("removes its taint and the cordon at the lift after the failure ends, also a cordon that was on the node "+
+		"before",
 		func(ctx SpecContext) {
 			states := f.RecordStates(ctx, node)
 
 			Expect(f.ResolveNode(ctx, node)).To(Succeed())
-			liftAfterPause(ctx, node)
 
 			lifted := states.WaitForDeletion(ctx)
 			Expect(v1alpha1.ConditionReason(lifted.Status.Conditions, v1alpha1.ConditionQuarantined)).To(
 				Equal(v1alpha1.ReasonUnquarantined))
-			Expect(lifted.Status.Quarantine).To(BeNil())
+			Expect(lifted.Status.Quarantine.Plan).To(HaveField("Operation", v1alpha1.QuarantineOperationUnquarantine))
 
 			n, err := f.GetNode(ctx, node)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(n.Spec.Taints).NotTo(ContainElement(HaveField("Key", basicMatchTaint.Key)))
 			Expect(n.Spec.Taints).To(ContainElement(HaveField("Key", manualTaint.Key)))
-			Expect(n.Spec.Unschedulable).To(BeTrue(), "the lift must keep the cordon that was on the node before")
+			Expect(n.Spec.Unschedulable).To(BeFalse(), "the lift removes the cordon of the plan, also one from before")
 		})
 })

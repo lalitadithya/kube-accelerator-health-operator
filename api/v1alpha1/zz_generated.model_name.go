@@ -6,16 +6,6 @@
 package v1alpha1
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
-func (in AppliedLabel) OpenAPIModelName() string {
-	return "io.x-k8s.node.accelerator-health.v1alpha1.AppliedLabel"
-}
-
-// OpenAPIModelName returns the OpenAPI model name for this type.
-func (in AppliedTaint) OpenAPIModelName() string {
-	return "io.x-k8s.node.accelerator-health.v1alpha1.AppliedTaint"
-}
-
-// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in AttemptStatus) OpenAPIModelName() string {
 	return "io.x-k8s.node.accelerator-health.v1alpha1.AttemptStatus"
 }
@@ -201,6 +191,11 @@ func (in QuarantineLabel) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in QuarantinePlan) OpenAPIModelName() string {
+	return "io.x-k8s.node.accelerator-health.v1alpha1.QuarantinePlan"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in QuarantineSection) OpenAPIModelName() string {
 	return "io.x-k8s.node.accelerator-health.v1alpha1.QuarantineSection"
 }
@@ -208,6 +203,11 @@ func (in QuarantineSection) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in QuarantineStatus) OpenAPIModelName() string {
 	return "io.x-k8s.node.accelerator-health.v1alpha1.QuarantineStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in QuarantineTaint) OpenAPIModelName() string {
+	return "io.x-k8s.node.accelerator-health.v1alpha1.QuarantineTaint"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.

@@ -79,16 +79,11 @@ func Setup(ctx context.Context, c ctrlcache.Cache, kinds devices.Kinds) error {
 	return nil
 }
 
-// sharedIncident keeps what any controller reads of an Incident: the common part, creation, finalizers, spec, sections.
+// sharedIncident keeps what any controller reads of an Incident: the common part, creation, finalizer, spec, sections.
 func sharedIncident(incident *v1alpha1.Incident) *v1alpha1.Incident {
 	kept := Incident(incident)
 	kept.CreationTimestamp = incident.CreationTimestamp
-
-	for _, finalizer := range incident.Finalizers {
-		if finalizer == v1alpha1.QuarantineFinalizer || finalizer == v1alpha1.NodeConditionsFinalizer {
-			kept.Finalizers = append(kept.Finalizers, finalizer)
-		}
-	}
+	kept.Finalizers = ownFinalizer(incident.Finalizers, v1alpha1.NodeConditionsFinalizer)
 
 	kept.Spec.NodeUID = incident.Spec.NodeUID
 	kept.Spec.Incidents = incident.Spec.Incidents

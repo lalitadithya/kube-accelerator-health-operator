@@ -19,18 +19,22 @@ var incidentEntryOrder = [...]v1alpha1.IncidentType{
 	v1alpha1.IncidentTypeDeviceFailed, v1alpha1.IncidentTypeDeviceDegraded,
 }
 
-// IncidentEntryToReconcile returns the True entry of spec whose type comes first in incidentEntryOrder, or nil.
-func IncidentEntryToReconcile(spec *v1alpha1.IncidentSpec) *v1alpha1.IncidentEntry {
+// IncidentEntryToReconcile returns the first True entry of spec in incidentEntryOrder alone, else each entry of spec.
+func IncidentEntryToReconcile(spec *v1alpha1.IncidentSpec) []*v1alpha1.IncidentEntry {
 	for _, incidentType := range incidentEntryOrder {
-		index := slices.IndexFunc(spec.Incidents, func(entry v1alpha1.IncidentEntry) bool {
-			return entry.Type == incidentType && entry.Status == metav1.ConditionTrue
-		})
-		if index >= 0 {
-			return &spec.Incidents[index]
+		for i := range spec.Incidents {
+			if entry := &spec.Incidents[i]; entry.Type == incidentType && entry.Status == metav1.ConditionTrue {
+				return []*v1alpha1.IncidentEntry{entry}
+			}
 		}
 	}
 
-	return nil
+	entries := make([]*v1alpha1.IncidentEntry, 0, len(spec.Incidents))
+	for i := range spec.Incidents {
+		entries = append(entries, &spec.Incidents[i])
+	}
+
+	return entries
 }
 
 // CaughtUp reports whether the condition conditionType of incident has the generation of incident.

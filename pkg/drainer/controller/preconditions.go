@@ -9,7 +9,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// checkPreconditions reports whether the pass goes on: no deletion, Quarantined Succeeded or Paused at the generation.
+// checkPreconditions reports whether the pass goes on: no deletion, and Quarantined Succeeded at the generation.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.startPass
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.endOldSession
 func checkPreconditions(ctx context.Context, incident *v1alpha1.Incident) bool {
@@ -19,9 +19,9 @@ func checkPreconditions(ctx context.Context, incident *v1alpha1.Incident) bool {
 		return false
 	}
 
-	if !stage.Reports(incident, v1alpha1.ConditionQuarantined, v1alpha1.ReasonSucceeded, v1alpha1.ReasonPaused) {
-		klog.FromContext(ctx).V(2).Info("Skipped the pass: the condition Quarantined is not Succeeded or Paused at "+
-			"the generation of the Incident", "node", incident.Name)
+	if !stage.Reports(incident, v1alpha1.ConditionQuarantined, v1alpha1.ReasonSucceeded) {
+		klog.FromContext(ctx).V(2).Info("Skipped the pass: the condition Quarantined is not Succeeded at the "+
+			"generation of the Incident", "node", incident.Name)
 
 		return false
 	}

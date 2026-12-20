@@ -11,6 +11,7 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
@@ -88,8 +89,8 @@ func breakerState(ctx context.Context, configMap string) (string, error) {
 func expectQuarantined(ctx context.Context, g Gomega, node string) {
 	incident, err := f.GetIncident(ctx, node)
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(v1alpha1.QuarantineHolds(incident.Status.Conditions)).To(BeTrue(), "no quarantine holds the node %s",
-		node)
+	g.Expect(meta.IsStatusConditionTrue(incident.Status.Conditions, v1alpha1.ConditionQuarantined)).To(BeTrue(),
+		"no quarantine holds the node %s", node)
 
 	n, err := f.GetNode(ctx, node)
 	g.Expect(err).NotTo(HaveOccurred())
@@ -98,23 +99,12 @@ func expectQuarantined(ctx context.Context, g Gomega, node string) {
 		HaveField("Value", basicMatchTaint.Value), HaveField("Effect", basicMatchTaint.Effect))))
 }
 
-// waitForPause waits until the end of the failures pauses the quarantine of the node, which still holds the node.
-func waitForPause(ctx context.Context, node string) {
+// waitForRelease waits until the end of the failures lifts the quarantine of the node, and the Incident goes.
+func waitForRelease(ctx context.Context, node string) {
 	GinkgoHelper()
 
-	f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionFalse, v1alpha1.ReasonPaused)
-
-	incident, err := f.GetIncident(ctx, node)
-	Expect(err).NotTo(HaveOccurred())
-	Expect(v1alpha1.QuarantineHolds(incident.Status.Conditions)).To(BeTrue(), "no quarantine holds the node %s", node)
-}
-
-// liftAfterPause waits for the pause of the quarantine of the node, then deletes the Incident and waits until it goes.
-func liftAfterPause(ctx context.Context, node string) {
-	GinkgoHelper()
-
-	waitForPause(ctx, node)
-	Expect(f.DeleteAndWait(ctx, &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node}})).To(Succeed())
+	Expect(f.WaitForGone(ctx, &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node}})).To(Succeed())
+	expectNotQuarantined(ctx, Default, node)
 }
 
 // expectNotQuarantined checks that no quarantine holds the node, and that it has no cordon and no basicMatchTaint.
@@ -122,8 +112,8 @@ func expectNotQuarantined(ctx context.Context, g Gomega, node string) {
 	incident, err := f.GetIncident(ctx, node)
 	if !apierrors.IsNotFound(err) {
 		g.Expect(err).NotTo(HaveOccurred())
-		g.Expect(v1alpha1.QuarantineHolds(incident.Status.Conditions)).To(BeFalse(), "a quarantine holds the node %s",
-			node)
+		g.Expect(meta.IsStatusConditionTrue(incident.Status.Conditions, v1alpha1.ConditionQuarantined)).To(BeFalse(),
+			"a quarantine holds the node %s", node)
 	}
 
 	n, err := f.GetNode(ctx, node)

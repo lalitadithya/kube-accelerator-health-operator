@@ -150,7 +150,6 @@ rules:
       - get
       - list
       - watch
-      - patch
   - apiGroups:
       {{- include "kube-accelerator-health-operator.incidentGroups" . | nindent 6 }}
     resources:
@@ -162,7 +161,6 @@ rules:
     resources:
       - nodes
     verbs:
-      - get
       - list
       - watch
       - patch

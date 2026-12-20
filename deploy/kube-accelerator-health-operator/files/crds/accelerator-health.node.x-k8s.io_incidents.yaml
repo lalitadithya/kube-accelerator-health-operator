@@ -349,70 +349,75 @@ spec:
                     type: object
                 type: object
               quarantine:
-                description: Quarantine is what the quarantine stage applied to the
-                  node.
+                description: Quarantine is the quarantine of the node.
                 properties:
-                  cordonPreExisting:
-                    description: CordonPreExisting is true when the node had a cordon
-                      before the quarantine.
-                    type: boolean
-                  cordoned:
-                    description: Cordoned is true when the quarantine keeps the node
-                      cordoned.
-                    type: boolean
-                  labels:
-                    description: Labels are the labels of the quarantine.
-                    items:
-                      description: AppliedLabel is a label of a quarantine, with the
-                        priority and the order of the rule that set its value.
-                      properties:
-                        key:
-                          description: Key is the key of the label.
-                          type: string
-                        order:
-                          description: Order is the place of the rule that set the
-                            value, among the rules of all the policies.
-                          format: int32
-                          type: integer
-                        priority:
-                          description: Priority is the priority of the rule that set
-                            the value.
-                          format: int32
-                          type: integer
-                        value:
-                          description: Value is the value of the label.
-                          type: string
-                      required:
-                      - key
-                      type: object
-                    maxItems: 64
-                    type: array
-                    x-kubernetes-list-type: atomic
-                  taints:
-                    description: Taints are the taints of the quarantine.
-                    items:
-                      description: AppliedTaint is a taint of a quarantine.
-                      properties:
-                        effect:
-                          description: Effect is the effect of the taint.
-                          type: string
-                        key:
-                          description: Key is the key of the taint.
-                          type: string
-                        preExisting:
-                          description: PreExisting is true when the node had the taint
-                            before the quarantine.
-                          type: boolean
-                        value:
-                          description: Value is the value of the taint.
-                          type: string
-                      required:
-                      - effect
-                      - key
-                      type: object
-                    maxItems: 64
-                    type: array
-                    x-kubernetes-list-type: atomic
+                  observedGeneration:
+                    description: ObservedGeneration is the generation of the Incident
+                      of the plan and of the condition Quarantined.
+                    format: int64
+                    type: integer
+                  plan:
+                    description: Plan is the quarantine plan of the generation.
+                    properties:
+                      cordon:
+                        description: 'Cordon cordons the node: an empty object, `cordon:
+                          {}`.'
+                        type: object
+                      labels:
+                        description: Labels are the labels of the quarantine.
+                        items:
+                          description: QuarantineLabel is a label of a quarantined
+                            node.
+                          properties:
+                            key:
+                              description: Key is the key of the label.
+                              maxLength: 317
+                              pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
+                              type: string
+                            value:
+                              description: Value is the value of the label.
+                              maxLength: 63
+                              pattern: ^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$
+                              type: string
+                          required:
+                          - key
+                          type: object
+                        maxItems: 64
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      operation:
+                        description: Operation is Quarantine for an open failure,
+                          or Unquarantine for the release of a resolved Incident.
+                        enum:
+                        - Quarantine
+                        - Unquarantine
+                        type: string
+                      taints:
+                        description: Taints are the taints of the quarantine.
+                        items:
+                          description: 'QuarantineTaint is the taint of a quarantine
+                            plan: the key, the value and the effect of the taint of
+                            the rule.'
+                          properties:
+                            effect:
+                              description: Effect is the effect of the taint.
+                              type: string
+                            key:
+                              description: Key is the key of the taint.
+                              type: string
+                            value:
+                              description: Value is the value of the taint.
+                              type: string
+                          required:
+                          - effect
+                          - key
+                          type: object
+                        maxItems: 64
+                        type: array
+                        x-kubernetes-list-type: atomic
+                    required:
+                    - operation
+                    type: object
                 type: object
               remediation:
                 description: Remediation is the remediation of the node.

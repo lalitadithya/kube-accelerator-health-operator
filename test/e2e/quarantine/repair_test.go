@@ -86,11 +86,10 @@ var _ = Describe("A quarantine that someone else changes on the node", Ordered, 
 		Expect(incident.Status.Quarantine).To(Equal(recorded))
 	})
 
-	It("lifts the whole quarantine at the deletion of the Incident after the failure ends", func(ctx SpecContext) {
+	It("lifts the whole quarantine when the failure ends, and the Incident goes", func(ctx SpecContext) {
 		states := f.RecordStates(ctx, node)
 
 		f.Report(ctx, framework.NewIncident(node).Resolved())
-		liftAfterPause(ctx, node)
 
 		lifted := states.WaitForDeletion(ctx)
 		Expect(v1alpha1.ConditionReason(lifted.Status.Conditions, v1alpha1.ConditionQuarantined)).To(

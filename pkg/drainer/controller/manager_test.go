@@ -67,8 +67,7 @@ var _ = Describe("The drainer in a manager", func() {
 		namespace := createNamespace(ctx)
 		createPod(ctx, namespace, "app", name)
 		createIncident(ctx, name, nodeFailure(name))
-		recordQuarantine(ctx, name, &v1alpha1.QuarantineStatus{Cordoned: true}, metav1.ConditionTrue,
-			v1alpha1.ReasonSucceeded)
+		recordQuarantine(ctx, name, cordonSection.DeepCopy(), metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
 
 		startManager(ctx, nil)
 

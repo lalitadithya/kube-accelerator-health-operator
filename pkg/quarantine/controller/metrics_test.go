@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"context"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -8,6 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodequarantine"
 )
 
 var _ = Describe("The metrics of the changes of the Nodes", func() {
@@ -32,9 +35,9 @@ var _ = Describe("The metrics of the changes of the Nodes", func() {
 
 			countNodeChanges(plain, quarantinedNode)
 			countNodeChanges(quarantinedNode, plain)
-			applied := v1alpha1.AppliedTaint{Key: taint.Key, Value: taint.Value, Effect: taint.Effect}
-			countRepairs(missingParts(plain, &v1alpha1.QuarantineStatus{Cordoned: true,
-				Taints: []v1alpha1.AppliedTaint{applied}}))
+			countRepairs(nodequarantine.Apply(context.Background(), plain.DeepCopy(), &v1alpha1.QuarantinePlan{
+				Operation: v1alpha1.QuarantineOperationQuarantine, Cordon: &v1alpha1.Cordon{},
+				Taints: []v1alpha1.QuarantineTaint{{Key: taint.Key, Value: taint.Value, Effect: taint.Effect}}}))
 
 			after := counters()
 			for i := range before {

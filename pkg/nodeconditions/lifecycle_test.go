@@ -34,7 +34,7 @@ var _ = Describe("The deletion of the Incident", func() {
 			node := createNode(ctx, name)
 			createIncident(ctx, name, node.UID, entries(name)...)
 			incident := getIncident(ctx, name)
-			incident.Finalizers = append(incident.Finalizers, v1alpha1.QuarantineFinalizer)
+			incident.Finalizers = append(incident.Finalizers, "example.com/hold")
 			Expect(env.Client.Update(ctx, incident)).To(Succeed())
 			r := newReconciler(cached, newClock())
 			applied(ctx, r, name)
@@ -51,8 +51,8 @@ var _ = Describe("The deletion of the Incident", func() {
 
 			pass(ctx, r, name)
 
-			Expect(getIncident(ctx, name).Finalizers).To(ConsistOf(v1alpha1.QuarantineFinalizer),
-				"the finalizer of the quarantine stage stays")
+			Expect(getIncident(ctx, name).Finalizers).To(ConsistOf("example.com/hold"),
+				"the finalizer of another owner stays")
 		},
 		Entry("an open failure, at the TTL", func(name string) []v1alpha1.IncidentEntry {
 			return []v1alpha1.IncidentEntry{nodeFailure(name)}
@@ -428,7 +428,7 @@ var _ = Describe("The node condition controller with the TTL controller", func()
 		incident := getIncident(ctx, released)
 		_, err := stage.Record(ctx, env.Client, incident, "quarantine", &v1alpha1.IncidentStatus{},
 			v1alpha1.StageCondition(incident, v1alpha1.ConditionQuarantined, metav1.ConditionFalse,
-				v1alpha1.ReasonSkipped, "set by the spec"))
+				v1alpha1.ReasonUnquarantined, "set by the spec"))
 		Expect(err).NotTo(HaveOccurred())
 		Eventually(func() bool { return gone(ctx, released) }).Should(BeTrue())
 		Expect(typesOf(ctx, released)).To(ConsistOf(corev1.NodeReady))

@@ -1,7 +1,7 @@
-// Package stage holds the code that the controllers of the pipeline share: the format of a pass, the status writes,
-// the chain of the stages, the metrics and the tracing.
+// Package stage holds the code that the controllers of the pipeline share: the pass format, the status writes, the
+// stage chain, the metrics and the tracing.
 //
-// A pass has five steps, except in the level-triggered drainer:
+// A pass has five steps, except in the level-triggered drainer and quarantine:
 //
 //  1. checkPreconditions: end the pass when it cannot start.
 //  2. decide: evaluate the policy, and return a decision with its condition.
@@ -16,5 +16,5 @@
 // the stage before it has the generation of the Incident. Reports also checks its reason.
 //
 // Record writes the section and the condition of a stage in one server-side apply with no resourceVersion. LastWrites
-// gives a pass its last write while the cache lags, but the drainer trusts its cache.
+// gives a pass its last write while the cache lags; the drainer and quarantine trust the cache.
 package stage

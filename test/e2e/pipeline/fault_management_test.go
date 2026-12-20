@@ -238,7 +238,7 @@ var _ = Describe("A node with two failed GPUs that someone uncordons", Ordered, 
 			g.Expect(incident.Spec.Incidents).To(ConsistOf(openFailure(v1alpha1.IncidentTypeNodeFailed,
 				framework.DeviceSelector(framework.GPU, gpu0),
 				framework.DeviceSelector(framework.GPU, gpu1))))
-			g.Expect(v1alpha1.QuarantineHolds(incident.Status.Conditions)).To(BeTrue())
+			g.Expect(meta.IsStatusConditionTrue(incident.Status.Conditions, v1alpha1.ConditionQuarantined)).To(BeTrue())
 			g.Expect(v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionDrained)).To(
 				Equal(v1alpha1.ReasonInProgress))
 			g.Expect(incident.CreationTimestamp.Time).To(BeTemporally("==", start))

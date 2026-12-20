@@ -36,8 +36,6 @@ var _ = Describe("The controller", func() {
 
 			stop := runController()
 			eventuallyQuarantined(ctx, name)
-			Eventually(func() []string { return getIncident(ctx, name).Finalizers }).Should(
-				ContainElement(v1alpha1.QuarantineFinalizer))
 			node := getNode(ctx, name)
 			Expect(taintsOf(node)).To(ConsistOf(xidTaint))
 			Expect(node.Labels).To(HaveKeyWithValue(faultLabelKey, "nvlink"))
@@ -90,7 +88,7 @@ var _ = Describe("The controller", func() {
 		request := others.startValidation(ctx, name, "dcgm-diag-test")
 		setValidationPhase(ctx, request, v1alpha1.ValidationPhaseRunning)
 		others.recordRevalidation(ctx, name, v1alpha1.ReasonSucceeded, request, "dcgm-diag-test")
-		Eventually(func() string { return quarantined(ctx, name).Reason }).Should(Equal(v1alpha1.ReasonPaused))
+		Eventually(func() string { return quarantined(ctx, name).Message }).Should(Equal("Waiting for revalidation"))
 		Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
 
 		setValidationPhase(ctx, request, v1alpha1.ValidationPhaseSucceeded)

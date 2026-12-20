@@ -64,7 +64,7 @@ var _ = Describe("The records of the stages with the Incidents of the apiserver"
 				g.Expect(incident).NotTo(BeNil())
 			}).Should(Succeed())
 
-			record(ctx, apiserverClient, writes, incident, &v1alpha1.QuarantineStatus{Cordoned: true})
+			record(ctx, apiserverClient, writes, incident, &v1alpha1.QuarantineStatus{ObservedGeneration: 1})
 			_, err := Record(ctx, apiserverClient, incident, drainStage,
 				&v1alpha1.IncidentStatus{Drain: &v1alpha1.DrainStatus{ObservedGeneration: 1}},
 				v1alpha1.StageCondition(incident, v1alpha1.ConditionDrained, metav1.ConditionFalse,
@@ -76,13 +76,13 @@ var _ = Describe("The records of the stages with the Incidents of the apiserver"
 				g.Expect(apiserverClient.Get(ctx, client.ObjectKey{Name: created.Name}, stored)).To(Succeed())
 				g.Expect(stored.Status.Drain).To(Equal(&v1alpha1.DrainStatus{ObservedGeneration: 1}))
 			}).Should(Succeed())
-			Expect(stored.Status.Quarantine).To(Equal(&v1alpha1.QuarantineStatus{Cordoned: true}))
+			Expect(stored.Status.Quarantine).To(Equal(&v1alpha1.QuarantineStatus{ObservedGeneration: 1}))
 			Expect(meta.FindStatusCondition(stored.Status.Conditions, v1alpha1.ConditionQuarantined)).NotTo(BeNil())
 			Expect(meta.FindStatusCondition(stored.Status.Conditions, v1alpha1.ConditionDrained)).NotTo(BeNil())
 
 			incident, err = read(ctx, apiserverClient, writes, created.Name)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(incident.Status.Quarantine).To(Equal(&v1alpha1.QuarantineStatus{Cordoned: true}))
+			Expect(incident.Status.Quarantine).To(Equal(&v1alpha1.QuarantineStatus{ObservedGeneration: 1}))
 		})
 })
 

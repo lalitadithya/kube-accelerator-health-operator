@@ -73,7 +73,8 @@ var _ = Describe("The record of a stage", func() {
 		func(ctx context.Context) {
 			read := createIncident(ctx, "view-changed")
 			_, err := Record(ctx, env.Client, read, quarantineStage,
-				&v1alpha1.IncidentStatus{Quarantine: &v1alpha1.QuarantineStatus{Cordoned: true}}, quarantined(read))
+				&v1alpha1.IncidentStatus{Quarantine: &v1alpha1.QuarantineStatus{ObservedGeneration: 1}},
+				quarantined(read))
 			Expect(err).NotTo(HaveOccurred())
 			read = getIncident(ctx, read.Name)
 
@@ -152,7 +153,8 @@ var _ = Describe("The record of a stage", func() {
 		}).Should(BeTrue())
 
 		_, err := Record(ctx, env.Client, incident, quarantineStage,
-			&v1alpha1.IncidentStatus{Quarantine: &v1alpha1.QuarantineStatus{Cordoned: true}}, quarantined(incident))
+			&v1alpha1.IncidentStatus{Quarantine: &v1alpha1.QuarantineStatus{ObservedGeneration: 1}},
+			quarantined(incident))
 		Expect(err).To(HaveOccurred())
 		Expect(apierrors.IsNotFound(env.Client.Get(ctx, client.ObjectKeyFromObject(incident),
 			&v1alpha1.Incident{}))).To(BeTrue())
@@ -289,11 +291,11 @@ var _ = Describe("The reads of a stage, with the replies of its last writes", fu
 			incident, err := read(ctx, c, writes, "read-lag")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(incident.Status.Quarantine).To(BeNil())
-			record(ctx, c, writes, incident, &v1alpha1.QuarantineStatus{Cordoned: true})
+			record(ctx, c, writes, incident, &v1alpha1.QuarantineStatus{ObservedGeneration: 1})
 
 			incident, err = read(ctx, c, writes, "read-lag")
 			Expect(err).NotTo(HaveOccurred())
-			Expect(incident.Status.Quarantine).To(Equal(&v1alpha1.QuarantineStatus{Cordoned: true}))
+			Expect(incident.Status.Quarantine).To(Equal(&v1alpha1.QuarantineStatus{ObservedGeneration: 1}))
 			Expect(incident.ResourceVersion).To(Equal(getIncident(ctx, "read-lag").ResourceVersion))
 		})
 
@@ -307,11 +309,11 @@ var _ = Describe("The reads of a stage, with the replies of its last writes", fu
 			return kept
 		})
 
-		record(ctx, c, writes, created, &v1alpha1.QuarantineStatus{Cordoned: true})
+		record(ctx, c, writes, created, &v1alpha1.QuarantineStatus{ObservedGeneration: 1})
 
 		incident, err := read(ctx, c, writes, "read-form")
 		Expect(err).NotTo(HaveOccurred())
-		Expect(incident.Status.Quarantine).To(Equal(&v1alpha1.QuarantineStatus{Cordoned: true}))
+		Expect(incident.Status.Quarantine).To(Equal(&v1alpha1.QuarantineStatus{ObservedGeneration: 1}))
 		Expect(incident.Spec.Incidents).To(BeEmpty(), "the form of the cache has no failures")
 		Expect(incident.ManagedFields).To(BeEmpty())
 	})
@@ -322,7 +324,7 @@ var _ = Describe("The reads of a stage, with the replies of its last writes", fu
 		c := cachedClient(running)
 		writes := NewLastWrites(keepAll)
 
-		record(ctx, c, writes, getIncident(ctx, "read-later"), &v1alpha1.QuarantineStatus{Cordoned: true})
+		record(ctx, c, writes, getIncident(ctx, "read-later"), &v1alpha1.QuarantineStatus{ObservedGeneration: 1})
 
 		drained := getIncident(ctx, "read-later")
 		_, err := Record(ctx, env.Client, drained, drainStage,
@@ -334,7 +336,7 @@ var _ = Describe("The reads of a stage, with the replies of its last writes", fu
 		Eventually(func(g Gomega) {
 			incident, err := read(ctx, c, writes, "read-later")
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(incident.Status.Quarantine).To(Equal(&v1alpha1.QuarantineStatus{Cordoned: true}))
+			g.Expect(incident.Status.Quarantine).To(Equal(&v1alpha1.QuarantineStatus{ObservedGeneration: 1}))
 			g.Expect(incident.Status.Drain).To(Equal(&v1alpha1.DrainStatus{ObservedGeneration: 1}))
 		}).Should(Succeed())
 	})
@@ -347,7 +349,7 @@ var _ = Describe("The reads of a stage, with the replies of its last writes", fu
 			writes := NewLastWrites(keepAll)
 
 			earlier := getIncident(ctx, "read-replaced")
-			record(ctx, c, writes, earlier, &v1alpha1.QuarantineStatus{Cordoned: true})
+			record(ctx, c, writes, earlier, &v1alpha1.QuarantineStatus{ObservedGeneration: 1})
 
 			Expect(env.Client.Delete(ctx, earlier)).To(Succeed())
 			Eventually(func(g Gomega) {

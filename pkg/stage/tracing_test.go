@@ -112,7 +112,7 @@ var _ = Describe("The span of a pass", func() {
 		passCtx, pass := otel.Tracer("spec").Start(writeCtx, "quarantine.reconcile")
 
 		_, err := Record(passCtx, env.Client, incident, quarantineStage, &v1alpha1.IncidentStatus{
-			Quarantine: &v1alpha1.QuarantineStatus{Cordoned: true}}, quarantined(incident))
+			Quarantine: &v1alpha1.QuarantineStatus{ObservedGeneration: 1}}, quarantined(incident))
 		Expect(err).NotTo(HaveOccurred())
 		pass.End()
 

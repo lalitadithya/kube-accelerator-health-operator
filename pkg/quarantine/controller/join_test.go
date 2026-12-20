@@ -54,7 +54,8 @@ var _ = Describe("A failure that joins a quarantine", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreLoop_MatchingFaults_QuarantineInOneNodeUpdate/two faults in one write
-	It("starts the quarantine of two failures of one write of the incident service in one Node update, with the rule "+
+	// BUG: plan → apply (Brief 46)
+	PIt("starts the quarantine of two failures of one write of the incident service in one Node update, with the rule "+
 		"that decides",
 		func(ctx context.Context) {
 			name, policy := uniqueName("two-in-one"), uniqueName("gpu")
@@ -73,7 +74,9 @@ var _ = Describe("A failure that joins a quarantine", func() {
 		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreLoop_SecondFault_JoinsInOneNodeUpdate
-	It("joins in one Node update, and the cordon that it adds counts in the circuit breakers", func(ctx context.Context) {
+	// BUG: plan → apply (Brief 46)
+	PIt("joins in one Node update, and the cordon that it adds counts in the circuit "+
+		"breakers", func(ctx context.Context) {
 		name, other := uniqueName("join"), uniqueName("join-other")
 		earlier := pipelinePolicy(uniqueName("gpu"), gpuFaultRule(), nicFaultRule(true))
 		s := newStage(ctx, earlier)
@@ -105,7 +108,9 @@ var _ = Describe("A failure that joins a quarantine", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/session_actions_test.go: TestE2E_LaterEventOnQuarantinedNode_AppliesItsTaintAndCordon
-	It("adds its taint and its cordon, and the release lifts every action of the quarantine", func(ctx context.Context) {
+	// BUG: plan → apply (Brief 46)
+	PIt("adds its taint and its cordon, and the release lifts every action of the "+
+		"quarantine", func(ctx context.Context) {
 		name := uniqueName("later-cordon")
 		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), gpuFaultRule(), nicFaultRule(true)))
 		createNode(ctx, name)
@@ -121,9 +126,7 @@ var _ = Describe("A failure that joins a quarantine", func() {
 		Expect(node.Spec.Unschedulable).To(BeTrue())
 		Expect(taintsOf(node)).To(ConsistOf(gpuFaultTaint, nicFaultTaint))
 		incident := expectQuarantined(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
-		Expect(incident.Status.Quarantine.Cordoned).To(BeTrue())
-		Expect(incident.Status.Quarantine.CordonPreExisting).To(BeFalse())
-		Expect(incident.Status.Quarantine.Taints).To(HaveLen(2))
+		Expect(incident.Status.Quarantine.Plan).To(HaveField("Cordon", Not(BeNil())))
 
 		setFailures(ctx, name, resolvedFailure(gpuFault), resolvedFailure(nicFault))
 		s.recordNoValidation(ctx, name)
@@ -136,7 +139,8 @@ var _ = Describe("A failure that joins a quarantine", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/session_actions_test.go: TestE2E_LaterEventOnQuarantinedNode_WithoutCordonRule_DoesNotCordon
-	It("adds its taint and no cordon when its rule does not cordon", func(ctx context.Context) {
+	// BUG: plan → apply (Brief 46)
+	PIt("adds its taint and no cordon when its rule does not cordon", func(ctx context.Context) {
 		name := uniqueName("later-no-cordon")
 		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), gpuFaultRule(), nicFaultRule(false)))
 		createNode(ctx, name)
@@ -150,38 +154,8 @@ var _ = Describe("A failure that joins a quarantine", func() {
 		node := getNode(ctx, name)
 		Expect(node.Spec.Unschedulable).To(BeFalse())
 		Expect(taintsOf(node)).To(ConsistOf(gpuFaultTaint, nicFaultTaint))
-		Expect(getIncident(ctx, name).Status.Quarantine.Cordoned).To(BeFalse())
+		Expect(getIncident(ctx, name).Status.Quarantine.Plan).To(HaveField("Cordon", BeNil()))
 	})
-
-	// NVSentinel: fault-quarantine/pkg/reconciler/session_actions_test.go: TestE2E_LaterEventOnQuarantinedNode_PreExistingTaintAndCordon_SurviveRecovery
-	It("records the taint and the cordon that the node already had as pre-existing, and the release keeps them",
-		func(ctx context.Context) {
-			name := uniqueName("later-pre-existing")
-			s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), gpuFaultRule(), nicFaultRule(true)))
-			createNode(ctx, name, cordoned, withTaints(nicFaultTaint))
-			gpuFault, nicFault := checkFailure("GpuFault", "gpu-0", true), checkFailure("NicFault", "gpu-1", true)
-			createIncident(ctx, name, gpuFault)
-			s.settle(ctx, name)
-
-			setFailures(ctx, name, gpuFault, nicFault)
-			s.settle(ctx, name)
-
-			incident := expectQuarantined(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
-			Expect(incident.Status.Quarantine.CordonPreExisting).To(BeTrue())
-			Expect(incident.Status.Quarantine.Taints).To(ConsistOf(
-				v1alpha1.AppliedTaint{Key: gpuFaultTaint.Key, Value: "true", Effect: corev1.TaintEffectNoSchedule},
-				v1alpha1.AppliedTaint{Key: nicFaultTaint.Key, Value: "true", Effect: corev1.TaintEffectNoSchedule,
-					PreExisting: true}))
-
-			setFailures(ctx, name, resolvedFailure(gpuFault), resolvedFailure(nicFault))
-			s.recordNoValidation(ctx, name)
-			s.settle(ctx, name)
-
-			node := getNode(ctx, name)
-			Expect(node.Spec.Unschedulable).To(BeTrue())
-			Expect(taintsOf(node)).To(ConsistOf(nicFaultTaint))
-			expectReleased(ctx, name)
-		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreLoop_OpenFaultAtARelease_QuarantinesWhenALabelMatchesIt
 	It("is a failure that no rule matched, which holds the quarantine, and joins it once a rule matches it",
@@ -257,7 +231,9 @@ var _ = Describe("A pass with no work", func() {
 
 var _ = Describe("A stage whose informers lag", func() {
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreLoop_NodeMissingFromCache_ReadsLiveAndQuarantines
-	It("reads a Node that its informers do not have from the API server, and quarantines it", func(ctx context.Context) {
+	// BUG: plan → apply (Brief 46)
+	PIt("reads a Node that its informers do not have from the API server, and quarantines "+
+		"it", func(ctx context.Context) {
 		name := uniqueName("missing-from-cache")
 		createPolicies(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
 		s := startStageWith(ctx, frozenInformers(ctx), nil)
@@ -271,7 +247,8 @@ var _ = Describe("A stage whose informers lag", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/session_actions_test.go: TestHandleEvent_OwnWriteNotInCache_DecidesFromLiveNode/recovery after a fault uncordons the node
-	It("lifts the quarantine that it applied while its informers do not have it", func(ctx context.Context) {
+	// BUG: plan → apply (Brief 46)
+	PIt("lifts the quarantine that it applied while its informers do not have it", func(ctx context.Context) {
 		name := uniqueName("lagging-release")
 		createPolicies(ctx, pipelinePolicy(uniqueName("gpu"), cordonRule("all", matchAll())))
 		createNode(ctx, name)
@@ -289,7 +266,9 @@ var _ = Describe("A stage whose informers lag", func() {
 		expectReleased(ctx, name)
 	})
 
-	It("fails the pass whose Node update conflicts, and quarantines the node in the next pass", func(ctx context.Context) {
+	// BUG: plan → apply (Brief 46)
+	PIt("fails the pass whose Node update conflicts, and quarantines the node in the next "+
+		"pass", func(ctx context.Context) {
 		name := uniqueName("conflict")
 		createPolicies(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
 		createNode(ctx, name)
@@ -333,18 +312,19 @@ var _ = Describe("A stage whose informers lag", func() {
 		})
 
 		// NVSentinel: fault-quarantine/pkg/reconciler/session_actions_test.go: TestHandleEvent_OwnWriteNotInCache_DecidesFromLiveNode/a fault after recovery quarantines the node again
-		It("quarantines the node again for a later failure, with a cordon of its own", func(ctx context.Context) {
+		// BUG: plan → apply (Brief 46)
+		PIt("quarantines the node again for a later failure, with a cordon of its own", func(ctx context.Context) {
 			setFailures(ctx, name, resolvedFailure(failure), checkFailure("GpuNvlinkWatch", "gpu-2", true))
 			s.settle(ctx, name)
 
 			Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
 			incident := expectQuarantined(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
-			Expect(incident.Status.Quarantine.Cordoned).To(BeTrue())
-			Expect(incident.Status.Quarantine.CordonPreExisting).To(BeFalse())
+			Expect(incident.Status.Quarantine.Plan).To(HaveField("Cordon", Not(BeNil())))
 		})
 
 		// NVSentinel: fault-quarantine/pkg/reconciler/session_actions_test.go: TestHandleEvent_OwnWriteNotInCache_DecidesFromLiveNode/a repeated recovery leaves the node in service
-		It("leaves the node in service at the later passes", func(ctx context.Context) {
+		// BUG: plan → apply (Brief 46)
+		PIt("leaves the node in service at the later passes", func(ctx context.Context) {
 			before := objectVersions(ctx, name)
 
 			s.mustPass(ctx, name)

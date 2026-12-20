@@ -5,6 +5,7 @@ package drainer
 import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"k8s.io/apimachinery/pkg/api/meta"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
@@ -70,7 +71,7 @@ var _ = Describe("A stop rule set", Ordered, func() {
 
 		incident, err := f.GetIncident(ctx, node)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(v1alpha1.QuarantineHolds(incident.Status.Conditions)).To(BeTrue())
+		Expect(meta.IsStatusConditionTrue(incident.Status.Conditions, v1alpha1.ConditionQuarantined)).To(BeTrue())
 		Expect(f.Condition(ctx, node, v1alpha1.ConditionDrained)).To(BeNil(), "a stopped drain writes no condition")
 		Expect(incident.Status.Drain).To(BeNil(), "a stopped drain writes no section")
 		Expect(f.Condition(ctx, node, v1alpha1.ConditionRemediated)).To(BeNil())

@@ -47,12 +47,12 @@ var _ = Describe("The metrics of the records of the stages", func() {
 		drainDurations := sampleCount(stageDuration.WithLabelValues(drainStage, v1alpha1.ReasonSucceeded))
 
 		_, err := Record(ctx, env.Client, incident, quarantineStage, &v1alpha1.IncidentStatus{
-			Quarantine: &v1alpha1.QuarantineStatus{Cordoned: true}}, quarantined(incident))
+			Quarantine: &v1alpha1.QuarantineStatus{ObservedGeneration: 1}}, quarantined(incident))
 		Expect(err).NotTo(HaveOccurred())
 
 		recorded := getIncident(ctx, name)
 		_, err = Record(ctx, env.Client, recorded, quarantineStage, &v1alpha1.IncidentStatus{
-			Quarantine: &v1alpha1.QuarantineStatus{Cordoned: true}}, quarantined(recorded))
+			Quarantine: &v1alpha1.QuarantineStatus{ObservedGeneration: 1}}, quarantined(recorded))
 		Expect(err).NotTo(HaveOccurred())
 
 		drain := &v1alpha1.DrainStatus{Plan: &v1alpha1.DrainPlan{}}
@@ -85,7 +85,7 @@ var _ = Describe("The collector of the state of the Incidents", func() {
 		Expect(env.Client.Update(ctx, incident)).To(Succeed())
 
 		_, err := Record(ctx, env.Client, getIncident(ctx, name), quarantineStage, &v1alpha1.IncidentStatus{
-			Quarantine: &v1alpha1.QuarantineStatus{Cordoned: true}}, quarantined(incident))
+			Quarantine: &v1alpha1.QuarantineStatus{ObservedGeneration: 1}}, quarantined(incident))
 		Expect(err).NotTo(HaveOccurred())
 
 		registry := prometheus.NewPedanticRegistry()

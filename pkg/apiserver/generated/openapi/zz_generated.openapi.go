@@ -17,8 +17,6 @@ import (
 
 func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenAPIDefinition {
 	return map[string]common.OpenAPIDefinition{
-		v1alpha1.AppliedLabel{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_AppliedLabel(ref),
-		v1alpha1.AppliedTaint{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_AppliedTaint(ref),
 		v1alpha1.AttemptStatus{}.OpenAPIModelName():            schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_AttemptStatus(ref),
 		v1alpha1.CircuitBreaker{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_CircuitBreaker(ref),
 		v1alpha1.ConditionMatch{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ConditionMatch(ref),
@@ -56,8 +54,10 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.PodPolicy{}.OpenAPIModelName():                schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PodPolicy(ref),
 		v1alpha1.PolicyStatus{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PolicyStatus(ref),
 		v1alpha1.QuarantineLabel{}.OpenAPIModelName():          schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_QuarantineLabel(ref),
+		v1alpha1.QuarantinePlan{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_QuarantinePlan(ref),
 		v1alpha1.QuarantineSection{}.OpenAPIModelName():        schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_QuarantineSection(ref),
 		v1alpha1.QuarantineStatus{}.OpenAPIModelName():         schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_QuarantineStatus(ref),
+		v1alpha1.QuarantineTaint{}.OpenAPIModelName():          schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_QuarantineTaint(ref),
 		v1alpha1.ReadinessCriterion{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ReadinessCriterion(ref),
 		v1alpha1.RecoveryStep{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RecoveryStep(ref),
 		v1alpha1.RemediationRequest{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationRequest(ref),
@@ -138,93 +138,6 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtime.TypeMeta{}.OpenAPIModelName():                  schema_k8sio_apimachinery_pkg_runtime_TypeMeta(ref),
 		runtime.Unknown{}.OpenAPIModelName():                   schema_k8sio_apimachinery_pkg_runtime_Unknown(ref),
 		version.Info{}.OpenAPIModelName():                      schema_k8sio_apimachinery_pkg_version_Info(ref),
-	}
-}
-
-func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_AppliedLabel(ref common.ReferenceCallback) common.OpenAPIDefinition {
-	return common.OpenAPIDefinition{
-		Schema: spec.Schema{
-			SchemaProps: spec.SchemaProps{
-				Description: "AppliedLabel is a label of a quarantine, with the priority and the order of the rule that set its value.",
-				Type:        []string{"object"},
-				Properties: map[string]spec.Schema{
-					"key": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Key is the key of the label.",
-							Default:     "",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"value": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Value is the value of the label.",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"priority": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Priority is the priority of the rule that set the value.",
-							Type:        []string{"integer"},
-							Format:      "int32",
-						},
-					},
-					"order": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Order is the place of the rule that set the value, among the rules of all the policies.",
-							Type:        []string{"integer"},
-							Format:      "int32",
-						},
-					},
-				},
-				Required: []string{"key"},
-			},
-		},
-	}
-}
-
-func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_AppliedTaint(ref common.ReferenceCallback) common.OpenAPIDefinition {
-	return common.OpenAPIDefinition{
-		Schema: spec.Schema{
-			SchemaProps: spec.SchemaProps{
-				Description: "AppliedTaint is a taint of a quarantine.",
-				Type:        []string{"object"},
-				Properties: map[string]spec.Schema{
-					"key": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Key is the key of the taint.",
-							Default:     "",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"value": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Value is the value of the taint.",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"effect": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Effect is the effect of the taint.",
-							Default:     "",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"preExisting": {
-						SchemaProps: spec.SchemaProps{
-							Description: "PreExisting is true when the node had the taint before the quarantine.",
-							Type:        []string{"boolean"},
-							Format:      "",
-						},
-					},
-				},
-				Required: []string{"key", "effect"},
-			},
-		},
 	}
 }
 
@@ -1446,7 +1359,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentS
 					},
 					"quarantine": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Quarantine is what the quarantine stage applied to the node.",
+							Description: "Quarantine is the quarantine of the node.",
 							Ref:         ref(v1alpha1.QuarantineStatus{}.OpenAPIModelName()),
 						},
 					},
@@ -2143,6 +2056,72 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Quarantin
 	}
 }
 
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_QuarantinePlan(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "QuarantinePlan is the quarantine that the stage planned from the failures and the quarantine sections of their rules.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"operation": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Operation is Quarantine for an open failure, or Unquarantine for the release of a resolved Incident.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"cordon": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Cordon cordons the node: an empty object, `cordon: {}`.",
+							Ref:         ref(v1alpha1.Cordon{}.OpenAPIModelName()),
+						},
+					},
+					"taints": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Taints are the taints of the quarantine.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.QuarantineTaint{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+					"labels": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Labels are the labels of the quarantine.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.QuarantineLabel{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"operation"},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.Cordon{}.OpenAPIModelName(), v1alpha1.QuarantineLabel{}.OpenAPIModelName(), v1alpha1.QuarantineTaint{}.OpenAPIModelName()},
+	}
+}
+
 func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_QuarantineSection(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -2189,64 +2168,64 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Quarantin
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "QuarantineStatus is what the quarantine stage applied to the node of an Incident.",
+				Description: "QuarantineStatus is the quarantine of an Incident: its plan, and the generation of its apply.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
-					"cordoned": {
+					"plan": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Cordoned is true when the quarantine keeps the node cordoned.",
-							Type:        []string{"boolean"},
-							Format:      "",
+							Description: "Plan is the quarantine plan of the generation.",
+							Ref:         ref(v1alpha1.QuarantinePlan{}.OpenAPIModelName()),
 						},
 					},
-					"cordonPreExisting": {
+					"observedGeneration": {
 						SchemaProps: spec.SchemaProps{
-							Description: "CordonPreExisting is true when the node had a cordon before the quarantine.",
-							Type:        []string{"boolean"},
-							Format:      "",
-						},
-					},
-					"taints": {
-						VendorExtensible: spec.VendorExtensible{
-							Extensions: spec.Extensions{
-								"x-kubernetes-list-type": "atomic",
-							},
-						},
-						SchemaProps: spec.SchemaProps{
-							Description: "Taints are the taints of the quarantine.",
-							Type:        []string{"array"},
-							Items: &spec.SchemaOrArray{
-								Schema: &spec.Schema{
-									SchemaProps: spec.SchemaProps{
-										Ref: ref(v1alpha1.AppliedTaint{}.OpenAPIModelName()),
-									},
-								},
-							},
-						},
-					},
-					"labels": {
-						VendorExtensible: spec.VendorExtensible{
-							Extensions: spec.Extensions{
-								"x-kubernetes-list-type": "atomic",
-							},
-						},
-						SchemaProps: spec.SchemaProps{
-							Description: "Labels are the labels of the quarantine.",
-							Type:        []string{"array"},
-							Items: &spec.SchemaOrArray{
-								Schema: &spec.Schema{
-									SchemaProps: spec.SchemaProps{
-										Ref: ref(v1alpha1.AppliedLabel{}.OpenAPIModelName()),
-									},
-								},
-							},
+							Description: "ObservedGeneration is the generation of the Incident of the plan and of the condition Quarantined.",
+							Type:        []string{"integer"},
+							Format:      "int64",
 						},
 					},
 				},
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.AppliedLabel{}.OpenAPIModelName(), v1alpha1.AppliedTaint{}.OpenAPIModelName()},
+			v1alpha1.QuarantinePlan{}.OpenAPIModelName()},
+	}
+}
+
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_QuarantineTaint(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "QuarantineTaint is the taint of a quarantine plan: the key, the value and the effect of the taint of the rule.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"key": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Key is the key of the taint.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"value": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Value is the value of the taint.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"effect": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Effect is the effect of the taint.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"key", "effect"},
+			},
+		},
 	}
 }
 

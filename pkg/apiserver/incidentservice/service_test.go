@@ -213,7 +213,7 @@ var _ = Describe("The writes of the incident service", func() {
 			Expect(report(ctx, newService(false), failure(name, "DeviceFellOffBus"))).To(Succeed())
 
 			incident := getIncident(ctx, name)
-			controllerutil.AddFinalizer(incident, v1alpha1.QuarantineFinalizer)
+			controllerutil.AddFinalizer(incident, v1alpha1.NodeConditionsFinalizer)
 			Expect(env.Client.Update(ctx, incident)).To(Succeed())
 			Expect(env.Client.Delete(ctx, incident)).To(Succeed())
 			deleting := getIncident(ctx, name)
@@ -226,7 +226,7 @@ var _ = Describe("The writes of the incident service", func() {
 			Expect(report(ctx, newService(false), recovery(name, "DeviceFellOffBus"))).To(Succeed())
 			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(deleting.ResourceVersion))
 
-			controllerutil.RemoveFinalizer(deleting, v1alpha1.QuarantineFinalizer)
+			controllerutil.RemoveFinalizer(deleting, v1alpha1.NodeConditionsFinalizer)
 			Expect(env.Client.Update(ctx, deleting)).To(Succeed())
 			Eventually(ctx, func() bool {
 				return apierrors.IsNotFound(env.Client.Get(ctx, client.ObjectKey{Name: name}, &v1alpha1.Incident{}))

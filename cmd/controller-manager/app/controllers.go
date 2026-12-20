@@ -97,7 +97,7 @@ func newQuarantineController(_ context.Context, cc ControllerContext) (*Controll
 			}
 
 			return setup(mgr, quarantinecontroller.Name, quarantinecontroller.NewReconciler(mgr.GetClient(),
-				mgr.GetCache(), cc.Clientset.CoreV1().Nodes(), policies, breakers))
+				cc.Clientset.CoreV1().Nodes(), policies, breakers))
 		},
 	}, nil
 }

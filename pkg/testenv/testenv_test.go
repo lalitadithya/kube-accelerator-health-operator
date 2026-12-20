@@ -75,12 +75,12 @@ var _ = Describe("The API server of the tests", func() {
 		condition := v1alpha1.StageCondition(incident, v1alpha1.ConditionQuarantined, metav1.ConditionTrue,
 			v1alpha1.ReasonSucceeded, "smoke test")
 		_, err := stage.Record(ctx, env.Client, incident, "quarantine",
-			&v1alpha1.IncidentStatus{Quarantine: &v1alpha1.QuarantineStatus{Cordoned: true}}, condition)
+			&v1alpha1.IncidentStatus{Quarantine: &v1alpha1.QuarantineStatus{ObservedGeneration: 1}}, condition)
 		Expect(err).NotTo(HaveOccurred())
 
 		Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(incident), incident)).To(Succeed())
 		Expect(incident.Status.Quarantine).NotTo(BeNil())
-		Expect(incident.Status.Quarantine.Cordoned).To(BeTrue())
+		Expect(incident.Status.Quarantine.ObservedGeneration).To(BeEquivalentTo(1))
 		Expect(meta.IsStatusConditionTrue(incident.Status.Conditions, v1alpha1.ConditionQuarantined)).To(BeTrue())
 	})
 })

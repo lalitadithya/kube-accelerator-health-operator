@@ -174,7 +174,7 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 			quarantined := v1alpha1.StageCondition(incident, v1alpha1.ConditionQuarantined,
 				metav1.ConditionTrue, v1alpha1.ReasonSucceeded, "Quarantined")
 			applyStatus(ctx, c, incident, "quarantine", &v1alpha1.IncidentStatus{
-				Quarantine: &v1alpha1.QuarantineStatus{Cordoned: true},
+				Quarantine: &v1alpha1.QuarantineStatus{ObservedGeneration: 1},
 				Conditions: []metav1.Condition{quarantined}})
 
 			drained := v1alpha1.StageCondition(incident, v1alpha1.ConditionDrained,
@@ -183,7 +183,7 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 				Drain: &v1alpha1.DrainStatus{ObservedGeneration: 1}, Conditions: []metav1.Condition{drained}})
 
 			stored := getIncident(ctx, c, "two-stages")
-			Expect(stored.Status.Quarantine).To(Equal(&v1alpha1.QuarantineStatus{Cordoned: true}))
+			Expect(stored.Status.Quarantine).To(Equal(&v1alpha1.QuarantineStatus{ObservedGeneration: 1}))
 			Expect(stored.Status.Drain).To(Equal(&v1alpha1.DrainStatus{ObservedGeneration: 1}))
 			Expect(stored.Status.Conditions).To(ConsistOf(
 				HaveField("Type", v1alpha1.ConditionQuarantined),
@@ -212,14 +212,14 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 		c := incidentsClient(incidentsAdmin)
 		incident := createIncident(ctx, c, "generation")
 		applyStatus(ctx, c, incident, "quarantine", &v1alpha1.IncidentStatus{
-			Quarantine: &v1alpha1.QuarantineStatus{Cordoned: true}})
+			Quarantine: &v1alpha1.QuarantineStatus{ObservedGeneration: 1}})
 
 		incident = getIncident(ctx, c, "generation")
 		incident.Spec.Incidents[0].Status = metav1.ConditionFalse
 		incident.Status.Quarantine = nil
 		Expect(c.Update(ctx, incident)).To(Succeed())
 		Expect(incident.Generation).To(BeEquivalentTo(2))
-		Expect(incident.Status.Quarantine).To(Equal(&v1alpha1.QuarantineStatus{Cordoned: true}))
+		Expect(incident.Status.Quarantine).To(Equal(&v1alpha1.QuarantineStatus{ObservedGeneration: 1}))
 
 		incident.Labels = map[string]string{"example.com/pool": "inference"}
 		Expect(c.Update(ctx, incident)).To(Succeed())
@@ -266,7 +266,7 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 		func(ctx SpecContext) {
 			c := incidentsClient(incidentsAdmin)
 			incident := createIncident(ctx, c, "finalizer")
-			incident.Finalizers = []string{v1alpha1.QuarantineFinalizer}
+			incident.Finalizers = []string{v1alpha1.NodeConditionsFinalizer}
 			Expect(c.Update(ctx, incident)).To(Succeed())
 
 			Expect(c.Delete(ctx, incident)).To(Succeed())

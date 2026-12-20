@@ -31,7 +31,7 @@ var _ = Describe("The common part of an Incident that each view keeps", func() {
 			Spec: v1alpha1.IncidentSpec{NodeUID: "node-uid", Incidents: []v1alpha1.IncidentEntry{
 				{Type: v1alpha1.IncidentTypeNodeFailed, Status: metav1.ConditionTrue}}},
 			Status: v1alpha1.IncidentStatus{Conditions: conditions,
-				Quarantine: &v1alpha1.QuarantineStatus{Cordoned: true}},
+				Quarantine: &v1alpha1.QuarantineStatus{ObservedGeneration: 1}},
 		}
 
 		Expect(Incident(incident)).To(Equal(&v1alpha1.Incident{

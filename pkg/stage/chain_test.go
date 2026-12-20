@@ -54,7 +54,7 @@ var _ = Describe("The generation of the condition of a stage", func() {
 			condition.ObservedGeneration = 0
 
 			_, err := Record(ctx, env.Client, incident, quarantineStage,
-				&v1alpha1.IncidentStatus{Quarantine: &v1alpha1.QuarantineStatus{Cordoned: true}}, condition)
+				&v1alpha1.IncidentStatus{Quarantine: &v1alpha1.QuarantineStatus{ObservedGeneration: 1}}, condition)
 			Expect(err).NotTo(HaveOccurred())
 
 			incident = getIncident(ctx, incident.Name)
@@ -91,6 +91,38 @@ var _ = Describe("CaughtUp", func() {
 		Entry("the same generation", withCondition(3, 3), true),
 		Entry("an older generation", withCondition(3, 2), false),
 		Entry("no condition of the type", &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Generation: 1}}, false),
+	)
+})
+
+var _ = Describe("IncidentEntryToReconcile", func() {
+	entry := func(entryType v1alpha1.IncidentType, status metav1.ConditionStatus) v1alpha1.IncidentEntry {
+		return v1alpha1.IncidentEntry{Type: entryType, Status: status,
+			Message: string(entryType) + " " + string(status)}
+	}
+	deviceFailed, deviceDegraded := entry(v1alpha1.IncidentTypeDeviceFailed, metav1.ConditionTrue),
+		entry(v1alpha1.IncidentTypeDeviceDegraded, metav1.ConditionTrue)
+	nodeDegraded, nodeResolved := entry(v1alpha1.IncidentTypeNodeDegraded, metav1.ConditionTrue),
+		entry(v1alpha1.IncidentTypeNodeFailed, metav1.ConditionFalse)
+	deviceResolved := entry(v1alpha1.IncidentTypeDeviceFailed, metav1.ConditionFalse)
+
+	DescribeTable("returns the open entry of the highest scope alone, else each entry of the spec",
+		func(entries, want []v1alpha1.IncidentEntry) {
+			got := make([]v1alpha1.IncidentEntry, 0, len(want))
+			for _, entry := range IncidentEntryToReconcile(&v1alpha1.IncidentSpec{Incidents: entries}) {
+				got = append(got, *entry)
+			}
+
+			Expect(got).To(Equal(want))
+		},
+		Entry("the open entry of the highest scope", []v1alpha1.IncidentEntry{deviceFailed, nodeDegraded},
+			[]v1alpha1.IncidentEntry{nodeDegraded}),
+		Entry("a Failed entry before a Degraded entry of the same scope",
+			[]v1alpha1.IncidentEntry{deviceDegraded, deviceFailed}, []v1alpha1.IncidentEntry{deviceFailed}),
+		Entry("an open failure of a device alone, with a resolved failure of the node",
+			[]v1alpha1.IncidentEntry{nodeResolved, deviceFailed}, []v1alpha1.IncidentEntry{deviceFailed}),
+		Entry("no open entry: each entry of the spec", []v1alpha1.IncidentEntry{deviceResolved, nodeResolved},
+			[]v1alpha1.IncidentEntry{deviceResolved, nodeResolved}),
+		Entry("no entry: none", []v1alpha1.IncidentEntry(nil), []v1alpha1.IncidentEntry{}),
 	)
 })
 

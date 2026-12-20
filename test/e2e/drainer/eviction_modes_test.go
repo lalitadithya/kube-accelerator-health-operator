@@ -131,8 +131,7 @@ var _ = Describe("The drain modes", Ordered, func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		Expect(f.ResolveNode(ctx, node)).To(Succeed())
-		f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionFalse, v1alpha1.ReasonPaused)
-		Expect(f.DeleteAndWait(ctx, &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node}})).To(Succeed())
+		Expect(f.WaitForGone(ctx, &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node}})).To(Succeed())
 
 		pods := f.CreatePods(ctx, immediate, node, 1, framework.PodOptions{})
 		f.WaitForPodsRunning(ctx, immediate, pods)

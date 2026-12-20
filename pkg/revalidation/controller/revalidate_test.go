@@ -71,9 +71,11 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 		// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestCreationKeepsTaints/ValidationRequest created keeps taints
 		Entry("a quarantine that only taints the node", func(ctx context.Context, name string) {
 			createIncident(ctx, name, rebootFailure(name)...)
-			recordQuarantine(ctx, name, &v1alpha1.QuarantineStatus{
-				Taints: []v1alpha1.AppliedTaint{{Key: "example.com/failed", Effect: corev1.TaintEffectNoSchedule}},
-			}, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+			recordQuarantine(ctx, name, &v1alpha1.QuarantineStatus{Plan: &v1alpha1.QuarantinePlan{
+				Operation: v1alpha1.QuarantineOperationQuarantine,
+				Taints: []v1alpha1.QuarantineTaint{{Key: "example.com/failed",
+					Effect: corev1.TaintEffectNoSchedule}},
+			}}, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
 			drain(ctx, name)
 		}),
 		// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestCreatedWhenComponentResetEventFullyDrained
@@ -81,13 +83,6 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 			createIncident(ctx, name, gpuFailure("GPU-0", v1alpha1.ScopeDevice, reset), nodeFailure(name, reboot))
 			quarantine(ctx, name)
 			drain(ctx, name)
-		}),
-		// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreLoop_FullDrainRecord_CreatesValidationRequestAndKeepsCordon
-		Entry("a quarantine whose release waits for the validation", func(ctx context.Context, name string) {
-			createIncident(ctx, name, rebootFailure(name)...)
-			quarantine(ctx, name)
-			drain(ctx, name)
-			pauseQuarantine(ctx, name)
 		}),
 	)
 
@@ -160,7 +155,7 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 			createIncident(ctx, name, rebootFailure(name)...)
 			quarantine(ctx, name)
 			resolveAll(ctx, name)
-			pauseQuarantine(ctx, name)
+			quarantine(ctx, name)
 			drained(ctx, name)
 			skippedRemediation(ctx, name)
 

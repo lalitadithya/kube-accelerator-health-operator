@@ -66,7 +66,7 @@ var _ = Describe("A drain that ended", func() {
 		succeeded, recorded := drainedOf(ctx, node.Name), drainSection(ctx, node.Name)
 
 		resolveAll(ctx, node.Name)
-		endQuarantine(ctx, node.Name, v1alpha1.ReasonPaused)
+		quarantine(ctx, node)
 		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
 
 		incident := getIncident(ctx, node.Name)
@@ -97,7 +97,7 @@ var _ = Describe("A drain that runs", func() {
 		recorded := drainSection(ctx, node.Name)
 
 		resolveAll(ctx, node.Name)
-		endQuarantine(ctx, node.Name, v1alpha1.ReasonPaused)
+		quarantine(ctx, node)
 		unblock()
 
 		Eventually(func(g Gomega) {
@@ -406,7 +406,7 @@ var _ = Describe("A drain that ended", func() {
 					Status: metav1.ConditionFalse})
 				spec.Incidents[0].Status, spec.Incidents[0].Impact = metav1.ConditionFalse, nil
 			})
-			endQuarantine(ctx, node.Name, v1alpha1.ReasonPaused)
+			quarantine(ctx, node)
 			mustPass(ctx, r, node.Name)
 
 			Expect(drainPlan(ctx, node.Name).Devices).To(BeEmpty(), "a drain of the whole node")

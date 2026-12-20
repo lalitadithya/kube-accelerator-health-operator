@@ -170,7 +170,7 @@ var _ = Describe("Quarantine circuit breaker at scale", Ordered, func() {
 	})
 
 	// NVSentinel: scale_test.go: TestScaleHealthEvents: Send healthy events and validate cordoned nodes are uncordoned
-	It("lifts the quarantine of each node at the deletion of its Incident after its failure ends",
+	It("lifts the quarantine of each node when its failure ends, and its Incident goes",
 		func(ctx SpecContext) {
 			incidents := make([]*framework.IncidentBuilder, 0, len(nodes))
 			for _, node := range nodes {
@@ -178,15 +178,6 @@ var _ = Describe("Quarantine circuit breaker at scale", Ordered, func() {
 			}
 
 			f.Report(ctx, incidents...)
-
-			for _, node := range nodes {
-				waitForPause(ctx, node)
-			}
-
-			for _, node := range nodes {
-				incident := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node}}
-				Expect(f.Client.Delete(ctx, incident)).To(Succeed())
-			}
 
 			Eventually(ctx, func(g Gomega) {
 				for _, node := range nodes {

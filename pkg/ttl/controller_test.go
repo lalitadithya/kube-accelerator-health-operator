@@ -127,25 +127,17 @@ var _ = Describe("Rule 2 of the TTL controller: a new Node with the same name", 
 	})
 })
 
-var _ = Describe("Rule 3 of the TTL controller: the failures are resolved, and no quarantine holds the node", func() {
-	DescribeTable("deletes the Incident at once",
-		func(ctx SpecContext, status metav1.ConditionStatus, reason string) {
-			name := uniqueName("resolved")
-			node := createNode(ctx, name)
-			createIncident(ctx, name, node.UID, resolvedFailure())
+var _ = Describe("Rule 3 of the TTL controller: the failures are resolved, and the quarantine is lifted", func() {
+	// NVSentinel: janitor/pkg/ttl/nodehealth_test.go: TestNodeHealthIdle_IdleObject_DeletedAfterTheIdleTime/released
+	It("deletes the Incident at once when the quarantine stage released the node", func(ctx SpecContext) {
+		name := uniqueName("resolved")
+		node := createNode(ctx, name)
+		createIncident(ctx, name, node.UID, resolvedFailure())
+		recordQuarantine(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonUnquarantined)
 
-			if status != "" {
-				recordQuarantine(ctx, name, status, reason)
-			}
-
-			Expect(pass(ctx, newReconciler(cached, clockAt(ctx, name, 0)), name)).To(Equal(reconcile.Result{}))
-			Expect(gone(ctx, name)).To(BeTrue())
-		},
-		// NVSentinel: janitor/pkg/ttl/nodehealth_test.go: TestNodeHealthIdle_IdleObject_DeletedAfterTheIdleTime/released
-		Entry("when the quarantine stage released the node", metav1.ConditionFalse, v1alpha1.ReasonUnquarantined),
-		Entry("when the failures were resolved before the quarantine applied", metav1.ConditionFalse,
-			v1alpha1.ReasonSkipped),
-	)
+		Expect(pass(ctx, newReconciler(cached, clockAt(ctx, name, 0)), name)).To(Equal(reconcile.Result{}))
+		Expect(gone(ctx, name)).To(BeTrue())
+	})
 
 	It("waits until the condition Quarantined has the generation of the Incident", func(ctx SpecContext) {
 		name := uniqueName("waiting")
@@ -188,10 +180,7 @@ var _ = Describe("Rule 3 of the TTL controller: the failures are resolved, and n
 			v1alpha1.ReasonUnquarantined),
 		Entry("resolved failures, and no condition Quarantined: the policy stops the quarantine",
 			func(string) v1alpha1.IncidentEntry { return resolvedFailure() }, metav1.ConditionStatus(""), ""),
-		Entry("resolved failures, and a quarantine that waits for the validation of the node",
-			func(string) v1alpha1.IncidentEntry { return resolvedFailure() }, metav1.ConditionFalse,
-			v1alpha1.ReasonPaused),
-		Entry("resolved failures, and a quarantine that holds a node that failed its validation",
+		Entry("resolved failures, and a quarantine that holds the node until its revalidation succeeds",
 			func(string) v1alpha1.IncidentEntry { return resolvedFailure() }, metav1.ConditionTrue,
 			v1alpha1.ReasonSucceeded),
 		Entry("resolved failures, and no condition Quarantined yet",
@@ -245,7 +234,7 @@ var _ = Describe("The delete of the TTL controller", func() {
 			name := uniqueName("stale-cache")
 			node := createNode(ctx, name)
 			createIncident(ctx, name, node.UID, resolvedFailure())
-			recordQuarantine(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonSkipped)
+			recordQuarantine(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonUnquarantined)
 			lagging := frozenCache(ctx, name)
 			write(ctx, name)
 
@@ -267,7 +256,9 @@ var _ = Describe("The delete of the TTL controller", func() {
 			setFailures(ctx, name, openFailure(name))
 		}),
 		Entry("when the newer version still matches the rule", func(ctx context.Context, name string) {
-			recordQuarantine(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonUnquarantined)
+			incident := getIncident(ctx, name)
+			incident.Annotations = map[string]string{"example.com/touched": "true"}
+			Expect(env.Client.Update(ctx, incident)).To(Succeed())
 		}),
 	)
 
@@ -276,7 +267,7 @@ var _ = Describe("The delete of the TTL controller", func() {
 		name := uniqueName("write-before-delete")
 		node := createNode(ctx, name)
 		createIncident(ctx, name, node.UID, resolvedFailure())
-		recordQuarantine(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonSkipped)
+		recordQuarantine(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonUnquarantined)
 
 		var wrote atomic.Bool
 
@@ -298,7 +289,7 @@ var _ = Describe("The delete of the TTL controller", func() {
 		name := uniqueName("conditional")
 		node := createNode(ctx, name)
 		createIncident(ctx, name, node.UID, resolvedFailure())
-		recordQuarantine(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonSkipped)
+		recordQuarantine(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonUnquarantined)
 		incident := getIncident(ctx, name)
 
 		var options client.DeleteOptions
@@ -319,7 +310,7 @@ var _ = Describe("The delete of the TTL controller", func() {
 
 	// NVSentinel: janitor/pkg/ttl/reconciler_test.go: TestReconciler_IgnoresObjectBeingDeleted
 	// NVSentinel: janitor/pkg/ttl/ttl_test.go: TestProcess/being deleted → Noop
-	It("does not delete again an Incident that waits for the finalizer of the quarantine stage", func(ctx SpecContext) {
+	It("does not delete again an Incident that waits for the finalizer of a stage", func(ctx SpecContext) {
 		name := uniqueName("deleting")
 		createIncident(ctx, name, "", resolvedFailure())
 		markDeleted(ctx, name)

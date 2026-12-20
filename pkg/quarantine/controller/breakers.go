@@ -185,8 +185,8 @@ func (r *Reconciler) breakerStops(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 
-	klog.FromContext(ctx).Error(nil, "Circuit breaker TRIPPED. The quarantines and the releases wait until the "+
-		"breaker is reset: set the status of its ConfigMap to CLOSED, and restart the quarantine controller",
+	klog.FromContext(ctx).Error(nil, "Circuit breaker TRIPPED. The new quarantines wait until the breaker is "+
+		"reset: set the status of its ConfigMap to CLOSED, and restart the quarantine controller",
 		"configMaps", tripped)
 
 	return true, nil

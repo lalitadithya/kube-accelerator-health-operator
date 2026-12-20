@@ -45,9 +45,6 @@ const (
 // EntityKindNode is the kind of a node in an EntitySelector.
 const EntityKindNode = "Node"
 
-// QuarantineFinalizer is the finalizer of the quarantine stage on an Incident.
-const QuarantineFinalizer = "accelerator-health.node.x-k8s.io/quarantine"
-
 // NodeConditionsFinalizer is the finalizer of the node condition controller on an Incident.
 const NodeConditionsFinalizer = "accelerator-health.node.x-k8s.io/node-conditions"
 
@@ -72,8 +69,6 @@ const (
 	ReasonSucceeded = "Succeeded"
 	// ReasonInProgress is the reason of a stage whose work runs: a drain, a RemediationRequest or a ValidationRequest.
 	ReasonInProgress = "InProgress"
-	// ReasonPaused is the reason of Quarantined while the quarantine holds a resolved node until its validation ends.
-	ReasonPaused = "Paused"
 	// ReasonUnquarantined is the reason of Quarantined after the removal of the quarantine.
 	ReasonUnquarantined = "Unquarantined"
 	// ReasonReleased is the reason of Remediated after the core releases the node to the remediation plugin.
@@ -187,7 +182,7 @@ type IncidentStatus struct {
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
-	// Quarantine is what the quarantine stage applied to the node.
+	// Quarantine is the quarantine of the node.
 	// +optional
 	Quarantine *QuarantineStatus `json:"quarantine,omitempty"`
 
@@ -288,33 +283,56 @@ type DrainPlan struct {
 	Policies []PodPolicy `json:"policies,omitempty"`
 }
 
-// QuarantineStatus is what the quarantine stage applied to the node of an Incident.
+// QuarantineStatus is the quarantine of an Incident: its plan, and the generation of its apply.
 type QuarantineStatus struct {
-	// Cordoned is true when the quarantine keeps the node cordoned.
+	// Plan is the quarantine plan of the generation.
 	// +optional
-	Cordoned bool `json:"cordoned,omitempty"`
+	Plan *QuarantinePlan `json:"plan,omitempty"`
 
-	// CordonPreExisting is true when the node had a cordon before the quarantine.
+	// ObservedGeneration is the generation of the Incident of the plan and of the condition Quarantined.
 	// +optional
-	CordonPreExisting bool `json:"cordonPreExisting,omitempty"`
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+}
+
+// QuarantineOperation is the operation of a quarantine plan.
+// +kubebuilder:validation:Enum=Quarantine;Unquarantine
+type QuarantineOperation string
+
+// The operations of a quarantine plan.
+const (
+	// QuarantineOperationQuarantine applies the quarantine of the plan to the node.
+	QuarantineOperationQuarantine QuarantineOperation = "Quarantine"
+	// QuarantineOperationUnquarantine lifts the cordon, the taint and the label of the plan from the node.
+	QuarantineOperationUnquarantine QuarantineOperation = "Unquarantine"
+)
+
+// QuarantinePlan is the quarantine that the stage planned from the failures and the quarantine sections of their rules.
+type QuarantinePlan struct {
+	// Operation is Quarantine for an open failure, or Unquarantine for the release of a resolved Incident.
+	// +required
+	Operation QuarantineOperation `json:"operation"`
+
+	// Cordon cordons the node: an empty object, `cordon: {}`.
+	// +optional
+	Cordon *Cordon `json:"cordon,omitempty"`
 
 	// Taints are the taints of the quarantine.
 	// +kubebuilder:validation:MaxItems=64
 	// +listType=atomic
 	// +optional
-	Taints []AppliedTaint `json:"taints,omitempty"`
+	Taints []QuarantineTaint `json:"taints,omitempty"`
 
 	// Labels are the labels of the quarantine.
 	// +kubebuilder:validation:MaxItems=64
 	// +listType=atomic
 	// +optional
-	Labels []AppliedLabel `json:"labels,omitempty"`
+	Labels []QuarantineLabel `json:"labels,omitempty"`
 }
 
 // NVSentinel: fault-quarantine/pkg/config/config.go: Taint
 
-// AppliedTaint is a taint of a quarantine.
-type AppliedTaint struct {
+// QuarantineTaint is the taint of a quarantine plan: the key, the value and the effect of the taint of the rule.
+type QuarantineTaint struct {
 	// Key is the key of the taint.
 	// +required
 	Key string `json:"key"`
@@ -326,31 +344,6 @@ type AppliedTaint struct {
 	// Effect is the effect of the taint.
 	// +required
 	Effect corev1.TaintEffect `json:"effect"`
-
-	// PreExisting is true when the node had the taint before the quarantine.
-	// +optional
-	PreExisting bool `json:"preExisting,omitempty"`
-}
-
-// NVSentinel: fault-quarantine/pkg/config/config.go: AppliedLabel
-
-// AppliedLabel is a label of a quarantine, with the priority and the order of the rule that set its value.
-type AppliedLabel struct {
-	// Key is the key of the label.
-	// +required
-	Key string `json:"key"`
-
-	// Value is the value of the label.
-	// +optional
-	Value string `json:"value,omitempty"`
-
-	// Priority is the priority of the rule that set the value.
-	// +optional
-	Priority int32 `json:"priority,omitempty"`
-
-	// Order is the place of the rule that set the value, among the rules of all the policies.
-	// +optional
-	Order int32 `json:"order,omitempty"`
 }
 
 // +kubebuilder:object:root=true

@@ -129,15 +129,15 @@ func quarantineNodeTransform(keys nodecache.Keys) toolscache.TransformFunc {
 	}
 }
 
-// QuarantineNode returns the part of node that the quarantine reads, with the labels of extra, the keys of a record.
-func QuarantineNode(node *corev1.Node, keys nodecache.Keys, extra ...string) *corev1.Node {
+// QuarantineNode returns the part of node that the quarantine reads: the identity, the spec, and the kept keys.
+func QuarantineNode(node *corev1.Node, keys nodecache.Keys) *corev1.Node {
 	objectMeta := metav1.ObjectMeta{Name: node.Name, UID: node.UID, ResourceVersion: node.ResourceVersion}
 	if keys.HasNodeRule() {
 		objectMeta = *node.ObjectMeta.DeepCopy()
 		objectMeta.ManagedFields = nil
 	}
 
-	objectMeta.Labels = withoutEmpty(keys.RetainLabels(node.Labels, extra), keys)
+	objectMeta.Labels = withoutEmpty(keys.RetainLabels(node.Labels, nil), keys)
 	objectMeta.Annotations = withoutEmpty(keys.RetainAnnotations(node.Annotations, nil), keys)
 
 	return &corev1.Node{ObjectMeta: objectMeta, Spec: node.Spec}

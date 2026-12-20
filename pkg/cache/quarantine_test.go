@@ -21,8 +21,8 @@ var _ = Describe("The view of the quarantine controller", func() {
 			TypeMeta: full.TypeMeta,
 			ObjectMeta: metav1.ObjectMeta{Name: full.Name, UID: full.UID, ResourceVersion: full.ResourceVersion,
 				Generation: full.Generation, CreationTimestamp: full.CreationTimestamp,
-				DeletionTimestamp: full.DeletionTimestamp, Finalizers: []string{v1alpha1.QuarantineFinalizer},
-				Annotations: tracing.OnlyAnnotation(full.Annotations)},
+				DeletionTimestamp: full.DeletionTimestamp,
+				Annotations:       tracing.OnlyAnnotation(full.Annotations)},
 			Spec: v1alpha1.IncidentSpec{Incidents: full.Spec.Incidents},
 			Status: v1alpha1.IncidentStatus{
 				Conditions: full.Status.Conditions,

@@ -115,7 +115,7 @@ func randomIncident() *v1alpha1.Incident {
 	incident := &v1alpha1.Incident{}
 	filler.Fill(incident)
 
-	incident.Finalizers = append(incident.Finalizers, v1alpha1.QuarantineFinalizer, v1alpha1.NodeConditionsFinalizer)
+	incident.Finalizers = append(incident.Finalizers, "example.com/hold", v1alpha1.NodeConditionsFinalizer)
 	incident.Annotations = map[string]string{tracing.Annotation: "00-0123-4567-01", "other": "z"}
 
 	return incident
@@ -283,7 +283,7 @@ var _ = Describe("The cache of the controller-manager", func() {
 	It("keeps the sections of all the stages, and gives each stage only its own section", func() {
 		cacheOptions := options(*none, *none, nil)
 		incident := randomIncident()
-		incident.Status.Quarantine = &v1alpha1.QuarantineStatus{Cordoned: true}
+		incident.Status.Quarantine = &v1alpha1.QuarantineStatus{ObservedGeneration: 1}
 		incident.Status.Drain = &v1alpha1.DrainStatus{ObservedGeneration: 1}
 		incident.Status.Remediation = &v1alpha1.RemediationStatus{}
 		incident.Status.Revalidation = &v1alpha1.RevalidationStatus{}

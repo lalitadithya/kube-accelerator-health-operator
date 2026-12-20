@@ -70,7 +70,7 @@ var _ = Describe("Quarantine rules", Ordered, func() {
 			}).WithTimeout(framework.NeverTimeout).WithPolling(framework.Interval).Should(Succeed())
 		})
 
-	It("quarantines a node for a failure that a rule matches, and lifts it at the deletion after the failure ends",
+	It("quarantines a node for a failure that a rule matches, and lifts it when the failure ends",
 		func(ctx SpecContext) {
 			f.Report(ctx, framework.NewIncident(node))
 
@@ -83,7 +83,7 @@ var _ = Describe("Quarantine rules", Ordered, func() {
 				HaveField("Value", basicMatchTaint.Value), HaveField("Effect", basicMatchTaint.Effect))))
 
 			f.Report(ctx, framework.NewIncident(node).Resolved())
-			liftAfterPause(ctx, node)
+			waitForRelease(ctx, node)
 
 			n, err = f.GetNode(ctx, node)
 			Expect(err).NotTo(HaveOccurred())

@@ -10,9 +10,8 @@
 // the node. A rule that fails to evaluate fails the pass.
 //
 // After a remediation that succeeded, one ValidationRequest runs all the tests of the rule. A skipped remediation
-// gives Skipped. A failed remediation gives Failed with no validation: the quarantine holds the node until someone
-// deletes the Incident. A revalidation that ended is final. The stage creates the request again after a deletion,
-// and deletes no request.
+// gives Skipped. A failed remediation gives Failed with no validation, and the quarantine holds the node. A
+// revalidation that ended is final. The stage creates the request again after a deletion, and deletes no request.
 //
 // Known gaps: a failure that opens again on the same Incident gets no new decision.
 package controller

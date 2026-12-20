@@ -13,8 +13,7 @@
 //
 // The specs differ from NVSentinel on purpose. A manual uncordon cancels nothing: the quarantine stage cordons the
 // node again. The end of a failure does not stop a drain. The specs also show that the remediation stage decides the
-// remediation of an Incident once. After a failed remediation, the quarantine holds the node until someone deletes
-// the Incident.
+// remediation of an Incident once. After a failed remediation, the quarantine holds the node.
 //
 // Known gaps: the specs do not port TestDryRunMode, or the steps for the audit logs and the log collector. The
 // prototype has none of them.

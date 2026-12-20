@@ -21,7 +21,7 @@ func nodeWithLabel(ctx context.Context, name, key, value string) {
 	Expect(env.Client.Update(ctx, node)).To(Succeed())
 }
 
-// resolvedNode creates a Node, and its Incident with entries, remediated and resolved, with a paused quarantine.
+// resolvedNode creates a Node, and its Incident with entries, remediated and resolved, with a quarantine that waits.
 func resolvedNode(ctx context.Context, entries ...v1alpha1.IncidentEntry) string {
 	name := uniqueName("node")
 	createNode(ctx, name, nil)
@@ -30,7 +30,7 @@ func resolvedNode(ctx context.Context, entries ...v1alpha1.IncidentEntry) string
 	drain(ctx, name)
 	recordRemediation(ctx, name, v1alpha1.ReasonSucceeded)
 	resolveAll(ctx, name)
-	pauseQuarantine(ctx, name)
+	quarantine(ctx, name)
 	remediated(ctx, name)
 
 	return name

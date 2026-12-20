@@ -424,10 +424,13 @@ func recordQuarantine(ctx context.Context, name string, q *v1alpha1.QuarantineSt
 	Expect(err).NotTo(HaveOccurred())
 }
 
+// cordonSection is the quarantine section of a plan that cordons the node.
+var cordonSection = v1alpha1.QuarantineStatus{Plan: &v1alpha1.QuarantinePlan{
+	Operation: v1alpha1.QuarantineOperationQuarantine, Cordon: &v1alpha1.Cordon{}}}
+
 // quarantine records the quarantine of the node of the Incident: the quarantine stage cordoned the node.
 func quarantine(ctx context.Context, node *corev1.Node) {
-	recordQuarantine(ctx, node.Name, &v1alpha1.QuarantineStatus{Cordoned: true},
-		metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+	recordQuarantine(ctx, node.Name, cordonSection.DeepCopy(), metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
 }
 
 // endQuarantine records the end of the quarantine of the Incident with the reason, and keeps its quarantine section.
@@ -435,10 +438,10 @@ func endQuarantine(ctx context.Context, name, reason string) {
 	recordQuarantine(ctx, name, getIncident(ctx, name).Status.Quarantine, metav1.ConditionFalse, reason)
 }
 
-// markDeleted deletes the Incident while the finalizer of the quarantine stage keeps it, until the end of the spec.
+// markDeleted deletes the Incident while the finalizer of the node condition controller keeps it, to the spec end.
 func markDeleted(ctx context.Context, name string) {
 	incident := getIncident(ctx, name)
-	incident.Finalizers = append(incident.Finalizers, v1alpha1.QuarantineFinalizer)
+	incident.Finalizers = append(incident.Finalizers, v1alpha1.NodeConditionsFinalizer)
 	Expect(env.Client.Update(ctx, incident)).To(Succeed())
 	DeferCleanup(func(ctx SpecContext) {
 		Expect(client.IgnoreNotFound(env.Client.Patch(ctx, &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name}},

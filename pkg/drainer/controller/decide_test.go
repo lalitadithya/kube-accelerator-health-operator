@@ -151,8 +151,9 @@ var _ = Describe("The plan of a drain", func() {
 		namespace := createNamespace(ctx)
 		createPod(ctx, namespace, "app", node.Name)
 		createIncident(ctx, node.Name, nodeFailure(node.Name))
-		recordQuarantine(ctx, node.Name, &v1alpha1.QuarantineStatus{Cordoned: true,
-			Labels: []v1alpha1.AppliedLabel{{Key: "example.com/state", Value: "quarantined"}}},
+		recordQuarantine(ctx, node.Name, &v1alpha1.QuarantineStatus{Plan: &v1alpha1.QuarantinePlan{
+			Operation: v1alpha1.QuarantineOperationQuarantine, Cordon: &v1alpha1.Cordon{},
+			Labels: []v1alpha1.QuarantineLabel{{Key: "example.com/state", Value: "quarantined"}}}},
 			metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
 		r := newDrainer(ctx, nil)
 
@@ -176,8 +177,9 @@ var _ = Describe("The plan of a drain", func() {
 				drainRule(v1alpha1.PodPolicy{Mode: v1alpha1.DrainModeEvict}))
 			node := createNode(ctx, map[string]string{"example.com/state": "healthy"})
 			createIncident(ctx, node.Name, nodeFailure(node.Name))
-			recordQuarantine(ctx, node.Name, &v1alpha1.QuarantineStatus{
-				Labels: []v1alpha1.AppliedLabel{{Key: "example.com/state", Value: "quarantined"}}},
+			recordQuarantine(ctx, node.Name, &v1alpha1.QuarantineStatus{Plan: &v1alpha1.QuarantinePlan{
+				Operation: v1alpha1.QuarantineOperationQuarantine,
+				Labels:    []v1alpha1.QuarantineLabel{{Key: "example.com/state", Value: "quarantined"}}}},
 				metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
 			r := newDrainer(ctx, nil)
 
@@ -236,8 +238,7 @@ var _ = Describe("The plan of a drain", func() {
 
 		name := uniqueName("absent")
 		createIncident(ctx, name, nodeFailure(name))
-		recordQuarantine(ctx, name, &v1alpha1.QuarantineStatus{Cordoned: true}, metav1.ConditionTrue,
-			v1alpha1.ReasonSucceeded)
+		recordQuarantine(ctx, name, cordonSection.DeepCopy(), metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
 
 		recorded := getIncident(ctx, name).ResourceVersion
 
@@ -303,8 +304,7 @@ var _ = Describe("The plan of a drain", func() {
 			namespace := createNamespace(ctx)
 			createPod(ctx, namespace, "app", node.Name)
 			createIncident(ctx, node.Name, nodeFailure(node.Name))
-			recordQuarantine(ctx, node.Name, &v1alpha1.QuarantineStatus{Cordoned: true},
-				status, reason)
+			recordQuarantine(ctx, node.Name, cordonSection.DeepCopy(), status, reason)
 			r := newDrainer(ctx, nil)
 
 			recorded := getIncident(ctx, node.Name).ResourceVersion

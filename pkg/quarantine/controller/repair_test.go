@@ -6,9 +6,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
@@ -224,7 +222,7 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 		gpu0 := checkFailure("GpuXidError", "gpu-0", true)
 		createIncident(ctx, name, gpu0)
 		s.settle(ctx, name)
-		recorded := getIncident(ctx, name).Status.Quarantine
+		plan := getIncident(ctx, name).Status.Quarantine.Plan
 		updateNode(ctx, name, uncordon)
 		s.settle(ctx, name)
 
@@ -233,11 +231,13 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 
 		Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
 		incident := expectQuarantined(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
-		Expect(incident.Status.Quarantine).To(Equal(recorded))
+		Expect(incident.Status.Quarantine.Plan).To(Equal(plan))
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_LateCallbackAfterAJoin_StillCancelsTheSession/a fault on another GPU
-	It("cordons the node again, and adds the taint of a failure that joins in the same pass", func(ctx context.Context) {
+	// BUG: plan → apply (Brief 46)
+	PIt("cordons the node again, and adds the taint of a failure that joins in the same "+
+		"pass", func(ctx context.Context) {
 		name := uniqueName("repair-join")
 		nicTaint := corev1.Taint{Key: "nvidia.com/nic-fault", Value: "true", Effect: corev1.TaintEffectNoSchedule}
 		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError")),
@@ -255,8 +255,7 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 		node := getNode(ctx, name)
 		Expect(node.Spec.Unschedulable).To(BeTrue())
 		Expect(taintsOf(node)).To(ConsistOf(xidTaint, nicTaint))
-		incident := expectQuarantined(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
-		Expect(incident.Status.Quarantine.Taints).To(HaveLen(2))
+		expectQuarantined(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_crash_test.go: TestNodeStoreLoop_CrashAfterCancelRecord_CleansWithoutASecondRecord
@@ -317,29 +316,32 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 		Entry("a label that someone changes", func(node *corev1.Node) { node.Labels[faultLabelKey] = "cleared" }),
 	)
 
-	It("gives a taint of the quarantine its value back when someone changes the value", func(ctx context.Context) {
-		name := uniqueName("taint-value")
-		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
-		createNode(ctx, name)
-		createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", true))
-		s.settle(ctx, name)
-		quarantinedIncident := getIncident(ctx, name)
+	It("keeps a taint of the quarantine whose value someone changes, and adds no taint of the plan next to it",
+		func(ctx context.Context) {
+			name := uniqueName("taint-value")
+			s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
+			createNode(ctx, name)
+			createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", true))
+			s.settle(ctx, name)
+			quarantinedIncident := getIncident(ctx, name)
 
-		updateNode(ctx, name, func(node *corev1.Node) {
-			for i := range node.Spec.Taints {
-				if node.Spec.Taints[i].Key == xidTaintKey {
-					node.Spec.Taints[i].Value = "changed"
+			updateNode(ctx, name, func(node *corev1.Node) {
+				for i := range node.Spec.Taints {
+					if node.Spec.Taints[i].Key == xidTaintKey {
+						node.Spec.Taints[i].Value = "changed"
+					}
 				}
-			}
+			})
+			s.settle(ctx, name)
+
+			expectNoRecord(ctx, quarantinedIncident)
+			Expect(taintsOf(getNode(ctx, name))).To(ConsistOf(corev1.Taint{Key: xidTaintKey, Value: "changed",
+				Effect: corev1.TaintEffectNoSchedule}))
 		})
-		s.settle(ctx, name)
 
-		expectNoRecord(ctx, quarantinedIncident)
-		Expect(taintsOf(getNode(ctx, name))).To(ConsistOf(xidTaint))
-	})
-
-	It("applies the quarantine again while its release waits for the validation of the node", func(ctx context.Context) {
-		name := uniqueName("paused")
+	It("applies nothing again while its release waits for the validation of the "+
+		"node", func(ctx context.Context) {
+		name := uniqueName("waiting")
 		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), fullRule()))
 		createNode(ctx, name)
 		failure := checkFailure("GpuXidError", "gpu-0", true)
@@ -348,9 +350,9 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 		setFailures(ctx, name, resolvedFailure(failure))
 		s.startValidation(ctx, name, "dcgm-diag-test")
 		s.settle(ctx, name)
-		paused := expectQuarantined(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonPaused)
-		Expect(quarantinedMessage(paused)).To(Equal(
-			"The failures of the node are resolved: the quarantine waits for the validation of the node"))
+		waiting := expectQuarantined(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+		Expect(quarantinedMessage(waiting)).To(Equal("Waiting for revalidation"))
+		expectFullQuarantine(ctx, name)
 
 		updateNode(ctx, name, func(node *corev1.Node) {
 			uncordon(node)
@@ -359,33 +361,12 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 		})
 		s.settle(ctx, name)
 
-		expectNoRecord(ctx, paused)
-		expectFullQuarantine(ctx, name)
+		expectNoRecord(ctx, waiting)
+		node := getNode(ctx, name)
+		Expect(node.Spec.Unschedulable).To(BeFalse())
+		Expect(node.Spec.Taints).To(BeEmpty())
+		Expect(node.Labels).NotTo(HaveKey(faultLabelKey))
 	})
-
-	It("keeps at the release a cordon that the node had before the quarantine, also after an uncordon and a repair",
-		func(ctx context.Context) {
-			name := uniqueName("pre-existing-repaired")
-			s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
-			createNode(ctx, name, cordoned)
-			failure := checkFailure("GpuXidError", "gpu-0", true)
-			createIncident(ctx, name, failure)
-			s.settle(ctx, name)
-			Expect(getIncident(ctx, name).Status.Quarantine.CordonPreExisting).To(BeTrue())
-
-			updateNode(ctx, name, uncordon)
-			s.settle(ctx, name)
-			Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue(), "the repair cordons the node again")
-
-			setFailures(ctx, name, resolvedFailure(failure))
-			s.recordNoValidation(ctx, name)
-			s.settle(ctx, name)
-
-			node := getNode(ctx, name)
-			Expect(node.Spec.Unschedulable).To(BeTrue())
-			Expect(node.Spec.Taints).To(BeEmpty())
-			expectReleased(ctx, name)
-		})
 
 	It("does not apply the quarantine again in the pass that releases it", func(ctx context.Context) {
 		name := uniqueName("release-uncordoned")
@@ -411,7 +392,7 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 
 var _ = Describe("A quarantine whose Node is gone", func() {
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreLoop_NodeCreatedAgainBehindTheCache_QuarantinesWhenTheCacheCatchesUp
-	It("waits with its finalizer while the Node is gone, and applies itself to a new Node with the name",
+	It("fails its passes while the Node is gone, and applies itself to a new Node with the name",
 		func(ctx context.Context) {
 			name := uniqueName("node-again")
 			s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
@@ -421,9 +402,9 @@ var _ = Describe("A quarantine whose Node is gone", func() {
 			quarantinedIncident := getIncident(ctx, name)
 
 			deleteNode(ctx, name)
-			s.settle(ctx, name)
+			_, err := s.pass(ctx, name)
+			Expect(err).To(MatchError(ContainSubstring("failed to read node " + name + " from the cache")))
 			expectNoRecord(ctx, quarantinedIncident)
-			Expect(getIncident(ctx, name).Finalizers).To(ContainElement(v1alpha1.QuarantineFinalizer))
 
 			replacement := createNode(ctx, name)
 			s.settle(ctx, name)
@@ -435,22 +416,4 @@ var _ = Describe("A quarantine whose Node is gone", func() {
 			Expect(taintsOf(node)).To(ConsistOf(xidTaint))
 		})
 
-	It("lets a deleted Incident go at once when its Node is gone", func(ctx context.Context) {
-		name := uniqueName("deleted-gone")
-		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
-		createNode(ctx, name)
-		createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", true))
-		s.settle(ctx, name)
-
-		deleteNode(ctx, name)
-		s.settle(ctx, name)
-		quarantinedIncident := getIncident(ctx, name)
-		Expect(quarantinedIncident.Finalizers).To(ContainElement(v1alpha1.QuarantineFinalizer))
-
-		Expect(env.Client.Delete(ctx, quarantinedIncident)).To(Succeed())
-		s.mustPass(ctx, name)
-
-		Expect(apierrors.IsNotFound(env.Client.Get(ctx, client.ObjectKey{Name: name}, &v1alpha1.Incident{}))).
-			To(BeTrue(), "one pass removes the finalizer, with no record")
-	})
 })

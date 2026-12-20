@@ -10,7 +10,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	toolscache "k8s.io/client-go/tools/cache"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
@@ -19,50 +18,61 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodequarantine"
 )
 
-// newNodeClient returns the Node client of the stage that reads the Nodes from nodeInformers, with nodeClientKeys.
-func newNodeClient(nodeInformers client.Reader) *nodeClient {
-	return &nodeClient{nodes: env.Clientset.CoreV1().Nodes(), cache: nodeInformers, keys: nodeClientKeys()}
+// newNodeClient returns a reconciler that reads the Nodes from nodeInformers, and patches them with the clientset.
+func newNodeClient(nodeInformers client.Reader) *Reconciler {
+	return &Reconciler{client: cachedClient(nodeInformers), nodes: env.Clientset.CoreV1().Nodes()}
 }
 
-// frozenNodeClientInformers returns informers that lag, as frozenInformers does, with the keys of nodeClientKeys.
-func frozenNodeClientInformers(ctx context.Context) cache.Cache {
-	GinkgoHelper()
+// cachedNodeOf returns the Node name that r reads from its cache.
+func cachedNodeOf(ctx context.Context, r *Reconciler, name string) (*corev1.Node, error) {
+	node := &corev1.Node{}
 
-	return frozenCache(ctx, healthcache.QuarantineView(nodeClientKeys()))
+	return node, r.client.Get(ctx, client.ObjectKey{Name: name}, node)
 }
 
-// applyQuarantine applies the quarantine q to the Node with the Node client of the stage.
-func applyQuarantine(ctx context.Context, c *nodeClient, name string, q *v1alpha1.QuarantineStatus) error {
+// applyQuarantine adds the parts of plan that the cached Node lacks, with one patch of the stage.
+func applyQuarantine(ctx context.Context, r *Reconciler, name string, plan *v1alpha1.QuarantinePlan) error {
 	syncInformers(ctx)
 
-	return c.UpdateNode(ctx, name, nil, func(node *corev1.Node) error {
-		return nodequarantine.Apply(ctx, node, q)
-	})
+	node, err := cachedNodeOf(ctx, r, name)
+	if err != nil {
+		return err
+	}
+
+	desired := node.DeepCopy()
+	nodequarantine.Apply(ctx, desired, plan)
+
+	return r.patchNode(ctx, node, desired)
 }
 
-// liftQuarantine removes the quarantine q from the Node with the Node client of the stage, as the release does.
-func liftQuarantine(ctx context.Context, c *nodeClient, name string, q *v1alpha1.QuarantineStatus) error {
+// liftQuarantine removes the parts of plan that the cached Node has, with one patch of the stage, as the release does.
+func liftQuarantine(ctx context.Context, r *Reconciler, name string, plan *v1alpha1.QuarantinePlan) error {
 	syncInformers(ctx)
 
-	return c.UpdateNode(ctx, name, recordedLabels(q), func(node *corev1.Node) error {
-		return unquarantineNode(ctx, node, q)
-	})
+	node, err := cachedNodeOf(ctx, r, name)
+	if err != nil {
+		return err
+	}
+
+	desired := node.DeepCopy()
+	nodequarantine.Lift(desired, plan)
+
+	return r.patchNode(ctx, node, desired)
 }
 
-var _ = Describe("The Node client of the stage", func() {
+var _ = Describe("The Node patches of the stage", func() {
 	testTaint := corev1.Taint{Key: "test-key", Value: "test-value", Effect: corev1.TaintEffectNoSchedule}
-	testAppliedTaint := v1alpha1.AppliedTaint{Key: "test-key", Value: "test-value", Effect: corev1.TaintEffectNoSchedule}
+	testPlanTaints := []v1alpha1.QuarantineTaint{{Key: testTaint.Key, Value: testTaint.Value, Effect: testTaint.Effect}}
+	quarantine := v1alpha1.QuarantineOperationQuarantine
 
 	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestQuarantineNodeAndSetAnnotations
-	It("applies the taints, the cordon and the labels of a quarantine to a Node", func(ctx context.Context) {
+	It("applies the taint, the cordon and the label of a plan to a Node", func(ctx context.Context) {
 		name := uniqueName("apply")
 		createNode(ctx, name)
 
-		Expect(applyQuarantine(ctx, newNodeClient(informers), name, &v1alpha1.QuarantineStatus{
-			Cordoned: true,
-			Taints:   []v1alpha1.AppliedTaint{testAppliedTaint},
-			Labels:   []v1alpha1.AppliedLabel{{Key: "example.com/cordon-reason", Value: "gpu-error"}},
-		})).To(Succeed())
+		Expect(applyQuarantine(ctx, newNodeClient(informers), name, &v1alpha1.QuarantinePlan{Operation: quarantine,
+			Cordon: &v1alpha1.Cordon{}, Taints: testPlanTaints,
+			Labels: []v1alpha1.QuarantineLabel{{Key: "example.com/cordon-reason", Value: "gpu-error"}}})).To(Succeed())
 
 		node := getNode(ctx, name)
 		Expect(node.Spec.Unschedulable).To(BeTrue())
@@ -70,40 +80,15 @@ var _ = Describe("The Node client of the stage", func() {
 		Expect(node.Labels).To(HaveKeyWithValue("example.com/cordon-reason", "gpu-error"))
 	})
 
-	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestQuarantineNodeAndSetAnnotationsMergesAppliedLabelWinners
-	It("keeps the label value of the higher priority when a later quarantine merges its labels", func(ctx context.Context) {
-		name := uniqueName("label-winners")
-		createNode(ctx, name)
-		c := newNodeClient(informers)
-		first := []v1alpha1.AppliedLabel{{Key: faultLabelKey, Value: "critical", Priority: 10}}
-		Expect(applyQuarantine(ctx, c, name, &v1alpha1.QuarantineStatus{Labels: first})).To(Succeed())
-
-		merged := mergeAppliedLabels(first, []v1alpha1.AppliedLabel{
-			{Key: faultLabelKey, Value: "degraded", Priority: 5, Order: 1},
-			{Key: "nvidia.com/network-fault", Value: "active", Priority: 5, Order: 1},
-		})
-		Expect(applyQuarantine(ctx, c, name, &v1alpha1.QuarantineStatus{Labels: merged})).To(Succeed())
-
-		Expect(merged).To(Equal([]v1alpha1.AppliedLabel{
-			{Key: faultLabelKey, Value: "critical", Priority: 10},
-			{Key: "nvidia.com/network-fault", Value: "active", Priority: 5, Order: 1},
-		}))
-		node := getNode(ctx, name)
-		Expect(node.Labels).To(HaveKeyWithValue(faultLabelKey, "critical"))
-		Expect(node.Labels).To(HaveKeyWithValue("nvidia.com/network-fault", "active"))
-	})
-
 	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestUnQuarantineNodeAndRemoveAnnotations
-	It("removes the taints, the cordon and the labels of a quarantine at the release", func(ctx context.Context) {
+	It("removes the taint, the cordon and the label of a plan at the release", func(ctx context.Context) {
 		name := uniqueName("lift")
 		createNode(ctx, name, cordoned, withTaints(testTaint),
 			withLabels(map[string]string{"example.com/cordon-reason": "gpu-error"}))
 
-		Expect(liftQuarantine(ctx, newNodeClient(informers), name, &v1alpha1.QuarantineStatus{
-			Cordoned: true,
-			Taints:   []v1alpha1.AppliedTaint{testAppliedTaint},
-			Labels:   []v1alpha1.AppliedLabel{{Key: "example.com/cordon-reason", Value: "gpu-error"}},
-		})).To(Succeed())
+		Expect(liftQuarantine(ctx, newNodeClient(informers), name, &v1alpha1.QuarantinePlan{Operation: quarantine,
+			Cordon: &v1alpha1.Cordon{}, Taints: testPlanTaints,
+			Labels: []v1alpha1.QuarantineLabel{{Key: "example.com/cordon-reason", Value: "gpu-error"}}})).To(Succeed())
 
 		node := getNode(ctx, name)
 		Expect(node.Spec.Unschedulable).To(BeFalse())
@@ -114,41 +99,43 @@ var _ = Describe("The Node client of the stage", func() {
 	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestTaintAndCordonNode_NodeNotFound
 	It("fails to quarantine a Node that does not exist", func(ctx context.Context) {
 		err := applyQuarantine(ctx, newNodeClient(informers), uniqueName("missing"),
-			&v1alpha1.QuarantineStatus{Cordoned: true})
+			&v1alpha1.QuarantinePlan{Operation: quarantine, Cordon: &v1alpha1.Cordon{}})
 
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "error: %v", err)
 	})
 
 	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestTaintAndCordonNode_NoChanges
-	It("writes nothing for a quarantine that applies nothing", func(ctx context.Context) {
+	It("writes nothing for a plan that applies nothing", func(ctx context.Context) {
 		name := uniqueName("nothing")
 		node := createNode(ctx, name)
 
-		Expect(applyQuarantine(ctx, newNodeClient(informers), name, &v1alpha1.QuarantineStatus{})).To(Succeed())
+		Expect(applyQuarantine(ctx, newNodeClient(informers), name,
+			&v1alpha1.QuarantinePlan{Operation: quarantine})).To(Succeed())
 
 		Expect(getNode(ctx, name).ResourceVersion).To(Equal(node.ResourceVersion))
 	})
 
 	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestUnTaintAndUnCordonNode_NoChanges
-	It("lifts the cordon of a quarantine from a Node that is not cordoned", func(ctx context.Context) {
+	It("lifts the cordon of a plan from a Node that is not cordoned", func(ctx context.Context) {
 		name := uniqueName("lift-clean")
-		createNode(ctx, name)
+		node := createNode(ctx, name)
 
-		Expect(liftQuarantine(ctx, newNodeClient(informers), name, &v1alpha1.QuarantineStatus{Cordoned: true})).
-			To(Succeed())
+		Expect(liftQuarantine(ctx, newNodeClient(informers), name,
+			&v1alpha1.QuarantinePlan{Operation: quarantine, Cordon: &v1alpha1.Cordon{}})).To(Succeed())
 
 		Expect(getNode(ctx, name).Spec.Unschedulable).To(BeFalse())
+		Expect(getNode(ctx, name).ResourceVersion).To(Equal(node.ResourceVersion))
 	})
 
 	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestUnTaintAndUnCordonNode_PartialTaintRemoval
-	It("removes only the taints of the quarantine", func(ctx context.Context) {
+	It("removes only the taint of the plan", func(ctx context.Context) {
 		name := uniqueName("lift-taint")
 		taint1 := corev1.Taint{Key: "taint1", Value: "val1", Effect: corev1.TaintEffectNoSchedule}
 		taint2 := corev1.Taint{Key: "taint2", Value: "val2", Effect: corev1.TaintEffectPreferNoSchedule}
 		createNode(ctx, name, cordoned, withTaints(taint1, taint2))
 
-		Expect(liftQuarantine(ctx, newNodeClient(informers), name, &v1alpha1.QuarantineStatus{
-			Taints: []v1alpha1.AppliedTaint{{Key: "taint1", Value: "val1", Effect: corev1.TaintEffectNoSchedule}},
+		Expect(liftQuarantine(ctx, newNodeClient(informers), name, &v1alpha1.QuarantinePlan{Operation: quarantine,
+			Taints: []v1alpha1.QuarantineTaint{{Key: "taint1", Value: "val1", Effect: corev1.TaintEffectNoSchedule}},
 		})).To(Succeed())
 
 		node := getNode(ctx, name)
@@ -157,13 +144,12 @@ var _ = Describe("The Node client of the stage", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestUnTaintAndUnCordonNode_PartialAnnotationRemoval
-	It("removes only the labels of the quarantine", func(ctx context.Context) {
+	It("removes only the label of the plan", func(ctx context.Context) {
 		name := uniqueName("lift-label")
 		createNode(ctx, name, cordoned, withLabels(map[string]string{"label1": "value1", "label2": "value2"}))
 
-		Expect(liftQuarantine(ctx, newNodeClient(informers), name, &v1alpha1.QuarantineStatus{
-			Cordoned: true,
-			Labels:   []v1alpha1.AppliedLabel{{Key: "label1", Value: "value1"}},
+		Expect(liftQuarantine(ctx, newNodeClient(informers), name, &v1alpha1.QuarantinePlan{Operation: quarantine,
+			Cordon: &v1alpha1.Cordon{}, Labels: []v1alpha1.QuarantineLabel{{Key: "label1", Value: "value1"}},
 		})).To(Succeed())
 
 		node := getNode(ctx, name)
@@ -172,42 +158,13 @@ var _ = Describe("The Node client of the stage", func() {
 		Expect(node.Spec.Unschedulable).To(BeFalse())
 	})
 
-	It("reads a label of a record that the cache does not keep from the API server, and removes it at the release",
-		func(ctx context.Context) {
-			name := uniqueName("record-label")
-			createNode(ctx, name, withLabels(map[string]string{"example.com/earlier-policy": "active"}))
-			syncInformers(ctx)
-			requests := &nodeRequests{}
-			c := &nodeClient{nodes: countingNodes(name, requests), cache: informers, keys: nodeClientKeys()}
-			q := &v1alpha1.QuarantineStatus{Labels: []v1alpha1.AppliedLabel{
-				{Key: "example.com/earlier-policy", Value: "active"}}}
-
-			cached, err := c.cachedNode(ctx, name)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(cached.Labels).NotTo(HaveKey("example.com/earlier-policy"))
-
-			node, err := c.withRecordedLabels(ctx, cached, recordedLabels(q))
-			Expect(err).NotTo(HaveOccurred())
-			Expect(node.Labels).To(HaveKeyWithValue("example.com/earlier-policy", "active"))
-			Expect(missingParts(node, q)).To(BeEmpty())
-
-			_, err = c.withRecordedLabels(ctx, node, recordedLabels(q))
-			Expect(err).NotTo(HaveOccurred())
-			Expect(requests.reads.Load()).To(BeEquivalentTo(1), "a Node with the labels of the record needs no read")
-
-			Expect(liftQuarantine(ctx, c, name, q)).To(Succeed())
-			Expect(getNode(ctx, name).Labels).NotTo(HaveKey("example.com/earlier-policy"))
-		})
-
 	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestTaintAndCordonNode_AlreadyTaintedCordoned
 	It("does not duplicate a taint or a cordon that the Node already has", func(ctx context.Context) {
 		name := uniqueName("already")
 		node := createNode(ctx, name, cordoned, withTaints(testTaint))
 
-		Expect(applyQuarantine(ctx, newNodeClient(informers), name, &v1alpha1.QuarantineStatus{
-			Cordoned: true,
-			Taints:   []v1alpha1.AppliedTaint{testAppliedTaint},
-		})).To(Succeed())
+		Expect(applyQuarantine(ctx, newNodeClient(informers), name, &v1alpha1.QuarantinePlan{Operation: quarantine,
+			Cordon: &v1alpha1.Cordon{}, Taints: testPlanTaints})).To(Succeed())
 
 		current := getNode(ctx, name)
 		Expect(taintsOf(current)).To(ConsistOf(testTaint))
@@ -220,37 +177,34 @@ var _ = Describe("The Node client of the stage", func() {
 		name := uniqueName("bad-effect")
 		createNode(ctx, name)
 
-		err := applyQuarantine(ctx, newNodeClient(informers), name, &v1alpha1.QuarantineStatus{
-			Taints: []v1alpha1.AppliedTaint{{Key: "weird-key", Value: "weird-value", Effect: "SomeInvalidEffect"}},
-		})
+		err := applyQuarantine(ctx, newNodeClient(informers), name, &v1alpha1.QuarantinePlan{Operation: quarantine,
+			Taints: []v1alpha1.QuarantineTaint{{Key: "weird-key", Value: "weird-value", Effect: "SomeInvalidEffect"}}})
 
 		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "error: %v", err)
 		Expect(getNode(ctx, name).Spec.Taints).To(BeEmpty())
 	})
 
 	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestTaintAndCordonNode_OverwriteAnnotation
-	It("overwrites the value of a label that has the key of a label of the quarantine", func(ctx context.Context) {
+	It("overwrites the value of a label that has the key of the label of the plan", func(ctx context.Context) {
 		name := uniqueName("overwrite")
 		createNode(ctx, name, withLabels(map[string]string{"existing-key": "old-value"}))
 
-		Expect(applyQuarantine(ctx, newNodeClient(informers), name, &v1alpha1.QuarantineStatus{
-			Labels: []v1alpha1.AppliedLabel{{Key: "existing-key", Value: "new-value"}},
-		})).To(Succeed())
+		Expect(applyQuarantine(ctx, newNodeClient(informers), name, &v1alpha1.QuarantinePlan{Operation: quarantine,
+			Labels: []v1alpha1.QuarantineLabel{{Key: "existing-key", Value: "new-value"}}})).To(Succeed())
 
 		Expect(getNode(ctx, name).Labels).To(HaveKeyWithValue("existing-key", "new-value"))
 	})
 
 	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestUnTaintAndUnCordonNode_NonExistentTaintRemoval
-	It("lifts the cordon and the labels when a taint of the quarantine is gone from the Node", func(ctx context.Context) {
+	It("lifts the cordon and the label when the taint of the plan is gone from the Node", func(ctx context.Context) {
 		name := uniqueName("lift-gone-taint")
 		taint1 := corev1.Taint{Key: "taint1", Value: "val1", Effect: corev1.TaintEffectNoSchedule}
 		createNode(ctx, name, cordoned, withTaints(taint1), withLabels(map[string]string{"recovery-marker": "present"}))
 
-		Expect(liftQuarantine(ctx, newNodeClient(informers), name, &v1alpha1.QuarantineStatus{
-			Cordoned: true,
-			Taints:   []v1alpha1.AppliedTaint{{Key: "taint-nonexistent", Value: "x", Effect: corev1.TaintEffectNoSchedule}},
-			Labels:   []v1alpha1.AppliedLabel{{Key: "recovery-marker", Value: "present"}},
-		})).To(Succeed())
+		Expect(liftQuarantine(ctx, newNodeClient(informers), name, &v1alpha1.QuarantinePlan{Operation: quarantine,
+			Cordon: &v1alpha1.Cordon{}, Labels: []v1alpha1.QuarantineLabel{{Key: "recovery-marker", Value: "present"}},
+			Taints: []v1alpha1.QuarantineTaint{{Key: "taint-nonexistent", Value: "x",
+				Effect: corev1.TaintEffectNoSchedule}}})).To(Succeed())
 
 		node := getNode(ctx, name)
 		Expect(taintsOf(node)).To(ConsistOf(taint1))
@@ -263,9 +217,8 @@ var _ = Describe("The Node client of the stage", func() {
 		name := uniqueName("empty-taint")
 		createNode(ctx, name)
 
-		err := applyQuarantine(ctx, newNodeClient(informers), name, &v1alpha1.QuarantineStatus{
-			Taints: []v1alpha1.AppliedTaint{{Effect: corev1.TaintEffectNoSchedule}},
-		})
+		err := applyQuarantine(ctx, newNodeClient(informers), name, &v1alpha1.QuarantinePlan{Operation: quarantine,
+			Taints: []v1alpha1.QuarantineTaint{{Effect: corev1.TaintEffectNoSchedule}}})
 
 		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "error: %v", err)
 	})
@@ -275,9 +228,8 @@ var _ = Describe("The Node client of the stage", func() {
 		name := uniqueName("empty-label")
 		createNode(ctx, name)
 
-		err := applyQuarantine(ctx, newNodeClient(informers), name, &v1alpha1.QuarantineStatus{
-			Labels: []v1alpha1.AppliedLabel{{Value: "empty-key-value"}},
-		})
+		err := applyQuarantine(ctx, newNodeClient(informers), name, &v1alpha1.QuarantinePlan{Operation: quarantine,
+			Labels: []v1alpha1.QuarantineLabel{{Value: "empty-key-value"}}})
 
 		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "error: %v", err)
 	})
@@ -288,72 +240,14 @@ var _ = Describe("The Node client of the stage", func() {
 		node := createNode(ctx, name)
 		c := newNodeClient(informers)
 		count := countUpdates(ctx, node)
+		plan := &v1alpha1.QuarantinePlan{Operation: quarantine, Cordon: &v1alpha1.Cordon{}}
 
-		Expect(applyQuarantine(ctx, c, name, &v1alpha1.QuarantineStatus{Cordoned: true})).To(Succeed())
-		Expect(applyQuarantine(ctx, c, name, &v1alpha1.QuarantineStatus{Cordoned: true})).To(Succeed())
+		Expect(applyQuarantine(ctx, c, name, plan)).To(Succeed())
+		Expect(applyQuarantine(ctx, c, name, plan)).To(Succeed())
 
 		Expect(count()).To(Equal(1))
 		Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
 	})
-
-	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestUpdateNode_ConcurrentTaintUpdate_RetriesFromLiveNode
-	It("changes the Node again from the API server when another writer changed it after the cache read",
-		func(ctx context.Context) {
-			name := uniqueName("conflict")
-			createNode(ctx, name)
-			lagging := frozenNodeClientInformers(ctx)
-			otherTaint := corev1.Taint{Key: "other-controller", Value: "updated", Effect: corev1.TaintEffectNoExecute}
-			updateNode(ctx, name, withTaints(otherTaint))
-
-			calls := 0
-			ownTaint := corev1.Taint{Key: "fq", Value: "quarantined", Effect: corev1.TaintEffectNoSchedule}
-			c := newNodeClient(lagging)
-			addOwnTaint := func(node *corev1.Node) error {
-				calls++
-				node.Spec.Taints = append(node.Spec.Taints, ownTaint)
-
-				return nil
-			}
-
-			Expect(apierrors.IsConflict(c.UpdateNode(ctx, name, nil, addOwnTaint))).To(BeTrue())
-			Expect(c.UpdateNode(ctx, name, nil, addOwnTaint)).To(Succeed())
-
-			Expect(calls).To(Equal(2))
-			Expect(taintsOf(getNode(ctx, name))).To(ConsistOf(otherTaint, ownTaint))
-		})
-
-	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestGetNode_OwnWriteNotInCache_ReadsLiveNode
-	It("reads the Node from the API server after its own write, while the cache does not have the write",
-		func(ctx context.Context) {
-			name := uniqueName("own-write")
-			createNode(ctx, name, cordoned, withLabels(map[string]string{"example.com/quarantined": "true"}))
-			setNodeReady(ctx, name)
-			c := newNodeClient(frozenNodeClientInformers(ctx))
-
-			cached, err := c.GetNode(ctx, name)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(cached.Spec.Unschedulable).To(BeTrue())
-			Expect(cached.Status).To(Equal(corev1.NodeStatus{}))
-
-			Expect(liftQuarantine(ctx, c, name, &v1alpha1.QuarantineStatus{
-				Cordoned: true,
-				Labels:   []v1alpha1.AppliedLabel{{Key: "example.com/quarantined", Value: "true"}},
-			})).To(Succeed())
-
-			live, err := c.GetNode(ctx, name)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(live.Spec.Unschedulable).To(BeFalse())
-			Expect(live.Labels).NotTo(HaveKey("example.com/quarantined"))
-			Expect(live.Status).To(Equal(corev1.NodeStatus{}), "the live read strips the status, as the informer does")
-
-			setNodeReady(ctx, name)
-			live, err = c.GetNode(ctx, name)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(live.ResourceVersion).To(Equal(getNode(ctx, name).ResourceVersion))
-		})
-
-	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestGetNode_ConcurrentUpdateCannotAcknowledgeAfterStaleSnapshot
-	PIt("makes an update and a read of the same Node wait while a read holds a snapshot of the cache")
 
 	Describe("the transform of the Node informer", func() {
 		// NVSentinel: fault-quarantine/pkg/informer/node_informer_cache_test.go: TestNodeCacheTransform_RetainAll_StripsOnlyStatus

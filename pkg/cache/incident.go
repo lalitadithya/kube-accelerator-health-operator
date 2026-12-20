@@ -49,11 +49,10 @@ func transformIncident(keep func(*v1alpha1.Incident) *v1alpha1.Incident) toolsca
 	}
 }
 
-// QuarantineIncident returns the part of incident that the quarantine reads: creation, finalizer, failures, section.
+// QuarantineIncident returns the part of incident that the quarantine reads: the creation, the failures, the section.
 func QuarantineIncident(incident *v1alpha1.Incident) *v1alpha1.Incident {
 	kept := Incident(incident)
 	kept.CreationTimestamp = incident.CreationTimestamp
-	kept.Finalizers = ownFinalizer(incident.Finalizers, v1alpha1.QuarantineFinalizer)
 	kept.Spec.Incidents = incident.Spec.Incidents
 	kept.Status.Quarantine = incident.Status.Quarantine
 

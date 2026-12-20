@@ -7,6 +7,7 @@ import (
 
 	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
@@ -46,7 +47,7 @@ func (c *Client) GetTotalNodes(ctx context.Context) (int, error) {
 	return len(nodes.Items), nil
 }
 
-// GetCordonedNodes returns the number of nodes in quarantine: the Incidents of the cache whose quarantine holds.
+// GetCordonedNodes returns the number of nodes in quarantine: the Incidents of the cache whose Quarantined is True.
 // NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.GetCordonedNodes
 func (c *Client) GetCordonedNodes(ctx context.Context) (int, error) {
 	incidents := &v1alpha1.IncidentList{}
@@ -57,7 +58,7 @@ func (c *Client) GetCordonedNodes(ctx context.Context) (int, error) {
 	quarantined := 0
 
 	for i := range incidents.Items {
-		if v1alpha1.QuarantineHolds(incidents.Items[i].Status.Conditions) {
+		if meta.IsStatusConditionTrue(incidents.Items[i].Status.Conditions, v1alpha1.ConditionQuarantined) {
 			quarantined++
 		}
 	}

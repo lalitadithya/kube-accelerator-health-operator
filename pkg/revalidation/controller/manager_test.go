@@ -25,7 +25,7 @@ var _ = Describe("The revalidation controller", func() {
 		recordRemediation(ctx, name, v1alpha1.ReasonSucceeded)
 		resolveAll(ctx, name)
 		remediated(ctx, name)
-		pauseQuarantine(ctx, name)
+		quarantine(ctx, name)
 
 		Eventually(ctx, func(g Gomega) {
 			g.Expect(validationRequest(ctx, stage.RequestName(name))).NotTo(BeNil())

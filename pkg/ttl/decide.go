@@ -26,8 +26,8 @@ const (
 	nodeGone rule = "the Node does not exist"
 	// nodeReplaced is rule 2: a new Node with the same name replaced the Node of the Incident.
 	nodeReplaced rule = "the Node has another UID: a new Node with the same name replaced it"
-	// released is rule 3: the failures are resolved, and no quarantine holds the node.
-	released rule = "the failures are resolved, and no quarantine holds the node"
+	// released is rule 3: the failures are resolved, and the quarantine stage lifted its quarantine.
+	released rule = "the failures are resolved, and the quarantine stage lifted its quarantine"
 	// expired is rule 4: the Incident is older than the TTL.
 	expired rule = "the Incident is older than the TTL"
 )
@@ -90,8 +90,7 @@ func (d decision) matches(candidate rule, incident *v1alpha1.Incident, now time.
 		return d.nodeUID != "" && incident.Spec.NodeUID != "" && incident.Spec.NodeUID != d.nodeUID
 	case released:
 		return v1alpha1.IncidentResolved(&incident.Spec) &&
-			stage.CaughtUp(incident, v1alpha1.ConditionQuarantined) &&
-			!v1alpha1.QuarantineHolds(incident.Status.Conditions)
+			stage.Reports(incident, v1alpha1.ConditionQuarantined, v1alpha1.ReasonUnquarantined)
 	case expired:
 		return !now.Before(d.expiry)
 	case noRule:

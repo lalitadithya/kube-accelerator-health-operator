@@ -32,7 +32,7 @@ var _ = Describe("The writes of the controller", func() {
 			version := getNode(ctx, name).ResourceVersion
 
 			_, err := stage.Record(ctx, env.Client, incident, "quarantine",
-				&v1alpha1.IncidentStatus{Quarantine: &v1alpha1.QuarantineStatus{Cordoned: true}},
+				&v1alpha1.IncidentStatus{Quarantine: &v1alpha1.QuarantineStatus{ObservedGeneration: 1}},
 				v1alpha1.StageCondition(incident, v1alpha1.ConditionQuarantined, metav1.ConditionTrue,
 					v1alpha1.ReasonSucceeded, "set by the spec"))
 			Expect(err).NotTo(HaveOccurred())

@@ -200,7 +200,7 @@ var _ = Describe("NewIncidentRule and NewNodeRule", func() {
 
 var _ = Describe("RoundTrip", func() {
 	// NVSentinel: commons/pkg/celrule/celrule_test.go: TestRoundTrip
-	It("converts a failure to the map that an Incident rule reads, and the numbers of a label to float64", func() {
+	It("converts a failure to the map that an Incident rule reads, and the numbers of a section to float64", func() {
 		entry := &v1alpha1.IncidentEntry{
 			Type:    v1alpha1.IncidentTypeDeviceFailed,
 			Status:  metav1.ConditionTrue,
@@ -242,13 +242,11 @@ var _ = Describe("RoundTrip", func() {
 			},
 		}))
 
-		label, err := RoundTrip(&v1alpha1.AppliedLabel{Key: "example.com/quarantined", Priority: 3})
+		section, err := RoundTrip(&v1alpha1.QuarantineStatus{ObservedGeneration: 3})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(label).To(Equal(map[string]any{
-			"key":      "example.com/quarantined",
-			"value":    "",
-			"priority": float64(3),
-			"order":    float64(0),
+		Expect(section).To(Equal(map[string]any{
+			"plan":               nil,
+			"observedGeneration": float64(3),
 		}))
 	})
 })

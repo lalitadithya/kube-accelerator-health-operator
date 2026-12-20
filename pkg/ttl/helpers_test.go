@@ -97,12 +97,12 @@ func removeFinalizers(ctx context.Context, name string) {
 		client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))))).To(Succeed())
 }
 
-// markDeleted deletes the Incident named name while the finalizer of the quarantine stage keeps it.
+// markDeleted deletes the Incident named name while the finalizer of the node condition controller keeps it.
 func markDeleted(ctx context.Context, name string) {
 	GinkgoHelper()
 
 	incident := getIncident(ctx, name)
-	incident.Finalizers = append(incident.Finalizers, v1alpha1.QuarantineFinalizer)
+	incident.Finalizers = append(incident.Finalizers, v1alpha1.NodeConditionsFinalizer)
 	Expect(env.Client.Update(ctx, incident)).To(Succeed())
 	Expect(env.Client.Delete(ctx, incident)).To(Succeed())
 	Expect(getIncident(ctx, name).DeletionTimestamp).NotTo(BeNil())
@@ -121,9 +121,10 @@ func setFailures(ctx context.Context, name string, entries ...v1alpha1.IncidentE
 func recordQuarantine(ctx context.Context, name string, status metav1.ConditionStatus, reason string) {
 	GinkgoHelper()
 
-	var section *v1alpha1.QuarantineStatus
-	if status == metav1.ConditionTrue || reason == v1alpha1.ReasonPaused {
-		section = &v1alpha1.QuarantineStatus{Cordoned: true}
+	section := &v1alpha1.QuarantineStatus{Plan: &v1alpha1.QuarantinePlan{
+		Operation: v1alpha1.QuarantineOperationQuarantine, Cordon: &v1alpha1.Cordon{}}}
+	if reason == v1alpha1.ReasonUnquarantined {
+		section.Plan.Operation = v1alpha1.QuarantineOperationUnquarantine
 	}
 
 	incident := getIncident(ctx, name)

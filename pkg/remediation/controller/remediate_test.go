@@ -176,9 +176,11 @@ var _ = Describe("The remediation of a node", func() {
 			name := uniqueName("node")
 			createNode(ctx, name, nil)
 			createIncident(ctx, name, rebootFailure(name)...)
-			recordQuarantine(ctx, name, &v1alpha1.QuarantineStatus{Taints: []v1alpha1.AppliedTaint{{
-				Key: "example.com/failed", Effect: corev1.TaintEffectNoSchedule,
-			}}}, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+			recordQuarantine(ctx, name, &v1alpha1.QuarantineStatus{Plan: &v1alpha1.QuarantinePlan{
+				Operation: v1alpha1.QuarantineOperationQuarantine,
+				Taints: []v1alpha1.QuarantineTaint{{Key: "example.com/failed",
+					Effect: corev1.TaintEffectNoSchedule}},
+			}}, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
 			drain(ctx, name)
 
 			startedRemediation(ctx, r, name)
@@ -1232,8 +1234,7 @@ var _ = Describe("The remediation of a node", func() {
 			Expect(succeeded).To(beCondition(metav1.ConditionTrue, v1alpha1.ReasonSucceeded))
 
 			resolveAll(ctx, name)
-			recordQuarantine(ctx, name, &v1alpha1.QuarantineStatus{Cordoned: true}, metav1.ConditionFalse,
-				v1alpha1.ReasonPaused)
+			quarantine(ctx, name)
 			resolvedIncident := getIncident(ctx, name)
 			pass(ctx, r, name)
 			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(resolvedIncident.ResourceVersion),
@@ -1259,8 +1260,7 @@ var _ = Describe("The remediation of a node", func() {
 			first := getIncident(ctx, name).Status.Remediation
 
 			resolveAll(ctx, name)
-			recordQuarantine(ctx, name, &v1alpha1.QuarantineStatus{Cordoned: true}, metav1.ConditionFalse,
-				v1alpha1.ReasonPaused)
+			quarantine(ctx, name)
 			catchUp(ctx, name)
 			pass(ctx, r, name)
 			Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
@@ -1302,8 +1302,7 @@ var _ = Describe("The remediation of a node", func() {
 				first := getIncident(ctx, name).Status.Remediation
 
 				resolveAll(ctx, name)
-				recordQuarantine(ctx, name, &v1alpha1.QuarantineStatus{Cordoned: true}, metav1.ConditionFalse,
-					v1alpha1.ReasonPaused)
+				quarantine(ctx, name)
 				pass(ctx, r, name)
 				earlier := remediatedOf(ctx, name)
 				Expect(earlier).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress,

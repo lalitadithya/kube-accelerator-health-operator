@@ -78,12 +78,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, nil
 	}
 
-	entry := stage.IncidentEntryToReconcile(&incident.Spec)
+	entries := stage.IncidentEntryToReconcile(&incident.Spec)
 	oldPlan, observedGeneration := storedPlan(incident)
 	newPlan, generationChanged := oldPlan, observedGeneration != incident.Generation
 
 	if generationChanged {
-		plan, enabled, err := r.plan(ctx, incident.Name, entry)
+		plan, enabled, err := r.plan(ctx, incident.Name, entries)
 		if err != nil || !enabled {
 			return reconcile.Result{}, err
 		}

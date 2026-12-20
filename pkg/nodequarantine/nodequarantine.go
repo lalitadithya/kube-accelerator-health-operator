@@ -3,7 +3,7 @@ package nodequarantine
 import (
 	"context"
 	"fmt"
-	"maps"
+	"slices"
 
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/klog/v2"
@@ -11,112 +11,98 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// Apply applies the taints, the cordon and the labels of the quarantine q to node, in place.
+// Apply adds to node, in place, the taints, the cordon and the labels of plan that node lacks, and returns them.
 // NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.QuarantineNode
-func Apply(ctx context.Context, node *v1.Node, q *v1alpha1.QuarantineStatus) error {
-	if len(q.Taints) > 0 {
-		if err := applyTaints(ctx, node, q.Taints, node.Name); err != nil {
-			return fmt.Errorf("failed to apply taints to node %s: %w", node.Name, err)
+func Apply(ctx context.Context, node *v1.Node, plan *v1alpha1.QuarantinePlan) []string {
+	var added []string
+
+	for i := range plan.Taints {
+		if taint := &plan.Taints[i]; addTaint(ctx, node, taint) {
+			added = append(added, fmt.Sprintf("taint %s=%s:%s", taint.Key, taint.Value, taint.Effect))
 		}
 	}
 
-	if q.Cordoned {
-		handleCordon(ctx, node, node.Name)
+	if plan.Cordon != nil && !node.Spec.Unschedulable {
+		node.Spec.Unschedulable = true
+
+		added = append(added, "cordon")
 	}
 
-	if len(q.Labels) > 0 {
-		labelsToApply := make(map[string]string, len(q.Labels))
-		for _, label := range q.Labels {
-			labelsToApply[label.Key] = label.Value
+	for i := range plan.Labels {
+		if label := &plan.Labels[i]; addLabel(node, label) {
+			added = append(added, fmt.Sprintf("label %s=%s", label.Key, label.Value))
 		}
-
-		applyLabels(ctx, node, labelsToApply, node.Name)
 	}
 
-	return nil
+	return added
 }
 
-// taintIdentity identifies a taint of a Node by its key and its effect.
-// NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: taintIdentity
-type taintIdentity struct {
-	// key is the key of the taint.
-	key string
-	// effect is the effect of the taint.
-	effect string
-}
-
-// applyTaints adds the taints to node, and removes the duplicates of a key and an effect from node.
+// addTaint adds taint to node, unless node has a taint with its key and its effect; it reports whether it added it.
 // NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.applyTaints
-func applyTaints(
-	ctx context.Context, node *v1.Node, taints []v1alpha1.AppliedTaint, nodename string,
-) error {
-	logger := klog.FromContext(ctx)
-
-	existingTaints := make(map[taintIdentity]int, len(node.Spec.Taints))
-
-	uniqueTaints := node.Spec.Taints[:0]
-	for _, taint := range node.Spec.Taints {
-		identity := taintIdentity{key: taint.Key, effect: string(taint.Effect)}
-		if _, exists := existingTaints[identity]; exists {
+// NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: reconcileTaintsWithNode
+func addTaint(ctx context.Context, node *v1.Node, taint *v1alpha1.QuarantineTaint) bool {
+	for _, onNode := range node.Spec.Taints {
+		if onNode.Key != taint.Key || onNode.Effect != taint.Effect {
 			continue
 		}
 
-		existingTaints[identity] = len(uniqueTaints)
-		uniqueTaints = append(uniqueTaints, taint)
-	}
-
-	node.Spec.Taints = uniqueTaints
-
-	for _, taintConfig := range taints {
-		identity := taintIdentity{key: taintConfig.Key, effect: string(taintConfig.Effect)}
-		if index, exists := existingTaints[identity]; exists {
-			if node.Spec.Taints[index].Value != taintConfig.Value {
-				logger.V(2).Info("Updating node taint", "node", nodename, "taintConfig", taintConfig)
-				node.Spec.Taints[index].Value = taintConfig.Value
-			}
-
-			continue
+		if onNode.Value != taint.Value {
+			klog.FromContext(ctx).Info("Skipping rule taint because the node has the same taint key with another "+
+				"value", "node", node.Name, "taint", taint, "nodeTaintValue", onNode.Value)
 		}
 
-		logger.V(2).Info("Tainting node", "node", nodename, "taintConfig", taintConfig)
-
-		existingTaints[identity] = len(node.Spec.Taints)
-		node.Spec.Taints = append(node.Spec.Taints, v1.Taint{
-			Key:    taintConfig.Key,
-			Value:  taintConfig.Value,
-			Effect: taintConfig.Effect,
-		})
+		return false
 	}
 
-	return nil
+	node.Spec.Taints = append(node.Spec.Taints, v1.Taint{Key: taint.Key, Value: taint.Value, Effect: taint.Effect})
+
+	return true
 }
 
-// handleCordon cordons node, and keeps a cordon that node already has.
-// NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.handleCordon
-func handleCordon(ctx context.Context, node *v1.Node, nodename string) {
-	logger := klog.FromContext(ctx)
-
-	if node.Spec.Unschedulable {
-		logger.V(4).Info("Node already cordoned; preserving cordon while applying updates", "node", nodename)
-
-		return
-	}
-
-	logger.V(2).Info("Cordoning node", "node", nodename)
-
-	node.Spec.Unschedulable = true
-}
-
-// applyLabels sets the labels on node.
+// addLabel sets label on node, and reports whether node lacked the label or had another value.
 // NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.applyLabels
-func applyLabels(
-	ctx context.Context, node *v1.Node, labels map[string]string, nodename string,
-) {
+func addLabel(node *v1.Node, label *v1alpha1.QuarantineLabel) bool {
+	if value, found := node.Labels[label.Key]; found && value == label.Value {
+		return false
+	}
+
 	if node.Labels == nil {
 		node.Labels = make(map[string]string)
 	}
 
-	klog.FromContext(ctx).V(4).Info("Adding labels on node", "node", nodename)
+	node.Labels[label.Key] = label.Value
 
-	maps.Copy(node.Labels, labels)
+	return true
+}
+
+// Lift removes from node, in place, the taints, the cordon and the label keys of plan that node has, and returns them.
+// NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.UnQuarantineNodeAndRemoveAnnotations
+func Lift(node *v1.Node, plan *v1alpha1.QuarantinePlan) []string {
+	var lifted []string
+
+	for _, taint := range plan.Taints {
+		count := len(node.Spec.Taints)
+		node.Spec.Taints = slices.DeleteFunc(node.Spec.Taints, func(t v1.Taint) bool {
+			return t.Key == taint.Key && t.Effect == taint.Effect && t.Value == taint.Value
+		})
+
+		if len(node.Spec.Taints) < count {
+			lifted = append(lifted, fmt.Sprintf("taint %s=%s:%s", taint.Key, taint.Value, taint.Effect))
+		}
+	}
+
+	if plan.Cordon != nil && node.Spec.Unschedulable {
+		node.Spec.Unschedulable = false
+
+		lifted = append(lifted, "cordon")
+	}
+
+	for _, label := range plan.Labels {
+		if _, found := node.Labels[label.Key]; found {
+			delete(node.Labels, label.Key)
+			lifted = append(lifted, "label "+label.Key)
+		}
+	}
+
+	return lifted
 }

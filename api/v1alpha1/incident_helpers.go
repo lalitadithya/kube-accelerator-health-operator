@@ -7,16 +7,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// NVSentinel: store-client/pkg/datastore/nodestore.go: QuarantineStatus.Holds
-
-// QuarantineHolds reports whether the quarantine holds the node: Quarantined is True, or False with the reason Paused.
-func QuarantineHolds(conditions []metav1.Condition) bool {
-	condition := meta.FindStatusCondition(conditions, ConditionQuarantined)
-
-	return condition != nil && (condition.Status == metav1.ConditionTrue ||
-		(condition.Status == metav1.ConditionFalse && condition.Reason == ReasonPaused))
-}
-
 // StageCondition returns the condition conditionType of a stage at the generation of incident that the stage read.
 func StageCondition(incident *Incident, conditionType string, status metav1.ConditionStatus, reason,
 	message string) metav1.Condition {

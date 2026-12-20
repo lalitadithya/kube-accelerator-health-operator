@@ -15,7 +15,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
-// expectCordonedByRule checks the cordon and the taint of basicMatchQuarantine on the node, and their record.
+// expectCordonedByRule checks the cordon and the taint of basicMatchQuarantine on the node, and their plan.
 func expectCordonedByRule(ctx context.Context, node string) {
 	GinkgoHelper()
 
@@ -23,13 +23,13 @@ func expectCordonedByRule(ctx context.Context, node string) {
 
 	condition := f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionTrue,
 		v1alpha1.ReasonSucceeded)
-	Expect(condition.Message).To(ContainSubstring(v1alpha1.RuleSetName(policyName, basicMatchRule)))
+	Expect(condition.Message).To(Equal("Quarantined"))
 
 	quarantine := getIncident(ctx, node).Status.Quarantine
 	Expect(quarantine).NotTo(BeNil())
-	Expect(quarantine.Cordoned).To(BeTrue())
-	Expect(quarantine.Taints).To(ConsistOf(And(HaveField("Key", aggregatedNodeHealthTaint.Key),
-		HaveField("Effect", aggregatedNodeHealthTaint.Effect))))
+	Expect(quarantine.Plan).To(And(HaveField("Operation", v1alpha1.QuarantineOperationQuarantine),
+		HaveField("Cordon", Not(BeNil())), HaveField("Taints", ConsistOf(And(
+			HaveField("Key", aggregatedNodeHealthTaint.Key), HaveField("Effect", aggregatedNodeHealthTaint.Effect))))))
 
 	n, err := f.GetNode(ctx, node)
 	Expect(err).NotTo(HaveOccurred())
@@ -53,8 +53,8 @@ func expectDrainWaitsThenDeletePods(ctx context.Context, node, namespace string,
 	f.WaitForCondition(ctx, node, v1alpha1.ConditionDrained, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
 }
 
-// expectReleased checks that the node has no cordon and no taint, and that released records the release with message.
-func expectReleased(ctx context.Context, node string, released *v1alpha1.Incident, message string) {
+// expectReleased checks that the node has no cordon and no taint, and that released records the release.
+func expectReleased(ctx context.Context, node string, released *v1alpha1.Incident) {
 	GinkgoHelper()
 
 	waitForCordon(ctx, node, false)
@@ -63,9 +63,9 @@ func expectReleased(ctx context.Context, node string, released *v1alpha1.Inciden
 	Expect(condition).NotTo(BeNil(), "the Incident %s has no condition Quarantined", node)
 	Expect(condition.Status).To(Equal(metav1.ConditionFalse))
 	Expect(condition.Reason).To(Equal(v1alpha1.ReasonUnquarantined))
-	Expect(condition.Message).To(Equal(message))
+	Expect(condition.Message).To(Equal("Unquarantined"))
 	Expect(condition.LastTransitionTime.IsZero()).To(BeFalse())
-	Expect(released.Status.Quarantine).To(BeNil())
+	Expect(released.Status.Quarantine.Plan).To(HaveField("Operation", v1alpha1.QuarantineOperationUnquarantine))
 
 	n, err := f.GetNode(ctx, node)
 	Expect(err).NotTo(HaveOccurred())
@@ -192,7 +192,7 @@ var _ = Describe("A fatal failure of a GPU of a real node", Ordered, func() {
 
 	// NVSentinel: smoke_test.go: TestFatalHealthEvent: Node is uncordoned
 	It("releases the node after the test", func(ctx SpecContext) {
-		expectReleased(ctx, node, released, "The failures of the node are resolved, and the node passed its validation")
+		expectReleased(ctx, node, released)
 	})
 
 	// NVSentinel: smoke_test.go: TestFatalHealthEvent: Observed NVSentinel expected state label changes
@@ -275,7 +275,7 @@ var _ = Describe("A fatal failure of a GPU of a real node with an action that no
 		Expect(f.DeleteAndWait(ctx, &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node}})).To(Succeed())
 
 		released := states.WaitForDeletion(ctx)
-		expectReleased(ctx, node, released, "The Incident is deleted: the stage lifted the quarantine")
+		expectReleased(ctx, node, released)
 		expectResolved(Default, released)
 	})
 })
@@ -290,7 +290,6 @@ var _ = Describe("A real node that fails again after its release", func() {
 		namespace := f.CreateNamespace(ctx, immediatePrefix, nil)
 		states := f.RecordStates(ctx, node)
 		name := framework.RemediationRequestName(node, 1)
-		passed := "The failures of the node are resolved, and the node passed its validation"
 
 		By("the first failure: the pipeline drains, remediates, validates and releases the node")
 
@@ -305,7 +304,7 @@ var _ = Describe("A real node that fails again after its release", func() {
 
 		f.Report(ctx, gpuFailure(node, gpu0, reboot).Resolved())
 		earlier := states.WaitForDeletion(ctx)
-		expectReleased(ctx, node, earlier, passed)
+		expectReleased(ctx, node, earlier)
 
 		By("the TTL controller deleted the Incident, and the garbage collector deletes its requests")
 
@@ -336,6 +335,6 @@ var _ = Describe("A real node that fails again after its release", func() {
 		Expect(released.UID).NotTo(Equal(earlier.UID))
 		Expect(v1alpha1.ConditionReason(released.Status.Conditions, v1alpha1.ConditionRevalidated)).To(
 			Equal(v1alpha1.ReasonSucceeded))
-		expectReleased(ctx, node, released, passed)
+		expectReleased(ctx, node, released)
 	})
 })

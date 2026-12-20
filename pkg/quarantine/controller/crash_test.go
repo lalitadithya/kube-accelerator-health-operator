@@ -43,8 +43,6 @@ var _ = Describe("A pass whose write fails", func() {
 		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("xid-rule", checkMatch("GpuXidError"))))
 		createNode(ctx, name)
 		incident := createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", true))
-		s.mustPass(ctx, name)
-		Expect(getIncident(ctx, name).Finalizers).To(ContainElement(v1alpha1.QuarantineFinalizer))
 
 		allow := denyUpdates(ctx, incident, "status")
 		expectFailedPass(ctx, s, name)
@@ -55,22 +53,21 @@ var _ = Describe("A pass whose write fails", func() {
 		startStage(ctx).settle(ctx, name)
 
 		quarantinedIncident := expectQuarantined(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
-		Expect(quarantinedIncident.Status.Quarantine.Cordoned).To(BeTrue())
-		Expect(quarantinedIncident.Status.Quarantine.Taints).To(HaveLen(1))
+		Expect(quarantinedIncident.Status.Quarantine.Plan).To(And(HaveField("Cordon", Not(BeNil())),
+			HaveField("Taints", HaveLen(1))))
 		node := getNode(ctx, name)
 		Expect(node.Spec.Unschedulable).To(BeTrue())
 		Expect(taintsOf(node)).To(ConsistOf(xidTaint))
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_crash_test.go: TestNodeStoreLoop_CrashAfterStartNodeUpdate_RecordsTheSessionOnce
-	PIt("lifts at the release the cordon and the taint of a quarantine whose Node update a stage made before it stopped",
+	It("lifts at the release the cordon and the taint of a quarantine whose Node update a stage made before it stopped",
 		func(ctx context.Context) {
 			name := uniqueName("crash-start-release")
 			s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("xid-rule", checkMatch("GpuXidError"))))
 			createNode(ctx, name)
 			failure := checkFailure("GpuXidError", "gpu-0", true)
 			incident := createIncident(ctx, name, failure)
-			s.mustPass(ctx, name)
 			allow := denyUpdates(ctx, incident, "status")
 			expectFailedPass(ctx, s, name)
 			allow()
@@ -94,7 +91,6 @@ var _ = Describe("A pass whose write fails", func() {
 			s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("xid-rule", checkMatch("GpuXidError"))))
 			createNode(ctx, name)
 			incident := createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", true))
-			s.mustPass(ctx, name)
 			allow := denyUpdates(ctx, incident, "status")
 			expectFailedPass(ctx, s, name)
 			allow()
@@ -106,7 +102,7 @@ var _ = Describe("A pass whose write fails", func() {
 			Expect(node.Spec.Unschedulable).To(BeTrue())
 			Expect(taintsOf(node)).To(ConsistOf(xidTaint))
 			quarantinedIncident := expectQuarantined(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
-			Expect(quarantinedIncident.Status.Quarantine.Cordoned).To(BeTrue())
+			Expect(quarantinedIncident.Status.Quarantine.Plan).To(HaveField("Cordon", Not(BeNil())))
 		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_crash_test.go: TestNodeStoreLoop_CrashAfterReleaseNodeUpdate_RecordsReleased
@@ -141,7 +137,6 @@ var _ = Describe("A pass whose write fails", func() {
 			createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", true))
 			allow := denyUpdates(ctx, node, "")
 
-			s.mustPass(ctx, name)
 			expectFailedPass(ctx, s, name)
 			expectFailedPass(ctx, s, name)
 

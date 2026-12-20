@@ -380,7 +380,7 @@ var _ = Describe("A drain that runs", func() {
 			createPod(ctx, namespace, "batch", node.Name)
 			incident := createIncident(ctx, node.Name, nodeFailure(node.Name))
 			_, err := stage.Record(ctx, env.Client, incident, quarantineStage,
-				&v1alpha1.IncidentStatus{Quarantine: &v1alpha1.QuarantineStatus{Cordoned: true}}, metav1.Condition{
+				&v1alpha1.IncidentStatus{Quarantine: cordonSection.DeepCopy()}, metav1.Condition{
 					Type: v1alpha1.ConditionQuarantined, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonSucceeded,
 					Message: "set by the spec", LastTransitionTime: metav1.NewTime(time.Now().Add(-2 * time.Hour)),
 				})
