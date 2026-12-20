@@ -37,8 +37,8 @@ var (
 	// NVSentinel: janitor/pkg/metrics/metrics.go: actionMTTR
 	stageDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name: "accelerator_health_stage_duration_seconds",
-		Help: "The time from the start of a stage, as its section records it, to its end, by stage and reason: " +
-			"Succeeded or Failed.",
+		Help: "The time from the start of a stage, as its section records it or for a drain the creation of the " +
+			"Incident, to its end, by stage and reason: Succeeded or Failed.",
 		Buckets: prometheus.ExponentialBuckets(0.1, 2, 22),
 	}, []string{labelStage, labelReason})
 
@@ -96,7 +96,7 @@ func observeRecord(stage string, before *v1alpha1.Incident, section *v1alpha1.In
 // observeTransition observes the duration of a stage at its end, its start delay, and the recovery of the node.
 func observeTransition(stage string, before *v1alpha1.Incident, section *v1alpha1.IncidentStatus,
 	condition metav1.Condition, now time.Time) {
-	if start := startTimeOf(section); start != nil &&
+	if start := startTimeOf(before, section); start != nil &&
 		(condition.Reason == v1alpha1.ReasonSucceeded || condition.Reason == v1alpha1.ReasonFailed) {
 		stageDuration.WithLabelValues(stage, condition.Reason).Observe(now.Sub(start.Time).Seconds())
 	}
@@ -114,8 +114,6 @@ func observeTransition(stage string, before *v1alpha1.Incident, section *v1alpha
 // ruleSetsOf returns the rule set of the section of a write, and the rule set of the same section before the write.
 func ruleSetsOf(section, before *v1alpha1.IncidentStatus) (string, string) {
 	switch {
-	case section.Drain != nil:
-		return section.Drain.RuleSet, ptrField(before.Drain, func(s *v1alpha1.DrainStatus) string { return s.RuleSet })
 	case section.Remediation != nil:
 		return section.Remediation.RuleSet, ptrField(before.Remediation,
 			func(s *v1alpha1.RemediationStatus) string { return s.RuleSet })
@@ -136,11 +134,13 @@ func ptrField[S any](section *S, field func(*S) string) string {
 	return field(section)
 }
 
-// startTimeOf returns the start time of the section of status that has one.
-func startTimeOf(status *v1alpha1.IncidentStatus) *metav1.Time {
+// startTimeOf returns the start of the stage of status: its start time, or for a drain the creation of the Incident.
+func startTimeOf(before *v1alpha1.Incident, status *v1alpha1.IncidentStatus) *metav1.Time {
 	switch {
+	case status.Drain != nil && !before.CreationTimestamp.IsZero():
+		return &before.CreationTimestamp
 	case status.Drain != nil:
-		return status.Drain.StartTime
+		return nil
 	case status.Remediation != nil:
 		return status.Remediation.StartTime
 	case status.Revalidation != nil:

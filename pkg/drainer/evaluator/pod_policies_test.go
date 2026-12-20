@@ -58,11 +58,6 @@ var _ = Describe("The pod policies", func() {
 			)
 		})
 
-		// NVSentinel: node-drainer/pkg/config/pod_policies_test.go: TestPodPolicyMatcherMatch_OverlappingPolicies_SelectsFirstMatchingMode
-		It("keep the labels that their selectors read", func() {
-			Expect(matcher.LabelKeys()).To(Equal([]string{"app", "checkpoint", "deadline", "disposable"}))
-		})
-
 		DescribeTable("give a pod the mode of the first pod policy that selects it",
 			func(namespace string, labels map[string]string, wantMode podMode, wantMatched bool) {
 				mode, matched := matcher.Match(&corev1.Pod{
@@ -116,11 +111,6 @@ var _ = Describe("The pod policies", func() {
 				},
 				v1alpha1.PodPolicy{OwnerKinds: []string{"ReplicaSet"}, Mode: v1alpha1.DrainModeEvict},
 			)
-		})
-
-		// NVSentinel: node-drainer/pkg/config/pod_policies_test.go: TestPodPolicyMatcherMatch_OwnerKinds_SelectsByControllerKind
-		It("keep only the labels that their selectors read", func() {
-			Expect(matcher.LabelKeys()).To(Equal([]string{"checkpoint"}))
 		})
 
 		checkpoint := map[string]string{"checkpoint": "yes"}
@@ -189,7 +179,6 @@ var _ = Describe("The pod policies", func() {
 	DescribeTable("with no selector select every pod",
 		func(selector *metav1.LabelSelector) {
 			matcher := compile(v1alpha1.PodPolicy{PodSelector: selector, Mode: v1alpha1.DrainModeEvict})
-			Expect(matcher.LabelKeys()).To(BeEmpty())
 
 			mode, matched := matcher.Match(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{
 				Namespace: "workload", Labels: map[string]string{"app": "worker"},
@@ -203,11 +192,7 @@ var _ = Describe("The pod policies", func() {
 		Entry("an empty selector", &metav1.LabelSelector{}),
 	)
 
-	// NVSentinel: node-drainer/pkg/config/pod_policies_test.go: TestPodPolicyMatcherLabelKeys_NamespaceOnlyConfig_ReturnsNoKeys
-	It("keep no label when they select by namespace only, and select no pod when there is none", func() {
-		Expect(compile(v1alpha1.PodPolicy{Namespaces: []string{"*"}, Mode: v1alpha1.DrainModeWaitForCompletion}).
-			LabelKeys()).To(BeEmpty())
-
+	It("select no pod when there is no pod policy", func() {
 		_, matched := compile().Match(&corev1.Pod{})
 		Expect(matched).To(BeFalse())
 	})

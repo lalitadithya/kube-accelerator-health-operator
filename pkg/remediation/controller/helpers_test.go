@@ -15,13 +15,13 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/client-go/rest"
-	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/requests"
@@ -162,7 +162,7 @@ func refusedWritesClient() client.Client {
 
 // blindToRequests returns a started cache that never has a RemediationRequest, as a cache that lags each of them.
 func blindToRequests() cache.Cache {
-	options := CacheOptions()
+	options := healthcache.RemediationView()
 	options.Scheme = env.Scheme
 
 	for obj, byObject := range options.ByObject {
@@ -198,7 +198,7 @@ func blindToRequests() cache.Cache {
 // startManager runs the remediation controller with policies in a manager until the end of the spec.
 func startManager(policies *pipelinepolicy.Policies) {
 	options := env.ManagerOptions()
-	options.Cache = CacheOptions()
+	options.Cache = healthcache.RemediationView()
 
 	mgr, err := ctrl.NewManager(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())
@@ -388,13 +388,12 @@ func markDeleted(ctx context.Context, name string) {
 }
 
 // recordDrain records the drain section and the condition Drained of the Incident named name.
-func recordDrain(ctx context.Context, name string, start time.Time, status metav1.ConditionStatus, reason string,
+func recordDrain(ctx context.Context, name string, _ time.Time, status metav1.ConditionStatus, reason string,
 	devices ...v1alpha1.EntitySelector) {
 	incident := getIncident(ctx, name)
 	_, err := stage.Record(ctx, env.Client, incident, drainStage, &v1alpha1.IncidentStatus{Drain: &v1alpha1.DrainStatus{
-		RuleSet:   "gpu-nodes/default",
-		StartTime: ptr.To(metav1.NewTime(start)),
-		Devices:   devices,
+		Plan:               &v1alpha1.DrainPlan{Devices: devices},
+		ObservedGeneration: incident.Generation,
 	}}, v1alpha1.StageCondition(incident, v1alpha1.ConditionDrained, status, reason, "set by the spec"))
 	Expect(err).NotTo(HaveOccurred())
 }
@@ -454,7 +453,7 @@ func reconcileOnce(ctx context.Context, r *Reconciler, name string) (reconcile.R
 
 // runPass runs the steps of Reconcile on incident, which can be older than the Incident of the cache.
 func runPass(ctx context.Context, r *Reconciler, incident *v1alpha1.Incident) (reconcile.Result, error) {
-	incident = cachedIncident(incident.DeepCopy())
+	incident = healthcache.RemediationIncident(incident.DeepCopy())
 
 	proceed, err := r.checkPreconditions(ctx, incident)
 	if err != nil || !proceed {

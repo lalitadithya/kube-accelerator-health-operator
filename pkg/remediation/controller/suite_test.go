@@ -11,6 +11,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
@@ -43,7 +44,7 @@ var _ = BeforeSuite(func() {
 	env, err = testenv.Start()
 	Expect(err).NotTo(HaveOccurred())
 
-	options := CacheOptions()
+	options := healthcache.RemediationView()
 	options.Scheme = env.Scheme
 	informers, err = cache.New(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())

@@ -8,9 +8,9 @@
 // when it stops, so another replica takes over before the lease expires. At shutdown, the manager waits up to 20
 // seconds for the reconciles in flight, so the termination grace period of the pod must be longer.
 //
-// Each controller reads what it needs at its start, such as its PipelinePolicies, and has a client of its own. The
-// manager has one informer of each kind. Its cache keeps only the fields that the enabled controllers read, and no
-// managed fields. Each controller reads the cache through a view, with the transforms of its own cache.
+// The manager reads the PipelinePolicies and the device kinds once, at the start, and gives them to each controller.
+// Each controller has a client of its own. The manager has one informer of each kind, and its cache keeps the fields
+// that any controller reads, also when the controller does not run. Each controller reads the cache through its view.
 //
 // The controllers start no trace: a pass continues the trace in the annotation of its object.
 //

@@ -14,6 +14,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb/mongodbtest"
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
@@ -56,7 +57,7 @@ var _ = Describe("The quarantine stage with the Incidents of the apiserver", fun
 			policies, err := pipelinepolicy.Load(ctx, env.Client)
 			Expect(err).NotTo(HaveOccurred())
 
-			options := CacheOptions(NodeKeys(policies))
+			options := healthcache.QuarantineView(healthcache.QuarantineNodeKeys(policies))
 			options.Scheme = scheme
 
 			for obj := range options.ByObject {
@@ -83,7 +84,7 @@ var _ = Describe("The quarantine stage with the Incidents of the apiserver", fun
 				Cache: &client.CacheOptions{Reader: incidents}})
 			Expect(err).NotTo(HaveOccurred())
 
-			nodeInformers := startCache(ctx, CacheOptions(NodeKeys(policies)))
+			nodeInformers := startCache(ctx, healthcache.QuarantineView(healthcache.QuarantineNodeKeys(policies)))
 
 			breakers, err := LoadCircuitBreakers(ctx, policies, nodeInformers, env.Clientset, breakerNamespace)
 			Expect(err).NotTo(HaveOccurred())

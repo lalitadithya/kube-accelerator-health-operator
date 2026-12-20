@@ -1,17 +1,15 @@
 // Package controller moves the workloads off the quarantined node of each Incident, as the drain sections of the
-// PipelinePolicies say. It ports node-drainer of NVSentinel in Kubernetes mode, and records each drain with the
-// condition Drained.
+// PipelinePolicies say, with the condition Drained. It ports node-drainer of NVSentinel.
 //
-// A pass has the five steps of package stage. It acts only when the condition Quarantined has the generation of the
-// Incident and shows that the quarantine holds the node. A rule that turns the drain off, or no rule, stops the drain
-// with no write.
+// A pass is level triggered, and trusts the cache. It acts only when the Incident is not deleted, and Quarantined is
+// Succeeded or Paused at the generation. When the generation changed, plan makes the DrainPlan again from the entry of
+// stage.IncidentEntryToReconcile, its rule and the cached Node. The plan copies the pod policies, so a drain goes on
+// when its rule is gone. A plan error, such as a Node that is not in the cache, fails the pass with no write, and the
+// pass runs again. When no rule turns the drain on, the pass writes nothing.
 //
-// An Incident gets one drain: of the whole node, or of the pods of the failed devices. A partial drain fails and
-// tries again when the pod device mapper does not record the kind of a device. The stage never drains more in its
-// place. A later failure can widen the drain. A failure that ends never narrows it, and the resolution does not stop
-// it. A resolved Incident whose drain never started gets Skipped.
+// No plans give no write, and a nil new plan gives Stopped. Else apply gets the old and the new plan. It moves the
+// selected pods on the node now, also after Succeeded. Each timeout counts from the creation of the
+// Incident. One write at the end records the plan, the condition and the generation.
 //
-// A pass waits for no pod: a change of a pod of the node queues the Incident, and a time limit gives a requeue.
-//
-// Known gaps: a drain does not start again when the quarantine holds the node again.
+// No pass waits: a change of a pod queues the Incident, and a time limit gives a requeue.
 package controller

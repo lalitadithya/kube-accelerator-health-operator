@@ -131,15 +131,14 @@ func consistentlyNoRemediationRequest(ctx context.Context, node string, timeout 
 		"the node %s must have no RemediationRequest", node)
 }
 
-// drainStart returns the start of the drain of the node. The timeouts of the pod policies count from it.
+// drainStart returns the start of the drain of the node, the creation of the Incident. The timeouts count from it.
 func drainStart(ctx context.Context, node string) time.Time {
 	GinkgoHelper()
 
-	drain := getIncident(ctx, node).Status.Drain
-	Expect(drain).NotTo(BeNil(), "the Incident %s has no drain", node)
-	Expect(drain.StartTime).NotTo(BeNil(), "the drain of the node %s has no start time", node)
+	incident := getIncident(ctx, node)
+	Expect(incident.Status.Drain).NotTo(BeNil(), "the Incident %s has no drain", node)
 
-	return drain.StartTime.Time
+	return incident.CreationTimestamp.Time
 }
 
 // pastTimeout returns a time after the DeleteAfterTimeout timeout and drainerMargin of a drain that started at start.

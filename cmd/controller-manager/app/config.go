@@ -19,6 +19,7 @@ import (
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
@@ -26,9 +27,12 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/config"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/options"
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	drainercontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodeconditions"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	quarantinecontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/controller"
 	remediationcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/controller"
 	revalidationcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/revalidation/controller"
@@ -156,22 +160,32 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions, logger logr.L
 
 	otel.SetTracerProvider(tracerProvider)
 
-	manager, err := newManagerClients(base, opts, tracerProvider)
+	scheme := kubeclient.NewScheme(opts.IncidentsFromAPIServer)
+
+	manager, err := newManagerClients(base, opts, scheme, tracerProvider)
+	if err != nil {
+		return nil, err
+	}
+
+	policies, kinds, err := readInputs(ctx, manager.reader, componentConfig)
 	if err != nil {
 		return nil, err
 	}
 
 	shared := sharedClients{builder: newClientBuilder(opts, base, manager.clientset), tracerProvider: tracerProvider,
-		scheme: kubeclient.NewScheme(opts.IncidentsFromAPIServer), mapper: manager.mapper}
+		scheme: scheme, mapper: manager.mapper}
 
-	controllers, clients, err := newControllers(ctx, opts, componentConfig, shared, logger)
+	controllers, clients, err := newControllers(ctx, opts, componentConfig, shared, policies, kinds, logger)
 	if err != nil {
 		return nil, err
 	}
 
-	mgr, err := newManager(manager.config, shared.scheme, shared.mapper, opts, newSharedCache(controllers).options(),
-		logger)
+	mgr, err := newManager(manager.config, shared.scheme, shared.mapper, opts, healthcache.Options(policies), logger)
 	if err != nil {
+		return nil, err
+	}
+
+	if err := healthcache.Setup(ctx, mgr.GetCache(), kinds); err != nil {
 		return nil, err
 	}
 
@@ -183,7 +197,23 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions, logger logr.L
 	return &Config{Options: opts, Controllers: running, Manager: mgr, TracerProvider: tracerProvider}, nil
 }
 
-// managerClients are the clients of the manager: the shared informers, the leader election and the token requests.
+// readInputs reads the PipelinePolicies with reader and the device kinds of cfg once, for the cache and controllers.
+func readInputs(ctx context.Context, reader client.Reader,
+	cfg config.ControllerManagerConfiguration) (*pipelinepolicy.Policies, devices.Kinds, error) {
+	policies, err := pipelinepolicy.Load(ctx, reader)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	kinds, err := devices.Load(cfg.Drainer.DeviceConfig)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return policies, kinds, nil
+}
+
+// managerClients are the clients of the manager: the cache, the PipelinePolicies, the leader election and the tokens.
 type managerClients struct {
 	// config is the configuration of the client of the manager.
 	config *rest.Config
@@ -191,10 +221,12 @@ type managerClients struct {
 	mapper meta.RESTMapper
 	// clientset is the typed client of the manager.
 	clientset kubernetes.Interface
+	// reader reads the PipelinePolicies from the API server once, when the process starts.
+	reader client.Reader
 }
 
 // newManagerClients returns the clients of the manager, with the credentials of base and --kube-api-qps.
-func newManagerClients(base *rest.Config, opts options.CompletedOptions,
+func newManagerClients(base *rest.Config, opts options.CompletedOptions, scheme *runtime.Scheme,
 	tracerProvider componenttracing.TracerProvider) (*managerClients, error) {
 	cfg := withRateLimit(rest.AddUserAgent(rest.CopyConfig(base), serviceName),
 		config.ClientConfiguration{QPS: opts.KubeAPIQPS, Burst: opts.KubeAPIBurst})
@@ -215,7 +247,12 @@ func newManagerClients(base *rest.Config, opts options.CompletedOptions,
 		return nil, fmt.Errorf("failed to create the clientset of the manager: %w", err)
 	}
 
-	return &managerClients{config: cfg, mapper: mapper, clientset: clientset}, nil
+	reader, err := client.New(cfg, client.Options{HTTPClient: httpClient, Scheme: scheme, Mapper: mapper})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create the client of the manager: %w", err)
+	}
+
+	return &managerClients{config: cfg, mapper: mapper, clientset: clientset, reader: reader}, nil
 }
 
 // sharedClients are what the clients of all the controllers share.
@@ -230,9 +267,10 @@ type sharedClients struct {
 	mapper meta.RESTMapper
 }
 
-// newControllers creates the clients of each enabled controller, and the controller with its constructor.
+// newControllers creates the clients of each enabled controller, and the controller with policies and kinds.
 func newControllers(ctx context.Context, opts options.CompletedOptions, cfg config.ControllerManagerConfiguration,
-	shared sharedClients, logger logr.Logger) (map[string]*Controller, map[string]*controllerClients, error) {
+	shared sharedClients, policies *pipelinepolicy.Policies, kinds devices.Kinds,
+	logger logr.Logger) (map[string]*Controller, map[string]*controllerClients, error) {
 	controllers := map[string]*Controller{}
 	clients := map[string]*controllerClients{}
 
@@ -250,7 +288,8 @@ func newControllers(ctx context.Context, opts options.CompletedOptions, cfg conf
 		constructor := NewControllerDescriptors()[name]
 		if controllers[name], err = constructor(klog.NewContext(ctx, controllerLogger(logger, name)),
 			ControllerContext{Options: opts, ComponentConfig: cfg, RESTConfig: clients[name].config,
-				Scheme: shared.scheme, Reader: clients[name].reader, Clientset: clients[name].clientset}); err != nil {
+				Scheme: shared.scheme, Clientset: clients[name].clientset, Policies: policies,
+				DeviceKinds: kinds}); err != nil {
 			return nil, nil, err
 		}
 	}

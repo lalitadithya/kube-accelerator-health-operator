@@ -36,6 +36,11 @@ func (in Cordon) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in DrainPlan) OpenAPIModelName() string {
+	return "io.x-k8s.node.accelerator-health.v1alpha1.DrainPlan"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in DrainRequest) OpenAPIModelName() string {
 	return "io.x-k8s.node.accelerator-health.v1alpha1.DrainRequest"
 }

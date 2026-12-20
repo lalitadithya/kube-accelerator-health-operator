@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
@@ -44,9 +45,9 @@ func NewReconciler(c client.Client, reader client.Reader, nodes typedcorev1.Node
 	policies *pipelinepolicy.Policies, breakers CircuitBreakers) *Reconciler {
 	return &Reconciler{
 		client: c,
-		writes: stage.NewLastWrites(cachedIncident),
+		writes: stage.NewLastWrites(cache.QuarantineIncident),
 		nodes: &nodeClient{nodes: nodes, cache: reader, nodePatcher: kubeclient.NodePatcher{FieldManager: Name},
-			keys: NodeKeys(policies)},
+			keys: cache.QuarantineNodeKeys(policies)},
 		policies: policies,
 		breakers: breakers,
 	}

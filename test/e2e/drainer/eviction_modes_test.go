@@ -77,7 +77,9 @@ var _ = Describe("The drain modes", Ordered, func() {
 		f.Report(ctx, framework.NewIncident(node))
 
 		f.WaitForCondition(ctx, node, v1alpha1.ConditionDrained, metav1.ConditionFalse, v1alpha1.ReasonInProgress)
-		start := drainOf(ctx, node).StartTime.Time
+		incident, err := f.GetIncident(ctx, node)
+		Expect(err).NotTo(HaveOccurred())
+		start := incident.CreationTimestamp.Time
 
 		By("Evict: the drain evicts the pods at once")
 		f.WaitForPodsDeleted(ctx, immediate, immediatePods)
@@ -117,12 +119,8 @@ var _ = Describe("The drain modes", Ordered, func() {
 
 		condition := f.WaitForCondition(ctx, node, v1alpha1.ConditionDrained, metav1.ConditionTrue,
 			v1alpha1.ReasonSucceeded)
-		Expect(condition.Message).To(Equal("Drained the node with the rule " + drainRuleSet))
-
-		drain := drainOf(ctx, node)
-		Expect(drain.RuleSet).To(Equal(drainRuleSet))
-		Expect(drain.Devices).To(BeEmpty())
-		Expect(drain.StartTime.Time).To(Equal(start))
+		Expect(condition.Message).To(Equal("Drained the node"))
+		Expect(drainOf(ctx, node)).To(HaveField("Plan.Devices", BeEmpty()))
 
 		f.ConsistentlyPodsExist(ctx, systemNamespace, systemPods)
 	})
@@ -157,7 +155,7 @@ var _ = Describe("The drain modes", Ordered, func() {
 
 		f.Report(ctx, framework.NewIncident(node))
 		f.WaitForCondition(ctx, node, v1alpha1.ConditionDrained, metav1.ConditionFalse, v1alpha1.ReasonInProgress)
-		start := drainOf(ctx, node).StartTime
+		plan := drainOf(ctx, node).Plan
 
 		Expect(f.RestartControllers(ctx, framework.Drainer)).To(Succeed())
 
@@ -166,7 +164,7 @@ var _ = Describe("The drain modes", Ordered, func() {
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(incident.Status.Conditions).To(ContainElement(And(
 				HaveField("Type", v1alpha1.ConditionDrained), HaveField("Reason", v1alpha1.ReasonInProgress))))
-			g.Expect(incident.Status.Drain).To(HaveField("StartTime", Equal(start)))
+			g.Expect(incident.Status.Drain).To(HaveField("Plan", Equal(plan)))
 		}).WithTimeout(framework.NeverTimeout).WithPolling(framework.Interval).Should(Succeed())
 		f.ConsistentlyPodsExist(ctx, allowCompletion, pods)
 
@@ -174,6 +172,6 @@ var _ = Describe("The drain modes", Ordered, func() {
 		f.WaitForPodsDeleted(ctx, allowCompletion, pods)
 
 		f.WaitForCondition(ctx, node, v1alpha1.ConditionDrained, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
-		Expect(drainOf(ctx, node).StartTime).To(Equal(start))
+		Expect(drainOf(ctx, node).Plan).To(Equal(plan))
 	})
 })

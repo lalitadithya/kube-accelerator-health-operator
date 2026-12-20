@@ -3,86 +3,67 @@ package evaluator
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"time"
 
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/informers"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/podutil"
 )
 
-// NewNodeDrainEvaluator returns an evaluator of policies and their sections that reads the pods with informers.
+// NewNodeDrainEvaluator returns an evaluator of policies that reads the pods with reader, and deletes with clientset.
 // NVSentinel: node-drainer/pkg/evaluator/evaluator.go: NewNodeDrainEvaluator
-func NewNodeDrainEvaluator(policies *pipelinepolicy.Policies, sections *Sections,
-	informers *informers.Informers) *NodeDrainEvaluator {
+func NewNodeDrainEvaluator(policies *pipelinepolicy.Policies, reader client.Reader, clientset kubernetes.Interface,
+	kinds devices.Kinds) *NodeDrainEvaluator {
 	return &NodeDrainEvaluator{
-		informers: informers,
+		reader:    reader,
+		clientset: clientset,
+		kinds:     kinds,
 		policies:  policies,
-		sections:  sections,
 	}
 }
 
-// EvaluateFault decides the drain of a quarantined node with no decision, from failures and the cached Node.
+// PlanSection returns the drain section of the rule that decides the drain of failure on node, or nil when none is on.
 // NVSentinel: node-drainer/pkg/evaluator/nodestore.go: NodeDrainEvaluator.EvaluateFault
 // NVSentinel: node-drainer/pkg/evaluator/evaluator.go: NodeDrainEvaluator.evaluateStop
-func (e *NodeDrainEvaluator) EvaluateFault(ctx context.Context, failures []*v1alpha1.IncidentEntry,
-	node *v1.Node) (*Decision, error) {
+func (e *NodeDrainEvaluator) PlanSection(ctx context.Context, failure *v1alpha1.IncidentEntry,
+	node *v1.Node) (*v1alpha1.DrainSection, error) {
 	logger := klog.FromContext(ctx)
-	nodeName := node.Name
 
-	winner, evalErr := pipelinepolicy.Decide(e.policies, pipelinepolicy.Drain, failures, node)
-	if evalErr != nil {
-		logger.Error(evalErr, "Rule evaluation failed", "node", nodeName)
+	winner, err := pipelinepolicy.Decide(e.policies, pipelinepolicy.Drain, []*v1alpha1.IncidentEntry{failure}, node)
+	if err != nil {
+		logger.Error(err, "Rule evaluation failed", "node", node.Name)
 
-		return nil, fmt.Errorf("evaluate the rules for node %s: %w", nodeName, evalErr)
+		return nil, fmt.Errorf("evaluate the rules for node %s: %w", node.Name, err)
 	}
 
-	if winner.Section == nil {
-		logger.V(2).Info("No rule matched, drain will not run", "node", nodeName)
+	switch {
+	case winner.Section == nil:
+		logger.V(2).Info("No rule matched, drain will not run", "node", node.Name, "failure", failure.Type)
 
-		return &Decision{Stopped: true}, nil
+		return nil, nil
+	case !winner.Section.Enabled:
+		logger.V(2).Info("Stop rule matched, drain will not run", "node", node.Name, "rule", winner.Name)
+
+		return nil, nil
+	default:
+		return winner.Section, nil
 	}
-
-	if !winner.Section.Enabled {
-		logger.V(2).Info("Stop rule matched, drain will not run", "node", nodeName, "rule", winner.Name)
-
-		return &Decision{RuleSet: winner.Name, Stopped: true}, nil
-	}
-
-	return &Decision{RuleSet: winner.Name}, nil
 }
 
-// ErrRuleGone reports a recorded rule that the PipelinePolicies no longer have with a drain section.
-var ErrRuleGone = errors.New("the PipelinePolicies have no drain section in the recorded rule")
-
-// RecordedPodPolicies returns the pod policies of the drain section of the recorded rule ruleSet, or ErrRuleGone.
-// NVSentinel: node-drainer/pkg/evaluator/evaluator.go: NodeDrainEvaluator.guardRecordedDrainMethod
-func (e *NodeDrainEvaluator) RecordedPodPolicies(ruleSet string) (*PodPolicyMatcher, error) {
-	podPolicies, ok := e.sections.podPolicies[ruleSet]
-	if !ok {
-		return nil, fmt.Errorf("%w %s", ErrRuleGone, ruleSet)
-	}
-
-	return podPolicies, nil
-}
-
-// EvaluateRecordedDrain returns the next step of a recorded drain, and can force-delete overdue pods of the mode Evict.
+// EvaluateRecordedDrain returns the step of the first mode with pods left, or ActionUpdateStatus, and can delete pods.
 // NVSentinel: node-drainer/pkg/evaluator/nodestore.go: NodeDrainEvaluator.EvaluateRecordedDrain
+// NVSentinel: node-drainer/pkg/evaluator/pod_policies.go: NodeDrainEvaluator.evaluatePodPolicyActions
 func (e *NodeDrainEvaluator) EvaluateRecordedDrain(ctx context.Context, nodeName string, podPolicies *PodPolicyMatcher,
 	devices []v1alpha1.EntitySelector) (*DrainActionResult, error) {
-	return e.evaluatePodPolicyActions(ctx, nodeName, podPolicies, devices)
-}
-
-// evaluatePodPolicyActions returns the step of the first mode that has selected pods left, or ActionUpdateStatus.
-// NVSentinel: node-drainer/pkg/evaluator/pod_policies.go: NodeDrainEvaluator.evaluatePodPolicyActions
-func (e *NodeDrainEvaluator) evaluatePodPolicyActions(ctx context.Context, nodeName string,
-	podPolicies *PodPolicyMatcher, devices []v1alpha1.EntitySelector) (*DrainActionResult, error) {
-	allNamespaces, err := e.informers.GetNamespacesMatchingPattern(ctx, "*", nodeName)
+	allNamespaces, err := podutil.GetNamespacesMatchingPattern(ctx, e.reader, "*", nodeName)
 	if err != nil {
 		return nil, fmt.Errorf("find namespaces for pod drain policies: %w", err)
 	}
@@ -119,14 +100,14 @@ func (e *NodeDrainEvaluator) evaluatePodPolicyActions(ctx context.Context, nodeN
 // deleteOverdueEvictions force-deletes the pods of the mode Evict when one is overdue, and reports whether it did so.
 // NVSentinel: node-drainer/pkg/evaluator/pod_policies.go: NodeDrainEvaluator.evaluatePodPolicyActions
 func (e *NodeDrainEvaluator) deleteOverdueEvictions(ctx context.Context, namespaces []string, nodeName string,
-	mode podMode, pods []*v1.Pod, devices []v1alpha1.EntitySelector, filter informers.PodFilter,
+	mode podMode, pods []*v1.Pod, devices []v1alpha1.EntitySelector, filter podutil.PodFilter,
 	now time.Time) (bool, error) {
-	if mode.mode != v1alpha1.DrainModeEvict || !informers.EvictionOverdue(pods, mode.timeout, now) {
+	if mode.mode != v1alpha1.DrainModeEvict || !podutil.EvictionOverdue(pods, mode.timeout, now) {
 		return false, nil
 	}
 
-	if !e.informers.CheckIfObservedPodsAreEvictedInImmediateMode(ctx, namespaces, nodeName, mode.timeout, pods,
-		devices, filter) {
+	if !podutil.CheckIfObservedPodsAreEvictedInImmediateMode(ctx, e.reader, e.clientset, e.kinds, namespaces,
+		nodeName, mode.timeout, pods, devices, filter) {
 		return true, fmt.Errorf("the forced deletion left pods of the mode Evict on node %s", nodeName)
 	}
 
@@ -148,7 +129,7 @@ func nextDeadline(podsByMode map[podMode][]*v1.Pod, fullDrain bool, now time.Tim
 
 	for _, pods := range podsByMode {
 		for _, pod := range pods {
-			if limit, ok := informers.NextTimeLimit(pod, fullDrain, now); ok && (next.IsZero() || limit.Before(next)) {
+			if limit, ok := podutil.NextTimeLimit(pod, fullDrain, now); ok && (next.IsZero() || limit.Before(next)) {
 				next = limit
 			}
 		}
@@ -196,8 +177,8 @@ func (e *NodeDrainEvaluator) listPodsByMode(ctx context.Context, namespaces []st
 	podsByMode := make(map[podMode][]*v1.Pod)
 
 	for _, namespace := range namespaces {
-		pods, err := e.informers.FindEvictablePodsInNamespaceAndNode(ctx, namespace, nodeName, devices,
-			podModeFilter(podPolicies, nil))
+		pods, err := podutil.FindEvictablePodsInNamespaceAndNode(ctx, e.reader, e.kinds, namespace, nodeName,
+			devices, podModeFilter(podPolicies, nil))
 		if err != nil {
 			return nil, fmt.Errorf("list pods for drain policies in namespace %q: %w", namespace, err)
 		}
@@ -217,7 +198,7 @@ func (e *NodeDrainEvaluator) listPodsByMode(ctx context.Context, namespaces []st
 
 // podModeFilter selects the pods of mode. A nil mode selects the whole drain scope.
 // NVSentinel: node-drainer/pkg/evaluator/pod_policies.go: NodeDrainEvaluator.podModeFilter
-func podModeFilter(podPolicies *PodPolicyMatcher, mode *podMode) informers.PodFilter {
+func podModeFilter(podPolicies *PodPolicyMatcher, mode *podMode) podutil.PodFilter {
 	return func(pod *v1.Pod) bool {
 		selected, matches := podPolicies.Match(pod)
 

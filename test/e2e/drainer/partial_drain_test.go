@@ -56,14 +56,14 @@ var _ = Describe("A partial drain", Ordered, func() {
 			g.Expect(f.Condition(ctx, node, v1alpha1.ConditionDrained)).To(HaveField("Reason",
 				BeElementOf(v1alpha1.ReasonInProgress, v1alpha1.ReasonSucceeded)))
 		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
-		Expect(drainOf(ctx, node).Devices).To(ConsistOf(framework.DeviceSelector(framework.GPU, failedGPU)))
+		Expect(drainOf(ctx, node)).To(HaveField("Plan.Devices",
+			ConsistOf(framework.DeviceSelector(framework.GPU, failedGPU))))
 
 		f.WaitForPodsDeleted(ctx, namespace, []string{failedPod})
 
 		condition := f.WaitForCondition(ctx, node, v1alpha1.ConditionDrained, metav1.ConditionTrue,
 			v1alpha1.ReasonSucceeded)
-		Expect(condition.Message).To(Equal("Drained the pods of " + framework.GPU + " " + failedGPU +
-			" with the rule " + drainRuleSet))
+		Expect(condition.Message).To(Equal("Drained the pods of " + framework.GPU + " " + failedGPU))
 
 		f.ConsistentlyPodsExist(ctx, namespace, otherPods)
 

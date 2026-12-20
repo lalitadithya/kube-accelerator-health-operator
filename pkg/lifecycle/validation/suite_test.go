@@ -14,8 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
@@ -57,14 +56,14 @@ var _ = BeforeSuite(func() {
 	})
 	Expect(err).NotTo(HaveOccurred())
 
-	options := lifecycle.CacheOptions()
+	options := healthcache.LifecycleView()
 	options.Scheme = env.Scheme
 	informers, err = cache.New(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())
 
-	Expect(stage.IndexValidationRequestsByNode(context.Background(), informers)).To(Succeed())
+	Expect(healthcache.Setup(context.Background(), informers, nil)).To(Succeed())
 
-	testOptions := lifecycle.TestCacheOptions("")
+	testOptions := healthcache.TestObjectOptions("")
 	testOptions.Scheme = env.Scheme
 	testObjects, err = cache.New(env.Config, testOptions)
 	Expect(err).NotTo(HaveOccurred())

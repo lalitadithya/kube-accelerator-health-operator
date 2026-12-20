@@ -148,7 +148,7 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 		c := incidentsClient(incidentsAdmin)
 		incident := newIncident("create")
 		incident.Labels = map[string]string{"example.com/pool": "training"}
-		incident.Status.Drain = &v1alpha1.DrainStatus{RuleSet: "drain/all"}
+		incident.Status.Drain = &v1alpha1.DrainStatus{ObservedGeneration: 1}
 		Expect(c.Create(ctx, incident)).To(Succeed())
 		DeferCleanup(c.Delete, newIncident("create"))
 
@@ -180,11 +180,11 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 			drained := v1alpha1.StageCondition(incident, v1alpha1.ConditionDrained,
 				metav1.ConditionFalse, v1alpha1.ReasonInProgress, "Draining")
 			applyStatus(ctx, c, incident, "drainer", &v1alpha1.IncidentStatus{
-				Drain: &v1alpha1.DrainStatus{RuleSet: "drain/all"}, Conditions: []metav1.Condition{drained}})
+				Drain: &v1alpha1.DrainStatus{ObservedGeneration: 1}, Conditions: []metav1.Condition{drained}})
 
 			stored := getIncident(ctx, c, "two-stages")
 			Expect(stored.Status.Quarantine).To(Equal(&v1alpha1.QuarantineStatus{Cordoned: true}))
-			Expect(stored.Status.Drain).To(Equal(&v1alpha1.DrainStatus{RuleSet: "drain/all"}))
+			Expect(stored.Status.Drain).To(Equal(&v1alpha1.DrainStatus{ObservedGeneration: 1}))
 			Expect(stored.Status.Conditions).To(ConsistOf(
 				HaveField("Type", v1alpha1.ConditionQuarantined),
 				HaveField("Type", v1alpha1.ConditionDrained)))
@@ -200,7 +200,7 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 
 			stored = getIncident(ctx, c, "two-stages")
 			Expect(stored.Status.Quarantine).To(BeNil())
-			Expect(stored.Status.Drain).To(Equal(&v1alpha1.DrainStatus{RuleSet: "drain/all"}))
+			Expect(stored.Status.Drain).To(Equal(&v1alpha1.DrainStatus{ObservedGeneration: 1}))
 			Expect(meta.FindStatusCondition(stored.Status.Conditions, v1alpha1.ConditionQuarantined)).To(
 				HaveField("Reason", v1alpha1.ReasonUnquarantined))
 			Expect(meta.FindStatusCondition(stored.Status.Conditions, v1alpha1.ConditionDrained)).To(
@@ -226,10 +226,10 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 		Expect(incident.Generation).To(BeEquivalentTo(2), "a change of the metadata keeps the generation")
 
 		incident.Spec.Incidents = nil
-		incident.Status.Drain = &v1alpha1.DrainStatus{RuleSet: "drain/all"}
+		incident.Status.Drain = &v1alpha1.DrainStatus{ObservedGeneration: 1}
 		Expect(c.Status().Update(ctx, incident)).To(Succeed())
 		Expect(incident.Spec.Incidents).To(HaveLen(1), "a write of the status keeps the spec")
-		Expect(incident.Status.Drain).To(Equal(&v1alpha1.DrainStatus{RuleSet: "drain/all"}))
+		Expect(incident.Status.Drain).To(Equal(&v1alpha1.DrainStatus{ObservedGeneration: 1}))
 		Expect(incident.Generation).To(BeEquivalentTo(2))
 	})
 

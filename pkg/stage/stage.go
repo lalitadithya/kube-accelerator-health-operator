@@ -4,13 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/util/workqueue"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -19,21 +17,6 @@ import (
 
 // firstAttempt is the name suffix of the requests of the first step of a recovery ladder.
 const firstAttempt = "a1"
-
-// ValidationRequestNodeField indexes the ValidationRequests by the names of the nodes that they target.
-const ValidationRequestNodeField = ".spec.targets.name"
-
-// IndexValidationRequestsByNode registers the index ValidationRequestNodeField of the ValidationRequests with indexer.
-func IndexValidationRequestsByNode(ctx context.Context, indexer client.FieldIndexer) error {
-	if err := indexer.IndexField(ctx, &v1alpha1.ValidationRequest{}, ValidationRequestNodeField,
-		func(obj client.Object) []string {
-			return obj.(*v1alpha1.ValidationRequest).TargetNodeNames()
-		}); err != nil {
-		return fmt.Errorf("failed to index the ValidationRequests by node: %w", err)
-	}
-
-	return nil
-}
 
 // IncidentRequest returns the reconcile request of the Incident of a node, which has the name of the node.
 func IncidentRequest(node string) reconcile.Request {

@@ -10,6 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 )
 
@@ -21,11 +22,11 @@ func labelledNode(name string, labels map[string]string) *corev1.Node {
 	return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}
 }
 
-// loadEvaluator loads the PipelinePolicies, and returns their drain sections and an evaluator with no pod informers.
-func loadEvaluator(ctx SpecContext) (*Sections, *NodeDrainEvaluator) {
-	policies, sections := loadPolicies(ctx)
+// loadEvaluator loads the PipelinePolicies, and returns them and an evaluator that reads no pod.
+func loadEvaluator(ctx SpecContext) (*pipelinepolicy.Policies, *NodeDrainEvaluator) {
+	policies := loadPolicies(ctx)
 
-	return sections, NewNodeDrainEvaluator(policies, sections, nil)
+	return policies, NewNodeDrainEvaluator(policies, nil, nil, nil)
 }
 
 // compileSectionsOf loads the PipelinePolicies, and returns the error of the compile of their drain sections.
@@ -33,25 +34,21 @@ func compileSectionsOf(ctx SpecContext) error {
 	policies, err := pipelinepolicy.Load(ctx, env.Client)
 	Expect(err).NotTo(HaveOccurred())
 
-	_, err = CompileSections(ctx, policies)
-
-	return err
+	return CompileSections(ctx, policies)
 }
 
 var _ = Describe("The drain sections of the PipelinePolicies", func() {
 	DescribeTable("load a rule that reads only the Node",
 		func(ctx SpecContext, match v1alpha1.Match, labels map[string]string) {
-			policy := createPolicy(ctx, withPriority(stopRule("quarantine-only", match), 100))
+			createPolicy(ctx, withPriority(stopRule("quarantine-only", match), 100))
 
-			sections, evaluator := loadEvaluator(ctx)
-			Expect(sections.NodeFields().HasNodeRule()).To(BeTrue())
+			policies, evaluator := loadEvaluator(ctx)
+			Expect(cache.DrainerNodeKeys(policies).HasNodeRule()).To(BeTrue())
 
-			decision, err := evaluator.EvaluateFault(ctx, failures(v1alpha1.IncidentTypeNodeFailed),
+			section, err := evaluator.PlanSection(ctx, failures(v1alpha1.IncidentTypeNodeFailed)[0],
 				labelledNode("node-a", labels))
 			Expect(err).NotTo(HaveOccurred())
-			Expect(decision).To(Equal(&Decision{
-				RuleSet: v1alpha1.RuleSetName(policy.Name, "quarantine-only"), Stopped: true,
-			}))
+			Expect(section).To(BeNil())
 		},
 		// NVSentinel: node-drainer/pkg/config/rule_sets_test.go: TestValidateRuleSets/AllNodeRules_Accepted
 		Entry("with all", nodeMatch(stopPoolExpression), map[string]string{"pool": "quarantine-only"}),
@@ -62,18 +59,18 @@ var _ = Describe("The drain sections of the PipelinePolicies", func() {
 
 	DescribeTable("load a rule that reads the Incident, which decides with the open failures",
 		func(ctx SpecContext, match v1alpha1.Match) {
-			policy := createPolicy(ctx, stopRule("by-event", match))
+			createPolicy(ctx, stopRule("by-event", match))
 
 			_, evaluator := loadEvaluator(ctx)
 			node := labelledNode("node-a", nil)
 
-			decision, err := evaluator.EvaluateFault(ctx, failures(v1alpha1.IncidentTypeNodeFailed), node)
+			section, err := evaluator.PlanSection(ctx, failures(v1alpha1.IncidentTypeNodeFailed)[0], node)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(decision).To(Equal(&Decision{RuleSet: v1alpha1.RuleSetName(policy.Name, "by-event"), Stopped: true}))
+			Expect(section).To(BeNil())
 
-			decision, err = evaluator.EvaluateFault(ctx, failures(v1alpha1.IncidentTypeDeviceFailed), node)
+			section, err = evaluator.PlanSection(ctx, failures(v1alpha1.IncidentTypeDeviceFailed)[0], node)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(decision).To(Equal(&Decision{Stopped: true}), "no rule matches the failure of a GPU")
+			Expect(section).To(BeNil(), "no rule matches the failure of a GPU")
 		},
 		// NVSentinel: node-drainer/pkg/config/rule_sets_test.go: TestValidateRuleSets/HealthEventInAll_ReturnsErrStopWithHealthEventRule
 		Entry("in all", v1alpha1.Match{All: []v1alpha1.Rule{
@@ -122,7 +119,7 @@ var _ = Describe("The drain sections of the PipelinePolicies", func() {
 
 	It("fail to load a drain section that moves only the pods that use a device", func(ctx SpecContext) {
 		rule := drainRule("devices", nodeMatch("true"), evict)
-		rule.Drain.OnlyPodRequestingDevices = true
+		rule.Drain.Policies[0].OnlyPodRequestingDevices = true
 		policy := createPolicy(ctx, rule)
 
 		err := compileSectionsOf(ctx)
@@ -133,14 +130,14 @@ var _ = Describe("The drain sections of the PipelinePolicies", func() {
 	// NVSentinel: node-drainer/pkg/config/rule_sets_test.go: TestLoadTomlConfigFromString_RuleSets/EmptyList_Loads
 	It("load no drain section when there is no PipelinePolicy, and then stop the drain of every node",
 		func(ctx SpecContext) {
-			sections, evaluator := loadEvaluator(ctx)
-			Expect(sections.podPolicies).To(BeEmpty())
-			Expect(sections.PodLabelKeys()).To(BeEmpty())
+			policies, evaluator := loadEvaluator(ctx)
+			Expect(pipelinepolicy.Rules(policies, pipelinepolicy.Drain)).To(BeEmpty())
+			Expect(cache.DrainerPodLabelKeys(policies)).To(BeEmpty())
 
-			decision, err := evaluator.EvaluateFault(ctx, failures(v1alpha1.IncidentTypeNodeFailed),
+			section, err := evaluator.PlanSection(ctx, failures(v1alpha1.IncidentTypeNodeFailed)[0],
 				labelledNode("node-a", nil))
 			Expect(err).NotTo(HaveOccurred())
-			Expect(decision).To(Equal(&Decision{Stopped: true}))
+			Expect(section).To(BeNil())
 		})
 
 	// NVSentinel: node-drainer/pkg/config/rule_sets_test.go: TestLoadTomlConfigFromString_ValidStopLoads
@@ -148,9 +145,7 @@ var _ = Describe("The drain sections of the PipelinePolicies", func() {
 		policy := createPolicy(ctx, withPriority(stopRule("quarantine-only", nodeMatch("true")), 10))
 		name := v1alpha1.RuleSetName(policy.Name, "quarantine-only")
 
-		policies, sections := loadPolicies(ctx)
-		Expect(sections.podPolicies).To(HaveKey(name))
-		Expect(sections.podPolicies[name].policies).To(BeEmpty())
+		policies := loadPolicies(ctx)
 
 		rules := pipelinepolicy.Rules(policies, pipelinepolicy.Drain)
 		Expect(rules).To(HaveLen(1))
@@ -158,10 +153,11 @@ var _ = Describe("The drain sections of the PipelinePolicies", func() {
 		Expect(rules[0].Priority).To(Equal(int32(10)))
 		Expect(rules[0].Match.All).To(Equal([]v1alpha1.Rule{{Kind: v1alpha1.RuleKindNode, Expression: "true"}}))
 		Expect(rules[0].Section.Enabled).To(BeFalse())
+		Expect(rules[0].Section.Policies).To(BeEmpty())
 
-		decision, err := NewNodeDrainEvaluator(policies, sections, nil).EvaluateFault(ctx,
-			failures(v1alpha1.IncidentTypeNodeFailed), labelledNode("node-a", nil))
+		section, err := NewNodeDrainEvaluator(policies, nil, nil, nil).PlanSection(ctx,
+			failures(v1alpha1.IncidentTypeNodeFailed)[0], labelledNode("node-a", nil))
 		Expect(err).NotTo(HaveOccurred())
-		Expect(decision).To(Equal(&Decision{RuleSet: name, Stopped: true}))
+		Expect(section).To(BeNil())
 	})
 })

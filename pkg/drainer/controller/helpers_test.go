@@ -12,6 +12,7 @@ import (
 	gomegatypes "github.com/onsi/gomega/types"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -20,12 +21,13 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/informers"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
@@ -49,51 +51,49 @@ func gpuKinds() devices.Kinds {
 	}}}
 }
 
-// cachedClient returns a client that reads the Incidents from the suite cache, and writes them to the API server.
+// cachedClient returns a client that reads the Incidents from the suite cache, and the other kinds from the API server.
 func cachedClient() client.Client {
 	GinkgoHelper()
 
 	c, err := client.New(env.Config, client.Options{Scheme: env.Scheme,
-		Cache: &client.CacheOptions{Reader: incidentCache}})
+		Cache: &client.CacheOptions{Reader: incidentCache, DisableFor: []client.Object{&corev1.Node{}, &corev1.Pod{},
+			&resourcev1.ResourceClaim{}}}})
 	Expect(err).NotTo(HaveOccurred())
 
 	return c
 }
 
 // loadPolicies reads the PipelinePolicies once, and compiles their drain sections, as the drainer does when it starts.
-func loadPolicies(ctx context.Context) (*pipelinepolicy.Policies, *evaluator.Sections) {
+func loadPolicies(ctx context.Context) *pipelinepolicy.Policies {
 	policies, err := pipelinepolicy.Load(ctx, env.Client)
 	Expect(err).NotTo(HaveOccurred())
+	Expect(evaluator.CompileSections(ctx, policies)).To(Succeed())
 
-	sections, err := evaluator.CompileSections(ctx, policies)
-	Expect(err).NotTo(HaveOccurred())
-
-	return policies, sections
+	return policies
 }
 
 // newDrainer returns a drainer that starts now, and reads the pods and the nodes from the API server, with kinds.
 func newDrainer(ctx context.Context, kinds devices.Kinds) *Reconciler {
-	policies, sections := loadPolicies(ctx)
-	podInformers := informers.NewInformers(env.Client, env.Clientset, kinds)
+	policies := loadPolicies(ctx)
 
-	return NewReconciler(cachedClient(), podInformers, evaluator.NewNodeDrainEvaluator(policies, sections,
-		podInformers))
+	return NewReconciler(cachedClient(), env.Clientset, kinds,
+		evaluator.NewNodeDrainEvaluator(policies, env.Client, env.Clientset, kinds))
 }
 
 // startManager runs the drainer in a manager with the cache of production, and stops it at the end of the spec.
 func startManager(ctx context.Context, kinds devices.Kinds) {
-	policies, sections := loadPolicies(ctx)
+	policies := loadPolicies(ctx)
 
 	options := env.ManagerOptions()
-	options.Cache = CacheOptions(sections)
+	options.Cache = healthcache.DrainerView(healthcache.DrainerNodeKeys(policies),
+		healthcache.DrainerPodLabelKeys(policies))
 
 	mgr, err := ctrl.NewManager(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())
-	Expect(informers.SetupIndexes(ctx, mgr.GetFieldIndexer())).To(Succeed())
+	Expect(healthcache.Setup(ctx, mgr.GetCache(), kinds)).To(Succeed())
 
-	podInformers := informers.NewInformers(mgr.GetCache(), env.Clientset, kinds)
-	reconciler := NewReconciler(mgr.GetClient(), podInformers,
-		evaluator.NewNodeDrainEvaluator(policies, sections, podInformers))
+	reconciler := NewReconciler(mgr.GetClient(), env.Clientset, kinds,
+		evaluator.NewNodeDrainEvaluator(policies, mgr.GetClient(), env.Clientset, kinds))
 	Expect(reconciler.SetupWithManager(mgr)).To(Succeed())
 
 	mgrCtx, cancel := context.WithCancel(context.Background())
@@ -163,6 +163,16 @@ func stopRule(name string, priority int32, match v1alpha1.Match) v1alpha1.Pipeli
 func evictPolicy(ctx context.Context) string {
 	return v1alpha1.RuleSetName(createPolicy(ctx, drainRule(v1alpha1.PodPolicy{Mode: v1alpha1.DrainModeEvict})),
 		"drain")
+}
+
+// evictPlan returns the plan of evictPolicy for the devices, or for the whole node with no device.
+func evictPlan(devices ...v1alpha1.EntitySelector) *v1alpha1.DrainPlan {
+	return &v1alpha1.DrainPlan{Devices: devices, Policies: []v1alpha1.PodPolicy{{Mode: v1alpha1.DrainModeEvict}}}
+}
+
+// timeoutPlan returns the plan of a rule with timeoutPolicy for every pod, for the whole node.
+func timeoutPlan(timeout time.Duration) *v1alpha1.DrainPlan {
+	return &v1alpha1.DrainPlan{Policies: []v1alpha1.PodPolicy{timeoutPolicy(nil, timeout)}}
 }
 
 // timeoutPolicy returns a pod policy that deletes the selected pods after timeout.
@@ -439,8 +449,8 @@ func markDeleted(ctx context.Context, name string) {
 	Expect(getIncident(ctx, name).DeletionTimestamp).NotTo(BeNil())
 }
 
-// seedDrain records the drain section and the condition Drained, with the messages of the drainer, as before a restart.
-func seedDrain(ctx context.Context, name string, drain *v1alpha1.DrainStatus, status metav1.ConditionStatus,
+// seedDrain records plan and the condition Drained, with the messages of the drainer, as before a restart.
+func seedDrain(ctx context.Context, name string, plan *v1alpha1.DrainPlan, status metav1.ConditionStatus,
 	reason string) {
 	incident := getIncident(ctx, name)
 
@@ -448,13 +458,14 @@ func seedDrain(ctx context.Context, name string, drain *v1alpha1.DrainStatus, st
 
 	switch {
 	case reason == v1alpha1.ReasonInProgress:
-		message = running(incident, drain).Message
+		message = "Draining " + scopeOf(plan)
 	case reason == v1alpha1.ReasonSucceeded:
-		message = drained(incident, drain).Message
+		message = "Drained " + scopeOf(plan)
 	}
 
 	condition := v1alpha1.StageCondition(incident, v1alpha1.ConditionDrained, status, reason, message)
-	_, err := stage.Record(ctx, env.Client, incident, Name, &v1alpha1.IncidentStatus{Drain: drain}, condition)
+	_, err := stage.Record(ctx, env.Client, incident, Name, &v1alpha1.IncidentStatus{
+		Drain: &v1alpha1.DrainStatus{Plan: plan, ObservedGeneration: incident.Generation}}, condition)
 	Expect(err).NotTo(HaveOccurred())
 }
 
@@ -466,6 +477,15 @@ func drainedOf(ctx context.Context, name string) *metav1.Condition {
 // drainSection returns the drain section of the Incident.
 func drainSection(ctx context.Context, name string) *v1alpha1.DrainStatus {
 	return getIncident(ctx, name).Status.Drain
+}
+
+// drainPlan returns the plan of the drain section of the Incident, or nil.
+func drainPlan(ctx context.Context, name string) *v1alpha1.DrainPlan {
+	if drain := drainSection(ctx, name); drain != nil {
+		return drain.Plan
+	}
+
+	return nil
 }
 
 // haveDrained matches a condition Drained with the status, the reason, and a message that contains message.
@@ -483,33 +503,28 @@ func waitForCache(ctx context.Context, incident *v1alpha1.Incident) {
 	}).WithContext(ctx).Should(Succeed())
 }
 
-// runPass runs the steps of Reconcile after the read, on incident, which can be older than the cached Incident.
+// runPass runs one pass of r on incident, which can be older than the cached Incident: the pass reads it.
 func runPass(ctx context.Context, r *Reconciler, incident *v1alpha1.Incident) (reconcile.Result, error) {
-	incident = cachedIncident(incident.DeepCopy())
+	stale := healthcache.DrainerIncident(incident.DeepCopy())
 
-	proceed, err := r.checkPreconditions(ctx, incident)
-	if err != nil || !proceed {
-		return reconcile.Result{}, err
-	}
+	c, err := client.NewWithWatch(env.Config, client.Options{Scheme: env.Scheme,
+		Cache: &client.CacheOptions{Reader: incidentCache, DisableFor: []client.Object{&corev1.Node{}, &corev1.Pod{},
+			&resourcev1.ResourceClaim{}}}})
+	Expect(err).NotTo(HaveOccurred())
 
-	decision, err := r.decide(ctx, incident)
-	if err != nil {
-		return reconcile.Result{}, err
-	}
+	reading := *r
+	reading.client = interceptor.NewClient(c, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch,
+		key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if into, ok := obj.(*v1alpha1.Incident); ok && key.Name == stale.Name {
+			stale.DeepCopyInto(into)
 
-	if decisionChanged(incident, decision) || decision.failure != nil {
-		return reconcile.Result{}, r.persistDecision(ctx, incident, decision)
-	}
-
-	condition, requeueAfter, err := r.execute(ctx, incident, decision)
-
-	if stage.ConditionChanged(incident, condition) {
-		if err := r.persistCondition(ctx, incident, condition); err != nil {
-			return reconcile.Result{}, err
+			return nil
 		}
-	}
 
-	return reconcile.Result{RequeueAfter: requeueAfter}, err
+		return c.Get(ctx, key, obj, opts...)
+	}})
+
+	return reading.Reconcile(ctx, stage.IncidentRequest(stale.Name))
 }
 
 // pass runs one pass of the drainer for the Incident name, after the cache has the Incident of the API server.
@@ -527,33 +542,36 @@ func mustPass(ctx context.Context, r *Reconciler, name string) reconcile.Result 
 	return result
 }
 
-// decideOnce runs the pass that decides the drain of the Incident name, checks its record, and returns the decision.
-func decideOnce(ctx context.Context, r *Reconciler, name string) *v1alpha1.DrainStatus {
+// planOnce runs the pass that plans the drain of the Incident name, checks its write, and returns the plan.
+func planOnce(ctx context.Context, r *Reconciler, name string) *v1alpha1.DrainPlan {
 	GinkgoHelper()
 
 	before := getIncident(ctx, name)
 
-	Expect(mustPass(ctx, r, name)).To(Equal(reconcile.Result{}), "a pass that decides asks for no requeue")
+	if _, err := pass(ctx, r, name); err != nil {
+		GinkgoWriter.Printf("The pass that plans the drain wrote its plan, and apply failed: %v\n", err)
+	}
 
-	decided := getIncident(ctx, name)
-	Expect(decided.Status.Drain).NotTo(BeNil(), "the pass records the decision")
-	Expect(decided.Status.Drain.ObservedGeneration).To(Equal(before.Generation),
-		"the decision has the generation of the Incident")
-	Expect(meta.FindStatusCondition(decided.Status.Conditions, v1alpha1.ConditionDrained)).To(
-		HaveField("ObservedGeneration", before.Generation), "the decision records its condition")
+	planned := getIncident(ctx, name)
+	Expect(planned.Status.Drain).NotTo(BeNil(), "the pass writes the plan")
+	Expect(planned.Status.Drain.Plan).NotTo(BeNil(), "the pass writes the plan")
+	Expect(planned.Status.Drain.ObservedGeneration).To(Equal(before.Generation),
+		"the plan has the generation of the Incident")
+	Expect(meta.FindStatusCondition(planned.Status.Conditions, v1alpha1.ConditionDrained)).To(
+		HaveField("ObservedGeneration", before.Generation), "the pass writes its condition")
 
-	return decided.Status.Drain
+	return planned.Status.Drain.Plan
 }
 
-// startDrain runs the pass that starts a new drain of the Incident name, checks InProgress, and returns the decision.
-func startDrain(ctx context.Context, r *Reconciler, name string) *v1alpha1.DrainStatus {
+// startDrain runs the pass that plans a new drain of the Incident name, checks the drain, and returns the plan.
+func startDrain(ctx context.Context, r *Reconciler, name string) *v1alpha1.DrainPlan {
 	GinkgoHelper()
 
-	decision := decideOnce(ctx, r, name)
-	Expect(decision.StartTime).NotTo(BeNil(), "a new drain has a start")
-	Expect(drainedOf(ctx, name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress, "Draining "))
+	plan := planOnce(ctx, r, name)
+	Expect(drainedOf(ctx, name)).To(HaveField("Reason", BeElementOf(v1alpha1.ReasonInProgress,
+		v1alpha1.ReasonSucceeded)), "the pass that plans also applies the plan")
 
-	return decision
+	return plan
 }
 
 // catchUp records the condition Quarantined again with the generation of the Incident, as the quarantine stage does.

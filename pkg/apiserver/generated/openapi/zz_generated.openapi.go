@@ -23,6 +23,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.CircuitBreaker{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_CircuitBreaker(ref),
 		v1alpha1.ConditionMatch{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ConditionMatch(ref),
 		v1alpha1.Cordon{}.OpenAPIModelName():                   schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Cordon(ref),
+		v1alpha1.DrainPlan{}.OpenAPIModelName():                schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainPlan(ref),
 		v1alpha1.DrainRequest{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainRequest(ref),
 		v1alpha1.DrainRequestList{}.OpenAPIModelName():         schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainRequestList(ref),
 		v1alpha1.DrainRequestSpec{}.OpenAPIModelName():         schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainRequestSpec(ref),
@@ -383,6 +384,57 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Cordon(re
 	}
 }
 
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainPlan(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "DrainPlan is the drain that the stage planned from one failure and the drain section of its rule.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"devices": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Devices are the devices of a partial drain, or empty for a drain of the whole node.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.EntitySelector{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+					"policies": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Policies are the pod policies of the drain section of the rule, in order.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.PodPolicy{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.EntitySelector{}.OpenAPIModelName(), v1alpha1.PodPolicy{}.OpenAPIModelName()},
+	}
+}
+
 func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainRequest(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -666,13 +718,6 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainSect
 							},
 						},
 					},
-					"onlyPodRequestingDevices": {
-						SchemaProps: spec.SchemaProps{
-							Description: "OnlyPodRequestingDevices is true when a drain of the whole node moves only the pods that use an accelerator.",
-							Type:        []string{"boolean"},
-							Format:      "",
-						},
-					},
 				},
 				Required: []string{"enabled"},
 			},
@@ -686,43 +731,18 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainStat
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "DrainStatus is the drain of the node of a quarantined Incident.",
+				Description: "DrainStatus is the drain of the node of a quarantined Incident: its plan, and the generation of its apply.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
-					"ruleSet": {
+					"plan": {
 						SchemaProps: spec.SchemaProps{
-							Description: "RuleSet is the rule whose drain section decided the drain, such as gpu-nodes/default.",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"startTime": {
-						SchemaProps: spec.SchemaProps{
-							Description: "StartTime is the time when the drain started.",
-							Ref:         ref(v1.Time{}.OpenAPIModelName()),
-						},
-					},
-					"devices": {
-						VendorExtensible: spec.VendorExtensible{
-							Extensions: spec.Extensions{
-								"x-kubernetes-list-type": "atomic",
-							},
-						},
-						SchemaProps: spec.SchemaProps{
-							Description: "Devices are the devices of a partial drain, or empty for a drain of the whole node.",
-							Type:        []string{"array"},
-							Items: &spec.SchemaOrArray{
-								Schema: &spec.Schema{
-									SchemaProps: spec.SchemaProps{
-										Ref: ref(v1alpha1.EntitySelector{}.OpenAPIModelName()),
-									},
-								},
-							},
+							Description: "Plan is the drain plan of the generation, or empty when no failure is True after an older plan.",
+							Ref:         ref(v1alpha1.DrainPlan{}.OpenAPIModelName()),
 						},
 					},
 					"observedGeneration": {
 						SchemaProps: spec.SchemaProps{
-							Description: "ObservedGeneration is the generation of the Incident when the stage decided the drain.",
+							Description: "ObservedGeneration is the generation of the Incident of the plan and of the condition Drained.",
 							Type:        []string{"integer"},
 							Format:      "int64",
 						},
@@ -731,7 +751,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainStat
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.EntitySelector{}.OpenAPIModelName(), v1.Time{}.OpenAPIModelName()},
+			v1alpha1.DrainPlan{}.OpenAPIModelName()},
 	}
 }
 
@@ -2040,6 +2060,13 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PodPolicy
 						SchemaProps: spec.SchemaProps{
 							Description: "Timeout is the time from the start of the drain until DeleteAfterTimeout deletes the pods that are left.",
 							Ref:         ref(v1.Duration{}.OpenAPIModelName()),
+						},
+					},
+					"onlyPodRequestingDevices": {
+						SchemaProps: spec.SchemaProps{
+							Description: "OnlyPodRequestingDevices is true when a full drain moves only the pods of the policy that use an accelerator.",
+							Type:        []string{"boolean"},
+							Format:      "",
 						},
 					},
 				},

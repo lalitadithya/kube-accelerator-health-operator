@@ -12,11 +12,40 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
+// incidentEntryOrder orders the failure types for IncidentEntryToReconcile: node group, node, device; Failed first.
+var incidentEntryOrder = [...]v1alpha1.IncidentType{
+	v1alpha1.IncidentTypeNodeGroupFailed, v1alpha1.IncidentTypeNodeGroupDegraded,
+	v1alpha1.IncidentTypeNodeFailed, v1alpha1.IncidentTypeNodeDegraded,
+	v1alpha1.IncidentTypeDeviceFailed, v1alpha1.IncidentTypeDeviceDegraded,
+}
+
+// IncidentEntryToReconcile returns the True entry of spec whose type comes first in incidentEntryOrder, or nil.
+func IncidentEntryToReconcile(spec *v1alpha1.IncidentSpec) *v1alpha1.IncidentEntry {
+	for _, incidentType := range incidentEntryOrder {
+		index := slices.IndexFunc(spec.Incidents, func(entry v1alpha1.IncidentEntry) bool {
+			return entry.Type == incidentType && entry.Status == metav1.ConditionTrue
+		})
+		if index >= 0 {
+			return &spec.Incidents[index]
+		}
+	}
+
+	return nil
+}
+
 // CaughtUp reports whether the condition conditionType of incident has the generation of incident.
 func CaughtUp(incident *v1alpha1.Incident, conditionType string) bool {
 	condition := meta.FindStatusCondition(incident.Status.Conditions, conditionType)
 
 	return condition != nil && condition.ObservedGeneration == incident.Generation
+}
+
+// Reports tells whether the condition conditionType of incident has one of reasons, at the generation of incident.
+func Reports(incident *v1alpha1.Incident, conditionType string, reasons ...string) bool {
+	condition := meta.FindStatusCondition(incident.Status.Conditions, conditionType)
+
+	return condition != nil && condition.ObservedGeneration == incident.Generation &&
+		slices.Contains(reasons, condition.Reason)
 }
 
 // ConditionChanged reports whether step 5 records condition: a new status, reason or message, or an older generation.

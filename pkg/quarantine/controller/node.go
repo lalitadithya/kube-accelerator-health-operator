@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
@@ -108,7 +109,7 @@ func (c *nodeClient) GetNode(ctx context.Context, nodeName string) (*v1.Node, er
 	}
 
 	if node != cached {
-		node = cachedNode(node, c.keys)
+		node = cache.QuarantineNode(node, c.keys)
 	}
 
 	return node, nil
@@ -122,7 +123,7 @@ func (c *nodeClient) GetNodeDirect(ctx context.Context, name string) (*v1.Node, 
 		return nil, err
 	}
 
-	return cachedNode(node, c.keys), nil
+	return cache.QuarantineNode(node, c.keys), nil
 }
 
 // cachedNode returns a copy of the Node of the informer cache.
@@ -162,7 +163,7 @@ func (c *nodeClient) withRecordedLabels(ctx context.Context, node *v1.Node, keys
 		return nil, fmt.Errorf("failed to read node %s: %w", node.Name, err)
 	}
 
-	return cachedNode(live, c.keys, keys...), nil
+	return cache.QuarantineNode(live, c.keys, keys...), nil
 }
 
 // lacksLabel reports whether node has no label with a key of keys.

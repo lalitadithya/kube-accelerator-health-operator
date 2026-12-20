@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/revalidation/requests"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
@@ -395,7 +396,7 @@ var _ = Describe("The revalidation of a node whose failures are resolved", func(
 		resolveAll(ctx, name)
 		remediated(ctx, name)
 
-		options := CacheOptions()
+		options := healthcache.RevalidationView()
 		options.Scheme = env.Scheme
 		unstarted, err := cache.New(env.Config, options)
 		Expect(err).NotTo(HaveOccurred())

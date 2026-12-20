@@ -199,10 +199,6 @@ spec:
                           description: Enabled is true when the stage drains the node,
                             and false when the rule stops the pipeline at the drain.
                           type: boolean
-                        onlyPodRequestingDevices:
-                          description: OnlyPodRequestingDevices is true when a drain
-                            of the whole node moves only the pods that use an accelerator.
-                          type: boolean
                         policies:
                           description: Policies are the pod policies of the drain,
                             in order.
@@ -230,6 +226,11 @@ spec:
                                 maxItems: 32
                                 type: array
                                 x-kubernetes-list-type: set
+                              onlyPodRequestingDevices:
+                                description: OnlyPodRequestingDevices is true when
+                                  a full drain moves only the pods of the policy that
+                                  use an accelerator.
+                                type: boolean
                               ownerKinds:
                                 description: OwnerKinds are the kinds of the controller
                                   of the pod in its owner reference, such as StatefulSet
@@ -315,8 +316,7 @@ spec:
                       x-kubernetes-validations:
                       - message: an enabled drain sets policies, and a disabled drain
                           sets no other field
-                        rule: 'self.enabled ? has(self.policies) : !has(self.policies)
-                          && !has(self.onlyPodRequestingDevices)'
+                        rule: 'self.enabled ? has(self.policies) : !has(self.policies)'
                     match:
                       description: Match is the condition of the rule on one failure
                         of the Incident and on the Node.

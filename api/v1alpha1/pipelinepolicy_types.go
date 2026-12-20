@@ -138,7 +138,7 @@ type QuarantineLabel struct {
 // NVSentinel: node-drainer/pkg/config/rule_sets.go: DrainRuleSet
 
 // DrainSection is the drain of the failures of a rule: how the workloads leave the quarantined node.
-// +kubebuilder:validation:XValidation:rule="self.enabled ? has(self.policies) : !has(self.policies) && !has(self.onlyPodRequestingDevices)",message="an enabled drain sets policies, and a disabled drain sets no other field"
+// +kubebuilder:validation:XValidation:rule="self.enabled ? has(self.policies) : !has(self.policies)",message="an enabled drain sets policies, and a disabled drain sets no other field"
 //
 //nolint:lll // kubebuilder marker must stay on one line
 type DrainSection struct {
@@ -152,10 +152,6 @@ type DrainSection struct {
 	// +listType=atomic
 	// +optional
 	Policies []PodPolicy `json:"policies,omitempty"`
-
-	// OnlyPodRequestingDevices is true when a drain of the whole node moves only the pods that use an accelerator.
-	// +optional
-	OnlyPodRequestingDevices bool `json:"onlyPodRequestingDevices,omitempty"`
 }
 
 // NVSentinel: node-drainer/pkg/config/pod_policies.go: PodDrainPolicy
@@ -193,6 +189,10 @@ type PodPolicy struct {
 	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1m')",message="must be at least 1m"
 	// +optional
 	Timeout *metav1.Duration `json:"timeout,omitempty"`
+
+	// OnlyPodRequestingDevices is true when a full drain moves only the pods of the policy that use an accelerator.
+	// +optional
+	OnlyPodRequestingDevices bool `json:"onlyPodRequestingDevices,omitempty"`
 }
 
 // NVSentinel: node-drainer/pkg/config/config.go: EvictMode

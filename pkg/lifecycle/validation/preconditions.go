@@ -12,8 +12,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // checkPreconditions is step 1: it skips a deleted request, and a Pending request whose node another request holds.
@@ -84,7 +84,7 @@ func (r *Reconciler) nodeHolder(ctx context.Context, validationRequest *v1alpha1
 	nodes map[string]bool) (string, error) {
 	for _, node := range slices.Sorted(maps.Keys(nodes)) {
 		list := &v1alpha1.ValidationRequestList{}
-		if err := r.List(ctx, list, client.MatchingFields{stage.ValidationRequestNodeField: node}); err != nil {
+		if err := r.List(ctx, list, client.MatchingFields{cache.ValidationRequestNodeField: node}); err != nil {
 			return "", fmt.Errorf("list the ValidationRequests of node %q: %w", node, err)
 		}
 

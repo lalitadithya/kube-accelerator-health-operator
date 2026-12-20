@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/requests"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
@@ -46,7 +47,7 @@ func NewReconciler(c client.Client, policies *pipelinepolicy.Policies, requests 
 		parameters[rule.Name] = rule.Section.Parameters
 	}
 
-	return &Reconciler{client: c, writes: stage.NewLastWrites(cachedIncident), policies: policies,
+	return &Reconciler{client: c, writes: stage.NewLastWrites(cache.RemediationIncident), policies: policies,
 		parameters: parameters, requests: requests, nodes: nodes}
 }
 

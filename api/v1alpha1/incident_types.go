@@ -82,6 +82,8 @@ const (
 	ReasonFailed = "Failed"
 	// ReasonSkipped is the reason of a stage that is on, when the failures were resolved before its work started.
 	ReasonSkipped = "Skipped"
+	// ReasonStopped is the reason of a stage whose plan of the generation is empty, after the plan of an older one.
+	ReasonStopped = "Stopped"
 )
 
 // +kubebuilder:object:root=true
@@ -260,25 +262,30 @@ type RemediationStatus struct {
 // NVSentinel: store-client/api/v1alpha1/nodehealth_types.go: NodeDrainerStatus
 // NVSentinel: store-client/api/v1alpha1/nodehealth_types.go: DrainRecord
 
-// DrainStatus is the drain of the node of a quarantined Incident.
+// DrainStatus is the drain of the node of a quarantined Incident: its plan, and the generation of its apply.
 type DrainStatus struct {
-	// RuleSet is the rule whose drain section decided the drain, such as gpu-nodes/default.
+	// Plan is the drain plan of the generation, or empty when no failure is True after an older plan.
 	// +optional
-	RuleSet string `json:"ruleSet,omitempty"`
+	Plan *DrainPlan `json:"plan,omitempty"`
 
-	// StartTime is the time when the drain started.
+	// ObservedGeneration is the generation of the Incident of the plan and of the condition Drained.
 	// +optional
-	StartTime *metav1.Time `json:"startTime,omitempty"`
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+}
 
+// DrainPlan is the drain that the stage planned from one failure and the drain section of its rule.
+type DrainPlan struct {
 	// Devices are the devices of a partial drain, or empty for a drain of the whole node.
 	// +kubebuilder:validation:MaxItems=64
 	// +listType=atomic
 	// +optional
 	Devices []EntitySelector `json:"devices,omitempty"`
 
-	// ObservedGeneration is the generation of the Incident when the stage decided the drain.
+	// Policies are the pod policies of the drain section of the rule, in order.
+	// +kubebuilder:validation:MaxItems=32
+	// +listType=atomic
 	// +optional
-	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+	Policies []PodPolicy `json:"policies,omitempty"`
 }
 
 // QuarantineStatus is what the quarantine stage applied to the node of an Incident.

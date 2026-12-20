@@ -241,7 +241,7 @@ var _ = Describe("A node with two failed GPUs that someone uncordons", Ordered, 
 			g.Expect(v1alpha1.QuarantineHolds(incident.Status.Conditions)).To(BeTrue())
 			g.Expect(v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionDrained)).To(
 				Equal(v1alpha1.ReasonInProgress))
-			g.Expect(incident.Status.Drain.StartTime.Time).To(BeTemporally("==", start))
+			g.Expect(incident.CreationTimestamp.Time).To(BeTemporally("==", start))
 		}).WithTimeout(framework.NeverTimeout).WithPolling(framework.Interval).Should(Succeed())
 	})
 

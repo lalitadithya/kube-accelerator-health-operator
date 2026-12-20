@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -12,19 +11,16 @@ import (
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/config"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/options"
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	drainercontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/informers"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/gang"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/newnode"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/validation"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodeconditions"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	quarantinecontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/controller"
@@ -50,23 +46,20 @@ type ControllerContext struct {
 	// Scheme is the scheme of the clients and of the manager.
 	Scheme *runtime.Scheme
 
-	// Reader reads the API server with the client of the controller.
-	Reader client.Reader
-
 	// Clientset is the typed client of the controller.
 	Clientset kubernetes.Interface
+
+	// Policies are the PipelinePolicies that the manager read once, when the process started.
+	Policies *pipelinepolicy.Policies
+
+	// DeviceKinds are the device kinds of the pod device mapper, which the manager read when the process started.
+	DeviceKinds devices.Kinds
 }
 
 // Controller is a controller of the controller-manager: its view of the shared cache, and the setup of its reconcilers.
 type Controller struct {
 	// View holds the transforms that give the controller only the fields that it reads of each object of the cache.
 	View cache.Options
-
-	// NodeKeys are the label and annotation keys of the Nodes that the rules of the controller read, or nil.
-	NodeKeys *nodecache.Keys
-
-	// PodLabelKeys are the label keys of the Pods that the rules of the controller read.
-	PodLabelKeys []string
 
 	// Setup registers the reconcilers of the controller with mgr, the manager as the controller sees it.
 	Setup func(ctx context.Context, mgr ctrl.Manager, shared cache.Cache) error
@@ -90,18 +83,12 @@ func NewControllerDescriptors() map[string]ControllerConstructor {
 	}
 }
 
-// newQuarantineController returns the quarantine stage, with the PipelinePolicies that it reads once at its start.
-func newQuarantineController(ctx context.Context, cc ControllerContext) (*Controller, error) {
-	policies, err := pipelinepolicy.Load(ctx, cc.Reader)
-	if err != nil {
-		return nil, err
-	}
-
-	keys := quarantinecontroller.NodeKeys(policies)
+// newQuarantineController returns the quarantine stage, with the PipelinePolicies that the manager read at the start.
+func newQuarantineController(_ context.Context, cc ControllerContext) (*Controller, error) {
+	policies := cc.Policies
 
 	return &Controller{
-		View:     quarantinecontroller.CacheOptions(keys),
-		NodeKeys: &keys,
+		View: healthcache.QuarantineView(healthcache.QuarantineNodeKeys(policies)),
 		Setup: func(ctx context.Context, mgr ctrl.Manager, shared cache.Cache) error {
 			breakers, err := quarantinecontroller.LoadCircuitBreakers(ctx, policies, shared, cc.Clientset,
 				cc.Options.LeaderElection.ResourceNamespace)
@@ -115,60 +102,34 @@ func newQuarantineController(ctx context.Context, cc ControllerContext) (*Contro
 	}, nil
 }
 
-// newDrainerController returns the drain stage, with the PipelinePolicies that it reads once at its start.
+// newDrainerController returns the drain stage, with the PipelinePolicies and the device kinds of the manager.
 func newDrainerController(ctx context.Context, cc ControllerContext) (*Controller, error) {
-	policies, err := pipelinepolicy.Load(ctx, cc.Reader)
-	if err != nil {
+	policies, kinds := cc.Policies, cc.DeviceKinds
+
+	if err := evaluator.CompileSections(ctx, policies); err != nil {
 		return nil, err
 	}
-
-	sections, err := evaluator.CompileSections(ctx, policies)
-	if err != nil {
-		return nil, err
-	}
-
-	kinds, err := devices.Load(cc.ComponentConfig.Drainer.DeviceConfig)
-	if err != nil {
-		return nil, err
-	}
-
-	keys := sections.NodeFields()
 
 	return &Controller{
-		View:         drainercontroller.CacheOptions(sections),
-		NodeKeys:     &keys,
-		PodLabelKeys: sections.PodLabelKeys(),
+		View: healthcache.DrainerView(healthcache.DrainerNodeKeys(policies), healthcache.DrainerPodLabelKeys(policies)),
 		Setup: func(ctx context.Context, mgr ctrl.Manager, _ cache.Cache) error {
-			if err := informers.SetupIndexes(ctx, mgr.GetFieldIndexer()); err != nil {
-				return fmt.Errorf("failed to add the index of the pods by node: %w", err)
-			}
-
 			if len(kinds) > 0 {
-				if _, err := mgr.GetCache().GetInformer(ctx, &resourcev1.ResourceClaim{}); err != nil {
-					return fmt.Errorf("failed to add the informer of the ResourceClaims: %w", err)
-				}
-
 				klog.FromContext(ctx).Info("Read the device kinds of the pod device mapper: a drain for the failures "+
 					"of devices moves only their pods", "kinds", kinds.Names())
 			}
 
-			podInformers := informers.NewInformers(mgr.GetCache(), cc.Clientset, kinds)
-
-			return setup(mgr, drainercontroller.Name, drainercontroller.NewReconciler(mgr.GetClient(), podInformers,
-				evaluator.NewNodeDrainEvaluator(policies, sections, podInformers)))
+			return setup(mgr, drainercontroller.Name, drainercontroller.NewReconciler(mgr.GetClient(), cc.Clientset,
+				kinds, evaluator.NewNodeDrainEvaluator(policies, mgr.GetClient(), cc.Clientset, kinds)))
 		},
 	}, nil
 }
 
-// newRemediationController returns the remediation stage, with the PipelinePolicies that it reads once at its start.
-func newRemediationController(ctx context.Context, cc ControllerContext) (*Controller, error) {
-	policies, err := pipelinepolicy.Load(ctx, cc.Reader)
-	if err != nil {
-		return nil, err
-	}
+// newRemediationController returns the remediation stage, with the PipelinePolicies that the manager read.
+func newRemediationController(_ context.Context, cc ControllerContext) (*Controller, error) {
+	policies := cc.Policies
 
 	return &Controller{
-		View: remediationcontroller.CacheOptions(),
+		View: healthcache.RemediationView(),
 		Setup: func(_ context.Context, mgr ctrl.Manager, _ cache.Cache) error {
 			requests := remediationrequests.NewClient(mgr.GetClient(), mgr.GetAPIReader(), cc.Scheme)
 
@@ -178,15 +139,12 @@ func newRemediationController(ctx context.Context, cc ControllerContext) (*Contr
 	}, nil
 }
 
-// newRevalidationController returns the revalidation stage, with the PipelinePolicies that it reads once at its start.
-func newRevalidationController(ctx context.Context, cc ControllerContext) (*Controller, error) {
-	policies, err := pipelinepolicy.Load(ctx, cc.Reader)
-	if err != nil {
-		return nil, err
-	}
+// newRevalidationController returns the revalidation stage, with the PipelinePolicies that the manager read.
+func newRevalidationController(_ context.Context, cc ControllerContext) (*Controller, error) {
+	policies := cc.Policies
 
 	return &Controller{
-		View: revalidationcontroller.CacheOptions(),
+		View: healthcache.RevalidationView(),
 		Setup: func(_ context.Context, mgr ctrl.Manager, _ cache.Cache) error {
 			validations := revalidationrequests.NewClient(mgr.GetClient(), mgr.GetAPIReader(), cc.Scheme)
 
@@ -199,11 +157,11 @@ func newRevalidationController(ctx context.Context, cc ControllerContext) (*Cont
 // newLifecycleController returns the lifecycle stage: its three reconcilers, and the cache of the test resources.
 func newLifecycleController(_ context.Context, cc ControllerContext) (*Controller, error) {
 	return &Controller{
-		View: lifecycle.CacheOptions(),
+		View: healthcache.LifecycleView(),
 		Setup: func(ctx context.Context, mgr ctrl.Manager, _ cache.Cache) error {
 			namespace := cc.ComponentConfig.Lifecycle.TestNamespace
 
-			testCacheOptions := lifecycle.TestCacheOptions(namespace)
+			testCacheOptions := healthcache.TestObjectOptions(namespace)
 			testCacheOptions.HTTPClient = mgr.GetHTTPClient()
 			testCacheOptions.Scheme = cc.Scheme
 			testCacheOptions.Mapper = mgr.GetRESTMapper()
@@ -239,7 +197,7 @@ func newLifecycleController(_ context.Context, cc ControllerContext) (*Controlle
 // newTTLController returns the TTL controller of the Incidents.
 func newTTLController(_ context.Context, cc ControllerContext) (*Controller, error) {
 	return &Controller{
-		View: ttl.CacheOptions(),
+		View: healthcache.TTLView(),
 		Setup: func(_ context.Context, mgr ctrl.Manager, _ cache.Cache) error {
 			return setup(mgr, ttl.Name, ttl.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(),
 				cc.ComponentConfig.TTL.IncidentTTL, clock.RealClock{}))
@@ -250,7 +208,7 @@ func newTTLController(_ context.Context, cc ControllerContext) (*Controller, err
 // newNodeConditionsController returns the node condition controller.
 func newNodeConditionsController(context.Context, ControllerContext) (*Controller, error) {
 	return &Controller{
-		View: nodeconditions.CacheOptions(),
+		View: healthcache.NodeConditionsView(),
 		Setup: func(_ context.Context, mgr ctrl.Manager, _ cache.Cache) error {
 			return setup(mgr, nodeconditions.Name, nodeconditions.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(),
 				clock.RealClock{}))

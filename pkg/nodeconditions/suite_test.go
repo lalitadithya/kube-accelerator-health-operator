@@ -11,6 +11,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
@@ -75,7 +76,7 @@ var _ = AfterSuite(func() {
 
 // cacheOptions returns the options of the cache of the controller, with the scheme of the suite.
 func cacheOptions() cache.Options {
-	options := CacheOptions()
+	options := healthcache.NodeConditionsView()
 	options.Scheme = env.Scheme
 
 	return options

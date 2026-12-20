@@ -25,8 +25,6 @@ const policyName = "e2e-remediation"
 var (
 	// quarantineRuleSet is the rule set of the quarantine, as basic-matching-configmap.yaml of NVSentinel.
 	quarantineRuleSet = v1alpha1.RuleSetName(policyName, "basic-match-rule")
-	// drainRuleSet is the rule set of the drain, as nd-all-modes.yaml of NVSentinel.
-	drainRuleSet = v1alpha1.RuleSetName(policyName, "all-nodes")
 	// remediationRuleSet is the rule set of the remediation, as the fault-remediation that Tilt deploys.
 	remediationRuleSet = v1alpha1.RuleSetName(policyName, "default")
 )

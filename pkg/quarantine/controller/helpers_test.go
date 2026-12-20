@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
@@ -139,7 +140,7 @@ func startStageWithNodes(ctx context.Context, nodeInformers, breakerInformers cl
 	policies, err := pipelinepolicy.Load(ctx, env.Client)
 	Expect(err).NotTo(HaveOccurred())
 
-	stageInformers := startCache(ctx, CacheOptions(NodeKeys(policies)))
+	stageInformers := startCache(ctx, healthcache.QuarantineView(healthcache.QuarantineNodeKeys(policies)))
 	if nodeInformers == nil {
 		nodeInformers = stageInformers
 	}
@@ -275,7 +276,7 @@ func (s *quarantineStage) syncInformers(ctx context.Context) {
 
 // runPass runs the block of Reconcile after its read on the cached part of incident, which can be older than the cache.
 func (s *quarantineStage) runPass(ctx context.Context, incident *v1alpha1.Incident) error {
-	incident = cachedIncident(incident.DeepCopy())
+	incident = healthcache.QuarantineIncident(incident.DeepCopy())
 
 	proceed, finalizer, err := s.checkPreconditions(ctx, incident)
 	if !proceed {
@@ -390,7 +391,7 @@ func runController() (stop func()) {
 	Expect(err).NotTo(HaveOccurred())
 
 	options := env.ManagerOptions()
-	options.Cache = withScheme(CacheOptions(NodeKeys(policies)))
+	options.Cache = withScheme(healthcache.QuarantineView(healthcache.QuarantineNodeKeys(policies)))
 
 	mgr, err := ctrl.NewManager(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())
@@ -654,7 +655,8 @@ func (s *quarantineStage) recordFullDrain(ctx context.Context, name string) {
 
 	incident := getIncident(ctx, name)
 	_, err := stage.Record(ctx, env.Client, incident, drainStage,
-		&v1alpha1.IncidentStatus{Drain: &v1alpha1.DrainStatus{RuleSet: "drain/all"}},
+		&v1alpha1.IncidentStatus{Drain: &v1alpha1.DrainStatus{Plan: &v1alpha1.DrainPlan{},
+			ObservedGeneration: incident.Generation}},
 		v1alpha1.StageCondition(incident, v1alpha1.ConditionDrained, metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
 			"Drained the node"))
 	Expect(err).NotTo(HaveOccurred())
@@ -732,7 +734,7 @@ func frozenInformers(ctx context.Context) cache.Cache {
 	policies, err := pipelinepolicy.Load(ctx, env.Client)
 	Expect(err).NotTo(HaveOccurred())
 
-	return frozenCache(ctx, CacheOptions(NodeKeys(policies)))
+	return frozenCache(ctx, healthcache.QuarantineView(healthcache.QuarantineNodeKeys(policies)))
 }
 
 // frozenCache returns a cache with options that has the objects of the API server as they are now, and then stops.

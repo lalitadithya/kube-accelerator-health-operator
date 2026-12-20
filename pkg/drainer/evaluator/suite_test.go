@@ -67,14 +67,12 @@ func createPolicy(ctx context.Context, rules ...v1alpha1.PipelineRule) *v1alpha1
 }
 
 // loadPolicies loads the PipelinePolicies, and compiles their drain sections, as the drainer does at startup.
-func loadPolicies(ctx context.Context) (*pipelinepolicy.Policies, *Sections) {
+func loadPolicies(ctx context.Context) *pipelinepolicy.Policies {
 	policies, err := pipelinepolicy.Load(ctx, env.Client)
 	Expect(err).NotTo(HaveOccurred())
+	Expect(CompileSections(ctx, policies)).To(Succeed())
 
-	sections, err := CompileSections(ctx, policies)
-	Expect(err).NotTo(HaveOccurred())
-
-	return policies, sections
+	return policies
 }
 
 // nodeMatch returns a match of one Node rule with expression.

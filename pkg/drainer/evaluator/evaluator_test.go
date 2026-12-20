@@ -12,65 +12,63 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/informers"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 )
 
 // stopBrokenExpression fails on a node that has no pool label: the rule does not test for the key.
 const stopBrokenExpression = `node.metadata.labels["pool"] == "quarantine-only"`
 
-// directInformers returns informers that read the pods from the API server, so each read sees the last write.
-func directInformers() *informers.Informers {
-	return informers.NewInformers(env.Client, env.Clientset, nil)
-}
-
-var _ = Describe("The decision of a drain", func() {
+var _ = Describe("The drain section of a plan", func() {
 	DescribeTable("comes from the rule with the highest priority that matches and that has a drain section",
-		func(ctx SpecContext, labels map[string]string, wantRuleSet string, wantStopped bool) {
-			policy := createPolicy(ctx,
+		func(ctx SpecContext, labels map[string]string, wantStopped bool) {
+			createPolicy(ctx,
 				withPriority(stopRule("stop", nodeMatch(stopPoolExpression)), 10),
 				drainRule("drain", nodeMatch("true"), evict),
 			)
 
 			_, evaluator := loadEvaluator(ctx)
 
-			decision, err := evaluator.EvaluateFault(ctx, failures(v1alpha1.IncidentTypeNodeFailed),
+			section, err := evaluator.PlanSection(ctx, failures(v1alpha1.IncidentTypeNodeFailed)[0],
 				labelledNode("node-a", labels))
 			Expect(err).NotTo(HaveOccurred())
-			Expect(decision).To(Equal(&Decision{
-				RuleSet: v1alpha1.RuleSetName(policy.Name, wantRuleSet), Stopped: wantStopped,
-			}))
+
+			if wantStopped {
+				Expect(section).To(BeNil())
+
+				return
+			}
+
+			Expect(section).To(HaveField("Policies", ConsistOf(evict)))
 		},
 		// NVSentinel: node-drainer/pkg/evaluator/nodestore_test.go: TestEvaluateFault_Faults_DecideWithoutWriting/a stop rule match gives a stop
-		Entry("a stop rule set that matches gives a stop", map[string]string{"pool": "quarantine-only"}, "stop", true),
+		Entry("a stop rule set that matches gives a stop", map[string]string{"pool": "quarantine-only"}, true),
 		// NVSentinel: node-drainer/pkg/evaluator/stop_test.go: TestEvaluateEventWithDatabase_StopRule/no match continues to the drain
 		Entry("a stop rule set that does not match gives way to the drain", map[string]string{"other": "value"},
-			"drain", false),
+			false),
 	)
 
-	DescribeTable("comes from a rule that reads the open failures of the Incident",
-		func(ctx SpecContext, types []v1alpha1.IncidentType, wantRule string, wantStopped bool) {
-			policy := createPolicy(ctx,
+	DescribeTable("comes from a rule that reads the failure of the plan",
+		func(ctx SpecContext, failureType v1alpha1.IncidentType, wantStopped bool) {
+			createPolicy(ctx,
 				withPriority(drainRule("gpus", incidentMatch("incident.type == 'DeviceFailed'"), evict), 10),
 				stopRule("other", nodeMatch("true")),
 			)
 
 			_, evaluator := loadEvaluator(ctx)
 
-			want := &Decision{Stopped: wantStopped}
-			if wantRule != "" {
-				want.RuleSet = v1alpha1.RuleSetName(policy.Name, wantRule)
+			section, err := evaluator.PlanSection(ctx, failures(failureType)[0], labelledNode("node-a", nil))
+			Expect(err).NotTo(HaveOccurred())
+
+			if wantStopped {
+				Expect(section).To(BeNil())
+
+				return
 			}
 
-			decision, err := evaluator.EvaluateFault(ctx, failures(types...), labelledNode("node-a", nil))
-			Expect(err).NotTo(HaveOccurred())
-			Expect(decision).To(Equal(want))
+			Expect(section).To(HaveField("Policies", ConsistOf(evict)))
 		},
-		Entry("the failure of a GPU", []v1alpha1.IncidentType{v1alpha1.IncidentTypeDeviceFailed}, "gpus", false),
-		Entry("the failure of the node, which the next rule matches",
-			[]v1alpha1.IncidentType{v1alpha1.IncidentTypeNodeFailed}, "other", true),
-		Entry("the failures of the node and of a GPU, one of which the first rule matches",
-			[]v1alpha1.IncidentType{v1alpha1.IncidentTypeNodeFailed, v1alpha1.IncidentTypeDeviceFailed}, "gpus", false),
-		Entry("no open failure, which no rule matches", []v1alpha1.IncidentType(nil), "", true),
+		Entry("the failure of a GPU", v1alpha1.IncidentTypeDeviceFailed, false),
+		Entry("the failure of the node, which the next rule matches", v1alpha1.IncidentTypeNodeFailed, true),
 	)
 
 	It("comes from the next rule when the rule with the highest priority has no drain section", func(ctx SpecContext) {
@@ -80,53 +78,42 @@ var _ = Describe("The decision of a drain", func() {
 			drainRule("drain", nodeMatch("true"), evict),
 		)
 
-		sections, evaluator := loadEvaluator(ctx)
-		Expect(sections.podPolicies).To(HaveKey(v1alpha1.RuleSetName(policy.Name, "drain")))
-		Expect(sections.podPolicies).NotTo(HaveKey(v1alpha1.RuleSetName(policy.Name, "quarantine-only")))
+		policies, evaluator := loadEvaluator(ctx)
+		Expect(pipelinepolicy.Rules(policies, pipelinepolicy.Drain)).To(ConsistOf(
+			HaveField("Name", v1alpha1.RuleSetName(policy.Name, "drain"))))
 
-		decision, err := evaluator.EvaluateFault(ctx, failures(v1alpha1.IncidentTypeNodeFailed),
+		section, err := evaluator.PlanSection(ctx, failures(v1alpha1.IncidentTypeNodeFailed)[0],
 			labelledNode("node-a", nil))
 		Expect(err).NotTo(HaveOccurred())
-		Expect(decision).To(Equal(&Decision{RuleSet: v1alpha1.RuleSetName(policy.Name, "drain")}))
+		Expect(section).To(HaveField("Policies", ConsistOf(evict)))
 	})
 
 	// NVSentinel: node-drainer/pkg/evaluator/nodestore_test.go: TestEvaluateFault_Faults_DecideWithoutWriting/a stop rule error gives an error
-	It("fails, and decides nothing, when a rule set cannot be evaluated", func(ctx SpecContext) {
+	It("fails, and gives no section, when a rule set cannot be evaluated", func(ctx SpecContext) {
 		createPolicy(ctx, stopRule("broken", nodeMatch(stopBrokenExpression)))
 
 		_, evaluator := loadEvaluator(ctx)
 
-		decision, err := evaluator.EvaluateFault(ctx, failures(v1alpha1.IncidentTypeNodeFailed),
+		section, err := evaluator.PlanSection(ctx, failures(v1alpha1.IncidentTypeNodeFailed)[0],
 			labelledNode("node-a", map[string]string{"other": "value"}))
 		Expect(err).To(HaveOccurred())
-		Expect(decision).To(BeNil())
+		Expect(section).To(BeNil())
 	})
 })
 
-var _ = Describe("The next step of a recorded drain", func() {
+var _ = Describe("The next step of a planned drain", func() {
 	// NVSentinel: node-drainer/pkg/evaluator/nodestore_test.go: TestEvaluateRecordedDrain_RecordedMethods_GiveTheNextStepOfTheRecord/a built-in drain with no pod left succeeds
 	It("is the end of the drain when no selected pod is left", func(ctx SpecContext) {
-		policy := createPolicy(ctx, drainRule("drain", nodeMatch("true"), evict))
+		createPolicy(ctx, drainRule("drain", nodeMatch("true"), evict))
 
-		policies, sections := loadPolicies(ctx)
-		evaluator := NewNodeDrainEvaluator(policies, sections, directInformers())
+		evaluator := NewNodeDrainEvaluator(loadPolicies(ctx), env.Client, env.Clientset, nil)
 
-		podPolicies, err := evaluator.RecordedPodPolicies(v1alpha1.RuleSetName(policy.Name, "drain"))
+		podPolicies, err := CompilePodDrainPolicies([]v1alpha1.PodPolicy{evict})
 		Expect(err).NotTo(HaveOccurred())
 
 		action, err := evaluator.EvaluateRecordedDrain(ctx, uniqueName("node"), podPolicies, nil)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(action.Action).To(Equal(ActionUpdateStatus))
-	})
-
-	// NVSentinel: node-drainer/pkg/evaluator/nodestore_test.go: TestEvaluateRecordedDrain_RecordedMethods_GiveTheNextStepOfTheRecord/a recorded custom drain with custom drain off waits and counts
-	It("fails when the PipelinePolicies no longer have the recorded rule set", func(ctx SpecContext) {
-		_, evaluator := loadEvaluator(ctx)
-
-		podPolicies, err := evaluator.RecordedPodPolicies("gone/drain")
-		Expect(err).To(MatchError(ErrRuleGone))
-		Expect(err).To(MatchError(ContainSubstring("gone/drain")))
-		Expect(podPolicies).To(BeNil())
 	})
 })
 
@@ -173,9 +160,9 @@ var _ = Describe("The pod policies of a drain", func() {
 				}
 			}
 
-			evaluator := &NodeDrainEvaluator{informers: directInformers()}
+			evaluator := &NodeDrainEvaluator{reader: env.Client, clientset: env.Clientset}
 
-			result, err := evaluator.evaluatePodPolicyActions(ctx, nodeName, mixedPolicies(), nil)
+			result, err := evaluator.EvaluateRecordedDrain(ctx, nodeName, mixedPolicies(), nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(result.Action).To(Equal(wantAction))
 			Expect(result.Timeout).To(Equal(wantTimeout))
@@ -235,9 +222,9 @@ var _ = Describe("The pod policies of a drain", func() {
 
 		Expect(unindexed.WaitForCacheSync(ctx)).To(BeTrue())
 
-		evaluator := &NodeDrainEvaluator{informers: informers.NewInformers(unindexed, env.Clientset, nil)}
+		evaluator := &NodeDrainEvaluator{reader: unindexed, clientset: env.Clientset}
 
-		result, err := evaluator.evaluatePodPolicyActions(ctx, uniqueName("node"), mixedPolicies(), nil)
+		result, err := evaluator.EvaluateRecordedDrain(ctx, uniqueName("node"), mixedPolicies(), nil)
 		Expect(err).To(MatchError(ContainSubstring("spec.nodeName")))
 		Expect(result).To(BeNil())
 	})

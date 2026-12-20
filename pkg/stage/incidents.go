@@ -12,53 +12,12 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/resourceversion"
-	toolscache "k8s.io/client-go/tools/cache"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
-
-// CachedIncident returns the identity, the generation, the trace annotation and all the conditions of incident.
-func CachedIncident(incident *v1alpha1.Incident) *v1alpha1.Incident {
-	return &v1alpha1.Incident{
-		TypeMeta: incident.TypeMeta,
-		ObjectMeta: metav1.ObjectMeta{
-			Name:              incident.Name,
-			UID:               incident.UID,
-			ResourceVersion:   incident.ResourceVersion,
-			Generation:        incident.Generation,
-			DeletionTimestamp: incident.DeletionTimestamp,
-			Annotations:       tracing.OnlyAnnotation(incident.Annotations),
-		},
-		Status: v1alpha1.IncidentStatus{Conditions: incident.Status.Conditions},
-	}
-}
-
-// OwnFinalizer returns a list with only finalizer when finalizers has it, else nil.
-func OwnFinalizer(finalizers []string, finalizer string) []string {
-	for _, f := range finalizers {
-		if f == finalizer {
-			return []string{finalizer}
-		}
-	}
-
-	return nil
-}
-
-// TransformIncident returns the cache transform that replaces each Incident with the part that keep returns.
-func TransformIncident(keep func(*v1alpha1.Incident) *v1alpha1.Incident) toolscache.TransformFunc {
-	return func(obj any) (any, error) {
-		incident, ok := obj.(*v1alpha1.Incident)
-		if !ok {
-			return nil, fmt.Errorf("expected an Incident, got %T", obj)
-		}
-
-		return keep(incident), nil
-	}
-}
 
 // Record applies section and condition, the status of the stage fieldOwner, to incident, and returns the reply.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.writeSection

@@ -10,17 +10,20 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
+	toolscache "k8s.io/client-go/tools/cache"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
+
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 )
 
 // gangPod returns a pod of a gang: the preflight webhook added the gang volume to it.
 func gangPod(name, namespace, ip string) *corev1.Pod {
 	pod := plainPod(name, namespace, ip)
 	pod.Spec.Volumes = []corev1.Volume{{
-		Name: GangConfigVolumeName,
+		Name: healthcache.GangConfigVolumeName,
 		VolumeSource: corev1.VolumeSource{
 			ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "gang-config"}},
 		},
@@ -39,11 +42,22 @@ func plainPod(name, namespace, ip string) *corev1.Pod {
 	}
 }
 
-// transformed returns what TransformPod keeps of a copy of pod.
+// podTransform returns the Pod transform of the view of the lifecycle controller, which holds the gang controller.
+func podTransform() toolscache.TransformFunc {
+	for obj, byObject := range healthcache.LifecycleView().ByObject {
+		if _, ok := obj.(*corev1.Pod); ok {
+			return byObject.Transform
+		}
+	}
+
+	return nil
+}
+
+// transformed returns what the Pod transform of the view keeps of a copy of pod.
 func transformed(pod *corev1.Pod) *corev1.Pod {
 	GinkgoHelper()
 
-	obj, err := TransformPod()(pod.DeepCopy())
+	obj, err := podTransform()(pod.DeepCopy())
 	Expect(err).NotTo(HaveOccurred())
 
 	return obj.(*corev1.Pod)
@@ -71,7 +85,7 @@ var _ = Describe("The Pod cache of the gang controller", func() {
 				NodeName: "node-a",
 				Volumes: []corev1.Volume{
 					{
-						Name: GangConfigVolumeName,
+						Name: healthcache.GangConfigVolumeName,
 						VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 							LocalObjectReference: corev1.LocalObjectReference{Name: "gang-config"},
 							Optional:             ptr.To(true),
@@ -90,7 +104,7 @@ var _ = Describe("The Pod cache of the gang controller", func() {
 			},
 		}
 
-		got, err := TransformPod()(original)
+		got, err := podTransform()(original)
 		Expect(err).NotTo(HaveOccurred())
 
 		Expect(got).To(BeIdenticalTo(original))
@@ -104,7 +118,7 @@ var _ = Describe("The Pod cache of the gang controller", func() {
 			Spec: corev1.PodSpec{
 				NodeName: "node-a",
 				Volumes: []corev1.Volume{{
-					Name: GangConfigVolumeName,
+					Name: healthcache.GangConfigVolumeName,
 					VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 						LocalObjectReference: corev1.LocalObjectReference{Name: "gang-config"},
 					}},
@@ -159,7 +173,7 @@ var _ = Describe("The Pod cache of the gang controller", func() {
 			Status: corev1.PodStatus{PodIP: "10.0.0.1", Phase: corev1.PodRunning},
 		}
 
-		result, err := TransformPod()(pod)
+		result, err := podTransform()(pod)
 		Expect(err).NotTo(HaveOccurred())
 
 		Expect(result).To(BeIdenticalTo(pod))
@@ -208,7 +222,7 @@ var _ = Describe("The Pod cache of the gang controller", func() {
 		pods, err := cache.New(env.Config, cache.Options{
 			Scheme: env.Scheme,
 			ByObject: map[client.Object]cache.ByObject{
-				&corev1.Pod{}: {Transform: TransformPod()},
+				&corev1.Pod{}: {Transform: podTransform()},
 			},
 		})
 		Expect(err).NotTo(HaveOccurred())
@@ -236,7 +250,7 @@ var _ = Describe("The Pod cache of the gang controller", func() {
 				g.Expect(gang.Spec).To(Equal(corev1.PodSpec{
 					NodeName: "node-a",
 					Volumes: []corev1.Volume{{
-						Name: GangConfigVolumeName,
+						Name: healthcache.GangConfigVolumeName,
 						VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 							LocalObjectReference: corev1.LocalObjectReference{Name: "gang-config"},
 						}},

@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/revalidation/requests"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
@@ -39,7 +40,7 @@ type Reconciler struct {
 // NewReconciler returns the Reconciler of the revalidation stage, which decides with the rules of policies.
 func NewReconciler(c client.Client, policies *pipelinepolicy.Policies, validations *requests.Client,
 	nodes client.Reader) *Reconciler {
-	return &Reconciler{client: c, writes: stage.NewLastWrites(cachedIncident), policies: policies,
+	return &Reconciler{client: c, writes: stage.NewLastWrites(cache.RevalidationIncident), policies: policies,
 		validations: validations, nodes: nodes,
 		hasRules: len(pipelinepolicy.Rules(policies, pipelinepolicy.Revalidation)) > 0}
 }

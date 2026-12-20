@@ -64,8 +64,8 @@ var _ = Describe("The reset of a failed GPU", Ordered, func() {
 		incident, err := f.GetIncident(ctx, node)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(incident.Status.Drain).NotTo(BeNil())
-		Expect(incident.Status.Drain.RuleSet).To(Equal(drainRuleSet))
-		Expect(incident.Status.Drain.Devices).To(ConsistOf(framework.DeviceSelector(framework.GPU, gpu)))
+		Expect(incident.Status.Drain).To(HaveField("Plan.Devices",
+			ConsistOf(framework.DeviceSelector(framework.GPU, gpu))))
 	})
 
 	// NVSentinel: gpu_reset_test.go: TestGPUReset: GPUReset CR is created and completes

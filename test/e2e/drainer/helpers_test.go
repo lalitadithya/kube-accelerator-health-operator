@@ -28,9 +28,6 @@ const (
 	drainRuleName = "drain"
 )
 
-// drainRuleSet is the name of drainRule in the status of an Incident.
-var drainRuleSet = v1alpha1.RuleSetName(policyName, drainRuleName)
-
 // policyControllers are the controllers that read the policies of the specs, with the revalidation controller.
 var policyControllers = []string{framework.Quarantine, framework.Drainer, framework.Remediation,
 	framework.Revalidation}

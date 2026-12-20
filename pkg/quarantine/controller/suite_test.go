@@ -11,6 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
@@ -43,7 +44,7 @@ var _ = BeforeSuite(func() {
 	env, err = testenv.Start()
 	Expect(err).NotTo(HaveOccurred())
 
-	informers, err = cache.New(env.Config, withScheme(CacheOptions(nodeClientKeys())))
+	informers, err = cache.New(env.Config, withScheme(healthcache.QuarantineView(nodeClientKeys())))
 	Expect(err).NotTo(HaveOccurred())
 
 	var ctx context.Context

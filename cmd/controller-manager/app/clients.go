@@ -19,6 +19,7 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/config"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/options"
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 )
 
 // ServiceAccountName returns the name of the ServiceAccount of the controller name.
@@ -107,7 +108,7 @@ type controllerManager struct {
 // newControllerManager returns mgr as the controller of clients sees it.
 func newControllerManager(mgr ctrl.Manager, clients *controllerClients, view cache.Options, fieldManager string,
 	logger logr.Logger, concurrentReconciles int) (*controllerManager, error) {
-	viewCache := newViewCache(mgr.GetCache(), view)
+	viewCache := healthcache.NewView(mgr.GetCache(), view)
 
 	c, err := client.New(clients.config, client.Options{HTTPClient: clients.httpClient, Scheme: mgr.GetScheme(),
 		Mapper: mgr.GetRESTMapper(), Cache: &client.CacheOptions{Reader: viewCache}})

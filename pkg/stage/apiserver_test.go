@@ -66,7 +66,7 @@ var _ = Describe("The records of the stages with the Incidents of the apiserver"
 
 			record(ctx, apiserverClient, writes, incident, &v1alpha1.QuarantineStatus{Cordoned: true})
 			_, err := Record(ctx, apiserverClient, incident, drainStage,
-				&v1alpha1.IncidentStatus{Drain: &v1alpha1.DrainStatus{RuleSet: "drain/all"}},
+				&v1alpha1.IncidentStatus{Drain: &v1alpha1.DrainStatus{ObservedGeneration: 1}},
 				v1alpha1.StageCondition(incident, v1alpha1.ConditionDrained, metav1.ConditionFalse,
 					v1alpha1.ReasonInProgress, "Draining"))
 			Expect(err).NotTo(HaveOccurred())
@@ -74,7 +74,7 @@ var _ = Describe("The records of the stages with the Incidents of the apiserver"
 			stored := &v1alpha1.Incident{}
 			Eventually(func(g Gomega) {
 				g.Expect(apiserverClient.Get(ctx, client.ObjectKey{Name: created.Name}, stored)).To(Succeed())
-				g.Expect(stored.Status.Drain).To(Equal(&v1alpha1.DrainStatus{RuleSet: "drain/all"}))
+				g.Expect(stored.Status.Drain).To(Equal(&v1alpha1.DrainStatus{ObservedGeneration: 1}))
 			}).Should(Succeed())
 			Expect(stored.Status.Quarantine).To(Equal(&v1alpha1.QuarantineStatus{Cordoned: true}))
 			Expect(meta.FindStatusCondition(stored.Status.Conditions, v1alpha1.ConditionQuarantined)).NotTo(BeNil())

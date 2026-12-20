@@ -207,40 +207,146 @@ spec:
               drain:
                 description: Drain is the drain of the node.
                 properties:
-                  devices:
-                    description: Devices are the devices of a partial drain, or empty
-                      for a drain of the whole node.
-                    items:
-                      description: 'EntitySelector selects an entity: a device, a
-                        node or a node group.'
-                      properties:
-                        kind:
-                          description: 'Kind is the kind of the entity: a device kind
-                            such as GPU, Node, or NodeGroup.'
-                          type: string
-                        match:
-                          description: 'Match identifies the entity: the ID of a device,
-                            the name of a node, or the label of a node group.'
-                          type: string
-                      required:
-                      - kind
-                      type: object
-                    maxItems: 64
-                    type: array
-                    x-kubernetes-list-type: atomic
                   observedGeneration:
                     description: ObservedGeneration is the generation of the Incident
-                      when the stage decided the drain.
+                      of the plan and of the condition Drained.
                     format: int64
                     type: integer
-                  ruleSet:
-                    description: RuleSet is the rule whose drain section decided the
-                      drain, such as gpu-nodes/default.
-                    type: string
-                  startTime:
-                    description: StartTime is the time when the drain started.
-                    format: date-time
-                    type: string
+                  plan:
+                    description: Plan is the drain plan of the generation, or empty
+                      when no failure is True after an older plan.
+                    properties:
+                      devices:
+                        description: Devices are the devices of a partial drain, or
+                          empty for a drain of the whole node.
+                        items:
+                          description: 'EntitySelector selects an entity: a device,
+                            a node or a node group.'
+                          properties:
+                            kind:
+                              description: 'Kind is the kind of the entity: a device
+                                kind such as GPU, Node, or NodeGroup.'
+                              type: string
+                            match:
+                              description: 'Match identifies the entity: the ID of
+                                a device, the name of a node, or the label of a node
+                                group.'
+                              type: string
+                          required:
+                          - kind
+                          type: object
+                        maxItems: 64
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      policies:
+                        description: Policies are the pod policies of the drain section
+                          of the rule, in order.
+                        items:
+                          description: PodPolicy is how the pods that match all of
+                            its selectors leave the node.
+                          properties:
+                            mode:
+                              description: Mode is how the pods leave the node.
+                              enum:
+                              - Evict
+                              - EvictionRequest
+                              - WaitForCompletion
+                              - DeleteAfterTimeout
+                              - External
+                              - Skip
+                              type: string
+                            namespaces:
+                              description: Namespaces are glob patterns of the namespaces
+                                of the pods, such as `training-*`.
+                              items:
+                                maxLength: 63
+                                minLength: 1
+                                type: string
+                              maxItems: 32
+                              type: array
+                              x-kubernetes-list-type: set
+                            onlyPodRequestingDevices:
+                              description: OnlyPodRequestingDevices is true when a
+                                full drain moves only the pods of the policy that
+                                use an accelerator.
+                              type: boolean
+                            ownerKinds:
+                              description: OwnerKinds are the kinds of the controller
+                                of the pod in its owner reference, such as StatefulSet
+                                or Job.
+                              items:
+                                maxLength: 63
+                                minLength: 1
+                                type: string
+                              maxItems: 16
+                              type: array
+                              x-kubernetes-list-type: set
+                            podSelector:
+                              description: PodSelector selects the pods by their labels.
+                              properties:
+                                matchExpressions:
+                                  description: matchExpressions is a list of label
+                                    selector requirements. The requirements are ANDed.
+                                  items:
+                                    description: |-
+                                      A label selector requirement is a selector that contains values, a key, and an operator that
+                                      relates the key and values.
+                                    properties:
+                                      key:
+                                        description: key is the label key that the
+                                          selector applies to.
+                                        type: string
+                                      operator:
+                                        description: |-
+                                          operator represents a key's relationship to a set of values.
+                                          Valid operators are In, NotIn, Exists and DoesNotExist.
+                                        type: string
+                                      values:
+                                        description: |-
+                                          values is an array of string values. If the operator is In or NotIn,
+                                          the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                          the values array must be empty. This array is replaced during a strategic
+                                          merge patch.
+                                        items:
+                                          type: string
+                                        type: array
+                                        x-kubernetes-list-type: atomic
+                                    required:
+                                    - key
+                                    - operator
+                                    type: object
+                                  type: array
+                                  x-kubernetes-list-type: atomic
+                                matchLabels:
+                                  additionalProperties:
+                                    type: string
+                                  description: |-
+                                    matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                                    map is equivalent to an element of matchExpressions, whose key field is "key", the
+                                    operator is "In", and the values array contains only "value". The requirements are ANDed.
+                                  type: object
+                              type: object
+                              x-kubernetes-map-type: atomic
+                            timeout:
+                              description: Timeout is the time from the start of the
+                                drain until DeleteAfterTimeout deletes the pods that
+                                are left.
+                              type: string
+                              x-kubernetes-validations:
+                              - message: must be at least 1m
+                                rule: duration(self) >= duration('1m')
+                          required:
+                          - mode
+                          type: object
+                          x-kubernetes-validations:
+                          - message: set timeout with the mode DeleteAfterTimeout,
+                              and only with it
+                            rule: 'self.mode == ''DeleteAfterTimeout'' ? has(self.timeout)
+                              : !has(self.timeout)'
+                        maxItems: 32
+                        type: array
+                        x-kubernetes-list-type: atomic
+                    type: object
                 type: object
               quarantine:
                 description: Quarantine is what the quarantine stage applied to the

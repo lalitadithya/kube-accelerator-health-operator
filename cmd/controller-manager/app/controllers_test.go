@@ -91,7 +91,7 @@ func createAll(ctx context.Context, objects ...client.Object) {
 	}
 }
 
-// managerKubeconfig returns the kubeconfig file of a user with the rights of the manager of the TTL controller.
+// managerKubeconfig returns the kubeconfig file of a user with the rights of the manager: its cache and its policies.
 func managerKubeconfig(ctx context.Context, user, serviceAccount string) string {
 	GinkgoHelper()
 
@@ -107,9 +107,11 @@ func managerKubeconfig(ctx context.Context, user, serviceAccount string) string 
 	subjects := []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: user}}
 	createAll(ctx,
 		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: user}, Rules: []rbacv1.PolicyRule{
-			{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"incidents"},
+			{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"incidents", "validationrequests"},
 				Verbs: []string{"list", "watch"}},
-			{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{"list", "watch"}},
+			{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"pipelinepolicies"},
+				Verbs: []string{"list"}},
+			{APIGroups: []string{""}, Resources: []string{"nodes", "pods"}, Verbs: []string{"list", "watch"}},
 		}},
 		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: user},
 			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: user}, Subjects: subjects},

@@ -10,6 +10,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 )
 
 // Name is the name of the controller in the logs and the metrics.
@@ -46,7 +48,7 @@ func podIPChangedPredicate() predicate.Predicate {
 				return false
 			}
 
-			return hasGangConfigVolume(pod) && pod.Status.PodIP != ""
+			return cache.HasGangConfigVolume(pod) && pod.Status.PodIP != ""
 		},
 		UpdateFunc: func(e event.UpdateEvent) bool {
 			oldPod, ok := e.ObjectOld.(*corev1.Pod)
@@ -59,7 +61,7 @@ func podIPChangedPredicate() predicate.Predicate {
 				return false
 			}
 
-			return hasGangConfigVolume(newPod) &&
+			return cache.HasGangConfigVolume(newPod) &&
 				oldPod.Status.PodIP != newPod.Status.PodIP &&
 				newPod.Status.PodIP != ""
 		},
@@ -70,18 +72,6 @@ func podIPChangedPredicate() predicate.Predicate {
 			return false
 		},
 	}
-}
-
-// hasGangConfigVolume reports whether the webhook added the gang volume to the pod.
-// NVSentinel: preflight/pkg/controller/gang_controller.go: hasGangConfigVolume
-func hasGangConfigVolume(pod *corev1.Pod) bool {
-	for _, vol := range pod.Spec.Volumes {
-		if vol.Name == GangConfigVolumeName {
-			return true
-		}
-	}
-
-	return false
 }
 
 // Reconcile reads one gang pod. It registers no peer yet.

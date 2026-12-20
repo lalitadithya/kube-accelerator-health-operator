@@ -9,10 +9,12 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodequarantine"
 )
@@ -26,7 +28,7 @@ func newNodeClient(nodeInformers client.Reader) *nodeClient {
 func frozenNodeClientInformers(ctx context.Context) cache.Cache {
 	GinkgoHelper()
 
-	return frozenCache(ctx, CacheOptions(nodeClientKeys()))
+	return frozenCache(ctx, healthcache.QuarantineView(nodeClientKeys()))
 }
 
 // applyQuarantine applies the quarantine q to the Node with the Node client of the stage.
@@ -364,7 +366,7 @@ var _ = Describe("The Node client of the stage", func() {
 				want.Status = corev1.NodeStatus{}
 				want.ManagedFields = nil
 
-				transformed, err := NodeTransform(keys)(node)
+				transformed, err := nodeTransform(keys)(node)
 
 				Expect(err).NotTo(HaveOccurred())
 				Expect(transformed).To(Equal(want))
@@ -390,7 +392,7 @@ var _ = Describe("The Node client of the stage", func() {
 			want.ManagedFields = nil
 			want.Status = corev1.NodeStatus{}
 
-			transformed, err := NodeTransform(keys)(node)
+			transformed, err := nodeTransform(keys)(node)
 
 			Expect(err).NotTo(HaveOccurred())
 			Expect(transformed).To(Equal(want), "a Node rule keeps the other metadata, such as the owner references")
@@ -400,7 +402,7 @@ var _ = Describe("The Node client of the stage", func() {
 			keys := nodecache.NewPruningKeys()
 			keys.AddLabel(faultLabelKey)
 
-			transformed, err := NodeTransform(keys)(fullNode())
+			transformed, err := nodeTransform(keys)(fullNode())
 
 			Expect(err).NotTo(HaveOccurred())
 			Expect(transformed).To(Equal(&corev1.Node{
@@ -411,7 +413,7 @@ var _ = Describe("The Node client of the stage", func() {
 
 		// NVSentinel: fault-quarantine/pkg/nodecache/nodecache_test.go: TestTransform_NilMaps_StayNil
 		It("keeps the missing labels and annotations of a Node missing", func() {
-			transformed, err := NodeTransform(nodecache.NewPruningKeys())(
+			transformed, err := nodeTransform(nodecache.NewPruningKeys())(
 				&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "no-maps"}})
 
 			Expect(err).NotTo(HaveOccurred())
@@ -421,12 +423,23 @@ var _ = Describe("The Node client of the stage", func() {
 
 		// NVSentinel: fault-quarantine/pkg/nodecache/nodecache_test.go: TestTransform_NonNodeObject_ReturnsError
 		It("rejects an object that is not a Node", func() {
-			_, err := NodeTransform(nodecache.NewPruningKeys())(&corev1.Pod{})
+			_, err := nodeTransform(nodecache.NewPruningKeys())(&corev1.Pod{})
 
 			Expect(err).To(HaveOccurred())
 		})
 	})
 })
+
+// nodeTransform returns the Node transform of the view of the stage for keys.
+func nodeTransform(keys nodecache.Keys) toolscache.TransformFunc {
+	for obj, byObject := range healthcache.QuarantineView(keys).ByObject {
+		if _, ok := obj.(*corev1.Node); ok {
+			return byObject.Transform
+		}
+	}
+
+	return nil
+}
 
 // fullNode returns a Node with metadata, a spec and a status.
 func fullNode() *corev1.Node {

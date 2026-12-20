@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/breaker"
 )
@@ -487,7 +488,8 @@ var _ = Describe("The circuit breakers", func() {
 			policies, err := pipelinepolicy.Load(ctx, env.Client)
 			Expect(err).NotTo(HaveOccurred())
 
-			stopped, err := cache.New(env.Config, withScheme(CacheOptions(NodeKeys(policies))))
+			stopped, err := cache.New(env.Config,
+				withScheme(healthcache.QuarantineView(healthcache.QuarantineNodeKeys(policies))))
 			Expect(err).NotTo(HaveOccurred())
 
 			return startStageWith(ctx, nil, stopped)

@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 )
 
 // memoryTaint is the taint of memoryRule.
@@ -586,7 +587,7 @@ var _ = Describe("The deletion of an Incident", func() {
 
 		deleteIncident(ctx, name)
 		s.syncInformers(ctx)
-		incident, node := cachedIncident(getIncident(ctx, name)), getNode(ctx, name)
+		incident, node := healthcache.QuarantineIncident(getIncident(ctx, name)), getNode(ctx, name)
 
 		proceed, finalizer, err := s.checkPreconditions(ctx, incident)
 		Expect(err).NotTo(HaveOccurred())

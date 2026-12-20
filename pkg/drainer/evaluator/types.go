@@ -3,20 +3,26 @@ package evaluator
 import (
 	"time"
 
+	"k8s.io/client-go/kubernetes"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/informers"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/podutil"
 )
 
 // NodeDrainEvaluator decides the drain of a node, and gives the next step of a drain that runs.
 // NVSentinel: node-drainer/pkg/evaluator/types.go: NodeDrainEvaluator
 type NodeDrainEvaluator struct {
-	// informers reads the pods of the node.
-	informers *informers.Informers
+	// reader reads the pods of the node and their ResourceClaims from the cache.
+	reader client.Reader
+	// clientset force-deletes the pods of the mode Evict that stay too long.
+	clientset kubernetes.Interface
+	// kinds are the device kinds of the pod device mapper, which a partial drain reads.
+	kinds devices.Kinds
 	// policies are the PipelinePolicies that decide a drain.
 	policies *pipelinepolicy.Policies
-	// sections are the drain sections of the policies, with their compiled pod policies.
-	sections *Sections
 }
 
 // DrainAction is the next step of a drain.
@@ -50,7 +56,7 @@ type DrainActionResult struct {
 	// WaitDelay is the delay of ActionWait in node-drainer, which the drain stage does not use.
 	WaitDelay time.Duration
 	// PodFilter selects the pods of the mode of the step.
-	PodFilter informers.PodFilter
+	PodFilter podutil.PodFilter
 	// Devices are the devices of a partial drain, the PartialDrainEntity of NVSentinel, or nil for the whole node.
 	Devices []v1alpha1.EntitySelector
 	// NextDeadline is the first time when a pod of the drain crosses a time limit, or zero for none.
@@ -77,13 +83,4 @@ func (a DrainAction) String() string {
 	}
 
 	return "Unknown"
-}
-
-// Decision is the drain decision of a node: the rule that decides it, and whether the drain stops.
-// NVSentinel: data-models/protobufs/health_event.proto: DrainDecision
-type Decision struct {
-	// RuleSet is the rule that decides, or empty when no rule with a drain section matches.
-	RuleSet string
-	// Stopped is true when the drain does not run.
-	Stopped bool
 }

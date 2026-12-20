@@ -18,7 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/gang"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
@@ -138,7 +138,7 @@ var _ = Describe("The preflight checks", Ordered, func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(pod.Spec.InitContainers).To(ContainElements(HaveField("Name", preflightChecks[0]),
 				HaveField("Name", preflightChecks[1])), "the init containers of the pod %s", name)
-			Expect(pod.Spec.Volumes).To(ContainElement(HaveField("Name", gang.GangConfigVolumeName)),
+			Expect(pod.Spec.Volumes).To(ContainElement(HaveField("Name", cache.GangConfigVolumeName)),
 				"the volumes of the pod %s", name)
 		}
 	})
@@ -203,7 +203,7 @@ func gangConfigMap(ctx context.Context, namespace, pod string) *corev1.ConfigMap
 	Expect(err).NotTo(HaveOccurred())
 
 	for _, volume := range p.Spec.Volumes {
-		if volume.Name == gang.GangConfigVolumeName && volume.ConfigMap != nil {
+		if volume.Name == cache.GangConfigVolumeName && volume.ConfigMap != nil {
 			return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: volume.ConfigMap.Name}}
 		}
 	}

@@ -31,7 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle"
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 )
 
 // maxPasses bounds the passes of a spec that runs a request to its end, as maxReconcileIterations does in NVSentinel.
@@ -929,12 +929,13 @@ func (h *harness) startController(ctx context.Context) {
 	GinkgoHelper()
 
 	options := env.ManagerOptions()
-	options.Cache = lifecycle.CacheOptions()
+	options.Cache = healthcache.LifecycleView()
 
 	mgr, err := ctrl.NewManager(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())
+	Expect(healthcache.Setup(ctx, mgr.GetCache(), nil)).To(Succeed())
 
-	testOptions := lifecycle.TestCacheOptions(h.namespace)
+	testOptions := healthcache.TestObjectOptions(h.namespace)
 	testOptions.HTTPClient = mgr.GetHTTPClient()
 	testOptions.Scheme = env.Scheme
 	testOptions.Mapper = mgr.GetRESTMapper()

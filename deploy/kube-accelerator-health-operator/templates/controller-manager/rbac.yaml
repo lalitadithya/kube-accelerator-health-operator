@@ -1,5 +1,6 @@
 {{- $credentials := .Values.controllerManager.useServiceAccountCredentials }}
-# The rights of the manager: the shared informers, the leader election, and the tokens of the controllers.
+# The rights of the manager: the shared informers, the PipelinePolicies, the leader election, and the tokens of the
+# controllers.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -22,6 +23,12 @@ rules:
     verbs:
       - list
       - watch
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - pipelinepolicies
+    verbs:
+      - list
   - apiGroups:
       - ""
     resources:
@@ -127,7 +134,7 @@ subjects:
     name: controller-manager
     namespace: {{ .Release.Namespace }}
 ---
-# The rights of the quarantine controller: the PipelinePolicies, the Incidents, and the quarantine of the Nodes.
+# The rights of the quarantine controller: the Incidents, and the quarantine of the Nodes.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -144,12 +151,6 @@ rules:
       - list
       - watch
       - patch
-  - apiGroups:
-      - accelerator-health.node.x-k8s.io
-    resources:
-      - pipelinepolicies
-    verbs:
-      - list
   - apiGroups:
       {{- include "kube-accelerator-health-operator.incidentGroups" . | nindent 6 }}
     resources:
@@ -181,7 +182,7 @@ subjects:
     name: {{ ternary "quarantine-controller" "controller-manager" $credentials }}
     namespace: {{ .Release.Namespace }}
 ---
-# The rights of the drainer: the PipelinePolicies, the evictions of Pods, and the Incidents.
+# The rights of the drainer: the evictions of Pods, and the Incidents.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -197,12 +198,6 @@ rules:
       - get
       - list
       - watch
-  - apiGroups:
-      - accelerator-health.node.x-k8s.io
-    resources:
-      - pipelinepolicies
-    verbs:
-      - list
   - apiGroups:
       {{- include "kube-accelerator-health-operator.incidentGroups" . | nindent 6 }}
     resources:
@@ -256,7 +251,7 @@ subjects:
     name: {{ ternary "drainer-controller" "controller-manager" $credentials }}
     namespace: {{ .Release.Namespace }}
 ---
-# The rights of the remediation controller: the PipelinePolicies, the Nodes, the RemediationRequests and the Incidents.
+# The rights of the remediation controller: the Nodes, the RemediationRequests and the Incidents.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -272,12 +267,6 @@ rules:
       - get
       - list
       - watch
-  - apiGroups:
-      - accelerator-health.node.x-k8s.io
-    resources:
-      - pipelinepolicies
-    verbs:
-      - list
   - apiGroups:
       {{- include "kube-accelerator-health-operator.incidentGroups" . | nindent 6 }}
     resources:
@@ -316,7 +305,7 @@ subjects:
     name: {{ ternary "remediation-controller" "controller-manager" $credentials }}
     namespace: {{ .Release.Namespace }}
 ---
-# The rights of the revalidation controller: the PipelinePolicies, the Nodes, the ValidationRequests and the Incidents.
+# The rights of the revalidation controller: the Nodes, the ValidationRequests and the Incidents.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -332,12 +321,6 @@ rules:
       - get
       - list
       - watch
-  - apiGroups:
-      - accelerator-health.node.x-k8s.io
-    resources:
-      - pipelinepolicies
-    verbs:
-      - list
   - apiGroups:
       {{- include "kube-accelerator-health-operator.incidentGroups" . | nindent 6 }}
     resources:

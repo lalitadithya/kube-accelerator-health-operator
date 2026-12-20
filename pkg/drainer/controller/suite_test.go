@@ -10,7 +10,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
@@ -40,7 +41,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	env, err = testenv.Start()
 	Expect(err).NotTo(HaveOccurred())
 
-	options := CacheOptions(&evaluator.Sections{})
+	options := healthcache.DrainerView(nodecache.NewPruningKeys(), nil)
 	options.Scheme = env.Scheme
 	incidentCache, err = cache.New(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())

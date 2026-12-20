@@ -24,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
@@ -98,10 +99,6 @@ func NewReconciler(cl client.Client, apiReader client.Reader, testObjects cache.
 // SetupWithManager registers the controller with mgr, and watches the kinds of the test resources in Namespace.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.SetupWithManager
 func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) error {
-	if err := stage.IndexValidationRequestsByNode(ctx, mgr.GetFieldIndexer()); err != nil {
-		return err
-	}
-
 	controllerManager := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		For(&v1alpha1.ValidationRequest{}).
@@ -128,7 +125,8 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) err
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.nodeToValidationRequest
 func (r *Reconciler) nodeToValidationRequest(ctx context.Context, obj client.Object) []reconcile.Request {
 	list := &v1alpha1.ValidationRequestList{}
-	if err := r.List(ctx, list, client.MatchingFields{stage.ValidationRequestNodeField: obj.GetName()}); err != nil {
+	if err := r.List(ctx, list,
+		client.MatchingFields{healthcache.ValidationRequestNodeField: obj.GetName()}); err != nil {
 		klog.FromContext(ctx).Error(err, "Failed to list the ValidationRequests of a node", "node", obj.GetName())
 
 		return nil
@@ -158,7 +156,7 @@ func (r *Reconciler) waitingRequests(ctx context.Context, obj client.Object) []r
 
 	for _, node := range changed.TargetNodeNames() {
 		list := &v1alpha1.ValidationRequestList{}
-		if err := r.List(ctx, list, client.MatchingFields{stage.ValidationRequestNodeField: node}); err != nil {
+		if err := r.List(ctx, list, client.MatchingFields{healthcache.ValidationRequestNodeField: node}); err != nil {
 			klog.FromContext(ctx).Error(err, "Failed to list the ValidationRequests of a node", "node", node)
 
 			continue

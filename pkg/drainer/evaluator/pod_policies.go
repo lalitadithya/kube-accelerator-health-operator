@@ -3,9 +3,9 @@ package evaluator
 // NVSentinel: node-drainer/pkg/config/pod_policies.go
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -42,15 +42,12 @@ type compiledPodDrainPolicy struct {
 type PodPolicyMatcher struct {
 	// policies are the compiled pod policies, in their order.
 	policies []compiledPodDrainPolicy
-	// labelKeys are the pod labels that the selectors read.
-	labelKeys []string
 }
 
-// CompilePodDrainPolicies validates the pod policies and parses their selectors once, at startup.
+// CompilePodDrainPolicies validates the pod policies and parses their selectors: at startup, and for a plan in a pass.
 // NVSentinel: node-drainer/pkg/config/pod_policies.go: CompilePodDrainPolicies
 func CompilePodDrainPolicies(policies []v1alpha1.PodPolicy) (*PodPolicyMatcher, error) {
 	matcher := &PodPolicyMatcher{}
-	keys := make(map[string]bool)
 
 	for index, policy := range policies {
 		compiled, err := compilePodDrainPolicy(policy)
@@ -58,28 +55,19 @@ func CompilePodDrainPolicies(policies []v1alpha1.PodPolicy) (*PodPolicyMatcher, 
 			return nil, fmt.Errorf("podPolicies[%d]: %w", index, err)
 		}
 
-		selector := compiled.selector
-
-		requirements, _ := selector.Requirements()
-		for _, requirement := range requirements {
-			keys[requirement.Key()] = true
-		}
-
 		matcher.policies = append(matcher.policies, compiled)
 	}
-
-	for key := range keys {
-		matcher.labelKeys = append(matcher.labelKeys, key)
-	}
-
-	sort.Strings(matcher.labelKeys)
 
 	return matcher, nil
 }
 
-// compilePodDrainPolicy validates the pod policy, and parses its selector: no selector selects every pod.
+// compilePodDrainPolicy validates the pod policy, refuses onlyPodRequestingDevices, and parses its selector.
 // NVSentinel: node-drainer/pkg/config/pod_policies.go: compilePodDrainPolicy
 func compilePodDrainPolicy(policy v1alpha1.PodPolicy) (compiledPodDrainPolicy, error) {
+	if policy.OnlyPodRequestingDevices {
+		return compiledPodDrainPolicy{}, errors.New("onlyPodRequestingDevices is not supported yet")
+	}
+
 	mode, err := compileMode(policy)
 	if err != nil {
 		return compiledPodDrainPolicy{}, err
@@ -165,12 +153,6 @@ func compileOwnerKinds(kinds []string) (map[string]bool, error) {
 	}
 
 	return ownerKinds, nil
-}
-
-// LabelKeys returns the pod labels that the selectors read. The pod cache keeps only these labels.
-// NVSentinel: node-drainer/pkg/config/pod_policies.go: PodPolicyMatcher.LabelKeys
-func (m *PodPolicyMatcher) LabelKeys() []string {
-	return append([]string(nil), m.labelKeys...)
 }
 
 // Match returns the mode of the first pod policy that selects the pod, and false for no policy or the mode Skip.
