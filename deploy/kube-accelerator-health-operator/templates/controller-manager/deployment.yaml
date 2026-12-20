@@ -63,9 +63,7 @@ spec:
             - --remediation-qps={{ .remediation.qps }}
             - --remediation-burst={{ .remediation.burst | int }}
             - --remediation-concurrent-reconciles={{ .remediation.concurrentReconciles | int }}
-            - --revalidation-qps={{ .revalidation.qps }}
-            - --revalidation-burst={{ .revalidation.burst | int }}
-            - --revalidation-concurrent-reconciles={{ .revalidation.concurrentReconciles | int }}
+            - --remediation-cool-down={{ .remediation.coolDown }}
             - --lifecycle-qps={{ .lifecycle.qps }}
             - --lifecycle-burst={{ .lifecycle.burst | int }}
             - --test-namespace={{ $.Release.Namespace }}

@@ -73,10 +73,27 @@ spec:
                   that fails a test as an incident.
                 type: boolean
               targets:
-                description: Targets are the nodes and the node groups to test.
+                description: Targets are the nodes, the devices of nodes and the node
+                  groups to test.
                 items:
-                  description: ValidationTarget is a node or a node group to test.
+                  description: ValidationTarget is a node, a device of a node, or
+                    a node group to test.
                   properties:
+                    device:
+                      description: Device selects one device of the node of name,
+                        such as a GPU, to test in place of the whole node.
+                      properties:
+                        kind:
+                          description: 'Kind is the kind of the entity: a device kind
+                            such as GPU, Node, or NodeGroup.'
+                          type: string
+                        match:
+                          description: 'Match identifies the entity: the ID of a device,
+                            the name of a node, or the label of a node group.'
+                          type: string
+                      required:
+                      - kind
+                      type: object
                     name:
                       description: Name is the name of a node.
                       maxLength: 253
@@ -102,6 +119,8 @@ spec:
                     rule: has(self.name) != has(self.selector)
                   - message: the selector must select a NodeGroup
                     rule: '!has(self.selector) || self.selector.kind == ''NodeGroup'''
+                  - message: a device needs its node name
+                    rule: '!has(self.device) || has(self.name)'
                 maxItems: 1000
                 minItems: 1
                 type: array

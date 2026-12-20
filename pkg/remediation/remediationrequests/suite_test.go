@@ -1,4 +1,4 @@
-package evaluator
+package remediationrequests
 
 import (
 	"testing"
@@ -10,10 +10,10 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
-// TestEvaluator runs the specs of the remediation evaluator.
-func TestEvaluator(t *testing.T) {
+// TestRequests runs the specs of the RemediationRequests of the remediation stage.
+func TestRequests(t *testing.T) {
 	RegisterFailHandler(Fail)
-	RunSpecs(t, "Remediation Evaluator Suite")
+	RunSpecs(t, "Remediation Requests Suite")
 }
 
 // env is the API server of the suite.

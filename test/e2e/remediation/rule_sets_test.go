@@ -21,9 +21,9 @@ var _ = Describe("A rule that stops the remediation", Ordered, func() {
 
 	BeforeAll(func(ctx SpecContext) {
 		DeferCleanup(func(ctx context.Context) {
-			Expect(f.RestartControllers(ctx, framework.Remediation, framework.Revalidation)).To(Succeed())
+			Expect(f.RestartControllers(ctx, framework.Remediation)).To(Succeed())
 		})
-		f.UsePolicies(ctx, []string{framework.Remediation, framework.Revalidation}, stopPolicy())
+		f.UsePolicies(ctx, []string{framework.Remediation}, stopPolicy())
 
 		node = f.SelectNode(ctx, framework.KWOK)
 		Expect(f.SetNodeLabels(ctx, node, map[string]string{stopLabel: "true"})).To(Succeed())
@@ -38,8 +38,8 @@ var _ = Describe("A rule that stops the remediation", Ordered, func() {
 
 			consistentlyRemediationRequests(ctx, node)
 
-			err := f.Client.Get(ctx, types.NamespacedName{Name: framework.RemediationRequestName(node, 1)},
-				&v1alpha1.RemediationRequest{})
+			err := f.Client.Get(ctx, types.NamespacedName{Name: framework.RemediationRequestName(node,
+				framework.NodeSelector(node), framework.DefaultAction)}, &v1alpha1.RemediationRequest{})
 			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "a stopped remediation must not create a RemediationRequest")
 
 			incident, err := f.GetIncident(ctx, node)

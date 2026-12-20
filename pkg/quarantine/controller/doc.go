@@ -9,9 +9,8 @@
 //
 // apply compares the plan with the cached Node, and patches the difference. Quarantine adds the parts that the Node
 // lacks, also as a repair. The circuit breakers stop a new quarantine that changes the Node, and count it after the
-// change. Unquarantine changes nothing while Revalidated or Remediated exists, until Revalidated is Succeeded at the
-// generation. Then it removes the parts from the Node, once. An error fails the pass with no write. One write at the
-// end records the plan, the condition and the generation.
+// change. Unquarantine holds a quarantined Node while the newest Remediated is InProgress or Failed: the write keeps
+// the stored plan and its generation. Else it removes the parts once. An error fails the pass with no write.
 //
 // A change of a Node queues its Incident.
 package controller

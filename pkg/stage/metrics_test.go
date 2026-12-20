@@ -28,8 +28,8 @@ func sampleCount(observer prometheus.Observer) uint64 {
 // The specs read the metrics before and after their records: the specs of the suite share the metrics.
 var _ = Describe("The metrics of the records of the stages", func() {
 	// BUG: plan → apply (Brief 45)
-	PIt("count the transitions of a condition, with the start delay at the start of a stage, the duration at its "+
-		"end, and the rule set of a new decision", func(ctx context.Context) {
+	PIt("count the transitions of a condition, with the start delay at the start of a stage, and the duration at its "+
+		"end", func(ctx context.Context) {
 		name := "metrics-" + utilrand.String(6)
 		incident := createIncident(ctx, name)
 
@@ -40,9 +40,7 @@ var _ = Describe("The metrics of the records of the stages", func() {
 			v1alpha1.ReasonSucceeded)
 		drainSucceeded := stageTransitions.WithLabelValues(drainStage, v1alpha1.ConditionDrained, "True",
 			v1alpha1.ReasonSucceeded)
-		ruleSet := ruleSetMatches.WithLabelValues(drainStage, "policy/drain")
-		before := []float64{testutil.ToFloat64(quarantinedTrue), testutil.ToFloat64(drainSucceeded),
-			testutil.ToFloat64(ruleSet)}
+		before := []float64{testutil.ToFloat64(quarantinedTrue), testutil.ToFloat64(drainSucceeded)}
 		quarantineDelays := sampleCount(stageStartDelay.WithLabelValues(quarantineStage))
 		drainDurations := sampleCount(stageDuration.WithLabelValues(drainStage, v1alpha1.ReasonSucceeded))
 
@@ -66,8 +64,8 @@ var _ = Describe("The metrics of the records of the stages", func() {
 				v1alpha1.ReasonSucceeded, "Drained"))
 		Expect(err).NotTo(HaveOccurred())
 
-		Expect([]float64{testutil.ToFloat64(quarantinedTrue), testutil.ToFloat64(drainSucceeded),
-			testutil.ToFloat64(ruleSet)}).To(Equal([]float64{before[0] + 1, before[1] + 1, before[2] + 1}))
+		Expect([]float64{testutil.ToFloat64(quarantinedTrue), testutil.ToFloat64(drainSucceeded)}).To(
+			Equal([]float64{before[0] + 1, before[1] + 1}))
 		Expect(sampleCount(stageStartDelay.WithLabelValues(quarantineStage))).To(Equal(quarantineDelays + 1))
 		Expect(sampleCount(stageDuration.WithLabelValues(drainStage, v1alpha1.ReasonSucceeded))).
 			To(Equal(drainDurations + 1))

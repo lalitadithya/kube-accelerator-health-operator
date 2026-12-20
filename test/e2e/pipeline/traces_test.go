@@ -70,7 +70,7 @@ var _ = Describe("The trace of a failure of a node", Ordered, func() {
 		f.UsePolicies(ctx, framework.Controllers, defaultPolicies()...)
 
 		node = f.SelectNode(ctx, framework.KWOK)
-		request = framework.RemediationRequestName(node, 1)
+		request = framework.RemediationRequestName(node, framework.DeviceSelector(framework.GPU, gpu0), reboot)
 		namespace = f.CreateNamespace(ctx, immediatePrefix, nil)
 	})
 

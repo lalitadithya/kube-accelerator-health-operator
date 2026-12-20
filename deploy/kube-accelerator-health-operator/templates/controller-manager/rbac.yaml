@@ -249,7 +249,8 @@ subjects:
     name: {{ ternary "drainer-controller" "controller-manager" $credentials }}
     namespace: {{ .Release.Namespace }}
 ---
-# The rights of the remediation controller: the Nodes, the RemediationRequests and the Incidents.
+# The rights of the remediation controller: the Nodes, the RemediationRequests, the ValidationRequests and the
+# Incidents.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -275,6 +276,7 @@ rules:
       - accelerator-health.node.x-k8s.io
     resources:
       - remediationrequests
+      - validationrequests
     verbs:
       - get
       - list
@@ -301,60 +303,6 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: {{ ternary "remediation-controller" "controller-manager" $credentials }}
-    namespace: {{ .Release.Namespace }}
----
-# The rights of the revalidation controller: the Nodes, the ValidationRequests and the Incidents.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: {{ .Release.Namespace }}-revalidation-controller
-  labels:
-    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
-rules:
-  - apiGroups:
-      {{- include "kube-accelerator-health-operator.incidentGroups" . | nindent 6 }}
-    resources:
-      - incidents
-    verbs:
-      - get
-      - list
-      - watch
-  - apiGroups:
-      {{- include "kube-accelerator-health-operator.incidentGroups" . | nindent 6 }}
-    resources:
-      - incidents/status
-    verbs:
-      - patch
-  - apiGroups:
-      - accelerator-health.node.x-k8s.io
-    resources:
-      - validationrequests
-    verbs:
-      - get
-      - list
-      - watch
-      - create
-      - patch
-  - apiGroups:
-      - ""
-    resources:
-      - nodes
-    verbs:
-      - get
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: {{ .Release.Namespace }}-revalidation-controller
-  labels:
-    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: {{ .Release.Namespace }}-revalidation-controller
-subjects:
-  - kind: ServiceAccount
-    name: {{ ternary "revalidation-controller" "controller-manager" $credentials }}
     namespace: {{ .Release.Namespace }}
 ---
 # The rights of the lifecycle controller: the ValidationTests, the ValidationRequests, the Nodes and the Pods.

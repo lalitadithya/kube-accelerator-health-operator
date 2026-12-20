@@ -21,21 +21,14 @@ import (
 // policyName is the name of each policy of the suite.
 const policyName = "e2e-remediation"
 
-// The rule sets of the policy of the suite, as policy/rule, which the status of an Incident names for each stage.
-var (
-	// remediationRuleSet is the rule set of the remediation, as the fault-remediation that Tilt deploys.
-	remediationRuleSet = v1alpha1.RuleSetName(policyName, "default")
-)
-
 // workloadPrefix starts the namespaces of the workloads, whose pods are the only pods that the drain rule evicts.
 const workloadPrefix = "e2e-remediation-"
 
 // basicMatchTaint is the taint of the quarantine, as the taint of `basic-matching-configmap.yaml` of NVSentinel.
 var basicMatchTaint = corev1.Taint{Key: "AggregatedNodeHealth", Value: "False", Effect: corev1.TaintEffectNoSchedule}
 
-// pipelineControllers are the controllers that read the policies of the suite, with the revalidation controller.
-var pipelineControllers = []string{framework.Quarantine, framework.Drainer, framework.Remediation,
-	framework.Revalidation}
+// pipelineControllers are the controllers that read the policies of the suite.
+var pipelineControllers = []string{framework.Quarantine, framework.Drainer, framework.Remediation}
 
 // pipelinePolicies returns the policy of the suite, with one rule for each stage.
 func pipelinePolicies() []client.Object {
@@ -62,13 +55,9 @@ func pipelinePolicies() []client.Object {
 				}}},
 			},
 			{
-				Name:        "default",
-				Match:       v1alpha1.Match{All: []v1alpha1.Rule{failed}},
-				Remediation: &v1alpha1.RemediationSection{Enabled: true},
-			},
-			{
-				Name:         "release",
+				Name:         "default",
 				Match:        v1alpha1.Match{All: []v1alpha1.Rule{failed}},
+				Remediation:  &v1alpha1.RemediationSection{Enabled: true},
 				Revalidation: &v1alpha1.RevalidationSection{Enabled: true},
 			},
 		}},
@@ -128,7 +117,7 @@ func waitForRelease(ctx context.Context, node string, states *framework.StateRec
 	return released
 }
 
-// expectRemediation checks that the remediation section of the node is want, apart from the time and the generation.
+// expectRemediation checks that the remediation section of the node is want, apart from the generation.
 func expectRemediation(ctx context.Context, node string, want v1alpha1.RemediationStatus) {
 	GinkgoHelper()
 
@@ -141,7 +130,7 @@ func expectRemediation(ctx context.Context, node string, want v1alpha1.Remediati
 	Expect(got.ObservedGeneration).To(BeNumerically("<=", incident.Generation),
 		"the decision records a generation that the Incident does not have")
 
-	got.StartTime, got.ObservedGeneration = nil, 0
+	got.ObservedGeneration = 0
 	Expect(*got).To(Equal(want))
 }
 

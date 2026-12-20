@@ -23,18 +23,18 @@ func memoryRule() v1alpha1.PipelineRule {
 		v1alpha1.QuarantineSection{Cordon: &v1alpha1.Cordon{}, Taint: memoryTaint.DeepCopy()}), 10)
 }
 
-// startValidation creates the ValidationRequest of the tests for the node, and records it, as the revalidation does.
+// startValidation creates the ValidationRequest of the tests for the node, and records it, as the remediation does.
 func (s *quarantineStage) startValidation(ctx context.Context, name string, tests ...string) string {
 	GinkgoHelper()
 
 	request := uniqueName(name + "-validation")
 	createValidationRequest(ctx, request, []string{name}, tests...)
-	s.recordRevalidation(ctx, name, v1alpha1.ReasonInProgress, request, tests...)
+	s.recordRemediated(ctx, name, v1alpha1.ReasonInProgress)
 
 	return request
 }
 
-// endValidation sets the phase of the ValidationRequest, and records it, as the lifecycle and revalidation stages do.
+// endValidation sets the phase of the ValidationRequest, and records it, as the lifecycle and remediation stages do.
 func (s *quarantineStage) endValidation(ctx context.Context, name, request string, phase v1alpha1.ValidationPhase,
 	tests ...string) {
 	GinkgoHelper()
@@ -46,7 +46,7 @@ func (s *quarantineStage) endValidation(ctx context.Context, name, request strin
 		reason = v1alpha1.ReasonFailed
 	}
 
-	s.recordRevalidation(ctx, name, reason, request, tests...)
+	s.recordRemediated(ctx, name, reason)
 }
 
 // expectHeld checks that the quarantine holds the node: Quarantined True with message, the cordon and the taints.
@@ -63,7 +63,8 @@ func expectHeld(ctx context.Context, name, message string, taints ...corev1.Tain
 
 var _ = Describe("The release of a node", func() {
 	const (
-		waitsForValidation = "Waiting for revalidation"
+		waitsForValidation = "Waiting for remediation"
+		holdsFailed        = "Holding the node: the remediation failed"
 		quarantinedAgain   = "Quarantined"
 		validated          = "Unquarantined"
 	)
@@ -80,7 +81,7 @@ var _ = Describe("The release of a node", func() {
 			s.settle(ctx, name)
 
 			setFailures(ctx, name, resolvedFailure(failure))
-			s.recordRevalidation(ctx, name, reason, "")
+			s.recordRemediated(ctx, name, reason)
 			s.settle(ctx, name)
 
 			node := getNode(ctx, name)
@@ -92,7 +93,7 @@ var _ = Describe("The release of a node", func() {
 		Entry("a rule that names no test", v1alpha1.ReasonSucceeded, validated),
 	)
 
-	It("waits with the generation of a resolution after the remediation, and releases the node after its validation",
+	It("waits with the generation of its stored plan while the remediation runs, and releases the node after it",
 		func(ctx context.Context) {
 			name := uniqueName("repaired")
 			s := newStage(ctx, pipelinePolicy(uniqueName("gpu"),
@@ -102,7 +103,7 @@ var _ = Describe("The release of a node", func() {
 			createIncident(ctx, name, failure)
 			s.settle(ctx, name)
 			s.recordFullDrain(ctx, name)
-			s.recordRemediation(ctx, name)
+			s.recordRemediated(ctx, name, v1alpha1.ReasonInProgress)
 			held := expectQuarantined(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
 
 			setFailures(ctx, name, resolvedFailure(failure))
@@ -111,18 +112,18 @@ var _ = Describe("The release of a node", func() {
 			expectHeld(ctx, name, waitsForValidation, xidTaint)
 			waiting := getIncident(ctx, name)
 			Expect(meta.FindStatusCondition(waiting.Status.Conditions, v1alpha1.ConditionQuarantined)).To(
-				HaveField("ObservedGeneration", waiting.Generation))
+				HaveField("ObservedGeneration", held.Generation))
+			Expect(waiting.Status.Quarantine).To(Equal(held.Status.Quarantine), "the stored plan stays")
 			Expect(waiting.Generation).To(BeNumerically(">", held.Generation))
 
-			request := s.startValidation(ctx, name, "dcgm-diag-test")
-			s.settle(ctx, name)
-			expectHeld(ctx, name, waitsForValidation, xidTaint)
-
-			s.endValidation(ctx, name, request, v1alpha1.ValidationPhaseSucceeded, "dcgm-diag-test")
+			s.recordRemediated(ctx, name, v1alpha1.ReasonSucceeded)
 			s.settle(ctx, name)
 
 			expectReleased(ctx, name)
-			Expect(quarantinedMessage(getIncident(ctx, name))).To(Equal(validated))
+			released := getIncident(ctx, name)
+			Expect(quarantinedMessage(released)).To(Equal(validated))
+			Expect(meta.FindStatusCondition(released.Status.Conditions, v1alpha1.ConditionQuarantined)).To(
+				HaveField("ObservedGeneration", released.Generation))
 		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestSkippedWhenNoRuleSetMatches
@@ -203,31 +204,6 @@ var _ = Describe("The release of a node", func() {
 				Expect(quarantinedMessage(incident)).To(Equal(validated))
 			})
 
-		// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestCreationFailureKeepsNodeQuarantined
-		It("holds the node until the revalidation stage decides its validation", func(ctx context.Context) {
-			s.recordRemediation(ctx, name)
-			setFailures(ctx, name, resolvedFailure(xid), resolvedFailure(memory))
-			s.settle(ctx, name)
-
-			expectHeld(ctx, name, waitsForValidation, xidTaint)
-		})
-
-		It("holds the node until the condition Revalidated has the generation of the resolved Incident",
-			func(ctx context.Context) {
-				s.recordFullDrain(ctx, name)
-				s.recordRevalidation(ctx, name, v1alpha1.ReasonSucceeded, "")
-				setFailures(ctx, name, resolvedFailure(xid), resolvedFailure(memory))
-				s.settle(ctx, name)
-
-				expectHeld(ctx, name, waitsForValidation, xidTaint)
-
-				s.recordRevalidation(ctx, name, v1alpha1.ReasonSucceeded, "")
-				s.settle(ctx, name)
-
-				Expect(getNode(ctx, name).Spec.Unschedulable).To(BeFalse())
-				expectQuarantined(ctx, name, metav1.ConditionFalse, v1alpha1.ReasonUnquarantined)
-			})
-
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check retains the gate and fails the request when a quarantine starts before release/quarantine during the test fails the attempt
 		It("holds the node again when a failure opens again during its validation", func(ctx context.Context) {
 			request := resolve(ctx, xidTaint)
@@ -264,7 +240,7 @@ var _ = Describe("The release of a node", func() {
 
 				s.endValidation(ctx, name, request, v1alpha1.ValidationPhaseFailed, tests...)
 				s.settle(ctx, name)
-				expectHeld(ctx, name, waitsForValidation, xidTaint)
+				expectHeld(ctx, name, holdsFailed, xidTaint)
 				failed := getIncident(ctx, name)
 
 				updateNode(ctx, name, func(node *corev1.Node) {
@@ -274,7 +250,7 @@ var _ = Describe("The release of a node", func() {
 				s.settle(ctx, name)
 
 				expectNoRecord(ctx, failed)
-				Expect(quarantinedMessage(failed)).To(Equal(waitsForValidation))
+				Expect(quarantinedMessage(failed)).To(Equal(holdsFailed))
 				node := getNode(ctx, name)
 				Expect(node.Spec.Unschedulable).To(BeFalse(), "the wait applies nothing again")
 				Expect(taintsOf(node)).To(BeEmpty())
@@ -307,7 +283,7 @@ var _ = Describe("The release of a node", func() {
 
 				deleteObject(ctx, &v1alpha1.ValidationRequest{ObjectMeta: metav1.ObjectMeta{Name: request}})
 				createValidationRequest(ctx, request, []string{name}, tests...)
-				s.recordRevalidation(ctx, name, v1alpha1.ReasonInProgress, request, tests...)
+				s.recordRemediated(ctx, name, v1alpha1.ReasonInProgress)
 				s.settle(ctx, name)
 				expectHeld(ctx, name, waitsForValidation, xidTaint)
 
@@ -327,7 +303,7 @@ var _ = Describe("The release of a node", func() {
 
 				deleteObject(ctx, &v1alpha1.ValidationRequest{ObjectMeta: metav1.ObjectMeta{Name: request}})
 				createValidationRequest(ctx, request, []string{name}, tests...)
-				s.recordRevalidation(ctx, name, v1alpha1.ReasonInProgress, request, tests...)
+				s.recordRemediated(ctx, name, v1alpha1.ReasonInProgress)
 				s.settle(ctx, name)
 
 				expectHeld(ctx, name, waitsForValidation, xidTaint)
@@ -346,7 +322,7 @@ var _ = Describe("The release of a node", func() {
 
 				setFailures(ctx, name, resolvedFailure(xid), resolvedFailure(memory))
 				createValidationRequest(ctx, request, []string{name}, tests...)
-				s.recordRevalidation(ctx, name, v1alpha1.ReasonInProgress, request, tests...)
+				s.recordRemediated(ctx, name, v1alpha1.ReasonInProgress)
 				s.settle(ctx, name)
 				expectHeld(ctx, name, waitsForValidation, xidTaint)
 
@@ -374,14 +350,14 @@ var _ = Describe("The release of a node", func() {
 		request := uniqueName("shared-validation")
 		createValidationRequest(ctx, request, []string{nodeA, nodeB}, "dcgm-diag-test")
 		for _, name := range []string{nodeA, nodeB} {
-			s.recordRevalidation(ctx, name, v1alpha1.ReasonInProgress, request, "dcgm-diag-test")
+			s.recordRemediated(ctx, name, v1alpha1.ReasonInProgress)
 			s.settle(ctx, name)
 		}
 
 		setFailures(ctx, nodeB, failure)
 		setValidationPhase(ctx, request, v1alpha1.ValidationPhaseSucceeded)
 		for _, name := range []string{nodeA, nodeB} {
-			s.recordRevalidation(ctx, name, v1alpha1.ReasonSucceeded, request, "dcgm-diag-test")
+			s.recordRemediated(ctx, name, v1alpha1.ReasonSucceeded)
 			s.settle(ctx, name)
 		}
 

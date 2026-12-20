@@ -28,12 +28,13 @@ const ValidationRequestNodeField = ".spec.targets.name"
 
 // Options returns the options of the cache of the controller-manager, with the keys that the rules of policies read.
 func Options(policies *pipelinepolicy.Policies) ctrlcache.Options {
-	return options(QuarantineNodeKeys(policies), DrainerNodeKeys(policies), DrainerPodLabelKeys(policies))
+	return options(QuarantineNodeKeys(policies), DrainerNodeKeys(policies), RemediationNodeKeys(policies),
+		DrainerPodLabelKeys(policies))
 }
 
 // options returns the options of the cache: for each kind, the fields that any controller reads.
-func options(quarantineKeys, drainerKeys nodecache.Keys, podLabelKeys []string) ctrlcache.Options {
-	nodes := sharedNodes{quarantineKeys: quarantineKeys, drainerKeys: drainerKeys}
+func options(quarantineKeys, drainerKeys, remediationKeys nodecache.Keys, podLabelKeys []string) ctrlcache.Options {
+	nodes := sharedNodes{quarantineKeys: quarantineKeys, drainerKeys: drainerKeys, remediationKeys: remediationKeys}
 
 	return ctrlcache.Options{
 		DefaultTransform: ctrlcache.TransformStripManagedFields(),
@@ -90,7 +91,6 @@ func sharedIncident(incident *v1alpha1.Incident) *v1alpha1.Incident {
 	kept.Status.Quarantine = incident.Status.Quarantine
 	kept.Status.Drain = incident.Status.Drain
 	kept.Status.Remediation = incident.Status.Remediation
-	kept.Status.Revalidation = incident.Status.Revalidation
 
 	return kept
 }
@@ -101,6 +101,8 @@ type sharedNodes struct {
 	quarantineKeys nodecache.Keys
 	// drainerKeys are the Node fields that the rules of the drainer read.
 	drainerKeys nodecache.Keys
+	// remediationKeys are the Node fields that the rules of the remediation controller read.
+	remediationKeys nodecache.Keys
 }
 
 // node keeps what any controller reads of a Node: identity, creation, spec, rule metadata, rule keys and conditions.
@@ -112,7 +114,7 @@ func (s sharedNodes) node(obj any) (any, error) {
 
 	kept := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: node.Name, UID: node.UID,
 		ResourceVersion: node.ResourceVersion, CreationTimestamp: node.CreationTimestamp}}
-	if s.quarantineKeys.HasNodeRule() || s.drainerKeys.HasNodeRule() {
+	if s.quarantineKeys.HasNodeRule() || s.drainerKeys.HasNodeRule() || s.remediationKeys.HasNodeRule() {
 		kept.ObjectMeta = *node.ObjectMeta.DeepCopy()
 		kept.ManagedFields = nil
 	}
@@ -124,11 +126,12 @@ func (s sharedNodes) node(obj any) (any, error) {
 	return kept, nil
 }
 
-// nodeMaps returns the labels and the annotations of node that the quarantine controller or the drainer reads.
+// nodeMaps returns the labels and the annotations of node that the rules of a controller read.
 func (s sharedNodes) nodeMaps(node *corev1.Node) (map[string]string, map[string]string) {
 	var labels, annotations map[string]string
 
-	for _, kept := range []*corev1.Node{QuarantineNode(node, s.quarantineKeys), drainerNode(node, s.drainerKeys)} {
+	for _, kept := range []*corev1.Node{QuarantineNode(node, s.quarantineKeys), drainerNode(node, s.drainerKeys),
+		drainerNode(node, s.remediationKeys)} {
 		labels = union(labels, kept.Labels)
 		annotations = union(annotations, kept.Annotations)
 	}

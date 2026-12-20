@@ -36,8 +36,6 @@ const (
 	drainStage = "drainer"
 	// remediationStage is the field manager of the remediation stage.
 	remediationStage = "remediation"
-	// revalidationStage is the field manager of the revalidation stage.
-	revalidationStage = "revalidation"
 )
 
 // nameCounter numbers the names of the objects of the specs.
@@ -626,19 +624,8 @@ func (s *quarantineStage) recordFullDrain(ctx context.Context, name string) {
 	Expect(err).NotTo(HaveOccurred())
 }
 
-// recordRemediation records Remediated Succeeded, as the remediation stage does after a repair of the node.
-func (s *quarantineStage) recordRemediation(ctx context.Context, name string) {
-	GinkgoHelper()
-
-	incident := getIncident(ctx, name)
-	_, err := stage.Record(ctx, env.Client, incident, remediationStage, &v1alpha1.IncidentStatus{},
-		v1alpha1.StageCondition(incident, v1alpha1.ConditionRemediated, metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
-			"Recorded by the spec"))
-	Expect(err).NotTo(HaveOccurred())
-}
-
-// recordRevalidation records Revalidated with reason, and the request and tests, as the revalidation stage does.
-func (s *quarantineStage) recordRevalidation(ctx context.Context, name, reason, request string, tests ...string) {
+// recordRemediated records Remediated with reason, as the remediation stage does with its validation.
+func (s *quarantineStage) recordRemediated(ctx context.Context, name, reason string) {
 	GinkgoHelper()
 
 	status := metav1.ConditionFalse
@@ -647,15 +634,8 @@ func (s *quarantineStage) recordRevalidation(ctx context.Context, name, reason, 
 	}
 
 	incident := getIncident(ctx, name)
-
-	var revalidation *v1alpha1.RevalidationStatus
-	if request != "" || len(tests) > 0 {
-		revalidation = &v1alpha1.RevalidationStatus{Request: request, Tests: tests}
-	}
-
-	_, err := stage.Record(ctx, env.Client, incident, revalidationStage,
-		&v1alpha1.IncidentStatus{Revalidation: revalidation},
-		v1alpha1.StageCondition(incident, v1alpha1.ConditionRevalidated, status, reason, "Recorded by the spec"))
+	_, err := stage.Record(ctx, env.Client, incident, remediationStage, &v1alpha1.IncidentStatus{},
+		v1alpha1.StageCondition(incident, v1alpha1.ConditionRemediated, status, reason, "Recorded by the spec"))
 	Expect(err).NotTo(HaveOccurred())
 }
 

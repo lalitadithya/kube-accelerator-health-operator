@@ -54,11 +54,11 @@ The controller-manager runs the controllers in one Deployment, with --controller
 The controllers:
 
 - quarantine: quarantines the nodes of the open Incidents, and lifts the
-  quarantine when an Incident is resolved and the node passed its
-  revalidation, or when the failures ended before their repair.
+  quarantine when an Incident is resolved and its remediation succeeded, or
+  when the failures ended before their repair.
 - drainer: moves the workloads off the quarantined nodes.
-- remediation: remediates the drained nodes with RemediationRequests.
-- revalidation: revalidates the nodes after their failures are resolved.
+- remediation: remediates the drained nodes with RemediationRequests, and
+  validates the entities with ValidationRequests after their failures resolve.
 - lifecycle: runs the tests of the ValidationRequests in the namespace
   {{ .Release.Namespace }}, and reconciles the new Nodes and the pods of the
   gangs. It reads the ValidationTests when it starts.

@@ -506,13 +506,13 @@ spec:
                         tests that the node passes before it returns to service.'
                       properties:
                         enabled:
-                          description: Enabled is true when the stage validates the
-                            node, and false when the rule stops the pipeline at the
-                            validation.
+                          description: Enabled is true when the remediation stage
+                            validates the entities, and false when they pass with
+                            no validation.
                           type: boolean
                         tests:
-                          description: Tests are the ValidationTests that the node
-                            passes before it returns to service.
+                          description: Tests are the ValidationTests that each remediated
+                            entity passes before the node returns to service.
                           items:
                             description: ValidationTestReference names a ValidationTest.
                             properties:

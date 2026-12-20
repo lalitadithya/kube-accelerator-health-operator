@@ -39,16 +39,12 @@ var _ = Describe("The start of the remediation controller", Ordered, func() {
 
 		Expect(f.StartController(ctx, framework.Remediation)).To(Succeed())
 
-		request := f.WaitForRemediationRequest(ctx, framework.RemediationRequestName(node, 1))
+		request := f.WaitForRemediationRequest(ctx, framework.RemediationRequestName(node, framework.NodeSelector(node),
+			framework.DefaultAction))
 		Expect(request.Spec.ImpactSelector).To(Equal(framework.NodeSelector(node)))
 		Expect(request.Spec.RecoveryAction).To(Equal(framework.DefaultAction))
 
 		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionFalse, v1alpha1.ReasonInProgress)
-		expectRemediation(ctx, node, v1alpha1.RemediationStatus{
-			RuleSet: remediationRuleSet,
-			Action:  framework.DefaultAction,
-			Target:  new(framework.NodeSelector(node)),
-			Request: request.Name,
-		})
+		expectRemediation(ctx, node, v1alpha1.RemediationStatus{Plan: &v1alpha1.RemediationPlan{}})
 	})
 })

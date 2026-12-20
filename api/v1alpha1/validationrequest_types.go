@@ -131,7 +131,7 @@ type ValidationRequest struct {
 //
 //nolint:lll // kubebuilder marker must stay on one line
 type ValidationRequestSpec struct {
-	// Targets are the nodes and the node groups to test.
+	// Targets are the nodes, the devices of nodes and the node groups to test.
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=1000
 	// +listType=atomic
@@ -172,9 +172,10 @@ type ValidationRequestSpec struct {
 
 // NVSentinel: lifecycle-manager/api/v1alpha1/validationrequest_types.go: NodeSpec
 
-// ValidationTarget is a node or a node group to test.
+// ValidationTarget is a node, a device of a node, or a node group to test.
 // +kubebuilder:validation:XValidation:rule="has(self.name) != has(self.selector)",message="set exactly one of name and selector"
 // +kubebuilder:validation:XValidation:rule="!has(self.selector) || self.selector.kind == 'NodeGroup'",message="the selector must select a NodeGroup"
+// +kubebuilder:validation:XValidation:rule="!has(self.device) || has(self.name)",message="a device needs its node name"
 //
 //nolint:lll // kubebuilder marker must stay on one line
 //nolint:lll // kubebuilder marker must stay on one line
@@ -187,6 +188,10 @@ type ValidationTarget struct {
 	// Selector selects a node group: the kind NodeGroup, and the label of its nodes, such as `rack=rack-10`.
 	// +optional
 	Selector *EntitySelector `json:"selector,omitempty"`
+
+	// Device selects one device of the node of name, such as a GPU, to test in place of the whole node.
+	// +optional
+	Device *EntitySelector `json:"device,omitempty"`
 }
 
 // NVSentinel: lifecycle-manager/api/v1alpha1/validationrequest_types.go: ValidationRequestStatus

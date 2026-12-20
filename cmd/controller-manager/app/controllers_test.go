@@ -60,8 +60,8 @@ var _ = Describe("The controller-manager", func() {
 
 		r := startReplica("--leader-elect=false", "--test-namespace="+namespace.Name)
 
-		for _, name := range []string{"quarantine", "drainer", "remediation", "revalidation", "validation", "newnode",
-			"gang", "incident-ttl", "node-conditions"} {
+		for _, name := range []string{"quarantine", "drainer", "remediation", "validation", "newnode", "gang",
+			"incident-ttl", "node-conditions"} {
 			Eventually(r.metric).WithArguments(workerMetric, `controller="`+name+`"`).Should(Equal(1.0), name)
 		}
 
@@ -73,8 +73,7 @@ var _ = Describe("The controller-manager", func() {
 	})
 
 	It("runs only the controllers of --controllers", func() {
-		r := startReplica("--leader-elect=false", "--controllers=*,-quarantine,-drainer,-remediation,-revalidation,"+
-			"-lifecycle")
+		r := startReplica("--leader-elect=false", "--controllers=*,-quarantine,-drainer,-remediation,-lifecycle")
 
 		Eventually(r.metric).WithArguments(workerMetric, ttlController).Should(Equal(1.0))
 		Eventually(r.metric).WithArguments(workerMetric, `controller="node-conditions"`).Should(Equal(1.0))

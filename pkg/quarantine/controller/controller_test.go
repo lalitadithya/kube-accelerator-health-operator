@@ -87,8 +87,8 @@ var _ = Describe("The controller", func() {
 		setFailures(ctx, name, resolvedFailure(failure))
 		request := others.startValidation(ctx, name, "dcgm-diag-test")
 		setValidationPhase(ctx, request, v1alpha1.ValidationPhaseRunning)
-		others.recordRevalidation(ctx, name, v1alpha1.ReasonSucceeded, request, "dcgm-diag-test")
-		Eventually(func() string { return quarantined(ctx, name).Message }).Should(Equal("Waiting for revalidation"))
+		others.recordRemediated(ctx, name, v1alpha1.ReasonSucceeded)
+		Eventually(func() string { return quarantined(ctx, name).Message }).Should(Equal("Waiting for remediation"))
 		Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
 
 		setValidationPhase(ctx, request, v1alpha1.ValidationPhaseSucceeded)

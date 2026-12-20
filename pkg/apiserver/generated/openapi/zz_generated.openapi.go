@@ -51,6 +51,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.PipelinePolicyList{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelinePolicyList(ref),
 		v1alpha1.PipelinePolicySpec{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelinePolicySpec(ref),
 		v1alpha1.PipelineRule{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelineRule(ref),
+		v1alpha1.PlannedEntity{}.OpenAPIModelName():            schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PlannedEntity(ref),
 		v1alpha1.PodPolicy{}.OpenAPIModelName():                schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PodPolicy(ref),
 		v1alpha1.PolicyStatus{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PolicyStatus(ref),
 		v1alpha1.QuarantineLabel{}.OpenAPIModelName():          schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_QuarantineLabel(ref),
@@ -60,6 +61,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.QuarantineTaint{}.OpenAPIModelName():          schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_QuarantineTaint(ref),
 		v1alpha1.ReadinessCriterion{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ReadinessCriterion(ref),
 		v1alpha1.RecoveryStep{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RecoveryStep(ref),
+		v1alpha1.RemediationPlan{}.OpenAPIModelName():          schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationPlan(ref),
 		v1alpha1.RemediationRequest{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationRequest(ref),
 		v1alpha1.RemediationRequestList{}.OpenAPIModelName():   schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationRequestList(ref),
 		v1alpha1.RemediationRequestSpec{}.OpenAPIModelName():   schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationRequestSpec(ref),
@@ -68,7 +70,6 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.RemediationStatus{}.OpenAPIModelName():        schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationStatus(ref),
 		v1alpha1.ReportImpact{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ReportImpact(ref),
 		v1alpha1.RevalidationSection{}.OpenAPIModelName():      schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RevalidationSection(ref),
-		v1alpha1.RevalidationStatus{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RevalidationStatus(ref),
 		v1alpha1.Rule{}.OpenAPIModelName():                     schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Rule(ref),
 		v1alpha1.SchedulingGate{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_SchedulingGate(ref),
 		v1alpha1.SkippedStatus{}.OpenAPIModelName():            schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_SkippedStatus(ref),
@@ -1346,7 +1347,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentS
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Conditions are the states of the stages of the pipeline: Quarantined, Drained, Remediated and Revalidated.",
+							Description: "Conditions are the states of the stages of the pipeline: Quarantined, Drained and Remediated.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -1371,21 +1372,15 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentS
 					},
 					"remediation": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Remediation is the remediation of the node.",
+							Description: "Remediation is the remediation and the validation of the impacted entities.",
 							Ref:         ref(v1alpha1.RemediationStatus{}.OpenAPIModelName()),
-						},
-					},
-					"revalidation": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Revalidation is the validation of the node after its failures are resolved.",
-							Ref:         ref(v1alpha1.RevalidationStatus{}.OpenAPIModelName()),
 						},
 					},
 				},
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.DrainStatus{}.OpenAPIModelName(), v1alpha1.QuarantineStatus{}.OpenAPIModelName(), v1alpha1.RemediationStatus{}.OpenAPIModelName(), v1alpha1.RevalidationStatus{}.OpenAPIModelName(), v1.Condition{}.OpenAPIModelName()},
+			v1alpha1.DrainStatus{}.OpenAPIModelName(), v1alpha1.QuarantineStatus{}.OpenAPIModelName(), v1alpha1.RemediationStatus{}.OpenAPIModelName(), v1.Condition{}.OpenAPIModelName()},
 	}
 }
 
@@ -1910,6 +1905,45 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelineR
 	}
 }
 
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PlannedEntity(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "PlannedEntity is an impacted entity of a remediation plan: the failure and the impact that name it in the spec.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"type": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Type is the type of the failure whose impact names the entity.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"index": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Index is the place of the impact in the impact list of the failure, from 0. The list only grows.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
+					"selector": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Selector selects the impacted entity, as the impact does.",
+							Default:     map[string]interface{}{},
+							Ref:         ref(v1alpha1.EntitySelector{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"type", "index", "selector"},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.EntitySelector{}.OpenAPIModelName()},
+	}
+}
+
 func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PodPolicy(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -2287,6 +2321,73 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RecoveryS
 	}
 }
 
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationPlan(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "RemediationPlan is the remediation and the validation that the rule of the failure gives each impacted entity.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"entities": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Entities are the impacted entities of the failure of the plan, as the spec names them.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.PlannedEntity{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+					"parameters": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Parameters are the parameters of the remediation section of the rule, for the RemediationRequests.",
+							Type:        []string{"object"},
+							AdditionalProperties: &spec.SchemaOrBool{
+								Allows: true,
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+					"tests": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Tests are the ValidationTests of the revalidation section of the rule, for the ValidationRequests.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.PlannedEntity{}.OpenAPIModelName()},
+	}
+}
+
 func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationRequest(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -2509,45 +2610,18 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "RemediationStatus is the remediation of the node of a drained Incident.",
+				Description: "RemediationStatus is the remediation and the validation of the impacted entities of a drained Incident.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
-					"ruleSet": {
+					"plan": {
 						SchemaProps: spec.SchemaProps{
-							Description: "RuleSet is the rule whose remediation section decided the remediation, such as gpu-nodes/default.",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"action": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Action is the recovery action: the first step of the recovery ladder of the failure that the rule matched.",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"target": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Target is the entity of the action: the node, or a device of the node.",
-							Ref:         ref(v1alpha1.EntitySelector{}.OpenAPIModelName()),
-						},
-					},
-					"request": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Request is the name of the RemediationRequest.",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"startTime": {
-						SchemaProps: spec.SchemaProps{
-							Description: "StartTime is the time when the stage decided the remediation.",
-							Ref:         ref(v1.Time{}.OpenAPIModelName()),
+							Description: "Plan is the remediation and the validation that the stage planned for the generation.",
+							Ref:         ref(v1alpha1.RemediationPlan{}.OpenAPIModelName()),
 						},
 					},
 					"observedGeneration": {
 						SchemaProps: spec.SchemaProps{
-							Description: "ObservedGeneration is the generation of the Incident when the stage decided the remediation.",
+							Description: "ObservedGeneration is the generation of the Incident of the plan and of the condition Remediated.",
 							Type:        []string{"integer"},
 							Format:      "int64",
 						},
@@ -2556,7 +2630,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.EntitySelector{}.OpenAPIModelName(), v1.Time{}.OpenAPIModelName()},
+			v1alpha1.RemediationPlan{}.OpenAPIModelName()},
 	}
 }
 
@@ -2621,12 +2695,12 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Revalidat
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "RevalidationSection is the validation of the node after its failures are resolved.",
+				Description: "RevalidationSection is the validation of the impacted entities after their remediation, when their failure resolved.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"enabled": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Enabled is true when the stage validates the node, and false when the rule stops the pipeline at the validation.",
+							Description: "Enabled is true when the remediation stage validates the entities, and false when they pass with no validation.",
 							Default:     false,
 							Type:        []string{"boolean"},
 							Format:      "",
@@ -2642,7 +2716,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Revalidat
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Tests are the ValidationTests that the node passes before it returns to service.",
+							Description: "Tests are the ValidationTests that each remediated entity passes before the node returns to service.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -2659,67 +2733,6 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Revalidat
 		},
 		Dependencies: []string{
 			v1alpha1.ValidationTestReference{}.OpenAPIModelName()},
-	}
-}
-
-func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RevalidationStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
-	return common.OpenAPIDefinition{
-		Schema: spec.Schema{
-			SchemaProps: spec.SchemaProps{
-				Description: "RevalidationStatus is the validation of the node of an Incident after its failures are resolved.",
-				Type:        []string{"object"},
-				Properties: map[string]spec.Schema{
-					"request": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Request is the name of the ValidationRequest, or empty when the rule names no test.",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"ruleSet": {
-						SchemaProps: spec.SchemaProps{
-							Description: "RuleSet is the rule whose revalidation section decided the tests, such as gpu-nodes/default.",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"tests": {
-						VendorExtensible: spec.VendorExtensible{
-							Extensions: spec.Extensions{
-								"x-kubernetes-list-type": "atomic",
-							},
-						},
-						SchemaProps: spec.SchemaProps{
-							Description: "Tests are the ValidationTests of the revalidation section of the rule.",
-							Type:        []string{"array"},
-							Items: &spec.SchemaOrArray{
-								Schema: &spec.Schema{
-									SchemaProps: spec.SchemaProps{
-										Type:   []string{"string"},
-										Format: "",
-									},
-								},
-							},
-						},
-					},
-					"startTime": {
-						SchemaProps: spec.SchemaProps{
-							Description: "StartTime is the time when the stage decided the validation.",
-							Ref:         ref(v1.Time{}.OpenAPIModelName()),
-						},
-					},
-					"observedGeneration": {
-						SchemaProps: spec.SchemaProps{
-							Description: "ObservedGeneration is the generation of the Incident when the stage decided the validation.",
-							Type:        []string{"integer"},
-							Format:      "int64",
-						},
-					},
-				},
-			},
-		},
-		Dependencies: []string{
-			v1.Time{}.OpenAPIModelName()},
 	}
 }
 
@@ -3085,7 +3098,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Validatio
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Targets are the nodes and the node groups to test.",
+							Description: "Targets are the nodes, the devices of nodes and the node groups to test.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -3342,7 +3355,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Validatio
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "ValidationTarget is a node or a node group to test.",
+				Description: "ValidationTarget is a node, a device of a node, or a node group to test.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"name": {
@@ -3355,6 +3368,12 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Validatio
 					"selector": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Selector selects a node group: the kind NodeGroup, and the label of its nodes, such as `rack=rack-10`.",
+							Ref:         ref(v1alpha1.EntitySelector{}.OpenAPIModelName()),
+						},
+					},
+					"device": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Device selects one device of the node of name, such as a GPU, to test in place of the whole node.",
 							Ref:         ref(v1alpha1.EntitySelector{}.OpenAPIModelName()),
 						},
 					},

@@ -28,9 +28,8 @@ const (
 	drainRuleName = "drain"
 )
 
-// policyControllers are the controllers that read the policies of the specs, with the revalidation controller.
-var policyControllers = []string{framework.Quarantine, framework.Drainer, framework.Remediation,
-	framework.Revalidation}
+// policyControllers are the controllers that read the policies of the specs.
+var policyControllers = []string{framework.Quarantine, framework.Drainer, framework.Remediation}
 
 // failedExpression matches each failure of a node or of a device.
 const failedExpression = "incident.type in ['NodeFailed', 'DeviceFailed']"

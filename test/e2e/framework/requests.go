@@ -13,11 +13,17 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	remediationcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/controller"
 )
 
-// RemediationRequestName returns the name of the RemediationRequest of the attempt for the node, such as node-a1.
-func RemediationRequestName(node string, attempt int) string {
-	return fmt.Sprintf("%s-a%d", node, attempt)
+// RemediationRequestName returns the name of the RemediationRequest of action for the first impact, on entity of node.
+func RemediationRequestName(node string, entity v1alpha1.EntitySelector, action string) string {
+	return remediationcontroller.RemediationRequestName(node, entity, 0, action)
+}
+
+// ValidationRequestName returns the name of the ValidationRequest of the first impact, on entity of node.
+func ValidationRequestName(node string, entity v1alpha1.EntitySelector) string {
+	return remediationcontroller.ValidationRequestName(node, entity, 0)
 }
 
 // WaitForRemediationRequest waits until the RemediationRequest exists, and returns it.

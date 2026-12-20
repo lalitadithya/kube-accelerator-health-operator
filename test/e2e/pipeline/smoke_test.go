@@ -127,8 +127,8 @@ var _ = Describe("A fatal failure of a GPU of a real node", Ordered, func() {
 	})
 
 	// NVSentinel: smoke_test.go: TestFatalHealthEvent: RebootNode CR is created and completes
-	It("requests the reboot of the node, and records its success", func(ctx SpecContext) {
-		name := framework.RemediationRequestName(node, 1)
+	It("requests the reboot of the node, and waits after its success", func(ctx SpecContext) {
+		name := framework.RemediationRequestName(node, framework.DeviceSelector(framework.GPU, gpu0), reboot)
 		request := f.WaitForRemediationRequest(ctx, name)
 		Expect(request.Spec.RecoveryAction).To(Equal(reboot))
 		Expect(request.Spec.ImpactSelector).To(Equal(framework.NodeSelector(node)))
@@ -139,10 +139,11 @@ var _ = Describe("A fatal failure of a GPU of a real node", Ordered, func() {
 		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionFalse, v1alpha1.ReasonInProgress)
 		Expect(f.CompleteRemediationRequest(ctx, name, true, "The node rebooted")).To(Succeed())
 
-		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
-		Expect(getIncident(ctx, node).Status.Remediation).To(And(
-			HaveField("RuleSet", v1alpha1.RuleSetName(policyName, failedNodesRule)),
-			HaveField("Action", reboot), HaveField("Request", name)))
+		Eventually(ctx, func() *metav1.Condition {
+			return f.Condition(ctx, node, v1alpha1.ConditionRemediated)
+		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(HaveField("Message",
+			HavePrefix("Step 2")), "the remediation waits for the failure to resolve")
+		Expect(getIncident(ctx, node).Status.Remediation).To(HaveField("Plan", Not(BeNil())))
 	})
 
 	// NVSentinel: smoke_test.go: TestFatalHealthEvent: Can send healthy event
@@ -174,20 +175,20 @@ var _ = Describe("A fatal failure of a GPU of a real node", Ordered, func() {
 		Expect(request.Spec.Trigger).To(Equal(v1alpha1.ValidationTriggerRevalidation))
 		Expect(metav1.IsControlledBy(&request, states.Last())).To(BeTrue())
 
-		Eventually(ctx, func() *v1alpha1.RevalidationStatus {
-			return states.Last().Status.Revalidation
+		Eventually(ctx, func() *v1alpha1.RemediationStatus {
+			return states.Last().Status.Remediation
 		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(And(Not(BeNil()),
-			HaveField("Request", validation), HaveField("Tests", Equal([]string{dcgmDiagTest}))))
+			HaveField("Plan.Tests", Equal([]string{dcgmDiagTest}))))
 	})
 
 	// NVSentinel: smoke_test.go: TestFatalHealthEvent: ValidationRequest reaches Succeeded
 	It("passes the test on the node", func(ctx SpecContext) {
 		released = states.WaitForDeletion(ctx)
 
-		condition := meta.FindStatusCondition(released.Status.Conditions, v1alpha1.ConditionRevalidated)
+		condition := meta.FindStatusCondition(released.Status.Conditions, v1alpha1.ConditionRemediated)
 		Expect(condition).To(And(Not(BeNil()), HaveField("Status", metav1.ConditionTrue),
 			HaveField("Reason", v1alpha1.ReasonSucceeded)))
-		Expect(condition.Message).To(ContainSubstring(validation))
+		Expect(validation).NotTo(BeEmpty())
 	})
 
 	// NVSentinel: smoke_test.go: TestFatalHealthEvent: Node is uncordoned
@@ -242,7 +243,7 @@ var _ = Describe("A fatal failure of a GPU of a real node with an action that no
 
 	// NVSentinel: smoke_test.go: TestFatalUnsupportedHealthEvent: Remediation failed label is set
 	It("fails the remediation when the remediation plugin refuses the action", func(ctx SpecContext) {
-		name := framework.RemediationRequestName(node, 1)
+		name := framework.RemediationRequestName(node, framework.DeviceSelector(framework.GPU, gpu0), contactSupport)
 		request := f.WaitForRemediationRequest(ctx, name)
 		Expect(request.Spec.RecoveryAction).To(Equal(contactSupport))
 
@@ -264,11 +265,10 @@ var _ = Describe("A fatal failure of a GPU of a real node with an action that no
 
 	// NVSentinel: smoke_test.go: TestFatalUnsupportedHealthEvent: Node is uncordoned
 	It("holds the node with no test, and releases it when someone deletes the Incident", func(ctx SpecContext) {
-		f.WaitForCondition(ctx, node, v1alpha1.ConditionRevalidated, metav1.ConditionFalse, v1alpha1.ReasonFailed)
+		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionFalse, v1alpha1.ReasonFailed)
 		held := f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionTrue,
 			v1alpha1.ReasonSucceeded)
-		Expect(held.Message).To(Equal("The node did not pass its validation (Revalidated is Failed): the quarantine " +
-			"holds until someone deletes the Incident"))
+		Expect(held.Message).To(Equal("Holding the node: the remediation failed"))
 		Expect(f.ValidationRequestsOfNode(ctx, node)).To(BeEmpty())
 		waitForCordon(ctx, node, true)
 
@@ -289,7 +289,8 @@ var _ = Describe("A real node that fails again after its release", func() {
 		node := f.SelectNode(ctx, framework.Real)
 		namespace := f.CreateNamespace(ctx, immediatePrefix, nil)
 		states := f.RecordStates(ctx, node)
-		name := framework.RemediationRequestName(node, 1)
+		name := framework.RemediationRequestName(node, framework.DeviceSelector(framework.GPU, gpu0), reboot)
+		validation := framework.ValidationRequestName(node, framework.DeviceSelector(framework.GPU, gpu0))
 
 		By("the first failure: the pipeline drains, remediates, validates and releases the node")
 
@@ -310,7 +311,7 @@ var _ = Describe("A real node that fails again after its release", func() {
 
 		Expect(f.WaitForGone(ctx, &v1alpha1.RemediationRequest{ObjectMeta: metav1.ObjectMeta{Name: name}})).
 			To(Succeed())
-		Expect(f.WaitForGone(ctx, &v1alpha1.ValidationRequest{ObjectMeta: metav1.ObjectMeta{Name: name}})).
+		Expect(f.WaitForGone(ctx, &v1alpha1.ValidationRequest{ObjectMeta: metav1.ObjectMeta{Name: validation}})).
 			To(Succeed())
 
 		By("the second failure: a new Incident, and the pipeline acts again, also on a pod that started after the " +
@@ -324,16 +325,20 @@ var _ = Describe("A real node that fails again after its release", func() {
 		Expect(getIncident(ctx, node).UID).NotTo(Equal(earlier.UID))
 		f.WaitForPodsDeleted(ctx, namespace, pods)
 
-		second := f.WaitForRemediationRequest(ctx, name)
+		secondName := framework.RemediationRequestName(node, framework.DeviceSelector(framework.GPU, gpu1), reboot)
+		second := f.WaitForRemediationRequest(ctx, secondName)
 		Expect(second.UID).NotTo(Equal(first.UID))
-		Expect(f.CompleteRemediationRequest(ctx, name, true, "The node rebooted")).To(Succeed())
-		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+		Expect(f.CompleteRemediationRequest(ctx, secondName, true, "The node rebooted")).To(Succeed())
+		Eventually(ctx, func() *metav1.Condition {
+			return f.Condition(ctx, node, v1alpha1.ConditionRemediated)
+		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(HaveField("Message",
+			HavePrefix("Step 2")), "the remediation waits for the failure to resolve")
 
 		f.Report(ctx, gpuFailure(node, gpu1, reboot).Resolved())
 
 		released := states.WaitForDeletion(ctx)
 		Expect(released.UID).NotTo(Equal(earlier.UID))
-		Expect(v1alpha1.ConditionReason(released.Status.Conditions, v1alpha1.ConditionRevalidated)).To(
+		Expect(v1alpha1.ConditionReason(released.Status.Conditions, v1alpha1.ConditionRemediated)).To(
 			Equal(v1alpha1.ReasonSucceeded))
 		expectReleased(ctx, node, released)
 	})

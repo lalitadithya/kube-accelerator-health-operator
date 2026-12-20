@@ -217,27 +217,3 @@ func policyNames(entries []entry) []string {
 
 	return policies
 }
-
-// OpenFailures returns the open failures of incident: its entries with the status True, in the order of the Incident.
-func OpenFailures(incident *v1alpha1.Incident) []*v1alpha1.IncidentEntry {
-	var failures []*v1alpha1.IncidentEntry
-
-	for i := range incident.Spec.Incidents {
-		if incident.Spec.Incidents[i].Status == metav1.ConditionTrue {
-			failures = append(failures, &incident.Spec.Incidents[i])
-		}
-	}
-
-	return failures
-}
-
-// AllFailures returns each failure of incident, open or resolved, in the order of the Incident.
-func AllFailures(incident *v1alpha1.Incident) []*v1alpha1.IncidentEntry {
-	failures := make([]*v1alpha1.IncidentEntry, 0, len(incident.Spec.Incidents))
-
-	for i := range incident.Spec.Incidents {
-		failures = append(failures, &incident.Spec.Incidents[i])
-	}
-
-	return failures
-}

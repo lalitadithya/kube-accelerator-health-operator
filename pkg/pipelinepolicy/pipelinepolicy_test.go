@@ -6,7 +6,6 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ruleset"
@@ -356,21 +355,4 @@ var _ = Describe("AggregatePolicies", func() {
 			Expect(aggregate).To(BeEmpty())
 			Expect(err).To(HaveOccurred())
 		})
-})
-
-var _ = Describe("OpenFailures", func() {
-	It("returns the entries with the status True, in the order of the Incident", func() {
-		incident := &v1alpha1.Incident{Spec: v1alpha1.IncidentSpec{Incidents: []v1alpha1.IncidentEntry{
-			{Type: v1alpha1.IncidentTypeNodeFailed, Status: metav1.ConditionTrue},
-			{Type: v1alpha1.IncidentTypeNodeDegraded, Status: metav1.ConditionFalse},
-			{Type: v1alpha1.IncidentTypeDeviceFailed, Status: metav1.ConditionUnknown},
-			{Type: v1alpha1.IncidentTypeDeviceDegraded, Status: metav1.ConditionTrue},
-		}}}
-
-		failures := OpenFailures(incident)
-
-		Expect(failures).To(HaveLen(2))
-		Expect(failures[0]).To(BeIdenticalTo(&incident.Spec.Incidents[0]))
-		Expect(failures[1]).To(BeIdenticalTo(&incident.Spec.Incidents[3]))
-	})
 })

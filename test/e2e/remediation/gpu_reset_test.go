@@ -69,21 +69,20 @@ var _ = Describe("The reset of a failed GPU", Ordered, func() {
 	})
 
 	// NVSentinel: gpu_reset_test.go: TestGPUReset: GPUReset CR is created and completes
-	It("asks for a reset of the GPU, and records the success of the request", func(ctx SpecContext) {
-		request := f.WaitForRemediationRequest(ctx, framework.RemediationRequestName(node, 1))
+	It("asks for a reset of the GPU, and waits after the success of the request", func(ctx SpecContext) {
+		request := f.WaitForRemediationRequest(ctx, framework.RemediationRequestName(node,
+			framework.DeviceSelector(framework.GPU, gpu), framework.ComponentReset))
 		Expect(request.Spec.ImpactSelector).To(Equal(framework.DeviceSelector(framework.GPU, gpu)))
 		Expect(request.Spec.RecoveryAction).To(Equal(framework.ComponentReset))
 		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionFalse, v1alpha1.ReasonInProgress)
 
 		Expect(f.CompleteRemediationRequest(ctx, request.Name, true, "The GPU reset")).To(Succeed())
-		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+		Eventually(ctx, func() *metav1.Condition {
+			return f.Condition(ctx, node, v1alpha1.ConditionRemediated)
+		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(HaveField("Message",
+			HavePrefix("Step 2")), "the remediation waits for the failure to resolve")
 
-		expectRemediation(ctx, node, v1alpha1.RemediationStatus{
-			RuleSet: remediationRuleSet,
-			Action:  framework.ComponentReset,
-			Target:  new(framework.DeviceSelector(framework.GPU, gpu)),
-			Request: request.Name,
-		})
+		expectRemediation(ctx, node, v1alpha1.RemediationStatus{Plan: &v1alpha1.RemediationPlan{}})
 	})
 
 	// NVSentinel: gpu_reset_test.go: TestGPUReset: Can send healthy event
@@ -94,7 +93,7 @@ var _ = Describe("The reset of a failed GPU", Ordered, func() {
 	// NVSentinel: gpu_reset_test.go: TestGPUReset: Node is uncordoned
 	It("releases the node with no test after the reset of the GPU", func(ctx SpecContext) {
 		released := waitForRelease(ctx, node, states)
-		Expect(v1alpha1.ConditionReason(released.Status.Conditions, v1alpha1.ConditionRevalidated)).To(
+		Expect(v1alpha1.ConditionReason(released.Status.Conditions, v1alpha1.ConditionRemediated)).To(
 			Equal(v1alpha1.ReasonSucceeded))
 	})
 

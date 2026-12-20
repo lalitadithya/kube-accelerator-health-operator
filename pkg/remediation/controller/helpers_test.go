@@ -11,30 +11,25 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/types"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
-	"k8s.io/client-go/rest"
+	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/requests"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/validationrequests"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// The actions of the recovery ladders of the specs.
-const (
-	// reboot is the action that reboots the node.
-	reboot = "REBOOT"
-	// reset is the action that resets a device.
-	reset = "COMPONENT_RESET"
-)
+// reboot is the action of the recovery ladders of the specs, which reboots the node.
+const reboot = "REBOOT"
+
+// coolDown is the cool-down of the specs.
+const coolDown = time.Minute
 
 // The field managers of the other stages, with which the specs record the sections of these stages.
 const (
@@ -54,167 +49,47 @@ func matchAll() v1alpha1.Match {
 	return v1alpha1.Match{Any: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindIncident, Expression: "true"}}}
 }
 
-// incidentMatch matches the failures for which expression is true.
-func incidentMatch(expression string) v1alpha1.Match {
-	return v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindIncident, Expression: expression}}}
-}
-
-// nodeMatch matches the failures of the Nodes for which expression is true.
-func nodeMatch(expression string) v1alpha1.Match {
-	return v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindNode, Expression: expression}}}
-}
-
-// remediationOff matches the Nodes with the label example.com/remediation=off.
-func remediationOff() v1alpha1.Match {
-	return nodeMatch("'example.com/remediation' in node.metadata.labels && " +
-		"node.metadata.labels['example.com/remediation'] == 'off'")
-}
-
 // remediateRule is a rule whose remediation section remediates the failures that match matches.
 func remediateRule(name string, match v1alpha1.Match) v1alpha1.PipelineRule {
 	return v1alpha1.PipelineRule{Name: name, Match: match, Remediation: &v1alpha1.RemediationSection{Enabled: true}}
 }
 
-// stopRule is a rule whose remediation section turns off the remediation of the failures that match matches.
-func stopRule(name string, match v1alpha1.Match) v1alpha1.PipelineRule {
-	return v1alpha1.PipelineRule{Name: name, Match: match, Remediation: &v1alpha1.RemediationSection{Enabled: false}}
-}
-
-// withPriority returns rule with the priority priority.
-func withPriority(rule v1alpha1.PipelineRule, priority int32) v1alpha1.PipelineRule {
-	rule.Priority = priority
-
-	return rule
-}
-
-// withParameters returns rule with the parameters of its remediation section.
-func withParameters(rule v1alpha1.PipelineRule, parameters map[string]string) v1alpha1.PipelineRule {
-	rule.Remediation.Parameters = parameters
-
-	return rule
-}
-
 // loadPolicies creates a PipelinePolicy with rules, loads the policies, and deletes the PipelinePolicy.
-func loadPolicies(ctx context.Context, rules ...v1alpha1.PipelineRule) (*pipelinepolicy.Policies, string) {
-	name := uniqueName("policy")
-
-	return loadPoliciesNamed(ctx, name, rules...), name
-}
-
-// loadPoliciesNamed loads a policy named name as loadPolicies does, as for a restart after a change of the policy.
-func loadPoliciesNamed(ctx context.Context, name string, rules ...v1alpha1.PipelineRule) *pipelinepolicy.Policies {
+func loadPolicies(ctx context.Context, rules ...v1alpha1.PipelineRule) *pipelinepolicy.Policies {
 	policy := &v1alpha1.PipelinePolicy{
-		ObjectMeta: metav1.ObjectMeta{Name: name},
+		ObjectMeta: metav1.ObjectMeta{Name: uniqueName("policy")},
 		Spec:       v1alpha1.PipelinePolicySpec{Rules: rules},
 	}
-
-	if len(rules) > 0 {
-		Expect(env.Client.Create(ctx, policy)).To(Succeed())
-	}
+	Expect(env.Client.Create(ctx, policy)).To(Succeed())
 
 	policies, err := pipelinepolicy.Load(ctx, env.Client)
-
-	if len(rules) > 0 {
-		Expect(env.Client.Delete(ctx, policy)).To(Succeed())
-	}
-
+	Expect(env.Client.Delete(ctx, policy)).To(Succeed())
 	Expect(err).NotTo(HaveOccurred())
 
 	return policies
 }
 
-// newReconciler returns a reconciler with policies: it reads the cache, and the Nodes from the API server.
-func newReconciler(policies *pipelinepolicy.Policies) *Reconciler {
-	return NewReconciler(cached, policies, requests.NewClient(cached, env.Client, env.Scheme), env.Client)
-}
-
-// remediating returns a reconciler whose one rule remediates every failure, and the name of its rule set.
-func remediating(ctx context.Context) (*Reconciler, string) {
-	policies, policy := loadPolicies(ctx, remediateRule("all", matchAll()))
-
-	return newReconciler(policies), v1alpha1.RuleSetName(policy, "all")
-}
-
-// noPermissions returns the configuration of a user with no permission, which the user of envtest can impersonate.
-func noPermissions() *rest.Config {
-	cfg := rest.CopyConfig(env.Config)
-	cfg.Impersonate = rest.ImpersonationConfig{UserName: "no-permissions"}
-
-	return cfg
-}
-
-// refusedClient returns a client whose every request the API server refuses.
-func refusedClient() client.Client {
-	c, err := client.New(noPermissions(), client.Options{Scheme: env.Scheme})
-	Expect(err).NotTo(HaveOccurred())
-
-	return c
-}
-
-// refusedWritesClient returns a client that reads the cache of the suite, and whose writes the API server refuses.
-func refusedWritesClient() client.Client {
-	c, err := client.New(noPermissions(), client.Options{Scheme: env.Scheme,
-		Cache: &client.CacheOptions{Reader: informers}})
-	Expect(err).NotTo(HaveOccurred())
-
-	return c
-}
-
-// blindToRequests returns a started cache that never has a RemediationRequest, as a cache that lags each of them.
-func blindToRequests() cache.Cache {
-	options := healthcache.RemediationView()
-	options.Scheme = env.Scheme
-
-	for obj, byObject := range options.ByObject {
-		if _, ok := obj.(*v1alpha1.RemediationRequest); ok {
-			byObject.Label = labels.SelectorFromSet(labels.Set{"example.com/never": "set"})
-			options.ByObject[obj] = byObject
-		}
-	}
-
-	blind, err := cache.New(env.Config, options)
-	Expect(err).NotTo(HaveOccurred())
-
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-
-	go func() {
-		defer GinkgoRecover()
-		defer close(done)
-
-		Expect(blind.Start(ctx)).To(Succeed())
-	}()
-
-	DeferCleanup(func() {
-		cancel()
-		Eventually(done).Should(BeClosed())
-	})
-
-	Expect(blind.WaitForCacheSync(ctx)).To(BeTrue())
-
-	return blind
-}
-
 // startManager runs the remediation controller with policies in a manager until the end of the spec.
-func startManager(policies *pipelinepolicy.Policies) {
+func startManager(ctx context.Context, policies *pipelinepolicy.Policies) {
 	options := env.ManagerOptions()
-	options.Cache = healthcache.RemediationView()
+	options.Cache = healthcache.RemediationView(nodecache.NewPruningKeys())
 
 	mgr, err := ctrl.NewManager(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())
+	Expect(healthcache.Setup(ctx, mgr.GetCache(), nil)).To(Succeed())
 
-	r := NewReconciler(mgr.GetClient(), policies,
-		requests.NewClient(mgr.GetClient(), mgr.GetAPIReader(), mgr.GetScheme()), mgr.GetAPIReader())
+	r := NewReconciler(mgr.GetClient(), policies, remediationrequests.NewClient(mgr.GetClient(), mgr.GetScheme()),
+		validationrequests.NewClient(mgr.GetClient(), mgr.GetScheme()), coolDown, clock.RealClock{})
 	Expect(r.SetupWithManager(mgr)).To(Succeed())
 
-	ctx, cancel := context.WithCancel(context.Background())
+	managerCtx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 
 	go func() {
 		defer GinkgoRecover()
 		defer close(done)
 
-		Expect(mgr.Start(ctx)).To(Succeed())
+		Expect(mgr.Start(managerCtx)).To(Succeed())
 	}()
 
 	DeferCleanup(func() {
@@ -223,45 +98,34 @@ func startManager(policies *pipelinepolicy.Policies) {
 	})
 }
 
-// createNode creates the Node named name with labels, and deletes it after the spec.
-func createNode(ctx context.Context, name string, nodeLabels map[string]string) *corev1.Node {
-	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: nodeLabels}}
-	Expect(env.Client.Create(ctx, node)).To(Succeed())
+// createNode creates the Node named name, and deletes it after the spec.
+func createNode(ctx context.Context, name string) {
+	Expect(env.Client.Create(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
 	DeferCleanup(func(ctx SpecContext) {
 		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}))).
 			To(Succeed())
 	})
-
-	return node
 }
 
-// createIncident creates the Incident named name with entries, and deletes it and its request after the spec.
-func createIncident(ctx context.Context, name string, entries ...v1alpha1.IncidentEntry) *v1alpha1.Incident {
+// createIncident creates the Incident named name with entries, and deletes it and its requests after the spec.
+func createIncident(ctx context.Context, name string, entries ...v1alpha1.IncidentEntry) {
 	incident := &v1alpha1.Incident{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec:       v1alpha1.IncidentSpec{Incidents: entries},
 	}
 	Expect(env.Client.Create(ctx, incident)).To(Succeed())
 	DeferCleanup(func(ctx SpecContext) {
-		for _, obj := range []client.Object{
-			&v1alpha1.RemediationRequest{ObjectMeta: metav1.ObjectMeta{Name: stage.RequestName(name)}},
-			incident,
-		} {
-			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, obj))).To(Succeed())
+		for _, request := range requestsOf(ctx, name) {
+			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, &request))).To(Succeed())
 		}
-	})
 
-	return incident
+		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, incident))).To(Succeed())
+	})
 }
 
 // nodeSelector selects the node named node.
 func nodeSelector(node string) v1alpha1.EntitySelector {
 	return v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node}
-}
-
-// gpu selects the GPU id.
-func gpu(id string) v1alpha1.EntitySelector {
-	return v1alpha1.EntitySelector{Kind: "GPU", Match: id}
 }
 
 // nodeFailure is an open failure of the node named node whose recovery ladder starts with action on the node.
@@ -276,43 +140,6 @@ func nodeFailure(node, action string) v1alpha1.IncidentEntry {
 			Reasons:        []string{"DeviceFellOffBus"},
 		}},
 	}
-}
-
-// degradedNode is an open failure that degrades the node named node, whose recovery ladder starts with action.
-func degradedNode(node, action string) v1alpha1.IncidentEntry {
-	entry := nodeFailure(node, action)
-	entry.Type = v1alpha1.IncidentTypeNodeDegraded
-	entry.Message = "node degraded"
-
-	return entry
-}
-
-// gpuFailure is an open failure of the GPU id whose recovery ladder starts with action at the scope scope.
-func gpuFailure(id string, scope v1alpha1.ScopeType, action string) v1alpha1.IncidentEntry {
-	return v1alpha1.IncidentEntry{
-		Type:    v1alpha1.IncidentTypeDeviceFailed,
-		Status:  metav1.ConditionTrue,
-		Message: "GPU failure of " + id,
-		Impact: []v1alpha1.Impact{{
-			Selector:       gpu(id),
-			RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: scope, Action: action}},
-			Reasons:        []string{"GpuDoubleBitEccError"},
-		}},
-	}
-}
-
-// resolved returns entry with the status False: the failure is resolved.
-func resolved(entry v1alpha1.IncidentEntry) v1alpha1.IncidentEntry {
-	entry.Status = metav1.ConditionFalse
-
-	return entry
-}
-
-// setEntries writes the failures of the Incident named name as the incident service does: a new generation.
-func setEntries(ctx context.Context, name string, entries ...v1alpha1.IncidentEntry) {
-	incident := getIncident(ctx, name)
-	incident.Spec.Incidents = entries
-	Expect(env.Client.Update(ctx, incident)).To(Succeed())
 }
 
 // resolveAll resolves every failure of the Incident named name, as the incident service does when the failures recover.
@@ -333,172 +160,38 @@ func getIncident(ctx context.Context, name string) *v1alpha1.Incident {
 	return incident
 }
 
-// readCachedIncident reads the Incident named name from the cache once the cache has the live Incident.
-func readCachedIncident(ctx context.Context, name string) *v1alpha1.Incident {
-	synced(ctx, name)
+// drainedNode creates a Node and its Incident with a reboot failure, quarantined and drained at its generation.
+func drainedNode(ctx context.Context) string {
+	name := uniqueName("node")
+	createNode(ctx, name)
+	createIncident(ctx, name, nodeFailure(name, reboot))
 
-	incident := &v1alpha1.Incident{}
-	Expect(informers.Get(ctx, client.ObjectKey{Name: name}, incident)).To(Succeed())
-
-	return incident
-}
-
-// recordQuarantine records the quarantine section and the condition Quarantined of the Incident named name.
-func recordQuarantine(ctx context.Context, name string, quarantine *v1alpha1.QuarantineStatus,
-	status metav1.ConditionStatus, reason string) {
-	incident := getIncident(ctx, name)
-	_, err := stage.Record(ctx, env.Client, incident, quarantineStage, &v1alpha1.IncidentStatus{Quarantine: quarantine},
-		v1alpha1.StageCondition(incident, v1alpha1.ConditionQuarantined, status, reason, "set by the spec"))
-	Expect(err).NotTo(HaveOccurred())
-}
-
-// cordonSection is the quarantine section of a plan that cordons the node.
-var cordonSection = v1alpha1.QuarantineStatus{Plan: &v1alpha1.QuarantinePlan{
-	Operation: v1alpha1.QuarantineOperationQuarantine, Cordon: &v1alpha1.Cordon{}}}
-
-// quarantine records a quarantine that cordons the node.
-func quarantine(ctx context.Context, name string) {
-	recordQuarantine(ctx, name, cordonSection.DeepCopy(), metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
-}
-
-// endQuarantine records the end of the quarantine with reason and no section, as the release of the quarantine stage.
-func endQuarantine(ctx context.Context, name, reason string) {
-	recordQuarantine(ctx, name, nil, metav1.ConditionFalse, reason)
-}
-
-// uncordon cordons and then uncordons the Node named name, as an operator does after a quarantine.
-func uncordon(ctx context.Context, name string) {
-	for _, cordoned := range []bool{true, false} {
-		node := &corev1.Node{}
-		Expect(env.Client.Get(ctx, client.ObjectKey{Name: name}, node)).To(Succeed())
-		node.Spec.Unschedulable = cordoned
-		Expect(env.Client.Update(ctx, node)).To(Succeed())
-	}
-}
-
-// markDeleted deletes the Incident named name while a finalizer of a stage keeps it until the spec ends.
-func markDeleted(ctx context.Context, name string) {
-	incident := getIncident(ctx, name)
-	incident.Finalizers = append(incident.Finalizers, v1alpha1.NodeConditionsFinalizer)
-	Expect(env.Client.Update(ctx, incident)).To(Succeed())
-	DeferCleanup(func(ctx SpecContext) {
-		Expect(client.IgnoreNotFound(env.Client.Patch(ctx, &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name}},
-			client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))))).To(Succeed())
-	})
-
-	Expect(env.Client.Delete(ctx, incident)).To(Succeed())
-	Expect(getIncident(ctx, name).DeletionTimestamp).NotTo(BeNil())
-}
-
-// recordDrain records the drain section and the condition Drained of the Incident named name.
-func recordDrain(ctx context.Context, name string, _ time.Time, status metav1.ConditionStatus, reason string,
-	devices ...v1alpha1.EntitySelector) {
-	incident := getIncident(ctx, name)
-	_, err := stage.Record(ctx, env.Client, incident, drainStage, &v1alpha1.IncidentStatus{Drain: &v1alpha1.DrainStatus{
-		Plan:               &v1alpha1.DrainPlan{Devices: devices},
-		ObservedGeneration: incident.Generation,
-	}}, v1alpha1.StageCondition(incident, v1alpha1.ConditionDrained, status, reason, "set by the spec"))
-	Expect(err).NotTo(HaveOccurred())
-}
-
-// drain records a drain that succeeded: of the whole node with no devices, else of the devices.
-func drain(ctx context.Context, name string, devices ...v1alpha1.EntitySelector) {
-	recordDrain(ctx, name, time.Now(), metav1.ConditionTrue, v1alpha1.ReasonSucceeded, devices...)
-}
-
-// catchUp records the condition Drained again with the generation of the Incident named name, as the drain stage does.
-func catchUp(ctx context.Context, name string) {
-	incident := getIncident(ctx, name)
-	_, err := stage.Record(ctx, env.Client, incident, drainStage,
-		&v1alpha1.IncidentStatus{Drain: incident.Status.Drain},
-		stage.CurrentCondition(incident, v1alpha1.ConditionDrained))
-	Expect(err).NotTo(HaveOccurred())
-}
-
-// synced waits until the cache has the live Incident named name and its live request.
-func synced(ctx context.Context, name string) {
-	waitCached(ctx, &v1alpha1.Incident{}, name)
-	waitCached(ctx, &v1alpha1.RemediationRequest{}, stage.RequestName(name))
-}
-
-// waitCached waits until the cache has the live object of the type of like named name, or has no such object.
-func waitCached(ctx context.Context, like client.Object, name string) {
-	key := client.ObjectKey{Name: name}
-
-	Eventually(ctx, func(g Gomega) {
-		live, ok := like.DeepCopyObject().(client.Object)
-		g.Expect(ok).To(BeTrue())
-
-		inCache, ok := like.DeepCopyObject().(client.Object)
-		g.Expect(ok).To(BeTrue())
-
-		liveErr := env.Client.Get(ctx, key, live)
-		cacheErr := informers.Get(ctx, key, inCache)
-
-		if apierrors.IsNotFound(liveErr) {
-			g.Expect(apierrors.IsNotFound(cacheErr)).To(BeTrue(), "the cache still has %s", name)
-
-			return
-		}
-
-		g.Expect(liveErr).NotTo(HaveOccurred())
-		g.Expect(cacheErr).NotTo(HaveOccurred())
-		g.Expect(inCache.GetResourceVersion()).To(Equal(live.GetResourceVersion()))
-	}).Should(Succeed())
-}
-
-// reconcileOnce runs one pass of the stage for the Incident named name, once the cache has the live objects.
-func reconcileOnce(ctx context.Context, r *Reconciler, name string) (reconcile.Result, error) {
-	synced(ctx, name)
-
-	return r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
-}
-
-// runPass runs the steps of Reconcile on incident, which can be older than the Incident of the cache.
-func runPass(ctx context.Context, r *Reconciler, incident *v1alpha1.Incident) (reconcile.Result, error) {
-	incident = healthcache.RemediationIncident(incident.DeepCopy())
-
-	proceed, err := r.checkPreconditions(ctx, incident)
-	if err != nil || !proceed {
-		return reconcile.Result{}, err
+	for _, stageCondition := range []struct {
+		fieldOwner    string
+		conditionType string
+		section       func(generation int64) *v1alpha1.IncidentStatus
+	}{
+		{quarantineStage, v1alpha1.ConditionQuarantined, func(generation int64) *v1alpha1.IncidentStatus {
+			return &v1alpha1.IncidentStatus{Quarantine: &v1alpha1.QuarantineStatus{ObservedGeneration: generation}}
+		}},
+		{drainStage, v1alpha1.ConditionDrained, func(generation int64) *v1alpha1.IncidentStatus {
+			return &v1alpha1.IncidentStatus{Drain: &v1alpha1.DrainStatus{Plan: &v1alpha1.DrainPlan{},
+				ObservedGeneration: generation}}
+		}},
+	} {
+		incident := getIncident(ctx, name)
+		_, err := stage.Record(ctx, env.Client, incident, stageCondition.fieldOwner,
+			stageCondition.section(incident.Generation), v1alpha1.StageCondition(incident,
+				stageCondition.conditionType, metav1.ConditionTrue, v1alpha1.ReasonSucceeded, "set by the spec"))
+		Expect(err).NotTo(HaveOccurred())
 	}
 
-	decision, err := r.decide(ctx, incident)
-	if err != nil {
-		return reconcile.Result{}, err
-	}
-
-	if decisionChanged(incident, decision) || decision.failure != nil {
-		return reconcile.Result{}, r.persistDecision(ctx, incident, decision)
-	}
-
-	condition, requeueAfter, err := r.execute(ctx, incident, decision)
-
-	if stage.ConditionChanged(incident, condition) {
-		if err := r.persistCondition(ctx, incident, condition); err != nil {
-			return reconcile.Result{}, err
-		}
-	}
-
-	return reconcile.Result{RequeueAfter: requeueAfter}, err
-}
-
-// pass runs one pass of the stage for the Incident named name, which must succeed.
-func pass(ctx context.Context, r *Reconciler, name string) reconcile.Result {
-	result, err := reconcileOnce(ctx, r, name)
-	Expect(err).NotTo(HaveOccurred())
-
-	return result
-}
-
-// conditionOf returns the condition of type conditionType of incident, or nil.
-func conditionOf(incident *v1alpha1.Incident, conditionType string) *metav1.Condition {
-	return meta.FindStatusCondition(incident.Status.Conditions, conditionType)
+	return name
 }
 
 // remediatedOf returns the condition Remediated of the Incident named name.
 func remediatedOf(ctx context.Context, name string) *metav1.Condition {
-	return conditionOf(getIncident(ctx, name), v1alpha1.ConditionRemediated)
+	return meta.FindStatusCondition(getIncident(ctx, name).Status.Conditions, v1alpha1.ConditionRemediated)
 }
 
 // beCondition matches a condition with status and reason, and a message that contains each of parts.
@@ -532,7 +225,10 @@ func remediationRequest(ctx context.Context, name string) *v1alpha1.RemediationR
 
 // requestsOf returns the RemediationRequests that the Incident named name controls.
 func requestsOf(ctx context.Context, name string) []v1alpha1.RemediationRequest {
-	incident := getIncident(ctx, name)
+	incident := &v1alpha1.Incident{}
+	if err := env.Client.Get(ctx, client.ObjectKey{Name: name}, incident); apierrors.IsNotFound(err) {
+		return nil
+	}
 
 	list := &v1alpha1.RemediationRequestList{}
 	Expect(env.Client.List(ctx, list)).To(Succeed())
@@ -548,124 +244,17 @@ func requestsOf(ctx context.Context, name string) []v1alpha1.RemediationRequest 
 	return controlled
 }
 
-// requestCondition is a condition of a RemediationRequest, as a remediation plugin sets it.
-func requestCondition(conditionType string, status metav1.ConditionStatus, reason,
-	message string) metav1.Condition {
-	return metav1.Condition{
-		Type:               conditionType,
-		Status:             status,
-		Reason:             reason,
-		Message:            message,
-		LastTransitionTime: metav1.Now(),
-	}
-}
-
-// reportRemediation sets the conditions of the RemediationRequest named name, as its remediation plugin does.
-func reportRemediation(ctx context.Context, name string, conditions ...metav1.Condition) {
+// remediationSucceeded plays the remediation plugin that accepted the request and reports the end of its action.
+func remediationSucceeded(ctx context.Context, name string) {
 	request := remediationRequest(ctx, name)
 	Expect(request).NotTo(BeNil())
 
-	request.Status.Conditions = conditions
+	now := metav1.Now()
+	request.Status.Conditions = []metav1.Condition{
+		{Type: v1alpha1.ConditionAccepted, Status: metav1.ConditionTrue, Reason: "Accepted",
+			Message: "Rebooting the node", LastTransitionTime: now},
+		{Type: v1alpha1.ConditionSucceeded, Status: metav1.ConditionTrue, Reason: "Rebooted",
+			Message: "The node rebooted", LastTransitionTime: now},
+	}
 	Expect(env.Client.Status().Update(ctx, request)).To(Succeed())
-}
-
-// remediationSucceeded plays the remediation plugin that accepted the request and reports the end of its action.
-func remediationSucceeded(ctx context.Context, name string) {
-	reportRemediation(ctx, name,
-		requestCondition(v1alpha1.ConditionAccepted, metav1.ConditionTrue, "Accepted", "Rebooting the node"),
-		requestCondition(v1alpha1.ConditionSucceeded, metav1.ConditionTrue, "Rebooted", "The node rebooted"))
-}
-
-// createRemediationRequest creates the request named name of action on target, which a non-nil owner controls.
-func createRemediationRequest(ctx context.Context, name string, target v1alpha1.EntitySelector, action string,
-	owner *v1alpha1.Incident) *v1alpha1.RemediationRequest {
-	request := &v1alpha1.RemediationRequest{
-		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1alpha1.RemediationRequestSpec{ImpactSelector: target, RecoveryAction: action},
-	}
-
-	if owner != nil {
-		request.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(owner,
-			v1alpha1.GroupVersion.WithKind("Incident"))}
-	}
-
-	Expect(env.Client.Create(ctx, request)).To(Succeed())
-	DeferCleanup(func(ctx SpecContext) {
-		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, request))).To(Succeed())
-	})
-
-	return request
-}
-
-// drainedNode creates a Node, and its Incident with entries, quarantined and drained as the whole node.
-func drainedNode(ctx context.Context, entries func(node string) []v1alpha1.IncidentEntry) string {
-	name := uniqueName("node")
-	createNode(ctx, name, nil)
-	createIncident(ctx, name, entries(name)...)
-	quarantine(ctx, name)
-	drain(ctx, name)
-
-	return name
-}
-
-// resolvedNode creates a Node, and its Incident with a resolved failure and a quarantine that waits for revalidation.
-func resolvedNode(ctx context.Context) string {
-	name := uniqueName("node")
-	createNode(ctx, name, nil)
-	createIncident(ctx, name, resolved(nodeFailure(name, reboot)))
-	quarantine(ctx, name)
-
-	return name
-}
-
-// rebootFailure is the failure of a node whose recovery ladder starts with a reboot of the node.
-func rebootFailure(node string) []v1alpha1.IncidentEntry {
-	return []v1alpha1.IncidentEntry{nodeFailure(node, reboot)}
-}
-
-// decideOnce runs the pass that decides the remediation of the drained Incident named name, and checks the decision.
-func decideOnce(ctx context.Context, r *Reconciler, name string) {
-	pass(ctx, r, name)
-
-	incident := getIncident(ctx, name)
-	Expect(incident.Status.Remediation).To(And(HaveField("Request", stage.RequestName(name)),
-		HaveField("ObservedGeneration", incident.Generation)))
-	Expect(conditionOf(incident, v1alpha1.ConditionRemediated)).To(And(
-		beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress, "Waiting for the RemediationRequest"),
-		HaveField("ObservedGeneration", incident.Generation)), "the decision records InProgress")
-	Expect(remediationRequest(ctx, stage.RequestName(name))).To(BeNil(), "the decision creates no request")
-}
-
-// startedRemediation runs the passes that decide and create the RemediationRequest of the Incident named name.
-func startedRemediation(ctx context.Context, r *Reconciler, name string) *v1alpha1.RemediationRequest {
-	decideOnce(ctx, r, name)
-
-	pass(ctx, r, name)
-	Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress))
-
-	request := remediationRequest(ctx, stage.RequestName(name))
-	Expect(request).NotTo(BeNil())
-
-	return request
-}
-
-// expectNoWrite runs one pass for the Incident named name, and checks that it writes nothing and creates no request.
-func expectNoWrite(ctx context.Context, r *Reconciler, name string) {
-	before := getIncident(ctx, name)
-
-	pass(ctx, r, name)
-
-	Expect(getIncident(ctx, name).ResourceVersion).To(Equal(before.ResourceVersion), "no write")
-	Expect(remediationRequest(ctx, stage.RequestName(name))).To(BeNil())
-}
-
-// waitRequeueResult matches the result of a pass that waits: a requeue after 30 seconds, behind the decisions.
-func waitRequeueResult() gomegatypes.GomegaMatcher {
-	return And(HaveField("RequeueAfter", 30*time.Second), HaveField("Priority", Not(BeNil())))
-}
-
-// expectCollision runs one pass for the Incident named name, and checks that it fails with a collision.
-func expectCollision(ctx context.Context, r *Reconciler, name string) {
-	_, err := reconcileOnce(ctx, r, name)
-	Expect(kubeclient.IsCollision(err)).To(BeTrue(), "error: %v", err)
 }

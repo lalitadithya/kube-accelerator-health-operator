@@ -236,16 +236,16 @@ type RemediationSection struct {
 
 // NVSentinel: fault-quarantine/pkg/config/config.go: ValidationRuleSet
 
-// RevalidationSection is the validation of the node after its failures are resolved.
+// RevalidationSection is the validation of the impacted entities after their remediation, when their failure resolved.
 // +kubebuilder:validation:XValidation:rule="self.enabled || !has(self.tests)",message="a disabled revalidation names no test"
 //
 //nolint:lll // kubebuilder marker must stay on one line
 type RevalidationSection struct {
-	// Enabled is true when the stage validates the node, and false when the rule stops the pipeline at the validation.
+	// Enabled is true when the remediation stage validates the entities, and false when they pass with no validation.
 	// +required
 	Enabled bool `json:"enabled"`
 
-	// Tests are the ValidationTests that the node passes before it returns to service.
+	// Tests are the ValidationTests that each remediated entity passes before the node returns to service.
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=16
 	// +listType=map

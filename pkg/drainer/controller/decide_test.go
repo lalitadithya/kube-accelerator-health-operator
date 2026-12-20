@@ -392,7 +392,8 @@ var _ = Describe("The plan of a drain", func() {
 		stale := getIncident(ctx, node.Name)
 		waitForCache(ctx, stale)
 
-		remediation := &v1alpha1.RemediationStatus{RuleSet: "remediation/default", Action: "REBOOT"}
+		remediation := &v1alpha1.RemediationStatus{Plan: &v1alpha1.RemediationPlan{
+			Parameters: map[string]string{"mode": "warm"}}, ObservedGeneration: stale.Generation}
 		_, err := stage.Record(ctx, env.Client, getIncident(ctx, node.Name), "remediation",
 			&v1alpha1.IncidentStatus{Remediation: remediation},
 			v1alpha1.StageCondition(stale, v1alpha1.ConditionRemediated, metav1.ConditionFalse,

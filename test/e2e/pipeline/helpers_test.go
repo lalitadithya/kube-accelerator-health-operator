@@ -107,7 +107,7 @@ func remediationRequestsOfNode(ctx context.Context, node string) ([]string, erro
 		names = append(names, request.Name)
 	}
 
-	name := framework.RemediationRequestName(node, 1)
+	name := framework.RemediationRequestName(node, framework.DeviceSelector(framework.GPU, gpu0), reboot)
 
 	err = f.Client.Get(ctx, types.NamespacedName{Name: name}, &v1alpha1.RemediationRequest{})
 	if err == nil && !slices.Contains(names, name) {

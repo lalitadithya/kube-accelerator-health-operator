@@ -46,7 +46,7 @@ func withFirstStep(entryType v1alpha1.IncidentType, status metav1.ConditionStatu
 }
 
 var _ = Describe("The generation of the condition of a stage", func() {
-	It("is the generation of the Incident of the record, also for a condition that does not change",
+	It("is the generation of the condition, or of the Incident for a condition with none, also with no other change",
 		func(ctx context.Context) {
 			incident := createIncident(ctx, "record-generation")
 
@@ -68,7 +68,10 @@ var _ = Describe("The generation of the condition of a stage", func() {
 			incident = getIncident(ctx, incident.Name)
 			current := CurrentCondition(incident, v1alpha1.ConditionQuarantined)
 			Expect(CaughtUp(incident, v1alpha1.ConditionQuarantined)).To(BeFalse())
-			Expect(ConditionChanged(incident, current)).To(BeTrue(), "a condition of an older generation records")
+			Expect(ConditionChanged(incident, current)).To(BeFalse(), "a condition keeps its own generation")
+
+			current.ObservedGeneration = 0
+			Expect(ConditionChanged(incident, current)).To(BeTrue(), "a condition with no generation records")
 
 			_, err = Record(ctx, env.Client, incident, quarantineStage,
 				&v1alpha1.IncidentStatus{Quarantine: incident.Status.Quarantine}, current)

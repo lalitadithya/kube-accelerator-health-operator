@@ -351,7 +351,7 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 		s.startValidation(ctx, name, "dcgm-diag-test")
 		s.settle(ctx, name)
 		waiting := expectQuarantined(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
-		Expect(quarantinedMessage(waiting)).To(Equal("Waiting for revalidation"))
+		Expect(quarantinedMessage(waiting)).To(Equal("Waiting for remediation"))
 		expectFullQuarantine(ctx, name)
 
 		updateNode(ctx, name, func(node *corev1.Node) {

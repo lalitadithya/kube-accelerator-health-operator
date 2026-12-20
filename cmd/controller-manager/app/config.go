@@ -35,7 +35,6 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	quarantinecontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/controller"
 	remediationcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/controller"
-	revalidationcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/revalidation/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ttl"
 )
@@ -124,9 +123,6 @@ func settingsOf(name string, cfg config.ControllerManagerConfiguration) (control
 	case options.Remediation:
 		return controllerSettings{cfg.Remediation.Client, cfg.Remediation.ConcurrentReconciles,
 			remediationcontroller.Name}, nil
-	case options.Revalidation:
-		return controllerSettings{cfg.Revalidation.Client, cfg.Revalidation.ConcurrentReconciles,
-			revalidationcontroller.Name}, nil
 	case options.Lifecycle:
 		return controllerSettings{cfg.Lifecycle.Client, 1, options.Lifecycle}, nil
 	case options.TTL:

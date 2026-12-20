@@ -24,8 +24,6 @@ const (
 	Drainer = "drainer"
 	// Remediation is the name of the remediation controller.
 	Remediation = "remediation"
-	// Revalidation is the name of the revalidation controller.
-	Revalidation = "revalidation"
 	// Lifecycle is the name of the lifecycle controller.
 	Lifecycle = "lifecycle"
 	// TTL is the name of the TTL controller.
@@ -35,7 +33,7 @@ const (
 )
 
 // ControllerNames are the names of the controllers, in the order of the pipeline.
-var ControllerNames = []string{Quarantine, Drainer, Remediation, Revalidation, Lifecycle, TTL, NodeConditions}
+var ControllerNames = []string{Quarantine, Drainer, Remediation, Lifecycle, TTL, NodeConditions}
 
 // LeaseName is the default name of the lease of the leader election.
 const LeaseName = "controller-manager"
@@ -85,8 +83,6 @@ type Options struct {
 	Drainer *DrainerControllerOptions
 	// Remediation holds the options of the remediation controller.
 	Remediation *RemediationControllerOptions
-	// Revalidation holds the options of the revalidation controller.
-	Revalidation *RevalidationControllerOptions
 	// Lifecycle holds the options of the lifecycle controller.
 	Lifecycle *LifecycleControllerOptions
 	// TTL holds the options of the TTL controller.
@@ -121,7 +117,6 @@ func NewOptions() *Options {
 		Quarantine:     newQuarantineControllerOptions(),
 		Drainer:        newDrainerControllerOptions(),
 		Remediation:    newRemediationControllerOptions(),
-		Revalidation:   newRevalidationControllerOptions(),
 		Lifecycle:      newLifecycleControllerOptions(),
 		TTL:            newTTLControllerOptions(),
 		NodeConditions: newNodeConditionsControllerOptions(),
@@ -165,7 +160,6 @@ func (o *Options) Flags() (fss cliflag.NamedFlagSets) {
 	o.Quarantine.AddFlags(fss.FlagSet("quarantine controller"))
 	o.Drainer.AddFlags(fss.FlagSet("drainer controller"))
 	o.Remediation.AddFlags(fss.FlagSet("remediation controller"))
-	o.Revalidation.AddFlags(fss.FlagSet("revalidation controller"))
 	o.Lifecycle.AddFlags(fss.FlagSet("lifecycle controller"))
 	o.TTL.AddFlags(fss.FlagSet("ttl controller"))
 	o.NodeConditions.AddFlags(fss.FlagSet("nodeconditions controller"))
@@ -180,7 +174,6 @@ func (o *Options) ApplyTo(cfg *config.ControllerManagerConfiguration) error {
 		o.Quarantine.ApplyTo(&cfg.Quarantine),
 		o.Drainer.ApplyTo(&cfg.Drainer),
 		o.Remediation.ApplyTo(&cfg.Remediation),
-		o.Revalidation.ApplyTo(&cfg.Revalidation),
 		o.Lifecycle.ApplyTo(&cfg.Lifecycle),
 		o.TTL.ApplyTo(&cfg.TTL),
 		o.NodeConditions.ApplyTo(&cfg.NodeConditions),

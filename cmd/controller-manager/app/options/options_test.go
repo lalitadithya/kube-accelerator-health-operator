@@ -47,7 +47,7 @@ func chartFlags(more ...string) []string {
 		"--health-probe-bind-address=:8081", "--v=2", "--logging-format=json", "--kube-api-qps=20",
 		"--kube-api-burst=40", "--quarantine-qps=300", "--quarantine-burst=600", "--drainer-qps=500",
 		"--drainer-burst=1000", "--drainer-concurrent-reconciles=1", "--device-config=/etc/devices/devices.json",
-		"--incident-ttl=336h"}, outsidePod...), more...)
+		"--remediation-cool-down=10m", "--incident-ttl=336h"}, outsidePod...), more...)
 }
 
 // applied returns the configuration of the controllers of the options.
@@ -80,7 +80,7 @@ var _ = Describe("The options of the controller-manager", func() {
 		Expect(cfg.Quarantine.Client).To(Equal(config.ClientConfiguration{QPS: 300, Burst: 600}))
 		Expect(cfg.Drainer.Client).To(Equal(config.ClientConfiguration{QPS: 500, Burst: 1000}))
 		Expect(cfg.Remediation.Client).To(Equal(config.ClientConfiguration{QPS: 500, Burst: 1000}))
-		Expect(cfg.Revalidation.Client).To(Equal(config.ClientConfiguration{QPS: 500, Burst: 1000}))
+		Expect(cfg.Remediation.CoolDown).To(Equal(10 * time.Minute))
 		Expect(cfg.Lifecycle.Client).To(Equal(config.ClientConfiguration{QPS: 700, Burst: 1400}))
 		Expect(cfg.TTL.Client).To(Equal(config.ClientConfiguration{QPS: 200, Burst: 400}))
 		Expect(cfg.NodeConditions.Client).To(Equal(config.ClientConfiguration{QPS: 200, Burst: 400}))
@@ -99,10 +99,9 @@ var _ = Describe("The options of the controller-manager", func() {
 		},
 		Entry("one controller", "ttl", TTL),
 		Entry("two controllers", "nodeconditions,quarantine", Quarantine, NodeConditions),
-		Entry("each controller but one", "*,-ttl", Quarantine, Drainer, Remediation, Revalidation, Lifecycle,
+		Entry("each controller but one", "*,-ttl", Quarantine, Drainer, Remediation, Lifecycle, NodeConditions),
+		Entry("a name before its removal", "ttl,-ttl,*", Quarantine, Drainer, Remediation, Lifecycle, TTL,
 			NodeConditions),
-		Entry("a name before its removal", "ttl,-ttl,*", Quarantine, Drainer, Remediation, Revalidation, Lifecycle,
-			TTL, NodeConditions),
 	)
 
 	DescribeTable("refuse --controllers with an unknown controller, or with no controller",
@@ -126,8 +125,7 @@ var _ = Describe("The options of the controller-manager", func() {
 		own := map[string][]string{
 			Quarantine:     {},
 			Drainer:        {"drainer-concurrent-reconciles", "device-config"},
-			Remediation:    {"remediation-concurrent-reconciles"},
-			Revalidation:   {"revalidation-concurrent-reconciles"},
+			Remediation:    {"remediation-concurrent-reconciles", "remediation-cool-down"},
 			Lifecycle:      {"test-namespace"},
 			TTL:            {"ttl-concurrent-reconciles", "incident-ttl"},
 			NodeConditions: {"nodeconditions-concurrent-reconciles"},
@@ -161,6 +159,7 @@ var _ = Describe("The options of the controller-manager", func() {
 		Entry("no pass", "--remediation-concurrent-reconciles=0",
 			"--remediation-concurrent-reconciles must be at least 1, got 0"),
 		Entry("a short TTL", "--incident-ttl=59s", "--incident-ttl must be at least 1m0s, got 59s"),
+		Entry("no cool-down", "--remediation-cool-down=0s", "--remediation-cool-down must be positive, got 0s"),
 		Entry("a test namespace that is not a name", "--test-namespace=Not_A_Namespace",
 			`--test-namespace "Not_A_Namespace" is not a namespace name`),
 	)

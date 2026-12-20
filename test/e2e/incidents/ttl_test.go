@@ -38,8 +38,7 @@ func cordonPolicy() *v1alpha1.PipelinePolicy {
 }
 
 // pipelineControllers are the controllers that read cordonPolicy.
-var pipelineControllers = []string{framework.Quarantine, framework.Drainer, framework.Remediation,
-	framework.Revalidation}
+var pipelineControllers = []string{framework.Quarantine, framework.Drainer, framework.Remediation}
 
 // quarantine reports a failure of the node, and waits until the quarantine holds the node. It returns the Incident.
 func quarantine(ctx context.Context, node string) *v1alpha1.Incident {
@@ -127,15 +126,20 @@ var _ = Describe("The TTL controller", Ordered, func() {
 		states := f.RecordStates(ctx, node)
 		quarantine(ctx, node)
 
-		request := framework.RemediationRequestName(node, 1)
+		request := framework.RemediationRequestName(node, framework.NodeSelector(node), framework.DefaultAction)
 		f.WaitForRemediationRequest(ctx, request)
 		Expect(f.CompleteRemediationRequest(ctx, request, true, "The node rebooted")).To(Succeed())
-		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+		Eventually(ctx, func() *metav1.Condition {
+			return f.Condition(ctx, node, v1alpha1.ConditionRemediated)
+		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(HaveField("Message",
+			HavePrefix("Step 2")), "the remediation waits for the failure to resolve")
 
 		f.Report(ctx, framework.NewIncident(node).Resolved())
 
 		released := states.WaitForDeletion(ctx)
 		Expect(v1alpha1.IncidentResolved(&released.Spec)).To(BeTrue())
+		Expect(v1alpha1.ConditionReason(released.Status.Conditions, v1alpha1.ConditionRemediated)).To(
+			Equal(v1alpha1.ReasonSucceeded))
 		Expect(v1alpha1.ConditionReason(released.Status.Conditions, v1alpha1.ConditionQuarantined)).To(
 			Equal(v1alpha1.ReasonUnquarantined))
 

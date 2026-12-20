@@ -31,8 +31,8 @@ func remediationRequest(obj any) (any, error) {
 	}, nil
 }
 
-// revalidationRequest keeps only the fields of a ValidationRequest that the revalidation reads.
-func revalidationRequest(obj any) (any, error) {
+// remediationValidationRequest keeps only the fields of a ValidationRequest that the remediation reads.
+func remediationValidationRequest(obj any) (any, error) {
 	request, ok := obj.(*v1alpha1.ValidationRequest)
 	if !ok {
 		return nil, fmt.Errorf("expected a ValidationRequest, got %T", obj)

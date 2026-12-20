@@ -43,6 +43,21 @@ func DrainerNodeKeys(policies *pipelinepolicy.Policies) nodecache.Keys {
 	return nodeFieldsWithRules(expressions)
 }
 
+// RemediationNodeKeys returns the Node fields that the Node rules of the rules with a remediation section read.
+func RemediationNodeKeys(policies *pipelinepolicy.Policies) nodecache.Keys {
+	var expressions []string
+
+	for _, rule := range pipelinepolicy.Rules(policies, pipelinepolicy.Remediation) {
+		for _, r := range slices.Concat(rule.Match.All, rule.Match.Any) {
+			if r.Kind == v1alpha1.RuleKindNode {
+				expressions = append(expressions, r.Expression)
+			}
+		}
+	}
+
+	return nodeFieldsWithRules(expressions)
+}
+
 // nodeFieldsWithRules returns the Node fields that the Node rule expressions read, which the node cache keeps.
 // NVSentinel: node-drainer/pkg/informers/informers.go: NodeFieldsWithRules
 func nodeFieldsWithRules(expressions []string) nodecache.Keys {

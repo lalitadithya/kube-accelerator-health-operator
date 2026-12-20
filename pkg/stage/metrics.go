@@ -37,8 +37,8 @@ var (
 	// NVSentinel: janitor/pkg/metrics/metrics.go: actionMTTR
 	stageDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name: "accelerator_health_stage_duration_seconds",
-		Help: "The time from the start of a stage, as its section records it or for a drain the creation of the " +
-			"Incident, to its end, by stage and reason: Succeeded or Failed.",
+		Help: "The time from the start of a stage to its end, by stage and reason: Succeeded or Failed. Only the " +
+			"drain has a start: the creation of the Incident.",
 		Buckets: prometheus.ExponentialBuckets(0.1, 2, 22),
 	}, []string{labelStage, labelReason})
 
@@ -52,13 +52,6 @@ var (
 		Buckets: prometheus.ExponentialBuckets(0.01, 2, 22),
 	}, []string{labelStage})
 
-	// ruleSetMatches counts the rule sets that a stage records as its decision, by stage and rule set.
-	// NVSentinel: commons/pkg/ruleset/metrics.go: ruleSetMatches
-	ruleSetMatches = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "accelerator_health_rule_set_matches_total",
-		Help: "The rule sets that a stage recorded as the rule of its decision, by stage and rule set.",
-	}, []string{labelStage, "rule_set"})
-
 	// recoveryDuration is the time from the creation of an Incident to the release of its node.
 	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: nodeRemediationDuration
 	recoveryDuration = prometheus.NewHistogram(prometheus.HistogramOpts{
@@ -70,16 +63,12 @@ var (
 
 // init registers the metrics of the stages with the registry of controller-runtime.
 func init() {
-	metrics.Registry.MustRegister(stageTransitions, stageDuration, stageStartDelay, ruleSetMatches, recoveryDuration)
+	metrics.Registry.MustRegister(stageTransitions, stageDuration, stageStartDelay, recoveryDuration)
 }
 
 // observeRecord records the metrics of a write of Record, with before the Incident before the write, and now its time.
 func observeRecord(stage string, before *v1alpha1.Incident, section *v1alpha1.IncidentStatus,
 	condition metav1.Condition, now time.Time) {
-	if ruleSet, previous := ruleSetsOf(section, &before.Status); ruleSet != "" && ruleSet != previous {
-		ruleSetMatches.WithLabelValues(stage, ruleSet).Inc()
-	}
-
 	if condition.Type == "" {
 		return
 	}
@@ -111,43 +100,13 @@ func observeTransition(stage string, before *v1alpha1.Incident, section *v1alpha
 	}
 }
 
-// ruleSetsOf returns the rule set of the section of a write, and the rule set of the same section before the write.
-func ruleSetsOf(section, before *v1alpha1.IncidentStatus) (string, string) {
-	switch {
-	case section.Remediation != nil:
-		return section.Remediation.RuleSet, ptrField(before.Remediation,
-			func(s *v1alpha1.RemediationStatus) string { return s.RuleSet })
-	case section.Revalidation != nil:
-		return section.Revalidation.RuleSet, ptrField(before.Revalidation,
-			func(s *v1alpha1.RevalidationStatus) string { return s.RuleSet })
-	default:
-		return "", ""
-	}
-}
-
-// ptrField returns the field of a section that field reads, or "" for no section.
-func ptrField[S any](section *S, field func(*S) string) string {
-	if section == nil {
-		return ""
-	}
-
-	return field(section)
-}
-
-// startTimeOf returns the start of the stage of status: its start time, or for a drain the creation of the Incident.
+// startTimeOf returns the start of the stage of status: for a drain the creation of the Incident, else none.
 func startTimeOf(before *v1alpha1.Incident, status *v1alpha1.IncidentStatus) *metav1.Time {
-	switch {
-	case status.Drain != nil && !before.CreationTimestamp.IsZero():
+	if status.Drain != nil && !before.CreationTimestamp.IsZero() {
 		return &before.CreationTimestamp
-	case status.Drain != nil:
-		return nil
-	case status.Remediation != nil:
-		return status.Remediation.StartTime
-	case status.Revalidation != nil:
-		return status.Revalidation.StartTime
-	default:
-		return nil
 	}
+
+	return nil
 }
 
 // allowedAt returns the time of the event that allowed the start that condition records, and whether it is a start.

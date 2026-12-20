@@ -10,11 +10,9 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 )
 
 // The field managers of the stages, as their controllers name them.
@@ -23,8 +21,8 @@ const (
 	quarantineStage = "quarantine"
 	// drainStage is the field manager of the drain stage.
 	drainStage = "drainer"
-	// revalidationStage is the field manager of the revalidation stage.
-	revalidationStage = "revalidation"
+	// remediationStage is the field manager of the remediation stage.
+	remediationStage = "remediation"
 )
 
 // createIncident creates an Incident with an open failure, and deletes it when the spec ends.
@@ -60,11 +58,6 @@ func getIncident(ctx context.Context, name string) *v1alpha1.Incident {
 func quarantined(incident *v1alpha1.Incident) metav1.Condition {
 	return v1alpha1.StageCondition(incident, v1alpha1.ConditionQuarantined, metav1.ConditionTrue,
 		v1alpha1.ReasonSucceeded, "Quarantined")
-}
-
-// keepAll keeps each field of an Incident, as a cache with no transform does.
-func keepAll(incident *v1alpha1.Incident) *v1alpha1.Incident {
-	return incident
 }
 
 var _ = Describe("The record of a stage", func() {
@@ -120,28 +113,29 @@ var _ = Describe("The record of a stage", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestMergeQuarantineValidationHealthEventAnnotation_Concatenates
-	It("records the tests of a revalidation with no condition, and then with the condition of the stage",
+	It("records the tests of a remediation plan with no condition, and then with the condition of the stage",
 		func(ctx context.Context) {
-			incident := createIncident(ctx, "revalidation-tests")
-			tests := &v1alpha1.RevalidationStatus{Tests: []string{"dcgm-diag-test"}}
+			incident := createIncident(ctx, "remediation-tests")
+			plan := &v1alpha1.RemediationStatus{Plan: &v1alpha1.RemediationPlan{Tests: []string{"dcgm-diag-test"}},
+				ObservedGeneration: 1}
 
-			_, err := Record(ctx, env.Client, incident, revalidationStage,
-				&v1alpha1.IncidentStatus{Revalidation: tests}, metav1.Condition{})
+			_, err := Record(ctx, env.Client, incident, remediationStage,
+				&v1alpha1.IncidentStatus{Remediation: plan}, metav1.Condition{})
 			Expect(err).NotTo(HaveOccurred())
 
 			incident = getIncident(ctx, incident.Name)
-			Expect(incident.Status.Revalidation).To(Equal(tests))
-			Expect(meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionRevalidated)).To(BeNil())
+			Expect(incident.Status.Remediation).To(Equal(plan))
+			Expect(meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionRemediated)).To(BeNil())
 
-			stopped := v1alpha1.StageCondition(incident, v1alpha1.ConditionRevalidated, metav1.ConditionFalse,
-				v1alpha1.ReasonSkipped, "The failures of the node were resolved before their repair")
-			_, err = Record(ctx, env.Client, incident, revalidationStage,
-				&v1alpha1.IncidentStatus{Revalidation: incident.Status.Revalidation}, stopped)
+			skipped := v1alpha1.StageCondition(incident, v1alpha1.ConditionRemediated, metav1.ConditionFalse,
+				v1alpha1.ReasonSkipped, "No entity was remediated before its failure resolved")
+			_, err = Record(ctx, env.Client, incident, remediationStage,
+				&v1alpha1.IncidentStatus{Remediation: incident.Status.Remediation}, skipped)
 			Expect(err).NotTo(HaveOccurred())
 
 			incident = getIncident(ctx, incident.Name)
-			Expect(incident.Status.Revalidation).To(Equal(tests))
-			Expect(meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionRevalidated)).To(
+			Expect(incident.Status.Remediation).To(Equal(plan))
+			Expect(meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionRemediated)).To(
 				HaveField("Reason", v1alpha1.ReasonSkipped))
 		})
 
@@ -193,184 +187,6 @@ var _ = Describe("The record of a stage", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(getIncident(ctx, incident.Name).Status.Drain).To(Equal(&v1alpha1.DrainStatus{ObservedGeneration: 1}))
 	})
-})
-
-// startCache returns a cache of the API server that runs until stop, or until the spec ends.
-func startCache() (c cache.Cache, stop func()) {
-	GinkgoHelper()
-
-	c, err := cache.New(env.Config, cache.Options{Scheme: env.Scheme})
-	Expect(err).NotTo(HaveOccurred())
-
-	cacheCtx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-
-	go func() {
-		done <- c.Start(cacheCtx)
-	}()
-
-	stop = func() {
-		cancel()
-		Eventually(done).Should(Receive(Not(HaveOccurred())))
-	}
-	DeferCleanup(cancel)
-
-	return c, stop
-}
-
-// cachedClient returns a client that reads the Incidents from c, as a manager does, and writes to the API server.
-func cachedClient(c cache.Cache) client.Client {
-	GinkgoHelper()
-
-	cl, err := client.New(env.Config, client.Options{Scheme: env.Scheme, Cache: &client.CacheOptions{Reader: c}})
-	Expect(err).NotTo(HaveOccurred())
-
-	return cl
-}
-
-// cachedVersion returns the resourceVersion of the Incident named name in c, or "" when c does not have it.
-func cachedVersion(ctx context.Context, g Gomega, c cache.Cache, name string) string {
-	incident := &v1alpha1.Incident{}
-
-	err := c.Get(ctx, client.ObjectKey{Name: name}, incident)
-	if client.IgnoreNotFound(err) != nil {
-		g.Expect(err).NotTo(HaveOccurred())
-	}
-
-	return incident.ResourceVersion
-}
-
-// frozenCache returns a stopped cache with the Incident named name as it is now, which lags each later change.
-func frozenCache(ctx context.Context, name string) cache.Cache {
-	GinkgoHelper()
-
-	frozen, stop := startCache()
-	Eventually(func(g Gomega) {
-		g.Expect(cachedVersion(ctx, g, frozen, name)).To(Equal(getIncident(ctx, name).ResourceVersion))
-	}).Should(Succeed())
-	stop()
-
-	return frozen
-}
-
-// read reads the Incident named name from c with the last write of the stage, as a pass does, or nil for no Incident.
-func read(ctx context.Context, c client.Client, writes *LastWrites, name string) (*v1alpha1.Incident, error) {
-	incident := &v1alpha1.Incident{}
-	if err := c.Get(ctx, client.ObjectKey{Name: name}, incident); err != nil {
-		if apierrors.IsNotFound(err) {
-			writes.Forget(name)
-
-			return nil, nil
-		}
-
-		return nil, err
-	}
-
-	return writes.Latest(incident), nil
-}
-
-// record records the quarantine of the stage, and keeps the reply in writes, as the quarantine stage does.
-func record(ctx context.Context, c client.Client, writes *LastWrites, incident *v1alpha1.Incident,
-	q *v1alpha1.QuarantineStatus) {
-	GinkgoHelper()
-
-	reply, err := Record(ctx, c, incident, quarantineStage, &v1alpha1.IncidentStatus{Quarantine: q},
-		quarantined(incident))
-	Expect(err).NotTo(HaveOccurred())
-	Expect(writes.Remember(reply)).To(Succeed())
-}
-
-var _ = Describe("The reads of a stage, with the replies of its last writes", func() {
-	// NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore_test.go: TestView_CacheLagsOwnWrite_ShowsTheWrite
-	It("returns the reply of the last write of its stage while the cache holds an older version",
-		func(ctx context.Context) {
-			createIncident(ctx, "read-lag")
-			c := cachedClient(frozenCache(ctx, "read-lag"))
-			writes := NewLastWrites(keepAll)
-
-			incident, err := read(ctx, c, writes, "read-lag")
-			Expect(err).NotTo(HaveOccurred())
-			Expect(incident.Status.Quarantine).To(BeNil())
-			record(ctx, c, writes, incident, &v1alpha1.QuarantineStatus{ObservedGeneration: 1})
-
-			incident, err = read(ctx, c, writes, "read-lag")
-			Expect(err).NotTo(HaveOccurred())
-			Expect(incident.Status.Quarantine).To(Equal(&v1alpha1.QuarantineStatus{ObservedGeneration: 1}))
-			Expect(incident.ResourceVersion).To(Equal(getIncident(ctx, "read-lag").ResourceVersion))
-		})
-
-	It("keeps a reply in the form of the Incidents of the cache of the stage", func(ctx context.Context) {
-		created := createIncident(ctx, "read-form")
-		c := cachedClient(frozenCache(ctx, "read-form"))
-		writes := NewLastWrites(func(incident *v1alpha1.Incident) *v1alpha1.Incident {
-			kept := healthcache.Incident(incident)
-			kept.Status.Quarantine = incident.Status.Quarantine
-
-			return kept
-		})
-
-		record(ctx, c, writes, created, &v1alpha1.QuarantineStatus{ObservedGeneration: 1})
-
-		incident, err := read(ctx, c, writes, "read-form")
-		Expect(err).NotTo(HaveOccurred())
-		Expect(incident.Status.Quarantine).To(Equal(&v1alpha1.QuarantineStatus{ObservedGeneration: 1}))
-		Expect(incident.Spec.Incidents).To(BeEmpty(), "the form of the cache has no failures")
-		Expect(incident.ManagedFields).To(BeEmpty())
-	})
-
-	It("reads the cache when the cache has a later write of another writer", func(ctx context.Context) {
-		createIncident(ctx, "read-later")
-		running, _ := startCache()
-		c := cachedClient(running)
-		writes := NewLastWrites(keepAll)
-
-		record(ctx, c, writes, getIncident(ctx, "read-later"), &v1alpha1.QuarantineStatus{ObservedGeneration: 1})
-
-		drained := getIncident(ctx, "read-later")
-		_, err := Record(ctx, env.Client, drained, drainStage,
-			&v1alpha1.IncidentStatus{Drain: &v1alpha1.DrainStatus{ObservedGeneration: 1}},
-			v1alpha1.StageCondition(drained, v1alpha1.ConditionDrained, metav1.ConditionFalse,
-				v1alpha1.ReasonInProgress, "Draining"))
-		Expect(err).NotTo(HaveOccurred())
-
-		Eventually(func(g Gomega) {
-			incident, err := read(ctx, c, writes, "read-later")
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(incident.Status.Quarantine).To(Equal(&v1alpha1.QuarantineStatus{ObservedGeneration: 1}))
-			g.Expect(incident.Status.Drain).To(Equal(&v1alpha1.DrainStatus{ObservedGeneration: 1}))
-		}).Should(Succeed())
-	})
-
-	It("reads the cache for a new Incident with the name of its last write, and returns no Incident for one that is gone",
-		func(ctx context.Context) {
-			createIncident(ctx, "read-replaced")
-			running, _ := startCache()
-			c := cachedClient(running)
-			writes := NewLastWrites(keepAll)
-
-			earlier := getIncident(ctx, "read-replaced")
-			record(ctx, c, writes, earlier, &v1alpha1.QuarantineStatus{ObservedGeneration: 1})
-
-			Expect(env.Client.Delete(ctx, earlier)).To(Succeed())
-			Eventually(func(g Gomega) {
-				incident, err := read(ctx, c, writes, "read-replaced")
-				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(incident).To(BeNil())
-			}).Should(Succeed())
-
-			record(ctx, c, writes, createIncident(ctx, "read-replaced"), &v1alpha1.QuarantineStatus{})
-			replacement := getIncident(ctx, "read-replaced")
-			Expect(env.Client.Delete(ctx, replacement)).To(Succeed())
-			again := createIncident(ctx, "read-replaced")
-
-			Eventually(func(g Gomega) {
-				incident, err := read(ctx, c, writes, "read-replaced")
-				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(incident).NotTo(BeNil())
-				g.Expect(incident.UID).To(Equal(again.UID))
-				g.Expect(incident.Status.Quarantine).To(BeNil())
-			}).Should(Succeed())
-		})
 })
 
 // denyStatusUpdates makes the API server deny each status write of the Incident name, and returns the undo function.

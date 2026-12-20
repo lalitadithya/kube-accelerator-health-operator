@@ -164,8 +164,7 @@ func viewsOf(quarantineKeys, drainerKeys *nodecache.Keys) map[string]ctrlcache.O
 	return map[string]ctrlcache.Options{
 		"quarantine":      QuarantineView(*quarantineKeys),
 		"drainer":         DrainerView(*drainerKeys, []string{podLabel}),
-		"remediation":     RemediationView(),
-		"revalidation":    RevalidationView(),
+		"remediation":     RemediationView(*drainerKeys),
 		"lifecycle":       LifecycleView(),
 		"ttl":             TTLView(),
 		"node-conditions": NodeConditionsView(),
@@ -196,7 +195,7 @@ var kinds = []client.Object{&corev1.Node{}, &corev1.Pod{}, &v1alpha1.Incident{},
 func expectSameViews(quarantineKeys, drainerKeys *nodecache.Keys) {
 	GinkgoHelper()
 
-	cacheOptions := options(*quarantineKeys, *drainerKeys, []string{podLabel})
+	cacheOptions := options(*quarantineKeys, *drainerKeys, *drainerKeys, []string{podLabel})
 
 	for _, kind := range kinds {
 		shared := viewOf(cacheOptions, kind)
@@ -249,7 +248,7 @@ var _ = Describe("The cache of the controller-manager", func() {
 	)
 
 	It("keeps no managed fields of an object, also of a Node for the Node rules that read them", func() {
-		cacheOptions := options(*wholeRule, *managedFieldsRule, []string{podLabel})
+		cacheOptions := options(*wholeRule, *managedFieldsRule, *managedFieldsRule, []string{podLabel})
 
 		for _, kind := range kinds {
 			for _, obj := range randomOf(kind) {
@@ -262,13 +261,13 @@ var _ = Describe("The cache of the controller-manager", func() {
 		configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "breaker",
 			ManagedFields: []metav1.ManagedFieldsEntry{{Manager: "quarantine"}}}}
 
-		kept, err := options(*none, *none, nil).DefaultTransform(configMap)
+		kept, err := options(*none, *none, *none, nil).DefaultTransform(configMap)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(kept.(*corev1.ConfigMap).ManagedFields).To(BeNil(), "a kind with no transform of its own")
 	})
 
 	It("keeps a DaemonSet pod out of the node index, also a gang pod that the gang reconciler reads", func() {
-		shared := viewOf(options(*none, *none, nil), &corev1.Pod{})
+		shared := viewOf(options(*none, *none, *none, nil), &corev1.Pod{})
 
 		for i := range 6 {
 			pod := randomPod(i)
@@ -281,19 +280,17 @@ var _ = Describe("The cache of the controller-manager", func() {
 	})
 
 	It("keeps the sections of all the stages, and gives each stage only its own section", func() {
-		cacheOptions := options(*none, *none, nil)
+		cacheOptions := options(*none, *none, *none, nil)
 		incident := randomIncident()
 		incident.Status.Quarantine = &v1alpha1.QuarantineStatus{ObservedGeneration: 1}
 		incident.Status.Drain = &v1alpha1.DrainStatus{ObservedGeneration: 1}
 		incident.Status.Remediation = &v1alpha1.RemediationStatus{}
-		incident.Status.Revalidation = &v1alpha1.RevalidationStatus{}
 
 		kept, err := viewOf(cacheOptions, &v1alpha1.Incident{})(incident.DeepCopy())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(kept.(*v1alpha1.Incident).Status).To(Equal(v1alpha1.IncidentStatus{
 			Conditions: incident.Status.Conditions, Quarantine: incident.Status.Quarantine,
 			Drain: incident.Status.Drain, Remediation: incident.Status.Remediation,
-			Revalidation: incident.Status.Revalidation,
 		}))
 
 		drainer, err := viewOf(viewsOf(none, none)["drainer"], &v1alpha1.Incident{})(kept)

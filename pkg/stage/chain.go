@@ -52,7 +52,7 @@ func Reports(incident *v1alpha1.Incident, conditionType string, reasons ...strin
 		slices.Contains(reasons, condition.Reason)
 }
 
-// ConditionChanged reports whether step 5 records condition: a new status, reason or message, or an older generation.
+// ConditionChanged reports whether a stage records condition: a new status, reason, message or generation.
 func ConditionChanged(incident *v1alpha1.Incident, condition metav1.Condition) bool {
 	if condition.Type == "" {
 		return false
@@ -61,7 +61,16 @@ func ConditionChanged(incident *v1alpha1.Incident, condition metav1.Condition) b
 	current := meta.FindStatusCondition(incident.Status.Conditions, condition.Type)
 
 	return current == nil || current.Status != condition.Status || current.Reason != condition.Reason ||
-		current.Message != condition.Message || current.ObservedGeneration != incident.Generation
+		current.Message != condition.Message || current.ObservedGeneration != generationOf(incident, condition)
+}
+
+// generationOf returns the generation that Record writes for condition: its own, or with none that of incident.
+func generationOf(incident *v1alpha1.Incident, condition metav1.Condition) int64 {
+	if condition.ObservedGeneration != 0 {
+		return condition.ObservedGeneration
+	}
+
+	return incident.Generation
 }
 
 // CurrentCondition returns the condition conditionType of incident, or a condition with no type when it has none.

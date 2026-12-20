@@ -177,7 +177,7 @@ k8s_resource(
 )
 
 # The controller-manager starts after the pod device mapper: it mounts the device kinds of the mapper.
-controllers = ['quarantine', 'drainer', 'remediation', 'revalidation', 'lifecycle', 'ttl', 'nodeconditions']
+controllers = ['quarantine', 'drainer', 'remediation', 'lifecycle', 'ttl', 'nodeconditions']
 k8s_resource(
     'controller-manager',
     objects=[

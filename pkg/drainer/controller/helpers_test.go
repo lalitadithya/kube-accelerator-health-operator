@@ -582,9 +582,11 @@ func catchUp(ctx context.Context, name string) {
 	GinkgoHelper()
 
 	incident := getIncident(ctx, name)
+	condition := stage.CurrentCondition(incident, v1alpha1.ConditionQuarantined)
+	condition.ObservedGeneration = incident.Generation
+
 	_, err := stage.Record(ctx, env.Client, incident, quarantineStage,
-		&v1alpha1.IncidentStatus{Quarantine: incident.Status.Quarantine},
-		stage.CurrentCondition(incident, v1alpha1.ConditionQuarantined))
+		&v1alpha1.IncidentStatus{Quarantine: incident.Status.Quarantine}, condition)
 	Expect(err).NotTo(HaveOccurred())
 }
 

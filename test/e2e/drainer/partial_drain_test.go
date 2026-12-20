@@ -74,17 +74,21 @@ var _ = Describe("A partial drain", Ordered, func() {
 
 	// NVSentinel: node_drainer_test.go: TestNodeDrainerPartialDrain: Skip partial drain if pods using unhealthy GPU are already drained
 	It("does not drain again for a later failure of the GPU, and the GPU gets its remediation", func(ctx SpecContext) {
-		f.UsePolicies(ctx, []string{framework.Remediation, framework.Revalidation}, remediationPolicy())
+		f.UsePolicies(ctx, []string{framework.Remediation}, remediationPolicy())
 
 		f.Report(ctx, framework.NewGPUIncident(node, failedGPU).WithReason(laterGPUReason))
 
-		request := f.WaitForRemediationRequest(ctx, framework.RemediationRequestName(node, 1))
+		request := f.WaitForRemediationRequest(ctx, framework.RemediationRequestName(node,
+			framework.DeviceSelector(framework.GPU, failedGPU), framework.ComponentReset))
 		Expect(request.Spec.ImpactSelector).To(Equal(framework.DeviceSelector(framework.GPU, failedGPU)))
 		Expect(request.Spec.RecoveryAction).To(Equal(framework.ComponentReset))
 
 		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionFalse, v1alpha1.ReasonInProgress)
 		Expect(f.CompleteRemediationRequest(ctx, request.Name, true, "The e2e test reset the GPU")).To(Succeed())
-		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+		Eventually(ctx, func() *metav1.Condition {
+			return f.Condition(ctx, node, v1alpha1.ConditionRemediated)
+		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(HaveField("Message",
+			HavePrefix("Step 2")), "the remediation waits for the failure to resolve")
 
 		Expect(f.Condition(ctx, node, v1alpha1.ConditionDrained)).To(And(
 			HaveField("Status", metav1.ConditionTrue), HaveField("Reason", v1alpha1.ReasonSucceeded)))

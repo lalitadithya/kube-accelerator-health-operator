@@ -10,9 +10,6 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
-// fullRuleSet is the rule set of the sections of FullIncident.
-const fullRuleSet = "gpu/default"
-
 // FullIncident returns an Incident with a value in each field: the metadata, two failures, and the full status.
 func FullIncident() *v1alpha1.Incident {
 	at := metav1.NewTime(time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC))
@@ -64,8 +61,7 @@ func FullIncident() *v1alpha1.Incident {
 		},
 		Status: v1alpha1.IncidentStatus{
 			Conditions: []metav1.Condition{condition(v1alpha1.ConditionQuarantined),
-				condition(v1alpha1.ConditionDrained), condition(v1alpha1.ConditionRemediated),
-				condition(v1alpha1.ConditionRevalidated)},
+				condition(v1alpha1.ConditionDrained), condition(v1alpha1.ConditionRemediated)},
 			Quarantine: &v1alpha1.QuarantineStatus{Plan: &v1alpha1.QuarantinePlan{
 				Operation: v1alpha1.QuarantineOperationQuarantine, Cordon: &v1alpha1.Cordon{},
 				Taints: []v1alpha1.QuarantineTaint{{Key: "example.com/quarantined", Value: "true",
@@ -77,10 +73,9 @@ func FullIncident() *v1alpha1.Incident {
 					PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "trainer"}},
 					Mode:        v1alpha1.DrainModeDeleteAfterTimeout, Timeout: &metav1.Duration{Duration: time.Hour},
 					OnlyPodRequestingDevices: true}}}, ObservedGeneration: 3},
-			Remediation: &v1alpha1.RemediationStatus{RuleSet: fullRuleSet, Action: "COMPONENT_RESET", Target: &gpu,
-				Request: "node-full-a1", StartTime: &at, ObservedGeneration: 3},
-			Revalidation: &v1alpha1.RevalidationStatus{Request: "node-full-a1", RuleSet: fullRuleSet,
-				Tests: []string{"dcgm-diag"}, StartTime: &at, ObservedGeneration: 3},
+			Remediation: &v1alpha1.RemediationStatus{Plan: &v1alpha1.RemediationPlan{
+				Parameters: map[string]string{"timeout": "10m"}, Tests: []string{"dcgm-diag"}},
+				ObservedGeneration: 3},
 		},
 	}
 }

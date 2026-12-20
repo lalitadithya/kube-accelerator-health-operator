@@ -57,10 +57,8 @@ const (
 	ConditionQuarantined = "Quarantined"
 	// ConditionDrained is the state of the drain of the workloads from the node.
 	ConditionDrained = "Drained"
-	// ConditionRemediated is the state of the remediation of the node.
+	// ConditionRemediated is the state of the remediation and of the validation of the impacted entities.
 	ConditionRemediated = "Remediated"
-	// ConditionRevalidated is the state of the validation of the node after its failures are resolved.
-	ConditionRevalidated = "Revalidated"
 )
 
 // The reasons of the conditions of an Incident.
@@ -71,8 +69,6 @@ const (
 	ReasonInProgress = "InProgress"
 	// ReasonUnquarantined is the reason of Quarantined after the removal of the quarantine.
 	ReasonUnquarantined = "Unquarantined"
-	// ReasonReleased is the reason of Remediated after the core releases the node to the remediation plugin.
-	ReasonReleased = "Released"
 	// ReasonFailed is the reason of a stage that failed.
 	ReasonFailed = "Failed"
 	// ReasonSkipped is the reason of a stage that is on, when the failures were resolved before its work started.
@@ -176,7 +172,7 @@ type RecoveryStep struct {
 
 // IncidentStatus is the progress of the pipeline on an Incident.
 type IncidentStatus struct {
-	// Conditions are the states of the stages of the pipeline: Quarantined, Drained, Remediated and Revalidated.
+	// Conditions are the states of the stages of the pipeline: Quarantined, Drained and Remediated.
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -190,68 +186,59 @@ type IncidentStatus struct {
 	// +optional
 	Drain *DrainStatus `json:"drain,omitempty"`
 
-	// Remediation is the remediation of the node.
+	// Remediation is the remediation and the validation of the impacted entities.
 	// +optional
 	Remediation *RemediationStatus `json:"remediation,omitempty"`
-
-	// Revalidation is the validation of the node after its failures are resolved.
-	// +optional
-	Revalidation *RevalidationStatus `json:"revalidation,omitempty"`
-}
-
-// RevalidationStatus is the validation of the node of an Incident after its failures are resolved.
-type RevalidationStatus struct {
-	// Request is the name of the ValidationRequest, or empty when the rule names no test.
-	// +optional
-	Request string `json:"request,omitempty"`
-
-	// RuleSet is the rule whose revalidation section decided the tests, such as gpu-nodes/default.
-	// +optional
-	RuleSet string `json:"ruleSet,omitempty"`
-
-	// Tests are the ValidationTests of the revalidation section of the rule.
-	// +kubebuilder:validation:MaxItems=16
-	// +listType=atomic
-	// +optional
-	Tests []string `json:"tests,omitempty"`
-
-	// StartTime is the time when the stage decided the validation.
-	// +optional
-	StartTime *metav1.Time `json:"startTime,omitempty"`
-
-	// ObservedGeneration is the generation of the Incident when the stage decided the validation.
-	// +optional
-	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 }
 
 // NVSentinel: store-client/api/v1alpha1/nodehealth_types.go: RemediationRecord
 // NVSentinel: fault-remediation/pkg/annotation/annotation_interface.go: EquivalenceGroupState
 
-// RemediationStatus is the remediation of the node of a drained Incident.
+// RemediationStatus is the remediation and the validation of the impacted entities of a drained Incident.
 type RemediationStatus struct {
-	// RuleSet is the rule whose remediation section decided the remediation, such as gpu-nodes/default.
+	// Plan is the remediation and the validation that the stage planned for the generation.
 	// +optional
-	RuleSet string `json:"ruleSet,omitempty"`
+	Plan *RemediationPlan `json:"plan,omitempty"`
 
-	// Action is the recovery action: the first step of the recovery ladder of the failure that the rule matched.
-	// +optional
-	Action string `json:"action,omitempty"`
-
-	// Target is the entity of the action: the node, or a device of the node.
-	// +optional
-	Target *EntitySelector `json:"target,omitempty"`
-
-	// Request is the name of the RemediationRequest.
-	// +optional
-	Request string `json:"request,omitempty"`
-
-	// StartTime is the time when the stage decided the remediation.
-	// +optional
-	StartTime *metav1.Time `json:"startTime,omitempty"`
-
-	// ObservedGeneration is the generation of the Incident when the stage decided the remediation.
+	// ObservedGeneration is the generation of the Incident of the plan and of the condition Remediated.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+}
+
+// RemediationPlan is the remediation and the validation that the rule of the failure gives each impacted entity.
+type RemediationPlan struct {
+	// Entities are the impacted entities of the failure of the plan, as the spec names them.
+	// +kubebuilder:validation:MaxItems=64
+	// +listType=atomic
+	// +optional
+	Entities []PlannedEntity `json:"entities,omitempty"`
+
+	// Parameters are the parameters of the remediation section of the rule, for the RemediationRequests.
+	// +kubebuilder:validation:MaxProperties=32
+	// +optional
+	Parameters map[string]string `json:"parameters,omitempty"`
+
+	// Tests are the ValidationTests of the revalidation section of the rule, for the ValidationRequests.
+	// +kubebuilder:validation:MaxItems=16
+	// +listType=atomic
+	// +optional
+	Tests []string `json:"tests,omitempty"`
+}
+
+// PlannedEntity is an impacted entity of a remediation plan: the failure and the impact that name it in the spec.
+type PlannedEntity struct {
+	// Type is the type of the failure whose impact names the entity.
+	// +required
+	Type IncidentType `json:"type"`
+
+	// Index is the place of the impact in the impact list of the failure, from 0. The list only grows.
+	// +kubebuilder:validation:Minimum=0
+	// +required
+	Index int32 `json:"index"`
+
+	// Selector selects the impacted entity, as the impact does.
+	// +required
+	Selector EntitySelector `json:"selector"`
 }
 
 // NVSentinel: store-client/api/v1alpha1/nodehealth_types.go: NodeDrainerStatus

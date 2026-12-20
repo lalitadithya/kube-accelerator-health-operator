@@ -23,7 +23,7 @@ const Name = "quarantine"
 const (
 	// conditionType is the condition of the stage.
 	conditionType = v1alpha1.ConditionQuarantined
-	// reasonSucceeded is the state of a quarantined node: Quarantine, or Unquarantine that waits for the revalidation.
+	// reasonSucceeded is the state of a quarantined node: Quarantine, or Unquarantine that waits for the remediation.
 	reasonSucceeded = v1alpha1.ReasonSucceeded
 	// reasonUnquarantined is the terminal state of Unquarantine, and the stop state: the stage lifted the plan.
 	reasonUnquarantined = v1alpha1.ReasonUnquarantined
@@ -86,12 +86,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		newPlan = plan
 	}
 
-	condition, err := r.apply(ctx, incident, oldPlan, newPlan)
+	condition, previous, err := r.apply(ctx, incident, oldPlan, newPlan)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
 
-	return reconcile.Result{}, r.persist(ctx, incident, newPlan, condition, generationChanged)
+	if previous {
+		return reconcile.Result{}, r.persist(ctx, incident, oldPlan, observedGeneration, condition, false)
+	}
+
+	return reconcile.Result{}, r.persist(ctx, incident, newPlan, incident.Generation, condition, generationChanged)
 }
 
 // storedPlan returns the plan in the quarantine section of incident and the generation of the section, or nil and 0.
@@ -113,16 +117,17 @@ func quarantinedCondition(incident *v1alpha1.Incident, reason, message string) m
 	return v1alpha1.StageCondition(incident, conditionType, status, reason, message)
 }
 
-// persist writes the plan, the condition and the generation of the Incident, when the generation or condition changed.
+// persist writes plan, the condition and generation, when the generation or the condition changed.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.RecordQuarantine
 func (r *Reconciler) persist(ctx context.Context, incident *v1alpha1.Incident, plan *v1alpha1.QuarantinePlan,
-	condition metav1.Condition, generationChanged bool) error {
+	generation int64, condition metav1.Condition, generationChanged bool) error {
+	condition.ObservedGeneration = generation
 	if !generationChanged && !stage.ConditionChanged(incident, condition) {
 		return nil
 	}
 
 	_, err := stage.Record(ctx, r.client, incident, Name, &v1alpha1.IncidentStatus{
-		Quarantine: &v1alpha1.QuarantineStatus{Plan: plan, ObservedGeneration: incident.Generation}}, condition)
+		Quarantine: &v1alpha1.QuarantineStatus{Plan: plan, ObservedGeneration: generation}}, condition)
 
 	return err
 }

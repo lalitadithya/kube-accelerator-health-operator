@@ -105,7 +105,7 @@ controllerManager:
     burst: 1000
     # The number of passes that the controller runs at the same time (--drainer-concurrent-reconciles).
     concurrentReconciles: 1
-  # The remediation controller.
+  # The remediation controller. It also validates the remediated entities.
   remediation:
     # The QPS of the client of the controller (--remediation-qps).
     qps: 500
@@ -113,14 +113,8 @@ controllerManager:
     burst: 1000
     # The number of passes that the controller runs at the same time (--remediation-concurrent-reconciles).
     concurrentReconciles: 1
-  # The revalidation controller.
-  revalidation:
-    # The QPS of the client of the controller (--revalidation-qps).
-    qps: 500
-    # The burst of the client of the controller (--revalidation-burst).
-    burst: 1000
-    # The number of passes that the controller runs at the same time (--revalidation-concurrent-reconciles).
-    concurrentReconciles: 1
+    # The longest wait for a failure to resolve after the success of its RemediationRequest (--remediation-cool-down).
+    coolDown: 10m
   # The lifecycle controller. It runs the tests of the ValidationRequests in the namespace of the release.
   lifecycle:
     # The QPS of the client of the controller (--lifecycle-qps).

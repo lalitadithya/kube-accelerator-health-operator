@@ -1,8 +1,8 @@
 // Package app makes the command of the controller-manager. It connects the options, the table of the controllers, the
 // configuration and the controller-runtime manager.
 //
-// The controllers, in the order of the pipeline, are quarantine, drainer, remediation, revalidation, lifecycle, TTL
-// and node conditions.
+// The controllers, in the order of the pipeline, are quarantine, drainer, remediation (with the validation),
+// lifecycle, TTL and node conditions.
 //
 // The replicas elect a leader with one lease, and only the leader runs the controllers. The leader releases the lease
 // when it stops, so another replica takes over before the lease expires. At shutdown, the manager waits up to 20

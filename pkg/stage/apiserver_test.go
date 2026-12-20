@@ -43,47 +43,40 @@ var _ = Describe("The records of the stages with the Incidents of the apiserver"
 		apiserverClient = incidentsClient(config)
 	})
 
-	It("reads an Incident, records the sections of two stages, and reads the reply of its last record",
-		func(ctx SpecContext) {
-			created := &v1alpha1.Incident{
-				ObjectMeta: metav1.ObjectMeta{Name: "apiserver-records"},
-				Spec: v1alpha1.IncidentSpec{Incidents: []v1alpha1.IncidentEntry{{
-					Type: v1alpha1.IncidentTypeNodeFailed, Status: metav1.ConditionTrue, Message: "XID 48",
-				}}},
-			}
-			Expect(apiserverClient.Create(ctx, created)).To(Succeed())
+	It("reads an Incident, and records the sections of two stages", func(ctx SpecContext) {
+		created := &v1alpha1.Incident{
+			ObjectMeta: metav1.ObjectMeta{Name: "apiserver-records"},
+			Spec: v1alpha1.IncidentSpec{Incidents: []v1alpha1.IncidentEntry{{
+				Type: v1alpha1.IncidentTypeNodeFailed, Status: metav1.ConditionTrue, Message: "XID 48",
+			}}},
+		}
+		Expect(apiserverClient.Create(ctx, created)).To(Succeed())
 
-			writes := NewLastWrites(keepAll)
+		incident := &v1alpha1.Incident{}
+		Eventually(func(g Gomega) {
+			g.Expect(apiserverClient.Get(ctx, client.ObjectKey{Name: created.Name}, incident)).To(Succeed())
+		}).Should(Succeed())
 
-			var incident *v1alpha1.Incident
+		_, err := Record(ctx, apiserverClient, incident, quarantineStage,
+			&v1alpha1.IncidentStatus{Quarantine: &v1alpha1.QuarantineStatus{ObservedGeneration: 1}},
+			quarantined(incident))
+		Expect(err).NotTo(HaveOccurred())
 
-			Eventually(func(g Gomega) {
-				var err error
-				incident, err = read(ctx, apiserverClient, writes, created.Name)
-				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(incident).NotTo(BeNil())
-			}).Should(Succeed())
+		_, err = Record(ctx, apiserverClient, incident, drainStage,
+			&v1alpha1.IncidentStatus{Drain: &v1alpha1.DrainStatus{ObservedGeneration: 1}},
+			v1alpha1.StageCondition(incident, v1alpha1.ConditionDrained, metav1.ConditionFalse,
+				v1alpha1.ReasonInProgress, "Draining"))
+		Expect(err).NotTo(HaveOccurred())
 
-			record(ctx, apiserverClient, writes, incident, &v1alpha1.QuarantineStatus{ObservedGeneration: 1})
-			_, err := Record(ctx, apiserverClient, incident, drainStage,
-				&v1alpha1.IncidentStatus{Drain: &v1alpha1.DrainStatus{ObservedGeneration: 1}},
-				v1alpha1.StageCondition(incident, v1alpha1.ConditionDrained, metav1.ConditionFalse,
-					v1alpha1.ReasonInProgress, "Draining"))
-			Expect(err).NotTo(HaveOccurred())
-
-			stored := &v1alpha1.Incident{}
-			Eventually(func(g Gomega) {
-				g.Expect(apiserverClient.Get(ctx, client.ObjectKey{Name: created.Name}, stored)).To(Succeed())
-				g.Expect(stored.Status.Drain).To(Equal(&v1alpha1.DrainStatus{ObservedGeneration: 1}))
-			}).Should(Succeed())
-			Expect(stored.Status.Quarantine).To(Equal(&v1alpha1.QuarantineStatus{ObservedGeneration: 1}))
-			Expect(meta.FindStatusCondition(stored.Status.Conditions, v1alpha1.ConditionQuarantined)).NotTo(BeNil())
-			Expect(meta.FindStatusCondition(stored.Status.Conditions, v1alpha1.ConditionDrained)).NotTo(BeNil())
-
-			incident, err = read(ctx, apiserverClient, writes, created.Name)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(incident.Status.Quarantine).To(Equal(&v1alpha1.QuarantineStatus{ObservedGeneration: 1}))
-		})
+		stored := &v1alpha1.Incident{}
+		Eventually(func(g Gomega) {
+			g.Expect(apiserverClient.Get(ctx, client.ObjectKey{Name: created.Name}, stored)).To(Succeed())
+			g.Expect(stored.Status.Drain).To(Equal(&v1alpha1.DrainStatus{ObservedGeneration: 1}))
+		}).Should(Succeed())
+		Expect(stored.Status.Quarantine).To(Equal(&v1alpha1.QuarantineStatus{ObservedGeneration: 1}))
+		Expect(meta.FindStatusCondition(stored.Status.Conditions, v1alpha1.ConditionQuarantined)).NotTo(BeNil())
+		Expect(meta.FindStatusCondition(stored.Status.Conditions, v1alpha1.ConditionDrained)).NotTo(BeNil())
+	})
 })
 
 // incidentsClient returns a client of the Incidents of the apiserver of config, which reads them from a cache.

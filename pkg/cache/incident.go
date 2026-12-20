@@ -78,15 +78,6 @@ func RemediationIncident(incident *v1alpha1.Incident) *v1alpha1.Incident {
 	return kept
 }
 
-// RevalidationIncident returns the part of incident that the revalidation reads: the failures and the section.
-func RevalidationIncident(incident *v1alpha1.Incident) *v1alpha1.Incident {
-	kept := Incident(incident)
-	kept.Spec.Incidents = incident.Spec.Incidents
-	kept.Status.Revalidation = incident.Status.Revalidation
-
-	return kept
-}
-
 // ttlIncident returns the part of incident that the rules and the collector of the TTL controller read.
 func ttlIncident(incident *v1alpha1.Incident) *v1alpha1.Incident {
 	kept := Incident(incident)

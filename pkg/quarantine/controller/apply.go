@@ -14,23 +14,24 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodequarantine"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// apply diffs newPlan against the cached Node, and patches the difference; oldPlan is for a later undo of its parts.
+// apply diffs newPlan against the cached Node, and patches the difference; true: the stored plan holds the node.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.runSteps2And3
 func (r *Reconciler) apply(ctx context.Context, incident *v1alpha1.Incident,
-	_, newPlan *v1alpha1.QuarantinePlan) (metav1.Condition, error) {
+	_, newPlan *v1alpha1.QuarantinePlan) (metav1.Condition, bool, error) {
 	node := &corev1.Node{}
 	if err := r.client.Get(ctx, client.ObjectKey{Name: incident.Name}, node); err != nil {
-		return metav1.Condition{}, fmt.Errorf("failed to read node %s from the cache: %w", incident.Name, err)
+		return metav1.Condition{}, false, fmt.Errorf("failed to read node %s from the cache: %w", incident.Name, err)
 	}
 
 	if newPlan.Operation == v1alpha1.QuarantineOperationUnquarantine {
 		return r.release(ctx, incident, node, newPlan)
 	}
 
-	return r.quarantine(ctx, incident, node, newPlan)
+	condition, err := r.quarantine(ctx, incident, node, newPlan)
+
+	return condition, false, err
 }
 
 // quarantine adds the parts of plan that the node lacks, after a check of the breakers for a new quarantine that does.
@@ -66,44 +67,44 @@ func (r *Reconciler) quarantine(ctx context.Context, incident *v1alpha1.Incident
 	return quarantinedCondition(incident, reasonSucceeded, "Quarantined"), nil
 }
 
-// release changes nothing on the node while it waits for the revalidation, and else lifts the parts of plan once.
+// release holds a quarantined node while Remediated is InProgress or Failed (true), and else lifts the parts of plan.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.releaseClearedFaults
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.performUncordon
 func (r *Reconciler) release(ctx context.Context, incident *v1alpha1.Incident, node *corev1.Node,
-	plan *v1alpha1.QuarantinePlan) (metav1.Condition, error) {
-	if waitsForRevalidation(incident) {
-		return quarantinedCondition(incident, reasonSucceeded, "Waiting for revalidation"), nil
+	plan *v1alpha1.QuarantinePlan) (metav1.Condition, bool, error) {
+	if meta.IsStatusConditionTrue(incident.Status.Conditions, conditionType) {
+		switch reason := v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionRemediated); reason {
+		case v1alpha1.ReasonInProgress:
+			return quarantinedCondition(incident, reasonSucceeded, "Waiting for remediation"), true, nil
+		case v1alpha1.ReasonFailed:
+			return quarantinedCondition(incident, reasonSucceeded, "Holding the node: the remediation failed"), true,
+				nil
+		case "", v1alpha1.ReasonSucceeded:
+		default:
+			return metav1.Condition{}, false, fmt.Errorf("the condition Remediated of node %s has the reason %s, "+
+				"which the release does not know", node.Name, reason)
+		}
 	}
 
 	unquarantined := quarantinedCondition(incident, reasonUnquarantined, "Unquarantined")
-	if stage.Reports(incident, conditionType, reasonUnquarantined) {
-		return unquarantined, nil
+	if v1alpha1.ConditionReason(incident.Status.Conditions, conditionType) == reasonUnquarantined {
+		return unquarantined, false, nil
 	}
 
 	desired := node.DeepCopy()
 
 	lifted := nodequarantine.Lift(desired, plan)
 	if len(lifted) == 0 {
-		return unquarantined, nil
+		return unquarantined, false, nil
 	}
 
 	if err := r.patchNode(ctx, node, desired); err != nil {
-		return metav1.Condition{}, fmt.Errorf("failed to release node %s: %w", node.Name, err)
+		return metav1.Condition{}, false, fmt.Errorf("failed to release node %s: %w", node.Name, err)
 	}
 
 	klog.FromContext(ctx).Info("Unquarantined node", "node", node.Name, "parts", lifted)
 
-	return unquarantined, nil
-}
-
-// waitsForRevalidation reports whether a quarantined node with Revalidated or Remediated lacks Revalidated Succeeded.
-func waitsForRevalidation(incident *v1alpha1.Incident) bool {
-	conditions := incident.Status.Conditions
-
-	return meta.IsStatusConditionTrue(conditions, conditionType) &&
-		(meta.FindStatusCondition(conditions, v1alpha1.ConditionRevalidated) != nil ||
-			meta.FindStatusCondition(conditions, v1alpha1.ConditionRemediated) != nil) &&
-		!stage.Reports(incident, v1alpha1.ConditionRevalidated, v1alpha1.ReasonSucceeded)
+	return unquarantined, false, nil
 }
 
 // addMissing patches to node the parts of desired that node lacks, and logs a new quarantine, or counts a repair.

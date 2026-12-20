@@ -25,9 +25,8 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	quarantinecontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/controller"
 	remediationcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/controller"
-	remediationrequests "github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/requests"
-	revalidationcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/revalidation/controller"
-	revalidationrequests "github.com/lalitadithya/kube-accelerator-health-operator/pkg/revalidation/requests"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/validationrequests"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ttl"
 )
 
@@ -76,7 +75,6 @@ func NewControllerDescriptors() map[string]ControllerConstructor {
 		options.Quarantine:     newQuarantineController,
 		options.Drainer:        newDrainerController,
 		options.Remediation:    newRemediationController,
-		options.Revalidation:   newRevalidationController,
 		options.Lifecycle:      newLifecycleController,
 		options.TTL:            newTTLController,
 		options.NodeConditions: newNodeConditionsController,
@@ -124,32 +122,17 @@ func newDrainerController(ctx context.Context, cc ControllerContext) (*Controlle
 	}, nil
 }
 
-// newRemediationController returns the remediation stage, with the PipelinePolicies that the manager read.
+// newRemediationController returns the remediation stage, which also validates, with the policies of the manager.
 func newRemediationController(_ context.Context, cc ControllerContext) (*Controller, error) {
 	policies := cc.Policies
 
 	return &Controller{
-		View: healthcache.RemediationView(),
+		View: healthcache.RemediationView(healthcache.RemediationNodeKeys(policies)),
 		Setup: func(_ context.Context, mgr ctrl.Manager, _ cache.Cache) error {
-			requests := remediationrequests.NewClient(mgr.GetClient(), mgr.GetAPIReader(), cc.Scheme)
-
 			return setup(mgr, remediationcontroller.Name, remediationcontroller.NewReconciler(mgr.GetClient(),
-				policies, requests, mgr.GetAPIReader()))
-		},
-	}, nil
-}
-
-// newRevalidationController returns the revalidation stage, with the PipelinePolicies that the manager read.
-func newRevalidationController(_ context.Context, cc ControllerContext) (*Controller, error) {
-	policies := cc.Policies
-
-	return &Controller{
-		View: healthcache.RevalidationView(),
-		Setup: func(_ context.Context, mgr ctrl.Manager, _ cache.Cache) error {
-			validations := revalidationrequests.NewClient(mgr.GetClient(), mgr.GetAPIReader(), cc.Scheme)
-
-			return setup(mgr, revalidationcontroller.Name, revalidationcontroller.NewReconciler(mgr.GetClient(),
-				policies, validations, mgr.GetAPIReader()))
+				policies, remediationrequests.NewClient(mgr.GetClient(), cc.Scheme),
+				validationrequests.NewClient(mgr.GetClient(), cc.Scheme), cc.ComponentConfig.Remediation.CoolDown,
+				clock.RealClock{}))
 		},
 	}, nil
 }

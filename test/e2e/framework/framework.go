@@ -81,10 +81,8 @@ const (
 	Quarantine = "quarantine"
 	// Drainer is the drain controller.
 	Drainer = "drainer"
-	// Remediation is the remediation controller.
+	// Remediation is the remediation controller, which also validates the remediated entities.
 	Remediation = "remediation"
-	// Revalidation is the revalidation controller.
-	Revalidation = "revalidation"
 	// Lifecycle is the lifecycle controller.
 	Lifecycle = "lifecycle"
 	// TTL is the TTL controller of the Incidents.
@@ -94,7 +92,7 @@ const (
 )
 
 // Controllers are the controllers that read the policies when they start.
-var Controllers = []string{Quarantine, Drainer, Remediation, Revalidation, Lifecycle}
+var Controllers = []string{Quarantine, Drainer, Remediation, Lifecycle}
 
 // ServiceAccountOf returns the ServiceAccount of the controller name, which the chart creates.
 func ServiceAccountOf(name string) string {

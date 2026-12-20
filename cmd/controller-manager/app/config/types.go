@@ -32,14 +32,8 @@ type RemediationControllerConfiguration struct {
 	Client ClientConfiguration
 	// ConcurrentReconciles is the number of passes that the controller runs at the same time.
 	ConcurrentReconciles int
-}
-
-// RevalidationControllerConfiguration is the configuration of the revalidation controller.
-type RevalidationControllerConfiguration struct {
-	// Client is the rate limit of the client of the controller.
-	Client ClientConfiguration
-	// ConcurrentReconciles is the number of passes that the controller runs at the same time.
-	ConcurrentReconciles int
+	// CoolDown is the longest wait for a failure to resolve after the success of its RemediationRequest.
+	CoolDown time.Duration
 }
 
 // LifecycleControllerConfiguration is the configuration of the lifecycle controller.
@@ -77,8 +71,6 @@ type ControllerManagerConfiguration struct {
 	Drainer DrainerControllerConfiguration
 	// Remediation is the configuration of the remediation controller.
 	Remediation RemediationControllerConfiguration
-	// Revalidation is the configuration of the revalidation controller.
-	Revalidation RevalidationControllerConfiguration
 	// Lifecycle is the configuration of the lifecycle controller.
 	Lifecycle LifecycleControllerConfiguration
 	// TTL is the configuration of the TTL controller.

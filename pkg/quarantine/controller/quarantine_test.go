@@ -34,11 +34,11 @@ func xidRule(name string, match v1alpha1.Match) v1alpha1.PipelineRule {
 	return sectionRule(name, match, v1alpha1.QuarantineSection{Cordon: &v1alpha1.Cordon{}, Taint: xidTaint.DeepCopy()})
 }
 
-// recordNoValidation records that the node passes with no test, as the revalidation stage does for a rule with none.
+// recordNoValidation records that the node passes with no test, as the remediation stage does for a rule with none.
 func (s *quarantineStage) recordNoValidation(ctx context.Context, name string) {
 	GinkgoHelper()
 
-	s.recordRevalidation(ctx, name, v1alpha1.ReasonSucceeded, "")
+	s.recordRemediated(ctx, name, v1alpha1.ReasonSucceeded)
 }
 
 // expectUntouched checks that the stage wrote no condition, section or finalizer, and that the Node has no quarantine.

@@ -1,4 +1,4 @@
-package requests
+package remediationrequests
 
 import (
 	"context"
@@ -12,7 +12,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // uniqueName returns a name for an object of one spec: the specs share the API server.
@@ -20,12 +19,17 @@ func uniqueName(prefix string) string {
 	return prefix + "-" + utilrand.String(6)
 }
 
+// requestName returns the name of the RemediationRequest of the specs for the Incident named incident.
+func requestName(incident string) string {
+	return incident + "-r1-g1"
+}
+
 // createIncident creates the Incident named name, and deletes it and its request after the spec.
 func createIncident(ctx context.Context, name string) *v1alpha1.Incident {
 	incident := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name}}
 	Expect(env.Client.Create(ctx, incident)).To(Succeed())
 	DeferCleanup(func(ctx SpecContext) {
-		request := &v1alpha1.RemediationRequest{ObjectMeta: metav1.ObjectMeta{Name: stage.RequestName(name)}}
+		request := &v1alpha1.RemediationRequest{ObjectMeta: metav1.ObjectMeta{Name: requestName(name)}}
 		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, request))).To(Succeed())
 		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, incident))).To(Succeed())
 	})
@@ -35,7 +39,7 @@ func createIncident(ctx context.Context, name string) *v1alpha1.Incident {
 
 // newClient returns the Client of the stage, which reads and writes the API server.
 func newClient() *Client {
-	return NewClient(env.Client, env.Client, env.Scheme)
+	return NewClient(env.Client, env.Scheme)
 }
 
 // forbiddenClient returns a client of a user with no permission: the API server refuses each of its calls.

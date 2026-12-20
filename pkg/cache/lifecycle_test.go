@@ -48,7 +48,7 @@ var _ = Describe("The view of the lifecycle controller", func() {
 				Labels:          map[string]string{"a": "b"},
 				Annotations:     map[string]string{"c": "d", tracing.Annotation: traceparent},
 				OwnerReferences: []metav1.OwnerReference{{Kind: "Incident", Name: "node-a"}},
-				ManagedFields:   []metav1.ManagedFieldsEntry{{Manager: "revalidation"}}},
+				ManagedFields:   []metav1.ManagedFieldsEntry{{Manager: "remediation"}}},
 			Spec: v1alpha1.ValidationRequestSpec{Tests: []string{"dcgm-diag"},
 				Targets: []v1alpha1.ValidationTarget{{Name: "node-a"}}},
 			Status: v1alpha1.ValidationRequestStatus{Phase: v1alpha1.ValidationPhaseRunning},

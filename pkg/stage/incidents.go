@@ -3,15 +3,12 @@ package stage
 import (
 	"context"
 	"fmt"
-	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/util/resourceversion"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -24,7 +21,7 @@ import (
 func Record(ctx context.Context, c client.Client, incident *v1alpha1.Incident, fieldOwner string,
 	section *v1alpha1.IncidentStatus, condition metav1.Condition) (*unstructured.Unstructured, error) {
 	if condition.Type != "" {
-		condition.ObservedGeneration = incident.Generation
+		condition.ObservedGeneration = generationOf(incident, condition)
 		section.Conditions = []metav1.Condition{condition}
 	}
 
@@ -49,63 +46,4 @@ func Record(ctx context.Context, c client.Client, incident *v1alpha1.Incident, f
 	klog.FromContext(ctx).V(2).Info("Recorded the stage", keysAndValues...)
 
 	return reply, nil
-}
-
-// LastWrites holds the reply of the last write of one stage by Incident name, for the reads of a cache that lags.
-// NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore
-type LastWrites struct {
-	// keep gives a reply the form of the Incidents in the cache of the stage.
-	keep func(*v1alpha1.Incident) *v1alpha1.Incident
-
-	// written holds the last reply of each Incident, by name.
-	written sync.Map
-}
-
-// NewLastWrites returns a LastWrites that keeps the part of each reply that keep returns.
-func NewLastWrites(keep func(*v1alpha1.Incident) *v1alpha1.Incident) *LastWrites {
-	return &LastWrites{keep: keep}
-}
-
-// Remember keeps reply, the Incident that a write of the stage returned.
-// NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.writeSection
-func (w *LastWrites) Remember(reply *unstructured.Unstructured) error {
-	incident := &v1alpha1.Incident{}
-	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(reply.Object, incident); err != nil {
-		return fmt.Errorf("failed to read the reply of the write of Incident %s: %w", reply.GetName(), err)
-	}
-
-	w.written.Store(incident.Name, w.keep(incident))
-
-	return nil
-}
-
-// Latest returns a copy of the last reply when it is newer than cached, else it drops the reply and returns cached.
-// NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.View
-func (w *LastWrites) Latest(cached *v1alpha1.Incident) *v1alpha1.Incident {
-	entry, kept := w.written.Load(cached.Name)
-	if !kept {
-		return cached
-	}
-
-	if reply := entry.(*v1alpha1.Incident); reply.UID == cached.UID &&
-		newer(reply.ResourceVersion, cached.ResourceVersion) {
-		return reply.DeepCopy()
-	}
-
-	w.written.CompareAndDelete(cached.Name, entry)
-
-	return cached
-}
-
-// Forget removes the reply of the Incident named name.
-func (w *LastWrites) Forget(name string) {
-	w.written.Delete(name)
-}
-
-// newer reports whether resourceVersion a is newer than b, and false when a version is not a well-formed number.
-// NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: newer
-func newer(a, b string) bool {
-	c, err := resourceversion.CompareResourceVersion(a, b)
-
-	return err == nil && c > 0
 }

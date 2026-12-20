@@ -1,17 +1,15 @@
-// Package controller implements the remediation stage: it creates the RemediationRequest that a remediation plugin
-// performs on the node of an Incident, and records the condition Remediated.
+// Package controller remediates and validates the entities of a drained Incident, as the remediation and revalidation
+// sections of the PipelinePolicies say, with the condition Remediated. It ports fault-remediation of NVSentinel.
 //
-// It ports fault-remediation of NVSentinel in Kubernetes mode, for the first step of the recovery ladder. A pass acts
-// only when the condition Drained has the generation of the Incident and the reason Succeeded or Skipped.
+// A pass is level triggered, and trusts the cache. It acts when the Incident is not deleted, and Drained is Succeeded
+// at the generation or Remediated is InProgress. Only the drain allows new work. Then plan takes the rule of the open
+// entry of stage.IncidentEntryToReconcile: its impacted entities, the parameters of its remediation section and the
+// tests of its revalidation section.
 //
-// The remediation sections of the PipelinePolicies decide on the open failures and the live Node. A stop rule, or no
-// rule, writes nothing. A decision writes InProgress, and the next pass creates its request. The stage remediates
-// only nodes and devices: a first step at another scope, or open failures with no action, give Failed.
+// apply runs plans only. Each entity names its failure and the place of its impact, and so its requests. Step 1
+// creates or follows the RemediationRequest. Step 2 waits for the failure to resolve, at most the cool-down. Step 3
+// creates or follows the ValidationRequest. Step 4 gives Remediated. The node comes first.
 //
-// The Incident is the source of truth: the stage creates the request again after a deletion, and the decision stands
-// after the resolution. A resolved Incident with no remediation gets Skipped. No timer ends a remediation, a
-// remediation that ended is final, and the stage deletes no request.
-//
-// Known gaps: a failure that opens again on the same Incident gets no fresh start. One rule decides for all the open
-// failures: a stop rule of one GPU stops the reset of another GPU.
+// apply runs the stored plan while its work runs, and the write keeps the stored plan and its generation. Then it runs
+// the new plan, which the write saves. A failure that opens again finds its ended request, and gives Failed.
 package controller

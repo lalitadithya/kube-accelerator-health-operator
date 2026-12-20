@@ -25,12 +25,10 @@ const (
 	gpuFatalErrorRule = "gpu-fatal-error"
 	// allModesRule is the name of the drain rule of nd-all-modes.yaml.
 	allModesRule = "all-modes"
-	// failedNodesRule is the name of the remediation rule.
+	// failedNodesRule is the name of the remediation rule with no test.
 	failedNodesRule = "failed-nodes"
-	// postRebootValidation is the name of the revalidation rule with a test after a reboot.
+	// postRebootValidation is the name of the remediation rule with a test after a reboot.
 	postRebootValidation = "post-reboot-validation"
-	// releaseRule is the name of the revalidation rule with no test.
-	releaseRule = "release"
 )
 
 // The prefixes of the namespaces of the pods, one for each mode of nd-all-modes.yaml of NVSentinel.
@@ -72,7 +70,7 @@ func pipelinePolicy(quarantine v1alpha1.PipelineRule) *v1alpha1.PipelinePolicy {
 	return &v1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: policyName},
 		Spec: v1alpha1.PipelinePolicySpec{Rules: []v1alpha1.PipelineRule{
-			quarantine, allModesDrain(), failedNodesRemediation(), postRebootRevalidation(), releaseRevalidation(),
+			quarantine, allModesDrain(), failedNodesRemediation(), postRebootRevalidation(),
 		}},
 	}
 }
@@ -119,34 +117,28 @@ func allModesDrain() v1alpha1.PipelineRule {
 	}
 }
 
-// failedNodesRemediation is the remediation rule of the suite: it remediates each failure, as the Tilt environment.
+// failedNodesRemediation is the remediation rule of the suite: it remediates each failure with no test, as Tilt does.
 func failedNodesRemediation() v1alpha1.PipelineRule {
 	return v1alpha1.PipelineRule{
-		Name:        failedNodesRule,
-		Match:       incidentMatch(failedTypes),
-		Remediation: &v1alpha1.RemediationSection{Enabled: true},
+		Name:         failedNodesRule,
+		Match:        incidentMatch(failedTypes),
+		Remediation:  &v1alpha1.RemediationSection{Enabled: true},
+		Revalidation: &v1alpha1.RevalidationSection{Enabled: true},
 	}
 }
 
-// postRebootRevalidation is the validation rule set of basic-matching-configmap.yaml: dcgmDiagTest after a reboot.
+// postRebootRevalidation is the rule of a reboot, with dcgmDiagTest as basic-matching-configmap.yaml, and remediates.
 func postRebootRevalidation() v1alpha1.PipelineRule {
 	return v1alpha1.PipelineRule{
-		Name: postRebootValidation,
+		Name:     postRebootValidation,
+		Priority: 10,
 		Match: incidentMatch("incident.type == 'NodeFailed' && incident.impact.exists(i, " +
 			"i.recoveryLadder != null && i.recoveryLadder.exists(s, s.action == 'REBOOT'))"),
+		Remediation: &v1alpha1.RemediationSection{Enabled: true},
 		Revalidation: &v1alpha1.RevalidationSection{
 			Enabled: true,
 			Tests:   []v1alpha1.ValidationTestReference{{Name: dcgmDiagTest}},
 		},
-	}
-}
-
-// releaseRevalidation turns on the revalidation with no test, so a node passes at once after a remediation succeeds.
-func releaseRevalidation() v1alpha1.PipelineRule {
-	return v1alpha1.PipelineRule{
-		Name:         releaseRule,
-		Match:        incidentMatch(failedTypes),
-		Revalidation: &v1alpha1.RevalidationSection{Enabled: true},
 	}
 }
 

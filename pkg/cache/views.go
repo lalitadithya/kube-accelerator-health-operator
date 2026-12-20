@@ -34,19 +34,13 @@ func DrainerView(nodeKeys nodecache.Keys, podLabelKeys []string) ctrlcache.Optio
 	})
 }
 
-// RemediationView returns the view of the remediation controller.
-func RemediationView() ctrlcache.Options {
+// RemediationView returns the view of the remediation controller, with nodeKeys, the Node keys of its rules.
+func RemediationView(nodeKeys nodecache.Keys) ctrlcache.Options {
 	return view(map[client.Object]toolscache.TransformFunc{
 		&v1alpha1.Incident{}:           transformIncident(RemediationIncident),
+		&corev1.Node{}:                 drainerNodeTransform(nodeKeys),
 		&v1alpha1.RemediationRequest{}: remediationRequest,
-	})
-}
-
-// RevalidationView returns the view of the revalidation controller.
-func RevalidationView() ctrlcache.Options {
-	return view(map[client.Object]toolscache.TransformFunc{
-		&v1alpha1.Incident{}:          transformIncident(RevalidationIncident),
-		&v1alpha1.ValidationRequest{}: revalidationRequest,
+		&v1alpha1.ValidationRequest{}:  remediationValidationRequest,
 	})
 }
 

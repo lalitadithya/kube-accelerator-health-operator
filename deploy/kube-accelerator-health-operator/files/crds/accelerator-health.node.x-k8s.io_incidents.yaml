@@ -145,7 +145,7 @@ spec:
             properties:
               conditions:
                 description: 'Conditions are the states of the stages of the pipeline:
-                  Quarantined, Drained, Remediated and Revalidated.'
+                  Quarantined, Drained and Remediated.'
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -420,75 +420,83 @@ spec:
                     type: object
                 type: object
               remediation:
-                description: Remediation is the remediation of the node.
+                description: Remediation is the remediation and the validation of
+                  the impacted entities.
                 properties:
-                  action:
-                    description: 'Action is the recovery action: the first step of
-                      the recovery ladder of the failure that the rule matched.'
-                    type: string
                   observedGeneration:
                     description: ObservedGeneration is the generation of the Incident
-                      when the stage decided the remediation.
+                      of the plan and of the condition Remediated.
                     format: int64
                     type: integer
-                  request:
-                    description: Request is the name of the RemediationRequest.
-                    type: string
-                  ruleSet:
-                    description: RuleSet is the rule whose remediation section decided
-                      the remediation, such as gpu-nodes/default.
-                    type: string
-                  startTime:
-                    description: StartTime is the time when the stage decided the
-                      remediation.
-                    format: date-time
-                    type: string
-                  target:
-                    description: 'Target is the entity of the action: the node, or
-                      a device of the node.'
+                  plan:
+                    description: Plan is the remediation and the validation that the
+                      stage planned for the generation.
                     properties:
-                      kind:
-                        description: 'Kind is the kind of the entity: a device kind
-                          such as GPU, Node, or NodeGroup.'
-                        type: string
-                      match:
-                        description: 'Match identifies the entity: the ID of a device,
-                          the name of a node, or the label of a node group.'
-                        type: string
-                    required:
-                    - kind
+                      entities:
+                        description: Entities are the impacted entities of the failure
+                          of the plan, as the spec names them.
+                        items:
+                          description: 'PlannedEntity is an impacted entity of a remediation
+                            plan: the failure and the impact that name it in the spec.'
+                          properties:
+                            index:
+                              description: Index is the place of the impact in the
+                                impact list of the failure, from 0. The list only
+                                grows.
+                              format: int32
+                              minimum: 0
+                              type: integer
+                            selector:
+                              description: Selector selects the impacted entity, as
+                                the impact does.
+                              properties:
+                                kind:
+                                  description: 'Kind is the kind of the entity: a
+                                    device kind such as GPU, Node, or NodeGroup.'
+                                  type: string
+                                match:
+                                  description: 'Match identifies the entity: the ID
+                                    of a device, the name of a node, or the label
+                                    of a node group.'
+                                  type: string
+                              required:
+                              - kind
+                              type: object
+                            type:
+                              description: Type is the type of the failure whose impact
+                                names the entity.
+                              enum:
+                              - DeviceFailed
+                              - DeviceDegraded
+                              - NodeFailed
+                              - NodeDegraded
+                              - NodeGroupFailed
+                              - NodeGroupDegraded
+                              type: string
+                          required:
+                          - index
+                          - selector
+                          - type
+                          type: object
+                        maxItems: 64
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      parameters:
+                        additionalProperties:
+                          type: string
+                        description: Parameters are the parameters of the remediation
+                          section of the rule, for the RemediationRequests.
+                        maxProperties: 32
+                        type: object
+                      tests:
+                        description: Tests are the ValidationTests of the revalidation
+                          section of the rule, for the ValidationRequests.
+                        items:
+                          type: string
+                        maxItems: 16
+                        type: array
+                        x-kubernetes-list-type: atomic
                     type: object
-                type: object
-              revalidation:
-                description: Revalidation is the validation of the node after its
-                  failures are resolved.
-                properties:
-                  observedGeneration:
-                    description: ObservedGeneration is the generation of the Incident
-                      when the stage decided the validation.
-                    format: int64
-                    type: integer
-                  request:
-                    description: Request is the name of the ValidationRequest, or
-                      empty when the rule names no test.
-                    type: string
-                  ruleSet:
-                    description: RuleSet is the rule whose revalidation section decided
-                      the tests, such as gpu-nodes/default.
-                    type: string
-                  startTime:
-                    description: StartTime is the time when the stage decided the
-                      validation.
-                    format: date-time
-                    type: string
-                  tests:
-                    description: Tests are the ValidationTests of the revalidation
-                      section of the rule.
-                    items:
-                      type: string
-                    maxItems: 16
-                    type: array
-                    x-kubernetes-list-type: atomic
                 type: object
             type: object
         type: object
