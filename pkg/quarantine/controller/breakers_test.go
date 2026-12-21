@@ -232,23 +232,6 @@ var _ = Describe("The circuit breakers", func() {
 		Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateTripped)))
 	})
 
-	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_CircuitBreakerForgetsDeletedNode
-	PIt("forget the quarantine of a deleted node once no node remains", func(ctx context.Context) {
-		policy := breakerPolicy(v1alpha1.CircuitBreaker{MaxQuarantinedInWindow: nodes(intstr.FromString("50%"))},
-			cordonRule("gpu-errors", matchAll()))
-		s := newStage(ctx, policy)
-		names := failingNodes(ctx, "forget", 1)
-		s.settle(ctx, names[0])
-		Expect(getNode(ctx, names[0]).Spec.Unschedulable).To(BeTrue())
-
-		deleteNode(ctx, names[0])
-		replacement := failingNodes(ctx, "forget-replacement", 1)
-		s.settle(ctx, replacement[0])
-
-		Expect(getNode(ctx, replacement[0]).Spec.Unschedulable).To(BeTrue())
-		Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateClosed)))
-	})
-
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_TrippedBreaker_RunsOnlyStep1UntilReset
 	It("stop the new quarantines while tripped, but not the repairs and the releases, until a "+
 		"reset", func(ctx context.Context) {

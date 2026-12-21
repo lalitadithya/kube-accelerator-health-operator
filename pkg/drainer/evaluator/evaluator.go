@@ -83,8 +83,7 @@ func (e *NodeDrainEvaluator) EvaluateRecordedDrain(ctx context.Context, nodeName
 		}
 
 		filter := podModeFilter(podPolicies, &candidate.mode)
-		if deleted, err := e.deleteOverdueEvictions(ctx, allNamespaces, nodeName, candidate.mode, pods, devices,
-			filter, now); deleted {
+		if deleted, err := e.deleteOverdueEvictions(ctx, nodeName, candidate.mode, pods, now); deleted {
 			return waitAfterDeletion(deadline, err)
 		}
 
@@ -97,18 +96,19 @@ func (e *NodeDrainEvaluator) EvaluateRecordedDrain(ctx context.Context, nodeName
 	return &DrainActionResult{Action: ActionUpdateStatus}, nil
 }
 
-// deleteOverdueEvictions force-deletes the pods of the mode Evict when one is overdue, and reports whether it did so.
+// deleteOverdueEvictions force-deletes the pods of the mode Evict when one is overdue; true: the pass waits, no read.
 // NVSentinel: node-drainer/pkg/evaluator/pod_policies.go: NodeDrainEvaluator.evaluatePodPolicyActions
-func (e *NodeDrainEvaluator) deleteOverdueEvictions(ctx context.Context, namespaces []string, nodeName string,
-	mode podMode, pods []*v1.Pod, devices []v1alpha1.EntitySelector, filter podutil.PodFilter,
-	now time.Time) (bool, error) {
+// NVSentinel: node-drainer/pkg/informers/informers.go: Informers.CheckIfObservedPodsAreEvictedInImmediateMode
+func (e *NodeDrainEvaluator) deleteOverdueEvictions(ctx context.Context, nodeName string, mode podMode,
+	pods []*v1.Pod, now time.Time) (bool, error) {
 	if mode.mode != v1alpha1.DrainModeEvict || !podutil.EvictionOverdue(pods, mode.timeout, now) {
 		return false, nil
 	}
 
-	if !podutil.CheckIfObservedPodsAreEvictedInImmediateMode(ctx, e.reader, e.clientset, e.kinds, namespaces,
-		nodeName, mode.timeout, pods, devices, filter) {
-		return true, fmt.Errorf("the forced deletion left pods of the mode Evict on node %s", nodeName)
+	klog.FromContext(ctx).V(2).Info("Pods on node exceeded timeout, attempting force deletion", "node", nodeName)
+
+	if err := podutil.ForceDeletePods(ctx, e.clientset, pods); err != nil {
+		return true, fmt.Errorf("failed to force-delete the pods of the mode Evict on node %s: %w", nodeName, err)
 	}
 
 	return true, nil

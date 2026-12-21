@@ -46,13 +46,15 @@ type Reconciler struct {
 	kinds devices.Kinds
 	// evaluator gives the drain section of a plan and the next steps of a drain.
 	evaluator *evaluator.NodeDrainEvaluator
+	// podLabelKeys are the pod label keys that the cache of the manager keeps, for the selectors of the plans.
+	podLabelKeys []string
 }
 
-// NewReconciler returns a Reconciler with the client c of the manager, the clientset, the device kinds and evaluator.
+// NewReconciler returns a Reconciler with the manager client c, the clientset, kinds, evaluator and pod label keys.
 // NVSentinel: node-drainer/pkg/reconciler/reconciler.go: NewReconciler
 func NewReconciler(c client.Client, clientset kubernetes.Interface, kinds devices.Kinds,
-	evaluator *evaluator.NodeDrainEvaluator) *Reconciler {
-	return &Reconciler{client: c, clientset: clientset, kinds: kinds, evaluator: evaluator}
+	evaluator *evaluator.NodeDrainEvaluator, podLabelKeys []string) *Reconciler {
+	return &Reconciler{client: c, clientset: clientset, kinds: kinds, evaluator: evaluator, podLabelKeys: podLabelKeys}
 }
 
 // SetupWithManager registers the controller with mgr: it watches the Incidents and the pods.

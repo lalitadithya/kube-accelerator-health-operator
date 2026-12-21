@@ -94,9 +94,106 @@ func (t Kinds) Validate() error {
 				errs = append(errs, fmt.Errorf("device kind %s, devices[%d]: %w", name, i, err))
 			}
 		}
+
+		errs = append(errs, kind.validateDriverAttributes(name)...)
 	}
 
+	errs = append(errs, t.validateUniqueDeviceNames()...)
+	errs = append(errs, t.validateReplicaSeparators()...)
+
 	return errors.Join(errs...)
+}
+
+// validateUniqueDeviceNames reports a resource name, a driver or a DeviceClass that more than one kind lists.
+// NVSentinel: data-models/pkg/model/partial_remediation.go: PartialRemediationEntityTypes.validateUniqueDeviceNames
+func (t Kinds) validateUniqueDeviceNames() []error {
+	var errs []error
+
+	nameOwner := map[string]string{}
+	deviceClassOwner := map[string]string{}
+
+	for _, name := range t.sortedNames() {
+		kind := t[name]
+		errs = append(errs, claimNames(nameOwner, name, kind.AnnotationKeys(), "device name")...)
+		errs = append(errs, claimNames(deviceClassOwner, name, kind.DeviceClasses(), "DeviceClass")...)
+	}
+
+	return errs
+}
+
+// validateReplicaSeparators reports a resource name that two entries list with two replica separators.
+// NVSentinel: data-models/pkg/model/partial_remediation.go: PartialRemediationEntityTypes.validateReplicaSeparators
+func (t Kinds) validateReplicaSeparators() []error {
+	var errs []error
+
+	separatorByName := map[string]string{}
+
+	for _, name := range t.sortedNames() {
+		for _, device := range t[name].Devices {
+			for _, resourceName := range device.ResourceNames {
+				separator, ok := separatorByName[resourceName]
+				if ok && separator != device.ReplicaSeparator {
+					errs = append(errs, fmt.Errorf("resource name %s is listed with replicaSeparator %q and %q; "+
+						"a resource name can have only one", resourceName, separator, device.ReplicaSeparator))
+
+					continue
+				}
+
+				separatorByName[resourceName] = device.ReplicaSeparator
+			}
+		}
+	}
+
+	return errs
+}
+
+// validateDriverAttributes reports a driver that two entries of the kind list with two entityValueAttribute values.
+// NVSentinel: data-models/pkg/model/partial_remediation.go: PartialRemediationEntityType.validateDriverAttributes
+func (e Kind) validateDriverAttributes(kind string) []error {
+	var errs []error
+
+	attributeByDriver := map[string]string{}
+
+	for _, device := range e.Devices {
+		if device.Driver == "" || device.EntityValueAttribute == "" {
+			continue
+		}
+
+		attribute, ok := attributeByDriver[device.Driver]
+		if ok && attribute != device.EntityValueAttribute {
+			errs = append(errs, fmt.Errorf("device kind %s lists driver %s with entityValueAttribute %s and %s; "+
+				"a driver can have only one", kind, device.Driver, attribute, device.EntityValueAttribute))
+
+			continue
+		}
+
+		attributeByDriver[device.Driver] = device.EntityValueAttribute
+	}
+
+	return errs
+}
+
+// claimNames records kind as the owner of each name, and reports a name that another kind owns.
+// NVSentinel: data-models/pkg/model/partial_remediation.go: claimNames
+func claimNames(owner map[string]string, kind string, names []string, what string) []error {
+	var errs []error
+
+	for _, name := range names {
+		if name == "" {
+			continue
+		}
+
+		if previous, ok := owner[name]; ok && previous != kind {
+			errs = append(errs, fmt.Errorf("%s %s is listed under both %s and %s; the pod device annotation does "+
+				"not record the device kind, so a %s can belong to only one kind", what, name, previous, kind, what))
+
+			continue
+		}
+
+		owner[name] = kind
+	}
+
+	return errs
 }
 
 // Names returns the sorted names of the kinds.

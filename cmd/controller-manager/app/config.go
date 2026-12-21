@@ -285,7 +285,8 @@ func newControllers(ctx context.Context, opts options.CompletedOptions, cfg conf
 		if controllers[name], err = constructor(klog.NewContext(ctx, controllerLogger(logger, name)),
 			ControllerContext{Options: opts, ComponentConfig: cfg, RESTConfig: clients[name].config,
 				Scheme: shared.scheme, Clientset: clients[name].clientset, Policies: policies,
-				DeviceKinds: kinds}); err != nil {
+				DeviceKinds: kinds, NodeKeys: healthcache.NodeKeys(policies),
+				PodLabelKeys: healthcache.PodLabelKeys(policies)}); err != nil {
 			return nil, nil, err
 		}
 	}

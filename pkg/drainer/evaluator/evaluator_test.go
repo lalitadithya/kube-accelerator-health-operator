@@ -253,7 +253,7 @@ var _ = Describe("The pod policies of a drain", func() {
 			result, err := evaluator.EvaluateRecordedDrain(ctx, nodeName, mixedPolicies(), gpus)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(result.Action).To(Equal(ActionWait), "the forced deletion is the one step of the evaluation")
-			Expect(reads).To(Equal(2), "the mode changes before the read that follows the forced deletion")
+			Expect(reads).To(Equal(1), "no read follows the forced deletion")
 
 			err = env.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: "immediate"}, &corev1.Pod{})
 			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the forced deletion removes the overdue pod: %v", err)

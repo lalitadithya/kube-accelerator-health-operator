@@ -51,6 +51,33 @@ func NodeMergePatch(original, modified *v1.Node) ([]byte, error) {
 	return patch, nil
 }
 
+// VersionedNodeMergePatch returns NodeMergePatch of original and modified, with the resourceVersion of original in it.
+// NVSentinel: commons/pkg/kubeclient/nodepatch.go: NodePatcher.mergePatch
+func VersionedNodeMergePatch(original, modified *v1.Node) ([]byte, error) {
+	patch, err := NodeMergePatch(original, modified)
+	if err != nil || patch == nil {
+		return patch, err
+	}
+
+	decoder := json.NewDecoder(bytes.NewReader(patch))
+	decoder.UseNumber()
+
+	var document map[string]any
+	if err := decoder.Decode(&document); err != nil {
+		return nil, fmt.Errorf("decode merge patch for node %q: %w", original.Name, err)
+	}
+
+	metadata, _ := document["metadata"].(map[string]any)
+	if metadata == nil {
+		metadata = map[string]any{}
+		document["metadata"] = metadata
+	}
+
+	metadata["resourceVersion"] = original.ResourceVersion
+
+	return json.Marshal(document)
+}
+
 // patchProjectionJSON marshals a projection, and keeps the metadata maps that keepMaps names, also when they are empty.
 // NVSentinel: commons/pkg/kubeclient/nodepatch.go: patchProjectionJSON
 func patchProjectionJSON(projection *v1.Node, keepMaps map[string]bool) ([]byte, error) {

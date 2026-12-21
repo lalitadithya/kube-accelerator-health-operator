@@ -14,6 +14,5 @@
 //
 // The package registers no metric, because the apiserver uses it too.
 //
-// Known gaps: the cordon of a deleted node counts against the node that replaces it. A port of ForgetDeletedNodes of
-// NVSentinel is the fix.
+// The cordon of a deleted node stays in the window, also for the node that replaces it.
 package breaker

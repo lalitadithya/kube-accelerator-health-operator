@@ -149,6 +149,17 @@ func (k Keys) Effects() []RuleEffect {
 	return slices.Clone(k.effects)
 }
 
+// KeepsLabel reports whether the set keeps the label key: it keeps all the labels, or it names the key.
+func (k Keys) KeepsLabel(key string) bool {
+	if !k.pruneLabels {
+		return true
+	}
+
+	_, kept := k.labels[key]
+
+	return kept
+}
+
 // RetainLabels returns the entries of in that the set keeps or extra names, or in itself when the set keeps all.
 // NVSentinel: commons/pkg/nodecache/keys.go: Keys.RetainLabels
 func (k Keys) RetainLabels(in map[string]string, extra []string) map[string]string {

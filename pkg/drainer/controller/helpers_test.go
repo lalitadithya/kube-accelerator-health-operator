@@ -83,7 +83,7 @@ func newDrainer(ctx context.Context, kinds devices.Kinds) *Reconciler {
 	policies := loadPolicies(ctx)
 
 	return NewReconciler(cachedClient(), env.Clientset, kinds,
-		evaluator.NewNodeDrainEvaluator(policies, env.Client, env.Clientset, kinds))
+		evaluator.NewNodeDrainEvaluator(policies, env.Client, env.Clientset, kinds), healthcache.PodLabelKeys(policies))
 }
 
 // agedClient is a client that reads each Incident with a creation time that is age earlier.
@@ -131,7 +131,8 @@ func startAgedManager(ctx context.Context, kinds devices.Kinds, age time.Duratio
 	Expect(healthcache.Setup(ctx, mgr.GetCache(), kinds)).To(Succeed())
 
 	reconciler := NewReconciler(agedClient{Client: mgr.GetClient(), age: age}, env.Clientset, kinds,
-		evaluator.NewNodeDrainEvaluator(policies, mgr.GetClient(), env.Clientset, kinds))
+		evaluator.NewNodeDrainEvaluator(policies, mgr.GetClient(), env.Clientset, kinds),
+		healthcache.PodLabelKeys(policies))
 	Expect(reconciler.SetupWithManager(mgr)).To(Succeed())
 
 	mgrCtx, cancel := context.WithCancel(context.Background())

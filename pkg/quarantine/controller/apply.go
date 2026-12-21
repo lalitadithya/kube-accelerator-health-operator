@@ -24,6 +24,10 @@ import (
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.runSteps2And3
 func (r *Reconciler) apply(ctx context.Context, incident *v1alpha1.Incident,
 	oldPlan, newPlan *v1alpha1.QuarantinePlan) (metav1.Condition, bool, error) {
+	if err := r.checkLabelKeys(oldPlan, newPlan); err != nil {
+		return metav1.Condition{}, false, err
+	}
+
 	if oldPlan != nil && stage.TypeRank(newPlan.Type) < stage.TypeRank(oldPlan.Type) {
 		if condition, hold, err := holdForRemediation(incident); hold || err != nil {
 			return condition, true, err
@@ -46,6 +50,24 @@ func (r *Reconciler) apply(ctx context.Context, incident *v1alpha1.Incident,
 	condition, err := r.quarantine(ctx, incident, node, oldPlan, newPlan)
 
 	return condition, false, err
+}
+
+// checkLabelKeys returns an error for a label of the plans whose key the Node cache does not keep.
+func (r *Reconciler) checkLabelKeys(plans ...*v1alpha1.QuarantinePlan) error {
+	for _, plan := range plans {
+		if plan == nil {
+			continue
+		}
+
+		for _, label := range plan.Labels {
+			if !r.nodeKeys.KeepsLabel(label.Key) {
+				return fmt.Errorf("the cache keeps no Node label %s of the quarantine plan, so the stage cannot "+
+					"compare the plan with the Node", label.Key)
+			}
+		}
+	}
+
+	return nil
 }
 
 // holdForRemediation returns the condition of a quarantined node while Remediated is InProgress or Failed, and true.
@@ -202,10 +224,10 @@ func (r *Reconciler) checkNodeVersion(ctx context.Context, cached *corev1.Node) 
 	return err
 }
 
-// patchNode patches the difference of desired from the cached node to the Node, in one merge patch.
+// patchNode patches the difference of desired from the cached node to the Node, in one merge patch with its version.
 // NVSentinel: commons/pkg/kubeclient/nodepatch.go: NodePatcher.Patch
 func (r *Reconciler) patchNode(ctx context.Context, cached, desired *corev1.Node) error {
-	patch, err := kubeclient.NodeMergePatch(cached, desired)
+	patch, err := kubeclient.VersionedNodeMergePatch(cached, desired)
 	if err != nil || patch == nil {
 		return err
 	}

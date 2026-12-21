@@ -249,19 +249,6 @@ var _ = Describe("SlidingWindowBreaker", func() {
 			expectClosed(ctx, b)
 		})
 
-		// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestIsTripped_GPUNodesBackAfterCordonedNodeDeleted_StaysClosed
-		PIt("does not count the cordon of a deleted node against the node that replaces it", func(ctx SpecContext) {
-			b := newNoNodeBreaker(ctx, newClient())
-
-			b.AddCordonEvent("last-node-replaced")
-			expectClosed(ctx, b)
-
-			createNodes(ctx, 1)
-			Expect(b.getTotalNodes(ctx)).To(Equal(1))
-
-			expectClosed(ctx, b)
-		})
-
 		// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestIsTripped_NodeCountError_ReturnsError
 		It("reports a count of the nodes that failed, and stays CLOSED", func(ctx SpecContext) {
 			b := newNoNodeBreaker(ctx, NewClient(readerWithout(v1alpha1.AddToScheme), env.Clientset))

@@ -41,23 +41,32 @@ func PodLabelKeys(policies *pipelinepolicy.Policies) []string {
 	var keys []string
 
 	for _, rule := range pipelinepolicy.Rules(policies, pipelinepolicy.Drain) {
-		for _, policy := range rule.Section.Policies {
-			if policy.PodSelector == nil {
-				continue
-			}
-
-			// needed by drainer: the label keys of the pod selectors of its pod policies
-			for key := range policy.PodSelector.MatchLabels {
-				keys = append(keys, key)
-			}
-
-			for _, expression := range policy.PodSelector.MatchExpressions {
-				keys = append(keys, expression.Key)
-			}
-		}
+		// needed by drainer: the label keys of the pod selectors of its pod policies
+		keys = append(keys, SelectorKeys(rule.Section.Policies)...)
 	}
 
 	slices.Sort(keys)
 
 	return slices.Compact(keys)
+}
+
+// SelectorKeys returns the label keys that the pod selectors of policies read, in no order.
+func SelectorKeys(policies []v1alpha1.PodPolicy) []string {
+	var keys []string
+
+	for _, policy := range policies {
+		if policy.PodSelector == nil {
+			continue
+		}
+
+		for key := range policy.PodSelector.MatchLabels {
+			keys = append(keys, key)
+		}
+
+		for _, expression := range policy.PodSelector.MatchExpressions {
+			keys = append(keys, expression.Key)
+		}
+	}
+
+	return keys
 }

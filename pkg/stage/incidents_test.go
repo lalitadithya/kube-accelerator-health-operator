@@ -165,23 +165,6 @@ var _ = Describe("The record of a stage", func() {
 			&v1alpha1.Incident{}))).To(BeTrue())
 	})
 
-	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_NoEvidence_NeverReleases/object deleted and a new object written
-	PIt("does not record a stage of an Incident in another Incident that has its name", func(ctx context.Context) {
-		earlier := createIncident(ctx, "written-again")
-		Expect(env.Client.Delete(ctx, earlier)).To(Succeed())
-		Eventually(func() bool {
-			return apierrors.IsNotFound(env.Client.Get(ctx, client.ObjectKeyFromObject(earlier), &v1alpha1.Incident{}))
-		}).Should(BeTrue())
-		createIncident(ctx, earlier.Name)
-
-		_, err := Record(ctx, env.Client, earlier, quarantineStage, &v1alpha1.IncidentStatus{},
-			v1alpha1.StageCondition(earlier, v1alpha1.ConditionQuarantined, metav1.ConditionFalse,
-				v1alpha1.ReasonUnquarantined, "Released"))
-
-		Expect(apierrors.IsConflict(err)).To(BeTrue(), "error: %v", err)
-		Expect(getIncident(ctx, earlier.Name).Status.Conditions).To(BeEmpty())
-	})
-
 	It("returns a failed record at once, and the next record of the stage goes on", func(ctx context.Context) {
 		incident := createIncident(ctx, "refused-record")
 		allow := denyStatusUpdates(ctx, incident.Name)

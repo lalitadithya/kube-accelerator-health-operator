@@ -311,7 +311,7 @@ func DeletePodsAfterTimeout(ctx context.Context, reader client.Reader, clientset
 			"node", nodeName,
 			"count", len(remainingPods))
 
-		if err := forceDeletePods(ctx, clientset, remainingPods); err != nil {
+		if err := ForceDeletePods(ctx, clientset, remainingPods); err != nil {
 			logger.Error(err, "Failed to force delete pods on node", "node", nodeName)
 
 			return fmt.Errorf("failed to force delete pods on node %s: %w", nodeName, err)
@@ -347,9 +347,9 @@ func getNodeDrainTimeout(timeout time.Duration, startedAt time.Time) time.Durati
 	return timeout - elapsed
 }
 
-// forceDeletePods deletes the pods with no grace period and the preconditions of each observation.
+// ForceDeletePods deletes the pods with no grace period and the preconditions of each observation.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.forceDeletePods
-func forceDeletePods(ctx context.Context, clientset kubernetes.Interface, pods []*v1.Pod) error {
+func ForceDeletePods(ctx context.Context, clientset kubernetes.Interface, pods []*v1.Pod) error {
 	logger := klog.FromContext(ctx)
 	gracePeriod := int64(0)
 
@@ -505,64 +505,4 @@ func checkIfPodsPresentInNamespaceAndNode(ctx context.Context, reader client.Rea
 	}
 
 	return allEvicted, remainingPods
-}
-
-// CheckIfObservedPodsAreEvictedInImmediateMode reports whether the pods are gone, and force-deletes them when overdue.
-// NVSentinel: node-drainer/pkg/informers/informers.go: Informers.CheckIfObservedPodsAreEvictedInImmediateMode
-func CheckIfObservedPodsAreEvictedInImmediateMode(ctx context.Context, reader client.Reader,
-	clientset kubernetes.Interface, kinds devices.Kinds, namespaces []string, nodeName string, timeout time.Duration,
-	remainingPods []*v1.Pod, devices []v1alpha1.EntitySelector, podFilters ...PodFilter) bool {
-	logger := klog.FromContext(ctx)
-
-	if len(remainingPods) == 0 {
-		return true
-	}
-
-	now := time.Now()
-	shouldForceDelete := false
-
-	for _, pod := range remainingPods {
-		if pod.DeletionTimestamp != nil {
-			gracePeriod := 30 * time.Second
-			if pod.Spec.TerminationGracePeriodSeconds != nil {
-				gracePeriod = time.Duration(*pod.Spec.TerminationGracePeriodSeconds) * time.Second
-			}
-
-			deletionDeadline := pod.DeletionTimestamp.Add(gracePeriod).Add(timeout)
-			if now.After(deletionDeadline) {
-				shouldForceDelete = true
-				break
-			}
-		}
-	}
-
-	if shouldForceDelete {
-		logger.V(2).Info("Pods on node exceeded timeout, attempting force deletion", "node", nodeName)
-
-		err := forceDeletePods(ctx, clientset, remainingPods)
-		if err != nil {
-			logger.Error(err, "Failed to force delete pods on node", "node", nodeName)
-
-			return false
-		}
-
-		allEvicted, _ := checkIfPodsPresentInNamespaceAndNode(ctx, reader, kinds, namespaces, nodeName, devices,
-			podFilters...)
-		if allEvicted {
-			logger.V(2).Info("All pods evicted after force deletion on node", "node", nodeName)
-		}
-
-		return allEvicted
-	}
-
-	remainingPodNames := make([]string, 0, len(remainingPods))
-	for _, pod := range remainingPods {
-		remainingPodNames = append(remainingPodNames, fmt.Sprintf("%s/%s", pod.Namespace, pod.Name))
-	}
-
-	logger.V(2).Info("Pods still present on node, will retry",
-		"node", nodeName,
-		"pods", remainingPodNames)
-
-	return false
 }

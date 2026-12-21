@@ -94,7 +94,8 @@ var _ = Describe("The quarantine stage with the Incidents of the apiserver", fun
 			breakers, err := LoadCircuitBreakers(ctx, policies, nodeInformers, env.Clientset, breakerNamespace)
 			Expect(err).NotTo(HaveOccurred())
 
-			reconciler := NewReconciler(stageClient, env.Clientset.CoreV1().Nodes(), policies, breakers)
+			reconciler := NewReconciler(stageClient, env.Clientset.CoreV1().Nodes(), policies, breakers,
+				healthcache.NodeKeys(policies))
 
 			incident := &v1alpha1.Incident{}
 			Eventually(func(g Gomega) {

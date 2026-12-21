@@ -2,13 +2,16 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/podutil"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
@@ -54,13 +57,20 @@ func (r *Reconciler) apply(ctx context.Context, incident *v1alpha1.Incident,
 	return running, false, requeueAfter, nil
 }
 
-// podPolicies compiles the pod policies of plan, after a check that the pod device mapper records each device kind.
+// podPolicies compiles the pod policies of plan, after a check of the device kinds and of the label keys of the cache.
 // NVSentinel: node-drainer/pkg/evaluator/evaluator.go: NodeDrainEvaluator.eventDrainScope
 func (r *Reconciler) podPolicies(node string, plan *v1alpha1.DrainPlan) (*evaluator.PodPolicyMatcher, error) {
 	for _, device := range plan.Devices {
 		if _, ok := r.kinds[device.Kind]; !ok {
 			return nil, fmt.Errorf("the pod device mapper records no device of the kind %s, so a partial drain of "+
 				"node %s cannot find the pods of %s %s", device.Kind, node, device.Kind, device.Match)
+		}
+	}
+
+	for _, key := range cache.SelectorKeys(plan.Policies) {
+		if !slices.Contains(r.podLabelKeys, key) {
+			return nil, fmt.Errorf("the cache keeps no pod label %s of the drain plan, so the drain of node %s cannot "+
+				"select its pods", key, node)
 		}
 	}
 
@@ -111,18 +121,21 @@ func scopeOf(plan *v1alpha1.DrainPlan) string {
 	return "the pods of " + stage.DeviceNames(plan.Devices)
 }
 
-// executeImmediateEviction requests the eviction of the selected pods in each namespace.
+// executeImmediateEviction requests the eviction of the selected pods in each namespace, and joins the errors.
 // NVSentinel: node-drainer/pkg/reconciler/reconciler.go: Reconciler.executeImmediateEviction
 func (r *Reconciler) executeImmediateEviction(ctx context.Context, action *evaluator.DrainActionResult,
 	nodeName string) error {
+	var errs []error
+
 	for _, namespace := range action.Namespaces {
 		if err := podutil.EvictAllPodsInImmediateMode(ctx, r.client, r.clientset, r.kinds, namespace, nodeName,
 			action.Devices, action.PodFilter); err != nil {
-			return fmt.Errorf("failed immediate eviction for namespace %s on node %s: %w", namespace, nodeName, err)
+			errs = append(errs, fmt.Errorf("failed immediate eviction for namespace %s on node %s: %w", namespace,
+				nodeName, err))
 		}
 	}
 
-	return nil
+	return errors.Join(errs...)
 }
 
 // executeTimeoutEviction runs the DeleteAfterTimeout step: it deletes the pods after the timeout from startedAt.

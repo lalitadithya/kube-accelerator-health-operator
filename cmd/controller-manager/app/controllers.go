@@ -21,6 +21,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/gang"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/newnode"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/validation"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodeconditions"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	quarantinecontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/controller"
@@ -53,6 +54,12 @@ type ControllerContext struct {
 
 	// DeviceKinds are the device kinds of the pod device mapper, which the manager read when the process started.
 	DeviceKinds devices.Kinds
+
+	// NodeKeys are the Node keys that the cache of the manager keeps: of the rules, and of the stored plans.
+	NodeKeys nodecache.Keys
+
+	// PodLabelKeys are the pod label keys that the cache of the manager keeps: of the rules, and of the stored plans.
+	PodLabelKeys []string
 }
 
 // Controller is a controller of the controller-manager: the setup of its reconcilers.
@@ -91,7 +98,7 @@ func newQuarantineController(_ context.Context, cc ControllerContext) (*Controll
 			}
 
 			return setup(mgr, quarantinecontroller.Name, quarantinecontroller.NewReconciler(mgr.GetClient(),
-				cc.Clientset.CoreV1().Nodes(), policies, breakers))
+				cc.Clientset.CoreV1().Nodes(), policies, breakers, cc.NodeKeys))
 		},
 	}, nil
 }
@@ -111,8 +118,10 @@ func newDrainerController(ctx context.Context, cc ControllerContext) (*Controlle
 					"of devices moves only their pods", "kinds", kinds.Names())
 			}
 
+			drain := evaluator.NewNodeDrainEvaluator(policies, mgr.GetClient(), cc.Clientset, kinds)
+
 			return setup(mgr, drainercontroller.Name, drainercontroller.NewReconciler(mgr.GetClient(), cc.Clientset,
-				kinds, evaluator.NewNodeDrainEvaluator(policies, mgr.GetClient(), cc.Clientset, kinds)))
+				kinds, drain, cc.PodLabelKeys))
 		},
 	}, nil
 }

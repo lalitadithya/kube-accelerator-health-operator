@@ -16,7 +16,7 @@ var _ = Describe("The actions on a pod", func() {
 			return sendEvictionRequestForPod(ctx, env.Clientset, namespace, observed)
 		}
 
-		return forceDeletePods(ctx, env.Clientset, []*corev1.Pod{observed})
+		return ForceDeletePods(ctx, env.Clientset, []*corev1.Pod{observed})
 	}
 
 	DescribeTable("are refused for a stale observation of the pod",
@@ -109,9 +109,7 @@ var _ = Describe("The actions on a pod", func() {
 			Eventually(func() bool { return time.Now().After(deadline) }).
 				WithTimeout(5 * time.Second).WithPolling(20 * time.Millisecond).Should(BeTrue())
 
-			filter := func(p *corev1.Pod) bool { return p.Labels["mode"] == "immediate" }
-			Expect(CheckIfObservedPodsAreEvictedInImmediateMode(ctx, env.Client, env.Clientset, nil,
-				[]string{namespace}, nodeName, time.Second, []*corev1.Pod{observed}, nil, filter)).To(BeFalse())
+			Expect(ForceDeletePods(ctx, env.Clientset, []*corev1.Pod{observed})).To(HaveOccurred())
 
 			current, err := pods.Get(ctx, mode, metav1.GetOptions{})
 			Expect(err).NotTo(HaveOccurred(), "the stale observation must not force-delete the relabelled pod")

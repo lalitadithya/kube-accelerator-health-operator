@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
@@ -42,13 +43,15 @@ type Reconciler struct {
 	policies *pipelinepolicy.Policies
 	// breakers are the circuit breakers of the policies.
 	breakers CircuitBreakers
+	// nodeKeys are the Node keys that the cache of the manager keeps, for the labels of the plans.
+	nodeKeys nodecache.Keys
 }
 
-// NewReconciler returns a Reconciler with the client c of the manager, the Node client, the policies and breakers.
+// NewReconciler returns a Reconciler with the manager client c, the Node client, the policies, breakers and Node keys.
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: NewReconciler
 func NewReconciler(c client.Client, nodes typedcorev1.NodeInterface, policies *pipelinepolicy.Policies,
-	breakers CircuitBreakers) *Reconciler {
-	return &Reconciler{client: c, nodes: nodes, policies: policies, breakers: breakers}
+	breakers CircuitBreakers, nodeKeys nodecache.Keys) *Reconciler {
+	return &Reconciler{client: c, nodes: nodes, policies: policies, breakers: breakers, nodeKeys: nodeKeys}
 }
 
 // SetupWithManager registers the controller with mgr: it watches the Incidents and their Nodes.

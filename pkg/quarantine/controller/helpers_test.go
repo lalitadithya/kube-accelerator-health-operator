@@ -172,9 +172,10 @@ func startStageWith(ctx context.Context, nodeInformers, breakerInformers client.
 	reader := splitReader{incidents: stageInformers, nodes: nodeInformers}
 
 	return &quarantineStage{
-		Reconciler: NewReconciler(cachedClient(reader), env.Clientset.CoreV1().Nodes(), policies, breakers),
-		informers:  stageInformers,
-		reader:     reader,
+		Reconciler: NewReconciler(cachedClient(reader), env.Clientset.CoreV1().Nodes(), policies, breakers,
+			healthcache.NodeKeys(policies)),
+		informers: stageInformers,
+		reader:    reader,
 	}
 }
 
@@ -363,7 +364,8 @@ func runController() (stop func()) {
 	breakers, err := LoadCircuitBreakers(ctx, policies, mgr.GetCache(), env.Clientset, breakerNamespace)
 	Expect(err).NotTo(HaveOccurred())
 
-	r := NewReconciler(mgr.GetClient(), env.Clientset.CoreV1().Nodes(), policies, breakers)
+	r := NewReconciler(mgr.GetClient(), env.Clientset.CoreV1().Nodes(), policies, breakers,
+		healthcache.NodeKeys(policies))
 	Expect(r.SetupWithManager(mgr)).To(Succeed())
 
 	done := make(chan error, 1)

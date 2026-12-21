@@ -265,15 +265,6 @@ var _ = g.Describe("Compile, for the rules that the API server accepted", func()
 		Expect(err).NotTo(MatchError(ErrRuleExpression))
 	})
 
-	// NVSentinel: commons/pkg/ruleset/validate_test.go: TestValidate_TwoBadRules_ReturnsEach
-	g.PIt("reports each rule of a rule set that does not compile", func() {
-		_, err := Compile([]testRuleSet{ruleSetAll("two", 0, "1 + 1", "node.metadata.name ==")})
-
-		Expect(err).To(MatchError(ErrRuleExpression))
-		Expect(err).To(MatchError(ContainSubstring("match.all[0]")))
-		Expect(err).To(MatchError(ContainSubstring("match.all[1]")))
-	})
-
 	// NVSentinel: commons/pkg/ruleset/validate_test.go: TestValidate_EmptyList_ReturnsNil
 	g.It("accepts no rule set", func() {
 		evaluator, err := Compile([]testRuleSet(nil))

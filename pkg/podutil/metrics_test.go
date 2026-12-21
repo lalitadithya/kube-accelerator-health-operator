@@ -48,7 +48,7 @@ var _ = Describe("The metrics of the actions on the pods", func() {
 		Expect(sendEvictionRequestForPod(ctx, env.Clientset, namespace, runningPod("blocked"))).NotTo(Succeed())
 		Expect(sendEvictionRequestForPod(ctx, env.Clientset, namespace, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
 			Name: "missing", Namespace: namespace}})).To(Succeed())
-		Expect(forceDeletePods(ctx, env.Clientset, []*corev1.Pod{runningPod("forced")})).To(Succeed())
+		Expect(ForceDeletePods(ctx, env.Clientset, []*corev1.Pod{runningPod("forced")})).To(Succeed())
 
 		Expect([]float64{testutil.ToFloat64(evicted), testutil.ToFloat64(blocked), testutil.ToFloat64(notFound)}).
 			To(Equal([]float64{before[0] + 1, before[1] + 1, before[2] + 1}))
