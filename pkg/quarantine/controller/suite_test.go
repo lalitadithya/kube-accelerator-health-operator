@@ -44,7 +44,7 @@ var _ = BeforeSuite(func() {
 	env, err = testenv.Start()
 	Expect(err).NotTo(HaveOccurred())
 
-	informers, err = cache.New(env.Config, withScheme(healthcache.QuarantineView(nodeClientKeys())))
+	informers, err = cache.New(env.Config, withScheme(healthcache.OptionsFor(nodeClientKeys(), nil)))
 	Expect(err).NotTo(HaveOccurred())
 
 	var ctx context.Context

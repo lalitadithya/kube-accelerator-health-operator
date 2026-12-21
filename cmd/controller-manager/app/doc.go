@@ -9,8 +9,9 @@
 // seconds for the reconciles in flight, so the termination grace period of the pod must be longer.
 //
 // The manager reads the PipelinePolicies and the device kinds once, at the start, and gives them to each controller.
-// Each controller has a client of its own. The manager has one informer of each kind, and its cache keeps the fields
-// that any controller reads, also when the controller does not run. Each controller reads the cache through its view.
+// The manager has one informer of each kind, and its cache keeps the fields that any controller reads, also when the
+// controller does not run. Each controller reads this cache through its own client, which writes with its
+// credentials.
 //
 // The controllers start no trace: a pass continues the trace in the annotation of its object.
 //

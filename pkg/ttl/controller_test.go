@@ -26,7 +26,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
@@ -502,7 +501,7 @@ func startManager(cfg *rest.Config) {
 	GinkgoHelper()
 
 	options := env.ManagerOptions()
-	options.Cache = healthcache.TTLView()
+	options.Cache = cacheOptions()
 
 	mgr, err := ctrl.NewManager(cfg, options)
 	Expect(err).NotTo(HaveOccurred())

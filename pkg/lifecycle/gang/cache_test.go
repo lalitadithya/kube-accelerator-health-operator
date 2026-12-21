@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 )
 
 // gangPod returns a pod of a gang: the preflight webhook added the gang volume to it.
@@ -42,9 +43,11 @@ func plainPod(name, namespace, ip string) *corev1.Pod {
 	}
 }
 
-// podTransform returns the Pod transform of the view of the lifecycle controller, which holds the gang controller.
+// podTransform returns the Pod transform of the cache of the controller-manager, which the gang controller reads.
 func podTransform() toolscache.TransformFunc {
-	for obj, byObject := range healthcache.LifecycleView().ByObject {
+	options := healthcache.OptionsFor(nodecache.NewPruningKeys(), nil)
+
+	for obj, byObject := range options.ByObject {
 		if _, ok := obj.(*corev1.Pod); ok {
 			return byObject.Transform
 		}
@@ -53,7 +56,7 @@ func podTransform() toolscache.TransformFunc {
 	return nil
 }
 
-// transformed returns what the Pod transform of the view keeps of a copy of pod.
+// transformed returns what the Pod transform of the cache keeps of a copy of pod.
 func transformed(pod *corev1.Pod) *corev1.Pod {
 	GinkgoHelper()
 
@@ -65,7 +68,8 @@ func transformed(pod *corev1.Pod) *corev1.Pod {
 
 var _ = Describe("The Pod cache of the gang controller", func() {
 	// NVSentinel: preflight/pkg/controller/cache_test.go: TestTransformPodForCacheRetainsRequiredFields
-	It("keeps only the fields that the gang controller reads of a gang pod", func() {
+	It("keeps the fields that the gang controller reads of a gang pod, and drops the others that no controller "+
+		"reads", func() {
 		deletionTime := metav1.NewTime(time.Now())
 		podGroup := "training"
 		original := &corev1.Pod{
@@ -107,28 +111,21 @@ var _ = Describe("The Pod cache of the gang controller", func() {
 		got, err := podTransform()(original)
 		Expect(err).NotTo(HaveOccurred())
 
-		Expect(got).To(BeIdenticalTo(original))
-		Expect(got).To(Equal(&corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:            "worker-0",
-				Namespace:       "team-a",
-				UID:             "pod-uid",
-				ResourceVersion: "42",
-			},
-			Spec: corev1.PodSpec{
-				NodeName: "node-a",
-				Volumes: []corev1.Volume{{
-					Name: healthcache.GangConfigVolumeName,
-					VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-						LocalObjectReference: corev1.LocalObjectReference{Name: "gang-config"},
-					}},
-				}},
-				SchedulingGroup: &corev1.PodSchedulingGroup{PodGroupName: &podGroup},
-			},
-			Status: corev1.PodStatus{
-				PodIP: "10.0.0.1",
-			},
-		}))
+		pod := got.(*corev1.Pod)
+		Expect(pod.ObjectMeta).To(And(HaveField("Name", "worker-0"), HaveField("Namespace", "team-a"),
+			HaveField("UID", types.UID("pod-uid")), HaveField("ResourceVersion", "42"),
+			HaveField("Labels", BeEmpty()), HaveField("Annotations", BeEmpty()), HaveField("Finalizers", BeEmpty()),
+			HaveField("ManagedFields", BeEmpty())))
+		Expect(pod.Spec.NodeName).To(Equal("node-a"))
+		Expect(pod.Spec.Volumes).To(Equal([]corev1.Volume{{
+			Name: healthcache.GangConfigVolumeName,
+			VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "gang-config"},
+			}},
+		}}))
+		Expect(pod.Spec.SchedulingGroup).To(Equal(&corev1.PodSchedulingGroup{PodGroupName: &podGroup}))
+		Expect(pod.Status.PodIP).To(Equal("10.0.0.1"))
+		Expect(pod.Spec.Containers).To(ConsistOf(HaveField("Image", BeEmpty())))
 	})
 
 	// NVSentinel: preflight/pkg/controller/cache_test.go: TestTransformPodForCachePreservesPredicateBehavior
@@ -159,7 +156,7 @@ var _ = Describe("The Pod cache of the gang controller", func() {
 	})
 
 	// NVSentinel: preflight/pkg/controller/cache_test.go: TestTransformPodForCache_InactiveNamespace_ReturnsStub
-	It("reduces a pod that is not in a gang to the identity that the informer needs", func() {
+	It("keeps no gang field, no label and no annotation of a pod that is not in a gang", func() {
 		pod := &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:            "worker-0",
@@ -176,13 +173,13 @@ var _ = Describe("The Pod cache of the gang controller", func() {
 		result, err := podTransform()(pod)
 		Expect(err).NotTo(HaveOccurred())
 
-		Expect(result).To(BeIdenticalTo(pod))
-		Expect(result).To(Equal(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-			Name:            "worker-0",
-			Namespace:       "other-ns",
-			UID:             "pod-uid",
-			ResourceVersion: "99",
-		}}))
+		kept := result.(*corev1.Pod)
+		Expect(kept.ObjectMeta).To(And(HaveField("Name", "worker-0"), HaveField("Namespace", "other-ns"),
+			HaveField("UID", types.UID("pod-uid")), HaveField("ResourceVersion", "99"),
+			HaveField("Labels", BeEmpty()), HaveField("Annotations", BeEmpty())))
+		Expect(kept.Spec.Volumes).To(BeEmpty())
+		Expect(kept.Spec.SchedulingGroup).To(BeNil())
+		Expect(kept.Status.PodIP).To(BeEmpty())
 	})
 
 	// NVSentinel: preflight/pkg/controller/cache_test.go: TestManagerCacheOptionsKeepsPodCacheClusterWide
@@ -247,16 +244,14 @@ var _ = Describe("The Pod cache of the gang controller", func() {
 				g.Expect(pods.Get(ctx, types.NamespacedName{Namespace: namespace, Name: "worker-0"}, gang)).To(Succeed())
 				g.Expect(gang.Labels).To(BeEmpty())
 				g.Expect(gang.Annotations).To(BeEmpty())
-				g.Expect(gang.Spec).To(Equal(corev1.PodSpec{
-					NodeName: "node-a",
-					Volumes: []corev1.Volume{{
-						Name: healthcache.GangConfigVolumeName,
-						VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-							LocalObjectReference: corev1.LocalObjectReference{Name: "gang-config"},
-						}},
+				g.Expect(gang.Spec.NodeName).To(Equal("node-a"))
+				g.Expect(gang.Spec.Volumes).To(Equal([]corev1.Volume{{
+					Name: healthcache.GangConfigVolumeName,
+					VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "gang-config"},
 					}},
-				}))
-				g.Expect(gang.Status).To(Equal(corev1.PodStatus{PodIP: "10.0.0.1"}))
+				}}))
+				g.Expect(gang.Status.PodIP).To(Equal("10.0.0.1"))
 
 				plain := &corev1.Pod{}
 				g.Expect(pods.Get(ctx, types.NamespacedName{Namespace: namespace, Name: "web-0"}, plain)).To(Succeed())
@@ -264,8 +259,8 @@ var _ = Describe("The Pod cache of the gang controller", func() {
 				g.Expect(plain.ResourceVersion).NotTo(BeEmpty())
 				g.Expect(plain.Labels).To(BeEmpty())
 				g.Expect(plain.Annotations).To(BeEmpty())
-				g.Expect(plain.Spec).To(Equal(corev1.PodSpec{}))
-				g.Expect(plain.Status).To(Equal(corev1.PodStatus{}))
+				g.Expect(plain.Spec.Volumes).To(BeEmpty())
+				g.Expect(plain.Status.PodIP).To(BeEmpty())
 			}).Should(Succeed())
 		}
 	})

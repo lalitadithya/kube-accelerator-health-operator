@@ -38,94 +38,102 @@ func HasGangConfigVolume(pod *corev1.Pod) bool {
 	return false
 }
 
-// drainerPodTransform keeps only the identity of a DaemonSet pod, and of another pod the fields that the drains read.
+// podTransform returns the transform that keeps of a Pod the fields that any controller reads, with podLabelKeys.
 // NVSentinel: node-drainer/pkg/informers/informers.go: excludedPodTransform
-func drainerPodTransform(podLabelKeys ...string) toolscache.TransformFunc {
+// NVSentinel: preflight/pkg/controller/cache.go: podTransformForCache
+func podTransform(podLabelKeys []string) toolscache.TransformFunc {
 	return func(obj any) (any, error) {
 		pod, ok := obj.(*corev1.Pod)
 		if !ok {
-			return obj, nil
+			return nil, fmt.Errorf("expected a Pod, got %T", obj)
 		}
 
+		// needed by drainer and lifecycle: the identity, which is all that a pod of a DaemonSet keeps
+		kept := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: pod.Name, Namespace: pod.Namespace, UID: pod.UID,
+			ResourceVersion: pod.ResourceVersion}}
+
+		// needed by drainer: what a drain of a pod that it can move reads, also its node for the node index
 		if !IsDaemonSetOwned(pod.OwnerReferences) {
-			return drainEligiblePodCacheObject(pod, podLabelKeys...), nil
+			var grace *int64
+			if pod.Spec.TerminationGracePeriodSeconds != nil {
+				grace = new(*pod.Spec.TerminationGracePeriodSeconds)
+			}
+
+			kept.TypeMeta = pod.TypeMeta
+			kept.Labels = podLabels(pod.Labels, podLabelKeys)
+			kept.Annotations = deviceAnnotation(pod.Annotations)
+			kept.OwnerReferences = ownerKinds(pod.OwnerReferences)
+			kept.DeletionTimestamp = pod.DeletionTimestamp.DeepCopy()
+			kept.Spec = corev1.PodSpec{
+				NodeName:                      pod.Spec.NodeName,
+				TerminationGracePeriodSeconds: grace,
+				Containers:                    trimContainers(pod.Spec.Containers),
+				InitContainers:                trimContainers(pod.Spec.InitContainers),
+				ResourceClaims:                pod.Spec.ResourceClaims,
+			}
+			kept.Status = corev1.PodStatus{
+				Phase:                       pod.Status.Phase,
+				Conditions:                  trimPodReadyConditions(pod.Status.Conditions),
+				ResourceClaimStatuses:       pod.Status.ResourceClaimStatuses,
+				ExtendedResourceClaimStatus: pod.Status.ExtendedResourceClaimStatus,
+			}
 		}
 
-		return &corev1.Pod{
-			ObjectMeta: identityObjectMeta(
-				pod.Name,
-				pod.Namespace,
-				pod.UID,
-				pod.ResourceVersion,
-				nil,
-			),
-		}, nil
+		// needed by lifecycle: what the gang controller reads of a pod of a gang, with the kind of a DaemonSet owner
+		if volumes := gangVolume(pod.Spec.Volumes); len(volumes) > 0 {
+			kept.Spec.NodeName = pod.Spec.NodeName
+			kept.Spec.Volumes = volumes
+			kept.Spec.SchedulingGroup = pod.Spec.SchedulingGroup
+			kept.Status.PodIP = pod.Status.PodIP
+
+			if IsDaemonSetOwned(pod.OwnerReferences) {
+				kept.OwnerReferences = []metav1.OwnerReference{{Kind: "DaemonSet"}}
+			}
+		}
+
+		return kept, nil
 	}
 }
 
-// drainEligiblePodCacheObject returns a copy of pod with only the fields that the node index and the drains read.
+// podLabels returns the labels of keys, in a map of their own, or nil when the pod has none of them.
 // NVSentinel: node-drainer/pkg/informers/informers.go: drainEligiblePodCacheObject
-func drainEligiblePodCacheObject(pod *corev1.Pod, podLabelKeys ...string) *corev1.Pod {
-	var podLabels map[string]string
+func podLabels(labels map[string]string, keys []string) map[string]string {
+	var kept map[string]string
 
-	for _, key := range podLabelKeys {
-		if value, exists := pod.Labels[key]; exists {
-			if podLabels == nil {
-				podLabels = make(map[string]string)
+	for _, key := range keys {
+		if value, exists := labels[key]; exists {
+			if kept == nil {
+				kept = make(map[string]string)
 			}
 
-			podLabels[key] = value
+			kept[key] = value
 		}
 	}
 
-	ownerReferences := make([]metav1.OwnerReference, len(pod.OwnerReferences))
-	for idx, owner := range pod.OwnerReferences {
-		ownerReferences[idx] = metav1.OwnerReference{Kind: owner.Kind}
+	return kept
+}
+
+// deviceAnnotation returns only the annotation of the devices of the pod, or nil when the pod has none.
+func deviceAnnotation(annotations map[string]string) map[string]string {
+	if podDevices, exists := annotations[devices.PodDeviceAnnotationName]; exists {
+		return map[string]string{devices.PodDeviceAnnotationName: podDevices}
+	}
+
+	return nil
+}
+
+// ownerKinds returns the kind and the controller flag of each owner, in references of their own.
+func ownerKinds(owners []metav1.OwnerReference) []metav1.OwnerReference {
+	kept := make([]metav1.OwnerReference, len(owners))
+	for idx, owner := range owners {
+		kept[idx] = metav1.OwnerReference{Kind: owner.Kind}
 
 		if owner.Controller != nil {
-			ownerReferences[idx].Controller = new(*owner.Controller)
+			kept[idx].Controller = new(*owner.Controller)
 		}
 	}
 
-	var annotations map[string]string
-	if podDevices, exists := pod.Annotations[devices.PodDeviceAnnotationName]; exists {
-		annotations = map[string]string{devices.PodDeviceAnnotationName: podDevices}
-	}
-
-	var deletionTimestamp *metav1.Time
-	if pod.DeletionTimestamp != nil {
-		deletionTimestamp = pod.DeletionTimestamp.DeepCopy()
-	}
-
-	var terminationGracePeriodSeconds *int64
-	if pod.Spec.TerminationGracePeriodSeconds != nil {
-		terminationGracePeriodSeconds = new(*pod.Spec.TerminationGracePeriodSeconds)
-	}
-
-	return &corev1.Pod{
-		TypeMeta:          pod.TypeMeta,
-		Name:              pod.Name,
-		Namespace:         pod.Namespace,
-		UID:               pod.UID,
-		ResourceVersion:   pod.ResourceVersion,
-		Labels:            podLabels,
-		Annotations:       annotations,
-		OwnerReferences:   ownerReferences,
-		DeletionTimestamp: deletionTimestamp,
-		Spec: corev1.PodSpec{
-			NodeName:                      pod.Spec.NodeName,
-			TerminationGracePeriodSeconds: terminationGracePeriodSeconds,
-			Containers:                    trimContainers(pod.Spec.Containers),
-			InitContainers:                trimContainers(pod.Spec.InitContainers),
-			ResourceClaims:                pod.Spec.ResourceClaims,
-		},
-		Status: corev1.PodStatus{
-			Phase:                       pod.Status.Phase,
-			Conditions:                  trimPodReadyConditions(pod.Status.Conditions),
-			ResourceClaimStatuses:       pod.Status.ResourceClaimStatuses,
-			ExtendedResourceClaimStatus: pod.Status.ExtendedResourceClaimStatus,
-		},
-	}
+	return kept
 }
 
 // trimContainers keeps the name and the limits of each container: the name links it to its extended resource claim.
@@ -165,50 +173,9 @@ func trimPodReadyConditions(conditions []corev1.PodCondition) []corev1.PodCondit
 	return cached
 }
 
-// gangPodTransform keeps only the fields that the gang controller reads of a gang pod, and the identity of other pods.
-// NVSentinel: preflight/pkg/controller/cache.go: podTransformForCache
-func gangPodTransform(obj any) (any, error) {
-	pod, ok := obj.(*corev1.Pod)
-	if !ok {
-		return nil, fmt.Errorf("expected Pod cache object, got %T", obj)
-	}
-
-	if HasGangConfigVolume(pod) {
-		return transformTypedPod(pod), nil
-	}
-
-	return stubTypedPod(pod), nil
-}
-
-// transformTypedPod keeps only the fields of a gang pod that the gang controller reads.
-// NVSentinel: preflight/pkg/controller/cache.go: transformTypedPod
-func transformTypedPod(pod *corev1.Pod) *corev1.Pod {
-	objectMeta := pod.ObjectMeta
-	spec := pod.Spec
-	status := pod.Status
-
-	pod.TypeMeta = metav1.TypeMeta{}
-	pod.ObjectMeta = metav1.ObjectMeta{
-		Name:            objectMeta.Name,
-		Namespace:       objectMeta.Namespace,
-		UID:             objectMeta.UID,
-		ResourceVersion: objectMeta.ResourceVersion,
-	}
-	pod.Spec = corev1.PodSpec{
-		NodeName:        spec.NodeName,
-		Volumes:         gangConfigVolumesForCache(spec.Volumes),
-		SchedulingGroup: spec.SchedulingGroup,
-	}
-	pod.Status = corev1.PodStatus{
-		PodIP: status.PodIP,
-	}
-
-	return pod
-}
-
-// gangConfigVolumesForCache keeps only the gang volume, with only its name and the name of its ConfigMap.
+// gangVolume keeps only the gang volume, with only its name and the name of its ConfigMap, or nil with none.
 // NVSentinel: preflight/pkg/controller/cache.go: gangConfigVolumesForCache
-func gangConfigVolumesForCache(volumes []corev1.Volume) []corev1.Volume {
+func gangVolume(volumes []corev1.Volume) []corev1.Volume {
 	for _, volume := range volumes {
 		if volume.Name != GangConfigVolumeName {
 			continue
@@ -217,7 +184,7 @@ func gangConfigVolumesForCache(volumes []corev1.Volume) []corev1.Volume {
 		cached := corev1.Volume{Name: volume.Name}
 		if volume.ConfigMap != nil {
 			cached.ConfigMap = &corev1.ConfigMapVolumeSource{
-				Name: volume.ConfigMap.Name,
+				LocalObjectReference: corev1.LocalObjectReference{Name: volume.ConfigMap.Name},
 			}
 		}
 
@@ -225,20 +192,4 @@ func gangConfigVolumesForCache(volumes []corev1.Volume) []corev1.Volume {
 	}
 
 	return nil
-}
-
-// stubTypedPod reduces a pod that is not a gang pod to the identity fields that the informer needs.
-// NVSentinel: preflight/pkg/controller/cache.go: stubTypedPod
-func stubTypedPod(pod *corev1.Pod) *corev1.Pod {
-	pod.ObjectMeta = metav1.ObjectMeta{
-		Name:            pod.Name,
-		Namespace:       pod.Namespace,
-		UID:             pod.UID,
-		ResourceVersion: pod.ResourceVersion,
-	}
-	pod.TypeMeta = metav1.TypeMeta{}
-	pod.Spec = corev1.PodSpec{}
-	pod.Status = corev1.PodStatus{}
-
-	return pod
 }

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
@@ -95,6 +96,11 @@ func (r *Reconciler) release(ctx context.Context, incident *v1alpha1.Incident, n
 
 	lifted := nodequarantine.Lift(desired, plan)
 	if len(lifted) == 0 {
+		if err := r.checkNodeVersion(ctx, node); err != nil {
+			return metav1.Condition{}, false, fmt.Errorf("failed to release node %s with no part to lift: %w",
+				node.Name, err)
+		}
+
 		return unquarantined, false, nil
 	}
 
@@ -130,6 +136,19 @@ func (r *Reconciler) addMissing(ctx context.Context, node, desired *corev1.Node,
 		"parts", missing)
 
 	return nil
+}
+
+// checkNodeVersion sends a patch with only the resourceVersion of the cached node: a stale cache gets a conflict.
+// NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.GetNode
+func (r *Reconciler) checkNodeVersion(ctx context.Context, cached *corev1.Node) error {
+	patch, err := json.Marshal(map[string]map[string]string{"metadata": {"resourceVersion": cached.ResourceVersion}})
+	if err != nil {
+		return err
+	}
+
+	_, err = r.nodes.Patch(ctx, cached.Name, types.MergePatchType, patch, metav1.PatchOptions{FieldManager: Name})
+
+	return err
 }
 
 // patchNode patches the difference of desired from the cached node to the Node, in one merge patch.

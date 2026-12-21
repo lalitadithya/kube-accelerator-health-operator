@@ -45,7 +45,7 @@ var _ = Describe("The remediation of a failed node", Ordered, func() {
 		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(HaveField("Message",
 			HavePrefix("Step 2")), "the remediation waits for the failure to resolve")
 
-		expectRemediation(ctx, node, v1alpha1.RemediationStatus{Plan: &v1alpha1.RemediationPlan{}})
+		expectRemediation(ctx, node, planOf(v1alpha1.IncidentTypeNodeFailed, framework.NodeSelector(node)))
 	})
 
 	// NVSentinel: fault_remediation_test.go: TestNewCRsAreCreatedAfterFaultsAreRemediated: new CR should be created on the same node after success
@@ -77,7 +77,7 @@ var _ = Describe("The remediation of a failed node", Ordered, func() {
 })
 
 // NVSentinel: fault_remediation_inprogress_test.go: TestEventDuringInProgressCRIsRetriedAfterCompletion
-// BUG: plan → apply (Brief 47)
+// BUG: parked: remediation follow-ups (two impacts with a step on the node give two requests)
 var _ = PDescribe("A failure that arrives while a RemediationRequest runs", Ordered, func() {
 	var (
 		node  string

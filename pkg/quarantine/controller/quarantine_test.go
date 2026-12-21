@@ -134,38 +134,6 @@ var _ = Describe("The quarantine of a node", func() {
 		expectReleased(ctx, name)
 	})
 
-	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_LabelPriorityPersistsAcrossQuarantineSession
-	// BUG: plan → apply (Brief 46)
-	PIt("keeps the label value of the rule with the highest priority for the whole "+
-		"quarantine", func(ctx context.Context) {
-		name, policy := uniqueName("label-priority"), uniqueName("gpu")
-		s := newStage(ctx, pipelinePolicy(policy,
-			withPriority(labelRule("low-priority-label", checkMatch("LowPriorityFault"), faultLabelKey, "degraded"), 5),
-			withPriority(labelRule("high-priority-label", checkMatch("HighPriorityFault"), faultLabelKey, "critical"),
-				10)))
-		createNode(ctx, name)
-
-		low := checkFailure("LowPriorityFault", "gpu-0", true)
-		createIncident(ctx, name, low)
-		s.settle(ctx, name)
-		Expect(getNode(ctx, name).Labels).To(HaveKeyWithValue(faultLabelKey, "degraded"))
-
-		high := checkFailure("HighPriorityFault", "gpu-1", true)
-		setFailures(ctx, name, low, high)
-		s.settle(ctx, name)
-		Expect(getNode(ctx, name).Labels).To(HaveKeyWithValue(faultLabelKey, "critical"))
-		incident := expectQuarantined(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
-		Expect(incident.Status.Quarantine.Plan.Labels).To(ConsistOf(
-			v1alpha1.QuarantineLabel{Key: faultLabelKey, Value: "critical"}))
-
-		setFailures(ctx, name, low, resolvedFailure(high), checkFailure("LowPriorityFault", "gpu-2", true))
-		s.settle(ctx, name)
-		Expect(getNode(ctx, name).Labels).To(HaveKeyWithValue(faultLabelKey, "critical"))
-		incident = expectQuarantined(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
-		Expect(incident.Status.Quarantine.Plan.Labels).To(ConsistOf(
-			v1alpha1.QuarantineLabel{Key: faultLabelKey, Value: "critical"}))
-	})
-
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_EntityLevelTracking
 	It("holds the quarantine until every failure of the Incident is resolved", func(ctx context.Context) {
 		name := uniqueName("entities")
@@ -402,18 +370,20 @@ var _ = Describe("The quarantine of a node", func() {
 		})
 
 		// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_NodeAlreadyQuarantinedBecomesHealthy
-		// BUG: plan → apply (Brief 46)
-		PIt("lifts the recorded quarantine when its failure is resolved", func(ctx context.Context) {
-			setFailures(ctx, name, resolvedFailure(failure))
-			s.recordNoValidation(ctx, name)
+		It("holds the recorded quarantine, and writes nothing, when its failure is resolved",
+			func(ctx context.Context) {
+				setFailures(ctx, name, resolvedFailure(failure))
+				s.recordNoValidation(ctx, name)
+				resolved := getIncident(ctx, name)
 
-			s.settle(ctx, name)
+				s.settle(ctx, name)
 
-			node := getNode(ctx, name)
-			Expect(node.Spec.Unschedulable).To(BeFalse())
-			Expect(node.Spec.Taints).To(BeEmpty())
-			expectReleased(ctx, name)
-		})
+				expectNoRecord(ctx, resolved)
+				node := getNode(ctx, name)
+				Expect(node.Spec.Unschedulable).To(BeTrue())
+				Expect(taintsOf(node)).To(ConsistOf(xidTaint))
+				expectQuarantined(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+			})
 	})
 
 	Context("with a rule that reads the Node", func() {

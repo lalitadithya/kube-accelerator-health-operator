@@ -14,7 +14,7 @@ var _ = Describe("The remediation controller", func() {
 	It("remediates a drained node, waits for its failure to resolve, and records the end with the stored plan",
 		func(ctx SpecContext) {
 			policies := loadPolicies(ctx, remediateRule("all", matchAll()))
-			name := drainedNode(ctx)
+			name := drainedNode(ctx, rebootFailure)
 
 			startManager(ctx, policies)
 

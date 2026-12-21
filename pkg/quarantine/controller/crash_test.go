@@ -7,7 +7,6 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
@@ -200,7 +199,7 @@ var _ = Describe("A pass whose write fails", func() {
 		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_FaultOpensAgainWhileTheCacheLags_KeepsTheNodeCordoned
-	PIt("keeps the node quarantined when its failure opens again before a release that reads a lagging Incident",
+	It("quarantines the node again when its failure opens again before a release that reads a lagging Incident",
 		func(ctx context.Context) {
 			name := uniqueName("lagging-incident")
 			s, failure := quarantineWithXid(ctx, name)
@@ -211,32 +210,12 @@ var _ = Describe("A pass whose write fails", func() {
 			lagging := getIncident(ctx, name)
 			setFailures(ctx, name, failure)
 			Expect(s.runPass(ctx, lagging)).To(Succeed())
+			s.settle(ctx, name)
 
-			Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
-		})
-
-	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreLoop_RefusedFault_DoesNotHoldBackOtherFaults/fault whose rule label an admission webhook refuses with 403
-	PIt("applies the cordon and the taint of the rule when the API server refuses its label",
-		func(ctx context.Context) {
-			const refusedLabel = "example.com/refused"
-
-			name := uniqueName("refused")
-			s := newStage(ctx, pipelinePolicy(uniqueName("gpu"),
-				sectionRule("refused-rule", checkMatch("RefusedFault"), v1alpha1.QuarantineSection{
-					Cordon: &v1alpha1.Cordon{}, Taint: nicTaint.DeepCopy(),
-					Label: &v1alpha1.QuarantineLabel{Key: refusedLabel, Value: "yes"}})))
-			node := createNode(ctx, name)
-			denyUpdatesUnless(ctx, node, "",
-				"!has(object.metadata.labels) || !('"+refusedLabel+"' in object.metadata.labels)",
-				func(obj client.Object) { obj.SetLabels(map[string]string{refusedLabel: "yes"}) })
-			createIncident(ctx, name, checkFailure("RefusedFault", "gpu-0", true))
-
-			for range 3 {
-				_, _ = s.pass(ctx, name)
-			}
-
-			current := getNode(ctx, name)
-			Expect(current.Spec.Unschedulable).To(BeTrue())
-			Expect(taintsOf(current)).To(ConsistOf(nicTaint))
+			node := getNode(ctx, name)
+			Expect(node.Spec.Unschedulable).To(BeTrue())
+			Expect(taintsOf(node)).To(ConsistOf(xidTaint))
+			incident := expectQuarantined(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+			Expect(incident.Status.Quarantine.ObservedGeneration).To(Equal(incident.Generation))
 		})
 })

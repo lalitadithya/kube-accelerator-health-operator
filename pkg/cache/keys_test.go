@@ -64,7 +64,7 @@ var _ = Describe("The keys of the rules of the PipelinePolicies", func() {
 					}}},
 			)
 
-			Expect(DrainerPodLabelKeys(policies)).To(Equal([]string{"app", "checkpoint", "deadline", "disposable"}))
+			Expect(PodLabelKeys(policies)).To(Equal([]string{"app", "checkpoint", "deadline", "disposable"}))
 		})
 
 	// NVSentinel: node-drainer/pkg/config/pod_policies_test.go: TestPodPolicyMatcherLabelKeys_NamespaceOnlyConfig_ReturnsNoKeys
@@ -79,26 +79,30 @@ var _ = Describe("The keys of the rules of the PipelinePolicies", func() {
 					}}},
 			)
 
-			Expect(DrainerPodLabelKeys(policies)).To(BeEmpty())
+			Expect(PodLabelKeys(policies)).To(BeEmpty())
 		})
 
-	It("give the Node keys of the Node rules of the quarantine sections and of the drain sections",
+	It("give one set of the Node keys that the Node rules of the stages read, and the label of a quarantine section",
 		func(ctx SpecContext) {
 			policies := loadPolicies(ctx,
 				v1alpha1.PipelineRule{Name: "quarantine", Match: matchNode(`node.metadata.labels["zone"] == "a"`),
-					Quarantine: &v1alpha1.QuarantineSection{Enabled: true, Cordon: &v1alpha1.Cordon{}}},
+					Quarantine: &v1alpha1.QuarantineSection{Enabled: true, Cordon: &v1alpha1.Cordon{},
+						Label: &v1alpha1.QuarantineLabel{Key: "example.com/quarantined", Value: "true"}}},
 				v1alpha1.PipelineRule{Name: "drain", Match: matchNode(`"pool" in node.metadata.annotations`),
 					Drain: &v1alpha1.DrainSection{Enabled: false}},
+				v1alpha1.PipelineRule{Name: "remediation", Match: matchNode(`node.metadata.labels["rack"] == "r1"`),
+					Remediation: &v1alpha1.RemediationSection{Enabled: false}},
+				v1alpha1.PipelineRule{Name: "tests", Match: matchNode(`node.metadata.labels["unread"] == "u"`),
+					Revalidation: &v1alpha1.RevalidationSection{Enabled: true}},
 			)
-			labels := map[string]string{"zone": "a", "other": "x"}
+			labels := map[string]string{"zone": "a", "example.com/quarantined": "true", "rack": "r1", "unread": "u",
+				"other": "x"}
 			annotations := map[string]string{"pool": "training", "other": "x"}
 
-			quarantine, drainer := QuarantineNodeKeys(policies), DrainerNodeKeys(policies)
-			Expect(quarantine.HasNodeRule()).To(BeTrue())
-			Expect(quarantine.RetainLabels(labels, nil)).To(Equal(map[string]string{"zone": "a"}))
-			Expect(quarantine.RetainAnnotations(annotations, nil)).To(BeEmpty())
-			Expect(drainer.HasNodeRule()).To(BeTrue())
-			Expect(drainer.RetainLabels(labels, nil)).To(BeEmpty())
-			Expect(drainer.RetainAnnotations(annotations, nil)).To(Equal(map[string]string{"pool": "training"}))
+			keys := NodeKeys(policies)
+			Expect(keys.HasNodeRule()).To(BeTrue())
+			Expect(keys.RetainLabels(labels, nil)).To(Equal(map[string]string{"zone": "a",
+				"example.com/quarantined": "true", "rack": "r1"}))
+			Expect(keys.RetainAnnotations(annotations, nil)).To(Equal(map[string]string{"pool": "training"}))
 		})
 })

@@ -37,7 +37,7 @@ func CompileSections(ctx context.Context, policies *pipelinepolicy.Policies) err
 		klog.FromContext(ctx).Info("No rule of the PipelinePolicies has a drain section: the drainer drains no node")
 	} else {
 		klog.FromContext(ctx).Info("Read the drain sections of the PipelinePolicies", "rules", rules,
-			"podLabelKeys", cache.DrainerPodLabelKeys(policies))
+			"podLabelKeys", cache.PodLabelKeys(policies))
 	}
 
 	return nil

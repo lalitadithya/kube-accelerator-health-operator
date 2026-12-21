@@ -5,7 +5,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// resourceClaimTransform keeps only the fields of a ResourceClaim that the drains read.
+// resourceClaimTransform keeps of a ResourceClaim the fields that any controller reads, and passes other objects.
 // NVSentinel: node-drainer/pkg/informers/informers.go: resourceClaimTransform
 func resourceClaimTransform(obj any) (any, error) {
 	claim, ok := obj.(*resourcev1.ResourceClaim)
@@ -13,12 +13,7 @@ func resourceClaimTransform(obj any) (any, error) {
 		return obj, nil
 	}
 
-	return drainResourceClaimCacheObject(claim), nil
-}
-
-// drainResourceClaimCacheObject keeps the identity, the DeviceClasses, and the request and driver of each result.
-// NVSentinel: node-drainer/pkg/informers/informers.go: drainResourceClaimCacheObject
-func drainResourceClaimCacheObject(claim *resourcev1.ResourceClaim) *resourcev1.ResourceClaim {
+	// needed by drainer: the identity, the DeviceClasses of the requests, and the request and driver of each result
 	return &resourcev1.ResourceClaim{
 		TypeMeta: claim.TypeMeta,
 		ObjectMeta: metav1.ObjectMeta{
@@ -31,7 +26,7 @@ func drainResourceClaimCacheObject(claim *resourcev1.ResourceClaim) *resourcev1.
 			Requests: trimClaimRequests(claim.Spec.Devices.Requests),
 		}},
 		Status: resourcev1.ResourceClaimStatus{Allocation: trimClaimAllocation(claim.Status.Allocation)},
-	}
+	}, nil
 }
 
 // trimClaimRequests keeps only the DeviceClasses of the requests and their sub-requests.

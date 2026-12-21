@@ -43,7 +43,7 @@ var _ = Describe("The drain sections of the PipelinePolicies", func() {
 			createPolicy(ctx, withPriority(stopRule("quarantine-only", match), 100))
 
 			policies, evaluator := loadEvaluator(ctx)
-			Expect(cache.DrainerNodeKeys(policies).HasNodeRule()).To(BeTrue())
+			Expect(cache.NodeKeys(policies).HasNodeRule()).To(BeTrue())
 
 			section, err := evaluator.PlanSection(ctx, failures(v1alpha1.IncidentTypeNodeFailed)[0],
 				labelledNode("node-a", labels))
@@ -132,7 +132,7 @@ var _ = Describe("The drain sections of the PipelinePolicies", func() {
 		func(ctx SpecContext) {
 			policies, evaluator := loadEvaluator(ctx)
 			Expect(pipelinepolicy.Rules(policies, pipelinepolicy.Drain)).To(BeEmpty())
-			Expect(cache.DrainerPodLabelKeys(policies)).To(BeEmpty())
+			Expect(cache.PodLabelKeys(policies)).To(BeEmpty())
 
 			section, err := evaluator.PlanSection(ctx, failures(v1alpha1.IncidentTypeNodeFailed)[0],
 				labelledNode("node-a", nil))

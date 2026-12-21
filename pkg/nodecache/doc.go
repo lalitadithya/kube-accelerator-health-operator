@@ -7,7 +7,8 @@
 //
 // An expression that reads a map with no fixed key keeps the whole map. An expression that uses the whole Node, or
 // that does not parse, keeps all of metadata. For a Node rule, the cache keeps spec and the small fields of metadata
-// whole. It never keeps the status and the managed fields, so a rule sees them empty.
+// whole. Of the status, it keeps only the conditions of the failure types, for the node condition controller. A rule
+// sees no other part of the status. It never keeps the managed fields.
 //
 // Each stage reads the Node of its rules from the cache. A rule reads only the keys that the cache keeps, so it gives
 // the same result in each stage.

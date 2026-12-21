@@ -114,7 +114,7 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 
 	for _, controller := range completed.Controllers {
 		if err := controller.Controller.Setup(klog.NewContext(ctx, controllerLogger(base, controller.Name)),
-			controller.Manager, completed.Manager.GetCache()); err != nil {
+			controller.Manager); err != nil {
 			return err
 		}
 	}

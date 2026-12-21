@@ -11,22 +11,32 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/utils/clock"
+	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/validationrequests"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// reboot is the action of the recovery ladders of the specs, which reboots the node.
-const reboot = "REBOOT"
+// The actions of the recovery ladders of the specs.
+const (
+	// reboot is the action that reboots the node.
+	reboot = "REBOOT"
+	// reset is the action that resets a device.
+	reset = "COMPONENT_RESET"
+)
+
+// dcgmDiag is the name of the validation test of the specs.
+const dcgmDiag = "dcgm-diag"
 
 // coolDown is the cool-down of the specs.
 const coolDown = time.Minute
@@ -49,9 +59,25 @@ func matchAll() v1alpha1.Match {
 	return v1alpha1.Match{Any: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindIncident, Expression: "true"}}}
 }
 
+// matchType matches the failures of the type.
+func matchType(failureType v1alpha1.IncidentType) v1alpha1.Match {
+	return v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindIncident,
+		Expression: "incident.type == '" + string(failureType) + "'"}}}
+}
+
 // remediateRule is a rule whose remediation section remediates the failures that match matches.
 func remediateRule(name string, match v1alpha1.Match) v1alpha1.PipelineRule {
 	return v1alpha1.PipelineRule{Name: name, Match: match, Remediation: &v1alpha1.RemediationSection{Enabled: true}}
+}
+
+// withTests returns rule with a revalidation section that runs tests.
+func withTests(rule v1alpha1.PipelineRule, tests ...string) v1alpha1.PipelineRule {
+	rule.Revalidation = &v1alpha1.RevalidationSection{Enabled: true}
+	for _, test := range tests {
+		rule.Revalidation.Tests = append(rule.Revalidation.Tests, v1alpha1.ValidationTestReference{Name: test})
+	}
+
+	return rule
 }
 
 // loadPolicies creates a PipelinePolicy with rules, loads the policies, and deletes the PipelinePolicy.
@@ -69,10 +95,31 @@ func loadPolicies(ctx context.Context, rules ...v1alpha1.PipelineRule) *pipeline
 	return policies
 }
 
+// cachedClient returns a client that reads the Incidents and the Nodes from the suite cache, the rest from the API.
+func cachedClient() client.Client {
+	GinkgoHelper()
+
+	c, err := client.New(env.Config, client.Options{Scheme: env.Scheme, Cache: &client.CacheOptions{
+		Reader:     suiteCache,
+		DisableFor: []client.Object{&v1alpha1.RemediationRequest{}, &v1alpha1.ValidationRequest{}},
+	}})
+	Expect(err).NotTo(HaveOccurred())
+
+	return c
+}
+
+// newRemediation returns a remediation stage with policies, the cool-down of the specs, and clk.
+func newRemediation(policies *pipelinepolicy.Policies, clk clock.PassiveClock) *Reconciler {
+	c := cachedClient()
+
+	return NewReconciler(c, policies, remediationrequests.NewClient(c, env.Scheme),
+		validationrequests.NewClient(c, env.Scheme), coolDown, clk)
+}
+
 // startManager runs the remediation controller with policies in a manager until the end of the spec.
 func startManager(ctx context.Context, policies *pipelinepolicy.Policies) {
 	options := env.ManagerOptions()
-	options.Cache = healthcache.RemediationView(nodecache.NewPruningKeys())
+	options.Cache = healthcache.Options(policies)
 
 	mgr, err := ctrl.NewManager(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())
@@ -119,6 +166,13 @@ func createIncident(ctx context.Context, name string, entries ...v1alpha1.Incide
 			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, &request))).To(Succeed())
 		}
 
+		for _, validation := range validationsOf(ctx, name) {
+			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, &validation))).To(Succeed())
+		}
+
+		unblocked := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		Expect(client.IgnoreNotFound(env.Client.Patch(ctx, unblocked,
+			client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))))).To(Succeed())
 		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, incident))).To(Succeed())
 	})
 }
@@ -128,18 +182,45 @@ func nodeSelector(node string) v1alpha1.EntitySelector {
 	return v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node}
 }
 
+// gpu selects the GPU id.
+func gpu(id string) v1alpha1.EntitySelector {
+	return v1alpha1.EntitySelector{Kind: "GPU", Match: id}
+}
+
+// impact returns the impact on selector whose recovery ladder starts with action at scope.
+func impact(selector v1alpha1.EntitySelector, scope v1alpha1.ScopeType, action string) v1alpha1.Impact {
+	return v1alpha1.Impact{Selector: selector, Reasons: []string{"XidError"},
+		RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: scope, Action: action}}}
+}
+
+// openFailure returns the open failure of the type with impacts.
+func openFailure(failureType v1alpha1.IncidentType, impacts ...v1alpha1.Impact) v1alpha1.IncidentEntry {
+	opened := metav1.Now()
+
+	return v1alpha1.IncidentEntry{Type: failureType, Status: metav1.ConditionTrue, LastTransitionTime: &opened,
+		Message: "failure of the spec", Impact: impacts}
+}
+
 // nodeFailure is an open failure of the node named node whose recovery ladder starts with action on the node.
 func nodeFailure(node, action string) v1alpha1.IncidentEntry {
-	return v1alpha1.IncidentEntry{
-		Type:    v1alpha1.IncidentTypeNodeFailed,
-		Status:  metav1.ConditionTrue,
-		Message: "node failure",
-		Impact: []v1alpha1.Impact{{
-			Selector:       nodeSelector(node),
-			RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: action}},
-			Reasons:        []string{"DeviceFellOffBus"},
-		}},
+	return openFailure(v1alpha1.IncidentTypeNodeFailed, impact(nodeSelector(node), v1alpha1.ScopeNode, action))
+}
+
+// gpuFailure is an open failure of the GPUs ids whose recovery ladders start with a reset of the GPU.
+func gpuFailure(ids ...string) v1alpha1.IncidentEntry {
+	impacts := make([]v1alpha1.Impact, 0, len(ids))
+	for _, id := range ids {
+		impacts = append(impacts, impact(gpu(id), v1alpha1.ScopeDevice, reset))
 	}
+
+	return openFailure(v1alpha1.IncidentTypeDeviceFailed, impacts...)
+}
+
+// setEntries writes the failures of the Incident named name as the incident service does: a new generation.
+func setEntries(ctx context.Context, name string, entries ...v1alpha1.IncidentEntry) {
+	incident := getIncident(ctx, name)
+	incident.Spec.Incidents = entries
+	Expect(env.Client.Update(ctx, incident)).To(Succeed())
 }
 
 // resolveAll resolves every failure of the Incident named name, as the incident service does when the failures recover.
@@ -160,38 +241,100 @@ func getIncident(ctx context.Context, name string) *v1alpha1.Incident {
 	return incident
 }
 
-// drainedNode creates a Node and its Incident with a reboot failure, quarantined and drained at its generation.
-func drainedNode(ctx context.Context) string {
-	name := uniqueName("node")
-	createNode(ctx, name)
-	createIncident(ctx, name, nodeFailure(name, reboot))
+// recordStage records the condition of a stage with reason, True for Succeeded, at the generation of the Incident.
+func recordStage(ctx context.Context, name, fieldOwner, conditionType, reason string) {
+	incident := getIncident(ctx, name)
 
-	for _, stageCondition := range []struct {
-		fieldOwner    string
-		conditionType string
-		section       func(generation int64) *v1alpha1.IncidentStatus
-	}{
-		{quarantineStage, v1alpha1.ConditionQuarantined, func(generation int64) *v1alpha1.IncidentStatus {
-			return &v1alpha1.IncidentStatus{Quarantine: &v1alpha1.QuarantineStatus{ObservedGeneration: generation}}
-		}},
-		{drainStage, v1alpha1.ConditionDrained, func(generation int64) *v1alpha1.IncidentStatus {
-			return &v1alpha1.IncidentStatus{Drain: &v1alpha1.DrainStatus{Plan: &v1alpha1.DrainPlan{},
-				ObservedGeneration: generation}}
-		}},
-	} {
-		incident := getIncident(ctx, name)
-		_, err := stage.Record(ctx, env.Client, incident, stageCondition.fieldOwner,
-			stageCondition.section(incident.Generation), v1alpha1.StageCondition(incident,
-				stageCondition.conditionType, metav1.ConditionTrue, v1alpha1.ReasonSucceeded, "set by the spec"))
-		Expect(err).NotTo(HaveOccurred())
+	status := metav1.ConditionFalse
+	if reason == v1alpha1.ReasonSucceeded {
+		status = metav1.ConditionTrue
 	}
 
+	section := &v1alpha1.IncidentStatus{Drain: &v1alpha1.DrainStatus{Plan: &v1alpha1.DrainPlan{},
+		ObservedGeneration: incident.Generation}}
+	if fieldOwner == quarantineStage {
+		section = &v1alpha1.IncidentStatus{
+			Quarantine: &v1alpha1.QuarantineStatus{ObservedGeneration: incident.Generation}}
+	}
+
+	_, err := stage.Record(ctx, env.Client, incident, fieldOwner, section,
+		v1alpha1.StageCondition(incident, conditionType, status, reason, "set by the spec"))
+	Expect(err).NotTo(HaveOccurred())
+}
+
+// drain records Drained Succeeded at the generation of the Incident named name, as the drain stage does.
+func drain(ctx context.Context, name string) {
+	recordStage(ctx, name, drainStage, v1alpha1.ConditionDrained, v1alpha1.ReasonSucceeded)
+}
+
+// drainedNode creates a Node and its Incident with entries, quarantined and drained at its generation.
+func drainedNode(ctx context.Context, entries func(node string) []v1alpha1.IncidentEntry) string {
+	name := uniqueName("node")
+	createNode(ctx, name)
+	createIncident(ctx, name, entries(name)...)
+	recordStage(ctx, name, quarantineStage, v1alpha1.ConditionQuarantined, v1alpha1.ReasonSucceeded)
+	drain(ctx, name)
+
 	return name
+}
+
+// rebootFailure is the failure of a node whose recovery ladder starts with a reboot of the node.
+func rebootFailure(node string) []v1alpha1.IncidentEntry {
+	return []v1alpha1.IncidentEntry{nodeFailure(node, reboot)}
+}
+
+// markDeleted deletes the Incident named name while a finalizer keeps it until the spec ends.
+func markDeleted(ctx context.Context, name string) {
+	incident := getIncident(ctx, name)
+	incident.Finalizers = append(incident.Finalizers, v1alpha1.NodeConditionsFinalizer)
+	Expect(env.Client.Update(ctx, incident)).To(Succeed())
+	Expect(env.Client.Delete(ctx, incident)).To(Succeed())
+	Expect(getIncident(ctx, name).DeletionTimestamp).NotTo(BeNil())
+}
+
+// pass runs one pass of r for the Incident named name, after the cache has the Incident of the API server.
+func pass(ctx context.Context, r *Reconciler, name string) (reconcile.Result, error) {
+	live := getIncident(ctx, name)
+
+	Eventually(func(g Gomega) {
+		cached := &v1alpha1.Incident{}
+		g.Expect(suiteCache.Get(ctx, client.ObjectKey{Name: name}, cached)).To(Succeed())
+		g.Expect(cached.ResourceVersion).To(Equal(live.ResourceVersion))
+	}).Should(Succeed())
+
+	return r.Reconcile(ctx, stage.IncidentRequest(name))
+}
+
+// mustPass runs one pass that must not fail, and returns its result.
+func mustPass(ctx context.Context, r *Reconciler, name string) reconcile.Result {
+	GinkgoHelper()
+
+	result, err := pass(ctx, r, name)
+	Expect(err).NotTo(HaveOccurred())
+
+	return result
+}
+
+// expectNoWrite runs one pass for the Incident named name, and checks that it writes nothing and creates no request.
+func expectNoWrite(ctx context.Context, r *Reconciler, name string) {
+	GinkgoHelper()
+
+	before := getIncident(ctx, name)
+
+	mustPass(ctx, r, name)
+
+	Expect(getIncident(ctx, name).ResourceVersion).To(Equal(before.ResourceVersion), "no write")
+	Expect(requestsOf(ctx, name)).To(BeEmpty(), "no RemediationRequest")
 }
 
 // remediatedOf returns the condition Remediated of the Incident named name.
 func remediatedOf(ctx context.Context, name string) *metav1.Condition {
 	return meta.FindStatusCondition(getIncident(ctx, name).Status.Conditions, v1alpha1.ConditionRemediated)
+}
+
+// sectionOf returns the remediation section of the Incident named name.
+func sectionOf(ctx context.Context, name string) *v1alpha1.RemediationStatus {
+	return getIncident(ctx, name).Status.Remediation
 }
 
 // beCondition matches a condition with status and reason, and a message that contains each of parts.
@@ -212,6 +355,20 @@ func beCondition(status metav1.ConditionStatus, reason string, parts ...string) 
 // remediationRequest reads the RemediationRequest named name from the API server, or returns nil when there is none.
 func remediationRequest(ctx context.Context, name string) *v1alpha1.RemediationRequest {
 	request := &v1alpha1.RemediationRequest{}
+
+	err := env.Client.Get(ctx, client.ObjectKey{Name: name}, request)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+
+	Expect(err).NotTo(HaveOccurred())
+
+	return request
+}
+
+// validationRequest reads the ValidationRequest named name from the API server, or returns nil when there is none.
+func validationRequest(ctx context.Context, name string) *v1alpha1.ValidationRequest {
+	request := &v1alpha1.ValidationRequest{}
 
 	err := env.Client.Get(ctx, client.ObjectKey{Name: name}, request)
 	if apierrors.IsNotFound(err) {
@@ -244,17 +401,76 @@ func requestsOf(ctx context.Context, name string) []v1alpha1.RemediationRequest 
 	return controlled
 }
 
-// remediationSucceeded plays the remediation plugin that accepted the request and reports the end of its action.
-func remediationSucceeded(ctx context.Context, name string) {
+// validationsOf returns the ValidationRequests that the Incident named name controls.
+func validationsOf(ctx context.Context, name string) []v1alpha1.ValidationRequest {
+	incident := &v1alpha1.Incident{}
+	if err := env.Client.Get(ctx, client.ObjectKey{Name: name}, incident); apierrors.IsNotFound(err) {
+		return nil
+	}
+
+	list := &v1alpha1.ValidationRequestList{}
+	Expect(env.Client.List(ctx, list)).To(Succeed())
+
+	var controlled []v1alpha1.ValidationRequest
+
+	for _, request := range list.Items {
+		if metav1.IsControlledBy(&request, incident) {
+			controlled = append(controlled, request)
+		}
+	}
+
+	return controlled
+}
+
+// reportRequest sets the conditions Accepted and Succeeded of the RemediationRequest named name, as its plugin does.
+func reportRequest(ctx context.Context, name string, accepted, succeeded metav1.ConditionStatus, message string) {
 	request := remediationRequest(ctx, name)
 	Expect(request).NotTo(BeNil())
 
 	now := metav1.Now()
-	request.Status.Conditions = []metav1.Condition{
-		{Type: v1alpha1.ConditionAccepted, Status: metav1.ConditionTrue, Reason: "Accepted",
-			Message: "Rebooting the node", LastTransitionTime: now},
-		{Type: v1alpha1.ConditionSucceeded, Status: metav1.ConditionTrue, Reason: "Rebooted",
-			Message: "The node rebooted", LastTransitionTime: now},
+	request.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionAccepted, Status: accepted,
+		Reason: "Checked", Message: message, LastTransitionTime: now}}
+
+	if succeeded != "" {
+		request.Status.Conditions = append(request.Status.Conditions, metav1.Condition{
+			Type: v1alpha1.ConditionSucceeded, Status: succeeded, Reason: "Done", Message: message,
+			LastTransitionTime: now})
 	}
+
 	Expect(env.Client.Status().Update(ctx, request)).To(Succeed())
+}
+
+// remediationSucceeded plays the remediation plugin that accepted the request and reports the end of its action.
+func remediationSucceeded(ctx context.Context, name string) {
+	reportRequest(ctx, name, metav1.ConditionTrue, metav1.ConditionTrue, "The action ended")
+}
+
+// endValidation sets the phase of the ValidationRequest named name and its results, as the lifecycle stage does.
+func endValidation(ctx context.Context, name string, phase v1alpha1.ValidationPhase,
+	results ...v1alpha1.ValidationResult) {
+	request := validationRequest(ctx, name)
+	Expect(request).NotTo(BeNil())
+
+	request.Status.Phase = phase
+	request.Status.Results = results
+	Expect(env.Client.Status().Update(ctx, request)).To(Succeed())
+}
+
+// resolvedAfterSuccess remediates the failures of the Incident name with r, ends its requests, and resolves them.
+func resolvedAfterSuccess(ctx context.Context, r *Reconciler, name string) {
+	GinkgoHelper()
+
+	mustPass(ctx, r, name)
+
+	for _, request := range requestsOf(ctx, name) {
+		remediationSucceeded(ctx, request.Name)
+	}
+
+	mustPass(ctx, r, name)
+	resolveAll(ctx, name)
+}
+
+// afterCoolDown returns a clock one minute after the end of the cool-down of a request that succeeds now.
+func afterCoolDown() *clocktesting.FakePassiveClock {
+	return clocktesting.NewFakePassiveClock(time.Now().Add(coolDown + time.Minute))
 }

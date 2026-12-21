@@ -13,7 +13,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/client-go/rest"
-	toolscache "k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -22,7 +21,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ttl"
 )
@@ -225,49 +223,7 @@ var _ = Describe("The preconditions of a pass", func() {
 	})
 })
 
-var _ = Describe("The cache and the watch of the Nodes", func() {
-	It("keeps only the name, the UID and the conditions of the controller, and no managed fields", func() {
-		node := &corev1.Node{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "node-1", UID: "uid-1", ResourceVersion: "7",
-				Labels:      map[string]string{"label": "value"},
-				Annotations: map[string]string{"annotation": "value"},
-				ManagedFields: []metav1.ManagedFieldsEntry{
-					{Manager: kubeletManager, Operation: metav1.ManagedFieldsOperationUpdate, Subresource: "status"},
-					{Manager: Name, Operation: metav1.ManagedFieldsOperationApply, Subresource: "status",
-						APIVersion: "v1", FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:status":{}}`)}},
-				},
-			},
-			Spec: corev1.NodeSpec{Unschedulable: true, Taints: []corev1.Taint{{Key: "taint", Effect: "NoSchedule"}}},
-			Status: corev1.NodeStatus{
-				Conditions: []corev1.NodeCondition{
-					{Type: corev1.NodeReady, Status: corev1.ConditionTrue},
-					{Type: "NodeFailed", Status: corev1.ConditionTrue, Reason: ReasonFailureOpen},
-				},
-				Images: []corev1.ContainerImage{{Names: []string{"image"}, SizeBytes: 1}},
-			},
-		}
-
-		kept, err := nodeTransform()(node)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(kept).To(Equal(&corev1.Node{
-			ObjectMeta: metav1.ObjectMeta{Name: "node-1", UID: "uid-1", ResourceVersion: "7"},
-			Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{
-				{Type: "NodeFailed", Status: corev1.ConditionTrue, Reason: ReasonFailureOpen},
-			}},
-		}))
-	})
-
-	It("removes the managed fields of the metadata of a Node", func() {
-		metadata := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: "node-1", UID: "uid-1",
-			ManagedFields: []metav1.ManagedFieldsEntry{{Manager: kubeletManager}}}}
-
-		kept, err := nodeTransform()(metadata)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(kept).To(Equal(&metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: "node-1",
-			UID: "uid-1"}}))
-	})
-
+var _ = Describe("The watch of the Nodes", func() {
 	nodeOf := func(uid string, conditions []corev1.NodeCondition) *corev1.Node {
 		return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-1", UID: types.UID(uid)},
 			Status: corev1.NodeStatus{Conditions: conditions}}
@@ -435,17 +391,6 @@ var _ = Describe("The node condition controller with the TTL controller", func()
 	})
 })
 
-// nodeTransform returns the Node transform of the view of the controller.
-func nodeTransform() toolscache.TransformFunc {
-	for obj, byObject := range healthcache.NodeConditionsView().ByObject {
-		if _, ok := obj.(*corev1.Node); ok {
-			return byObject.Transform
-		}
-	}
-
-	return nil
-}
-
 // splitReader reads the Incidents with incidents, and the Nodes with nodes.
 type splitReader struct {
 	// incidents reads the Incidents.
@@ -530,7 +475,7 @@ func startTTLManager() {
 	GinkgoHelper()
 
 	options := env.ManagerOptions()
-	options.Cache = healthcache.TTLView()
+	options.Cache = cacheOptions()
 
 	mgr, err := ctrl.NewManager(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())

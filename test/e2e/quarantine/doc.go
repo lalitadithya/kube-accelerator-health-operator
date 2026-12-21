@@ -3,9 +3,9 @@
 // Package quarantine holds the end-to-end tests of the quarantine stage. They port the end-to-end tests of
 // fault-quarantine of NVSentinel, and its scale test.
 //
-// The policies of the suite have only quarantine sections, so no release comes. The deletion of the Incident lifts
-// the quarantine, as a release does. The stage is level triggered: it puts back a part of the quarantine that someone
-// else removes, where NVSentinel cancels the quarantine.
+// The policies of the suite have only quarantine sections, so the stage lifts the quarantine when the failures end,
+// and the Incident goes. The stage is level triggered: it puts back a part of the quarantine that someone else
+// removes, where NVSentinel cancels the quarantine.
 //
 // The safeguards of the apiserver drop a failure that no rule selects, or whose policies all have a TRIPPED breaker.
 // Then the node gets no Incident, but the failure gets its IncidentReport, which the specs read. The specs write the

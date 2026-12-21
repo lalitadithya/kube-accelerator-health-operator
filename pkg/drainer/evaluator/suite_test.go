@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
@@ -124,13 +125,37 @@ func createNamespace(ctx context.Context) string {
 	return namespace.Name
 }
 
-// createPod creates a pod of the node with labels, and force-deletes it at the end of the spec.
-func createPod(ctx context.Context, namespace, name, nodeName string, labels map[string]string) *corev1.Pod {
+// gpuKinds returns the GPU kind of a pod device mapper that records the devices of the resource nvidia.com/gpu.
+func gpuKinds() devices.Kinds {
+	return devices.Kinds{"GPU": {Devices: []devices.Device{{ResourceNames: []string{"nvidia.com/gpu"}}}}}
+}
+
+// onGPU gives the pod the device annotation of the pod device mapper, which lists the GPU gpu.
+func onGPU(gpu string) func(*corev1.Pod) {
+	return func(pod *corev1.Pod) {
+		pod.Annotations = map[string]string{devices.PodDeviceAnnotationName: `{"devices":{"nvidia.com/gpu":["` + gpu +
+			`"]}}`}
+	}
+}
+
+// withGrace sets the termination grace period of the pod.
+func withGrace(seconds int64) func(*corev1.Pod) {
+	return func(pod *corev1.Pod) { pod.Spec.TerminationGracePeriodSeconds = new(seconds) }
+}
+
+// createPod creates a pod of the node with labels and options, and force-deletes it at the end of the spec.
+func createPod(ctx context.Context, namespace, name, nodeName string, labels map[string]string,
+	options ...func(*corev1.Pod)) *corev1.Pod {
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: labels},
 		Spec: corev1.PodSpec{NodeName: nodeName,
 			Containers: []corev1.Container{{Name: "worker", Image: "busybox"}}},
 	}
+
+	for _, option := range options {
+		option(pod)
+	}
+
 	Expect(env.Client.Create(ctx, pod)).To(Succeed())
 	DeferCleanup(func(ctx context.Context) {
 		err := env.Clientset.CoreV1().Pods(namespace).Delete(ctx, name,

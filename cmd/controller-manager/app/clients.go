@@ -13,13 +13,11 @@ import (
 	componenttracing "k8s.io/component-base/tracing"
 	"k8s.io/controller-manager/pkg/clientbuilder"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/config"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/config"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/options"
-	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 )
 
 // ServiceAccountName returns the name of the ServiceAccount of the controller name.
@@ -89,15 +87,13 @@ func newControllerClients(builder clientbuilder.ControllerClientBuilder, name st
 	return &controllerClients{config: cfg, httpClient: httpClient, reader: reader, clientset: clientset}, nil
 }
 
-// controllerManager is the manager as one controller sees it: its view of the cache, its clients and its logger.
+// controllerManager is the manager as one controller sees it: the shared cache, its clients and its logger.
 type controllerManager struct {
 	ctrl.Manager
 
 	// clients are the clients of the controller.
 	clients *controllerClients
-	// cache is the view of the controller of the shared cache.
-	cache cache.Cache
-	// client reads the view, and writes with the client of the controller and its field manager.
+	// client reads the shared cache, and writes with the client of the controller and its field manager.
 	client client.Client
 	// logger is the logger of the controller.
 	logger logr.Logger
@@ -106,27 +102,19 @@ type controllerManager struct {
 }
 
 // newControllerManager returns mgr as the controller of clients sees it.
-func newControllerManager(mgr ctrl.Manager, clients *controllerClients, view cache.Options, fieldManager string,
-	logger logr.Logger, concurrentReconciles int) (*controllerManager, error) {
-	viewCache := healthcache.NewView(mgr.GetCache(), view)
-
+func newControllerManager(mgr ctrl.Manager, clients *controllerClients, fieldManager string, logger logr.Logger,
+	concurrentReconciles int) (*controllerManager, error) {
 	c, err := client.New(clients.config, client.Options{HTTPClient: clients.httpClient, Scheme: mgr.GetScheme(),
-		Mapper: mgr.GetRESTMapper(), Cache: &client.CacheOptions{Reader: viewCache}})
+		Mapper: mgr.GetRESTMapper(), Cache: &client.CacheOptions{Reader: mgr.GetCache()}})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the client of the %s controller: %w", fieldManager, err)
 	}
 
-	return &controllerManager{Manager: mgr, clients: clients, cache: viewCache,
-		client: client.WithFieldOwner(c, fieldManager), logger: logger,
-		concurrentReconciles: concurrentReconciles}, nil
+	return &controllerManager{Manager: mgr, clients: clients, client: client.WithFieldOwner(c, fieldManager),
+		logger: logger, concurrentReconciles: concurrentReconciles}, nil
 }
 
-// GetCache returns the view of the controller of the shared cache.
-func (m *controllerManager) GetCache() cache.Cache {
-	return m.cache
-}
-
-// GetClient returns the client of the controller, which reads the view.
+// GetClient returns the client of the controller, which reads the shared cache.
 func (m *controllerManager) GetClient() client.Client {
 	return m.client
 }

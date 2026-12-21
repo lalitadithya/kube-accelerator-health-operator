@@ -111,8 +111,7 @@ var _ = Describe("The drainer in a manager", func() {
 			}).WithContext(ctx).WithTimeout(10*time.Second).Should(Succeed(), "the watch of the pods queues the pass")
 		})
 
-	// BUG: plan → apply (Brief 45)
-	PIt("deletes the pods of DeleteAfterTimeout at their timeout, with no change of a pod or of the Incident",
+	It("deletes the pods of DeleteAfterTimeout at their timeout, with no change of a pod or of the Incident",
 		func(ctx SpecContext) {
 			createPolicy(ctx, drainRule(timeoutPolicy(nil, time.Minute)))
 			node := createNode(ctx, nil)
@@ -124,7 +123,7 @@ var _ = Describe("The drainer in a manager", func() {
 				&v1alpha1.DrainPlan{Policies: []v1alpha1.PodPolicy{timeoutPolicy(nil, time.Minute)}},
 				metav1.ConditionFalse, v1alpha1.ReasonInProgress)
 
-			startManager(ctx, nil)
+			startAgedManager(ctx, nil, 55*time.Second)
 
 			Consistently(func() bool { return gone(ctx, namespace, "batch") }).WithContext(ctx).
 				WithTimeout(time.Second).Should(BeFalse(), "the pod waits for its timeout")

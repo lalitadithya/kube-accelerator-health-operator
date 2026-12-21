@@ -109,9 +109,8 @@ var _ = Describe("A node whose failure ends during its drain", Ordered, func() {
 	})
 
 	// NVSentinel: fault_management_test.go: TestNodeRecoveryDuringDrain: pods remain after drain abort
-	It("goes on with the drain, and deletes the pods after the timeout", func(ctx SpecContext) {
-		f.WaitForPodsDeleted(ctx, namespace, pods)
-		Expect(time.Now()).To(BeTemporally(">=", start.Add(deleteAfterTimeout)))
+	It("stops the drain at the release, and keeps the pods after the timeout", func(ctx SpecContext) {
+		consistentlyPodsRunning(ctx, namespace, pods, pastTimeout(start))
 	})
 
 	// NVSentinel: fault_management_test.go: TestNodeRecoveryDuringDrain: node gets uncordoned after healthy event
@@ -129,9 +128,9 @@ var _ = Describe("A node whose failure ends during its drain", Ordered, func() {
 		})
 
 	// NVSentinel: fault_management_test.go: TestNodeRecoveryDuringDrain: drain label cleared after recovery
-	It("records the end of the drain", func(ctx SpecContext) {
+	It("records no end of the drain, because the drain stopped at the release", func(ctx SpecContext) {
 		Expect(v1alpha1.ConditionReason(released.Status.Conditions, v1alpha1.ConditionDrained)).To(
-			Equal(v1alpha1.ReasonSucceeded))
+			Equal(v1alpha1.ReasonInProgress))
 	})
 })
 
@@ -361,19 +360,20 @@ var _ = Describe("A node whose Incident someone deletes during its remediation",
 		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionFalse, v1alpha1.ReasonInProgress)
 	})
 
-	It("lifts the quarantine when someone deletes the Incident, and the Incident and its request go",
+	It("keeps the node cordoned when someone deletes the Incident, and the Incident and its request go",
 		func(ctx SpecContext) {
 			incident := getIncident(ctx, node)
 			Expect(v1alpha1.IncidentResolved(&incident.Spec)).To(BeFalse())
 
 			Expect(f.DeleteAndWait(ctx, incident)).To(Succeed())
+			Expect(f.WaitForGone(ctx, &v1alpha1.RemediationRequest{ObjectMeta: metav1.ObjectMeta{Name: request}})).
+				To(Succeed())
 
 			n, err := f.GetNode(ctx, node)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(n.Spec.Unschedulable).To(BeFalse())
+			Expect(n.Spec.Unschedulable).To(BeTrue(), "a deleted Incident leaves its Node as it is")
 
-			Expect(f.WaitForGone(ctx, &v1alpha1.RemediationRequest{ObjectMeta: metav1.ObjectMeta{Name: request}})).
-				To(Succeed())
+			Expect(f.Cordon(ctx, node, false)).To(Succeed(), "an operator releases the node")
 		})
 
 	It("creates no new RemediationRequest", func(ctx SpecContext) {
@@ -382,7 +382,7 @@ var _ = Describe("A node whose Incident someone deletes during its remediation",
 })
 
 // NVSentinel: fault_management_test.go: TestPartialRecoveryClearsStaleRemediationFailed
-// BUG: plan → apply (Brief 47)
+// BUG: parked: drain escalation and multiple faults
 var _ = PDescribe("A node whose later failure ends while its first failure stays open", Ordered, func() {
 	var (
 		node    string

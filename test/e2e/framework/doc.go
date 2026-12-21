@@ -9,9 +9,9 @@
 // controllers and the apiserver read the policies only when they start. Thus UsePolicies applies the policies and
 // restarts the Deployments.
 //
-// A spec selects a clean node. Its cleanup deletes the Incident first, so the quarantine stage lifts the quarantine
-// and nothing applies it again. Then the cleanup removes the requests, the cordon, and the test labels and taints. The
-// test pods tolerate each taint, so only the drain evicts them.
+// A spec selects a clean node. Its cleanup deletes the Incident first, so no stage quarantines the node again. The
+// deletion does not change the node, so the cleanup then removes the requests, the cordon, and the test labels and
+// taints. The test pods tolerate each taint, so only the drain evicts them.
 //
 // The incident client sends the incidents to the gRPC API of the apiserver, with the token of a privileged reporter
 // pod. A StateRecorder watches the Incident of a node, and keeps its states and its last version after the deletion.

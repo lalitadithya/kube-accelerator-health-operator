@@ -12,6 +12,7 @@ import (
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
@@ -74,9 +75,9 @@ var _ = AfterSuite(func() {
 	}
 })
 
-// cacheOptions returns the view of the TTL controller with the scheme of the suite.
+// cacheOptions returns the options of the cache of the controller-manager with the scheme of the suite.
 func cacheOptions() cache.Options {
-	options := healthcache.TTLView()
+	options := healthcache.OptionsFor(nodecache.NewPruningKeys(), nil)
 	options.Scheme = env.Scheme
 
 	return options

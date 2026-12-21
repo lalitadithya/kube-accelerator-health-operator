@@ -92,7 +92,7 @@ var _ = Describe("A partial drain", Ordered, func() {
 
 		Expect(f.Condition(ctx, node, v1alpha1.ConditionDrained)).To(And(
 			HaveField("Status", metav1.ConditionTrue), HaveField("Reason", v1alpha1.ReasonSucceeded)))
-		Expect(drainOf(ctx, node)).To(Equal(drain))
+		Expect(drainOf(ctx, node).Plan).To(Equal(drain.Plan), "the later failure gives the same plan")
 
 		f.ConsistentlyPodsExist(ctx, namespace, otherPods)
 	})

@@ -71,11 +71,13 @@ e2e = os.getenv('E2E', '') == '1'
 e2e_reporter = 'e2e-incident-reporter'
 if e2e:
     # The tests turn off the rate limits, and stop the apiserver when its watch cache does not agree with MongoDB.
+    # A short cool-down of the remediation keeps a test short when a failure stays open after its repair.
     chart_values += [
         'apiserver.grpc.privilegedServiceAccounts={%s:%s}' % (namespace, e2e_reporter),
         'apiserver.grpc.primaryRateLimit.enabled=false',
         'apiserver.grpc.secondaryRateLimit.enabled=false',
         'apiserver.panicOnCacheInconsistency=true',
+        'controllerManager.remediation.coolDown=1m',
     ]
 
     # The tests read the traces of the reports in Jaeger.

@@ -68,7 +68,7 @@ type RunningController struct {
 	// Controller is the controller that its constructor returns.
 	Controller *Controller
 
-	// Manager is the manager as the controller sees it: its view of the shared cache, and its clients.
+	// Manager is the manager as the controller sees it: the shared cache, and the clients of the controller.
 	Manager ctrl.Manager
 }
 
@@ -293,7 +293,7 @@ func newControllers(ctx context.Context, opts options.CompletedOptions, cfg conf
 	return controllers, clients, nil
 }
 
-// runningControllers returns the enabled controllers in the order of the pipeline, each with its manager view.
+// runningControllers returns the enabled controllers in the order of the pipeline, each with its manager.
 func runningControllers(mgr ctrl.Manager, opts options.CompletedOptions, cfg config.ControllerManagerConfiguration,
 	controllers map[string]*Controller, clients map[string]*controllerClients,
 	logger logr.Logger) ([]*RunningController, error) {
@@ -305,13 +305,14 @@ func runningControllers(mgr ctrl.Manager, opts options.CompletedOptions, cfg con
 			return nil, err
 		}
 
-		view, err := newControllerManager(mgr, clients[name], controllers[name].View, settings.fieldManager,
+		controllerMgr, err := newControllerManager(mgr, clients[name], settings.fieldManager,
 			controllerLogger(logger, name), settings.concurrentReconciles)
 		if err != nil {
 			return nil, err
 		}
 
-		running = append(running, &RunningController{Name: name, Controller: controllers[name], Manager: view})
+		running = append(running, &RunningController{Name: name, Controller: controllers[name],
+			Manager: controllerMgr})
 	}
 
 	return running, nil

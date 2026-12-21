@@ -57,7 +57,7 @@ var _ = Describe("The quarantine stage with the Incidents of the apiserver", fun
 			policies, err := pipelinepolicy.Load(ctx, env.Client)
 			Expect(err).NotTo(HaveOccurred())
 
-			options := healthcache.QuarantineView(healthcache.QuarantineNodeKeys(policies))
+			options := healthcache.Options(policies)
 			options.Scheme = scheme
 
 			for obj := range options.ByObject {
@@ -80,7 +80,7 @@ var _ = Describe("The quarantine stage with the Incidents of the apiserver", fun
 				Eventually(cacheDone).Should(Receive(Not(HaveOccurred())))
 			})
 
-			nodeInformers := startCache(ctx, healthcache.QuarantineView(healthcache.QuarantineNodeKeys(policies)))
+			nodeInformers := startCache(ctx, healthcache.Options(policies))
 
 			stageClient, err := client.New(config, client.Options{Scheme: scheme,
 				Cache: &client.CacheOptions{Reader: splitReader{incidents: incidents, nodes: nodeInformers}}})

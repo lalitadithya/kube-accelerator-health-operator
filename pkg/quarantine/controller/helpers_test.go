@@ -156,7 +156,7 @@ func startStageWith(ctx context.Context, nodeInformers, breakerInformers client.
 	policies, err := pipelinepolicy.Load(ctx, env.Client)
 	Expect(err).NotTo(HaveOccurred())
 
-	stageInformers := startCache(ctx, healthcache.QuarantineView(healthcache.QuarantineNodeKeys(policies)))
+	stageInformers := startCache(ctx, healthcache.Options(policies))
 	if nodeInformers == nil {
 		nodeInformers = stageInformers
 	}
@@ -237,9 +237,9 @@ func (s *quarantineStage) syncInformers(ctx context.Context) {
 	syncCache(ctx, s.informers)
 }
 
-// runPass runs one pass on the cached part of incident, which can be older than the cached Incident: the pass reads it.
+// runPass runs one pass on incident, which can be older than the cached Incident: the pass reads it.
 func (s *quarantineStage) runPass(ctx context.Context, incident *v1alpha1.Incident) error {
-	stale := healthcache.QuarantineIncident(incident.DeepCopy())
+	stale := incident.DeepCopy()
 
 	c, err := client.NewWithWatch(env.Config, client.Options{Scheme: env.Scheme,
 		Cache: &client.CacheOptions{Reader: s.reader}})
@@ -353,7 +353,7 @@ func runController() (stop func()) {
 	Expect(err).NotTo(HaveOccurred())
 
 	options := env.ManagerOptions()
-	options.Cache = withScheme(healthcache.QuarantineView(healthcache.QuarantineNodeKeys(policies)))
+	options.Cache = withScheme(healthcache.Options(policies))
 
 	mgr, err := ctrl.NewManager(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())
@@ -689,7 +689,7 @@ func frozenInformers(ctx context.Context) cache.Cache {
 	policies, err := pipelinepolicy.Load(ctx, env.Client)
 	Expect(err).NotTo(HaveOccurred())
 
-	return frozenCache(ctx, healthcache.QuarantineView(healthcache.QuarantineNodeKeys(policies)))
+	return frozenCache(ctx, healthcache.Options(policies))
 }
 
 // frozenCache returns a cache with options that has the objects of the API server as they are now, and then stops.
@@ -725,14 +725,6 @@ func frozenCache(ctx context.Context, options cache.Options) cache.Cache {
 func denyUpdates(ctx context.Context, obj client.Object, subresource string) (allow func()) {
 	GinkgoHelper()
 
-	return denyUpdatesUnless(ctx, obj, subresource, "false", nil)
-}
-
-// denyUpdatesUnless denies the updates for which expression is false; probe makes an update that the policy denies.
-func denyUpdatesUnless(ctx context.Context, obj client.Object, subresource, expression string,
-	probe func(client.Object)) (allow func()) {
-	GinkgoHelper()
-
 	gvk, err := apiutil.GVKForObject(obj, env.Scheme)
 	Expect(err).NotTo(HaveOccurred())
 
@@ -763,7 +755,7 @@ func denyUpdatesUnless(ctx context.Context, obj client.Object, subresource, expr
 				}},
 			},
 			Validations: []admissionregistrationv1.Validation{{
-				Expression: expression,
+				Expression: "false",
 				Message:    "denied by the spec",
 				Reason:     new(metav1.StatusReasonForbidden),
 			}},
@@ -779,7 +771,7 @@ func denyUpdatesUnless(ctx context.Context, obj client.Object, subresource, expr
 
 	Expect(env.Client.Create(ctx, policy)).To(Succeed())
 	Expect(env.Client.Create(ctx, binding)).To(Succeed())
-	Eventually(func() error { return dryRunUpdate(ctx, obj, subresource, probe) }).
+	Eventually(func() error { return dryRunUpdate(ctx, obj, subresource) }).
 		WithTimeout(10 * time.Second).Should(Satisfy(apierrors.IsForbidden))
 
 	allowed := false
@@ -792,7 +784,7 @@ func denyUpdatesUnless(ctx context.Context, obj client.Object, subresource, expr
 
 		deleteObject(ctx, binding)
 		deleteObject(ctx, policy)
-		Eventually(func() error { return dryRunUpdate(ctx, obj, subresource, probe) }).
+		Eventually(func() error { return dryRunUpdate(ctx, obj, subresource) }).
 			WithTimeout(10 * time.Second).Should(Succeed())
 	}
 	DeferCleanup(lift)
@@ -800,8 +792,8 @@ func denyUpdatesUnless(ctx context.Context, obj client.Object, subresource, expr
 	return func() { lift(ctx) }
 }
 
-// dryRunUpdate sends a dry-run update of the current object or its subresource, after the change of probe.
-func dryRunUpdate(ctx context.Context, obj client.Object, subresource string, probe func(client.Object)) error {
+// dryRunUpdate sends a dry-run update of the current object or its subresource.
+func dryRunUpdate(ctx context.Context, obj client.Object, subresource string) error {
 	current, ok := obj.DeepCopyObject().(client.Object)
 	if !ok {
 		return fmt.Errorf("%T is not a client.Object", obj)
@@ -809,10 +801,6 @@ func dryRunUpdate(ctx context.Context, obj client.Object, subresource string, pr
 
 	if err := env.Client.Get(ctx, client.ObjectKeyFromObject(obj), current); err != nil {
 		return err
-	}
-
-	if probe != nil {
-		probe(current)
 	}
 
 	if subresource == "status" {

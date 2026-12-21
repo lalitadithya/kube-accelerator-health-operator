@@ -929,7 +929,7 @@ func (h *harness) startController(ctx context.Context) {
 	GinkgoHelper()
 
 	options := env.ManagerOptions()
-	options.Cache = healthcache.LifecycleView()
+	options.Cache = cacheOptions()
 
 	mgr, err := ctrl.NewManager(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())

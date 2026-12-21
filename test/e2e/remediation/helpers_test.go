@@ -134,6 +134,13 @@ func expectRemediation(ctx context.Context, node string, want v1alpha1.Remediati
 	Expect(*got).To(Equal(want))
 }
 
+// planOf returns the remediation section of a plan with no test for the impact on entity of a failure of the type.
+func planOf(failure v1alpha1.IncidentType, entity v1alpha1.EntitySelector) v1alpha1.RemediationStatus {
+	return v1alpha1.RemediationStatus{Plan: &v1alpha1.RemediationPlan{
+		Entities: []v1alpha1.PlannedEntity{{Type: failure, Selector: entity}},
+	}}
+}
+
 // requestUIDs returns the UIDs of the RemediationRequests that the Incident of the node controls.
 func requestUIDs(ctx context.Context, node string) ([]types.UID, error) {
 	requests, err := f.RemediationRequestsOfIncident(ctx, node)

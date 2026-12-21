@@ -4,10 +4,12 @@ package pipeline
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -42,7 +44,7 @@ func expectDrainWaitsThenDeletePods(ctx context.Context, node, namespace string,
 
 	condition := f.WaitForCondition(ctx, node, v1alpha1.ConditionDrained, metav1.ConditionFalse,
 		v1alpha1.ReasonInProgress)
-	Expect(condition.Message).To(ContainSubstring(v1alpha1.RuleSetName(policyName, allModesRule)))
+	Expect(condition.Message).To(Equal("Draining the node"))
 
 	f.ConsistentlyPodsExist(ctx, namespace, pods)
 	Expect(conditionReason(ctx, node, v1alpha1.ConditionDrained)).To(Equal(v1alpha1.ReasonInProgress))
@@ -264,19 +266,35 @@ var _ = Describe("A fatal failure of a GPU of a real node with an action that no
 	})
 
 	// NVSentinel: smoke_test.go: TestFatalUnsupportedHealthEvent: Node is uncordoned
-	It("holds the node with no test, and releases it when someone deletes the Incident", func(ctx SpecContext) {
+	It("holds the node with no test until an operator releases it and deletes the Incident", func(ctx SpecContext) {
 		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionFalse, v1alpha1.ReasonFailed)
-		held := f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionTrue,
-			v1alpha1.ReasonSucceeded)
-		Expect(held.Message).To(Equal("Holding the node: the remediation failed"))
+		Eventually(ctx, func() *metav1.Condition {
+			return f.Condition(ctx, node, v1alpha1.ConditionQuarantined)
+		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(And(Not(BeNil()),
+			HaveField("Status", metav1.ConditionTrue), HaveField("Reason", v1alpha1.ReasonSucceeded),
+			HaveField("Message", "Holding the node: the remediation failed")))
 		Expect(f.ValidationRequestsOfNode(ctx, node)).To(BeEmpty())
 		waitForCordon(ctx, node, true)
 
+		Expect(f.UpdateNode(ctx, node, func(n *corev1.Node) {
+			n.Spec.Unschedulable = false
+			n.Spec.Taints = slices.DeleteFunc(n.Spec.Taints, func(taint corev1.Taint) bool {
+				return taint.Key == aggregatedNodeHealthTaint.Key
+			})
+		})).To(Succeed())
 		Expect(f.DeleteAndWait(ctx, &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node}})).To(Succeed())
 
-		released := states.WaitForDeletion(ctx)
-		expectReleased(ctx, node, released)
-		expectResolved(Default, released)
+		deleted := states.WaitForDeletion(ctx)
+		expectResolved(Default, deleted)
+		Expect(v1alpha1.ConditionReason(deleted.Status.Conditions, v1alpha1.ConditionRemediated)).To(
+			Equal(v1alpha1.ReasonFailed))
+
+		Consistently(ctx, func(g Gomega) {
+			n, err := f.GetNode(ctx, node)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(n.Spec.Unschedulable).To(BeFalse(), "the hold applies nothing again")
+			g.Expect(n.Spec.Taints).NotTo(ContainElement(HaveField("Key", aggregatedNodeHealthTaint.Key)))
+		}).WithTimeout(framework.NeverTimeout).WithPolling(framework.Interval).Should(Succeed())
 	})
 })
 

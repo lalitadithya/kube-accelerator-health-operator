@@ -324,9 +324,11 @@ var _ = Describe("The Node patches of the stage", func() {
 	})
 })
 
-// nodeTransform returns the Node transform of the view of the stage for keys.
+// nodeTransform returns the Node transform of the cache for keys, the Node keys of the quarantine.
 func nodeTransform(keys nodecache.Keys) toolscache.TransformFunc {
-	for obj, byObject := range healthcache.QuarantineView(keys).ByObject {
+	options := healthcache.OptionsFor(keys, nil)
+
+	for obj, byObject := range options.ByObject {
 		if _, ok := obj.(*corev1.Node); ok {
 			return byObject.Transform
 		}

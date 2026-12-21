@@ -8,8 +8,11 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
@@ -205,7 +208,70 @@ var _ = Describe("The pod policies of a drain", func() {
 	)
 
 	// NVSentinel: node-drainer/pkg/evaluator/pod_policies_test.go: TestEvaluatePodPolicyActions_CacheChangesBeforeCompletion_WaitsThenDrains/mode changes during immediate deletion
-	PIt("waits, and does not end the drain, when the mode of a pod changes during its forced deletion")
+	It("waits, and does not end the drain, when the mode of a pod changes during its forced deletion",
+		func(ctx SpecContext) {
+			nodeName := uniqueName("node")
+			namespace := createNamespace(ctx)
+			createPod(ctx, namespace, "immediate", nodeName, map[string]string{"mode": "immediate"},
+				onGPU("GPU-0"), withGrace(1))
+			changing := createPod(ctx, namespace, "changing", nodeName, map[string]string{"mode": "unmatched"},
+				onGPU("GPU-0"))
+
+			Expect(env.Clientset.CoreV1().Pods(namespace).Delete(ctx, "immediate",
+				metav1.DeleteOptions{GracePeriodSeconds: new(int64(1))})).To(Succeed())
+
+			terminating := &corev1.Pod{}
+			Expect(env.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: "immediate"}, terminating)).
+				To(Succeed())
+
+			overdue := terminating.DeletionTimestamp.Add(2 * time.Second)
+
+			Eventually(func() bool { return time.Now().After(overdue) }).Should(BeTrue())
+
+			reads := 0
+			reader := interceptor.NewClient(env.Client, interceptor.Funcs{List: func(ctx context.Context,
+				c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if (&client.ListOptions{}).ApplyOptions(opts).Namespace != namespace {
+					return c.List(ctx, list, opts...)
+				}
+
+				reads++
+				if reads == 2 {
+					changing.Labels = map[string]string{"mode": "completion"}
+
+					if err := c.Update(ctx, changing); err != nil {
+						return err
+					}
+				}
+
+				return c.List(ctx, list, opts...)
+			}})
+
+			evaluator := &NodeDrainEvaluator{reader: reader, clientset: env.Clientset, kinds: gpuKinds()}
+			gpus := []v1alpha1.EntitySelector{{Kind: "GPU", Match: "GPU-0"}}
+
+			result, err := evaluator.EvaluateRecordedDrain(ctx, nodeName, mixedPolicies(), gpus)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.Action).To(Equal(ActionWait), "the forced deletion is the one step of the evaluation")
+			Expect(reads).To(Equal(2), "the mode changes before the read that follows the forced deletion")
+
+			err = env.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: "immediate"}, &corev1.Pod{})
+			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the forced deletion removes the overdue pod: %v", err)
+
+			result, err = evaluator.EvaluateRecordedDrain(ctx, nodeName, mixedPolicies(), gpus)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.Action).To(Equal(ActionCheckCompletion))
+			Expect(result.Pods).To(Equal([]string{namespace + "/changing"}))
+
+			completed := &corev1.Pod{}
+			Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(changing), completed)).To(Succeed())
+			completed.Status.Phase = corev1.PodSucceeded
+			Expect(env.Client.Status().Update(ctx, completed)).To(Succeed())
+
+			result, err = evaluator.EvaluateRecordedDrain(ctx, nodeName, mixedPolicies(), gpus)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.Action).To(Equal(ActionUpdateStatus))
+		})
 
 	// NVSentinel: node-drainer/pkg/evaluator/pod_policies_test.go: TestEvaluatePodPolicyActions_CacheReadFails_DoesNotReportSuccess
 	It("fails, and does not end the drain, when a read of the cache fails", func(ctx SpecContext) {

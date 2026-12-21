@@ -8,70 +8,36 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 )
 
-// QuarantineNodeKeys returns the Node keys that the rules with a quarantine section read, and their label keys.
-func QuarantineNodeKeys(policies *pipelinepolicy.Policies) nodecache.Keys {
+// NodeKeys returns the Node keys that the Node rules of the stages read, and the label keys of the quarantine sections.
+// NVSentinel: node-drainer/pkg/informers/informers.go: NodeFieldsWithRules
+func NodeKeys(policies *pipelinepolicy.Policies) nodecache.Keys {
 	keys := nodecache.NewPruningKeys()
 
-	for _, rule := range pipelinepolicy.Rules(policies, pipelinepolicy.Quarantine) {
-		for _, r := range slices.Concat(rule.Match.All, rule.Match.Any) {
-			if r.Kind == v1alpha1.RuleKindNode {
-				keys.AddNodeExpression(r.Expression)
+	for _, policy := range policies.Items() {
+		for _, rule := range policy.Spec.Rules {
+			if rule.Quarantine == nil && rule.Drain == nil && rule.Remediation == nil {
+				continue
 			}
-		}
 
-		if label := rule.Section.Label; label != nil {
-			keys.AddLabel(label.Key)
+			// needed by quarantine, drainer and remediation: the fields that their Node rules read
+			for _, r := range slices.Concat(rule.Match.All, rule.Match.Any) {
+				if r.Kind == v1alpha1.RuleKindNode {
+					keys.AddNodeExpression(r.Expression)
+				}
+			}
+
+			// needed by quarantine: the label that its rule sets on the Node
+			if rule.Quarantine != nil && rule.Quarantine.Label != nil {
+				keys.AddLabel(rule.Quarantine.Label.Key)
+			}
 		}
 	}
 
 	return keys
 }
 
-// DrainerNodeKeys returns the Node fields that the Node rules of the rules with a drain section read.
-// NVSentinel: node-drainer/pkg/config/rule_sets.go: NodeRuleExpressions
-func DrainerNodeKeys(policies *pipelinepolicy.Policies) nodecache.Keys {
-	var expressions []string
-
-	for _, rule := range pipelinepolicy.Rules(policies, pipelinepolicy.Drain) {
-		for _, r := range slices.Concat(rule.Match.All, rule.Match.Any) {
-			if r.Kind == v1alpha1.RuleKindNode {
-				expressions = append(expressions, r.Expression)
-			}
-		}
-	}
-
-	return nodeFieldsWithRules(expressions)
-}
-
-// RemediationNodeKeys returns the Node fields that the Node rules of the rules with a remediation section read.
-func RemediationNodeKeys(policies *pipelinepolicy.Policies) nodecache.Keys {
-	var expressions []string
-
-	for _, rule := range pipelinepolicy.Rules(policies, pipelinepolicy.Remediation) {
-		for _, r := range slices.Concat(rule.Match.All, rule.Match.Any) {
-			if r.Kind == v1alpha1.RuleKindNode {
-				expressions = append(expressions, r.Expression)
-			}
-		}
-	}
-
-	return nodeFieldsWithRules(expressions)
-}
-
-// nodeFieldsWithRules returns the Node fields that the Node rule expressions read, which the node cache keeps.
-// NVSentinel: node-drainer/pkg/informers/informers.go: NodeFieldsWithRules
-func nodeFieldsWithRules(expressions []string) nodecache.Keys {
-	fields := nodecache.NewPruningKeys()
-
-	for _, expression := range expressions {
-		fields.AddNodeExpression(expression)
-	}
-
-	return fields
-}
-
-// DrainerPodLabelKeys returns the pod labels that the selectors of the pod policies of the drain sections read.
-func DrainerPodLabelKeys(policies *pipelinepolicy.Policies) []string {
+// PodLabelKeys returns the pod labels that the selectors of the pod policies of the drain sections read.
+func PodLabelKeys(policies *pipelinepolicy.Policies) []string {
 	var keys []string
 
 	for _, rule := range pipelinepolicy.Rules(policies, pipelinepolicy.Drain) {
@@ -80,6 +46,7 @@ func DrainerPodLabelKeys(policies *pipelinepolicy.Policies) []string {
 				continue
 			}
 
+			// needed by drainer: the label keys of the pod selectors of its pod policies
 			for key := range policy.PodSelector.MatchLabels {
 				keys = append(keys, key)
 			}

@@ -27,8 +27,7 @@ func sampleCount(observer prometheus.Observer) uint64 {
 
 // The specs read the metrics before and after their records: the specs of the suite share the metrics.
 var _ = Describe("The metrics of the records of the stages", func() {
-	// BUG: plan → apply (Brief 45)
-	PIt("count the transitions of a condition, with the start delay at the start of a stage, and the duration at its "+
+	It("count the transitions of a condition, with the start delay at the start of a stage, and the duration at its "+
 		"end", func(ctx context.Context) {
 		name := "metrics-" + utilrand.String(6)
 		incident := createIncident(ctx, name)

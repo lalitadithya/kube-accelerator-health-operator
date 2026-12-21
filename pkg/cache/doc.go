@@ -1,13 +1,13 @@
-// Package cache gives the options of the one cache of the controller-manager, its field indexes, and the view of
-// each controller.
+// Package cache gives the options of the one cache of the controller-manager, and its field indexes.
 //
-// The cache is global: each transform keeps the fields that any controller reads, also when the controller does not
-// run. The Node rules and the pod policies of the PipelinePolicies give the labels and the annotations that the cache
-// keeps. Thus the manager reads the PipelinePolicies once, when it starts, and gives them to the controllers.
+// The cache has one transform for each kind: Incident, Node, Pod, ValidationRequest, RemediationRequest and
+// ResourceClaim. Each transform keeps the fields that any controller reads, also when the controller does not run. A
+// comment on each kept field names the controllers that read it. The specs have one table for each kind, so a field
+// that a transform drops fails a spec.
 //
-// Each controller reads the cache through its view, which keeps only the fields that the controller reads. Of an
-// Incident, a view keeps the common part, the section of its own stage and all the conditions. Thus a stage cannot
-// read the section of another stage. The specs use the same views, so a spec that reads a dropped field fails.
+// The Node rules of the PipelinePolicies give one set of Node keys, and the pod policies give the pod label keys.
+// Thus the manager reads the PipelinePolicies once, when it starts, and gives them to the controllers. Each controller
+// reads this one cache through its own client.
 //
 // The field indexes give the pods of a node, with no DaemonSet pod, and the ValidationRequests of a node. The
 // informer of the ResourceClaims starts only when the pod device mapper records devices.

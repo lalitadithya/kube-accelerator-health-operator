@@ -159,21 +159,9 @@ func randomOf(obj client.Object) []client.Object {
 	return objects
 }
 
-// viewsOf returns the view of each controller, by name, with the Node keys of the rules of the specs.
-func viewsOf(quarantineKeys, drainerKeys *nodecache.Keys) map[string]ctrlcache.Options {
-	return map[string]ctrlcache.Options{
-		"quarantine":      QuarantineView(*quarantineKeys),
-		"drainer":         DrainerView(*drainerKeys, []string{podLabel}),
-		"remediation":     RemediationView(*drainerKeys),
-		"lifecycle":       LifecycleView(),
-		"ttl":             TTLView(),
-		"node-conditions": NodeConditionsView(),
-	}
-}
-
-// viewOf returns the transform of view for obj, or nil when the view does not read obj.
-func viewOf(view ctrlcache.Options, obj client.Object) toolscache.TransformFunc {
-	for key, byObject := range view.ByObject {
+// transformOf returns the transform of options for obj, or nil when options have no transform of its own for obj.
+func transformOf(options ctrlcache.Options, obj client.Object) toolscache.TransformFunc {
+	for key, byObject := range options.ByObject {
 		if fmt.Sprintf("%T", key) == fmt.Sprintf("%T", obj) {
 			return byObject.Transform
 		}
@@ -191,68 +179,18 @@ func readByDrainer(pod *corev1.Pod) bool {
 var kinds = []client.Object{&corev1.Node{}, &corev1.Pod{}, &v1alpha1.Incident{}, &v1alpha1.ValidationRequest{},
 	&v1alpha1.RemediationRequest{}, &resourcev1.ResourceClaim{}}
 
-// expectSameViews checks that each controller reads each object of the cache as from a cache of its own view.
-func expectSameViews(quarantineKeys, drainerKeys *nodecache.Keys) {
-	GinkgoHelper()
-
-	cacheOptions := options(*quarantineKeys, *drainerKeys, *drainerKeys, []string{podLabel})
-
-	for _, kind := range kinds {
-		shared := viewOf(cacheOptions, kind)
-
-		for name, view := range viewsOf(quarantineKeys, drainerKeys) {
-			transform := viewOf(view, kind)
-			if transform == nil {
-				continue
-			}
-
-			Expect(shared).NotTo(BeNil(), "the cache has no transform of %T for %s", kind, name)
-
-			for _, obj := range randomOf(kind) {
-				kept, err := shared(obj.DeepCopyObject())
-				Expect(err).NotTo(HaveOccurred())
-
-				if pod, ok := kept.(*corev1.Pod); ok && name == "drainer" && !readByDrainer(pod) {
-					Expect(readByDrainer(obj.(*corev1.Pod))).To(BeFalse(), "the index lost a pod")
-
-					continue
-				}
-
-				want, err := transform(obj.DeepCopyObject())
-				Expect(err).NotTo(HaveOccurred())
-
-				got, err := transform(kept)
-				Expect(err).NotTo(HaveOccurred())
-				Expect(got).To(Equal(want), "%s reads another %T from the cache", name, kind)
-			}
-		}
-	}
-}
-
-// The one cache of the controller-manager, which keeps what any controller reads, and the views of the controllers.
+// The one cache of the controller-manager, which keeps what any controller reads.
 var _ = Describe("The cache of the controller-manager", func() {
 	none := pruningKeys(nil, nil, nil)
-	labels := pruningKeys([]string{quarantineLabel}, []string{quarantineAnnotation}, nil)
-	labelRule := pruningKeys(nil, nil, []string{"node.metadata.labels['" + drainerLabel + "'] == 'd'"})
-	wholeRule := pruningKeys(nil, nil, []string{"node.metadata.labels.exists(k, k == 'x')"})
-	managedFieldsRule := pruningKeys(nil, nil, []string{"size(node.metadata.managedFields) > 0"})
-
-	DescribeTable("gives each controller the fields of its own view of each object",
-		func(quarantineKeys, drainerKeys *nodecache.Keys) {
-			expectSameViews(quarantineKeys, drainerKeys)
-		},
-		Entry("with no Node rule", labels, none),
-		Entry("with a Node rule of the drainer that reads a label", labels, labelRule),
-		Entry("with a Node rule of the quarantine that reads each label", wholeRule, none),
-		Entry("with Node rules of both that read each label and the managed fields", wholeRule, managedFieldsRule),
-	)
+	wholeRules := pruningKeys(nil, nil, []string{"node.metadata.labels.exists(k, k == 'x')",
+		"size(node.metadata.managedFields) > 0"})
 
 	It("keeps no managed fields of an object, also of a Node for the Node rules that read them", func() {
-		cacheOptions := options(*wholeRule, *managedFieldsRule, *managedFieldsRule, []string{podLabel})
+		cacheOptions := OptionsFor(*wholeRules, []string{podLabel})
 
 		for _, kind := range kinds {
 			for _, obj := range randomOf(kind) {
-				kept, err := viewOf(cacheOptions, kind)(obj)
+				kept, err := transformOf(cacheOptions, kind)(obj)
 				Expect(err).NotTo(HaveOccurred())
 				Expect(kept.(client.Object).GetManagedFields()).To(BeNil(), "a %T", kind)
 			}
@@ -261,13 +199,13 @@ var _ = Describe("The cache of the controller-manager", func() {
 		configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "breaker",
 			ManagedFields: []metav1.ManagedFieldsEntry{{Manager: "quarantine"}}}}
 
-		kept, err := options(*none, *none, *none, nil).DefaultTransform(configMap)
+		kept, err := OptionsFor(*none, nil).DefaultTransform(configMap)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(kept.(*corev1.ConfigMap).ManagedFields).To(BeNil(), "a kind with no transform of its own")
 	})
 
 	It("keeps a DaemonSet pod out of the node index, also a gang pod that the gang reconciler reads", func() {
-		shared := viewOf(options(*none, *none, *none, nil), &corev1.Pod{})
+		shared := transformOf(OptionsFor(*none, nil), &corev1.Pod{})
 
 		for i := range 6 {
 			pod := randomPod(i)
@@ -279,24 +217,18 @@ var _ = Describe("The cache of the controller-manager", func() {
 		}
 	})
 
-	It("keeps the sections of all the stages, and gives each stage only its own section", func() {
-		cacheOptions := options(*none, *none, *none, nil)
+	It("keeps the sections of all the stages", func() {
+		cacheOptions := OptionsFor(*none, nil)
 		incident := randomIncident()
 		incident.Status.Quarantine = &v1alpha1.QuarantineStatus{ObservedGeneration: 1}
 		incident.Status.Drain = &v1alpha1.DrainStatus{ObservedGeneration: 1}
 		incident.Status.Remediation = &v1alpha1.RemediationStatus{}
 
-		kept, err := viewOf(cacheOptions, &v1alpha1.Incident{})(incident.DeepCopy())
+		kept, err := transformOf(cacheOptions, &v1alpha1.Incident{})(incident.DeepCopy())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(kept.(*v1alpha1.Incident).Status).To(Equal(v1alpha1.IncidentStatus{
 			Conditions: incident.Status.Conditions, Quarantine: incident.Status.Quarantine,
 			Drain: incident.Status.Drain, Remediation: incident.Status.Remediation,
-		}))
-
-		drainer, err := viewOf(viewsOf(none, none)["drainer"], &v1alpha1.Incident{})(kept)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(drainer.(*v1alpha1.Incident).Status).To(Equal(v1alpha1.IncidentStatus{
-			Conditions: incident.Status.Conditions, Drain: incident.Status.Drain,
 		}))
 	})
 })

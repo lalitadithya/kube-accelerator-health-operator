@@ -10,19 +10,22 @@ When a node or a GPU fails, the pipeline does these steps:
 
 - **Quarantine**: it cordons the node.
 - **Drain**: it evicts the pods of the node, or only the pods of the failed GPU.
-- **Repair**: it asks a remediation plugin to reboot the node or to reset the
-  GPU.
-- **Release**: when the failure ends after the repair, it tests the node with
-  the tests of its rule. It uncordons the node only when the node passes the
-  tests, or when the rule names no test. When the failure ends before the
-  repair, it uncordons the node with no test.
+- **Remediation**: it asks a remediation plugin to reboot the node or to reset
+  the GPU. Then it waits for the end of the failure, for not more than the
+  cool-down (10 minutes by default). After the end of the failure, it tests
+  the node or the GPU with the tests of its rule. The condition `Remediated`
+  is `True` when the tests pass, or when the rule names no test.
+- **Release**: it uncordons the node after `Remediated` is `True`. When the
+  remediation fails, the node stays cordoned. When the failure ends before the
+  remediation starts, it uncordons the node with no test.
 
 Each step records its progress in the `Incident` resource of the node. When
 the policy turns a step off, the pipeline stops at that step. The apiserver
 writes the `Incident` from the reports of the health checks. The TTL
 controller deletes the `Incident` of a released, deleted or replaced node, and
-each `Incident` after 14 days. The node condition controller writes each type
-of failure of an `Incident` as a condition of the node, such as `NodeFailed`.
+each `Incident` after 14 days. The deletion of an `Incident` does not change
+its node. The node condition controller writes each type of failure of an
+`Incident` as a condition of the node, such as `NodeFailed`.
 
 ## Demo
 
@@ -41,8 +44,9 @@ The demo has two flows:
 | Workload | Training: one pod with eight GPUs | Inference: four pods with one GPU each |
 | Quarantine | Cordon the node | Cordon the node |
 | Drain | Evict the training pod | Evict only the pod of the failed GPU |
-| Repair | Reboot the node | Reset the GPU |
+| Remediation | Reboot the node | Reset the GPU |
 | Test after the failure ends | The simulated `dcgm-diag-test` | No test |
+| Release | Uncordon the node after the test | Uncordon the node |
 
 The demo has no remediation plugin. You do the work of the plugin with
 `kubectl patch`.
@@ -97,37 +101,45 @@ kubectl annotate node accelerator-health-worker --overwrite \
   health-check-client/incident='{"reason":"DeviceFellOffBus","status":"CRITICAL","recoveryLadder":[{"scope":"NODE","suggestedAction":"REBOOT"}]}'
 
 # The pipeline cordons the node and evicts the training pod. Wait until it asks for the reboot.
-kubectl wait --for=create remediationrequest/accelerator-health-worker-a1 --timeout=5m
-kubectl get remediationrequest accelerator-health-worker-a1
+# The name of a request has a hash of the node and the entity, the place of the impact in the failure, and the action.
+REBOOT=$(printf '%s' accelerator-health-worker/Node/accelerator-health-worker | openssl dgst -sha256 -r | cut -c1-8)-0-reboot
+kubectl wait --for=create remediationrequest/$REBOOT --timeout=5m
+kubectl get remediationrequest $REBOOT
 ```
 
 ```text
-NAME                           ENTITY                      ACTION   ACCEPTED   SUCCEEDED   AGE
-accelerator-health-worker-a1   accelerator-health-worker   REBOOT                          0s
+NAME                ENTITY                      ACTION   ACCEPTED   SUCCEEDED   AGE
+7479d8cd-0-reboot   accelerator-health-worker   REBOOT                          0s
 ```
 
 The new training pod waits, because no other node has eight free GPUs.
 
 ```bash
 # Do the work of the remediation plugin: accept the request, and report the end of the reboot
-kubectl patch remediationrequest accelerator-health-worker-a1 --subresource=status --type=merge -p "
+kubectl patch remediationrequest $REBOOT --subresource=status --type=merge -p "
 status:
   conditions:
   - {type: Accepted, status: 'True', reason: Accepted, message: Rebooting the node, lastTransitionTime: $(date -u +%FT%TZ)}
   - {type: Succeeded, status: 'True', reason: Rebooted, message: The node rebooted, lastTransitionTime: $(date -u +%FT%TZ)}"
 
-# Report the end of the failure. The pipeline tests the node with the simulated dcgm-diag-test.
-kubectl annotate node accelerator-health-worker --overwrite \
-  health-check-client/incident='{"reason":"DeviceFellOffBus","status":"RESOLVED"}'
-kubectl wait incident/accelerator-health-worker --for=condition=Revalidated --timeout=3m
-
-# The node passed the test. The pipeline uncordons the node, and the training pod starts again. Then the TTL controller deletes the Incident.
-kubectl -n training-demo rollout status deployment/trainer
-kubectl get incidents
+# After the reboot, the pipeline waits for the end of the failure for not more than the cool-down of 10 minutes
+kubectl wait incident/accelerator-health-worker --timeout=1m \
+  --for=jsonpath='{.status.conditions[?(@.type=="Remediated")].message}'='Step 2: waiting up to 10m0s for the failure of Node accelerator-health-worker to resolve'
 ```
 
-```text
-No resources found
+Report the end of the failure before the end of the cool-down. When the
+cool-down ends first, the remediation fails, and the node stays cordoned.
+
+```bash
+# Report the end of the failure. The pipeline tests the node with the simulated dcgm-diag-test in a ValidationRequest.
+kubectl annotate node accelerator-health-worker --overwrite \
+  health-check-client/incident='{"reason":"DeviceFellOffBus","status":"RESOLVED"}'
+
+# The node passes the test, so Remediated becomes True. The pipeline uncordons the node, and the TTL controller deletes the Incident.
+kubectl wait incident/accelerator-health-worker --for=delete --timeout=5m
+
+# The training pod starts again on the node
+kubectl -n training-demo rollout status deployment/trainer
 ```
 
 ### 4. Simulate a GPU failure
@@ -150,9 +162,11 @@ kubectl annotate node accelerator-health-worker2 --overwrite \
   health-check-client/incident='{"reason":"GpuDoubleBitEccError","status":"CRITICAL","impact":'"$IMPACT"',"recoveryLadder":[{"scope":"DEVICE","suggestedAction":"COMPONENT_RESET"}]}'
 
 # The pipeline cordons the node, and evicts only the pod of the GPU. Wait until it asks for the reset.
-kubectl wait --for=create remediationrequest/accelerator-health-worker2-a1 --timeout=5m
+# The hash in the name of the request comes from the node and the GPU.
+RESET=$(printf '%s' "accelerator-health-worker2/GPU/$GPU" | openssl dgst -sha256 -r | cut -c1-8)-0-component-reset
+kubectl wait --for=create remediationrequest/$RESET --timeout=5m
 kubectl -n inference-demo get pods
-kubectl get remediationrequest accelerator-health-worker2-a1
+kubectl get remediationrequest $RESET
 ```
 
 ```text
@@ -161,8 +175,8 @@ inference-server-665569d64b-k9mj4   1/1     Running   0          2m40s
 inference-server-665569d64b-lhrrb   0/1     Pending   0          70s
 inference-server-665569d64b-q6jzq   1/1     Running   0          2m40s
 inference-server-665569d64b-z26qq   1/1     Running   0          2m40s
-NAME                            ENTITY                                     ACTION            ACCEPTED   SUCCEEDED   AGE
-accelerator-health-worker2-a1   gpu-04bf42ba-2fb4-6e4b-0211-29fef69f8b71   COMPONENT_RESET                          0s
+NAME                         ENTITY                                     ACTION            ACCEPTED   SUCCEEDED   AGE
+607a1da7-0-component-reset   gpu-04bf42ba-2fb4-6e4b-0211-29fef69f8b71   COMPONENT_RESET                          0s
 ```
 
 The other three inference pods continue to operate. The new inference pod
@@ -170,21 +184,24 @@ waits, because the pipeline cordoned the node.
 
 ```bash
 # Do the work of the remediation plugin: accept the request, and report the end of the reset
-kubectl patch remediationrequest accelerator-health-worker2-a1 --subresource=status --type=merge -p "
+kubectl patch remediationrequest $RESET --subresource=status --type=merge -p "
 status:
   conditions:
   - {type: Accepted, status: 'True', reason: Accepted, message: Resetting the GPU, lastTransitionTime: $(date -u +%FT%TZ)}
   - {type: Succeeded, status: 'True', reason: Reset, message: The GPU reset, lastTransitionTime: $(date -u +%FT%TZ)}"
 
-# Report the end of the failure, with the same impact. The rule of the pool inference names no test, so the pipeline uncordons the node. Then the TTL controller deletes the Incident.
+# After the reset, the pipeline waits for the end of the failure for not more than the cool-down of 10 minutes
+kubectl wait incident/accelerator-health-worker2 --timeout=1m \
+  --for=jsonpath='{.status.conditions[?(@.type=="Remediated")].message}'="Step 2: waiting up to 10m0s for the failure of GPU $GPU to resolve"
+
+# Report the end of the failure, with the same impact. The rule of the pool inference names no test, so Remediated becomes True at once.
+# The pipeline uncordons the node, and the TTL controller deletes the Incident.
 kubectl annotate node accelerator-health-worker2 --overwrite \
   health-check-client/incident='{"reason":"GpuDoubleBitEccError","status":"RESOLVED","impact":'"$IMPACT"'}'
-kubectl -n inference-demo rollout status deployment/inference-server
-kubectl get incidents
-```
+kubectl wait incident/accelerator-health-worker2 --for=delete --timeout=3m
 
-```text
-No resources found
+# The new inference pod starts on the node
+kubectl -n inference-demo rollout status deployment/inference-server
 ```
 
 ### 5. Check the history
@@ -207,10 +224,15 @@ The name of each report is a new UUID. A report that a health check sends again 
 ### 6. Clean up
 
 ```bash
-# Reset the demo. The deletion of an Incident ends the quarantine of its node, and deletes the requests of the Incident. Then you can do it again from step 2.
+# Reset the demo. Then you can do it again from step 2.
 # Each failure can change its state twice in 5 minutes. When you start again sooner, the health check client tries again every 30 seconds until the apiserver accepts its report.
 kubectl annotate node accelerator-health-worker accelerator-health-worker2 health-check-client/incident-
+
+# A flow that did not end keeps its Incident, for example after the end of the cool-down. Delete the Incidents that stay, with their requests.
+# The deletion of an Incident does not change its node, so uncordon the nodes after the deletion.
 kubectl delete incident accelerator-health-worker accelerator-health-worker2 --ignore-not-found
+kubectl uncordon accelerator-health-worker accelerator-health-worker2
+
 kubectl label node accelerator-health-worker accelerator-health-worker2 example.com/pool-
 kubectl delete namespace training-demo inference-demo
 
@@ -240,6 +262,8 @@ make dev-env-clean
   more reports a minute with only `INFO` incidents. It allows 2 changes of each
   failure in 5 minutes. The chart values `apiserver.grpc.primaryRateLimit` and
   `apiserver.grpc.secondaryRateLimit` set these limits, or turn them off.
+- The chart value `controllerManager.remediation.coolDown` sets the cool-down
+  of the remediation.
 - The chart value `apiserver.history.enabled` turns on the history of step 5.
   The chart default is off, and the development environment turns it on.
 - The chart value `apiserver.mongodb.enabled` keeps the `Incident` and the

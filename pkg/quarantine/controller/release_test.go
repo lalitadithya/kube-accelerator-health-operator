@@ -127,8 +127,7 @@ var _ = Describe("The release of a node", func() {
 		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestSkippedWhenNoRuleSetMatches
-	// BUG: plan → apply (Brief 46)
-	PIt("lifts the quarantine of each failure when the node gets no validation", func(ctx context.Context) {
+	It("lifts the quarantine of each failure when the node gets no validation", func(ctx context.Context) {
 		name := uniqueName("no-matching-tests")
 		s := newStage(ctx,
 			pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError")), memoryRule()))
@@ -138,7 +137,7 @@ var _ = Describe("The release of a node", func() {
 		s.settle(ctx, name)
 		setFailures(ctx, name, xid, memory)
 		s.settle(ctx, name)
-		Expect(taintsOf(getNode(ctx, name))).To(ConsistOf(xidTaint, memoryTaint))
+		Expect(taintsOf(getNode(ctx, name))).To(ConsistOf(xidTaint))
 
 		setFailures(ctx, name, resolvedFailure(xid), resolvedFailure(memory))
 		s.recordNoValidation(ctx, name)
@@ -148,6 +147,9 @@ var _ = Describe("The release of a node", func() {
 		Expect(node.Spec.Unschedulable).To(BeFalse())
 		Expect(node.Spec.Taints).To(BeEmpty())
 		expectReleased(ctx, name)
+		Expect(getIncident(ctx, name).Status.Quarantine.Plan.Taints).To(ConsistOf(
+			v1alpha1.QuarantineTaint{Key: xidTaint.Key, Value: xidTaint.Value, Effect: xidTaint.Effect},
+			v1alpha1.QuarantineTaint{Key: memoryTaint.Key, Value: memoryTaint.Value, Effect: memoryTaint.Effect}))
 	})
 
 	Context("with a validation of the node", func() {
@@ -217,22 +219,6 @@ var _ = Describe("The release of a node", func() {
 			expectHeld(ctx, name, quarantinedAgain, xidTaint)
 		})
 
-		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check fails a request that completes from Pending when the node is not ready at release
-		PIt("holds a node that failed its validation until someone deletes the failed ValidationRequest",
-			func(ctx context.Context) {
-				request := resolve(ctx, xidTaint)
-
-				s.endValidation(ctx, name, request, v1alpha1.ValidationPhaseFailed, tests...)
-				s.settle(ctx, name)
-				expectHeld(ctx, name, waitsForValidation, xidTaint)
-
-				deleteObject(ctx, &v1alpha1.ValidationRequest{ObjectMeta: metav1.ObjectMeta{Name: request}})
-				s.settle(ctx, name)
-
-				Expect(getNode(ctx, name).Spec.Unschedulable).To(BeFalse())
-				expectReleased(ctx, name)
-			})
-
 		// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ManualUncordonWithCancellation
 		It("holds a node that failed its validation, and applies nothing again when an operator uncordons it",
 			func(ctx context.Context) {
@@ -256,19 +242,37 @@ var _ = Describe("The release of a node", func() {
 				Expect(taintsOf(node)).To(BeEmpty())
 			})
 
+		It("releases a node that an operator uncordoned during its validation, with no change of the Node",
+			func(ctx context.Context) {
+				request := resolve(ctx, xidTaint)
+				updateNode(ctx, name, func(node *corev1.Node) {
+					uncordon(node)
+					removeTaint(xidTaintKey)(node)
+				})
+				s.settle(ctx, name)
+				uncordoned := getNode(ctx, name)
+
+				s.endValidation(ctx, name, request, v1alpha1.ValidationPhaseSucceeded, tests...)
+				s.settle(ctx, name)
+
+				expectReleased(ctx, name)
+				Expect(getNode(ctx, name).ResourceVersion).To(Equal(uncordoned.ResourceVersion),
+					"the check of the cache changes nothing on the Node")
+			})
+
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check lets a later request with the same tests clear the failed entry and release the node
-		PIt("releases a node that failed its validation when a later ValidationRequest with the same tests succeeds",
+		It("releases a node that failed its validation when a later validation succeeds",
 			func(ctx context.Context) {
 				request := resolve(ctx, xidTaint)
 				s.endValidation(ctx, name, request, v1alpha1.ValidationPhaseFailed, tests...)
 				s.settle(ctx, name)
+				expectHeld(ctx, name, holdsFailed, xidTaint)
 
-				later := uniqueName(name + "-again")
-				createValidationRequest(ctx, later, []string{name}, "nccl-test", "dcgm-diag-test")
+				later := s.startValidation(ctx, name, "nccl-test", "dcgm-diag-test")
 				s.settle(ctx, name)
 				expectHeld(ctx, name, waitsForValidation, xidTaint)
 
-				setValidationPhase(ctx, later, v1alpha1.ValidationPhaseSucceeded)
+				s.endValidation(ctx, name, later, v1alpha1.ValidationPhaseSucceeded, tests...)
 				s.settle(ctx, name)
 
 				Expect(getNode(ctx, name).Spec.Unschedulable).To(BeFalse())

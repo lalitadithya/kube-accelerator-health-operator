@@ -70,12 +70,10 @@ var _ = Describe("The controller", func() {
 	})
 
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check retains the gate and fails the request when a quarantine starts before release/healthy control releases normally
-	PIt("releases a node when the last unfinished ValidationRequest of the node succeeds", func(ctx context.Context) {
-		name := uniqueName("released-by-request")
-		rule := xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError"))
-		rule.Revalidation = &v1alpha1.RevalidationSection{Enabled: true,
-			Tests: []v1alpha1.ValidationTestReference{{Name: "dcgm-diag-test"}}}
-		createPolicies(ctx, pipelinePolicy(uniqueName("gpu"), rule))
+	It("releases a node when the remediation of the node succeeds", func(ctx context.Context) {
+		name := uniqueName("released-by-remediation")
+		createPolicies(ctx, pipelinePolicy(uniqueName("gpu"),
+			xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError"))))
 		runController()
 		createNode(ctx, name)
 		failure := checkFailure("GpuXidError", "gpu-0", true)
@@ -84,14 +82,12 @@ var _ = Describe("The controller", func() {
 
 		others := &quarantineStage{}
 		others.recordFullDrain(ctx, name)
+		others.recordRemediated(ctx, name, v1alpha1.ReasonInProgress)
 		setFailures(ctx, name, resolvedFailure(failure))
-		request := others.startValidation(ctx, name, "dcgm-diag-test")
-		setValidationPhase(ctx, request, v1alpha1.ValidationPhaseRunning)
-		others.recordRemediated(ctx, name, v1alpha1.ReasonSucceeded)
 		Eventually(func() string { return quarantined(ctx, name).Message }).Should(Equal("Waiting for remediation"))
 		Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
 
-		setValidationPhase(ctx, request, v1alpha1.ValidationPhaseSucceeded)
+		others.recordRemediated(ctx, name, v1alpha1.ReasonSucceeded)
 
 		Eventually(func(g Gomega) {
 			g.Expect(quarantined(ctx, name).Reason).To(Equal(v1alpha1.ReasonUnquarantined))

@@ -80,19 +80,51 @@ func newDrainer(ctx context.Context, kinds devices.Kinds) *Reconciler {
 		evaluator.NewNodeDrainEvaluator(policies, env.Client, env.Clientset, kinds))
 }
 
+// agedClient is a client that reads each Incident with a creation time that is age earlier.
+type agedClient struct {
+	client.Client
+	// age is the time that the client takes from the creation time of each Incident that it reads.
+	age time.Duration
+}
+
+// Get reads obj, and moves the creation time of an Incident back by age.
+func (c agedClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if err := c.Client.Get(ctx, key, obj, opts...); err != nil {
+		return err
+	}
+
+	if incident, ok := obj.(*v1alpha1.Incident); ok {
+		incident.CreationTimestamp = metav1.NewTime(incident.CreationTimestamp.Add(-c.age))
+	}
+
+	return nil
+}
+
+// newAgedDrainer returns a drainer as newDrainer does, which reads each Incident as created age earlier.
+func newAgedDrainer(ctx context.Context, kinds devices.Kinds, age time.Duration) *Reconciler {
+	drainer := newDrainer(ctx, kinds)
+	drainer.client = agedClient{Client: drainer.client, age: age}
+
+	return drainer
+}
+
 // startManager runs the drainer in a manager with the cache of production, and stops it at the end of the spec.
 func startManager(ctx context.Context, kinds devices.Kinds) {
+	startAgedManager(ctx, kinds, 0)
+}
+
+// startAgedManager runs the drainer as startManager does, and the drainer reads each Incident as created age earlier.
+func startAgedManager(ctx context.Context, kinds devices.Kinds, age time.Duration) {
 	policies := loadPolicies(ctx)
 
 	options := env.ManagerOptions()
-	options.Cache = healthcache.DrainerView(healthcache.DrainerNodeKeys(policies),
-		healthcache.DrainerPodLabelKeys(policies))
+	options.Cache = healthcache.Options(policies)
 
 	mgr, err := ctrl.NewManager(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(healthcache.Setup(ctx, mgr.GetCache(), kinds)).To(Succeed())
 
-	reconciler := NewReconciler(mgr.GetClient(), env.Clientset, kinds,
+	reconciler := NewReconciler(agedClient{Client: mgr.GetClient(), age: age}, env.Clientset, kinds,
 		evaluator.NewNodeDrainEvaluator(policies, mgr.GetClient(), env.Clientset, kinds))
 	Expect(reconciler.SetupWithManager(mgr)).To(Succeed())
 
@@ -508,7 +540,7 @@ func waitForCache(ctx context.Context, incident *v1alpha1.Incident) {
 
 // runPass runs one pass of r on incident, which can be older than the cached Incident: the pass reads it.
 func runPass(ctx context.Context, r *Reconciler, incident *v1alpha1.Incident) (reconcile.Result, error) {
-	stale := healthcache.DrainerIncident(incident.DeepCopy())
+	stale := incident.DeepCopy()
 
 	c, err := client.NewWithWatch(env.Config, client.Options{Scheme: env.Scheme,
 		Cache: &client.CacheOptions{Reader: incidentCache, DisableFor: []client.Object{&corev1.Node{}, &corev1.Pod{},

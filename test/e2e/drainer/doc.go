@@ -7,8 +7,9 @@
 // each controller that reads the policies, so the controllers read only the policies of the container. The drain
 // rules match only a node with the drain label of the specs.
 //
-// A policy with no remediation section stops the pipeline at the remediation, so no release comes. Thus a spec
-// deletes the Incident to lift the quarantine, and a new failure gets a new Incident, as a new session of NVSentinel.
+// A policy with no remediation section stops the pipeline at the remediation, so the quarantine stage lifts the
+// quarantine when the failure ends. Then the TTL controller deletes the Incident, and a new failure gets a new
+// Incident, as a new session of NVSentinel.
 // A drain section with `enabled: false` stops the drain, as drain.stop of NVSentinel.
 //
 // The partial drain runs on a real node, where the pod device mapper writes the GPUs of the pods of the example DRA

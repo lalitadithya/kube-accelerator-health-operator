@@ -121,17 +121,20 @@ var _ = Describe("A quarantined node whose Incident someone deletes", Ordered, f
 		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
 	})
 
-	It("lifts the whole quarantine while the failure is open, and the Incident goes", func(ctx SpecContext) {
-		incident, err := f.GetIncident(ctx, node)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(v1alpha1.IncidentResolved(&incident.Spec)).To(BeFalse())
+	It("keeps the whole quarantine on the node when the Incident goes while the failure is open",
+		func(ctx SpecContext) {
+			incident, err := f.GetIncident(ctx, node)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(v1alpha1.IncidentResolved(&incident.Spec)).To(BeFalse())
 
-		Expect(f.DeleteAndWait(ctx, incident)).To(Succeed())
+			Expect(f.DeleteAndWait(ctx, incident)).To(Succeed())
 
-		n, err := f.GetNode(ctx, node)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(n.Spec.Unschedulable).To(BeFalse())
-		Expect(n.Spec.Taints).NotTo(ContainElement(HaveField("Key", basicMatchTaint.Key)))
-		Expect(n.Labels).NotTo(HaveKey(repairLabel))
-	})
+			Consistently(ctx, func(g Gomega) {
+				n, err := f.GetNode(ctx, node)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(n.Spec.Unschedulable).To(BeTrue(), "a deleted Incident leaves its node as it is")
+				g.Expect(n.Spec.Taints).To(ContainElement(HaveField("Key", basicMatchTaint.Key)))
+				g.Expect(n.Labels).To(HaveKeyWithValue(repairLabel, "true"))
+			}).WithTimeout(framework.NeverTimeout).WithPolling(framework.Interval).Should(Succeed())
+		})
 })

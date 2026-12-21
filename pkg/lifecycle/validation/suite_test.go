@@ -15,6 +15,7 @@ import (
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
@@ -56,9 +57,7 @@ var _ = BeforeSuite(func() {
 	})
 	Expect(err).NotTo(HaveOccurred())
 
-	options := healthcache.LifecycleView()
-	options.Scheme = env.Scheme
-	informers, err = cache.New(env.Config, options)
+	informers, err = cache.New(env.Config, cacheOptions())
 	Expect(err).NotTo(HaveOccurred())
 
 	Expect(healthcache.Setup(context.Background(), informers, nil)).To(Succeed())
@@ -95,3 +94,11 @@ var _ = AfterSuite(func() {
 		Expect(env.Stop()).To(Succeed())
 	}
 })
+
+// cacheOptions returns the options of the cache of the controller-manager, with the scheme of the suite.
+func cacheOptions() cache.Options {
+	options := healthcache.OptionsFor(nodecache.NewPruningKeys(), nil)
+	options.Scheme = env.Scheme
+
+	return options
+}

@@ -55,13 +55,10 @@ type ControllerContext struct {
 	DeviceKinds devices.Kinds
 }
 
-// Controller is a controller of the controller-manager: its view of the shared cache, and the setup of its reconcilers.
+// Controller is a controller of the controller-manager: the setup of its reconcilers.
 type Controller struct {
-	// View holds the transforms that give the controller only the fields that it reads of each object of the cache.
-	View cache.Options
-
 	// Setup registers the reconcilers of the controller with mgr, the manager as the controller sees it.
-	Setup func(ctx context.Context, mgr ctrl.Manager, shared cache.Cache) error
+	Setup func(ctx context.Context, mgr ctrl.Manager) error
 }
 
 // ControllerConstructor reads what a controller needs at its start, such as its policies, and returns the controller.
@@ -86,9 +83,8 @@ func newQuarantineController(_ context.Context, cc ControllerContext) (*Controll
 	policies := cc.Policies
 
 	return &Controller{
-		View: healthcache.QuarantineView(healthcache.QuarantineNodeKeys(policies)),
-		Setup: func(ctx context.Context, mgr ctrl.Manager, shared cache.Cache) error {
-			breakers, err := quarantinecontroller.LoadCircuitBreakers(ctx, policies, shared, cc.Clientset,
+		Setup: func(ctx context.Context, mgr ctrl.Manager) error {
+			breakers, err := quarantinecontroller.LoadCircuitBreakers(ctx, policies, mgr.GetCache(), cc.Clientset,
 				cc.Options.LeaderElection.ResourceNamespace)
 			if err != nil {
 				return err
@@ -109,8 +105,7 @@ func newDrainerController(ctx context.Context, cc ControllerContext) (*Controlle
 	}
 
 	return &Controller{
-		View: healthcache.DrainerView(healthcache.DrainerNodeKeys(policies), healthcache.DrainerPodLabelKeys(policies)),
-		Setup: func(ctx context.Context, mgr ctrl.Manager, _ cache.Cache) error {
+		Setup: func(ctx context.Context, mgr ctrl.Manager) error {
 			if len(kinds) > 0 {
 				klog.FromContext(ctx).Info("Read the device kinds of the pod device mapper: a drain for the failures "+
 					"of devices moves only their pods", "kinds", kinds.Names())
@@ -127,8 +122,7 @@ func newRemediationController(_ context.Context, cc ControllerContext) (*Control
 	policies := cc.Policies
 
 	return &Controller{
-		View: healthcache.RemediationView(healthcache.RemediationNodeKeys(policies)),
-		Setup: func(_ context.Context, mgr ctrl.Manager, _ cache.Cache) error {
+		Setup: func(_ context.Context, mgr ctrl.Manager) error {
 			return setup(mgr, remediationcontroller.Name, remediationcontroller.NewReconciler(mgr.GetClient(),
 				policies, remediationrequests.NewClient(mgr.GetClient(), cc.Scheme),
 				validationrequests.NewClient(mgr.GetClient(), cc.Scheme), cc.ComponentConfig.Remediation.CoolDown,
@@ -140,8 +134,7 @@ func newRemediationController(_ context.Context, cc ControllerContext) (*Control
 // newLifecycleController returns the lifecycle stage: its three reconcilers, and the cache of the test resources.
 func newLifecycleController(_ context.Context, cc ControllerContext) (*Controller, error) {
 	return &Controller{
-		View: healthcache.LifecycleView(),
-		Setup: func(ctx context.Context, mgr ctrl.Manager, _ cache.Cache) error {
+		Setup: func(ctx context.Context, mgr ctrl.Manager) error {
 			namespace := cc.ComponentConfig.Lifecycle.TestNamespace
 
 			testCacheOptions := healthcache.TestObjectOptions(namespace)
@@ -180,8 +173,7 @@ func newLifecycleController(_ context.Context, cc ControllerContext) (*Controlle
 // newTTLController returns the TTL controller of the Incidents.
 func newTTLController(_ context.Context, cc ControllerContext) (*Controller, error) {
 	return &Controller{
-		View: healthcache.TTLView(),
-		Setup: func(_ context.Context, mgr ctrl.Manager, _ cache.Cache) error {
+		Setup: func(_ context.Context, mgr ctrl.Manager) error {
 			return setup(mgr, ttl.Name, ttl.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(),
 				cc.ComponentConfig.TTL.IncidentTTL, clock.RealClock{}))
 		},
@@ -191,8 +183,7 @@ func newTTLController(_ context.Context, cc ControllerContext) (*Controller, err
 // newNodeConditionsController returns the node condition controller.
 func newNodeConditionsController(context.Context, ControllerContext) (*Controller, error) {
 	return &Controller{
-		View: healthcache.NodeConditionsView(),
-		Setup: func(_ context.Context, mgr ctrl.Manager, _ cache.Cache) error {
+		Setup: func(_ context.Context, mgr ctrl.Manager) error {
 			return setup(mgr, nodeconditions.Name, nodeconditions.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(),
 				clock.RealClock{}))
 		},

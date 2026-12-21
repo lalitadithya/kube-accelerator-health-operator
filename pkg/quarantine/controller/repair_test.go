@@ -235,16 +235,15 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_LateCallbackAfterAJoin_StillCancelsTheSession/a fault on another GPU
-	// BUG: plan → apply (Brief 46)
-	PIt("cordons the node again, and adds the taint of a failure that joins in the same "+
+	It("cordons the node again, and adds the taint of a failure that joins in the same "+
 		"pass", func(ctx context.Context) {
 		name := uniqueName("repair-join")
 		nicTaint := corev1.Taint{Key: "nvidia.com/nic-fault", Value: "true", Effect: corev1.TaintEffectNoSchedule}
 		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError")),
-			withPriority(sectionRule("nic-fault", checkMatch("NicFault"), v1alpha1.QuarantineSection{Taint: &nicTaint}),
-				10)))
+			withPriority(sectionRule("nic-fault", checkMatch("NicFault"),
+				v1alpha1.QuarantineSection{Cordon: &v1alpha1.Cordon{}, Taint: &nicTaint}), 10)))
 		createNode(ctx, name)
-		xid := checkFailure("GpuXidError", "gpu-0", true)
+		xid := checkFailure("GpuXidError", "gpu-0", false)
 		createIncident(ctx, name, xid)
 		s.settle(ctx, name)
 
