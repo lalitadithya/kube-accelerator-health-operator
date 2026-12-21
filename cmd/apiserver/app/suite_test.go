@@ -82,8 +82,8 @@ var nodeReport = &v1alpha1.IncidentReport{
 		CreationTimestamp: metav1.NewTime(now.Add(-5 * time.Minute)),
 	},
 	Spec: v1alpha1.IncidentReportSpec{
-		Impact: v1alpha1.ReportImpact{Scope: v1alpha1.ScopeNode, ComponentKind: "node", Name: "node-1",
-			Node: "node-1"},
+		Node:           "node-1",
+		Impacts:        []v1alpha1.ReportImpact{{Scope: v1alpha1.ScopeNode, ComponentKind: "node", Name: "node-1"}},
 		Agent:          "health-check",
 		Reason:         "DeviceFellOffBus",
 		Status:         v1alpha1.ReportStatusCritical,
@@ -91,7 +91,6 @@ var nodeReport = &v1alpha1.IncidentReport{
 		Measurements: map[string]runtime.RawExtension{
 			"xid": {Raw: []byte(`{"@type":"type.googleapis.com/google.protobuf.Int64Value","value":"79"}`)},
 		},
-		StartTime:       &metav1.Time{Time: now.Add(-6 * time.Minute)},
 		ValidationTests: []string{"dcgm-diag-test"},
 	},
 }
@@ -104,11 +103,11 @@ var gpuReport = &v1alpha1.IncidentReport{
 		CreationTimestamp: metav1.NewTime(now.Add(-3 * time.Hour)),
 	},
 	Spec: v1alpha1.IncidentReportSpec{
-		Impact: v1alpha1.ReportImpact{Scope: v1alpha1.ScopeDevice, ComponentKind: "GPU", ID: "gpu-1a2b",
-			Node: "node-2"},
-		Agent:  "gpu-health-monitor",
-		Reason: "GpuDoubleBitEccError",
-		Status: v1alpha1.ReportStatusWarning,
+		Node:    "node-2",
+		Impacts: []v1alpha1.ReportImpact{{Scope: v1alpha1.ScopeDevice, ComponentKind: "gpu", ID: "gpu-1a2b"}},
+		Agent:   "gpu-health-monitor",
+		Reason:  "GpuDoubleBitEccError",
+		Status:  v1alpha1.ReportStatusWarning,
 		RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeDevice,
 			Action: "COMPONENT_RESET"}},
 	},
@@ -179,7 +178,8 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	Expect(err).NotTo(HaveOccurred())
 
 	incidentsServer, err = apiservertesting.StartTestServer(ctx, kubeconfig, certDir, apiservertesting.Options{
-		Clock: readWriteOptions.Clock, MongoDB: replicaSet})
+		Clock: readWriteOptions.Clock, MongoDB: replicaSet},
+		"--incident-controller-service-account="+metav1.NamespaceDefault+":"+incidentControllerAccount)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(incidentsServer.Stop)
 

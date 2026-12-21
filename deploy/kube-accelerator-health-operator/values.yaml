@@ -141,6 +141,14 @@ controllerManager:
     burst: 400
     # The number of passes that the controller runs at the same time (--nodeconditions-concurrent-reconciles).
     concurrentReconciles: 1
+  # The incident controller. It resolves the faults with autoResolveOnValidation after a passed validation.
+  incident:
+    # The QPS of the client of the controller (--incident-qps).
+    qps: 200
+    # The burst of the client of the controller (--incident-burst).
+    burst: 400
+    # The number of passes that the controller runs at the same time (--incident-concurrent-reconciles).
+    concurrentReconciles: 1
 
 # The apiserver: the incident gRPC API, the preflight webhook, and the API of the Incidents in the MongoDB mode.
 apiserver:
@@ -265,9 +273,9 @@ podDeviceMapper:
   maxConsecutiveFailures: 10
   # The --root-dir of the kubelet, with the PodResources socket of the kubelet.
   kubeletRootDir: /var/lib/kubelet
-  # The devices that the mapper records and the drainer reads, by kind. For NVIDIA GPUs, use the value of the chart of NVSentinel.
+  # The devices that the mapper records and the drainer reads, by kind. A kind has lowercase letters only, as the component kind of an incident. For NVIDIA GPUs, put the devices of GPU_UUID of the chart of NVSentinel under the kind gpu.
   partialRemediationEntityTypes:
-    GPU:
+    gpu:
       devices:
         - driver: gpu.example.com
           deviceClasses: ["gpu.example.com"]

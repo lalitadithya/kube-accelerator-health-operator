@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -23,7 +22,8 @@ const fieldManager = "apiserver-specs"
 // newReport returns a report of a failure of the node, as a writer sends it: a spec, and no metadata.
 func newReport(node string) *v1alpha1.IncidentReport {
 	return &v1alpha1.IncidentReport{Spec: v1alpha1.IncidentReportSpec{
-		Impact:         v1alpha1.ReportImpact{Scope: v1alpha1.ScopeNode, ComponentKind: "node", Name: node, Node: node},
+		Node:           node,
+		Impacts:        []v1alpha1.ReportImpact{{Scope: v1alpha1.ScopeNode, ComponentKind: "node", Name: node}},
 		Agent:          "health-check",
 		Reason:         "DeviceFellOffBus",
 		Status:         v1alpha1.ReportStatusCritical,
@@ -31,7 +31,6 @@ func newReport(node string) *v1alpha1.IncidentReport {
 		Measurements: map[string]runtime.RawExtension{
 			"xid": {Raw: []byte(`{"@type":"type.googleapis.com/google.protobuf.Int64Value","value":"79"}`)},
 		},
-		StartTime:       &metav1.Time{Time: now.Add(-time.Minute)},
 		ValidationTests: []string{"dcgm-diag-test"},
 	}}
 }
@@ -151,16 +150,20 @@ var _ = Describe("The apiserver, as the API that accepts the IncidentReports", f
 
 	It("refuses a report that the checks refuse, with the error of each field", func(ctx SpecContext) {
 		report := newReport("node-invalid")
+		report.Spec.Node = ""
 		report.Spec.Agent = ""
+		report.Spec.Reason = "device-fell-off-bus"
 		report.Spec.Status = "Critical"
+		report.Spec.Impacts[0].ComponentKind = "Node"
 
 		code, _, err := createReport(ctx, writer, report, nil)
 		Expect(code).To(Equal(http.StatusUnprocessableEntity))
 
 		var status apierrors.APIStatus
 		Expect(errors.As(err, &status)).To(BeTrue(), "%v", err)
-		Expect(status.Status().Details.Causes).To(ConsistOf(HaveField("Field", "spec.agent"),
-			HaveField("Field", "spec.status")))
+		Expect(status.Status().Details.Causes).To(ConsistOf(HaveField("Field", "spec.node"),
+			HaveField("Field", "spec.agent"), HaveField("Field", "spec.reason"), HaveField("Field", "spec.status"),
+			HaveField("Field", "spec.impacts[0].componentKind")))
 	})
 
 	It("writes nothing for kubectl create --dry-run=server", func(ctx SpecContext) {

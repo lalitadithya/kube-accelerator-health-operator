@@ -8,6 +8,6 @@
 // Each method of a strategy ports the method of the same name of the strategies of a custom resource. A write of the
 // resource keeps the status, and a write of the status keeps the metadata and the spec. A change of the spec, and the
 // first delete of an Incident with finalizers, increment the generation. The apiserver checks the name, and the spec
-// with ValidateIncidentSpec for the writer of the request, but not the OpenAPI schema of the CRD yet. The table of
-// kubectl has the name and the age.
+// with ValidateIncidentSpec for the writer of the request: the loopback user, the incident controller, or a user. It
+// does not check the OpenAPI schema of the CRD yet.
 package incident

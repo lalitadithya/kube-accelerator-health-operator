@@ -2,18 +2,21 @@ package grpcauth
 
 import (
 	"context"
+	"strings"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"k8s.io/apimachinery/pkg/util/validation"
+
+	incidentvalidation "github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion/validation"
+	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 )
 
-// NodesOf returns the nodes that a request reports for, in order and with no repeat, or an error for a bad request.
-type NodesOf func(req any) ([]string, error)
-
-// NewAuthorizationInterceptor returns an interceptor that authorizes the caller of the method for the request nodes.
+// NewAuthorizationInterceptor returns an interceptor that authorizes the caller of the method, and sets its node.
 // NVSentinel: platform-connectors/pkg/auth/nodebinding.go: nodeBinder.intercept
-func NewAuthorizationInterceptor(method string, nodesOf NodesOf) grpc.UnaryServerInterceptor {
+func NewAuthorizationInterceptor(method string) grpc.UnaryServerInterceptor {
 	RegisterMetrics()
 
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
@@ -26,12 +29,8 @@ func NewAuthorizationInterceptor(method string, nodesOf NodesOf) grpc.UnaryServe
 			return nil, status.Error(codes.Unauthenticated, "the request has no authenticated caller")
 		}
 
-		nodes, err := nodesOf(req)
+		node, err := authorizeNode(ctx, caller)
 		if err != nil {
-			return nil, status.Error(codes.InvalidArgument, err.Error())
-		}
-
-		if err := authorizeNodes(caller, nodes); err != nil {
 			return nil, err
 		}
 
@@ -42,31 +41,64 @@ func NewAuthorizationInterceptor(method string, nodesOf NodesOf) grpc.UnaryServe
 
 		authDecisions.WithLabelValues(scope).Inc()
 
-		return handler(ctx, req)
+		authorized := *caller
+		authorized.Node = node
+
+		return handler(ContextWithCaller(ctx, &authorized), req)
 	}
 }
 
-// authorizeNodes checks the token and the nodes of a request against the caller, with no read.
+// authorizeNode returns the node of the call, with no read: the node of the token, or the metadata of a privileged one.
 // NVSentinel: platform-connectors/pkg/auth/nodebinding.go: nodeBinder.scopeForIdentity
-// NVSentinel: platform-connectors/pkg/auth/nodebinding.go: nodeBinder.validateBatch
-func authorizeNodes(caller *Caller, nodes []string) error {
+func authorizeNode(ctx context.Context, caller *Caller) (string, error) {
 	if err := requireAttestedOrigin(caller); err != nil {
-		return err
+		return "", err
 	}
 
-	if caller.Privileged {
-		return nil
+	if len(caller.Username) > incidentvalidation.MaxAgentLength {
+		return "", refuse(reasonAgentTooLong, status.Errorf(codes.PermissionDenied, "the username %q has %d "+
+			"characters: the agent is the field manager of the Incidents, which has at most %d characters",
+			caller.Username, len(caller.Username), incidentvalidation.MaxAgentLength))
 	}
 
-	for _, node := range nodes {
-		if node != caller.NodeName {
-			return refuse(reasonNodeMismatch, status.Errorf(codes.PermissionDenied, "the caller %q may report only "+
-				"for the node %q of its token, not for %q: only a privileged service account may report for other "+
-				"nodes", caller.Username, caller.NodeName, node))
-		}
+	node, err := metadataNode(ctx)
+
+	switch {
+	case err != nil:
+		return "", err
+	case caller.Privileged && node == "":
+		return "", refuse(reasonNodeMissing, status.Errorf(codes.InvalidArgument, "the privileged caller %q must "+
+			"send the node of the call in the metadata key %s", caller.Username, incidentv1.NodeMetadataKey))
+	case caller.Privileged:
+		return node, nil
+	case node != "" && node != caller.NodeName:
+		return "", refuse(reasonNodeMismatch, status.Errorf(codes.PermissionDenied, "the caller %q may report only "+
+			"for the node %q of its token, not for %q: only a privileged service account may report for other nodes",
+			caller.Username, caller.NodeName, node))
 	}
 
-	return nil
+	return caller.NodeName, nil
+}
+
+// metadataNode returns the node in the metadata key of the node, empty when the call has none, or the refusal.
+func metadataNode(ctx context.Context) (string, error) {
+	md, _ := metadata.FromIncomingContext(ctx)
+	values := md.Get(incidentv1.NodeMetadataKey)
+
+	switch {
+	case len(values) == 0:
+		return "", nil
+	case len(values) > 1:
+		return "", refuse(reasonNodeInvalid, status.Errorf(codes.InvalidArgument, "the metadata key %s has %d "+
+			"values: send one node name", incidentv1.NodeMetadataKey, len(values)))
+	}
+
+	if errs := validation.IsDNS1123Subdomain(values[0]); len(errs) > 0 {
+		return "", refuse(reasonNodeInvalid, status.Errorf(codes.InvalidArgument, "the metadata key %s holds %q, "+
+			"which is not a node name: %s", incidentv1.NodeMetadataKey, values[0], strings.Join(errs, ", ")))
+	}
+
+	return values[0], nil
 }
 
 // requireAttestedOrigin refuses a caller whose token the kube-apiserver did not bind to a scheduled pod.

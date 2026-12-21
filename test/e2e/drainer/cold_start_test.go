@@ -50,7 +50,7 @@ var _ = Describe("A drainer that starts", Ordered, func() {
 		incident, err := f.GetIncident(ctx, node)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(incident.Spec.Incidents).To(ContainElement(HaveField("Impact",
-			ContainElement(HaveField("Reason", framework.DefaultReason)))))
+			ContainElement(HaveField("Reason", framework.ReporterAgent+"/"+framework.DefaultReason)))))
 
 		By("Step 5: the node has no drain while the drainer does not run")
 		Expect(f.Condition(ctx, node, v1alpha1.ConditionDrained)).To(BeNil())
@@ -66,6 +66,6 @@ var _ = Describe("A drainer that starts", Ordered, func() {
 		incident, err = f.GetIncident(ctx, node)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(incident.Spec.Incidents).To(ContainElement(HaveField("Impact",
-			ContainElement(HaveField("Reason", framework.DefaultReason)))))
+			ContainElement(HaveField("Reason", framework.ReporterAgent+"/"+framework.DefaultReason)))))
 	})
 })

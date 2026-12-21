@@ -163,8 +163,7 @@ var _ = Describe("The IncidentReports of the mode, through the kube-apiserver", 
 		func(ctx SpecContext) {
 			run := string(uuid.NewUUID())
 			ofRun := client.MatchingLabels{runLabel: run}
-			start := time.Now()
-			report := newReport(run, 79, start)
+			report := newReport(run, 79)
 
 			By("Step 1: the create returns 201, with a UUID name")
 			code, created, err := reports.create(ctx, report)
@@ -191,8 +190,12 @@ var _ = Describe("The IncidentReports of the mode, through the kube-apiserver", 
 			Expect(rows[0].Cells[:5]).To(Equal([]any{created.Name, "e2e-apiserver-node", "e2e-apiserver", "GpuXidError",
 				"CRITICAL"}))
 
+			if f.IncidentsFromAPIServer {
+				Expect(rows[0].Cells[6:]).To(Equal([]any{"gpu/gpu-0,gpu/gpu-1", "COMPONENT_RESET"}))
+			}
+
 			By("Step 4: a create with the name of the report returns AlreadyExists, and one report stays")
-			again := newReport(run, 79, start)
+			again := newReport(run, 79)
 			again.Name = created.Name
 
 			code, _, err = reports.create(ctx, again)
@@ -204,7 +207,7 @@ var _ = Describe("The IncidentReports of the mode, through the kube-apiserver", 
 			Expect(list.Items).To(ConsistOf(HaveField("UID", created.UID)))
 
 			By("Step 5: a resend of the report gets a new name, and two reports stay")
-			code, second, err := reports.create(ctx, newReport(run, 79, start))
+			code, second, err := reports.create(ctx, newReport(run, 79))
 			Expect(err).NotTo(HaveOccurred())
 			Expect(code).To(Equal(http.StatusCreated))
 			Expect(second.Name).NotTo(Equal(created.Name))
@@ -227,7 +230,7 @@ var _ = Describe("The IncidentReports of the mode, through the kube-apiserver", 
 		})
 
 		writer := newReportsClient(impersonated(writerUser))
-		report := newReport(string(uuid.NewUUID()), 79, time.Now())
+		report := newReport(string(uuid.NewUUID()), 79)
 
 		Eventually(ctx, func() (int, error) {
 			code, _, err := writer.create(ctx, report)
@@ -255,7 +258,7 @@ var _ = Describe("The IncidentReports of the mode, through the kube-apiserver", 
 			return err
 		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
 
-		code, _, err := viewer.create(ctx, newReport(string(uuid.NewUUID()), 79, time.Now()))
+		code, _, err := viewer.create(ctx, newReport(string(uuid.NewUUID()), 79))
 		Expect(code).To(Equal(http.StatusForbidden))
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%v", err)
 

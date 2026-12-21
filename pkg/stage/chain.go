@@ -96,13 +96,14 @@ func DrainScope(failure *v1alpha1.IncidentEntry) ([]v1alpha1.EntitySelector, err
 	var devices []v1alpha1.EntitySelector
 
 	for _, impact := range failure.Impact {
-		if impact.Entity == nil {
+		device, ok := v1alpha1.SelectorOf(impact.Entity)
+		if !ok {
 			return nil, fmt.Errorf("the failure %s has an impact with no device, so a partial drain cannot find its "+
 				"pods", failure.Type)
 		}
 
-		if !slices.Contains(devices, *impact.Entity) {
-			devices = append(devices, *impact.Entity)
+		if !slices.Contains(devices, device) {
+			devices = append(devices, device)
 		}
 	}
 

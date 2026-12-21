@@ -2,23 +2,30 @@ package app_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"slices"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
@@ -29,8 +36,17 @@ import (
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 )
 
-// reporterAccount is the privileged service account, in the namespace default, of the whole apiservers of the specs.
-const reporterAccount = "incident-reporter"
+// The privileged service accounts, in the namespace default, of the whole apiservers of the specs, and their agents.
+const (
+	// reporterAccount is the service account of the token of each fullServer.
+	reporterAccount = "incident-reporter"
+	// reporterAgent is the username of reporterAccount: the agent of its calls.
+	reporterAgent = "system:serviceaccount:" + metav1.NamespaceDefault + ":" + reporterAccount
+	// secondAccount is a second privileged service account, for the specs of two agents of one node.
+	secondAccount = "second-reporter"
+	// secondAgent is the username of secondAccount.
+	secondAgent = "system:serviceaccount:" + metav1.NamespaceDefault + ":" + secondAccount
+)
 
 // bearer is the token of a caller, as gRPC credentials of each call. The gRPC API needs TLS for them.
 type bearer string
@@ -107,8 +123,9 @@ func startFullServer(ctx context.Context, options apiservertesting.Options, flag
 	options.Full = true
 
 	server, err := apiservertesting.StartTestServer(ctx, serverKubeconfig, certDir, options, append([]string{
-		"--history-enabled", "--grpc-privileged-service-accounts=default:" + reporterAccount,
-		"--grpc-primary-rate-limit-enabled=false", "--grpc-secondary-rate-limit-enabled=false"}, flags...)...)
+		"--history-enabled", "--grpc-privileged-service-accounts=default:" + reporterAccount + ",default:" +
+			secondAccount, "--grpc-primary-rate-limit-enabled=false", "--grpc-secondary-rate-limit-enabled=false"},
+		flags...)...)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(server.Stop)
 
@@ -143,26 +160,30 @@ func newNode(ctx context.Context) *corev1.Node {
 // nodeFailure is a critical failure of the node, as a health check reports it.
 func nodeFailure(node string) *incidentv1.Incident {
 	return &incidentv1.Incident{
-		Impact: &incidentv1.Impact{Scope: incidentv1.ScopeType_NODE, ComponentKind: "node",
-			Identifier: &incidentv1.Impact_Name{Name: node}, Node: node},
-		Agent:  "health-check",
+		Impact: []*incidentv1.Impact{{Scope: incidentv1.ScopeType_NODE,
+			ComponentKind: incidentv1.ComponentKindNode, Identifier: &incidentv1.Impact_Name{Name: node}}},
 		Reason: "DeviceFellOffBus",
 		Status: incidentv1.IncidentStatus_CRITICAL,
-		RecoveryLadder: []*incidentv1.RecoveryStep{
+		RemediationLadder: []*incidentv1.RemediationStep{
 			{Scope: incidentv1.ScopeType_NODE, SuggestedAction: "REBOOT"}},
 	}
 }
 
-// report sends the incidents to the gRPC API of the server in one batch, as the privileged caller.
-func (s *fullServer) report(ctx context.Context, incidents ...*incidentv1.Incident) error {
-	return s.reportAs(ctx, s.reporter, incidents...)
+// report sends the incidents of the node to the gRPC API of the server in one call, as the privileged reporter.
+func (s *fullServer) report(ctx context.Context, node string, incidents ...*incidentv1.Incident) error {
+	return s.reportAs(ctx, s.reporter, node, incidents...)
 }
 
-// reportAs sends the incidents in one batch with the token, or with no token for an empty token.
-func (s *fullServer) reportAs(ctx context.Context, token bearer, incidents ...*incidentv1.Incident) error {
+// reportAs sends the incidents in one call with the token and the node in the metadata; an empty value sends none.
+func (s *fullServer) reportAs(ctx context.Context, token bearer, node string,
+	incidents ...*incidentv1.Incident) error {
 	var opts []grpc.CallOption
 	if token != "" {
 		opts = append(opts, grpc.PerRPCCredentials(token))
+	}
+
+	if node != "" {
+		ctx = metadata.AppendToOutgoingContext(ctx, incidentv1.NodeMetadataKey, node)
 	}
 
 	_, err := s.incidents.Report(ctx, &incidentv1.Incidents{Version: 1, Incidents: incidents}, opts...)
@@ -170,18 +191,88 @@ func (s *fullServer) reportAs(ctx context.Context, token bearer, incidents ...*i
 	return err
 }
 
-// expectWritten checks the Incident of the node and a report of the failure that c reads.
+// reportRetried sends the incidents again while the call gets Unavailable, as a caller does after a lost race.
+func (s *fullServer) reportRetried(ctx context.Context, token bearer, incidents ...*incidentv1.Incident) error {
+	return retry.OnError(retry.DefaultBackoff, func(err error) bool { return status.Code(err) == codes.Unavailable },
+		func() error { return s.reportAs(ctx, token, "", incidents...) })
+}
+
+// entryOf returns the entry of the type in the Incident, and fails the spec when the Incident has no such entry.
+func entryOf(incident *v1alpha1.Incident, entryType v1alpha1.IncidentType) v1alpha1.IncidentEntry {
+	GinkgoHelper()
+
+	i := slices.IndexFunc(incident.Spec.Incidents, func(e v1alpha1.IncidentEntry) bool { return e.Type == entryType })
+	Expect(i).To(BeNumerically(">=", 0), "the Incident %s has no entry %s", incident.Name, entryType)
+
+	return incident.Spec.Incidents[i]
+}
+
+// impactsManager returns the field manager of the impacts of the agent on the entity in the entry of the type.
+func impactsManager(agent string, entryType v1alpha1.IncidentType, entity string) string {
+	sum := sha256.Sum256([]byte(agent + "/" + string(entryType) + "/" + entity))
+
+	return "agent-" + hex.EncodeToString(sum[:])[:16]
+}
+
+// expectWritten checks the Incident of the node and a report of the failure of the reporter that c reads.
 func expectWritten(ctx context.Context, c client.Client, node *corev1.Node, failure *incidentv1.Incident) {
 	GinkgoHelper()
 
-	incident := &v1alpha1.Incident{}
-	Expect(c.Get(ctx, client.ObjectKey{Name: node.Name}, incident)).To(Succeed())
+	incident := getIncident(ctx, c, node.Name)
 	Expect(incident.Spec.NodeMeta).To(Equal(&v1alpha1.NodeMeta{Name: node.Name, UID: node.UID}))
-	Expect(incident.Spec.Incidents).To(ConsistOf(HaveField("Type", v1alpha1.IncidentTypeNodeFailed)))
-	Expect(incident.ManagedFields).To(ContainElement(HaveField("Manager", incidentservice.FieldManager)))
 
-	Expect(reportsOf(ctx, c, failure)).To(ContainElement(And(HaveField("Name", MatchRegexp(uuidName)),
+	selector := &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node.Name}
+	Expect(incident.Spec.Incidents).To(ConsistOf(
+		And(HaveField("Type", v1alpha1.IncidentTypeDeviceFailed), HaveField("Selector", BeNil()),
+			HaveField("Impact", BeEmpty())),
+		And(HaveField("Type", v1alpha1.IncidentTypeDeviceDegraded), HaveField("Selector", BeNil()),
+			HaveField("Impact", BeEmpty())),
+		And(HaveField("Type", v1alpha1.IncidentTypeNodeFailed), HaveField("Selector", selector),
+			HaveField("Impact", ConsistOf(v1alpha1.Impact{Reason: reporterAgent + "/" + failure.GetReason(),
+				RecoveryLadder: convert.RecoveryLadder(failure.GetRemediationLadder())}))),
+		And(HaveField("Type", v1alpha1.IncidentTypeNodeDegraded), HaveField("Selector", selector),
+			HaveField("Impact", BeEmpty()))))
+	Expect(incident.ManagedFields).To(ConsistOf(
+		And(HaveField("Manager", incidentservice.FieldManager),
+			HaveField("Operation", metav1.ManagedFieldsOperationUpdate)),
+		And(HaveField("Manager", impactsManager(reporterAgent, v1alpha1.IncidentTypeNodeFailed, "")),
+			HaveField("Operation", metav1.ManagedFieldsOperationApply))))
+
+	Expect(reportsOf(ctx, c, node.Name, failure)).To(ContainElement(And(HaveField("Name", MatchRegexp(uuidName)),
 		HaveField("ManagedFields", ContainElement(HaveField("Manager", incidentservice.FieldManager))))))
+}
+
+// expectTwoAgents reports the failure of a new node as two agents, and checks the Incident that c reads.
+func expectTwoAgents(ctx context.Context, full *fullServer, c client.Client) {
+	GinkgoHelper()
+
+	node := newNode(ctx)
+	second := reporterToken(ctx, secondAccount)
+	reason := nodeFailure(node.Name).GetReason()
+
+	Expect(full.report(ctx, node.Name, nodeFailure(node.Name))).To(Succeed())
+	Expect(full.reportAs(ctx, second, node.Name, nodeFailure(node.Name))).To(Succeed())
+
+	incident := getIncident(ctx, c, node.Name)
+	Expect(entryOf(incident, v1alpha1.IncidentTypeNodeFailed).Impact).To(ConsistOf(
+		And(HaveField("Entity", ""), HaveField("Reason", reporterAgent+"/"+reason), HaveField("Resolved", false)),
+		And(HaveField("Entity", ""), HaveField("Reason", secondAgent+"/"+reason), HaveField("Resolved", false))))
+	Expect(incident.ManagedFields).To(ConsistOf(
+		And(HaveField("Manager", incidentservice.FieldManager),
+			HaveField("Operation", metav1.ManagedFieldsOperationUpdate)),
+		And(HaveField("Manager", impactsManager(reporterAgent, v1alpha1.IncidentTypeNodeFailed, "")),
+			HaveField("Operation", metav1.ManagedFieldsOperationApply)),
+		And(HaveField("Manager", impactsManager(secondAgent, v1alpha1.IncidentTypeNodeFailed, "")),
+			HaveField("Operation", metav1.ManagedFieldsOperationApply))))
+
+	recovered := nodeFailure(node.Name)
+	recovered.Status = incidentv1.IncidentStatus_RESOLVED
+	recovered.RemediationLadder = nil
+	Expect(full.reportAs(ctx, second, node.Name, recovered)).To(Succeed())
+
+	Expect(entryOf(getIncident(ctx, c, node.Name), v1alpha1.IncidentTypeNodeFailed).Impact).To(ConsistOf(
+		And(HaveField("Reason", reporterAgent+"/"+reason), HaveField("Resolved", false)),
+		And(HaveField("Reason", secondAgent+"/"+reason), HaveField("Resolved", true))))
 }
 
 // specJSON returns the JSON value of a report spec, which a comparison reads with no order of the keys.
@@ -197,11 +288,12 @@ func specJSON(spec *v1alpha1.IncidentReportSpec) any {
 	return value
 }
 
-// reportsOf returns the IncidentReports that c reads with the spec of the report of the incident.
-func reportsOf(ctx context.Context, c client.Client, incident *incidentv1.Incident) []v1alpha1.IncidentReport {
+// reportsOf returns the IncidentReports that c reads with the spec of the report of the incident of the reporter.
+func reportsOf(ctx context.Context, c client.Client, node string,
+	incident *incidentv1.Incident) []v1alpha1.IncidentReport {
 	GinkgoHelper()
 
-	spec, err := convert.IncidentReportSpec(incident)
+	spec, err := convert.IncidentReportSpec(node, reporterAgent, incident)
 	Expect(err).NotTo(HaveOccurred())
 
 	want := specJSON(&spec)
@@ -240,9 +332,14 @@ var _ = Describe("The apiserver with its incident service in the CRD mode", Orde
 			node := newNode(ctx)
 			failure := nodeFailure(node.Name)
 
-			Expect(full.report(ctx, failure)).To(Succeed())
+			Expect(full.report(ctx, node.Name, failure)).To(Succeed())
 			expectWritten(ctx, env.Client, node, failure)
 		})
+
+	It("keeps the impacts of two agents of one node: an apply of each agent as its field manager, with the keys "+
+		"<agent>/<Reason>, and a resolution of one agent that leaves the impact of the other", func(ctx SpecContext) {
+		expectTwoAgents(ctx, full, env.Client)
+	})
 
 	It("adds the readiness of the gRPC server to /readyz", func(ctx SpecContext) {
 		Eventually(ctx, func() string {
@@ -258,7 +355,7 @@ var _ = Describe("The apiserver with its incident service in the CRD mode", Orde
 		connect, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 
-		Expect(full.report(connect)).To(HaveOccurred())
+		Expect(full.report(connect, "")).To(HaveOccurred())
 		Expect(tryGet(ctx, admin, "/readyz", "")).To(BeZero())
 	})
 })
@@ -287,28 +384,31 @@ var _ = Describe("The apiserver with its incident service in the MongoDB mode", 
 			node := newNode(ctx)
 			failure := nodeFailure(node.Name)
 
-			Expect(full.report(ctx, failure)).To(Succeed())
+			Expect(full.report(ctx, node.Name, failure)).To(Succeed())
 			expectWritten(ctx, served, node, failure)
 
 			Expect(apierrors.IsNotFound(env.Client.Get(ctx, client.ObjectKey{Name: node.Name},
 				&v1alpha1.Incident{}))).To(BeTrue())
 		})
 
+	It("keeps the impacts of two agents of one node through its own server-side apply: an apply of each agent as "+
+		"its field manager, with the keys <agent>/<Reason>, and a resolution of one agent that leaves the other",
+		func(ctx SpecContext) {
+			expectTwoAgents(ctx, full, served)
+		})
+
 	It("creates a new report for a resend that does not change the Incident", func(ctx SpecContext) {
 		node := newNode(ctx)
 		failure := nodeFailure(node.Name)
-		Expect(full.report(ctx, failure)).To(Succeed())
+		Expect(full.report(ctx, node.Name, failure)).To(Succeed())
 
-		written := &v1alpha1.Incident{}
-		Expect(served.Get(ctx, client.ObjectKey{Name: node.Name}, written)).To(Succeed())
-		before := reportsOf(ctx, served, failure)
+		written := getIncident(ctx, served, node.Name)
+		before := reportsOf(ctx, served, node.Name, failure)
 
-		Expect(full.report(ctx, failure)).To(Succeed())
+		Expect(full.report(ctx, node.Name, failure)).To(Succeed())
 
-		again := &v1alpha1.Incident{}
-		Expect(served.Get(ctx, client.ObjectKey{Name: node.Name}, again)).To(Succeed())
-		Expect(again.ResourceVersion).To(Equal(written.ResourceVersion))
-		Expect(reportsOf(ctx, served, failure)).To(HaveLen(len(before) + 1))
+		Expect(getIncident(ctx, served, node.Name).ResourceVersion).To(Equal(written.ResourceVersion))
+		Expect(reportsOf(ctx, served, node.Name, failure)).To(HaveLen(len(before) + 1))
 	})
 
 	It("adds the readiness of the gRPC server and of the storage to /readyz", func(ctx SpecContext) {

@@ -29,11 +29,6 @@ func (s CompletedOptions) Validate() []error {
 		errs = append(errs, fmt.Errorf("--kube-api-burst must be positive, got %d", s.KubeAPIBurst))
 	}
 
-	if s.CircuitBreakerNamespace == "" {
-		errs = append(errs, errors.New("--circuit-breaker-namespace is necessary outside a pod: the safeguards of "+
-			"the incident service read the circuit breakers there"))
-	}
-
 	return errs
 }
 
@@ -84,6 +79,12 @@ func (s CompletedOptions) validateAuth() []error {
 
 	if _, err := grpcauth.PrivilegedUsernames(s.PrivilegedServiceAccounts); err != nil {
 		errs = append(errs, fmt.Errorf("--grpc-privileged-service-accounts: %w", err))
+	}
+
+	if s.IncidentControllerServiceAccount != "" {
+		if _, err := grpcauth.ServiceAccountUsername(s.IncidentControllerServiceAccount); err != nil {
+			errs = append(errs, fmt.Errorf("--incident-controller-service-account: %w", err))
+		}
 	}
 
 	if s.TokenCacheSize <= 0 {

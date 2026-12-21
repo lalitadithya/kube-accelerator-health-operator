@@ -453,6 +453,39 @@ subjects:
     name: {{ ternary "nodeconditions-controller" "controller-manager" $credentials }}
     namespace: {{ .Release.Namespace }}
 ---
+# The rights of the incident controller: resolved on the impacts of the Incidents, with server-side apply.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-incident-controller
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      {{- include "kube-accelerator-health-operator.incidentGroups" . | nindent 6 }}
+    resources:
+      - incidents
+    verbs:
+      - get
+      - list
+      - watch
+      - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-incident-controller
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-incident-controller
+subjects:
+  - kind: ServiceAccount
+    name: {{ ternary "incident-controller" "controller-manager" $credentials }}
+    namespace: {{ .Release.Namespace }}
+---
 # The ConfigMaps of the circuit breakers of the quarantine controller: one for each breaker.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role

@@ -49,9 +49,10 @@ var _ = Describe("The history of the incident service", func() {
 		created := reports[0]
 		Expect(created.Name).To(MatchRegexp(uuidName))
 		Expect(created.Annotations).To(BeEmpty())
-		Expect(created.Spec.Impact).To(Equal(v1alpha1.ReportImpact{Scope: v1alpha1.ScopeNode,
-			ComponentKind: "node", Name: node, Node: node}))
-		Expect(created.Spec.Agent).To(Equal(framework.DefaultAgent))
+		Expect(created.Spec.Node).To(Equal(node))
+		Expect(created.Spec.Agent).To(Equal(framework.ReporterAgent))
+		Expect(created.Spec.Impacts).To(Equal([]v1alpha1.ReportImpact{{Scope: v1alpha1.ScopeNode,
+			ComponentKind: "node", Name: node}}))
 		Expect(created.Spec.Reason).To(Equal(framework.DefaultReason))
 		Expect(created.Spec.Status).To(Equal(v1alpha1.ReportStatusCritical))
 		Expect(created.Spec.RecoveryLadder).To(Equal([]v1alpha1.RecoveryStep{

@@ -35,11 +35,11 @@ import (
 // quarantineStage is the field manager of the quarantine stage, with which the specs record the quarantine.
 const quarantineStage = "quarantine"
 
-// agent is the reporter that owns the impacts of the specs.
-const agent = "health-monitor"
+// agent is the reporter that owns the impacts of the specs: the username of its service account.
+const agent = "system:serviceaccount:monitors:health-monitor"
 
-// gpuReason is the reason of the GPU faults of the specs.
-const gpuReason = "GpuDoubleBitEccError"
+// gpuReason is the reason of the GPU faults of the specs, with the agent that reports them.
+const gpuReason = agent + "/GpuDoubleBitEccError"
 
 // names counts the objects that the specs create, so each object has a name of its own.
 var names atomic.Int64
@@ -51,7 +51,7 @@ func uniqueName(prefix string) string {
 
 // gpuKinds returns the GPU kind of the default pod device mapper of NVSentinel, for its device plugin and DRA driver.
 func gpuKinds() devices.Kinds {
-	return devices.Kinds{"GPU": {Devices: []devices.Device{
+	return devices.Kinds{"gpu": {Devices: []devices.Device{
 		{ResourceNames: []string{"nvidia.com/gpu", "nvidia.com/pgpu", "nvidia.com/gpu.shared"}, ReplicaSeparator: "::"},
 		{Driver: "gpu.nvidia.com", DeviceClasses: []string{"gpu.nvidia.com"}, EntityValueAttribute: "uuid"},
 	}}}
@@ -387,8 +387,7 @@ func nodeFailure(node string) v1alpha1.IncidentEntry {
 		Selector: &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node},
 		Impact: []v1alpha1.Impact{{
 			RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: "REBOOT"}},
-			Reason:         "DeviceFellOffBus",
-			Agent:          agent,
+			Reason:         agent + "/DeviceFellOffBus",
 		}},
 	}
 }
@@ -396,10 +395,9 @@ func nodeFailure(node string) v1alpha1.IncidentEntry {
 // gpuImpact returns the open impact on the GPU id of a failure whose recovery is a reset of the GPU.
 func gpuImpact(id string) v1alpha1.Impact {
 	return v1alpha1.Impact{
-		Entity:         new(gpu(id)),
+		Entity:         v1alpha1.EntityOf(gpu(id)),
 		RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeDevice, Action: "COMPONENT_RESET"}},
 		Reason:         gpuReason,
-		Agent:          agent,
 	}
 }
 
@@ -415,7 +413,7 @@ func gpuFailure(gpus ...string) v1alpha1.IncidentEntry {
 
 // gpu returns the selector of the GPU gpu, as the drain section records it.
 func gpu(id string) v1alpha1.EntitySelector {
-	return v1alpha1.EntitySelector{Kind: "GPU", Match: id}
+	return v1alpha1.EntitySelector{Kind: "gpu", Match: id}
 }
 
 // createIncident creates the Incident of the node with the failures, and deletes it at the end of the spec.

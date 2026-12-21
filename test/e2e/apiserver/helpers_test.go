@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -113,16 +112,18 @@ func (c *reportsClient) create(ctx context.Context, report *v1alpha1.IncidentRep
 	return code, created, result.Into(created)
 }
 
-// newReport returns a report of an XID error of a GPU for the run, with the run in a measurement and in a label.
-func newReport(run string, xid int, start time.Time) *v1alpha1.IncidentReport {
+// newReport returns a report of an XID error of two GPUs for the run, with the run in a measurement and in a label.
+func newReport(run string, xid int) *v1alpha1.IncidentReport {
 	return &v1alpha1.IncidentReport{
 		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{runLabel: run}},
 		Spec: v1alpha1.IncidentReportSpec{
-			Impact: v1alpha1.ReportImpact{Scope: v1alpha1.ScopeDevice, ComponentKind: "GPU", ID: "gpu-0",
-				Node: "e2e-apiserver-node"},
+			Node:   "e2e-apiserver-node",
 			Agent:  "e2e-apiserver",
 			Reason: "GpuXidError",
 			Status: v1alpha1.ReportStatusCritical,
+			Impacts: []v1alpha1.ReportImpact{
+				{Scope: v1alpha1.ScopeDevice, ComponentKind: framework.GPU, ID: "gpu-0"},
+				{Scope: v1alpha1.ScopeDevice, ComponentKind: framework.GPU, ID: "gpu-1"}},
 			RecoveryLadder: []v1alpha1.RecoveryStep{
 				{Scope: v1alpha1.ScopeDevice, Action: "COMPONENT_RESET"},
 				{Scope: v1alpha1.ScopeNode, Action: "REBOOT"}},
@@ -132,7 +133,6 @@ func newReport(run string, xid int, start time.Time) *v1alpha1.IncidentReport {
 				"run": {Raw: fmt.Appendf(nil, `{"@type":"type.googleapis.com/google.protobuf.StringValue","value":"%s"}`,
 					run)},
 			},
-			StartTime:       &metav1.Time{Time: start.UTC().Truncate(time.Second)},
 			ValidationTests: []string{"dcgm-diag"},
 		},
 	}

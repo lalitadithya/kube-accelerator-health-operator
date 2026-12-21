@@ -83,10 +83,10 @@ var _ = Describe("The metrics of the apiserver", Ordered, func() {
 	It("count the gRPC calls with their code, from 0.5 ms, and each refusal with its reason", func(ctx SpecContext) {
 		node := newNode(ctx)
 
-		Expect(full.report(ctx, nodeFailure(node.Name))).To(Succeed())
-		Expect(full.reportAs(ctx, "", nodeFailure(node.Name))).To(haveCode(codes.Unauthenticated))
-		Expect(full.report(ctx, withReason(nodeFailure(node.Name), "GpuXidError"))).To(Succeed())
-		Expect(full.report(ctx, withReason(nodeFailure(node.Name), "NvLinkDown"))).
+		Expect(full.report(ctx, node.Name, nodeFailure(node.Name))).To(Succeed())
+		Expect(full.reportAs(ctx, "", node.Name, nodeFailure(node.Name))).To(haveCode(codes.Unauthenticated))
+		Expect(full.report(ctx, node.Name, withReason(nodeFailure(node.Name), "GpuXidError"))).To(Succeed())
+		Expect(full.report(ctx, node.Name, withReason(nodeFailure(node.Name), "NvLinkDown"))).
 			To(haveCode(codes.ResourceExhausted))
 
 		body := scrape(ctx, Default, config)
@@ -143,7 +143,7 @@ var _ = Describe("The metrics of the apiserver", Ordered, func() {
 			}).Should(Succeed())
 		})
 
-	It("serve a family of each part of the apiserver, also the errors of the rule sets of the safeguards",
+	It("serve a family of each part of the apiserver, also the errors of the rule sets of the skips",
 		func(ctx SpecContext) {
 			body := scrape(ctx, Default, config)
 
@@ -155,10 +155,10 @@ var _ = Describe("The metrics of the apiserver", Ordered, func() {
 				"accelerator_health_grpc_token_cache_requests_total",
 				"accelerator_health_grpc_rate_limit_refusals_total",
 				"accelerator_health_grpc_rate_limit_buckets",
+				"accelerator_health_grpc_validation_refusals_total",
 				"accelerator_health_incident_service_incidents_received_total",
 				"accelerator_health_incident_service_incident_writes_total",
 				"accelerator_health_incident_service_impact_changes_total",
-				"accelerator_health_incident_service_dropped_incidents_total",
 				"accelerator_health_incident_service_lost_reports_total",
 				"accelerator_health_rule_set_errors_total",
 				"rest_client_requests_total",

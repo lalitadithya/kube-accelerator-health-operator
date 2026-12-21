@@ -713,7 +713,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_EntitySel
 				Properties: map[string]spec.Schema{
 					"kind": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Kind is the kind of the entity: a device kind such as GPU, Node, or NodeGroup.",
+							Description: "Kind is the kind of the entity: a device kind in lowercase letters such as gpu, Node, or NodeGroup.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -900,13 +900,23 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Impact(re
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "Impact is one fault of a failure: one entity, one reason, the recovery that the agent suggests, and its end.",
+				Description: "Impact is one fault of a failure: one entity, one reason of one agent, the recovery that the agent suggests, its end.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"entity": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Entity selects the faulty device of a device failure, and is empty for a node or a node-group failure.",
-							Ref:         ref(v1alpha1.EntitySelector{}.OpenAPIModelName()),
+							Description: "Entity is the faulty device of a device failure as kind/match, such as gpu/GPU-0, or empty for another failure.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"reason": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Reason is the agent and the reason of the fault as agent/Reason: the service account and a PascalCase reason.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
 						},
 					},
 					"recoveryLadder": {
@@ -916,7 +926,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Impact(re
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "RecoveryLadder is the recovery steps that the agent suggests, the preferred step first; it is immutable once set.",
+							Description: "RecoveryLadder is the recovery steps that the agent suggests now, the preferred step first.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -927,34 +937,46 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Impact(re
 							},
 						},
 					},
-					"reason": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Reason is the reason of the fault, in PascalCase, such as ThermalLimitReached; it is immutable once set.",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
 					"resolved": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Resolved is true after the end of the fault, and false again when the fault opens again.",
+							Description: "Resolved is true after the end of the fault, and false again when the fault opens again; an apply always sets it.",
+							Default:     false,
 							Type:        []string{"boolean"},
 							Format:      "",
 						},
 					},
-					"agent": {
+					"autoResolveOnValidation": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Agent is the reporter that owns the impact; it is immutable once set.",
-							Default:     "",
-							Type:        []string{"string"},
+							Description: "AutoResolveOnValidation is true for a fault with validation tests, which the passed validation resolves.",
+							Type:        []string{"boolean"},
 							Format:      "",
 						},
 					},
+					"validationTests": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "ValidationTests are the names of the ValidationTests that the agent asks for, which the remediation also runs.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
 				},
-				Required: []string{"agent"},
+				Required: []string{"entity", "reason", "resolved"},
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.EntitySelector{}.OpenAPIModelName(), v1alpha1.RecoveryStep{}.OpenAPIModelName()},
+			v1alpha1.RecoveryStep{}.OpenAPIModelName()},
 	}
 }
 
@@ -1031,11 +1053,15 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentE
 					"impact": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
-								"x-kubernetes-list-type": "atomic",
+								"x-kubernetes-list-map-keys": []interface{}{
+									"entity",
+									"reason",
+								},
+								"x-kubernetes-list-type": "map",
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Impact are the faults of the failure, one for each entity and reason; the list only grows, in its order.",
+							Description: "Impact are the faults of the failure, one for each entity and reason; the list only grows.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -1200,19 +1226,19 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentR
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "IncidentReportSpec is the incident, as the agent sent it: the Incident message of the incident gRPC API.",
+				Description: "IncidentReportSpec is one incident of a call, as the agent sent it: the Incident message of the incident gRPC API.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
-					"impact": {
+					"node": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Impact is the entity that the incident impacts.",
-							Default:     map[string]interface{}{},
-							Ref:         ref(v1alpha1.ReportImpact{}.OpenAPIModelName()),
+							Description: "Node is the node of the call: from the token of a node-local client, or from the metadata of a privileged client.",
+							Type:        []string{"string"},
+							Format:      "",
 						},
 					},
 					"agent": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Agent is the agent that reported the incident, such as a health check.",
+							Description: "Agent is the agent that sent the call: the service account of its token.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -1232,6 +1258,24 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentR
 							Enum:        []interface{}{"CRITICAL", "INFO", "RESOLVED", "WARNING"},
 						},
 					},
+					"impacts": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Impacts are the entities that the incident impacts.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.ReportImpact{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
 					"dryRun": {
 						SchemaProps: spec.SchemaProps{
 							Description: "DryRun is true for an incident that the agent sent as a dry run: dry_run of the incident gRPC API.",
@@ -1246,7 +1290,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentR
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "RecoveryLadder is the recovery steps that the agent suggests, the preferred step first.",
+							Description: "RecoveryLadder is the remediation steps that the agent suggests, the preferred step first.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -1271,12 +1315,6 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentR
 							},
 						},
 					},
-					"startTime": {
-						SchemaProps: spec.SchemaProps{
-							Description: "StartTime is the start of the incident: start_timestamp_utc of the incident gRPC API.",
-							Ref:         ref(v1.Time{}.OpenAPIModelName()),
-						},
-					},
 					"validationTests": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -1297,11 +1335,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentR
 						},
 					},
 				},
-				Required: []string{"impact", "agent", "status"},
+				Required: []string{"node", "agent", "reason", "status"},
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.RecoveryStep{}.OpenAPIModelName(), v1alpha1.ReportImpact{}.OpenAPIModelName(), v1.Time{}.OpenAPIModelName(), runtime.RawExtension{}.OpenAPIModelName()},
+			v1alpha1.RecoveryStep{}.OpenAPIModelName(), v1alpha1.ReportImpact{}.OpenAPIModelName(), runtime.RawExtension{}.OpenAPIModelName()},
 	}
 }
 
@@ -2324,10 +2362,10 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RecoveryS
 				Properties: map[string]spec.Schema{
 					"scope": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Scope is the scope of the recovery, which can differ from the scope of the impact.\n\nPossible enum values:\n - `\"DEVICE\"` is a single device of a node.\n - `\"NODE\"` is a whole node.\n - `\"NODE_GROUP\"` is a group of nodes that act together, such as a rack.\n - `\"NONE\"` is no entity.",
+							Description: "Scope is the scope of the recovery, which can differ from the scope of the impact.\n\nPossible enum values:\n - `\"DEVICE\"` is a single device of a node.\n - `\"NODE\"` is a whole node.\n - `\"NODE_GROUP\"` is a group of nodes that act together, such as a rack.",
 							Type:        []string{"string"},
 							Format:      "",
-							Enum:        []interface{}{"DEVICE", "NODE", "NODE_GROUP", "NONE"},
+							Enum:        []interface{}{"DEVICE", "NODE", "NODE_GROUP"},
 						},
 					},
 					"action": {
@@ -2695,6 +2733,25 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 							},
 						},
 					},
+					"tests": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Tests are the validation tests of the impacts of the entity, each once, which run with the tests of the rule.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
 				},
 				Required: []string{"entity"},
 			},
@@ -2708,20 +2765,20 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ReportImp
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "ReportImpact is the entity that an incident impacts: the Impact message of the incident gRPC API.",
+				Description: "ReportImpact is one entity that an incident impacts: the Impact message of the incident gRPC API.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"scope": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Scope is the scope of the entity.\n\nPossible enum values:\n - `\"DEVICE\"` is a single device of a node.\n - `\"NODE\"` is a whole node.\n - `\"NODE_GROUP\"` is a group of nodes that act together, such as a rack.\n - `\"NONE\"` is no entity.",
+							Description: "Scope is the scope of the entity.\n\nPossible enum values:\n - `\"DEVICE\"` is a single device of a node.\n - `\"NODE\"` is a whole node.\n - `\"NODE_GROUP\"` is a group of nodes that act together, such as a rack.",
 							Type:        []string{"string"},
 							Format:      "",
-							Enum:        []interface{}{"DEVICE", "NODE", "NODE_GROUP", "NONE"},
+							Enum:        []interface{}{"DEVICE", "NODE", "NODE_GROUP"},
 						},
 					},
 					"componentKind": {
 						SchemaProps: spec.SchemaProps{
-							Description: "ComponentKind is the kind of the entity, such as GPU or node.",
+							Description: "ComponentKind is the kind of the entity in lowercase letters, such as gpu, or node for the node.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -2747,15 +2804,8 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ReportImp
 							Format:      "",
 						},
 					},
-					"node": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Node is the name of the node of the entity: for a device, the node that has the device.",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
 				},
-				Required: []string{"scope"},
+				Required: []string{"scope", "componentKind"},
 			},
 		},
 	}

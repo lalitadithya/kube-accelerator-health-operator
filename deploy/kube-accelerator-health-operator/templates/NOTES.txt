@@ -13,11 +13,11 @@ It writes the incidents of each node to the Incident with the name of the node:
 
   kubectl get incidents
 
-The safeguards of the incident service drop an incident with the status INFO or
-the dry-run flag, an incident that no rule of the PipelinePolicies can select,
-and an incident whose policies all have a TRIPPED circuit breaker. They never
-drop the end of a failure. A rule that fails to evaluate gives the reply
-FailedPrecondition. The apiserver reads the PipelinePolicies when it starts.
+The incident service skips an incident with the status INFO or the dry-run
+flag. It merges each other incident into the failures of the Incident, and drops
+the new impacts of a failure that no rule of the PipelinePolicies selects. It
+never drops the end of a failure. A rule that fails to evaluate at the start
+stops the apiserver. The apiserver reads the PipelinePolicies when it starts.
 After a change of a policy, restart it with the controllers:
 
   kubectl --namespace {{ .Release.Namespace }} rollout restart deployment/apiserver deployment/controller-manager

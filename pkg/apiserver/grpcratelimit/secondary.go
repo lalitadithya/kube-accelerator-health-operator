@@ -30,8 +30,8 @@ func (l SecondaryLimits) limit() rate.Limit {
 	return rate.Limit(float64(l.Changes) / l.Window.Seconds())
 }
 
-// ImpactsOf returns the keys of the impacts of a request, in order and with no repeat, or an error for a bad request.
-type ImpactsOf func(req any) ([]string, error)
+// ImpactsOf returns the keys of the impacts of a request, in order and with no repeat, or the gRPC error of the reply.
+type ImpactsOf func(ctx context.Context, req any) ([]string, error)
 
 // NewSecondaryInterceptor returns an interceptor of the method that applies the secondary limits with the clock c.
 func NewSecondaryInterceptor(method string, impactsOf ImpactsOf, limits SecondaryLimits,
@@ -49,9 +49,9 @@ func NewSecondaryInterceptor(method string, impactsOf ImpactsOf, limits Secondar
 			return handler(ctx, req)
 		}
 
-		keys, err := impactsOf(req)
+		keys, err := impactsOf(ctx, req)
 		if err != nil {
-			return nil, status.Error(codes.InvalidArgument, err.Error())
+			return nil, err
 		}
 
 		now := c.Now()

@@ -61,7 +61,7 @@ var _ = Describe("The table of the IncidentReports", func() {
 		Expect(table.Rows[0].Cells).To(Equal([]any{"report1", "node-1", "health-check", "DeviceFellOffBus", "CRITICAL",
 			"5m", "node/node-1", "REBOOT"}))
 		Expect(table.Rows[1].Cells).To(Equal([]any{"report2", "node-2", "gpu-health-monitor", "GpuDoubleBitEccError",
-			"CRITICAL", "3h", "GPU/gpu-1a2b", "COMPONENT_RESET"}))
+			"CRITICAL", "3h", "gpu/gpu-1a2b", "COMPONENT_RESET"}))
 		Expect(table.Rows[1].Object.Object).To(BeAssignableToTypeOf(&v1alpha1.IncidentReport{}))
 		Expect(table.Rows[1].Object.Object).To(HaveField("Name", "report2"))
 	})
@@ -106,22 +106,25 @@ var _ = Describe("The table of the IncidentReports", func() {
 		Expect(table.Rows[0].Cells[5]).To(Equal("<unknown>"))
 	})
 
-	DescribeTable("prints the kind and the identifier of the impacted entity as the component",
-		func(impact v1alpha1.ReportImpact, want string) {
+	DescribeTable("prints the kind and the identifier of each impacted entity as the component, with commas between",
+		func(impacts []v1alpha1.ReportImpact, want string) {
 			report := nodeFailure("report1", "node-1", time.Minute)
-			report.Spec.Impact = impact
+			report.Spec.Impacts = impacts
 
 			table, err := newStorage().ConvertToTable(genericapirequest.NewContext(), report, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(table.Rows[0].Cells[6]).To(Equal(want))
 		},
-		Entry("a device, by its ID", v1alpha1.ReportImpact{ComponentKind: "GPU", ID: "gpu-1a2b"}, "GPU/gpu-1a2b"),
-		Entry("a node, by its name", v1alpha1.ReportImpact{ComponentKind: "node", Name: "node-1"}, "node/node-1"),
-		Entry("a group of nodes, by a label", v1alpha1.ReportImpact{ComponentKind: "NodeGroup", Label: "rack=rack-10"},
-			"NodeGroup/rack=rack-10"),
-		Entry("an identifier with no kind", v1alpha1.ReportImpact{ID: "gpu-1a2b"}, "gpu-1a2b"),
-		Entry("a kind with no identifier", v1alpha1.ReportImpact{ComponentKind: "GPU"}, "GPU"),
-		Entry("no kind and no identifier", v1alpha1.ReportImpact{}, ""),
+		Entry("a device, by its ID", []v1alpha1.ReportImpact{{ComponentKind: "gpu", ID: "gpu-1a2b"}}, "gpu/gpu-1a2b"),
+		Entry("a node, by its name", []v1alpha1.ReportImpact{{ComponentKind: "node", Name: "node-1"}}, "node/node-1"),
+		Entry("a group of nodes, by a label",
+			[]v1alpha1.ReportImpact{{ComponentKind: "nodegroup", Label: "rack=rack-10"}}, "nodegroup/rack=rack-10"),
+		Entry("two devices, in the order of the impacts", []v1alpha1.ReportImpact{
+			{ComponentKind: "nic", Name: "eth1"}, {ComponentKind: "gpu", ID: "gpu-0"}}, "nic/eth1,gpu/gpu-0"),
+		Entry("an identifier with no kind", []v1alpha1.ReportImpact{{ID: "gpu-1a2b"}}, "gpu-1a2b"),
+		Entry("a kind with no identifier", []v1alpha1.ReportImpact{{ComponentKind: "gpu"}}, "gpu"),
+		Entry("no kind and no identifier", []v1alpha1.ReportImpact{{}}, ""),
+		Entry("no impact", nil, ""),
 	)
 
 	It("prints no action for a report with no recovery ladder", func() {

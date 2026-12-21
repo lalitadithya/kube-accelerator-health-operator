@@ -54,7 +54,7 @@ var _ = Describe("The conditions of the open failures", func() {
 					HaveField("Message", "Node "+name+": ThermalLimitReached (recovery: REBOOT)")),
 				And(HaveField("Type", corev1.NodeConditionType("DeviceFailed")),
 					HaveField("Status", corev1.ConditionTrue),
-					HaveField("Message", "GPU gpu-0: GpuDoubleBitEccError (recovery: COMPONENT_RESET)")),
+					HaveField("Message", "gpu gpu-0: GpuDoubleBitEccError (recovery: COMPONENT_RESET)")),
 				And(HaveField("Type", corev1.NodeConditionType("DeviceDegraded")),
 					HaveField("Status", corev1.ConditionFalse),
 					HaveField("Reason", ReasonFailureResolved),
@@ -72,28 +72,29 @@ var _ = Describe("The conditions of the open failures", func() {
 				nodeEntry(v1alpha1.IncidentTypeNodeFailed, name, nodeImpact(fellOffBus), nodeImpact("XID79")),
 				deviceEntry(v1alpha1.IncidentTypeDeviceFailed, gpuImpact("gpu-1", "XID48"),
 					gpuImpact("gpu-0", doubleBitECC), gpuImpact("gpu-1", "XID63"),
-					v1alpha1.Impact{Entity: &v1alpha1.EntitySelector{Kind: "NIC"}, Agent: agent}))
+					v1alpha1.Impact{Entity: "nic/mlx5_0", Reason: agent + "/LinkDown"}))
 
 			applied(ctx, newReconciler(cached, newClock()), name)
 
 			Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Message",
 				"Node "+name+": DeviceFellOffBus (recovery: REBOOT); Node "+name+": XID79 (recovery: REBOOT)"))
 			Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeDeviceFailed)).To(HaveField("Message",
-				"GPU gpu-1: XID48 (recovery: COMPONENT_RESET); GPU gpu-0: GpuDoubleBitEccError (recovery: "+
-					"COMPONENT_RESET); GPU gpu-1: XID63 (recovery: COMPONENT_RESET); NIC"))
+				"gpu gpu-1: XID48 (recovery: COMPONENT_RESET); gpu gpu-0: GpuDoubleBitEccError (recovery: "+
+					"COMPONENT_RESET); gpu gpu-1: XID63 (recovery: COMPONENT_RESET); nic mlx5_0: LinkDown"))
 		})
 
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestK8sConnector_WithEnvtest_SpecialCharactersInMessage
-	It("keeps the special characters of the reasons as they are", func(ctx SpecContext) {
+	It("keeps the special characters of the ID of a device as they are", func(ctx SpecContext) {
 		name := uniqueName("characters")
 		node := createNode(ctx, name)
-		reason := "Error: GPU failed with status <critical> @10:30AM; link 3 is down, GPU ünïcödé"
-		createIncident(ctx, name, node.UID, deviceEntry(v1alpha1.IncidentTypeDeviceFailed, gpuImpact("gpu-0", reason)))
+		device := "Error: GPU failed with status <critical> @10:30AM; link 3 is down, GPU ünïcödé"
+		createIncident(ctx, name, node.UID, deviceEntry(v1alpha1.IncidentTypeDeviceFailed,
+			gpuImpact(device, doubleBitECC)))
 
 		applied(ctx, newReconciler(cached, newClock()), name)
 
 		Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeDeviceFailed)).To(HaveField("Message",
-			"GPU gpu-0: "+reason+" (recovery: COMPONENT_RESET)"))
+			"gpu "+device+": GpuDoubleBitEccError (recovery: COMPONENT_RESET)"))
 	})
 
 	It("sets the condition of a type True while one impact of the type is open, and names only the open impacts",
@@ -108,7 +109,7 @@ var _ = Describe("The conditions of the open failures", func() {
 			Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeDeviceFailed)).To(And(
 				HaveField("Status", corev1.ConditionTrue),
 				HaveField("Reason", ReasonFailureOpen),
-				HaveField("Message", "GPU gpu-2: GpuDoubleBitEccError (recovery: COMPONENT_RESET)")))
+				HaveField("Message", "gpu gpu-2: GpuDoubleBitEccError (recovery: COMPONENT_RESET)")))
 		})
 })
 
@@ -186,7 +187,7 @@ var _ = Describe("The end of a failure", func() {
 
 		Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeDeviceFailed)).To(And(
 			HaveField("Status", corev1.ConditionTrue),
-			HaveField("Message", "GPU gpu-1: GpuDoubleBitEccError (recovery: COMPONENT_RESET)"),
+			HaveField("Message", "gpu gpu-1: GpuDoubleBitEccError (recovery: COMPONENT_RESET)"),
 			HaveField("LastTransitionTime", at(start))))
 	})
 

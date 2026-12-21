@@ -11,7 +11,6 @@ import (
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	anypb "google.golang.org/protobuf/types/known/anypb"
 	emptypb "google.golang.org/protobuf/types/known/emptypb"
-	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
 	reflect "reflect"
 	sync "sync"
 	unsafe "unsafe"
@@ -24,28 +23,32 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// IncidentStatus is the status of an incident.
 type IncidentStatus int32
 
 const (
-	IncidentStatus_CRITICAL IncidentStatus = 0
-	IncidentStatus_WARNING  IncidentStatus = 1
-	IncidentStatus_RESOLVED IncidentStatus = 2
-	IncidentStatus_INFO     IncidentStatus = 3 // an information: the apiserver does not process it, and only the history keeps it
+	IncidentStatus_INCIDENT_STATUS_UNKNOWN IncidentStatus = 0 // no status: the API refuses the call
+	IncidentStatus_CRITICAL                IncidentStatus = 1 // a failure
+	IncidentStatus_WARNING                 IncidentStatus = 2 // a degradation
+	IncidentStatus_INFO                    IncidentStatus = 3 // an information: only the history keeps it
+	IncidentStatus_RESOLVED                IncidentStatus = 4 // the end of a failure or of a degradation
 )
 
 // Enum value maps for IncidentStatus.
 var (
 	IncidentStatus_name = map[int32]string{
-		0: "CRITICAL",
-		1: "WARNING",
-		2: "RESOLVED",
+		0: "INCIDENT_STATUS_UNKNOWN",
+		1: "CRITICAL",
+		2: "WARNING",
 		3: "INFO",
+		4: "RESOLVED",
 	}
 	IncidentStatus_value = map[string]int32{
-		"CRITICAL": 0,
-		"WARNING":  1,
-		"RESOLVED": 2,
-		"INFO":     3,
+		"INCIDENT_STATUS_UNKNOWN": 0,
+		"CRITICAL":                1,
+		"WARNING":                 2,
+		"INFO":                    3,
+		"RESOLVED":                4,
 	}
 )
 
@@ -76,28 +79,29 @@ func (IncidentStatus) EnumDescriptor() ([]byte, []int) {
 	return file_incident_proto_rawDescGZIP(), []int{0}
 }
 
+// ScopeType is the scope of an entity or of a step.
 type ScopeType int32
 
 const (
-	ScopeType_DEVICE     ScopeType = 0
-	ScopeType_NODE       ScopeType = 1
-	ScopeType_NODE_GROUP ScopeType = 2
-	ScopeType_NONE       ScopeType = 4
+	ScopeType_SCOPE_TYPE_UNKNOWN ScopeType = 0 // no scope: the API refuses the call
+	ScopeType_DEVICE             ScopeType = 1 // a device of a node
+	ScopeType_NODE               ScopeType = 2 // a node
+	ScopeType_NODE_GROUP         ScopeType = 3 // a group of nodes: not implemented yet, so the API refuses the call
 )
 
 // Enum value maps for ScopeType.
 var (
 	ScopeType_name = map[int32]string{
-		0: "DEVICE",
-		1: "NODE",
-		2: "NODE_GROUP",
-		4: "NONE",
+		0: "SCOPE_TYPE_UNKNOWN",
+		1: "DEVICE",
+		2: "NODE",
+		3: "NODE_GROUP",
 	}
 	ScopeType_value = map[string]int32{
-		"DEVICE":     0,
-		"NODE":       1,
-		"NODE_GROUP": 2,
-		"NONE":       4,
+		"SCOPE_TYPE_UNKNOWN": 0,
+		"DEVICE":             1,
+		"NODE":               2,
+		"NODE_GROUP":         3,
 	}
 )
 
@@ -128,13 +132,26 @@ func (ScopeType) EnumDescriptor() ([]byte, []int) {
 	return file_incident_proto_rawDescGZIP(), []int{1}
 }
 
-// Incidents are the incidents of one call. In a call with a RESOLVED report of a reason, the monitor also sends each
-// fault of that reason that is still open on that node. The service resolves the fault of a node only when no
-// incident of the call with its reason and agent is open.
+// Incidents are the incidents of one call of an agent.
+//
+// The token of the call gives the agent: its service account. The token of a node-local client gives the node of the
+// call. A privileged client sends the node in the metadata key accelerator-health-node. The API refuses the call of a
+// node-local client when that key names another node.
+//
+// In each call, the agent reports the status of each of its entities, also of the healthy entities. It sends a change
+// at once, and all of its state again at a period of 5 minutes or more. An incident with validation tests is a
+// one-off: the agent sends it once, and does not send it again.
+//
+// In a call, an entity has at most one incident of a reason. A reason can have one incident for each status. An agent
+// reports a reason at one severity only, CRITICAL or WARNING: the API refuses a call that opens a reason of an entity
+// at the other severity of its open fault. The API takes all the incidents of a call, or none: one incident that it
+// refuses refuses the call.
 type Incidents struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Version       uint32                 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
-	Incidents     []*Incident            `protobuf:"bytes,2,rep,name=incidents,proto3" json:"incidents,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The number of the format of the message.
+	Version uint32 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
+	// The incidents of the call.
+	Incidents     []*Incident `protobuf:"bytes,2,rep,name=incidents,proto3" json:"incidents,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -183,19 +200,26 @@ func (x *Incidents) GetIncidents() []*Incident {
 	return nil
 }
 
+// Incident is one incident: a reason, its status, and the entities that it impacts.
 type Incident struct {
-	state             protoimpl.MessageState `protogen:"open.v1"`
-	Impact            *Impact                `protobuf:"bytes,1,opt,name=impact,proto3" json:"impact,omitempty"`
-	Agent             string                 `protobuf:"bytes,2,opt,name=agent,proto3" json:"agent,omitempty"`
-	Reason            string                 `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
-	Status            IncidentStatus         `protobuf:"varint,4,opt,name=status,proto3,enum=incident.IncidentStatus" json:"status,omitempty"`
-	RecoveryLadder    []*RecoveryStep        `protobuf:"bytes,5,rep,name=recovery_ladder,json=recoveryLadder,proto3" json:"recovery_ladder,omitempty"`
-	Measurements      map[string]*anypb.Any  `protobuf:"bytes,6,rep,name=measurements,proto3" json:"measurements,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	StartTimestampUtc *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=start_timestamp_utc,json=startTimestampUtc,proto3" json:"start_timestamp_utc,omitempty"`
-	ValidationTests   []string               `protobuf:"bytes,8,rep,name=validation_tests,json=validationTests,proto3" json:"validation_tests,omitempty"`
-	DryRun            bool                   `protobuf:"varint,9,opt,name=dry_run,json=dryRun,proto3" json:"dry_run,omitempty"` // true: the apiserver does not process the incident, and only the history keeps it
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The reason of the incident, in PascalCase, with 32 characters or less, such as GpuXidError.
+	Reason string `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
+	// The entities that the incident impacts. Each entity gets the status and the ladder of the incident.
+	Impact []*Impact `protobuf:"bytes,2,rep,name=impact,proto3" json:"impact,omitempty"`
+	// The status of the incident. UNKNOWN refuses the call.
+	Status IncidentStatus `protobuf:"varint,3,opt,name=status,proto3,enum=incident.IncidentStatus" json:"status,omitempty"`
+	// The remediation steps that the agent suggests, the preferred step first. A CRITICAL or WARNING incident needs one.
+	RemediationLadder []*RemediationStep `protobuf:"bytes,4,rep,name=remediation_ladder,json=remediationLadder,proto3" json:"remediation_ladder,omitempty"`
+	// The measurements of the agent, such as an error code.
+	Measurements map[string]*anypb.Any `protobuf:"bytes,5,rep,name=measurements,proto3" json:"measurements,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// The tests that confirm the recovery, which run with the tests of the policy. An agent sets them only when it cannot
+	// judge the health itself, and then sends no RESOLVED: the passed validation resolves the incident.
+	ValidationTests []string `protobuf:"bytes,6,rep,name=validation_tests,json=validationTests,proto3" json:"validation_tests,omitempty"`
+	// True: only the history keeps the incident, and the pipeline does not act on it.
+	DryRun        bool `protobuf:"varint,7,opt,name=dry_run,json=dryRun,proto3" json:"dry_run,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Incident) Reset() {
@@ -228,20 +252,6 @@ func (*Incident) Descriptor() ([]byte, []int) {
 	return file_incident_proto_rawDescGZIP(), []int{1}
 }
 
-func (x *Incident) GetImpact() *Impact {
-	if x != nil {
-		return x.Impact
-	}
-	return nil
-}
-
-func (x *Incident) GetAgent() string {
-	if x != nil {
-		return x.Agent
-	}
-	return ""
-}
-
 func (x *Incident) GetReason() string {
 	if x != nil {
 		return x.Reason
@@ -249,16 +259,23 @@ func (x *Incident) GetReason() string {
 	return ""
 }
 
+func (x *Incident) GetImpact() []*Impact {
+	if x != nil {
+		return x.Impact
+	}
+	return nil
+}
+
 func (x *Incident) GetStatus() IncidentStatus {
 	if x != nil {
 		return x.Status
 	}
-	return IncidentStatus_CRITICAL
+	return IncidentStatus_INCIDENT_STATUS_UNKNOWN
 }
 
-func (x *Incident) GetRecoveryLadder() []*RecoveryStep {
+func (x *Incident) GetRemediationLadder() []*RemediationStep {
 	if x != nil {
-		return x.RecoveryLadder
+		return x.RemediationLadder
 	}
 	return nil
 }
@@ -266,13 +283,6 @@ func (x *Incident) GetRecoveryLadder() []*RecoveryStep {
 func (x *Incident) GetMeasurements() map[string]*anypb.Any {
 	if x != nil {
 		return x.Measurements
-	}
-	return nil
-}
-
-func (x *Incident) GetStartTimestampUtc() *timestamppb.Timestamp {
-	if x != nil {
-		return x.StartTimestampUtc
 	}
 	return nil
 }
@@ -291,17 +301,21 @@ func (x *Incident) GetDryRun() bool {
 	return false
 }
 
+// Impact is one entity that an incident impacts: a device of the node of the call, or that node.
 type Impact struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Scope         ScopeType              `protobuf:"varint,1,opt,name=scope,proto3,enum=incident.ScopeType" json:"scope,omitempty"`
-	ComponentKind string                 `protobuf:"bytes,2,opt,name=component_kind,json=componentKind,proto3" json:"component_kind,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The scope of the entity. UNKNOWN refuses the call. NODE_GROUP is not implemented yet, and refuses the call too.
+	Scope ScopeType `protobuf:"varint,1,opt,name=scope,proto3,enum=incident.ScopeType" json:"scope,omitempty"`
+	// The kind of the entity in lowercase letters only, such as gpu, or node for the node. Another kind refuses the call.
+	ComponentKind string `protobuf:"bytes,2,opt,name=component_kind,json=componentKind,proto3" json:"component_kind,omitempty"`
+	// The identifier of the entity: the ID of a device, the name of a node, or the label of a node group.
+	//
 	// Types that are valid to be assigned to Identifier:
 	//
 	//	*Impact_Id
 	//	*Impact_Name
 	//	*Impact_Label
 	Identifier    isImpact_Identifier `protobuf_oneof:"identifier"`
-	Node          string              `protobuf:"bytes,6,opt,name=node,proto3" json:"node,omitempty"` // the node of the impacted entity; for a device, the node that has the device
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -340,7 +354,7 @@ func (x *Impact) GetScope() ScopeType {
 	if x != nil {
 		return x.Scope
 	}
-	return ScopeType_DEVICE
+	return ScopeType_SCOPE_TYPE_UNKNOWN
 }
 
 func (x *Impact) GetComponentKind() string {
@@ -384,13 +398,6 @@ func (x *Impact) GetLabel() string {
 	return ""
 }
 
-func (x *Impact) GetNode() string {
-	if x != nil {
-		return x.Node
-	}
-	return ""
-}
-
 type isImpact_Identifier interface {
 	isImpact_Identifier()
 }
@@ -413,28 +420,31 @@ func (*Impact_Name) isImpact_Identifier() {}
 
 func (*Impact_Label) isImpact_Identifier() {}
 
-type RecoveryStep struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	Scope           ScopeType              `protobuf:"varint,1,opt,name=scope,proto3,enum=incident.ScopeType" json:"scope,omitempty"`
-	SuggestedAction string                 `protobuf:"bytes,2,opt,name=suggested_action,json=suggestedAction,proto3" json:"suggested_action,omitempty"`
+// RemediationStep is one remediation step that the agent suggests.
+type RemediationStep struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The scope of the step: the kind of entity that the step acts on.
+	Scope ScopeType `protobuf:"varint,1,opt,name=scope,proto3,enum=incident.ScopeType" json:"scope,omitempty"`
+	// The action of the step, such as COMPONENT_RESET or RESTART_BM.
+	SuggestedAction string `protobuf:"bytes,2,opt,name=suggested_action,json=suggestedAction,proto3" json:"suggested_action,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
 
-func (x *RecoveryStep) Reset() {
-	*x = RecoveryStep{}
+func (x *RemediationStep) Reset() {
+	*x = RemediationStep{}
 	mi := &file_incident_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *RecoveryStep) String() string {
+func (x *RemediationStep) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*RecoveryStep) ProtoMessage() {}
+func (*RemediationStep) ProtoMessage() {}
 
-func (x *RecoveryStep) ProtoReflect() protoreflect.Message {
+func (x *RemediationStep) ProtoReflect() protoreflect.Message {
 	mi := &file_incident_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -446,19 +456,19 @@ func (x *RecoveryStep) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use RecoveryStep.ProtoReflect.Descriptor instead.
-func (*RecoveryStep) Descriptor() ([]byte, []int) {
+// Deprecated: Use RemediationStep.ProtoReflect.Descriptor instead.
+func (*RemediationStep) Descriptor() ([]byte, []int) {
 	return file_incident_proto_rawDescGZIP(), []int{3}
 }
 
-func (x *RecoveryStep) GetScope() ScopeType {
+func (x *RemediationStep) GetScope() ScopeType {
 	if x != nil {
 		return x.Scope
 	}
-	return ScopeType_DEVICE
+	return ScopeType_SCOPE_TYPE_UNKNOWN
 }
 
-func (x *RecoveryStep) GetSuggestedAction() string {
+func (x *RemediationStep) GetSuggestedAction() string {
 	if x != nil {
 		return x.SuggestedAction
 	}
@@ -469,47 +479,45 @@ var File_incident_proto protoreflect.FileDescriptor
 
 const file_incident_proto_rawDesc = "" +
 	"\n" +
-	"\x0eincident.proto\x12\bincident\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1bgoogle/protobuf/empty.proto\x1a\x19google/protobuf/any.proto\"W\n" +
+	"\x0eincident.proto\x12\bincident\x1a\x1bgoogle/protobuf/empty.proto\x1a\x19google/protobuf/any.proto\"W\n" +
 	"\tIncidents\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\rR\aversion\x120\n" +
-	"\tincidents\x18\x02 \x03(\v2\x12.incident.IncidentR\tincidents\"\x86\x04\n" +
-	"\bIncident\x12(\n" +
-	"\x06impact\x18\x01 \x01(\v2\x10.incident.ImpactR\x06impact\x12\x14\n" +
-	"\x05agent\x18\x02 \x01(\tR\x05agent\x12\x16\n" +
-	"\x06reason\x18\x03 \x01(\tR\x06reason\x120\n" +
-	"\x06status\x18\x04 \x01(\x0e2\x18.incident.IncidentStatusR\x06status\x12?\n" +
-	"\x0frecovery_ladder\x18\x05 \x03(\v2\x16.incident.RecoveryStepR\x0erecoveryLadder\x12H\n" +
-	"\fmeasurements\x18\x06 \x03(\v2$.incident.Incident.MeasurementsEntryR\fmeasurements\x12J\n" +
-	"\x13start_timestamp_utc\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\x11startTimestampUtc\x12)\n" +
-	"\x10validation_tests\x18\b \x03(\tR\x0fvalidationTests\x12\x17\n" +
-	"\adry_run\x18\t \x01(\bR\x06dryRun\x1aU\n" +
+	"\tincidents\x18\x02 \x03(\v2\x12.incident.IncidentR\tincidents\"\xad\x03\n" +
+	"\bIncident\x12\x16\n" +
+	"\x06reason\x18\x01 \x01(\tR\x06reason\x12(\n" +
+	"\x06impact\x18\x02 \x03(\v2\x10.incident.ImpactR\x06impact\x120\n" +
+	"\x06status\x18\x03 \x01(\x0e2\x18.incident.IncidentStatusR\x06status\x12H\n" +
+	"\x12remediation_ladder\x18\x04 \x03(\v2\x19.incident.RemediationStepR\x11remediationLadder\x12H\n" +
+	"\fmeasurements\x18\x05 \x03(\v2$.incident.Incident.MeasurementsEntryR\fmeasurements\x12)\n" +
+	"\x10validation_tests\x18\x06 \x03(\tR\x0fvalidationTests\x12\x17\n" +
+	"\adry_run\x18\a \x01(\bR\x06dryRun\x1aU\n" +
 	"\x11MeasurementsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12*\n" +
-	"\x05value\x18\x02 \x01(\v2\x14.google.protobuf.AnyR\x05value:\x028\x01\"\xbc\x01\n" +
+	"\x05value\x18\x02 \x01(\v2\x14.google.protobuf.AnyR\x05value:\x028\x01\"\xa8\x01\n" +
 	"\x06Impact\x12)\n" +
 	"\x05scope\x18\x01 \x01(\x0e2\x13.incident.ScopeTypeR\x05scope\x12%\n" +
 	"\x0ecomponent_kind\x18\x02 \x01(\tR\rcomponentKind\x12\x10\n" +
 	"\x02id\x18\x03 \x01(\tH\x00R\x02id\x12\x14\n" +
 	"\x04name\x18\x04 \x01(\tH\x00R\x04name\x12\x16\n" +
-	"\x05label\x18\x05 \x01(\tH\x00R\x05label\x12\x12\n" +
-	"\x04node\x18\x06 \x01(\tR\x04nodeB\f\n" +
+	"\x05label\x18\x05 \x01(\tH\x00R\x05labelB\f\n" +
 	"\n" +
-	"identifier\"d\n" +
-	"\fRecoveryStep\x12)\n" +
+	"identifier\"g\n" +
+	"\x0fRemediationStep\x12)\n" +
 	"\x05scope\x18\x01 \x01(\x0e2\x13.incident.ScopeTypeR\x05scope\x12)\n" +
-	"\x10suggested_action\x18\x02 \x01(\tR\x0fsuggestedAction*C\n" +
-	"\x0eIncidentStatus\x12\f\n" +
-	"\bCRITICAL\x10\x00\x12\v\n" +
-	"\aWARNING\x10\x01\x12\f\n" +
-	"\bRESOLVED\x10\x02\x12\b\n" +
-	"\x04INFO\x10\x03*;\n" +
-	"\tScopeType\x12\n" +
+	"\x10suggested_action\x18\x02 \x01(\tR\x0fsuggestedAction*`\n" +
+	"\x0eIncidentStatus\x12\x1b\n" +
+	"\x17INCIDENT_STATUS_UNKNOWN\x10\x00\x12\f\n" +
+	"\bCRITICAL\x10\x01\x12\v\n" +
+	"\aWARNING\x10\x02\x12\b\n" +
+	"\x04INFO\x10\x03\x12\f\n" +
+	"\bRESOLVED\x10\x04*I\n" +
+	"\tScopeType\x12\x16\n" +
+	"\x12SCOPE_TYPE_UNKNOWN\x10\x00\x12\n" +
 	"\n" +
-	"\x06DEVICE\x10\x00\x12\b\n" +
-	"\x04NODE\x10\x01\x12\x0e\n" +
+	"\x06DEVICE\x10\x01\x12\b\n" +
+	"\x04NODE\x10\x02\x12\x0e\n" +
 	"\n" +
-	"NODE_GROUP\x10\x02\x12\b\n" +
-	"\x04NONE\x10\x042J\n" +
+	"NODE_GROUP\x10\x032J\n" +
 	"\x11IncidentServiceV1\x125\n" +
 	"\x06Report\x12\x13.incident.Incidents\x1a\x16.google.protobuf.EmptyBGZEgithub.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentb\x06proto3"
 
@@ -528,34 +536,32 @@ func file_incident_proto_rawDescGZIP() []byte {
 var file_incident_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
 var file_incident_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
 var file_incident_proto_goTypes = []any{
-	(IncidentStatus)(0),           // 0: incident.IncidentStatus
-	(ScopeType)(0),                // 1: incident.ScopeType
-	(*Incidents)(nil),             // 2: incident.Incidents
-	(*Incident)(nil),              // 3: incident.Incident
-	(*Impact)(nil),                // 4: incident.Impact
-	(*RecoveryStep)(nil),          // 5: incident.RecoveryStep
-	nil,                           // 6: incident.Incident.MeasurementsEntry
-	(*timestamppb.Timestamp)(nil), // 7: google.protobuf.Timestamp
-	(*anypb.Any)(nil),             // 8: google.protobuf.Any
-	(*emptypb.Empty)(nil),         // 9: google.protobuf.Empty
+	(IncidentStatus)(0),     // 0: incident.IncidentStatus
+	(ScopeType)(0),          // 1: incident.ScopeType
+	(*Incidents)(nil),       // 2: incident.Incidents
+	(*Incident)(nil),        // 3: incident.Incident
+	(*Impact)(nil),          // 4: incident.Impact
+	(*RemediationStep)(nil), // 5: incident.RemediationStep
+	nil,                     // 6: incident.Incident.MeasurementsEntry
+	(*anypb.Any)(nil),       // 7: google.protobuf.Any
+	(*emptypb.Empty)(nil),   // 8: google.protobuf.Empty
 }
 var file_incident_proto_depIdxs = []int32{
-	3,  // 0: incident.Incidents.incidents:type_name -> incident.Incident
-	4,  // 1: incident.Incident.impact:type_name -> incident.Impact
-	0,  // 2: incident.Incident.status:type_name -> incident.IncidentStatus
-	5,  // 3: incident.Incident.recovery_ladder:type_name -> incident.RecoveryStep
-	6,  // 4: incident.Incident.measurements:type_name -> incident.Incident.MeasurementsEntry
-	7,  // 5: incident.Incident.start_timestamp_utc:type_name -> google.protobuf.Timestamp
-	1,  // 6: incident.Impact.scope:type_name -> incident.ScopeType
-	1,  // 7: incident.RecoveryStep.scope:type_name -> incident.ScopeType
-	8,  // 8: incident.Incident.MeasurementsEntry.value:type_name -> google.protobuf.Any
-	2,  // 9: incident.IncidentServiceV1.Report:input_type -> incident.Incidents
-	9,  // 10: incident.IncidentServiceV1.Report:output_type -> google.protobuf.Empty
-	10, // [10:11] is the sub-list for method output_type
-	9,  // [9:10] is the sub-list for method input_type
-	9,  // [9:9] is the sub-list for extension type_name
-	9,  // [9:9] is the sub-list for extension extendee
-	0,  // [0:9] is the sub-list for field type_name
+	3, // 0: incident.Incidents.incidents:type_name -> incident.Incident
+	4, // 1: incident.Incident.impact:type_name -> incident.Impact
+	0, // 2: incident.Incident.status:type_name -> incident.IncidentStatus
+	5, // 3: incident.Incident.remediation_ladder:type_name -> incident.RemediationStep
+	6, // 4: incident.Incident.measurements:type_name -> incident.Incident.MeasurementsEntry
+	1, // 5: incident.Impact.scope:type_name -> incident.ScopeType
+	1, // 6: incident.RemediationStep.scope:type_name -> incident.ScopeType
+	7, // 7: incident.Incident.MeasurementsEntry.value:type_name -> google.protobuf.Any
+	2, // 8: incident.IncidentServiceV1.Report:input_type -> incident.Incidents
+	8, // 9: incident.IncidentServiceV1.Report:output_type -> google.protobuf.Empty
+	9, // [9:10] is the sub-list for method output_type
+	8, // [8:9] is the sub-list for method input_type
+	8, // [8:8] is the sub-list for extension type_name
+	8, // [8:8] is the sub-list for extension extendee
+	0, // [0:8] is the sub-list for field type_name
 }
 
 func init() { file_incident_proto_init() }

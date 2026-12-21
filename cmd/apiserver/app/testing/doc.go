@@ -6,8 +6,7 @@
 // directly.
 //
 // A test server in the MongoDB mode keeps the Incidents and the reports in a new database, unless --mongodb-database
-// names one. Then two test servers share a database, as two replicas do. The circuit breakers are in the namespace
-// default, unless a flag sets another one.
+// names one. Then two test servers share a database, as two replicas do.
 //
 // The apiserver reads the client CA of the API server when it starts, and keeps a refusal for 10 seconds. Thus the
 // helpers wait until the API server publishes the CA, and until the apiserver accepts a new user.

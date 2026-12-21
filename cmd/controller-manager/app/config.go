@@ -30,6 +30,7 @@ import (
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	drainercontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/controller"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentcontroller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodeconditions"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
@@ -130,6 +131,9 @@ func settingsOf(name string, cfg config.ControllerManagerConfiguration) (control
 	case options.NodeConditions:
 		return controllerSettings{cfg.NodeConditions.Client, cfg.NodeConditions.ConcurrentReconciles,
 			nodeconditions.Name}, nil
+	case options.Incident:
+		return controllerSettings{cfg.Incident.Client, cfg.Incident.ConcurrentReconciles, incidentcontroller.Name},
+			nil
 	default:
 		return controllerSettings{}, fmt.Errorf("no controller %q", name)
 	}

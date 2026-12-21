@@ -30,10 +30,12 @@ const (
 	TTL = "ttl"
 	// NodeConditions is the name of the node condition controller.
 	NodeConditions = "nodeconditions"
+	// Incident is the name of the incident controller.
+	Incident = "incident"
 )
 
 // ControllerNames are the names of the controllers, in the order of the pipeline.
-var ControllerNames = []string{Quarantine, Drainer, Remediation, Lifecycle, TTL, NodeConditions}
+var ControllerNames = []string{Quarantine, Drainer, Remediation, Lifecycle, TTL, NodeConditions, Incident}
 
 // LeaseName is the default name of the lease of the leader election.
 const LeaseName = "controller-manager"
@@ -89,6 +91,8 @@ type Options struct {
 	TTL *TTLControllerOptions
 	// NodeConditions holds the options of the node condition controller.
 	NodeConditions *NodeConditionsControllerOptions
+	// Incident holds the options of the incident controller.
+	Incident *IncidentControllerOptions
 }
 
 // NewOptions returns the Options with the default values.
@@ -120,6 +124,7 @@ func NewOptions() *Options {
 		Lifecycle:      newLifecycleControllerOptions(),
 		TTL:            newTTLControllerOptions(),
 		NodeConditions: newNodeConditionsControllerOptions(),
+		Incident:       newIncidentControllerOptions(),
 	}
 }
 
@@ -163,6 +168,7 @@ func (o *Options) Flags() (fss cliflag.NamedFlagSets) {
 	o.Lifecycle.AddFlags(fss.FlagSet("lifecycle controller"))
 	o.TTL.AddFlags(fss.FlagSet("ttl controller"))
 	o.NodeConditions.AddFlags(fss.FlagSet("nodeconditions controller"))
+	o.Incident.AddFlags(fss.FlagSet("incident controller"))
 
 	return fss
 }
@@ -177,6 +183,7 @@ func (o *Options) ApplyTo(cfg *config.ControllerManagerConfiguration) error {
 		o.Lifecycle.ApplyTo(&cfg.Lifecycle),
 		o.TTL.ApplyTo(&cfg.TTL),
 		o.NodeConditions.ApplyTo(&cfg.NodeConditions),
+		o.Incident.ApplyTo(&cfg.Incident),
 	} {
 		if err != nil {
 			return err

@@ -2,15 +2,12 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net/http"
 	"os"
 
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc"
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
-	"k8s.io/apiserver/pkg/server/healthz"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	cliflag "k8s.io/component-base/cli/flag"
 	"k8s.io/component-base/cli/globalflag"
@@ -26,6 +23,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcratelimit"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcvalidation"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/incidentservice"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
@@ -188,38 +186,38 @@ func addIncidentService(config CompletedConfig, s *server.Server) error {
 		return err
 	}
 
-	config.GRPC.UnaryInterceptors = append(config.GRPC.UnaryInterceptors,
-		grpcauth.NewUnaryServerInterceptor(validator, privileged))
-	config.GRPC.UnaryInterceptors = append(config.GRPC.UnaryInterceptors, interceptors(config.Options)...)
-
-	states, err := watchBreakers(config, s)
+	service, err := incidentservice.NewIncidentService(resources, config.Client, config.Options.HistoryEnabled,
+		config.Policies, incidentservice.WithTracerProvider(config.Tracer))
 	if err != nil {
 		return err
 	}
+
+	config.GRPC.UnaryInterceptors = append(config.GRPC.UnaryInterceptors,
+		grpcauth.NewUnaryServerInterceptor(validator, privileged))
+	config.GRPC.UnaryInterceptors = append(config.GRPC.UnaryInterceptors, interceptors(config.Options, service)...)
 
 	if s.GRPC, err = config.GRPC.New(); err != nil {
 		return err
 	}
 
-	incidentv1.RegisterIncidentServiceV1Server(s.GRPC, incidentservice.NewIncidentService(resources, config.Client,
-		config.Options.HistoryEnabled, incidentservice.NewSafeguards(config.Policies, states),
-		incidentservice.WithTracerProvider(config.Tracer)))
+	incidentv1.RegisterIncidentServiceV1Server(s.GRPC, service)
 
 	return nil
 }
 
-// interceptors returns the interceptors of the reports after the authentication: the authorization and the limits.
-func interceptors(opts options.CompletedOptions) []grpc.UnaryServerInterceptor {
+// interceptors returns the interceptors of the reports after the authentication: authorization, validation, limits.
+func interceptors(opts options.CompletedOptions,
+	service *incidentservice.IncidentService) []grpc.UnaryServerInterceptor {
 	report := incidentv1.IncidentServiceV1_Report_FullMethodName
-	chain := []grpc.UnaryServerInterceptor{grpcauth.NewAuthorizationInterceptor(report, incidentservice.RequestNodes)}
+	chain := []grpc.UnaryServerInterceptor{grpcauth.NewAuthorizationInterceptor(report),
+		grpcvalidation.NewInterceptor(report)}
 
 	if opts.PrimaryLimits.Enabled {
-		chain = append(chain, grpcratelimit.NewPrimaryInterceptor(report, incidentservice.RequestNodes,
-			opts.PrimaryLimits, nil))
+		chain = append(chain, grpcratelimit.NewPrimaryInterceptor(report, opts.PrimaryLimits, nil))
 	}
 
 	if opts.SecondaryLimits.Enabled {
-		chain = append(chain, grpcratelimit.NewSecondaryInterceptor(report, incidentservice.RequestImpacts,
+		chain = append(chain, grpcratelimit.NewSecondaryInterceptor(report, service.RequestImpacts,
 			opts.SecondaryLimits, nil))
 	}
 
@@ -227,28 +225,4 @@ func interceptors(opts options.CompletedOptions) []grpc.UnaryServerInterceptor {
 		"secondary", opts.SecondaryLimits.Enabled)
 
 	return chain
-}
-
-// watchBreakers returns the states of the circuit breakers, from an informer that runs with the gRPC server.
-func watchBreakers(config CompletedConfig, s *server.Server) (incidentservice.BreakerStates, error) {
-	watch := incidentservice.NewBreakerWatch(config.ConfigMaps, config.Options.CircuitBreakerNamespace)
-
-	config.GRPC.SecureServing.Background = append(config.GRPC.SecureServing.Background,
-		func(ctx context.Context) error {
-			watch.Run(ctx)
-
-			return nil
-		})
-
-	if err := s.GenericAPIServer.AddReadyzChecks(healthz.NamedCheck("circuit-breakers", func(*http.Request) error {
-		if !watch.HasSynced() {
-			return errors.New("the cache of the circuit breakers has not synced")
-		}
-
-		return nil
-	})); err != nil {
-		return nil, fmt.Errorf("failed to add the readiness check of the circuit breakers: %w", err)
-	}
-
-	return watch, nil
 }

@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -52,6 +53,12 @@ const (
 
 	// tokenMargin is the time before the expiry of the token when the client gets a new token.
 	tokenMargin = 5 * time.Minute
+
+	// reportTries is the number of the tries of a call that gets Unavailable: a lost race, or a pod that went.
+	reportTries = 5
+
+	// reportBackoff is the wait before the second try of a call; each next wait is two times longer.
+	reportBackoff = 100 * time.Millisecond
 )
 
 // getOptions are the options of the reads of the framework.
@@ -81,20 +88,21 @@ type IncidentClient struct {
 	expires time.Time
 }
 
-// Report sends the incidents in one batch as ReporterServiceAccount, and once more on a new pod after Unavailable.
+// Report sends the incidents of the node in one call as ReporterServiceAccount, again after Unavailable.
 // NVSentinel: tests/helpers/platform_connector_deployment.go: SendBatchToPlatformConnector
-func (r *IncidentClient) Report(ctx context.Context, incidents ...*incidentv1.Incident) error {
+func (r *IncidentClient) Report(ctx context.Context, node string, incidents ...*incidentv1.Incident) error {
 	token, err := r.reporterToken(ctx)
 	if err != nil {
 		return err
 	}
 
-	return r.ReportAs(ctx, token, incidents...)
+	return r.ReportAs(ctx, token, node, incidents...)
 }
 
-// ReportAs sends the incidents in one batch with the token, or with no token for an empty token, as Report does.
-func (r *IncidentClient) ReportAs(ctx context.Context, token string, incidents ...*incidentv1.Incident) error {
+// ReportAs sends the incidents of the node with the token, or none, and again on a new connection after Unavailable.
+func (r *IncidentClient) ReportAs(ctx context.Context, token, node string, incidents ...*incidentv1.Incident) error {
 	batch := &incidentv1.Incidents{Version: 1, Incidents: incidents}
+	ctx = metadata.AppendToOutgoingContext(ctx, incidentv1.NodeMetadataKey, node)
 
 	var opts []grpc.CallOption
 	if token != "" {
@@ -103,7 +111,9 @@ func (r *IncidentClient) ReportAs(ctx context.Context, token string, incidents .
 
 	var err error
 
-	for range 2 {
+	wait := reportBackoff
+
+	for range reportTries {
 		var c incidentv1.IncidentServiceV1Client
 
 		c, err = r.connect(ctx)
@@ -117,6 +127,14 @@ func (r *IncidentClient) ReportAs(ctx context.Context, token string, incidents .
 		}
 
 		r.Close()
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+
+		wait *= 2
 	}
 
 	return fmt.Errorf("report the incidents to the apiserver: %w", err)

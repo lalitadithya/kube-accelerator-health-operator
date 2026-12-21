@@ -53,7 +53,7 @@ var _ = Describe("The API server of the tests", func() {
 			ObjectMeta: metav1.ObjectMeta{Name: "smoke-invalid"},
 			Spec: v1alpha1.IncidentSpec{Incidents: []v1alpha1.IncidentEntry{{
 				Type:   "NotAType",
-				Impact: []v1alpha1.Impact{{Reason: "GpuXidError", Agent: "gpu-monitor"}},
+				Impact: []v1alpha1.Impact{{Reason: "system:serviceaccount:monitors:gpu-monitor/GpuXidError"}},
 			}}},
 		}
 		Expect(apierrors.IsInvalid(env.Client.Create(ctx, invalid))).To(BeTrue())

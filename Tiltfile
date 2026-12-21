@@ -179,7 +179,7 @@ k8s_resource(
 )
 
 # The controller-manager starts after the pod device mapper: it mounts the device kinds of the mapper.
-controllers = ['quarantine', 'drainer', 'remediation', 'lifecycle', 'ttl', 'nodeconditions']
+controllers = ['quarantine', 'drainer', 'remediation', 'lifecycle', 'ttl', 'nodeconditions', 'incident']
 k8s_resource(
     'controller-manager',
     objects=[
@@ -215,8 +215,6 @@ k8s_resource(
         '%s-apiserver-writer:clusterrole' % namespace,
         '%s-apiserver-incident-service:clusterrole' % namespace,
         '%s-apiserver-incident-service:clusterrolebinding' % namespace,
-        'apiserver-circuit-breakers:role',
-        'apiserver-circuit-breakers:rolebinding',
         'apiserver-tls:secret',
         'apiserver-ca:configmap',
         'apiserver:horizontalpodautoscaler',

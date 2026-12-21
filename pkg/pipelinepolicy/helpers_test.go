@@ -94,10 +94,10 @@ func withRevalidation(r v1alpha1.PipelineRule, tests ...string) v1alpha1.Pipelin
 
 // failure returns an open failure of type t with one impact: a device failure names a GPU, else it selects node-a.
 func failure(t v1alpha1.IncidentType) *v1alpha1.IncidentEntry {
-	impact := v1alpha1.Impact{Reason: "GpuXidError", Agent: "gpu-health-monitor"}
+	impact := v1alpha1.Impact{Reason: "system:serviceaccount:monitors:gpu-health-monitor/GpuXidError"}
 
 	if t == v1alpha1.IncidentTypeDeviceFailed || t == v1alpha1.IncidentTypeDeviceDegraded {
-		impact.Entity = &v1alpha1.EntitySelector{Kind: "GPU", Match: "GPU-0"}
+		impact.Entity = "gpu/GPU-0"
 
 		return &v1alpha1.IncidentEntry{Type: t, Impact: []v1alpha1.Impact{impact}}
 	}

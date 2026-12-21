@@ -20,7 +20,7 @@ func FullIncident() *v1alpha1.Incident {
 		return metav1.Condition{Type: conditionType, Status: metav1.ConditionTrue, ObservedGeneration: 3,
 			LastTransitionTime: at, Reason: v1alpha1.ReasonSucceeded, Message: conditionType + " by the spec"}
 	}
-	gpu := v1alpha1.EntitySelector{Kind: "GPU", Match: "GPU-0"}
+	gpu := v1alpha1.EntitySelector{Kind: "gpu", Match: "GPU-0"}
 
 	return &v1alpha1.Incident{
 		TypeMeta: metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Incident"},
@@ -47,7 +47,8 @@ func FullIncident() *v1alpha1.Incident {
 			Incidents: []v1alpha1.IncidentEntry{
 				{
 					Type: v1alpha1.IncidentTypeDeviceFailed,
-					Impact: []v1alpha1.Impact{{Entity: &gpu, Reason: "GpuXidError", Agent: "gpu-monitor",
+					Impact: []v1alpha1.Impact{{Entity: v1alpha1.EntityOf(gpu),
+						Reason: "system:serviceaccount:monitors:gpu-monitor/GpuXidError", AutoResolveOnValidation: true,
 						RecoveryLadder: []v1alpha1.RecoveryStep{
 							{Scope: v1alpha1.ScopeDevice, Action: "COMPONENT_RESET"},
 							{Scope: v1alpha1.ScopeNode, Action: "RESTART_BM"},
@@ -56,8 +57,9 @@ func FullIncident() *v1alpha1.Incident {
 				{
 					Type:     v1alpha1.IncidentTypeNodeDegraded,
 					Selector: &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: fullNode},
-					Impact: []v1alpha1.Impact{{Reason: "NicLinkDown", Agent: "nic-monitor", Resolved: true,
-						RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNone, Action: "CONTACT_SUPPORT"}}}},
+					Impact: []v1alpha1.Impact{{Reason: "system:serviceaccount:monitors:nic-monitor/NicLinkDown",
+						Resolved: true, RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode,
+							Action: "CONTACT_SUPPORT"}}}},
 				},
 			},
 		},

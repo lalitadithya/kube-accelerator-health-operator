@@ -3,9 +3,9 @@
 // Package incidents holds the end-to-end tests of the Incidents: the TTL controller, the node condition controller,
 // the history, and the writes for a Node that someone deleted or created again.
 //
-// The policy of the suite has a rule that selects each incident, so the safeguards of the apiserver keep the incidents
-// of the specs. Its only section is a remediation that is off, so it changes no stage. A spec that needs a stage gives
-// its own rule a higher priority, and its cleanup restarts the controllers after the deletion of its policy.
+// The policy of the suite has a rule that selects each incident, so the apiserver drops no incident of the specs. Its
+// only section is a remediation that is off, so it changes no stage. A spec that needs a stage gives its own rule a
+// higher priority, and its cleanup restarts the controllers after the deletion of its policy.
 //
 // The specs test each rule of the TTL controller except the TTL of 14 days.
 //

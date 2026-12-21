@@ -43,12 +43,12 @@ const (
 	database = "--mongodb-database=accelerator-health"
 )
 
-// parse returns the completed options of args, after a flag of the circuit breaker namespace that args can change.
+// parse returns the completed options of args.
 func parse(args ...string) CompletedOptions {
 	GinkgoHelper()
 
 	s := NewServerRunOptions()
-	Expect(flagSet(s).Parse(append([]string{"--circuit-breaker-namespace=breakers"}, args...))).To(Succeed())
+	Expect(flagSet(s).Parse(args)).To(Succeed())
 
 	completed, err := s.Complete(context.Background())
 	Expect(err).NotTo(HaveOccurred())
@@ -81,6 +81,7 @@ var _ = Describe("The options of the apiserver", func() {
 		Expect(s.GRPC.MaxConnectionAge).To(Equal(10 * time.Minute))
 		Expect(s.TokenAudience).To(Equal(DefaultTokenAudience))
 		Expect(s.PrivilegedServiceAccounts).To(BeEmpty())
+		Expect(s.IncidentControllerServiceAccount).To(BeEmpty())
 		Expect(s.TokenReviewQPS).To(BeEquivalentTo(1000))
 		Expect(s.TokenReviewBurst).To(Equal(2000))
 		Expect(s.PrimaryLimits).To(Equal(grpcratelimit.PrimaryLimits{Enabled: true, PerMinute: 2, Burst: 2,
@@ -154,7 +155,7 @@ var _ = Describe("The options of the apiserver", func() {
 			"--grpc-primary-rate-limit-burst=2", "--grpc-primary-rate-limit-info-per-minute=4",
 			"--grpc-primary-rate-limit-info-burst=4", "--grpc-secondary-rate-limit-enabled=true",
 			"--grpc-secondary-rate-limit-changes=2", "--grpc-secondary-rate-limit-window=5m", "--history-enabled=true",
-			"--circuit-breaker-namespace=kube-accelerator-health-operator"}
+			"--incident-controller-service-account=kube-accelerator-health-operator:incident-controller"}
 
 		Expect(parse(chart...).Validate()).To(BeEmpty())
 		Expect(parse(append(chart, uriFile, database, "--mongodb-timeout=10s")...).Validate()).To(BeEmpty())
@@ -204,8 +205,8 @@ var _ = Describe("The options of the apiserver", func() {
 			"--grpc-token-cache-size=0", "--grpc-token-review-qps=0", "--grpc-token-review-burst=0").Validate()).
 			To(ConsistOf(
 				MatchError(ContainSubstring("--grpc-token-audience must not be empty")),
-				MatchError(ContainSubstring(`the privileged service account "switch-monitor" must be `+
-					"<namespace>:<name>")),
+				MatchError(ContainSubstring(`--grpc-privileged-service-accounts: the privileged service account: `+
+					`the service account "switch-monitor" must be <namespace>:<name>`)),
 				MatchError(ContainSubstring("--grpc-token-cache-size must be positive")),
 				MatchError(ContainSubstring("--grpc-token-review-qps must be positive")),
 				MatchError(ContainSubstring("--grpc-token-review-burst must be positive"))))
@@ -236,21 +237,36 @@ var _ = Describe("The options of the apiserver", func() {
 		Expect(off.Validate()).To(BeEmpty())
 	})
 
-	It("need the namespace of the circuit breakers outside a pod", func() {
-		Expect(parse().CircuitBreakerNamespace).To(Equal("breakers"))
-		Expect(parse("--circuit-breaker-namespace=").Validate()).To(ConsistOf(
-			MatchError(ContainSubstring("--circuit-breaker-namespace is necessary outside a pod"))))
-	})
+	It("take the service account of the incident controller as <namespace>:<name>, and refuse each other value",
+		func() {
+			const account = "kube-accelerator-health-operator:incident-controller"
 
-	It("reject the options of the gRPC API and of the client out of range, and have no flags of the controllers and "+
-		"of the queue of the history", func() {
+			completed := parse("--incident-controller-service-account=" + account)
+			Expect(completed.IncidentControllerServiceAccount).To(Equal(account))
+			Expect(completed.Validate()).To(BeEmpty())
+
+			for bad, message := range map[string]string{
+				"incident-controller":          `"incident-controller" must be <namespace>:<name>`,
+				"operator:incident:controller": `"operator:incident:controller" must be <namespace>:<name>`,
+				"Operator:incident-controller": "is not the username of a service account",
+				":incident-controller":         "is not the username of a service account",
+				"operator:Incident-Controller": "is not the username of a service account",
+			} {
+				Expect(parse("--incident-controller-service-account="+bad).Validate()).To(ConsistOf(MatchError(And(
+					ContainSubstring("--incident-controller-service-account: "), ContainSubstring(message)))), bad)
+			}
+		})
+
+	It("reject the options of the gRPC API and of the client out of range, and have no flags of the controllers, "+
+		"of the queue of the history, and of the circuit breakers", func() {
 		Expect(parse("--grpc-port=0", "--kube-api-qps=0").Validate()).To(ConsistOf(
 			MatchError(ContainSubstring("--grpc-port 0 must be between 1 and 65535")),
 			MatchError(ContainSubstring("--kube-api-qps must be positive"))))
 
 		for _, flag := range []string{"--incident-ttl=1h", "--leader-elect=true", "--history-qps=10",
 			"--history-burst=20", "--incidents-from-apiserver=true", "--history-queue-size=10",
-			"--history-workers=4", "--history-timeout=10s", "--history-cache-size=4096"} {
+			"--history-workers=4", "--history-timeout=10s", "--history-cache-size=4096",
+			"--circuit-breaker-namespace=breakers"} {
 			Expect(flagSet(NewServerRunOptions()).Parse([]string{flag})).To(MatchError(ContainSubstring(
 				"unknown flag")), flag)
 		}

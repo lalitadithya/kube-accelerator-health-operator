@@ -83,21 +83,23 @@ func haveTaint(taint corev1.Taint) OmegaMatcher {
 		HaveField("Effect", taint.Effect)))
 }
 
-// nodeFailure matches the NodeFailed entry of the node, which selects the node, with an impact for each matcher.
-func nodeFailure(node string, impacts ...OmegaMatcher) OmegaMatcher {
+// onlyNodeFailure matches the entries of an Incident whose impacts are all in the NodeFailed entry of the node.
+func onlyNodeFailure(node string, impacts ...OmegaMatcher) OmegaMatcher {
 	elements := make([]any, 0, len(impacts))
 	for _, impact := range impacts {
 		elements = append(elements, impact)
 	}
 
-	return And(HaveField("Type", v1alpha1.IncidentTypeNodeFailed),
-		HaveField("Selector", HaveValue(Equal(framework.NodeSelector(node)))),
-		HaveField("Impact", ConsistOf(elements...)))
+	return And(
+		ContainElement(And(HaveField("Type", v1alpha1.IncidentTypeNodeFailed),
+			HaveField("Selector", HaveValue(Equal(framework.NodeSelector(node)))),
+			HaveField("Impact", ConsistOf(elements...)))),
+		HaveEach(Or(HaveField("Type", v1alpha1.IncidentTypeNodeFailed), HaveField("Impact", BeEmpty()))))
 }
 
-// nodeImpact matches an impact of a node failure with the reason of the default agent: it names no GPU.
+// nodeImpact matches an impact of a node failure with the reason of the reporter: it names no GPU.
 func nodeImpact(reason string, resolved bool) OmegaMatcher {
-	return And(HaveField("Entity", BeNil()), HaveField("Reason", reason), HaveField("Agent", framework.DefaultAgent),
+	return And(HaveField("Entity", BeEmpty()), HaveField("Reason", framework.ReporterAgent+"/"+reason),
 		HaveField("Resolved", resolved))
 }
 

@@ -23,11 +23,11 @@ func setCordon(ctx context.Context, name string, cordoned bool) {
 	Expect(env.Client.Update(ctx, node)).To(Succeed())
 }
 
-// addReason appends an open copy of the first impact with the reason, as the incident service does for a later fault.
+// addReason appends an open copy of the first impact with the reason of the agent, as the incident service does.
 func addReason(ctx context.Context, name, reason string) {
 	updateSpec(ctx, name, func(spec *v1alpha1.IncidentSpec) {
 		impact := *spec.Incidents[0].Impact[0].DeepCopy()
-		impact.Reason, impact.Resolved = reason, false
+		impact.Reason, impact.Resolved = agent+"/"+reason, false
 		spec.Incidents[0].Impact = append(spec.Incidents[0].Impact, impact)
 	})
 }

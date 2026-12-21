@@ -85,8 +85,8 @@ func nodeFailure(name, node string, age time.Duration) *v1alpha1.IncidentReport 
 	return &v1alpha1.IncidentReport{
 		ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: metav1.NewTime(now.Add(-age))},
 		Spec: v1alpha1.IncidentReportSpec{
-			Impact: v1alpha1.ReportImpact{Scope: v1alpha1.ScopeNode, ComponentKind: "node", Name: node,
-				Node: node},
+			Node:           node,
+			Impacts:        []v1alpha1.ReportImpact{{Scope: v1alpha1.ScopeNode, ComponentKind: "node", Name: node}},
 			Agent:          "health-check",
 			Reason:         "DeviceFellOffBus",
 			Status:         v1alpha1.ReportStatusCritical,
@@ -100,10 +100,11 @@ func gpuFailure(name, node, gpu string, age time.Duration) *v1alpha1.IncidentRep
 	return &v1alpha1.IncidentReport{
 		ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: metav1.NewTime(now.Add(-age))},
 		Spec: v1alpha1.IncidentReportSpec{
-			Impact: v1alpha1.ReportImpact{Scope: v1alpha1.ScopeDevice, ComponentKind: "GPU", ID: gpu, Node: node},
-			Agent:  "gpu-health-monitor",
-			Reason: "GpuDoubleBitEccError",
-			Status: v1alpha1.ReportStatusCritical,
+			Node:    node,
+			Impacts: []v1alpha1.ReportImpact{{Scope: v1alpha1.ScopeDevice, ComponentKind: "gpu", ID: gpu}},
+			Agent:   "gpu-health-monitor",
+			Reason:  "GpuDoubleBitEccError",
+			Status:  v1alpha1.ReportStatusCritical,
 			RecoveryLadder: []v1alpha1.RecoveryStep{
 				{Scope: v1alpha1.ScopeDevice, Action: "COMPONENT_RESET"},
 				{Scope: v1alpha1.ScopeNode, Action: "REBOOT"}},

@@ -22,6 +22,9 @@ import (
 type strategy struct {
 	runtime.ObjectTyper
 	names.NameGenerator
+
+	// incidentController is the username of the incident controller, or empty when no identity writes as it.
+	incidentController string
 }
 
 var (
@@ -61,12 +64,12 @@ func (strategy) PrepareForUpdate(_ context.Context, obj, old runtime.Object) {
 }
 
 // Validate implements rest.RESTCreateStrategy: the name is a DNS subdomain, and the check of the spec passes.
-func (strategy) Validate(ctx context.Context, obj runtime.Object) field.ErrorList {
+func (s strategy) Validate(ctx context.Context, obj runtime.Object) field.ErrorList {
 	incident := obj.(*v1alpha1.Incident)
 	allErrs := validation.ValidateObjectMetaAccessor(&incident.ObjectMeta, false, validation.NameIsDNSSubdomain,
 		field.NewPath("metadata"))
 
-	return append(allErrs, incidentvalidation.ValidateIncidentSpec(&incident.Spec, nil, writerOf(ctx))...)
+	return append(allErrs, incidentvalidation.ValidateIncidentSpec(&incident.Spec, nil, s.writerOf(ctx))...)
 }
 
 // WarningsOnCreate implements rest.RESTCreateStrategy.
@@ -88,19 +91,24 @@ func (strategy) AllowUnconditionalUpdate(context.Context) bool {
 }
 
 // ValidateUpdate implements rest.RESTUpdateStrategy: it runs the check of the spec for the writer of the request.
-func (strategy) ValidateUpdate(ctx context.Context, obj, old runtime.Object) field.ErrorList {
+func (s strategy) ValidateUpdate(ctx context.Context, obj, old runtime.Object) field.ErrorList {
 	incident, previous := obj.(*v1alpha1.Incident), old.(*v1alpha1.Incident)
 
-	return incidentvalidation.ValidateIncidentSpec(&incident.Spec, &previous.Spec, writerOf(ctx))
+	return incidentvalidation.ValidateIncidentSpec(&incident.Spec, &previous.Spec, s.writerOf(ctx))
 }
 
-// writerOf returns the writer of the request: the API server for its loopback user, and a user for each other identity.
-func writerOf(ctx context.Context) incidentvalidation.Writer {
-	if requester, ok := genericapirequest.UserFrom(ctx); ok && requester.GetName() == user.APIServerUser {
-		return incidentvalidation.APIServer
-	}
+// writerOf returns the writer of the request: the API server, the incident controller, or a user for each other one.
+func (s strategy) writerOf(ctx context.Context) incidentvalidation.Writer {
+	requester, ok := genericapirequest.UserFrom(ctx)
 
-	return incidentvalidation.User
+	switch {
+	case ok && requester.GetName() == user.APIServerUser:
+		return incidentvalidation.APIServer
+	case ok && s.incidentController != "" && requester.GetName() == s.incidentController:
+		return incidentvalidation.IncidentController
+	default:
+		return incidentvalidation.User
+	}
 }
 
 // WarningsOnUpdate implements rest.RESTUpdateStrategy.

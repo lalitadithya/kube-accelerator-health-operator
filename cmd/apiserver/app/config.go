@@ -24,6 +24,7 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
 	generatedopenapi "github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/generated/openapi"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcserver"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/incidentservice"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
@@ -56,10 +57,7 @@ type Config struct {
 	// TokenReviews creates the TokenReviews of the callers of the incident gRPC API.
 	TokenReviews kubernetes.Interface
 
-	// ConfigMaps watches the ConfigMaps of the circuit breakers, for the safeguards of the incident service.
-	ConfigMaps kubernetes.Interface
-
-	// Policies are the PipelinePolicies at the start, for the safeguards of the incident service.
+	// Policies are the PipelinePolicies at the start, for the skips of the incident service.
 	Policies *pipelinepolicy.Policies
 
 	// Tracer starts the traces of the Report calls and of the writes of the Incidents.
@@ -83,10 +81,7 @@ type completedConfig struct {
 	// TokenReviews creates the TokenReviews of the callers of the incident gRPC API.
 	TokenReviews kubernetes.Interface
 
-	// ConfigMaps watches the ConfigMaps of the circuit breakers, for the safeguards of the incident service.
-	ConfigMaps kubernetes.Interface
-
-	// Policies are the PipelinePolicies at the start, for the safeguards of the incident service.
+	// Policies are the PipelinePolicies at the start, for the skips of the incident service.
 	Policies *pipelinepolicy.Policies
 
 	// Tracer starts the traces of the Report calls and of the writes of the Incidents.
@@ -107,7 +102,6 @@ func (c *Config) Complete() CompletedConfig {
 		GRPC:         c.GRPC.Complete(),
 		Client:       c.Client,
 		TokenReviews: c.TokenReviews,
-		ConfigMaps:   c.ConfigMaps,
 		Policies:     c.Policies,
 		Tracer:       c.Tracer,
 	}}
@@ -184,10 +178,6 @@ func (c *Config) newClient(opts options.CompletedOptions) error {
 		return fmt.Errorf("failed to create the client of the kube-apiserver: %w", err)
 	}
 
-	if c.ConfigMaps, err = kubernetes.NewForConfig(restConfig); err != nil {
-		return fmt.Errorf("failed to create the client of the ConfigMaps of the circuit breakers: %w", err)
-	}
-
 	return nil
 }
 
@@ -250,6 +240,13 @@ func NewAPIServerConfig(ctx context.Context, opts options.CompletedOptions) (*se
 	config.LoopbackClientConfig.Wrap(componenttracing.WrapperFor(config.TracerProvider))
 
 	extra := server.ExtraConfig{Clock: clock.RealClock{}}
+
+	if opts.IncidentControllerServiceAccount != "" {
+		if extra.IncidentController, err = grpcauth.ServiceAccountUsername(
+			opts.IncidentControllerServiceAccount); err != nil {
+			return nil, err
+		}
+	}
 
 	if opts.MongoDB() {
 		if extra.Storage, extra.Disconnect, err = mongoDBStorage(ctx, opts, config.TracerProvider); err != nil {

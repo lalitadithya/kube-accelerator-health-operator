@@ -69,14 +69,11 @@ var _ = Describe("The metrics of the authentication and of the authorization", f
 			before := []float64{counterOf(nodeLocal), counterOf(mismatch), counterOf(unbound)}
 
 			token, node, _ := podToken(ctx, audience)
-			Expect(report(ctx, token, nil, node.Name)).To(Equal(1))
-
-			_, err := report(ctx, token, nil, "node-b")
-			Expect(err).To(HaveOccurred())
+			Expect(report(ctx, token, nil, node.Name)).To(HaveField("Node", node.Name))
+			Expect(report(ctx, token, nil, "node-b")).Error().To(HaveOccurred())
 
 			unboundToken, _ := boundToken(ctx, false, false, audience)
-			_, err = report(ctx, unboundToken, nil, "node-a")
-			Expect(err).To(HaveOccurred())
+			Expect(report(ctx, unboundToken, nil, "node-a")).Error().To(HaveOccurred())
 
 			Expect([]float64{counterOf(nodeLocal), counterOf(mismatch), counterOf(unbound)}).To(Equal([]float64{
 				before[0] + 1, before[1] + 1, before[2] + 1}))

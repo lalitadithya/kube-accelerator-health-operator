@@ -12,7 +12,6 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion"
@@ -30,8 +29,16 @@ const (
 	xid79 = `{"@type":"type.googleapis.com/google.protobuf.Int64Value","value":"79"}`
 )
 
-// start is the start of the incidents of the specs.
-var start = time.Date(2026, time.December, 17, 12, 0, 0, 0, time.UTC)
+// The node and the agent of the calls of the specs, as the authorization of a call gives them.
+const (
+	// callNode is the node of the calls.
+	callNode = "node-1"
+	// callAgent is the agent of the calls: the username of the service account of a GPU health monitor.
+	callAgent = "system:serviceaccount:monitors:gpu-health-monitor"
+)
+
+// measuredAt is the time of the Timestamp measurement of the specs.
+var measuredAt = time.Date(2026, time.December, 17, 12, 0, 0, 0, time.UTC)
 
 // measurement returns message as a google.protobuf.Any.
 func measurement(message proto.Message) *anypb.Any {
@@ -43,79 +50,98 @@ func measurement(message proto.Message) *anypb.Any {
 	return value
 }
 
-// fullIncident returns an incident with each field set: a double bit ECC error of a GPU from a GPU health monitor.
+// fullIncident returns an incident with each field set: a double bit ECC error of a GPU and of its node.
 func fullIncident() *incidentv1.Incident {
 	return &incidentv1.Incident{
-		Impact: &incidentv1.Impact{Scope: incidentv1.ScopeType_DEVICE, ComponentKind: "GPU",
-			Identifier: &incidentv1.Impact_Id{Id: "gpu-1a2b"}, Node: "node-1"},
-		Agent:  "gpu-health-monitor",
 		Reason: "GpuDoubleBitEccError",
+		Impact: []*incidentv1.Impact{
+			{Scope: incidentv1.ScopeType_DEVICE, ComponentKind: "gpu",
+				Identifier: &incidentv1.Impact_Id{Id: "gpu-1a2b"}},
+			{Scope: incidentv1.ScopeType_NODE, ComponentKind: "node",
+				Identifier: &incidentv1.Impact_Name{Name: callNode}},
+		},
 		Status: incidentv1.IncidentStatus_WARNING,
-		RecoveryLadder: []*incidentv1.RecoveryStep{
+		RemediationLadder: []*incidentv1.RemediationStep{
 			{Scope: incidentv1.ScopeType_DEVICE, SuggestedAction: "COMPONENT_RESET"},
 			{Scope: incidentv1.ScopeType_NODE, SuggestedAction: "REBOOT"},
 		},
-		Measurements:      map[string]*anypb.Any{"xid": measurement(wrapperspb.Int64(48))},
-		StartTimestampUtc: timestamppb.New(start),
-		ValidationTests:   []string{"dcgm-diag"},
-		DryRun:            true,
+		Measurements:    map[string]*anypb.Any{"xid": measurement(wrapperspb.Int64(48))},
+		ValidationTests: []string{"dcgm-diag"},
+		DryRun:          true,
 	}
 }
 
 var _ = Describe("The conversion of an incident to the spec of an IncidentReport", func() {
-	It("converts each field of the incident", func() {
-		spec, err := IncidentReportSpec(fullIncident())
+	It("converts each field of the incident, and takes the node and the agent from the call", func() {
+		spec, err := IncidentReportSpec(callNode, callAgent, fullIncident())
 		Expect(err).NotTo(HaveOccurred())
 
 		Expect(spec).To(BeComparableTo(v1alpha1.IncidentReportSpec{
-			Impact: v1alpha1.ReportImpact{Scope: v1alpha1.ScopeDevice, ComponentKind: "GPU", ID: "gpu-1a2b",
-				Node: "node-1"},
-			Agent:  "gpu-health-monitor",
+			Node:   callNode,
+			Agent:  callAgent,
 			Reason: "GpuDoubleBitEccError",
 			Status: v1alpha1.ReportStatusWarning,
+			Impacts: []v1alpha1.ReportImpact{
+				{Scope: v1alpha1.ScopeDevice, ComponentKind: "gpu", ID: "gpu-1a2b"},
+				{Scope: v1alpha1.ScopeNode, ComponentKind: "node", Name: callNode},
+			},
 			DryRun: true,
 			RecoveryLadder: []v1alpha1.RecoveryStep{
 				{Scope: v1alpha1.ScopeDevice, Action: "COMPONENT_RESET"},
 				{Scope: v1alpha1.ScopeNode, Action: "REBOOT"},
 			},
 			Measurements:    map[string]runtime.RawExtension{"xid": {Raw: []byte(xid48)}},
-			StartTime:       &metav1.Time{Time: start},
 			ValidationTests: []string{"dcgm-diag"},
 		}))
 	})
 
-	It("converts an incident with no field set to the zero values of the enums, and no other field", func() {
-		spec, err := IncidentReportSpec(&incidentv1.Incident{})
-		Expect(err).NotTo(HaveOccurred())
-
-		Expect(spec).To(BeComparableTo(v1alpha1.IncidentReportSpec{
-			Impact: v1alpha1.ReportImpact{Scope: v1alpha1.ScopeDevice},
-			Status: v1alpha1.ReportStatusCritical,
-		}))
-	})
-
-	DescribeTable("converts the identifier of the impact to its field of the oneof",
-		func(impact *incidentv1.Impact, expected v1alpha1.ReportImpact) {
-			spec, err := IncidentReportSpec(&incidentv1.Incident{Impact: impact})
+	It("converts an incident with no field set to the unknown status, and no other field of the incident",
+		func() {
+			spec, err := IncidentReportSpec(callNode, callAgent, &incidentv1.Incident{})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(spec.Impact).To(Equal(expected))
+
+			Expect(spec).To(BeComparableTo(v1alpha1.IncidentReportSpec{Node: callNode, Agent: callAgent,
+				Status: v1alpha1.ReportStatus("INCIDENT_STATUS_UNKNOWN")}))
+		})
+
+	DescribeTable("converts the identifier of an impact to its field of the oneof",
+		func(impact *incidentv1.Impact, expected v1alpha1.ReportImpact) {
+			spec, err := IncidentReportSpec(callNode, callAgent, &incidentv1.Incident{
+				Impact: []*incidentv1.Impact{impact}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(spec.Impacts).To(HaveExactElements(expected))
 		},
-		Entry("the ID of a device", &incidentv1.Impact{Scope: incidentv1.ScopeType_DEVICE, ComponentKind: "GPU",
-			Identifier: &incidentv1.Impact_Id{Id: "gpu-1a2b"}, Node: "node-1"},
-			v1alpha1.ReportImpact{Scope: v1alpha1.ScopeDevice, ComponentKind: "GPU", ID: "gpu-1a2b", Node: "node-1"}),
+		Entry("the ID of a device", &incidentv1.Impact{Scope: incidentv1.ScopeType_DEVICE, ComponentKind: "gpu",
+			Identifier: &incidentv1.Impact_Id{Id: "gpu-1a2b"}},
+			v1alpha1.ReportImpact{Scope: v1alpha1.ScopeDevice, ComponentKind: "gpu", ID: "gpu-1a2b"}),
 		Entry("the name of a node", &incidentv1.Impact{Scope: incidentv1.ScopeType_NODE, ComponentKind: "node",
-			Identifier: &incidentv1.Impact_Name{Name: "node-1"}, Node: "node-1"},
-			v1alpha1.ReportImpact{Scope: v1alpha1.ScopeNode, ComponentKind: "node", Name: "node-1", Node: "node-1"}),
+			Identifier: &incidentv1.Impact_Name{Name: callNode}},
+			v1alpha1.ReportImpact{Scope: v1alpha1.ScopeNode, ComponentKind: "node", Name: callNode}),
 		Entry("the label of a node group", &incidentv1.Impact{Scope: incidentv1.ScopeType_NODE_GROUP,
 			ComponentKind: "rack", Identifier: &incidentv1.Impact_Label{Label: "rack=rack-10"}},
 			v1alpha1.ReportImpact{Scope: v1alpha1.ScopeNodeGroup, ComponentKind: "rack", Label: "rack=rack-10"}),
-		Entry("no identifier", &incidentv1.Impact{Scope: incidentv1.ScopeType_NONE},
-			v1alpha1.ReportImpact{Scope: v1alpha1.ScopeNone}),
+		Entry("no identifier, and the unknown scope", &incidentv1.Impact{},
+			v1alpha1.ReportImpact{Scope: v1alpha1.ScopeType("SCOPE_TYPE_UNKNOWN")}),
+	)
+
+	DescribeTable("gives the entity of an impact: the node of the call, or the device by its kind and its identifier",
+		func(impact *incidentv1.Impact, expected v1alpha1.EntitySelector) {
+			Expect(Entity(callNode, impact)).To(Equal(expected))
+		},
+		Entry("a device by its ID", &incidentv1.Impact{Scope: incidentv1.ScopeType_DEVICE, ComponentKind: "gpu",
+			Identifier: &incidentv1.Impact_Id{Id: "gpu-1a2b"}},
+			v1alpha1.EntitySelector{Kind: "gpu", Match: "gpu-1a2b"}),
+		Entry("a device by its name", &incidentv1.Impact{Scope: incidentv1.ScopeType_DEVICE, ComponentKind: "nic",
+			Identifier: &incidentv1.Impact_Name{Name: "mlx5_0"}},
+			v1alpha1.EntitySelector{Kind: "nic", Match: "mlx5_0"}),
+		Entry("the node, as the node of the call", &incidentv1.Impact{Scope: incidentv1.ScopeType_NODE,
+			ComponentKind: incidentv1.ComponentKindNode, Identifier: &incidentv1.Impact_Name{Name: callNode}},
+			v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: callNode}),
 	)
 
 	DescribeTable("keeps the name of the status in the gRPC API",
 		func(status incidentv1.IncidentStatus, expected v1alpha1.ReportStatus) {
-			spec, err := IncidentReportSpec(&incidentv1.Incident{Status: status})
+			spec, err := IncidentReportSpec(callNode, callAgent, &incidentv1.Incident{Status: status})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(spec.Status).To(Equal(expected))
 		},
@@ -128,7 +154,7 @@ var _ = Describe("The conversion of an incident to the spec of an IncidentReport
 
 	DescribeTable("converts a measurement to the JSON form of its google.protobuf.Any, with no whitespace",
 		func(message proto.Message, expected string) {
-			spec, err := IncidentReportSpec(&incidentv1.Incident{
+			spec, err := IncidentReportSpec(callNode, callAgent, &incidentv1.Incident{
 				Measurements: map[string]*anypb.Any{"value": measurement(message)}})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(string(spec.Measurements["value"].Raw)).To(Equal(expected))
@@ -144,14 +170,14 @@ var _ = Describe("The conversion of an incident to the spec of an IncidentReport
 			`{"@type":"type.googleapis.com/google.protobuf.StringValue","value":"Double Bit ECC"}`),
 		Entry("a Duration", durationpb.New(90*time.Second),
 			`{"@type":"type.googleapis.com/google.protobuf.Duration","value":"90s"}`),
-		Entry("a Timestamp", timestamppb.New(start),
+		Entry("a Timestamp", timestamppb.New(measuredAt),
 			`{"@type":"type.googleapis.com/google.protobuf.Timestamp","value":"2026-12-17T12:00:00Z"}`),
 		Entry("a Struct, with its keys in order", &structpb.Struct{Fields: map[string]*structpb.Value{
 			"xid": structpb.NewNumberValue(79), "message": structpb.NewStringValue("fell off the bus")}},
 			`{"@type":"type.googleapis.com/google.protobuf.Struct","value":{"message":"fell off the bus","xid":79}}`),
 		Entry("a message of the program, with its fields in the object",
-			&incidentv1.RecoveryStep{Scope: incidentv1.ScopeType_NODE, SuggestedAction: "REBOOT"},
-			`{"@type":"type.googleapis.com/incident.RecoveryStep","scope":"NODE","suggestedAction":"REBOOT"}`),
+			&incidentv1.RemediationStep{Scope: incidentv1.ScopeType_NODE, SuggestedAction: "REBOOT"},
+			`{"@type":"type.googleapis.com/incident.RemediationStep","scope":"NODE","suggestedAction":"REBOOT"}`),
 	)
 
 	DescribeTable("returns an error for an incident that has no IncidentReport",
@@ -159,7 +185,7 @@ var _ = Describe("The conversion of an incident to the spec of an IncidentReport
 			incident := fullIncident()
 			change(incident)
 
-			_, err := IncidentReportSpec(incident)
+			_, err := IncidentReportSpec(callNode, callAgent, incident)
 			Expect(err).To(MatchError(ContainSubstring(message)))
 		},
 		Entry("a measurement of a type that the program does not know", func(incident *incidentv1.Incident) {
@@ -170,13 +196,10 @@ var _ = Describe("The conversion of an incident to the spec of an IncidentReport
 			incident.Measurements["xid"] = &anypb.Any{TypeUrl: "type.googleapis.com/google.protobuf.Int64Value",
 				Value: []byte{0xff}}
 		}, `measurement "xid"`),
-		Entry("a start time after the year 9999", func(incident *incidentv1.Incident) {
-			incident.StartTimestampUtc = &timestamppb.Timestamp{Seconds: 253402300800}
-		}, "start_timestamp_utc"),
 	)
 
 	It("gives the report a UUID name that the apiserver accepts after the JSON of a request", func() {
-		report, err := IncidentReport(fullIncident())
+		report, err := IncidentReport(callNode, callAgent, fullIncident())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(report.Name).To(MatchRegexp(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`))
 		Expect(report.Annotations).To(BeEmpty())
@@ -194,21 +217,25 @@ var _ = Describe("The conversion of an incident to the spec of an IncidentReport
 	})
 
 	It("gives each report of the same incident a new name", func() {
-		first, err := IncidentReport(fullIncident())
+		first, err := IncidentReport(callNode, callAgent, fullIncident())
 		Expect(err).NotTo(HaveOccurred())
 
-		second, err := IncidentReport(fullIncident())
+		second, err := IncidentReport(callNode, callAgent, fullIncident())
 		Expect(err).NotTo(HaveOccurred())
 
 		Expect(second.Spec).To(Equal(first.Spec))
 		Expect(second.Name).NotTo(Equal(first.Name))
 	})
 
-	It("gives no report for an incident that the validation of the apiserver refuses", func() {
-		incident := fullIncident()
-		incident.Agent = strings.Repeat("a", validation.MaxNameLength+1)
-
-		_, err := IncidentReport(incident)
-		Expect(err).To(MatchError(ContainSubstring("spec.agent")))
-	})
+	DescribeTable("gives no report for a call that the validation of the apiserver refuses",
+		func(node, agent, field string) {
+			_, err := IncidentReport(node, agent, fullIncident())
+			Expect(err).To(MatchError(ContainSubstring(field)))
+		},
+		Entry("an agent longer than the limit of a field manager", callNode,
+			strings.Repeat("a", validation.MaxAgentLength+1), "spec.agent"),
+		Entry("no agent", callNode, "", "spec.agent"),
+		Entry("no node", "", callAgent, "spec.node"),
+		Entry("a node that is not the name of a Node", "Node_1", callAgent, "spec.node"),
+	)
 })

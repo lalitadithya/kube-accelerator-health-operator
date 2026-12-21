@@ -1,19 +1,24 @@
 // Package incidentservice is the IncidentServiceV1 gRPC API of the apiserver.
 //
-// Report accepts node and device faults with an agent. A CRITICAL or WARNING incident needs a recovery action. Else the
-// full batch is InvalidArgument. Then two paths take the batch at the same time.
+// The interceptors run first: authentication, authorization, validation, and the primary and secondary limits. Report
+// starts the history, runs processIncidents, and waits for the history. The history creates an IncidentReport for each
+// incident when it is on. processIncidents runs these steps:
 //
-// The incident path writes the Incident of each node, and gives the reply. An incident goes to the entry of its type.
-// The same entity, reason and agent is the same impact. The RESOLVED reports of a call apply first, then the others.
-// A new ladder resolves the impact and appends one. A refused Incident is FailedPrecondition. A failed write is
-// Unavailable.
+//  1. Local maps hold the call: the resolved map, by reason, and one map of the entry types, by field manager.
 //
-// A monitor that resolves a reason sends, in the same call, each fault of that reason that is still open on the node.
-// A node entry keeps no device: its impact resolves only when no incident of the call with its reason and agent is
-// open.
+//  2. A loop skips and logs INFO and dry runs (shouldSkip), and adds each other impact to a map.
 //
-// The safeguards drop each INFO and dry-run incident, and an open incident that no rule with a closed circuit breaker
-// can select. They never drop another RESOLVED incident.
+//  3. The live read gets the Incident, or an empty one in memory.
 //
-// With the history on, the report path gives each incident an IncidentReport. A failed report does not fail the reply.
+//  4. A loop resolves the impacts of the resolved map in each live entry. A RESOLVED of a device ends a node-entry
+//     impact only when no device entry has its fault open. Then the loop adds the impacts of the call by key, unless
+//     no rule selects the merged entry (shouldSkipEntry, which logs the drop).
+//
+//  5. The write checks refuse a deleted Incident, a RESOLVED for an open impact with tests, and more than 8 impacts.
+//
+//  6. With no change, the call writes nothing. Else the service creates the Incident when necessary, and applies
+//     each changed manager once.
+//
+// Each error replies Unavailable, also a lost race: the caller sends the call again. A rule that fails to evaluate at
+// the start stops the service.
 package incidentservice

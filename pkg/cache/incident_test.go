@@ -34,7 +34,8 @@ func fullIncident() *v1alpha1.Incident {
 			NodeMeta: &v1alpha1.NodeMeta{Name: "node-a", UID: "node-uid"},
 			Incidents: []v1alpha1.IncidentEntry{{Type: v1alpha1.IncidentTypeNodeFailed,
 				Selector: &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: "node-a"},
-				Impact:   []v1alpha1.Impact{{Reason: "GpuXidError", Agent: "gpu-monitor"}}}}},
+				Impact: []v1alpha1.Impact{{Reason: "system:serviceaccount:monitors:gpu-monitor/GpuXidError",
+					AutoResolveOnValidation: true}}}}},
 		Status: v1alpha1.IncidentStatus{
 			Conditions: []metav1.Condition{
 				{Type: v1alpha1.ConditionQuarantined, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonSucceeded},
@@ -56,23 +57,23 @@ var _ = Describe("The Incident transform", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(field(cached.(*v1alpha1.Incident))).To(Equal(field(incident)))
 		},
-		Entry("the identity, needed by quarantine, drainer, remediation, TTL and node conditions",
+		Entry("the identity, needed by quarantine, drainer, remediation, TTL, node conditions and incident",
 			func(i *v1alpha1.Incident) any { return []any{i.Name, i.UID, i.ResourceVersion} }),
-		Entry("the generation, needed by quarantine, drainer, remediation and TTL",
+		Entry("the generation, needed by quarantine, drainer, remediation, TTL and incident",
 			func(i *v1alpha1.Incident) any { return i.Generation }),
 		Entry("the creation time, needed by drainer, TTL and the stage metrics",
 			func(i *v1alpha1.Incident) any { return i.CreationTimestamp }),
-		Entry("the deletion time, needed by quarantine, drainer, remediation, TTL and node conditions",
+		Entry("the deletion time, needed by quarantine, drainer, remediation, TTL, node conditions and incident",
 			func(i *v1alpha1.Incident) any { return i.DeletionTimestamp }),
-		Entry("the trace context, needed by quarantine, drainer, remediation, TTL and node conditions",
+		Entry("the trace context, needed by quarantine, drainer, remediation, TTL, node conditions and incident",
 			func(i *v1alpha1.Incident) any { return i.Annotations[tracing.Annotation] }),
-		Entry("the pause of the response, needed by quarantine, drainer and remediation",
+		Entry("the pause of the response, needed by quarantine, drainer, remediation and incident",
 			func(i *v1alpha1.Incident) any { return i.Spec.ResponsePaused }),
-		Entry("the failures, needed by quarantine, drainer, remediation, TTL and node conditions",
+		Entry("the failures, needed by quarantine, drainer, remediation, TTL, node conditions and incident",
 			func(i *v1alpha1.Incident) any { return i.Spec.Incidents }),
 		Entry("the Node, needed by quarantine, drainer, remediation, TTL and node conditions",
 			func(i *v1alpha1.Incident) any { return i.Spec.NodeMeta }),
-		Entry("the conditions, needed by quarantine, drainer, remediation and TTL",
+		Entry("the conditions, needed by quarantine, drainer, remediation, TTL and incident",
 			func(i *v1alpha1.Incident) any { return i.Status.Conditions }),
 		Entry("the quarantine section, needed by quarantine", func(i *v1alpha1.Incident) any {
 			return i.Status.Quarantine

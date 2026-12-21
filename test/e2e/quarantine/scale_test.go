@@ -34,8 +34,8 @@ const (
 	// largeValue is the size of the annotation and of the environment variable of each pod, as in NVSentinel.
 	largeValue = 30000
 
-	// otherAgent reports the failure again to a node that the breaker keeps out of quarantine.
-	otherAgent = "e2e-force-override"
+	// laterGPU is a GPU of a node that the breaker keeps out of quarantine: a failure of it is a new impact.
+	laterGPU = "gpu-e2e-scale"
 )
 
 // scalePolicy is basicMatchPolicy with the breaker of the scale test of NVSentinel: scalePercentage in 10 minutes.
@@ -138,24 +138,25 @@ var _ = Describe("Quarantine circuit breaker at scale", Ordered, func() {
 	})
 
 	// NVSentinel: scale_test.go: TestScaleHealthEvents: Force override also blocked when circuit breaker TRIPPED
-	It("drops a new report of a blocked node while the breaker is TRIPPED, and keeps the node out of quarantine",
-		func(ctx SpecContext) {
-			Expect(f.RestartControllers(ctx, framework.APIServer)).To(Succeed())
+	It("writes a new report of a blocked node while the breaker is TRIPPED, and keeps the node out of quarantine "+
+		"after a restart of the quarantine", func(ctx SpecContext) {
+		Expect(f.RestartControllers(ctx, framework.Quarantine)).To(Succeed())
 
-			node := blocked[0]
-			f.Report(ctx, framework.NewIncident(node).WithAgent(otherAgent))
+		node := blocked[0]
+		f.Report(ctx, framework.NewGPUIncident(node, laterGPU))
 
-			incident, err := f.GetIncident(ctx, node)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(incident.Spec.Incidents).NotTo(ContainElement(HaveField("Impact",
-				ContainElement(HaveField("Agent", otherAgent)))))
+		incident, err := f.GetIncident(ctx, node)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(incident.Spec.Incidents).To(ContainElement(HaveField("Impact", ContainElement(HaveField("Entity",
+			v1alpha1.EntityOf(framework.DeviceSelector(framework.GPU, laterGPU)))))))
 
-			Consistently(ctx, func(g Gomega) {
-				expectNotQuarantined(ctx, g, node)
-			}).WithTimeout(framework.NeverTimeout).WithPolling(framework.Interval).Should(Succeed())
+		Consistently(ctx, func(g Gomega) {
+			expectNotQuarantined(ctx, g, node)
+		}).WithTimeout(framework.NeverTimeout).WithPolling(framework.Interval).Should(Succeed())
 
-			Expect(breakerState(ctx, configMap)).To(Equal(string(breaker.StateTripped)))
-		})
+		Expect(breakerState(ctx, configMap)).To(Equal(string(breaker.StateTripped)))
+		f.Report(ctx, framework.NewGPUIncident(node, laterGPU).Resolved())
+	})
 
 	// NVSentinel: scale_test.go: TestScaleHealthEvents: Reset circuit breaker and validate blocked nodes are not cordoned
 	It("quarantines the blocked nodes after a reset of the breaker", func(ctx SpecContext) {

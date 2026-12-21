@@ -23,7 +23,7 @@ const (
 
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Cluster,shortName=ir
-// +kubebuilder:printcolumn:name="Node",type=string,JSONPath=`.spec.impact.node`
+// +kubebuilder:printcolumn:name="Node",type=string,JSONPath=`.spec.node`
 // +kubebuilder:printcolumn:name="Agent",type=string,JSONPath=`.spec.agent`
 // +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.spec.reason`
 // +kubebuilder:printcolumn:name="Status",type=string,JSONPath=`.spec.status`
@@ -40,32 +40,41 @@ type IncidentReport struct {
 	Spec IncidentReportSpec `json:"spec,omitempty"`
 }
 
-// IncidentReportSpec is the incident, as the agent sent it: the Incident message of the incident gRPC API.
+// IncidentReportSpec is one incident of a call, as the agent sent it: the Incident message of the incident gRPC API.
 type IncidentReportSpec struct {
-	// Impact is the entity that the incident impacts.
-	// +required
-	Impact ReportImpact `json:"impact,omitempty"`
-
-	// Agent is the agent that reported the incident, such as a health check.
-	// +kubebuilder:validation:MinLength=1
+	// Node is the node of the call: from the token of a node-local client, or from the metadata of a privileged client.
 	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	// +required
+	Node string `json:"node,omitempty"`
+
+	// Agent is the agent that sent the call: the service account of its token.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
 	// +required
 	Agent string `json:"agent,omitempty"`
 
 	// Reason is the reason of the incident, in PascalCase, such as GpuDoubleBitEccError.
-	// +kubebuilder:validation:MaxLength=1024
-	// +optional
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:Pattern=`^[A-Z][A-Za-z0-9]*$`
+	// +required
 	Reason string `json:"reason,omitempty"`
 
 	// Status is CRITICAL for a failure, WARNING for a degradation, RESOLVED for their end, or INFO for an information.
 	// +required
 	Status ReportStatus `json:"status,omitempty"`
 
+	// Impacts are the entities that the incident impacts.
+	// +kubebuilder:validation:MaxItems=64
+	// +listType=atomic
+	// +optional
+	Impacts []ReportImpact `json:"impacts,omitempty"`
+
 	// DryRun is true for an incident that the agent sent as a dry run: dry_run of the incident gRPC API.
 	// +optional
 	DryRun bool `json:"dryRun,omitempty"`
 
-	// RecoveryLadder is the recovery steps that the agent suggests, the preferred step first.
+	// RecoveryLadder is the remediation steps that the agent suggests, the preferred step first.
 	// +kubebuilder:validation:MaxItems=16
 	// +listType=atomic
 	// +optional
@@ -76,10 +85,6 @@ type IncidentReportSpec struct {
 	// +optional
 	Measurements map[string]runtime.RawExtension `json:"measurements,omitempty"`
 
-	// StartTime is the start of the incident: start_timestamp_utc of the incident gRPC API.
-	// +optional
-	StartTime *metav1.Time `json:"startTime,omitempty"`
-
 	// ValidationTests are the names of the tests that confirm the recovery.
 	// +kubebuilder:validation:MaxItems=16
 	// +kubebuilder:validation:items:MinLength=1
@@ -89,15 +94,16 @@ type IncidentReportSpec struct {
 	ValidationTests []string `json:"validationTests,omitempty"`
 }
 
-// ReportImpact is the entity that an incident impacts: the Impact message of the incident gRPC API.
+// ReportImpact is one entity that an incident impacts: the Impact message of the incident gRPC API.
 type ReportImpact struct {
 	// Scope is the scope of the entity.
 	// +required
 	Scope ScopeType `json:"scope,omitempty"`
 
-	// ComponentKind is the kind of the entity, such as GPU or node.
+	// ComponentKind is the kind of the entity in lowercase letters, such as gpu, or node for the node.
 	// +kubebuilder:validation:MaxLength=64
-	// +optional
+	// +kubebuilder:validation:Pattern=`^[a-z]+$`
+	// +required
 	ComponentKind string `json:"componentKind,omitempty"`
 
 	// ID is the ID of the entity, such as the ID of a device.
@@ -114,12 +120,6 @@ type ReportImpact struct {
 	// +kubebuilder:validation:MaxLength=381
 	// +optional
 	Label string `json:"label,omitempty"`
-
-	// Node is the name of the node of the entity: for a device, the node that has the device.
-	// +kubebuilder:validation:MaxLength=253
-	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
-	// +optional
-	Node string `json:"node,omitempty"`
 }
 
 // +kubebuilder:object:root=true

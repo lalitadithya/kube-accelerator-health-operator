@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -23,12 +24,12 @@ const stringColumn = "string"
 // columns are the columns of the table; kubectl get -o wide also prints the columns of priority 1.
 var columns = []metav1.TableColumnDefinition{
 	{Name: "Name", Type: stringColumn, Format: "name", Description: swaggerMetadataDescriptions["name"]},
-	{Name: "Node", Type: stringColumn, Description: "The node of the impacted entity."},
-	{Name: "Agent", Type: stringColumn, Description: "The agent that reported the incident."},
+	{Name: "Node", Type: stringColumn, Description: "The node of the call."},
+	{Name: "Agent", Type: stringColumn, Description: "The agent that reported the incident: its service account."},
 	{Name: "Reason", Type: stringColumn, Description: "The reason of the incident."},
 	{Name: "Status", Type: stringColumn, Description: "The status of the incident: CRITICAL, WARNING or RESOLVED."},
 	{Name: "Age", Type: stringColumn, Description: swaggerMetadataDescriptions["creationTimestamp"]},
-	{Name: "Component", Type: stringColumn, Priority: 1, Description: "The kind and the identifier of the entity."},
+	{Name: "Component", Type: stringColumn, Priority: 1, Description: "The kind and the identifier of each entity."},
 	{Name: "Action", Type: stringColumn, Priority: 1, Description: "The recovery action that the agent prefers."},
 }
 
@@ -73,9 +74,14 @@ func (r *REST) row(report *v1alpha1.IncidentReport) metav1.TableRow {
 		action = spec.RecoveryLadder[0].Action
 	}
 
+	components := make([]string, 0, len(spec.Impacts))
+	for i := range spec.Impacts {
+		components = append(components, component(&spec.Impacts[i]))
+	}
+
 	return metav1.TableRow{
-		Cells: []any{report.Name, spec.Impact.Node, spec.Agent, spec.Reason, string(spec.Status),
-			r.age(report.CreationTimestamp), component(&spec.Impact), action},
+		Cells: []any{report.Name, spec.Node, spec.Agent, spec.Reason, string(spec.Status),
+			r.age(report.CreationTimestamp), strings.Join(components, ","), action},
 		Object: runtime.RawExtension{Object: report},
 	}
 }
@@ -90,7 +96,7 @@ func (r *REST) age(timestamp metav1.Time) string {
 	return duration.HumanDuration(r.clock.Since(timestamp.Time))
 }
 
-// component returns the kind and the identifier of the entity of impact, such as GPU/gpu-1a2b.
+// component returns the kind and the identifier of the entity of impact, such as gpu/gpu-1a2b.
 func component(impact *v1alpha1.ReportImpact) string {
 	id := cmp.Or(impact.ID, impact.Name, impact.Label)
 

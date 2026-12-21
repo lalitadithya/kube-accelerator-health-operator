@@ -110,8 +110,10 @@ var _ = Describe("A failure that arrives while a RemediationRequest runs", Order
 		Eventually(ctx, func(g Gomega) {
 			incident, err := f.GetIncident(ctx, node)
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(incident.Spec.Incidents).To(ConsistOf(And(HaveField("Type", v1alpha1.IncidentTypeNodeFailed),
+			g.Expect(incident.Spec.Incidents).To(ContainElement(And(HaveField("Type", v1alpha1.IncidentTypeNodeFailed),
 				HaveField("Impact", ConsistOf(openNodeImpact(framework.DefaultReason), openNodeImpact(laterReason))))))
+			g.Expect(incident.Spec.Incidents).To(HaveEach(Or(HaveField("Type", v1alpha1.IncidentTypeNodeFailed),
+				HaveField("Impact", BeEmpty()))), "the failure of the GPU whose first step reboots is a node failure")
 			g.Expect(incident.Status.Remediation).To(HaveField("ObservedGeneration", incident.Generation),
 				"the remediation plans the generation of the later failure")
 		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())

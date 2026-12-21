@@ -77,7 +77,7 @@ func expectReleased(ctx context.Context, node string, released *v1alpha1.Inciden
 // expectResolved checks that the incident service recorded the end of each failure of the Incident.
 func expectResolved(g Gomega, incident *v1alpha1.Incident) {
 	g.Expect(incident).NotTo(BeNil(), "no Incident")
-	g.Expect(incident.Spec.Incidents).NotTo(BeEmpty())
+	g.Expect(incident.Spec.Incidents).To(ContainElement(HaveField("Impact", Not(BeEmpty()))), "no failure")
 	g.Expect(v1alpha1.IncidentResolved(&incident.Spec)).To(BeTrue(), "the failures of the node %s are open",
 		incident.Name)
 }
@@ -119,8 +119,8 @@ var _ = Describe("A fatal failure of a GPU of a real node", Ordered, func() {
 	It("cordons and taints the node", func(ctx SpecContext) {
 		expectCordonedByRule(ctx, node)
 
-		Expect(getIncident(ctx, node).Spec.Incidents).To(ConsistOf(nodeFailure(node,
-			nodeImpact(framework.DefaultReason, false))))
+		Expect(getIncident(ctx, node).Spec.Incidents).To(onlyNodeFailure(node,
+			nodeImpact(framework.DefaultReason, false)))
 	})
 
 	// NVSentinel: smoke_test.go: TestFatalHealthEvent: Drain label is set and pods are not evicted, delete the pod to move the process forward

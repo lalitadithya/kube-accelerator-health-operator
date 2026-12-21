@@ -230,8 +230,8 @@ var _ = Describe("A node with two failed GPUs that someone uncordons", Ordered, 
 		Consistently(ctx, func(g Gomega) {
 			incident, err := f.GetIncident(ctx, node)
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(incident.Spec.Incidents).To(ConsistOf(nodeFailure(node,
-				nodeImpact(framework.DefaultReason, false))))
+			g.Expect(incident.Spec.Incidents).To(onlyNodeFailure(node,
+				nodeImpact(framework.DefaultReason, false)))
 			g.Expect(meta.IsStatusConditionTrue(incident.Status.Conditions, v1alpha1.ConditionQuarantined)).To(BeTrue())
 			g.Expect(v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionDrained)).To(
 				Equal(v1alpha1.ReasonInProgress))
@@ -253,8 +253,8 @@ var _ = Describe("A node with two failed GPUs that someone uncordons", Ordered, 
 
 				incident, err := f.GetIncident(ctx, node)
 				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(incident.Spec.Incidents).To(ConsistOf(nodeFailure(node,
-					nodeImpact(framework.DefaultReason, false))))
+				g.Expect(incident.Spec.Incidents).To(onlyNodeFailure(node,
+					nodeImpact(framework.DefaultReason, false)))
 				g.Expect(v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionQuarantined)).To(
 					Equal(v1alpha1.ReasonSucceeded))
 				g.Expect(v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionDrained)).To(
@@ -417,8 +417,8 @@ var _ = Describe("A node whose later failure ends while its first failure stays 
 		func(ctx SpecContext) {
 			f.Report(ctx, gpuFailure(node, gpu1, contactSupport).WithReason(xid80))
 
-			Expect(getIncident(ctx, node).Spec.Incidents).To(ConsistOf(nodeFailure(node,
-				nodeImpact(framework.DefaultReason, false), nodeImpact(xid80, false))))
+			Expect(getIncident(ctx, node).Spec.Incidents).To(onlyNodeFailure(node,
+				nodeImpact(framework.DefaultReason, false), nodeImpact(xid80, false)))
 
 			Expect(f.WaitForGone(ctx, &v1alpha1.RemediationRequest{
 				ObjectMeta: metav1.ObjectMeta{Name: rebootRequest}})).To(Succeed())
@@ -454,8 +454,8 @@ var _ = Describe("A node whose later failure ends while its first failure stays 
 			Eventually(ctx, func(g Gomega) {
 				incident, err := f.GetIncident(ctx, node)
 				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(incident.Spec.Incidents).To(ConsistOf(nodeFailure(node,
-					nodeImpact(framework.DefaultReason, false), nodeImpact(xid80, true))))
+				g.Expect(incident.Spec.Incidents).To(onlyNodeFailure(node,
+					nodeImpact(framework.DefaultReason, false), nodeImpact(xid80, true)))
 				g.Expect(incident.Status.Remediation).To(HaveField("ObservedGeneration", incident.Generation),
 					"the remediation plans the generation of the end of the failure of GPU 1")
 			}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())

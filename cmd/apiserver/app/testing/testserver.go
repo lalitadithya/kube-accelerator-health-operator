@@ -79,8 +79,9 @@ func AddServerUser(ctx context.Context, env *testenv.Environment, dir string) (s
 	for _, object := range []client.Object{
 		&rbacv1.ClusterRoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "apiserver-auth-delegator"},
-			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: clusterRoleKind, Name: "system:auth-delegator"},
-			Subjects:   subjects,
+			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: clusterRoleKind,
+				Name: "system:auth-delegator"},
+			Subjects: subjects,
 		},
 		&rbacv1.RoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "apiserver-auth-reader", Namespace: metav1.NamespaceSystem},
@@ -94,13 +95,6 @@ func AddServerUser(ctx context.Context, env *testenv.Environment, dir string) (s
 		&rbacv1.ClusterRoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: incidentServiceRole},
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: clusterRoleKind, Name: incidentServiceRole},
-			Subjects:   subjects,
-		},
-		&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: circuitBreakersRole, Namespace: metav1.NamespaceDefault},
-			Rules: circuitBreakersRules},
-		&rbacv1.RoleBinding{
-			ObjectMeta: metav1.ObjectMeta{Name: circuitBreakersRole, Namespace: metav1.NamespaceDefault},
-			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: circuitBreakersRole},
 			Subjects:   subjects,
 		},
 	} {
@@ -122,7 +116,7 @@ func AddServerUser(ctx context.Context, env *testenv.Environment, dir string) (s
 // incidentServiceRules are the rules of the ClusterRole of the incident service in the chart, in the CRD mode.
 var incidentServiceRules = []rbacv1.PolicyRule{
 	{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"incidents"},
-		Verbs: []string{verbGet, "create", "update"}},
+		Verbs: []string{verbGet, "create", "patch"}},
 	{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"incidentreports"},
 		Verbs: []string{"create"}},
 	{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"pipelinepolicies"},
@@ -132,14 +126,6 @@ var incidentServiceRules = []rbacv1.PolicyRule{
 
 // verbGet is the verb of the reads of one object.
 const verbGet = "get"
-
-// circuitBreakersRole is the Role of the apiserver in the namespace of the circuit breakers: the namespace default.
-const circuitBreakersRole = "apiserver-circuit-breakers"
-
-// circuitBreakersRules give the informer of the safeguards the ConfigMaps, as the Role of the chart does.
-var circuitBreakersRules = []rbacv1.PolicyRule{
-	{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{verbGet, "list", "watch"}},
-}
 
 // TestServer is an apiserver that runs in process.
 type TestServer struct {
@@ -186,7 +172,6 @@ type Options struct {
 func StartTestServer(ctx context.Context, kubeconfig, certDir string, testOptions Options,
 	customFlags ...string) (*TestServer, error) {
 	opts := options.NewServerRunOptions()
-	opts.CircuitBreakerNamespace = metav1.NamespaceDefault
 
 	fs := pflag.NewFlagSet("apiserver", pflag.ContinueOnError)
 	for _, f := range opts.Flags().FlagSets {
@@ -417,9 +402,8 @@ func (s *TestServer) WriterConfig(ctx context.Context, env *testenv.Environment,
 		return nil, err
 	}
 
-	report := &v1alpha1.IncidentReport{Spec: v1alpha1.IncidentReportSpec{
-		Impact: v1alpha1.ReportImpact{Scope: v1alpha1.ScopeNone}, Agent: "testing",
-		Status: v1alpha1.ReportStatusCritical}}
+	report := &v1alpha1.IncidentReport{Spec: v1alpha1.IncidentReportSpec{Node: "testing", Agent: "testing",
+		Reason: "Testing", Status: v1alpha1.ReportStatusCritical}}
 
 	if err := wait.PollUntilContextTimeout(ctx, pollInterval, pollTimeout, true, func(ctx context.Context) (bool,
 		error) {

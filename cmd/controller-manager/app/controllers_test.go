@@ -61,7 +61,7 @@ var _ = Describe("The controller-manager", func() {
 		r := startReplica("--leader-elect=false", "--test-namespace="+namespace.Name)
 
 		for _, name := range []string{"quarantine", "drainer", "remediation", "validation", "newnode", "gang",
-			"incident-ttl", "node-conditions"} {
+			"incident-ttl", "node-conditions", "incident-controller"} {
 			Eventually(r.metric).WithArguments(workerMetric, `controller="`+name+`"`).Should(Equal(1.0), name)
 		}
 

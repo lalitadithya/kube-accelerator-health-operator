@@ -85,7 +85,7 @@ spec:
                       properties:
                         kind:
                           description: 'Kind is the kind of the entity: a device kind
-                            such as GPU, Node, or NodeGroup.'
+                            in lowercase letters such as gpu, Node, or NodeGroup.'
                           maxLength: 64
                           type: string
                         match:
@@ -106,7 +106,7 @@ spec:
                       properties:
                         kind:
                           description: 'Kind is the kind of the entity: a device kind
-                            such as GPU, Node, or NodeGroup.'
+                            in lowercase letters such as gpu, Node, or NodeGroup.'
                           maxLength: 64
                           type: string
                         match:

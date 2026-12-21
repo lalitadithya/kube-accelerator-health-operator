@@ -2,6 +2,7 @@ package v1alpha1
 
 import (
 	"slices"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -49,6 +50,44 @@ func IncidentResolved(spec *IncidentSpec) bool {
 // EntryOpen reports whether a fault of entry is open: an impact of the entry is not resolved.
 func EntryOpen(entry *IncidentEntry) bool {
 	return slices.ContainsFunc(entry.Impact, func(impact Impact) bool { return !impact.Resolved })
+}
+
+// EntityOf returns the entity of an impact for the selector of a device: its kind and its match, as kind/match.
+func EntityOf(selector EntitySelector) string {
+	return selector.Kind + "/" + selector.Match
+}
+
+// SelectorOf returns the selector of the entity of an impact, and false for an entity that is empty or not kind/match.
+func SelectorOf(entity string) (EntitySelector, bool) {
+	kind, match, found := strings.Cut(entity, "/")
+	if !found || kind == "" || match == "" {
+		return EntitySelector{}, false
+	}
+
+	return EntitySelector{Kind: kind, Match: match}, true
+}
+
+// ImpactEntity returns the entity of an impact of entry: the device of its entity, else the selector of the entry.
+func ImpactEntity(entry *IncidentEntry, impact *Impact) (EntitySelector, bool) {
+	if selector, ok := SelectorOf(impact.Entity); ok {
+		return selector, true
+	}
+
+	if entry.Selector != nil {
+		return *entry.Selector, true
+	}
+
+	return EntitySelector{}, false
+}
+
+// SplitReason returns the agent and the name of the reason of an impact, split at the first slash, or false.
+func SplitReason(reason string) (agent, name string, ok bool) {
+	agent, name, found := strings.Cut(reason, "/")
+	if !found || agent == "" || name == "" {
+		return "", "", false
+	}
+
+	return agent, name, true
 }
 
 // NodeName returns the name of the Node of spec, from its nodeMeta, or empty when spec has no nodeMeta.

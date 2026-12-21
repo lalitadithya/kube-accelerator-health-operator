@@ -26,7 +26,10 @@ const (
 // IncidentServiceV1Client is the client API for IncidentServiceV1 service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
+//
+// IncidentServiceV1 is the incident gRPC API: the agents on the nodes report the health of their entities.
 type IncidentServiceV1Client interface {
+	// Report sends the incidents of one call. The API takes all of them, or it refuses the call with an error.
 	Report(ctx context.Context, in *Incidents, opts ...grpc.CallOption) (*emptypb.Empty, error)
 }
 
@@ -51,7 +54,10 @@ func (c *incidentServiceV1Client) Report(ctx context.Context, in *Incidents, opt
 // IncidentServiceV1Server is the server API for IncidentServiceV1 service.
 // All implementations must embed UnimplementedIncidentServiceV1Server
 // for forward compatibility.
+//
+// IncidentServiceV1 is the incident gRPC API: the agents on the nodes report the health of their entities.
 type IncidentServiceV1Server interface {
+	// Report sends the incidents of one call. The API takes all of them, or it refuses the call with an error.
 	Report(context.Context, *Incidents) (*emptypb.Empty, error)
 	mustEmbedUnimplementedIncidentServiceV1Server()
 }

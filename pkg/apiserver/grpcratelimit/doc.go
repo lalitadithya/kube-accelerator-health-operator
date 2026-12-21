@@ -2,9 +2,9 @@
 // bucket of golang.org/x/time/rate for each key. A request over a limit gets ResourceExhausted, takes no token, and
 // does not reach the handler.
 //
-// The primary limits count the requests of each node, to stop a client that floods the apiserver. A request of a
-// privileged caller counts for each node of its batch. Thus a monitor of many nodes does not use the requests of one
-// node. A batch with only INFO incidents has a tier of its own.
+// The primary limits count the requests of each node, to stop a client that floods the apiserver. A request counts
+// for the node of its call, which the authorization puts in the caller. Thus a monitor of many nodes does not use the
+// requests of one node. A call with only INFO incidents has a tier of its own.
 //
 // The secondary limits count the state changes of each impact, because each change is a write of the Incident. Only
 // the handler knows whether a write changes a state. Thus the interceptor reserves a token for each impact, and the

@@ -7,10 +7,10 @@
 // and the Incident goes. The stage is level triggered: it puts back a part of the quarantine that someone else
 // removes, where NVSentinel cancels the quarantine.
 //
-// The safeguards of the apiserver drop a failure that no rule selects, or whose policies all have a TRIPPED breaker.
-// Then the node gets no Incident, but the failure gets its IncidentReport, which the specs read. The specs write the
-// state of a breaker to its ConfigMap before they restart the quarantine controller and the apiserver. A reset writes
-// CLOSED and restarts the quarantine controller.
+// The apiserver drops a failure that no rule selects. Then the node gets no Incident, but the failure gets its
+// IncidentReport, which the specs read. Only the quarantine stage reads the circuit breakers. The specs write the state
+// of a breaker to its ConfigMap before they restart the quarantine controller. A reset writes CLOSED and restarts the
+// quarantine controller.
 //
 // The scale spec loads the API server and the informers with pods of large metadata on each KWOK node. It reports
 // failures on more nodes than the limit of the breaker, and checks that the breaker trips at the limit.

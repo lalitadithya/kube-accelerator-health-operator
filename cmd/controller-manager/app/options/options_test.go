@@ -85,7 +85,9 @@ var _ = Describe("The options of the controller-manager", func() {
 		Expect(cfg.Lifecycle.Client).To(Equal(config.ClientConfiguration{QPS: 700, Burst: 1400}))
 		Expect(cfg.TTL.Client).To(Equal(config.ClientConfiguration{QPS: 200, Burst: 400}))
 		Expect(cfg.NodeConditions.Client).To(Equal(config.ClientConfiguration{QPS: 200, Burst: 400}))
+		Expect(cfg.Incident.Client).To(Equal(config.ClientConfiguration{QPS: 200, Burst: 400}))
 		Expect(cfg.Drainer.ConcurrentReconciles).To(Equal(1))
+		Expect(cfg.Incident.ConcurrentReconciles).To(Equal(1))
 		Expect(cfg.TTL.IncidentTTL).To(Equal(14 * 24 * time.Hour))
 
 		Expect(parse(append(outsidePod, "--leader-elect-resource-name=other")...).LeaderElection.ResourceName).
@@ -100,9 +102,13 @@ var _ = Describe("The options of the controller-manager", func() {
 		},
 		Entry("one controller", "ttl", TTL),
 		Entry("two controllers", "nodeconditions,quarantine", Quarantine, NodeConditions),
-		Entry("each controller but one", "*,-ttl", Quarantine, Drainer, Remediation, Lifecycle, NodeConditions),
+		Entry("each controller but one", "*,-ttl", Quarantine, Drainer, Remediation, Lifecycle, NodeConditions,
+			Incident),
 		Entry("a name before its removal", "ttl,-ttl,*", Quarantine, Drainer, Remediation, Lifecycle, TTL,
-			NodeConditions),
+			NodeConditions, Incident),
+		Entry("each controller but the incident controller", "*,-incident", Quarantine, Drainer, Remediation,
+			Lifecycle, TTL, NodeConditions),
+		Entry("the incident controller only", "incident", Incident),
 	)
 
 	DescribeTable("refuse --controllers with an unknown controller, or with no controller",
@@ -131,6 +137,7 @@ var _ = Describe("The options of the controller-manager", func() {
 			Lifecycle:      {"test-namespace"},
 			TTL:            {"ttl-concurrent-reconciles", "incident-ttl"},
 			NodeConditions: {"nodeconditions-concurrent-reconciles"},
+			Incident:       {"incident-concurrent-reconciles"},
 		}
 
 		for _, name := range ControllerNames {
@@ -141,6 +148,23 @@ var _ = Describe("The options of the controller-manager", func() {
 			}
 		}
 	})
+
+	It("run the incident controller last, after the controllers whose results it reads", func() {
+		Expect(ControllerNames).To(HaveExactElements(Quarantine, Drainer, Remediation, Lifecycle, TTL,
+			NodeConditions, Incident))
+		Expect(Incident).To(Equal("incident"))
+	})
+
+	It("give the incident controller 200 QPS, a burst of 400 and one pass by default, and apply its flags",
+		func() {
+			Expect(applied(parse(outsidePod...)).Incident).To(Equal(config.IncidentControllerConfiguration{
+				Client: config.ClientConfiguration{QPS: 200, Burst: 400}, ConcurrentReconciles: 1}))
+
+			o := parse(chartFlags("--incident-qps=50", "--incident-burst=60", "--incident-concurrent-reconciles=3")...)
+			Expect(o.Validate()).To(BeEmpty())
+			Expect(applied(o).Incident).To(Equal(config.IncidentControllerConfiguration{
+				Client: config.ClientConfiguration{QPS: 50, Burst: 60}, ConcurrentReconciles: 3}))
+		})
 
 	It("apply the flags of each controller to its configuration", func() {
 		cfg := applied(parse(chartFlags("--quarantine-qps=50", "--quarantine-burst=60", "--ttl-concurrent-reconciles=4",
@@ -162,6 +186,9 @@ var _ = Describe("The options of the controller-manager", func() {
 		Entry("no burst", "--lifecycle-burst=0", "--lifecycle-burst must be positive, got 0"),
 		Entry("no pass", "--remediation-concurrent-reconciles=0",
 			"--remediation-concurrent-reconciles must be at least 1, got 0"),
+		Entry("no QPS of the incident controller", "--incident-qps=0", "--incident-qps must be positive, got 0"),
+		Entry("no pass of the incident controller", "--incident-concurrent-reconciles=0",
+			"--incident-concurrent-reconciles must be at least 1, got 0"),
 		Entry("a short TTL", "--incident-ttl=59s", "--incident-ttl must be at least 1m0s, got 59s"),
 		Entry("no cool-down", "--remediation-cool-down=0s", "--remediation-cool-down must be positive, got 0s"),
 		Entry("a test namespace that is not a name", "--test-namespace=Not_A_Namespace",

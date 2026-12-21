@@ -1,7 +1,6 @@
 package nodeconditions
 
 import (
-	"cmp"
 	"context"
 	"slices"
 	"strconv"
@@ -72,7 +71,7 @@ func (r *Reconciler) decide(ctx context.Context, incident *v1alpha1.Incident) (d
 	return decision{node: node.Name, wanted: wanted}, nil
 }
 
-// wantedConditions returns the condition of each type of failure in entries, with the times of onNode or now.
+// wantedConditions returns the condition of each failure with impacts in entries, with the times of onNode or now.
 // NVSentinel: platform-connectors/pkg/connectors/kubernetes/process_node_events.go: K8sConnector.processNodeCondition
 func wantedConditions(entries []v1alpha1.IncidentEntry, onNode []corev1.NodeCondition,
 	now metav1.Time) []corev1.NodeCondition {
@@ -80,7 +79,7 @@ func wantedConditions(entries []v1alpha1.IncidentEntry, onNode []corev1.NodeCond
 
 	for _, conditionType := range conditionTypes {
 		i := slices.IndexFunc(entries, func(entry v1alpha1.IncidentEntry) bool { return entry.Type == conditionType })
-		if i < 0 {
+		if i < 0 || len(entries[i].Impact) == 0 {
 			continue
 		}
 
@@ -124,14 +123,16 @@ func reasonOf(status corev1.ConditionStatus) string {
 	return ReasonFailureResolved
 }
 
-// message returns the message of the condition of entry from its open impacts, such as "GPU gpu-0: XID79", or Resolved.
+// message returns the message of the condition of entry from its open impacts, such as "gpu gpu-0: XID79", or Resolved.
 // NVSentinel: platform-connectors/pkg/connectors/kubernetes/process_node_events.go: K8sConnector.constructHealthEventMessage
 func message(entry *v1alpha1.IncidentEntry) string {
 	var parts []string
 
-	for _, impact := range entry.Impact {
-		entity := cmp.Or(impact.Entity, entry.Selector)
-		if impact.Resolved || entity == nil {
+	for i := range entry.Impact {
+		impact := &entry.Impact[i]
+
+		entity, ok := v1alpha1.ImpactEntity(entry, impact)
+		if impact.Resolved || !ok {
 			continue
 		}
 
@@ -143,8 +144,8 @@ func message(entry *v1alpha1.IncidentEntry) string {
 			b.WriteString(" " + entity.Match)
 		}
 
-		if impact.Reason != "" {
-			b.WriteString(": " + impact.Reason)
+		if _, reason, ok := v1alpha1.SplitReason(impact.Reason); ok {
+			b.WriteString(": " + reason)
 		}
 
 		if len(impact.RecoveryLadder) > 0 && impact.RecoveryLadder[0].Action != "" {

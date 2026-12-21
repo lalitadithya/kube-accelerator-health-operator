@@ -38,6 +38,12 @@ const (
 	reasonNodeClaimAbsent = "node_claim_absent"
 	// reasonNodeMismatch is a node-local caller that reports for another node.
 	reasonNodeMismatch = "node_mismatch"
+	// reasonNodeMissing is a privileged caller that sends no node in the metadata key of the node.
+	reasonNodeMissing = "node_missing"
+	// reasonNodeInvalid is a metadata key of the node that holds no node name, or more than one value.
+	reasonNodeInvalid = "node_invalid"
+	// reasonAgentTooLong is a username that is longer than a field manager, so it cannot be an agent.
+	reasonAgentTooLong = "agent_too_long"
 	// crossNodePrefix marks the reason of a privileged caller, which may report for each node.
 	crossNodePrefix = "cross_node_"
 )
@@ -105,7 +111,8 @@ func RegisterMetrics() {
 		for _, reason := range []string{reasonMissing, reasonMalformed, reasonInvalid, reasonAudienceMismatch,
 			reasonReviewAmbiguous, reasonValidatorTimeout, reasonValidatorUnavailable, reasonValidatorError,
 			reasonUnboundToken, crossNodePrefix + reasonUnboundToken, reasonNodeClaimAbsent,
-			crossNodePrefix + reasonNodeClaimAbsent, reasonNodeMismatch} {
+			crossNodePrefix + reasonNodeClaimAbsent, reasonNodeMismatch, reasonNodeMissing, reasonNodeInvalid,
+			reasonAgentTooLong} {
 			authRefusals.WithLabelValues(reason)
 		}
 

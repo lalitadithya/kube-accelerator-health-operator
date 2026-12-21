@@ -14,23 +14,19 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// plan recommends the QuarantinePlan of spec: Quarantine for the selected entry, else Unquarantine for all entries.
+// plan recommends the QuarantinePlan of spec: Quarantine for the selected entry, else Unquarantine for the failures.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.planPass
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.evaluateSessionActions
 func (r *Reconciler) plan(ctx context.Context, name string,
 	spec *v1alpha1.IncidentSpec) (plan *v1alpha1.QuarantinePlan, enabled bool, err error) {
 	plan = &v1alpha1.QuarantinePlan{Operation: v1alpha1.QuarantineOperationUnquarantine}
-	failures := make([]*v1alpha1.IncidentEntry, 0, len(spec.Incidents))
 
-	if selected := stage.SelectedEntry(spec); selected != nil {
+	selected := stage.SelectedEntry(spec)
+	if selected != nil {
 		plan.Operation, plan.Type = v1alpha1.QuarantineOperationQuarantine, selected.Type
-		failures = append(failures, selected)
-	} else {
-		for i := range spec.Incidents {
-			failures = append(failures, &spec.Incidents[i])
-		}
 	}
 
+	failures := planFailures(spec, selected)
 	if len(failures) == 0 {
 		klog.FromContext(ctx).V(2).Info("No failure gives a rule for the quarantine", "node", name)
 
@@ -66,6 +62,23 @@ func (r *Reconciler) plan(ctx context.Context, name string,
 		plan.Operation, "cordon", plan.Cordon != nil, "taints", plan.Taints, "labels", plan.Labels)
 
 	return plan, true, nil
+}
+
+// planFailures returns the failures whose rules give a plan: the selected entry, or with none each entry with impacts.
+func planFailures(spec *v1alpha1.IncidentSpec, selected *v1alpha1.IncidentEntry) []*v1alpha1.IncidentEntry {
+	if selected != nil {
+		return []*v1alpha1.IncidentEntry{selected}
+	}
+
+	var failures []*v1alpha1.IncidentEntry
+
+	for i := range spec.Incidents {
+		if len(spec.Incidents[i].Impact) > 0 {
+			failures = append(failures, &spec.Incidents[i])
+		}
+	}
+
+	return failures
 }
 
 // withSection adds to plan the cordon, the taint and the label of section that plan does not have.

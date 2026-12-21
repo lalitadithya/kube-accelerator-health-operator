@@ -49,44 +49,33 @@ spec:
                   properties:
                     impact:
                       description: Impact are the faults of the failure, one for each
-                        entity and reason; the list only grows, in its order.
+                        entity and reason; the list only grows.
                       items:
                         description: 'Impact is one fault of a failure: one entity,
-                          one reason, the recovery that the agent suggests, and its
-                          end.'
+                          one reason of one agent, the recovery that the agent suggests,
+                          its end.'
                         properties:
-                          agent:
-                            description: Agent is the reporter that owns the impact;
-                              it is immutable once set.
-                            maxLength: 253
-                            type: string
+                          autoResolveOnValidation:
+                            description: AutoResolveOnValidation is true for a fault
+                              with validation tests, which the passed validation resolves.
+                            type: boolean
                           entity:
-                            description: Entity selects the faulty device of a device
-                              failure, and is empty for a node or a node-group failure.
-                            properties:
-                              kind:
-                                description: 'Kind is the kind of the entity: a device
-                                  kind such as GPU, Node, or NodeGroup.'
-                                maxLength: 64
-                                type: string
-                              match:
-                                description: 'Match identifies the entity: the ID
-                                  of a device, the name of a node, or the label of
-                                  a node group.'
-                                maxLength: 381
-                                type: string
-                            required:
-                            - kind
-                            type: object
+                            description: Entity is the faulty device of a device failure
+                              as kind/match, such as gpu/GPU-0, or empty for another
+                              failure.
+                            maxLength: 446
+                            pattern: ^([a-z]+/.+)?$
+                            type: string
                           reason:
-                            description: Reason is the reason of the fault, in PascalCase,
-                              such as ThermalLimitReached; it is immutable once set.
-                            maxLength: 1024
+                            description: 'Reason is the agent and the reason of the
+                              fault as agent/Reason: the service account and a PascalCase
+                              reason.'
+                            maxLength: 161
+                            pattern: ^[^/]{1,128}/[A-Z][A-Za-z0-9]{0,31}$
                             type: string
                           recoveryLadder:
                             description: RecoveryLadder is the recovery steps that
-                              the agent suggests, the preferred step first; it is
-                              immutable once set.
+                              the agent suggests now, the preferred step first.
                             items:
                               description: RecoveryStep is one step of a recovery
                                 ladder.
@@ -103,7 +92,6 @@ spec:
                                   - DEVICE
                                   - NODE
                                   - NODE_GROUP
-                                  - NONE
                                   type: string
                               type: object
                             maxItems: 16
@@ -111,14 +99,31 @@ spec:
                             x-kubernetes-list-type: atomic
                           resolved:
                             description: Resolved is true after the end of the fault,
-                              and false again when the fault opens again.
+                              and false again when the fault opens again; an apply
+                              always sets it.
                             type: boolean
+                          validationTests:
+                            description: ValidationTests are the names of the ValidationTests
+                              that the agent asks for, which the remediation also
+                              runs.
+                            items:
+                              maxLength: 253
+                              minLength: 1
+                              type: string
+                            maxItems: 16
+                            type: array
+                            x-kubernetes-list-type: atomic
                         required:
-                        - agent
+                        - entity
+                        - reason
+                        - resolved
                         type: object
                       maxItems: 8
                       type: array
-                      x-kubernetes-list-type: atomic
+                      x-kubernetes-list-map-keys:
+                      - entity
+                      - reason
+                      x-kubernetes-list-type: map
                     selector:
                       description: Selector selects the node or the node group of
                         a node or a node-group failure, and is empty for a device
@@ -126,7 +131,7 @@ spec:
                       properties:
                         kind:
                           description: 'Kind is the kind of the entity: a device kind
-                            such as GPU, Node, or NodeGroup.'
+                            in lowercase letters such as gpu, Node, or NodeGroup.'
                           maxLength: 64
                           type: string
                         match:
@@ -259,7 +264,7 @@ spec:
                           properties:
                             kind:
                               description: 'Kind is the kind of the entity: a device
-                                kind such as GPU, Node, or NodeGroup.'
+                                kind in lowercase letters such as gpu, Node, or NodeGroup.'
                               maxLength: 64
                               type: string
                             match:
@@ -504,7 +509,8 @@ spec:
                               properties:
                                 kind:
                                   description: 'Kind is the kind of the entity: a
-                                    device kind such as GPU, Node, or NodeGroup.'
+                                    device kind in lowercase letters such as gpu,
+                                    Node, or NodeGroup.'
                                   maxLength: 64
                                   type: string
                                 match:
@@ -536,10 +542,18 @@ spec:
                                     - DEVICE
                                     - NODE
                                     - NODE_GROUP
-                                    - NONE
                                     type: string
                                 type: object
                               maxItems: 16
+                              type: array
+                              x-kubernetes-list-type: atomic
+                            tests:
+                              description: Tests are the validation tests of the impacts
+                                of the entity, each once, which run with the tests
+                                of the rule.
+                              items:
+                                type: string
+                              maxItems: 128
                               type: array
                               x-kubernetes-list-type: atomic
                           required:

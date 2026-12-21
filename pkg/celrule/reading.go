@@ -71,7 +71,7 @@ func (ir *IncidentRule) EvaluateType(entry *v1alpha1.IncidentEntry) (bool, error
 		return false, &EvaluationError{err: fmt.Errorf("failed to compile expression: %w", err)}
 	}
 
-	failure, err := RoundTrip(&v1alpha1.IncidentEntry{Type: entry.Type, Selector: entry.Selector})
+	failure, err := RoundTrip(ruleView(&v1alpha1.IncidentEntry{Type: entry.Type, Selector: entry.Selector}))
 	if err != nil {
 		return false, &EvaluationError{err: fmt.Errorf("error roundtripping incident: %w", err)}
 	}
@@ -235,7 +235,7 @@ func (s scope) constantField(e ast.Expr) bool {
 
 	switch s[root] {
 	case boundImpact:
-		return slices.Contains([]string{"entity", "reason", "agent", "recoveryLadder"}, path[0])
+		return slices.Contains([]string{"entity", "reason", "agent"}, path[0])
 	case unbound:
 		return root == IncidentVar && (path[0] == "type" || path[0] == "selector")
 	}

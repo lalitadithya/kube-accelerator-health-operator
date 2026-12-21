@@ -248,7 +248,7 @@ var _ = Describe("The pod policies of a drain", func() {
 			}})
 
 			evaluator := &NodeDrainEvaluator{reader: reader, clientset: env.Clientset, kinds: gpuKinds()}
-			gpus := []v1alpha1.EntitySelector{{Kind: "GPU", Match: "GPU-0"}}
+			gpus := []v1alpha1.EntitySelector{{Kind: "gpu", Match: "GPU-0"}}
 
 			result, err := evaluator.EvaluateRecordedDrain(ctx, nodeName, mixedPolicies(), gpus)
 			Expect(err).NotTo(HaveOccurred())

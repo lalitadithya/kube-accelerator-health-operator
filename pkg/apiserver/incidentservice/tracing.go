@@ -31,23 +31,12 @@ func WithTracerProvider(provider trace.TracerProvider) Option {
 	}
 }
 
-// writeChange describes the change of a write in the attributes of its span.
-type writeChange struct {
-	// created tells that the write creates the Incident.
-	created bool
-	// kept, dropped and impacts count the kept and the dropped incidents, and the changed impacts.
-	kept, dropped, impacts int
-}
-
-// traced runs write, the create or the update of incident, in the span of the write, with the span in the annotation.
-func (s *IncidentService) traced(ctx context.Context, incident *v1alpha1.Incident, change writeChange,
+// traced runs write, the applies of a call, in the span of the write, which tells whether the call created it.
+func (s *IncidentService) traced(ctx context.Context, incident *v1alpha1.Incident, created bool,
 	write func(context.Context) error) error {
 	options := []trace.SpanStartOption{trace.WithAttributes(
 		attribute.String("k8s.node.name", v1alpha1.NodeName(&incident.Spec)),
-		attribute.Bool("incident.created", change.created),
-		attribute.Int("incident.kept", change.kept),
-		attribute.Int("incident.dropped", change.dropped),
-		attribute.Int("incident.changed_impacts", change.impacts))}
+		attribute.Bool("incident.created", created))}
 
 	if before := tracing.SpanContextOf(incident); before.IsValid() {
 		options = append(options, trace.WithLinks(trace.Link{SpanContext: before}))

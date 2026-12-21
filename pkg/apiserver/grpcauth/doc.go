@@ -4,14 +4,14 @@
 // apiserver, and must give that audience back. Thus the token of the kube-apiserver that each pod has, or a token for
 // another service, does not work.
 //
-// The pipeline can cordon, drain and reboot the node of an incident, so the authorization checks that node against the
-// caller. Each caller must send the token of a scheduled pod, which names the node of the pod. A privileged caller in
-// the allowlist may report for each node, and each other caller only for the node of its token.
+// Each caller must send the token of a scheduled pod, which names the node of the pod. A node-local caller reports
+// for that node. A privileged caller in the allowlist must name the node in the metadata key accelerator-health-node.
+// The authorization puts the node in the caller of the context. The username of the caller is the agent, which is a
+// field manager, so it has at most 128 characters.
 //
-// The checks fail closed, and the log never has the token. A cache keeps each accepted verdict for 2 minutes, so the
-// token of a deleted pod works for that time. A TokenReview tries again for up to 8 seconds after an error that can go
-// away. Then the reply is Unavailable with the reason AUTH_BACKEND_UNAVAILABLE, which marks an outage of the
-// authentication.
+// The checks fail closed, and the log never has the token. A cache keeps each accepted verdict for 2 minutes. A
+// TokenReview tries again for up to 8 seconds after an error that can go away. Then the reply is Unavailable with the
+// reason AUTH_BACKEND_UNAVAILABLE, which marks an outage of the authentication.
 //
 // The metrics count the refusals by reason, because a gRPC code mixes reasons.
 package grpcauth

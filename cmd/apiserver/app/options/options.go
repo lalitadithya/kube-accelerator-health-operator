@@ -81,13 +81,12 @@ type ServerRunOptions struct {
 	// HistoryEnabled makes the incident service create an IncidentReport for each incident.
 	HistoryEnabled bool
 
-	// CircuitBreakerNamespace is the namespace of the ConfigMaps of the circuit breakers.
-	CircuitBreakerNamespace string
-
 	// TokenAudience is the audience of the tokens of the callers of the incident gRPC API.
 	TokenAudience string
 	// PrivilegedServiceAccounts are the service accounts, as <namespace>:<name>, that can report for each node.
 	PrivilegedServiceAccounts []string
+	// IncidentControllerServiceAccount is the service account, as <namespace>:<name>, of the incident controller.
+	IncidentControllerServiceAccount string
 	// TokenCacheSize is the number of TokenReview results that the apiserver keeps.
 	TokenCacheSize int
 	// TokenReviewQPS is the QPS of the client of the TokenReviews.
@@ -172,9 +171,6 @@ func (s *ServerRunOptions) Flags() (fss cliflag.NamedFlagSets) {
 	s.addLimitFlags(fss.FlagSet("grpc rate limits"))
 	s.addKubeFlags(fss.FlagSet("kubernetes"))
 	s.addHistoryFlags(fss.FlagSet("history"))
-	fss.FlagSet("safeguards").StringVar(&s.CircuitBreakerNamespace, "circuit-breaker-namespace",
-		s.CircuitBreakerNamespace,
-		"Set the namespace of the breaker ConfigMaps; in a pod, the default is the namespace of the pod.")
 	fss.FlagSet("tracing").StringVar(&s.TracingConfigFile, "tracing-config-file", s.TracingConfigFile,
 		"Set the file of the tracing configuration: a TracingConfiguration of apiserver.config.k8s.io/v1.")
 
@@ -187,6 +183,9 @@ func (s *ServerRunOptions) addAuthFlags(fs *pflag.FlagSet) {
 		"Set the audience of the tokens of the callers of the incident gRPC API.")
 	fs.StringSliceVar(&s.PrivilegedServiceAccounts, "grpc-privileged-service-accounts", s.PrivilegedServiceAccounts,
 		"Set the service accounts, as <namespace>:<name>, that can report incidents for each node.")
+	fs.StringVar(&s.IncidentControllerServiceAccount, "incident-controller-service-account",
+		s.IncidentControllerServiceAccount, "Set the service account, as <namespace>:<name>, of the incident "+
+			"controller, the one other writer of the spec of an Incident in the MongoDB mode.")
 	fs.IntVar(&s.TokenCacheSize, "grpc-token-cache-size", s.TokenCacheSize,
 		"Set the number of TokenReview results that the apiserver keeps.")
 	fs.Float32Var(&s.TokenReviewQPS, "grpc-token-review-qps", s.TokenReviewQPS,

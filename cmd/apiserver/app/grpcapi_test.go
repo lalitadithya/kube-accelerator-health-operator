@@ -51,8 +51,8 @@ func servedCertificate(ctx context.Context, address string, ca []byte) *x509.Cer
 	return certificate
 }
 
-// podToken returns the token of a new pod on node, as the kubelet gets it, for a service account with no privilege.
-func podToken(ctx context.Context, node *corev1.Node) bearer {
+// podToken returns the token of a new pod on node for a new service account with no privilege, and its username.
+func podToken(ctx context.Context, node *corev1.Node) (bearer, string) {
 	GinkgoHelper()
 
 	name := "health-check-" + utilrand.String(6)
@@ -63,7 +63,9 @@ func podToken(ctx context.Context, node *corev1.Node) bearer {
 
 	for _, object := range []client.Object{account, pod} {
 		Expect(env.Client.Create(ctx, object)).To(Succeed())
-		DeferCleanup(func(ctx SpecContext) { Expect(client.IgnoreNotFound(env.Client.Delete(ctx, object))).To(Succeed()) })
+		DeferCleanup(func(ctx SpecContext) {
+			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, object))).To(Succeed())
+		})
 	}
 
 	request, err := env.Clientset.CoreV1().ServiceAccounts(metav1.NamespaceDefault).CreateToken(ctx, name,
@@ -73,7 +75,7 @@ func podToken(ctx context.Context, node *corev1.Node) bearer {
 				UID: pod.UID}}}, metav1.CreateOptions{})
 	Expect(err).NotTo(HaveOccurred())
 
-	return bearer(request.Status.Token)
+	return bearer(request.Status.Token), "system:serviceaccount:" + account.Namespace + ":" + account.Name
 }
 
 // haveCode succeeds for a gRPC error with the code.
@@ -88,7 +90,7 @@ func expectNoIncident(ctx context.Context, node string) {
 	Expect(apierrors.IsNotFound(env.Client.Get(ctx, client.ObjectKey{Name: node}, &v1alpha1.Incident{}))).To(BeTrue())
 }
 
-// incidentReasons returns the reasons of the open impacts of the Incident of the node in the API server of envtest.
+// incidentReasons returns the reasons <agent>/<Reason> of the open impacts of the Incident of the node in envtest.
 func incidentReasons(ctx context.Context, node string) []string {
 	GinkgoHelper()
 
@@ -135,88 +137,93 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 		"with Unauthenticated", func(ctx SpecContext) {
 		node := newNode(ctx)
 
-		Expect(full.reportAs(ctx, "", nodeFailure(node.Name))).To(haveCode(codes.Unauthenticated))
-		Expect(full.reportAs(ctx, "not-a-token", nodeFailure(node.Name))).To(haveCode(codes.Unauthenticated))
-		Expect(full.reportAs(ctx, accountToken(ctx, reporterAccount, "another-service"), nodeFailure(node.Name))).
+		Expect(full.reportAs(ctx, "", node.Name, nodeFailure(node.Name))).To(haveCode(codes.Unauthenticated))
+		Expect(full.reportAs(ctx, "not-a-token", node.Name, nodeFailure(node.Name))).
 			To(haveCode(codes.Unauthenticated))
+		Expect(full.reportAs(ctx, accountToken(ctx, reporterAccount, "another-service"), node.Name,
+			nodeFailure(node.Name))).To(haveCode(codes.Unauthenticated))
 		expectNoIncident(ctx, node.Name)
 	})
 
-	It("lets the token of a pod report for the node of the pod, and refuses it for another node with "+
-		"PermissionDenied, with no write", func(ctx SpecContext) {
+	It("lets the token of a pod report for the node of the pod as its agent, and refuses another node: in the "+
+		"metadata with PermissionDenied, in an impact with InvalidArgument, with no write", func(ctx SpecContext) {
 		own, other := newNode(ctx), newNode(ctx)
-		token := podToken(ctx, own)
+		token, agent := podToken(ctx, own)
 
-		Expect(full.reportAs(ctx, token, nodeFailure(own.Name))).To(Succeed())
-		Expect(incidentReasons(ctx, own.Name)).To(ConsistOf("DeviceFellOffBus"))
+		Expect(full.reportAs(ctx, token, "", nodeFailure(own.Name))).To(Succeed())
+		Expect(full.reportAs(ctx, token, own.Name, withReason(nodeFailure(own.Name), "GpuXidError"))).To(Succeed())
+		Expect(incidentReasons(ctx, own.Name)).To(ConsistOf(agent+"/DeviceFellOffBus", agent+"/GpuXidError"))
 
-		Expect(full.reportAs(ctx, token, nodeFailure(other.Name))).To(haveCode(codes.PermissionDenied))
+		Expect(full.reportAs(ctx, token, other.Name, nodeFailure(other.Name))).To(haveCode(codes.PermissionDenied))
+		Expect(full.reportAs(ctx, token, "", nodeFailure(other.Name))).To(haveCode(codes.InvalidArgument))
 		expectNoIncident(ctx, other.Name)
 	})
 
 	It("refuses the token of a service account with no pod with PermissionDenied, also of the account that a flag "+
-		"allowlists: a privileged account may report for each node, but only with the token of a scheduled pod",
-		func(ctx SpecContext) {
-			node := newNode(ctx)
+		"allowlists: a privileged account may report for each node, but only with the token of a scheduled pod, "+
+		"and with the node of the call in the metadata", func(ctx SpecContext) {
+		node := newNode(ctx)
 
-			for _, account := range []string{"script", reporterAccount} {
-				Expect(full.reportAs(ctx, accountToken(ctx, account, apiserveroptions.DefaultTokenAudience),
-					nodeFailure(node.Name))).To(haveCode(codes.PermissionDenied), account)
-				expectNoIncident(ctx, node.Name)
-			}
+		for _, account := range []string{"script", reporterAccount} {
+			Expect(full.reportAs(ctx, accountToken(ctx, account, apiserveroptions.DefaultTokenAudience), node.Name,
+				nodeFailure(node.Name))).To(haveCode(codes.PermissionDenied), account)
+			expectNoIncident(ctx, node.Name)
+		}
 
-			Expect(full.reportAs(ctx, full.reporter, nodeFailure(node.Name))).To(Succeed())
-		})
+		err := full.reportAs(ctx, full.reporter, "", nodeFailure(node.Name))
+		Expect(err).To(haveCode(codes.InvalidArgument))
+		Expect(status.Convert(err).Message()).To(ContainSubstring(incidentv1.NodeMetadataKey))
+		expectNoIncident(ctx, node.Name)
+
+		Expect(full.reportAs(ctx, full.reporter, node.Name, nodeFailure(node.Name))).To(Succeed())
+		Expect(incidentReasons(ctx, node.Name)).To(ConsistOf(reporterAgent + "/DeviceFellOffBus"))
+	})
 
 	It("refuses a critical or warning incident with no action with InvalidArgument, and accepts it as INFO or "+
 		"RESOLVED", func(ctx SpecContext) {
 		node := newNode(ctx)
 		noAction := nodeFailure(node.Name)
-		noAction.RecoveryLadder = nil
+		noAction.RemediationLadder = nil
 
-		err := full.report(ctx, noAction)
+		err := full.report(ctx, node.Name, noAction)
 		Expect(err).To(haveCode(codes.InvalidArgument))
 		Expect(status.Convert(err).Message()).To(ContainSubstring("report an incident that needs no remediation as " +
 			"INFO, or turn the remediation off in the policy"))
 
 		noAction.Status = incidentv1.IncidentStatus_WARNING
-		noAction.RecoveryLadder = []*incidentv1.RecoveryStep{{Scope: incidentv1.ScopeType_NODE}}
-		Expect(full.report(ctx, noAction)).To(haveCode(codes.InvalidArgument))
+		noAction.RemediationLadder = []*incidentv1.RemediationStep{{Scope: incidentv1.ScopeType_NODE}}
+		Expect(full.report(ctx, node.Name, noAction)).To(haveCode(codes.InvalidArgument))
 		expectNoIncident(ctx, node.Name)
 
-		noAction.RecoveryLadder = nil
+		noAction.RemediationLadder = nil
 		for _, accepted := range []incidentv1.IncidentStatus{incidentv1.IncidentStatus_INFO,
 			incidentv1.IncidentStatus_RESOLVED} {
 			noAction.Status = accepted
-			Expect(full.report(ctx, noAction)).To(Succeed())
+			Expect(full.report(ctx, node.Name, noAction)).To(Succeed())
 		}
 	})
 
 	It("keeps the impact of a failure after its resolution, with resolved true", func(ctx SpecContext) {
 		node := newNode(ctx)
-		Expect(full.report(ctx, nodeFailure(node.Name))).To(Succeed())
+		Expect(full.report(ctx, node.Name, nodeFailure(node.Name))).To(Succeed())
 
-		open := &v1alpha1.Incident{}
-		Expect(env.Client.Get(ctx, client.ObjectKey{Name: node.Name}, open)).To(Succeed())
+		open := entryOf(getIncident(ctx, env.Client, node.Name), v1alpha1.IncidentTypeNodeFailed)
 
 		recovered := nodeFailure(node.Name)
 		recovered.Status = incidentv1.IncidentStatus_RESOLVED
-		Expect(full.report(ctx, recovered)).To(Succeed())
+		Expect(full.report(ctx, node.Name, recovered)).To(Succeed())
 
-		want := open.Spec.Incidents[0].Impact[0]
+		want := open.Impact[0]
 		want.Resolved = true
 
-		resolved := &v1alpha1.Incident{}
-		Expect(env.Client.Get(ctx, client.ObjectKey{Name: node.Name}, resolved)).To(Succeed())
-		Expect(resolved.Spec.Incidents).To(HaveExactElements(And(HaveField("Selector", open.Spec.Incidents[0].Selector),
-			HaveField("Impact", HaveExactElements(want)))))
+		resolved := getIncident(ctx, env.Client, node.Name)
+		Expect(entryOf(resolved, v1alpha1.IncidentTypeNodeFailed)).To(And(HaveField("Selector", open.Selector),
+			HaveField("Impact", HaveExactElements(want))))
 		Expect(incidentReasons(ctx, node.Name)).To(BeEmpty())
 
-		Expect(full.report(ctx, recovered)).To(Succeed())
-
-		again := &v1alpha1.Incident{}
-		Expect(env.Client.Get(ctx, client.ObjectKey{Name: node.Name}, again)).To(Succeed())
-		Expect(again.ResourceVersion).To(Equal(resolved.ResourceVersion), "a resolved failure does not change")
+		Expect(full.report(ctx, node.Name, recovered)).To(Succeed())
+		Expect(getIncident(ctx, env.Client, node.Name).ResourceVersion).To(Equal(resolved.ResourceVersion),
+			"a resolved failure does not change")
 	})
 
 	It("has no rate limit when the limits are off: a node sends more than 2 requests in a minute, and an impact "+
@@ -227,10 +234,10 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 		recovered.Status = incidentv1.IncidentStatus_RESOLVED
 
 		for _, incident := range []*incidentv1.Incident{failure, recovered, failure, recovered, failure} {
-			Expect(full.report(ctx, incident)).To(Succeed())
+			Expect(full.report(ctx, node.Name, incident)).To(Succeed())
 		}
 
-		Expect(incidentReasons(ctx, node.Name)).To(ConsistOf("DeviceFellOffBus"))
+		Expect(incidentReasons(ctx, node.Name)).To(ConsistOf(reporterAgent + "/DeviceFellOffBus"))
 	})
 })
 
@@ -246,11 +253,12 @@ var _ = Describe("The primary rate limits of the incident gRPC API of the apiser
 		func(ctx SpecContext) {
 			node := newNode(ctx)
 
-			Expect(full.report(ctx, nodeFailure(node.Name))).To(Succeed())
-			Expect(full.report(ctx, withReason(nodeFailure(node.Name), "GpuXidError"))).To(Succeed())
-			Expect(full.report(ctx, withReason(nodeFailure(node.Name), "NvLinkDown"))).
+			Expect(full.report(ctx, node.Name, nodeFailure(node.Name))).To(Succeed())
+			Expect(full.report(ctx, node.Name, withReason(nodeFailure(node.Name), "GpuXidError"))).To(Succeed())
+			Expect(full.report(ctx, node.Name, withReason(nodeFailure(node.Name), "NvLinkDown"))).
 				To(haveCode(codes.ResourceExhausted))
-			Expect(incidentReasons(ctx, node.Name)).To(ConsistOf("DeviceFellOffBus", "GpuXidError"))
+			Expect(incidentReasons(ctx, node.Name)).To(ConsistOf(reporterAgent+"/DeviceFellOffBus",
+				reporterAgent+"/GpuXidError"))
 		})
 
 	It("refuses the fifth INFO request of a node in a minute, and keeps the requests of the main tier of the node",
@@ -260,27 +268,28 @@ var _ = Describe("The primary rate limits of the incident gRPC API of the apiser
 			info.Status = incidentv1.IncidentStatus_INFO
 
 			for range 4 {
-				Expect(full.report(ctx, info)).To(Succeed())
+				Expect(full.report(ctx, node.Name, info)).To(Succeed())
 			}
 
-			Expect(full.report(ctx, info)).To(haveCode(codes.ResourceExhausted))
-			Expect(full.report(ctx, nodeFailure(node.Name))).To(Succeed())
-			Expect(incidentReasons(ctx, node.Name)).To(ConsistOf("DeviceFellOffBus"))
+			Expect(full.report(ctx, node.Name, info)).To(haveCode(codes.ResourceExhausted))
+			Expect(full.report(ctx, node.Name, nodeFailure(node.Name))).To(Succeed())
+			Expect(incidentReasons(ctx, node.Name)).To(ConsistOf(reporterAgent + "/DeviceFellOffBus"))
 		})
 
 	It("uses no request of a node for a request that fails the authentication or the authorization",
 		func(ctx SpecContext) {
 			own, other := newNode(ctx), newNode(ctx)
-			token := podToken(ctx, own)
+			token, _ := podToken(ctx, own)
 
 			for range 3 {
-				Expect(full.reportAs(ctx, "", nodeFailure(own.Name))).To(haveCode(codes.Unauthenticated))
-				Expect(full.reportAs(ctx, token, nodeFailure(other.Name))).To(haveCode(codes.PermissionDenied))
+				Expect(full.reportAs(ctx, "", own.Name, nodeFailure(own.Name))).To(haveCode(codes.Unauthenticated))
+				Expect(full.reportAs(ctx, token, other.Name, nodeFailure(other.Name))).
+					To(haveCode(codes.PermissionDenied))
 			}
 
-			Expect(full.reportAs(ctx, token, nodeFailure(own.Name))).To(Succeed())
-			Expect(full.reportAs(ctx, token, withReason(nodeFailure(own.Name), "GpuXidError"))).To(Succeed())
-			Expect(full.reportAs(ctx, token, withReason(nodeFailure(own.Name), "NvLinkDown"))).
+			Expect(full.reportAs(ctx, token, "", nodeFailure(own.Name))).To(Succeed())
+			Expect(full.reportAs(ctx, token, "", withReason(nodeFailure(own.Name), "GpuXidError"))).To(Succeed())
+			Expect(full.reportAs(ctx, token, "", withReason(nodeFailure(own.Name), "NvLinkDown"))).
 				To(haveCode(codes.ResourceExhausted))
 		})
 })
@@ -301,10 +310,10 @@ var _ = Describe("The secondary rate limits of the incident gRPC API of the apis
 		recovered.Status = incidentv1.IncidentStatus_RESOLVED
 
 		for _, incident := range []*incidentv1.Incident{failure, failure, failure, recovered} {
-			Expect(full.report(ctx, incident)).To(Succeed())
+			Expect(full.report(ctx, node.Name, incident)).To(Succeed())
 		}
 
-		Expect(full.report(ctx, failure)).To(haveCode(codes.ResourceExhausted))
+		Expect(full.report(ctx, node.Name, failure)).To(haveCode(codes.ResourceExhausted))
 		Expect(incidentReasons(ctx, node.Name)).To(BeEmpty())
 	})
 })

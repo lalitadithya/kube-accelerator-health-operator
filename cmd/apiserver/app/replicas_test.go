@@ -1,22 +1,19 @@
 package app_test
 
 import (
-	"context"
 	"fmt"
+	"slices"
 	"sync"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
-	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 )
 
 // Two replicas of the apiserver in the MongoDB mode share one database, and the pages of a list can reach both.
@@ -114,20 +111,7 @@ var _ = Describe("Two replicas of the apiserver on MongoDB", Ordered, func() {
 	})
 })
 
-// reportUntilAccepted sends the incidents to the replica again after Unavailable, as a plugin does, up to 10 times.
-func reportUntilAccepted(ctx context.Context, replica *fullServer, incidents ...*incidentv1.Incident) error {
-	var err error
-
-	for range 10 {
-		if err = replica.report(ctx, incidents...); status.Code(err) != codes.Unavailable {
-			return err
-		}
-	}
-
-	return err
-}
-
-// Two replicas of the apiserver in the CRD mode, which read an Incident again after a conflict of their writes.
+// Two replicas of the apiserver in the CRD mode share the Incident of a node: one create, and an apply of each agent.
 var _ = Describe("Two replicas of the apiserver in the CRD mode", Ordered, func() {
 	var replicas []*fullServer
 
@@ -136,42 +120,48 @@ var _ = Describe("Two replicas of the apiserver in the CRD mode", Ordered, func(
 			startFullServer(ctx, apiservertesting.Options{})}
 	})
 
-	It("keeps each failure of one node that the two replicas write at the same time", func(ctx SpecContext) {
-		node := newNode(ctx)
-		reasons := []string{"XidError79", "XidError48", "XidError94", "XidError95", "XidError119", "XidError120"}
-		errs := make([]error, len(reasons))
+	It("keeps the failure of each agent of one node that the two replicas write at the same time",
+		func(ctx SpecContext) {
+			node := newNode(ctx)
+			reasons := []string{"XidError79", "XidError48", "XidError94", "XidError95", "XidError119", "XidError120"}
+			errs := make(chan error, len(reasons))
+			want := make([]string, 0, len(reasons))
+			order := slices.Clone(replicas)
 
-		var wg sync.WaitGroup
+			var wg sync.WaitGroup
 
-		for i, reason := range reasons {
-			failure := withReason(nodeFailure(node.Name), reason)
+			for _, reason := range reasons {
+				token, agent := podToken(ctx, node)
+				want = append(want, agent+"/"+reason)
+				failure := withReason(nodeFailure(node.Name), reason)
 
-			wg.Go(func() { errs[i] = reportUntilAccepted(ctx, replicas[i%len(replicas)], failure) })
-		}
+				replica := order[0]
+				order = append(order[1:], replica)
 
-		wg.Wait()
+				wg.Go(func() { errs <- replica.reportRetried(ctx, token, failure) })
+			}
 
-		for _, err := range errs {
-			Expect(err).NotTo(HaveOccurred())
-		}
+			wg.Wait()
+			close(errs)
 
-		Expect(incidentReasons(ctx, node.Name)).To(ConsistOf(reasons))
-	})
+			for err := range errs {
+				Expect(err).NotTo(HaveOccurred())
+			}
 
-	It("writes no Incident for a batch that the other replica wrote, and creates its report", func(ctx SpecContext) {
+			Expect(incidentReasons(ctx, node.Name)).To(ConsistOf(want))
+		})
+
+	It("writes no Incident for a call that the other replica wrote, and creates its report", func(ctx SpecContext) {
 		node := newNode(ctx)
 		failure := nodeFailure(node.Name)
-		Expect(replicas[0].report(ctx, failure)).To(Succeed())
+		Expect(replicas[0].report(ctx, node.Name, failure)).To(Succeed())
 
-		written := &v1alpha1.Incident{}
-		Expect(env.Client.Get(ctx, client.ObjectKey{Name: node.Name}, written)).To(Succeed())
-		before := reportsOf(ctx, env.Client, failure)
+		written := getIncident(ctx, env.Client, node.Name)
+		before := reportsOf(ctx, env.Client, node.Name, failure)
 
-		Expect(replicas[1].report(ctx, failure)).To(Succeed())
+		Expect(replicas[1].report(ctx, node.Name, failure)).To(Succeed())
 
-		again := &v1alpha1.Incident{}
-		Expect(env.Client.Get(ctx, client.ObjectKey{Name: node.Name}, again)).To(Succeed())
-		Expect(again.ResourceVersion).To(Equal(written.ResourceVersion))
-		Expect(reportsOf(ctx, env.Client, failure)).To(HaveLen(len(before) + 1))
+		Expect(getIncident(ctx, env.Client, node.Name).ResourceVersion).To(Equal(written.ResourceVersion))
+		Expect(reportsOf(ctx, env.Client, node.Name, failure)).To(HaveLen(len(before) + 1))
 	})
 })

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"sort"
 )
@@ -22,7 +23,10 @@ type DeviceAnnotation struct {
 	Devices map[string][]string `json:"devices"`
 }
 
-// Kinds maps the kind of a device in an Incident, such as GPU, to the entries of the kind.
+// kindName is the format of the name of a device kind: lowercase letters only, as the component kind of an incident.
+var kindName = regexp.MustCompile(`^[a-z]+$`)
+
+// Kinds maps the kind of a device in an Incident, such as gpu, to the entries of the kind.
 // NVSentinel: data-models/pkg/model/partial_remediation.go: PartialRemediationEntityTypes
 type Kinds map[string]Kind
 
@@ -78,8 +82,10 @@ func (t Kinds) Validate() error {
 	var errs []error
 
 	for _, name := range t.sortedNames() {
-		if name == "" {
-			errs = append(errs, errors.New("a device kind has an empty name"))
+		if !kindName.MatchString(name) {
+			errs = append(errs, fmt.Errorf("the device kind %q must have lowercase letters only, as the component "+
+				"kind of an incident, such as gpu", name))
+
 			continue
 		}
 

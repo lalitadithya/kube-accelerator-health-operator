@@ -29,13 +29,13 @@ const (
 	xidReason = "GpuXidError"
 	// thermalReason is the reason of a fault of a GPU that is too hot.
 	thermalReason = "ThermalLimitReached"
-	// reporter is the agent that owns the impacts of the specs.
-	reporter = "gpu-monitor"
+	// reporter is the agent that owns the impacts of the specs: the username of the service account of its token.
+	reporter = "system:serviceaccount:monitors:gpu-monitor"
 )
 
 // gpu returns the selector of the GPU name.
 func gpu(name string) v1alpha1.EntitySelector {
-	return v1alpha1.EntitySelector{Kind: "GPU", Match: name}
+	return v1alpha1.EntitySelector{Kind: "gpu", Match: name}
 }
 
 // failure returns an entry of the type with impacts; a node or a node-group entry selects node.
@@ -57,13 +57,13 @@ func failure(entryType v1alpha1.IncidentType, node string, impacts ...v1alpha1.I
 
 // deviceFault returns an open impact of reason on the GPU named name, whose recovery is a reset of the GPU.
 func deviceFault(name, reason string) v1alpha1.Impact {
-	return v1alpha1.Impact{Entity: new(gpu(name)), Reason: reason, Agent: reporter,
+	return v1alpha1.Impact{Entity: v1alpha1.EntityOf(gpu(name)), Reason: reporter + "/" + reason,
 		RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeDevice, Action: "COMPONENT_RESET"}}}
 }
 
 // nodeFault returns an open impact of reason on the entity of its entry, whose recovery starts with step.
 func nodeFault(reason string, step v1alpha1.RecoveryStep) v1alpha1.Impact {
-	return v1alpha1.Impact{Reason: reason, Agent: reporter, RecoveryLadder: []v1alpha1.RecoveryStep{step}}
+	return v1alpha1.Impact{Reason: reporter + "/" + reason, RecoveryLadder: []v1alpha1.RecoveryStep{step}}
 }
 
 // resolved returns entry with each of its impacts resolved.
@@ -221,10 +221,11 @@ var _ = Describe("The scope of a drain", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(devices).To(Equal(want))
 		},
-		Entry("the devices of a failure of devices, once each and in order",
-			failure(v1alpha1.IncidentTypeDeviceFailed, "", deviceFault("gpu-2", xidReason),
-				deviceFault("gpu-0", xidReason), deviceFault("gpu-0", thermalReason)),
-			[]v1alpha1.EntitySelector{gpu("gpu-0"), gpu("gpu-2")}),
+		Entry("the devices of the entities of a failure of devices, once each, in the order of kind and match",
+			failure(v1alpha1.IncidentTypeDeviceFailed, "", v1alpha1.Impact{Entity: "nic/mlx5_0",
+				Reason: reporter + "/LinkDown"}, deviceFault("gpu-2", xidReason), deviceFault("gpu-0", xidReason),
+				deviceFault("gpu-0", thermalReason)),
+			[]v1alpha1.EntitySelector{gpu("gpu-0"), gpu("gpu-2"), {Kind: "nic", Match: "mlx5_0"}}),
 		// NVSentinel: commons/pkg/drain/drain_test.go: TestPartialDrainEntity_UsesScopedActions/action that is not scoped drains the full node
 		Entry("the whole node for a failure of the node",
 			failure(v1alpha1.IncidentTypeNodeFailed, "node-a", nodeFault("KernelPanic", reboot)),
@@ -267,16 +268,16 @@ var _ = Describe("The scope of a drain", func() {
 	)
 
 	// NVSentinel: node-drainer/pkg/evaluator/evaluator_integration_test.go: TestDrainScopeFor_VaryingEventShapes_ReturnsEntityAndMatchingScope/no entities at all
-	It("is an error for a failure of devices with an impact that names no device, and not for a failure of the node",
+	It("is an error for a failure of devices with an impact with an empty entity, and not for a failure of the node",
 		func() {
 			unnamed := failure(v1alpha1.IncidentTypeDeviceDegraded, "", deviceFault("gpu-0", xidReason),
-				v1alpha1.Impact{Reason: thermalReason, Agent: reporter})
+				v1alpha1.Impact{Entity: "", Reason: reporter + "/" + thermalReason})
 
 			_, err := DrainScope(&unnamed)
 			Expect(err).To(MatchError(ContainSubstring("the failure DeviceDegraded has an impact with no device")))
 
-			node := failure(v1alpha1.IncidentTypeNodeDegraded, "node-a", v1alpha1.Impact{Reason: thermalReason,
-				Agent: reporter})
+			node := failure(v1alpha1.IncidentTypeNodeDegraded, "node-a",
+				v1alpha1.Impact{Entity: "", Reason: reporter + "/" + thermalReason})
 
 			devices, err := DrainScope(&node)
 			Expect(err).NotTo(HaveOccurred())

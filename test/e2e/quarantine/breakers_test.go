@@ -5,7 +5,6 @@ package quarantine
 import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
@@ -38,8 +37,9 @@ var _ = Describe("Quarantine circuit breaker that starts TRIPPED", Ordered, func
 
 		f.Report(ctx, framework.NewIncident(node))
 
-		_, err := f.GetIncident(ctx, node)
-		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the Incident of %s: %v", node, err)
+		incident, err := f.GetIncident(ctx, node)
+		Expect(err).NotTo(HaveOccurred(), "the apiserver writes the failure: the breaker is a part of the quarantine")
+		Expect(v1alpha1.IncidentResolved(&incident.Spec)).To(BeFalse())
 	})
 
 	// NVSentinel: fault_quarantine_test.go: TestCircuitBreakerCursorCreateSkipsAccumulatedEvents: reset CB with cursor=CREATE and verify accumulated event skipped

@@ -159,8 +159,8 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 
 		It("returns a table with no rows when no report matches, so kubectl prints No resources found",
 			func(ctx SpecContext) {
-				code, body := get(ctx, admin, groupVersionPath+"/incidentreports?labelSelector=example.com%2Fpool%3Dnone",
-					tableMediaType)
+				code, body := get(ctx, admin,
+					groupVersionPath+"/incidentreports?labelSelector=example.com%2Fpool%3Dnone", tableMediaType)
 				Expect(code).To(Equal(http.StatusOK), string(body))
 				Expect(table(body).Rows).To(BeEmpty())
 			})
@@ -241,7 +241,7 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 			result := table(body)
 			Expect(result.Rows).To(HaveLen(1))
 			Expect(result.Rows[0].Cells).To(Equal([]any{"report-gpu", "node-2", "gpu-health-monitor",
-				"GpuDoubleBitEccError", "WARNING", "3h", "GPU/gpu-1a2b", "COMPONENT_RESET"}))
+				"GpuDoubleBitEccError", "WARNING", "3h", "gpu/gpu-1a2b", "COMPONENT_RESET"}))
 		})
 	})
 

@@ -38,14 +38,12 @@ const (
 	writeNoNode = "no_node"
 	// writeEarlierNode is a write to the Incident of an earlier Node with the same name.
 	writeEarlierNode = "earlier_node"
-	// writeDeleted is a write that opens a failure in a deleted Incident.
+	// writeDeleted is a write for a deleted Incident, which waits for its finalizers.
 	writeDeleted = "deleted"
 	// writeTooLarge is a write of an Incident that is too large for the storage.
 	writeTooLarge = "too_large"
 	// writeInvalid is a write of an Incident that the check of the service or the validation of the API refuses.
 	writeInvalid = "invalid"
-	// writeRuleError is a write that failed because a rule failed to evaluate.
-	writeRuleError = "rule_error"
 	// writeFailed is a write that failed with another error.
 	writeFailed = "error"
 )
@@ -54,15 +52,6 @@ const (
 const statusOther = "other"
 
 var (
-	// droppedIncidents counts the incidents that the safeguards dropped, by reason.
-	droppedIncidents = metrics.NewCounterVec(&metrics.CounterOpts{
-		Namespace:      metricsNamespace,
-		Subsystem:      metricsSubsystem,
-		Name:           "dropped_incidents_total",
-		Help:           "The incidents that the safeguards of the incident service dropped, by reason.",
-		StabilityLevel: metrics.ALPHA,
-	}, []string{"reason"})
-
 	// lostReports counts the IncidentReports that the report path did not create, by reason: cancelled or failed.
 	lostReports = metrics.NewCounterVec(&metrics.CounterOpts{
 		Namespace: metricsNamespace,
@@ -90,7 +79,7 @@ var (
 		Subsystem: metricsSubsystem,
 		Name:      "incident_writes_total",
 		Help: "The writes of the Incident of each node of a batch, by result: created, updated, unchanged, " +
-			"no_node, earlier_node, deleted, too_large, invalid, rule_error or error.",
+			"no_node, earlier_node, deleted, too_large, invalid or error.",
 		StabilityLevel: metrics.ALPHA,
 	}, []string{"result"})
 
@@ -112,18 +101,14 @@ var (
 // RegisterMetrics adds the metrics to the registry of /metrics, with each label value at 0; a second call does nothing.
 func RegisterMetrics() {
 	registerMetrics.Do(func() {
-		legacyregistry.MustRegister(droppedIncidents, lostReports, incidentsReceived, incidentWrites, impactChanges)
-
-		for _, reason := range []string{dropInfo, dropDryRun, dropNoRule, dropBreakerTripped} {
-			droppedIncidents.WithLabelValues(reason)
-		}
+		legacyregistry.MustRegister(lostReports, incidentsReceived, incidentWrites, impactChanges)
 
 		for _, reason := range []string{lostCancelled, lostFailed} {
 			lostReports.WithLabelValues(reason)
 		}
 
 		for _, result := range []string{writeCreated, writeUpdated, writeUnchanged, writeNoNode, writeEarlierNode,
-			writeDeleted, writeTooLarge, writeInvalid, writeRuleError, writeFailed} {
+			writeDeleted, writeTooLarge, writeInvalid, writeFailed} {
 			incidentWrites.WithLabelValues(result)
 		}
 	})
@@ -141,20 +126,6 @@ func countReceived(incidents []*incidentv1.Incident) {
 	}
 }
 
-// writeResult returns the label of the result of the write of a node, from its result and its error.
-func writeResult(result nodeWrite, err error) string {
-	switch {
-	case err != nil:
-		return writeError(err)
-	case result.created:
-		return writeCreated
-	case result.written:
-		return writeUpdated
-	default:
-		return writeUnchanged
-	}
-}
-
 // writeError returns the label of the result of a write that failed with err.
 func writeError(err error) string {
 	switch {
@@ -164,8 +135,6 @@ func writeError(err error) string {
 		return writeEarlierNode
 	case errors.Is(err, ErrDeleted):
 		return writeDeleted
-	case errors.Is(err, ErrRuleEvaluation):
-		return writeRuleError
 	case apierrors.IsRequestEntityTooLargeError(err):
 		return writeTooLarge
 	case errors.Is(err, ErrRefused), apierrors.IsInvalid(err):

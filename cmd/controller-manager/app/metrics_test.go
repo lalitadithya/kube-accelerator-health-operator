@@ -137,7 +137,7 @@ func openIncident(node *corev1.Node) *v1alpha1.Incident {
 		Spec: v1alpha1.IncidentSpec{NodeMeta: &v1alpha1.NodeMeta{Name: node.Name, UID: node.UID},
 			Incidents: []v1alpha1.IncidentEntry{{Type: v1alpha1.IncidentTypeNodeFailed,
 				Selector: &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node.Name},
-				Impact: []v1alpha1.Impact{{Reason: "DeviceFellOffBus", Agent: "health-check",
+				Impact: []v1alpha1.Impact{{Reason: "system:serviceaccount:default:health-check/DeviceFellOffBus",
 					RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: "REBOOT"}}}}}}}}
 }
 

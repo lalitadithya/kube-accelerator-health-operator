@@ -21,6 +21,9 @@ import (
 // Name is the name of the controller in the logs and the metrics, and the field manager of its writes.
 const Name = "remediation"
 
+// maxTests is the most ValidationTests that one ValidationRequest runs.
+const maxTests = 16
+
 // The condition of the stage, and the reasons of its states: the terminal states, the resolution and the work.
 const (
 	// conditionType is the condition of the stage.

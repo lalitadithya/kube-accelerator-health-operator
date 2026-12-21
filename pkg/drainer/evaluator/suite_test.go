@@ -112,10 +112,10 @@ func failures(types ...v1alpha1.IncidentType) []*v1alpha1.IncidentEntry {
 	entries := make([]*v1alpha1.IncidentEntry, 0, len(types))
 	for _, failureType := range types {
 		entry := &v1alpha1.IncidentEntry{Type: failureType,
-			Impact: []v1alpha1.Impact{{Reason: "GpuXidError", Agent: "gpu-health-monitor"}}}
+			Impact: []v1alpha1.Impact{{Reason: "system:serviceaccount:monitors:gpu-health-monitor/GpuXidError"}}}
 
 		if failureType == v1alpha1.IncidentTypeDeviceFailed || failureType == v1alpha1.IncidentTypeDeviceDegraded {
-			entry.Impact[0].Entity = &v1alpha1.EntitySelector{Kind: "GPU", Match: "GPU-0"}
+			entry.Impact[0].Entity = "gpu/GPU-0"
 		} else {
 			entry.Selector = &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: "node-a"}
 		}
@@ -136,7 +136,7 @@ func createNamespace(ctx context.Context) string {
 
 // gpuKinds returns the GPU kind of a pod device mapper that records the devices of the resource nvidia.com/gpu.
 func gpuKinds() devices.Kinds {
-	return devices.Kinds{"GPU": {Devices: []devices.Device{{ResourceNames: []string{"nvidia.com/gpu"}}}}}
+	return devices.Kinds{"gpu": {Devices: []devices.Device{{ResourceNames: []string{"nvidia.com/gpu"}}}}}
 }
 
 // onGPU gives the pod the device annotation of the pod device mapper, which lists the GPU gpu.

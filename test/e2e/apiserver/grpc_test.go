@@ -4,6 +4,7 @@ package apiserver
 
 import (
 	"context"
+	"fmt"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -51,6 +52,8 @@ var _ = Describe("The incident gRPC API of the apiserver", func() {
 		err = f.TryReportAs(ctx, token, framework.NewIncident(otherNode(ctx, pod.Spec.NodeName)).
 			WithReason("E2EPermissionDenied"))
 		Expect(status.Code(err)).To(Equal(codes.PermissionDenied), "%v", err)
+		Expect(status.Convert(err).Message()).To(ContainSubstring(fmt.Sprintf(
+			"may report only for the node %q of its token", pod.Spec.NodeName)))
 	})
 
 	It("refuses the token of the allowlisted service account with no pod with PermissionDenied, and takes its token "+

@@ -185,7 +185,7 @@ var _ = g.Describe("First", func() {
 
 	g.It("goes on after a rule set fails for one failure, and matches it for another failure", func() {
 		evaluator := compileRuleSets([]testRuleSet{
-			ruleSetAll("first-impact", 0, `incident.impact[0].entity.kind == "GPU"`),
+			ruleSetAll("first-impact", 0, `incident.impact[0].entity.kind == "gpu"`),
 		})
 
 		winner, index, matched, err := evaluator.First([]Input{

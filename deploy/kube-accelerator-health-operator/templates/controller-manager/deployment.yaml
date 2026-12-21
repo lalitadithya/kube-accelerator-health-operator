@@ -77,6 +77,9 @@ spec:
             - --nodeconditions-qps={{ .nodeConditions.qps }}
             - --nodeconditions-burst={{ .nodeConditions.burst | int }}
             - --nodeconditions-concurrent-reconciles={{ .nodeConditions.concurrentReconciles | int }}
+            - --incident-qps={{ .incident.qps }}
+            - --incident-burst={{ .incident.burst | int }}
+            - --incident-concurrent-reconciles={{ .incident.concurrentReconciles | int }}
           ports:
             - name: https-metrics
               containerPort: {{ .metricsPort }}

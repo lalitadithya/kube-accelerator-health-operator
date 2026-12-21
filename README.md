@@ -102,7 +102,7 @@ kubectl get pods -A -l 'app in (trainer,inference-server)' -o wide -w
 ```bash
 # Report a critical failure of the node. Its recovery ladder has one step: a reboot of the node.
 kubectl annotate node accelerator-health-worker --overwrite \
-  health-check-client/incident='{"reason":"DeviceFellOffBus","status":"CRITICAL","recoveryLadder":[{"scope":"NODE","suggestedAction":"REBOOT"}]}'
+  health-check-client/incident='{"reason":"DeviceFellOffBus","status":"CRITICAL","remediationLadder":[{"scope":"NODE","suggestedAction":"REBOOT"}]}'
 
 # The pipeline cordons the node and evicts the training pod. Wait until it asks for the reboot.
 # The name of a request has a hash of the node and the entity that its step acts on, and the action.
@@ -160,14 +160,14 @@ inference-server-665569d64b-c5jvl uses gpu-04bf42ba-2fb4-6e4b-0211-29fef69f8b71
 ```
 
 ```bash
-# Report a critical failure of the GPU. The impact identifies the GPU and its node. The recovery ladder has one step: a reset of the GPU.
-IMPACT='{"scope":"DEVICE","componentKind":"GPU","id":"'"$GPU"'","node":"accelerator-health-worker2"}'
+# Report a critical failure of the GPU. The impact identifies the GPU, and the token of the health check gives its node. The remediation ladder has one step: a reset of the GPU.
+IMPACT='{"scope":"DEVICE","componentKind":"gpu","id":"'"$GPU"'"}'
 kubectl annotate node accelerator-health-worker2 --overwrite \
-  health-check-client/incident='{"reason":"GpuDoubleBitEccError","status":"CRITICAL","impact":'"$IMPACT"',"recoveryLadder":[{"scope":"DEVICE","suggestedAction":"COMPONENT_RESET"}]}'
+  health-check-client/incident='{"reason":"GpuDoubleBitEccError","status":"CRITICAL","impact":['"$IMPACT"'],"remediationLadder":[{"scope":"DEVICE","suggestedAction":"COMPONENT_RESET"}]}'
 
 # The pipeline cordons the node, and evicts only the pod of the GPU. Wait until it asks for the reset.
 # The reset acts on the GPU, so the hash in the name of the request comes from the node and the GPU.
-RESET=$(printf '%s' "accelerator-health-worker2/GPU/$GPU" | openssl dgst -sha256 -r | cut -c1-16)-component-reset
+RESET=$(printf '%s' "accelerator-health-worker2/gpu/$GPU" | openssl dgst -sha256 -r | cut -c1-16)-component-reset
 kubectl wait --for=create remediationrequest/$RESET --timeout=5m
 kubectl -n inference-demo get pods
 kubectl get remediationrequest $RESET
@@ -180,7 +180,7 @@ inference-server-665569d64b-lhrrb   0/1     Pending   0          70s
 inference-server-665569d64b-q6jzq   1/1     Running   0          2m40s
 inference-server-665569d64b-z26qq   1/1     Running   0          2m40s
 NAME                               ENTITY                                     ACTION            ACCEPTED   SUCCEEDED   AGE
-607a1da786074285-component-reset   gpu-04bf42ba-2fb4-6e4b-0211-29fef69f8b71   COMPONENT_RESET                          0s
+393057c741d38af9-component-reset   gpu-04bf42ba-2fb4-6e4b-0211-29fef69f8b71   COMPONENT_RESET                          0s
 ```
 
 The other three inference pods continue to operate. The new inference pod
@@ -196,12 +196,12 @@ status:
 
 # After the reset, the pipeline waits for the end of the failure for not more than the cool-down of 10 minutes
 kubectl wait incident/accelerator-health-worker2 --timeout=1m \
-  --for=jsonpath='{.status.conditions[?(@.type=="Remediated")].message}'="Step 2: waiting up to 10m0s for the failure of GPU $GPU to resolve"
+  --for=jsonpath='{.status.conditions[?(@.type=="Remediated")].message}'="Step 2: waiting up to 10m0s for the failure of gpu $GPU to resolve"
 
 # Report the end of the failure, with the same impact. The rule of the pool inference names no test, so Remediated becomes True at once.
 # The pipeline uncordons the node, and the TTL controller deletes the Incident.
 kubectl annotate node accelerator-health-worker2 --overwrite \
-  health-check-client/incident='{"reason":"GpuDoubleBitEccError","status":"RESOLVED","impact":'"$IMPACT"'}'
+  health-check-client/incident='{"reason":"GpuDoubleBitEccError","status":"RESOLVED","impact":['"$IMPACT"']}'
 kubectl wait incident/accelerator-health-worker2 --for=delete --timeout=3m
 
 # The new inference pod starts on the node
@@ -216,11 +216,11 @@ kubectl get incidentreports
 ```
 
 ```text
-NAME                                   NODE                         AGENT                 REASON                 STATUS     AGE
-22e1cf9b-4053-437c-a6a6-831a2c2fcbbf   accelerator-health-worker2   health-check-client   GpuDoubleBitEccError   CRITICAL   3m
-353531a0-9ae5-4666-8108-e7a221101917   accelerator-health-worker    health-check-client   DeviceFellOffBus       RESOLVED   7m
-54d11e23-4265-48ae-8239-c692ea5d3ed5   accelerator-health-worker    health-check-client   DeviceFellOffBus       CRITICAL   9m
-cecb269a-655f-4160-9d83-58960c36c2a6   accelerator-health-worker2   health-check-client   GpuDoubleBitEccError   RESOLVED   1m
+NAME                                   NODE                         AGENT                                                                      REASON                 STATUS     AGE
+22e1cf9b-4053-437c-a6a6-831a2c2fcbbf   accelerator-health-worker2   system:serviceaccount:kube-accelerator-health-operator:health-check-client   GpuDoubleBitEccError   CRITICAL   3m
+353531a0-9ae5-4666-8108-e7a221101917   accelerator-health-worker    system:serviceaccount:kube-accelerator-health-operator:health-check-client   DeviceFellOffBus       RESOLVED   7m
+54d11e23-4265-48ae-8239-c692ea5d3ed5   accelerator-health-worker    system:serviceaccount:kube-accelerator-health-operator:health-check-client   DeviceFellOffBus       CRITICAL   9m
+cecb269a-655f-4160-9d83-58960c36c2a6   accelerator-health-worker2   system:serviceaccount:kube-accelerator-health-operator:health-check-client   GpuDoubleBitEccError   RESOLVED   1m
 ```
 
 The name of each report is a new UUID. A report that a health check sends again gets a new IncidentReport.
@@ -258,10 +258,13 @@ make dev-env-clean
 - The chart value `apiserver.grpc.privilegedServiceAccounts` lists the service
   accounts that may report for each node. Such an account sends the projected
   token of a pod on a node.
+- The apiserver checks each incident of a call before the rate limits, and
+  refuses the whole call for one bad incident. A call that loses a race with
+  another write of the `Incident` gets `UNAVAILABLE`: send it again.
 - The apiserver does not process an incident with the status `INFO` or with
-  `dry_run` set: with the history on, it keeps only its report. It also drops
-  an incident that no rule can select, and an incident whose policies have a
-  tripped circuit breaker. It never drops another end of a failure.
+  `dry_run` set: with the history on, it keeps only its report. It merges each
+  other incident into the failures of the Incident, and drops the new impacts of
+  a failure that no rule selects. It never drops the end of a failure.
 - Each replica of the apiserver allows 2 reports a minute for each node, and 4
   more reports a minute with only `INFO` incidents. It allows 2 changes of each
   failure in 5 minutes. The chart values `apiserver.grpc.primaryRateLimit` and

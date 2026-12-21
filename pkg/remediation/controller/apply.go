@@ -321,8 +321,7 @@ func (r *Reconciler) step2CoolDown(incident *v1alpha1.Incident, plan *v1alpha1.R
 		"cool-down of %s after the RemediationRequest %s", t.entity.Kind, t.entity.Match, r.coolDown, request.Name)}
 }
 
-// step3ValidationRequest is step 3: it creates or follows the ValidationRequest of t; with no test, t passes.
-// NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.createValidationRequestIfRequested
+// step3ValidationRequest is step 3: it follows the ValidationRequest of t, or creates it.
 func (r *Reconciler) step3ValidationRequest(ctx context.Context, incident *v1alpha1.Incident,
 	plan *v1alpha1.RemediationPlan, t target) (progress, error) {
 	validation, err := r.validationRequests.Get(ctx, incident, t.name)
@@ -340,27 +339,39 @@ func (r *Reconciler) step3ValidationRequest(ctx context.Context, incident *v1alp
 			message: "Step 3: waiting for the old ValidationRequest " + validation.Name + " to go"}, nil
 	}
 
-	if validation == nil && len(plan.Tests) == 0 {
+	if validation != nil {
+		return validationProgress(validation)
+	}
+
+	return r.createValidation(ctx, incident, t, testsOf(plan, t))
+}
+
+// createValidation creates the ValidationRequest of t with tests: with no test t passes, with too many it fails.
+// NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.createValidationRequestIfRequested
+func (r *Reconciler) createValidation(ctx context.Context, incident *v1alpha1.Incident, t target,
+	tests []string) (progress, error) {
+	switch {
+	case len(tests) == 0:
 		return progress{step: 3, reason: reasonSucceeded}, nil
+	case len(tests) > maxTests:
+		return progress{step: 3, reason: reasonFailed, message: fmt.Sprintf("%s %s has %d validation tests from "+
+			"its rule and its impacts: a ValidationRequest runs at most %d", t.entity.Kind, t.entity.Match,
+			len(tests), maxTests)}, nil
 	}
 
-	if validation == nil {
-		created, err := r.validationRequests.Create(ctx, incident, t.name,
-			validationTarget(v1alpha1.NodeName(&incident.Spec), t.entity), plan.Tests)
-		if errors.Is(err, kubeclient.ErrOtherOwner) {
-			return progress{step: 3, reason: reasonFailed, message: "Cannot validate " + t.entity.Kind + " " +
-				t.entity.Match + ": " + err.Error()}, nil
-		}
-
-		if err != nil {
-			return progress{}, fmt.Errorf("failed to create the ValidationRequest %s of node %s: %w", t.name,
-				v1alpha1.NodeName(&incident.Spec), err)
-		}
-
-		validation = created
+	created, err := r.validationRequests.Create(ctx, incident, t.name,
+		validationTarget(v1alpha1.NodeName(&incident.Spec), t.entity), tests)
+	if errors.Is(err, kubeclient.ErrOtherOwner) {
+		return progress{step: 3, reason: reasonFailed, message: "Cannot validate " + t.entity.Kind + " " +
+			t.entity.Match + ": " + err.Error()}, nil
 	}
 
-	return validationProgress(validation)
+	if err != nil {
+		return progress{}, fmt.Errorf("failed to create the ValidationRequest %s of node %s: %w", t.name,
+			v1alpha1.NodeName(&incident.Spec), err)
+	}
+
+	return validationProgress(created)
 }
 
 // validationProgress returns where step 3 stands from the state of validation.
@@ -393,7 +404,7 @@ func step4Remediated(incident *v1alpha1.Incident, plan *v1alpha1.RemediationPlan
 		return remediatedCondition(incident, reasonRunning, running), requeueAfter
 	case len(failures) > 0:
 		return remediatedCondition(incident, reasonFailed, strings.Join(failures, "; ")), 0
-	case len(plan.Tests) == 0:
+	case !slices.ContainsFunc(targets, func(t target) bool { return len(testsOf(plan, t)) > 0 }):
 		return remediatedCondition(incident, reasonSucceeded, "Remediated with no test: "+entities(targets)), 0
 	default:
 		return remediatedCondition(incident, reasonSucceeded, "Remediated and validated: "+entities(targets)), 0

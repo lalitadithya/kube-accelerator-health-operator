@@ -94,7 +94,7 @@ var _ = Describe("A drain that runs", func() {
 		recorded := startDrain(ctx, r, node.Name)
 		Expect(recorded.Devices).To(Equal([]v1alpha1.EntitySelector{gpu("GPU-0")}))
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
-			"Draining the pods of GPU GPU-0"))
+			"Draining the pods of gpu GPU-0"))
 
 		mustPass(ctx, r, node.Name)
 		Expect(evicted(ctx, namespace, "gpu-0")).To(BeTrue())
@@ -109,7 +109,7 @@ var _ = Describe("A drain that runs", func() {
 
 		mustPass(ctx, r, node.Name)
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
-			"Drained the pods of GPU GPU-0"))
+			"Drained the pods of gpu GPU-0"))
 		Expect(evicted(ctx, namespace, "gpu-1")).To(BeFalse(), "the pod does not use GPU-0")
 		Expect(evicted(ctx, namespace, "cpu")).To(BeFalse(), "the pod does not use GPU-0")
 	})
@@ -167,7 +167,7 @@ var _ = Describe("A drain that runs", func() {
 
 			Expect(startDrain(ctx, r, node.Name).Devices).To(Equal([]v1alpha1.EntitySelector{gpu("GPU-0")}))
 			Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
-				"Draining the pods of GPU GPU-0"))
+				"Draining the pods of gpu GPU-0"))
 
 			updateSpec(ctx, node.Name, func(spec *v1alpha1.IncidentSpec) {
 				spec.Incidents = append(spec.Incidents, nodeFailure(node.Name))
@@ -208,12 +208,12 @@ var _ = Describe("A drain that runs", func() {
 
 		condition, previous, requeueAfter, err := r.apply(GinkgoT().Context(), incident, plan, plan)
 		Expect(err).To(MatchError(ContainSubstring(
-			"the pod device mapper records no device of the kind GPU, so a partial drain of node node-a")))
+			"the pod device mapper records no device of the kind gpu, so a partial drain of node node-a")))
 		Expect(previous).To(BeFalse(), "the drainer always takes the new plan")
 		Expect(requeueAfter).To(BeZero())
 		Expect(condition).To(And(HaveField("Reason", v1alpha1.ReasonFailed),
 			HaveField("Message", HavePrefix(
-				"Cannot drain: the pod device mapper records no device of the kind GPU"))))
+				"Cannot drain: the pod device mapper records no device of the kind gpu"))))
 	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_DecisionWriteRefused_RunningDrainsStillEnd
@@ -245,7 +245,7 @@ var _ = Describe("A drain that runs", func() {
 
 		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
-			"Drained the pods of GPU GPU-1"), "the drain of GPU-1 has no pod left, so it must end")
+			"Drained the pods of gpu GPU-1"), "the drain of GPU-1 has no pod left, so it must end")
 		Expect(drainPlan(ctx, node.Name)).To(Equal(recorded), "the refused failure does not widen the drain")
 		Expect(evicted(ctx, namespace, "gpu-2")).To(BeFalse(),
 			"the drainer must not drain GPU-2 while the API server refuses its record")

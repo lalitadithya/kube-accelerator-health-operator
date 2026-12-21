@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -119,22 +118,44 @@ func actedEntity(node string, planned v1alpha1.EntitySelector,
 	}
 }
 
-// failureOpen reports whether an impact of the entry of the type on the planned entity is open.
+// failureOpen reports whether an impact of the entry of the type on the planned entity is open, for its agent to end.
 func failureOpen(spec *v1alpha1.IncidentSpec, entryType v1alpha1.IncidentType, planned v1alpha1.EntitySelector) bool {
-	for _, entry := range spec.Incidents {
+	for i := range spec.Incidents {
+		entry := &spec.Incidents[i]
 		if entry.Type != entryType {
 			continue
 		}
 
-		for _, impact := range entry.Impact {
-			entity := cmp.Or(impact.Entity, entry.Selector)
-			if !impact.Resolved && entity != nil && *entity == planned {
+		for j := range entry.Impact {
+			impact := &entry.Impact[j]
+
+			entity, ok := v1alpha1.ImpactEntity(entry, impact)
+			if ok && entity == planned && !impact.Resolved && !impact.AutoResolveOnValidation {
 				return true
 			}
 		}
 	}
 
 	return false
+}
+
+// testsOf returns the tests of the ValidationRequest of t: the tests of the rule, then those of its planned entities.
+func testsOf(plan *v1alpha1.RemediationPlan, t target) []string {
+	tests := slices.Clone(plan.Tests)
+
+	for _, planned := range plan.Targets {
+		if !slices.Contains(t.planned, planned.Entity) {
+			continue
+		}
+
+		for _, test := range planned.Tests {
+			if !slices.Contains(tests, test) {
+				tests = append(tests, test)
+			}
+		}
+	}
+
+	return tests
 }
 
 // validationTarget returns the target of the ValidationRequest of entity: node, or the device of node.
@@ -160,7 +181,7 @@ func nodeFirst(a, b target) int {
 	}
 }
 
-// entities names the entities of targets for a message, such as "Node node-1, GPU gpu-0".
+// entities names the entities of targets for a message, such as "Node node-1, gpu gpu-0".
 func entities(targets []target) string {
 	selectors := make([]v1alpha1.EntitySelector, 0, len(targets))
 	for _, t := range targets {

@@ -146,9 +146,10 @@ func planOf(failure v1alpha1.IncidentType, entity v1alpha1.EntitySelector,
 // rebootStep is the recovery step of the default action: a reboot of the node.
 var rebootStep = v1alpha1.RecoveryStep{Scope: v1alpha1.ScopeNode, Action: framework.DefaultAction}
 
-// openNodeImpact matches an open impact of a node failure with the reason: it names no device.
+// openNodeImpact matches an open impact of a node failure with the reason of the reporter: it names no device.
 func openNodeImpact(reason string) OmegaMatcher {
-	return And(HaveField("Entity", BeNil()), HaveField("Reason", reason), HaveField("Resolved", false))
+	return And(HaveField("Entity", BeEmpty()), HaveField("Reason", framework.ReporterAgent+"/"+reason),
+		HaveField("Resolved", false))
 }
 
 // requestUIDs returns the UIDs of the RemediationRequests that the Incident of the node controls.

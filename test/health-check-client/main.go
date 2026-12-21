@@ -27,8 +27,10 @@ import (
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 )
 
-// agent is the agent of an incident that names no agent.
-const agent = "health-check-client"
+// retryPolicy is the gRPC service config that sends a call again after UNAVAILABLE: 5 tries, a backoff of 0.1 to 2 s.
+var retryPolicy = fmt.Sprintf(`{"methodConfig": [{"name": [{"service": %q}], "retryPolicy": {"maxAttempts": 5, `+
+	`"initialBackoff": "0.1s", "maxBackoff": "2s", "backoffMultiplier": 2, "retryableStatusCodes": ["UNAVAILABLE"]}}]}`,
+	incidentv1.IncidentServiceV1_ServiceDesc.ServiceName)
 
 // main watches the annotation of the node, and reports each new incident in it to the apiserver.
 func main() {
@@ -67,7 +69,7 @@ func main() {
 	}
 
 	conn, err := grpc.NewClient(*address, grpc.WithTransportCredentials(transport),
-		grpc.WithPerRPCCredentials(tokenFromFile(*tokenFile)))
+		grpc.WithPerRPCCredentials(tokenFromFile(*tokenFile)), grpc.WithDefaultServiceConfig(retryPolicy))
 	if err != nil {
 		klog.Fatalf("Failed to create the client of the gRPC API: %v", err)
 	}
@@ -170,17 +172,12 @@ func (r *reporter) report(ctx context.Context, obj any) {
 		return
 	}
 
-	if incident.GetAgent() == "" {
-		incident.Agent = agent
-	}
-
-	if incident.GetImpact() == nil {
-		incident.Impact = &incidentv1.Impact{
+	if len(incident.GetImpact()) == 0 {
+		incident.Impact = []*incidentv1.Impact{{
 			Scope:         incidentv1.ScopeType_NODE,
 			ComponentKind: "node",
 			Identifier:    &incidentv1.Impact_Name{Name: r.node},
-			Node:          r.node,
-		}
+		}}
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)

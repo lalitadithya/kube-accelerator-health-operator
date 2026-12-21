@@ -64,6 +64,14 @@ type NodeConditionsControllerConfiguration struct {
 	ConcurrentReconciles int
 }
 
+// IncidentControllerConfiguration is the configuration of the incident controller.
+type IncidentControllerConfiguration struct {
+	// Client is the rate limit of the client of the controller.
+	Client ClientConfiguration
+	// ConcurrentReconciles is the number of passes that the controller runs at the same time.
+	ConcurrentReconciles int
+}
+
 // ControllerManagerConfiguration is the configuration of each controller of the controller-manager.
 // Kubernetes: pkg/controller/apis/config/types.go: KubeControllerManagerConfiguration
 type ControllerManagerConfiguration struct {
@@ -79,4 +87,6 @@ type ControllerManagerConfiguration struct {
 	TTL TTLControllerConfiguration
 	// NodeConditions is the configuration of the node condition controller.
 	NodeConditions NodeConditionsControllerConfiguration
+	// Incident is the configuration of the incident controller.
+	Incident IncidentControllerConfiguration
 }

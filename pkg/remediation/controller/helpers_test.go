@@ -38,14 +38,24 @@ const (
 	reset = "COMPONENT_RESET"
 )
 
-// agent is the reporter that owns the impacts of the specs.
-const agent = "health-monitor"
+// agent is the reporter that owns the impacts of the specs: the username of its service account.
+const agent = "system:serviceaccount:monitors:health-monitor"
+
+// xidError is the reason of the faults of the specs, with the agent that reports them.
+const xidError = agent + "/XidError"
 
 // holdFinalizer keeps a deleted request until the spec removes it, as the finalizer of a plugin does.
 const holdFinalizer = "example.com/hold"
 
-// dcgmDiag is the name of the validation test of the specs.
-const dcgmDiag = "dcgm-diag"
+// The validation tests of the specs: of the rules, and of the agent.
+const (
+	// dcgmDiag is the validation test of the rules.
+	dcgmDiag = "dcgm-diag"
+	// gpuBurn is a validation test that the agent asks for.
+	gpuBurn = "gpu-burn"
+	// bandwidth is a second validation test that the agent asks for.
+	bandwidth = "nvbandwidth"
+)
 
 // coolDown is the cool-down of the specs.
 const coolDown = time.Minute
@@ -197,19 +207,19 @@ func nodeSelector(node string) v1alpha1.EntitySelector {
 
 // gpu selects the GPU id.
 func gpu(id string) v1alpha1.EntitySelector {
-	return v1alpha1.EntitySelector{Kind: "GPU", Match: id}
+	return v1alpha1.EntitySelector{Kind: "gpu", Match: id}
 }
 
 // gpuImpact returns the open impact on the GPU id, whose recovery ladder starts with action at scope.
 func gpuImpact(id string, scope v1alpha1.ScopeType, action string) v1alpha1.Impact {
-	return v1alpha1.Impact{Entity: ptr.To(gpu(id)), Reason: "XidError", Agent: agent,
+	return v1alpha1.Impact{Entity: v1alpha1.EntityOf(gpu(id)), Reason: xidError,
 		RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: scope, Action: action}}}
 }
 
 // nodeFailure is an open failure of the node named node whose recovery ladder starts with action on the node.
 func nodeFailure(node, action string) v1alpha1.IncidentEntry {
 	return v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeNodeFailed, Selector: ptr.To(nodeSelector(node)),
-		Impact: []v1alpha1.Impact{{Reason: "XidError", Agent: agent,
+		Impact: []v1alpha1.Impact{{Reason: xidError,
 			RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: action}}}}}
 }
 
@@ -236,6 +246,16 @@ func resolved(failure v1alpha1.IncidentEntry) v1alpha1.IncidentEntry {
 	failure.Impact = slices.Clone(failure.Impact)
 	for i := range failure.Impact {
 		failure.Impact[i].Resolved = true
+	}
+
+	return failure
+}
+
+// resolvedOnValidation returns failure with the tests and autoResolveOnValidation on each impact, as the service does.
+func resolvedOnValidation(failure v1alpha1.IncidentEntry, tests ...string) v1alpha1.IncidentEntry {
+	failure.Impact = slices.Clone(failure.Impact)
+	for i := range failure.Impact {
+		failure.Impact[i].AutoResolveOnValidation, failure.Impact[i].ValidationTests = true, tests
 	}
 
 	return failure

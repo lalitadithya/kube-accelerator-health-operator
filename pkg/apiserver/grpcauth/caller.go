@@ -27,6 +27,9 @@ type Caller struct {
 
 	// Privileged tells that the service account is in the allowlist, so that the caller may report for each node.
 	Privileged bool
+
+	// Node is the node of the call, which the authorization sets: the node of the token, or of the metadata key.
+	Node string
 }
 
 // callerKey is the key of the caller in the context of a request.
@@ -60,20 +63,30 @@ func PrivilegedUsernames(accounts []string) (map[string]struct{}, error) {
 	usernames := make(map[string]struct{}, len(accounts))
 
 	for _, account := range accounts {
-		namespace, name, found := strings.Cut(account, ":")
-		if !found || strings.Contains(name, ":") {
-			return nil, fmt.Errorf("the privileged service account %q must be <namespace>:<name>", account)
-		}
-
-		username := serviceAccountPrefix + namespace + ":" + name
-		if err := ValidateServiceAccountUsername(username); err != nil {
-			return nil, fmt.Errorf("the privileged service account %q: %w", account, err)
+		username, err := ServiceAccountUsername(account)
+		if err != nil {
+			return nil, fmt.Errorf("the privileged service account: %w", err)
 		}
 
 		usernames[username] = struct{}{}
 	}
 
 	return usernames, nil
+}
+
+// ServiceAccountUsername returns the username of the service account <namespace>:<name>, or an error for a bad one.
+func ServiceAccountUsername(account string) (string, error) {
+	namespace, name, found := strings.Cut(account, ":")
+	if !found || strings.Contains(name, ":") {
+		return "", fmt.Errorf("the service account %q must be <namespace>:<name>", account)
+	}
+
+	username := serviceAccountPrefix + namespace + ":" + name
+	if err := ValidateServiceAccountUsername(username); err != nil {
+		return "", fmt.Errorf("the service account %q: %w", account, err)
+	}
+
+	return username, nil
 }
 
 // NewUnaryServerInterceptor returns an interceptor that authenticates each request and puts its caller in the context.

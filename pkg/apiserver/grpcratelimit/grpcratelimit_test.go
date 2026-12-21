@@ -2,7 +2,6 @@ package grpcratelimit
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -21,8 +20,8 @@ import (
 // reportMethod is the method of the interceptors in the specs.
 const reportMethod = "/incident.IncidentServiceV1/Report"
 
-// keysOf is the NodesOf and the ImpactsOf of the specs: the request is the list of its keys, or an error.
-func keysOf(req any) ([]string, error) {
+// keysOf is the ImpactsOf of the specs: the request is the list of its keys, or an error.
+func keysOf(_ context.Context, req any) ([]string, error) {
 	if err, ok := req.(error); ok {
 		return nil, err
 	}
@@ -32,8 +31,8 @@ func keysOf(req any) ([]string, error) {
 	return keys, nil
 }
 
-// batch returns a batch with one incident of each status.
-func batch(statuses ...incidentv1.IncidentStatus) *incidentv1.Incidents {
+// request returns the request of a call with one incident of each status.
+func request(statuses ...incidentv1.IncidentStatus) *incidentv1.Incidents {
 	incidents := &incidentv1.Incidents{}
 
 	for _, incidentStatus := range statuses {
@@ -53,13 +52,15 @@ func counter(c metrics.CounterMetric) float64 {
 	return value
 }
 
-// nodeLocal is a caller of the token of a pod on node-a.
+// nodeLocal is the caller of the token of a pod on node-a, with the node of the call that the authorization sets.
 var nodeLocal = &grpcauth.Caller{Identity: grpcauth.Identity{Username: "system:serviceaccount:health:check",
-	NodeName: "node-a"}}
+	NodeName: "node-a"}, Node: "node-a"}
 
-// privileged is a caller in the allowlist.
-var privileged = &grpcauth.Caller{Identity: grpcauth.Identity{Username: "system:serviceaccount:monitoring:switch"},
-	Privileged: true}
+// privileged returns a caller in the allowlist, with the token of a pod on monitor-node, that reports for the node.
+func privileged(node string) *grpcauth.Caller {
+	return &grpcauth.Caller{Identity: grpcauth.Identity{Username: "system:serviceaccount:monitoring:switch",
+		NodeName: "monitor-node"}, Privileged: true, Node: node}
+}
 
 // beCode succeeds for a gRPC error with the code, and with message in its message.
 func beCode(code codes.Code, message string) OmegaMatcher {
@@ -93,8 +94,9 @@ func call(interceptor grpc.UnaryServerInterceptor, caller *grpcauth.Caller, req 
 
 var _ = Describe("The interceptor of the primary limits", func() {
 	var (
-		clock *clocktesting.FakePassiveClock
-		calls int
+		clock    *clocktesting.FakePassiveClock
+		calls    int
+		critical = request(incidentv1.IncidentStatus_CRITICAL)
 	)
 
 	BeforeEach(func() {
@@ -104,60 +106,52 @@ var _ = Describe("The interceptor of the primary limits", func() {
 
 	It("refuses the third request of a node in a minute with ResourceExhausted, before the handler; the node gets a "+
 		"request again in 30 seconds", func() {
-		interceptor := NewPrimaryInterceptor(reportMethod, keysOf, DefaultPrimaryLimits, clock)
+		interceptor := NewPrimaryInterceptor(reportMethod, DefaultPrimaryLimits, clock)
 
-		Expect(call(interceptor, nodeLocal, []string{"node-a"}, &calls, nil)).To(Succeed())
-		Expect(call(interceptor, nodeLocal, []string{"node-a"}, &calls, nil)).To(Succeed())
-		Expect(call(interceptor, nodeLocal, []string{"node-a"}, &calls, nil)).To(beCode(codes.ResourceExhausted,
+		Expect(call(interceptor, nodeLocal, critical, &calls, nil)).To(Succeed())
+		Expect(call(interceptor, nodeLocal, critical, &calls, nil)).To(Succeed())
+		Expect(call(interceptor, nodeLocal, critical, &calls, nil)).To(beCode(codes.ResourceExhausted,
 			"the node node-a has no request left: the primary limit is 2 requests a minute with a burst of 2; try "+
 				"again in 30s"))
 		Expect(calls).To(Equal(2))
 
 		clock.SetTime(clock.Now().Add(30 * time.Second))
-		Expect(call(interceptor, nodeLocal, []string{"node-a"}, &calls, nil)).To(Succeed())
+		Expect(call(interceptor, nodeLocal, critical, &calls, nil)).To(Succeed())
 	})
 
-	It("counts a request of a node-local caller for the node of its token", func() {
-		interceptor := NewPrimaryInterceptor(reportMethod, keysOf, DefaultPrimaryLimits, clock)
+	It("counts a request for the node of the call in the caller: a privileged caller uses the bucket of the node "+
+		"that it names, not the one of its token", func() {
+		interceptor := NewPrimaryInterceptor(reportMethod, DefaultPrimaryLimits, clock)
 
-		Expect(call(interceptor, nodeLocal, []string{"node-b"}, &calls, nil)).To(Succeed())
-		Expect(call(interceptor, nodeLocal, []string{"node-c"}, &calls, nil)).To(Succeed())
-		Expect(call(interceptor, nodeLocal, []string{"node-a"}, &calls, nil)).
-			To(beCode(codes.ResourceExhausted, "the node node-a has no request left"))
+		Expect(call(interceptor, privileged("busy"), critical, &calls, nil)).To(Succeed())
+		Expect(call(interceptor, privileged("busy"), critical, &calls, nil)).To(Succeed())
+		Expect(call(interceptor, privileged("busy"), critical, &calls, nil)).
+			To(beCode(codes.ResourceExhausted, "the node busy has no request left"))
+
+		Expect(call(interceptor, privileged("idle"), critical, &calls, nil)).To(Succeed())
+		Expect(call(interceptor, privileged("idle"), critical, &calls, nil)).To(Succeed())
+		Expect(calls).To(Equal(4))
 	})
 
-	It("counts a request of a privileged caller for each node of its batch, and takes no token when one node has none",
-		func() {
-			interceptor := NewPrimaryInterceptor(reportMethod, keysOf, DefaultPrimaryLimits, clock)
+	It("refuses a request with no caller, or with a caller that has no node, with Unauthenticated, before the "+
+		"handler; it lets another method through", func() {
+		interceptor := NewPrimaryInterceptor(reportMethod, DefaultPrimaryLimits, clock)
+		noNode := &grpcauth.Caller{Identity: nodeLocal.Identity}
 
-			Expect(call(interceptor, privileged, []string{"busy"}, &calls, nil)).To(Succeed())
-			Expect(call(interceptor, privileged, []string{"busy"}, &calls, nil)).To(Succeed())
-			Expect(call(interceptor, privileged, []string{"busy", "idle"}, &calls, nil)).
-				To(beCode(codes.ResourceExhausted, "the node busy has no request left"))
+		Expect(call(interceptor, nil, critical, &calls, nil)).
+			To(beCode(codes.Unauthenticated, "the request has no authorized caller with a node"))
+		Expect(call(interceptor, noNode, critical, &calls, nil)).
+			To(beCode(codes.Unauthenticated, "the request has no authorized caller with a node"))
+		Expect(calls).To(BeZero())
 
-			Expect(call(interceptor, privileged, []string{"idle"}, &calls, nil)).To(Succeed())
-			Expect(call(interceptor, privileged, []string{"idle"}, &calls, nil)).To(Succeed())
-			Expect(calls).To(Equal(4))
-		})
-
-	It("refuses a request with no caller, and a batch with no valid node; it lets another method through", func() {
-		interceptor := NewPrimaryInterceptor(reportMethod, keysOf, DefaultPrimaryLimits, clock)
-
-		Expect(call(interceptor, nil, []string{"node-a"}, &calls, nil)).
-			To(beCode(codes.Unauthenticated, "no authenticated caller"))
-		Expect(call(interceptor, privileged, errors.New("incident 0: no node"), &calls, nil)).
-			To(beCode(codes.InvalidArgument, "incident 0: no node"))
-
-		_, err := interceptor(context.Background(), nil, &grpc.UnaryServerInfo{FullMethod: "/other/Method"},
-			func(context.Context, any) (any, error) { return "handled", nil })
-		Expect(err).NotTo(HaveOccurred())
+		Expect(interceptor(context.Background(), nil, &grpc.UnaryServerInfo{FullMethod: "/other/Method"},
+			func(context.Context, any) (any, error) { return "handled", nil })).To(Equal("handled"))
 	})
 
 	It("gives the INFO requests of a node a bucket of their own: the fifth INFO request in a minute is refused, and "+
 		"the main tier keeps its two requests", func() {
-		interceptor := NewPrimaryInterceptor(reportMethod, keysOf, DefaultPrimaryLimits, clock)
-		info := batch(incidentv1.IncidentStatus_INFO)
-		critical := batch(incidentv1.IncidentStatus_CRITICAL)
+		interceptor := NewPrimaryInterceptor(reportMethod, DefaultPrimaryLimits, clock)
+		info := request(incidentv1.IncidentStatus_INFO)
 
 		for range 4 {
 			Expect(call(interceptor, nodeLocal, info, &calls, nil)).To(Succeed())
@@ -177,18 +171,18 @@ var _ = Describe("The interceptor of the primary limits", func() {
 		Expect(call(interceptor, nodeLocal, info, &calls, nil)).To(Succeed())
 	})
 
-	It("give a batch the INFO tier only when each of its incidents has the status INFO", func() {
+	It("give a call the INFO tier only when each of its incidents has the status INFO", func() {
 		Expect(tierOf(nil)).To(Equal(criticalTier))
-		Expect(tierOf(batch())).To(Equal(criticalTier))
-		Expect(tierOf(batch(incidentv1.IncidentStatus_INFO))).To(Equal(infoTier))
-		Expect(tierOf(batch(incidentv1.IncidentStatus_INFO, incidentv1.IncidentStatus_INFO))).To(Equal(infoTier))
-		Expect(tierOf(batch(incidentv1.IncidentStatus_INFO, incidentv1.IncidentStatus_CRITICAL))).
+		Expect(tierOf(request())).To(Equal(criticalTier))
+		Expect(tierOf(request(incidentv1.IncidentStatus_INFO))).To(Equal(infoTier))
+		Expect(tierOf(request(incidentv1.IncidentStatus_INFO, incidentv1.IncidentStatus_INFO))).To(Equal(infoTier))
+		Expect(tierOf(request(incidentv1.IncidentStatus_INFO, incidentv1.IncidentStatus_CRITICAL))).
 			To(Equal(criticalTier))
-		Expect(tierOf(batch(incidentv1.IncidentStatus_INFO, incidentv1.IncidentStatus_RESOLVED))).
+		Expect(tierOf(request(incidentv1.IncidentStatus_INFO, incidentv1.IncidentStatus_RESOLVED))).
 			To(Equal(criticalTier))
-		Expect(tierOf(batch(incidentv1.IncidentStatus_WARNING, incidentv1.IncidentStatus_RESOLVED))).
+		Expect(tierOf(request(incidentv1.IncidentStatus_WARNING, incidentv1.IncidentStatus_RESOLVED))).
 			To(Equal(criticalTier))
-		Expect(tierOf(batch(9))).To(Equal(criticalTier))
+		Expect(tierOf(request(9))).To(Equal(criticalTier))
 	})
 })
 
@@ -221,23 +215,48 @@ var _ = Describe("The interceptor of the secondary limits", func() {
 		Expect(call(interceptor, nodeLocal, impact, &calls, commit(impact...))).To(Succeed())
 	})
 
-	It("takes no token from the other impacts of a refused batch", func() {
+	It("takes no token from the other impacts of a refused call", func() {
 		interceptor := NewSecondaryInterceptor(reportMethod, keysOf, DefaultSecondaryLimits, clock)
 
 		for range 2 {
-			Expect(call(interceptor, privileged, []string{"node-a/Node/node-a"}, &calls,
+			Expect(call(interceptor, nodeLocal, []string{"node-a/Node/node-a"}, &calls,
 				commit("node-a/Node/node-a"))).To(Succeed())
 		}
 
-		Expect(call(interceptor, privileged, []string{"node-b/GPU/gpu-0", "node-a/Node/node-a"}, &calls,
-			commit("node-b/GPU/gpu-0", "node-a/Node/node-a"))).
+		Expect(call(interceptor, nodeLocal, []string{"node-a/gpu/GPU-0", "node-a/Node/node-a"}, &calls,
+			commit("node-a/gpu/GPU-0", "node-a/Node/node-a"))).
 			To(beCode(codes.ResourceExhausted, "the impact node-a/Node/node-a"))
 
 		for range 2 {
-			Expect(call(interceptor, privileged, []string{"node-b/GPU/gpu-0"}, &calls, commit("node-b/GPU/gpu-0"))).
+			Expect(call(interceptor, nodeLocal, []string{"node-a/gpu/GPU-0"}, &calls, commit("node-a/gpu/GPU-0"))).
 				To(Succeed())
 		}
 	})
+
+	It("gives ImpactsOf the context of the call, with the caller that the authorization put in it", func() {
+		var impactsCaller *grpcauth.Caller
+
+		impactsOf := func(ctx context.Context, _ any) ([]string, error) {
+			impactsCaller = grpcauth.CallerFromContext(ctx)
+
+			return []string{"node-a/Node/node-a"}, nil
+		}
+
+		interceptor := NewSecondaryInterceptor(reportMethod, impactsOf, DefaultSecondaryLimits, clock)
+
+		Expect(call(interceptor, nodeLocal, request(incidentv1.IncidentStatus_CRITICAL), &calls, nil)).To(Succeed())
+		Expect(impactsCaller).To(BeIdenticalTo(nodeLocal))
+		Expect(calls).To(Equal(1))
+	})
+
+	It("returns the error of ImpactsOf as it is, before the handler: an Unimplemented call stays Unimplemented",
+		func() {
+			interceptor := NewSecondaryInterceptor(reportMethod, keysOf, DefaultSecondaryLimits, clock)
+			unimplemented := status.Error(codes.Unimplemented, "the scope NODE_GROUP is not implemented")
+
+			Expect(call(interceptor, nodeLocal, unimplemented, &calls, nil)).To(BeIdenticalTo(unimplemented))
+			Expect(calls).To(BeZero())
+		})
 
 	It("gives back the token of an impact that the handler does not commit, also with no settle of the handler",
 		func() {
@@ -291,18 +310,18 @@ var _ = Describe("The interceptor of the secondary limits", func() {
 	It("count the refusals of each limit and tier", func() {
 		RegisterMetrics()
 
-		primary := NewPrimaryInterceptor(reportMethod, keysOf, DefaultPrimaryLimits, clock)
+		primary := NewPrimaryInterceptor(reportMethod, DefaultPrimaryLimits, clock)
 		secondary := NewSecondaryInterceptor(reportMethod, keysOf, DefaultSecondaryLimits, clock)
 		critical, info, impact := refusals.WithLabelValues(limitPrimary, "critical"),
 			refusals.WithLabelValues(limitPrimary, "info"), refusals.WithLabelValues(limitSecondary, "")
 		before := []float64{counter(critical), counter(info), counter(impact)}
 
 		for range 3 {
-			_ = call(primary, nodeLocal, batch(incidentv1.IncidentStatus_CRITICAL), &calls, nil)
+			_ = call(primary, nodeLocal, request(incidentv1.IncidentStatus_CRITICAL), &calls, nil)
 		}
 
 		for range 5 {
-			_ = call(primary, nodeLocal, batch(incidentv1.IncidentStatus_INFO), &calls, nil)
+			_ = call(primary, nodeLocal, request(incidentv1.IncidentStatus_INFO), &calls, nil)
 		}
 
 		for range 3 {

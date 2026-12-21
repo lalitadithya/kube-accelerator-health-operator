@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
@@ -22,17 +23,20 @@ import (
 
 // The defaults of [NewIncident], as the default event of the tests of NVSentinel: XID 79 and a reboot.
 const (
-	// DefaultAgent is the agent of the incidents of the tests.
-	DefaultAgent = "e2e"
 	// DefaultReason is the reason of a GPU that fell off the bus.
 	DefaultReason = "DeviceFellOffBus"
 	// DefaultAction is the reboot of the node.
 	DefaultAction = "REBOOT"
 )
 
-// IncidentBuilder builds an incident of the IncidentServiceV1 API.
+// ReporterAgent is the agent of the reports of the tests: the username of ReporterServiceAccount.
+const ReporterAgent = "system:serviceaccount:" + Namespace + ":" + ReporterServiceAccount
+
+// IncidentBuilder builds an incident of the IncidentServiceV1 API, and keeps the node of its call.
 // NVSentinel: tests/helpers/healthevent.go: HealthEventTemplate
 type IncidentBuilder struct {
+	// node is the node of the call of the incident.
+	node string
 	// incident is the incident that the builder builds.
 	incident *incidentv1.Incident
 }
@@ -40,27 +44,18 @@ type IncidentBuilder struct {
 // NewIncident returns a builder of a critical failure of the node, with the defaults and one step: [DefaultAction].
 // NVSentinel: tests/helpers/healthevent.go: NewHealthEvent
 func NewIncident(node string) *IncidentBuilder {
-	return &IncidentBuilder{incident: &incidentv1.Incident{
-		Impact: &incidentv1.Impact{
+	return &IncidentBuilder{node: node, incident: &incidentv1.Incident{
+		Impact: []*incidentv1.Impact{{
 			Scope:         incidentv1.ScopeType_NODE,
-			ComponentKind: "node",
+			ComponentKind: incidentv1.ComponentKindNode,
 			Identifier:    &incidentv1.Impact_Name{Name: node},
-			Node:          node,
-		},
-		Agent:  DefaultAgent,
+		}},
 		Reason: DefaultReason,
 		Status: incidentv1.IncidentStatus_CRITICAL,
-		RecoveryLadder: []*incidentv1.RecoveryStep{
+		RemediationLadder: []*incidentv1.RemediationStep{
 			{Scope: incidentv1.ScopeType_NODE, SuggestedAction: DefaultAction},
 		},
 	}}
-}
-
-// WithAgent sets the agent that reports the incident.
-// NVSentinel: tests/helpers/healthevent.go: HealthEventTemplate.WithAgent
-func (b *IncidentBuilder) WithAgent(agent string) *IncidentBuilder {
-	b.incident.Agent = agent
-	return b
 }
 
 // WithReason sets the reason of the incident.
@@ -87,26 +82,25 @@ func (b *IncidentBuilder) DryRun() *IncidentBuilder {
 	return b
 }
 
-// Resolved makes the incident the end of a failure: the status RESOLVED, with no recovery ladder.
+// Resolved makes the incident the end of a failure: the status RESOLVED, with no remediation ladder.
 func (b *IncidentBuilder) Resolved() *IncidentBuilder {
 	b.incident.Status = incidentv1.IncidentStatus_RESOLVED
-	b.incident.RecoveryLadder = nil
+	b.incident.RemediationLadder = nil
 
 	return b
 }
 
-// WithDevice makes the impact a device of the node, such as a GPU with its UUID, and keeps the recovery ladder.
+// WithDevice makes the impact a device of the node, such as a GPU with its UUID, and keeps the remediation ladder.
 func (b *IncidentBuilder) WithDevice(kind, id string) *IncidentBuilder {
-	b.incident.Impact.Scope = incidentv1.ScopeType_DEVICE
-	b.incident.Impact.ComponentKind = kind
-	b.incident.Impact.Identifier = &incidentv1.Impact_Id{Id: id}
+	b.incident.Impact = []*incidentv1.Impact{{Scope: incidentv1.ScopeType_DEVICE, ComponentKind: kind,
+		Identifier: &incidentv1.Impact_Id{Id: id}}}
 
 	return b
 }
 
-// WithLadder sets the recovery ladder. [Step] gives a step.
-func (b *IncidentBuilder) WithLadder(steps ...*incidentv1.RecoveryStep) *IncidentBuilder {
-	b.incident.RecoveryLadder = steps
+// WithLadder sets the remediation ladder. [Step] gives a step.
+func (b *IncidentBuilder) WithLadder(steps ...*incidentv1.RemediationStep) *IncidentBuilder {
+	b.incident.RemediationLadder = steps
 	return b
 }
 
@@ -132,14 +126,14 @@ func (b *IncidentBuilder) WithMeasurement(key string, message proto.Message) *In
 	return b
 }
 
-// Step returns a step of a recovery ladder.
-func Step(scope incidentv1.ScopeType, action string) *incidentv1.RecoveryStep {
-	return &incidentv1.RecoveryStep{Scope: scope, SuggestedAction: action}
+// Step returns a step of a remediation ladder.
+func Step(scope incidentv1.ScopeType, action string) *incidentv1.RemediationStep {
+	return &incidentv1.RemediationStep{Scope: scope, SuggestedAction: action}
 }
 
-// Reports returns the IncidentReports of the mode that have the spec of the report of the incident.
+// Reports returns the IncidentReports of the mode that have the spec of the report of the incident of the reporter.
 func (f *Framework) Reports(ctx context.Context, b *IncidentBuilder) ([]v1alpha1.IncidentReport, error) {
-	spec, err := convert.IncidentReportSpec(b.incident)
+	spec, err := convert.IncidentReportSpec(b.node, ReporterAgent, b.incident)
 	if err != nil {
 		return nil, err
 	}
@@ -185,7 +179,7 @@ func specJSON(spec *v1alpha1.IncidentReportSpec) (any, error) {
 	return value, nil
 }
 
-// Report sends the incidents to the incident gRPC API in one batch, and fails the spec on an error of the API.
+// Report sends the incidents to the incident gRPC API, one call for each node, and fails the spec on an error.
 // NVSentinel: tests/helpers/healthevent.go: SendHealthEvent
 func (f *Framework) Report(ctx context.Context, incidents ...*IncidentBuilder) {
 	ginkgo.GinkgoHelper()
@@ -193,27 +187,55 @@ func (f *Framework) Report(ctx context.Context, incidents ...*IncidentBuilder) {
 	gomega.Expect(f.TryReport(ctx, incidents...)).To(gomega.Succeed())
 }
 
-// TryReport sends the incidents to the incident gRPC API in one batch, and returns the error of the API.
+// TryReport sends the incidents to the incident gRPC API, one call for each node, and returns the first error.
 func (f *Framework) TryReport(ctx context.Context, incidents ...*IncidentBuilder) error {
-	batch := make([]*incidentv1.Incident, 0, len(incidents))
-	for _, b := range incidents {
-		batch = append(batch, b.incident)
+	for _, node := range callNodes(incidents) {
+		if err := f.Incidents.Report(ctx, node, callOf(node, incidents)...); err != nil {
+			return err
+		}
 	}
 
-	return f.Incidents.Report(ctx, batch...)
+	return nil
 }
 
-// TryReportAs sends the incidents in one batch with the token, or with no token for an empty token.
+// TryReportAs sends the incidents with the token, or with no token for an empty token, one call for each node.
 func (f *Framework) TryReportAs(ctx context.Context, token string, incidents ...*IncidentBuilder) error {
-	batch := make([]*incidentv1.Incident, 0, len(incidents))
-	for _, b := range incidents {
-		batch = append(batch, b.incident)
+	for _, node := range callNodes(incidents) {
+		if err := f.Incidents.ReportAs(ctx, token, node, callOf(node, incidents)...); err != nil {
+			return err
+		}
 	}
 
-	return f.Incidents.ReportAs(ctx, token, batch...)
+	return nil
 }
 
-// ResolveNode reports a RESOLVED incident with the agent, the reason and the entity of each impact of the Incident.
+// callNodes returns the nodes of the incidents, in the order of their first incident.
+func callNodes(incidents []*IncidentBuilder) []string {
+	var nodes []string
+
+	for _, b := range incidents {
+		if !slices.Contains(nodes, b.node) {
+			nodes = append(nodes, b.node)
+		}
+	}
+
+	return nodes
+}
+
+// callOf returns the incidents of the node, in order: the call of the node.
+func callOf(node string, incidents []*IncidentBuilder) []*incidentv1.Incident {
+	var call []*incidentv1.Incident
+
+	for _, b := range incidents {
+		if b.node == node {
+			call = append(call, b.incident)
+		}
+	}
+
+	return call
+}
+
+// ResolveNode reports the end of each impact of the reporter with no validation tests: a RESOLVED for each reason.
 // NVSentinel: tests/helpers/healthevent.go: SendHealthyEvent
 func (f *Framework) ResolveNode(ctx context.Context, node string) error {
 	incident, err := f.GetIncident(ctx, node)
@@ -225,24 +247,52 @@ func (f *Framework) ResolveNode(ctx context.Context, node string) error {
 		return err
 	}
 
-	var batch []*incidentv1.Incident
+	var call []*incidentv1.Incident
 
 	for _, entry := range incident.Spec.Incidents {
 		for _, impact := range entry.Impact {
-			b := NewIncident(node).WithAgent(impact.Agent).WithReason(impact.Reason).Resolved()
-			if impact.Entity != nil {
-				b.WithDevice(impact.Entity.Kind, impact.Entity.Match)
+			agent, reason, ok := v1alpha1.SplitReason(impact.Reason)
+			if ok && agent == ReporterAgent && !impact.AutoResolveOnValidation {
+				call = addResolved(call, node, reason, resolvedImpact(node, impact))
 			}
-
-			batch = append(batch, b.incident)
 		}
 	}
 
-	if len(batch) == 0 {
+	if len(call) == 0 {
 		return nil
 	}
 
-	return f.Incidents.Report(ctx, batch...)
+	return f.Incidents.Report(ctx, node, call...)
+}
+
+// addResolved adds the impact to the RESOLVED incident of the reason in call, once, and returns call.
+func addResolved(call []*incidentv1.Incident, node, reason string, impact *incidentv1.Impact) []*incidentv1.Incident {
+	i := slices.IndexFunc(call, func(incident *incidentv1.Incident) bool { return incident.GetReason() == reason })
+	if i < 0 {
+		resolved := NewIncident(node).WithReason(reason).Resolved().incident
+		resolved.Impact = nil
+		call = append(call, resolved)
+		i = len(call) - 1
+	}
+
+	if !slices.ContainsFunc(call[i].GetImpact(), func(other *incidentv1.Impact) bool {
+		return proto.Equal(other, impact)
+	}) {
+		call[i].Impact = append(call[i].Impact, impact)
+	}
+
+	return call
+}
+
+// resolvedImpact returns the impact of the gRPC API that names the entity of an impact of the Incident of the node.
+func resolvedImpact(node string, impact v1alpha1.Impact) *incidentv1.Impact {
+	if device, ok := v1alpha1.SelectorOf(impact.Entity); ok {
+		return &incidentv1.Impact{Scope: incidentv1.ScopeType_DEVICE, ComponentKind: device.Kind,
+			Identifier: &incidentv1.Impact_Id{Id: device.Match}}
+	}
+
+	return &incidentv1.Impact{Scope: incidentv1.ScopeType_NODE, ComponentKind: incidentv1.ComponentKindNode,
+		Identifier: &incidentv1.Impact_Name{Name: node}}
 }
 
 // GetIncident reads the Incident of the node.

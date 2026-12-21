@@ -9,15 +9,14 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
+// gpuAgent is the agent of the impacts of the specs: the username of the service account of its token.
+const gpuAgent = "system:serviceaccount:monitors:gpu-health-monitor"
+
 // gpuFailure returns an open failure of a GPU of a node, with the reason that its agent gave.
 func gpuFailure(reason string) *v1alpha1.IncidentEntry {
 	return &v1alpha1.IncidentEntry{
-		Type: v1alpha1.IncidentTypeDeviceFailed,
-		Impact: []v1alpha1.Impact{{
-			Entity: &v1alpha1.EntitySelector{Kind: "GPU", Match: "0000:3b:00.0"},
-			Reason: reason,
-			Agent:  "gpu-health-monitor",
-		}},
+		Type:   v1alpha1.IncidentTypeDeviceFailed,
+		Impact: []v1alpha1.Impact{{Entity: "gpu/0000:3b:00.0", Reason: gpuAgent + "/" + reason}},
 	}
 }
 
@@ -26,7 +25,7 @@ func nodeFailure(node string) *v1alpha1.IncidentEntry {
 	return &v1alpha1.IncidentEntry{
 		Type:     v1alpha1.IncidentTypeNodeFailed,
 		Selector: &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node},
-		Impact:   []v1alpha1.Impact{{Reason: "GpuXidError", Agent: "gpu-health-monitor"}},
+		Impact:   []v1alpha1.Impact{{Reason: gpuAgent + "/GpuXidError"}},
 	}
 }
 
@@ -124,7 +123,7 @@ var _ = Describe("IncidentRule", func() {
 	// NVSentinel: commons/pkg/celrule/celrule_test.go: TestEvaluate
 	It("evaluates the expression against a failure", func() {
 		rule, err := NewIncidentRule(`incident.type == 'DeviceFailed' && ` +
-			`incident.impact.exists(i, i.entity.kind == 'GPU' && i.reason in ['Xid31', 'Xid42'])`)
+			`incident.impact.exists(i, i.entity.kind == 'gpu' && i.reason in ['Xid31', 'Xid42'])`)
 		Expect(err).NotTo(HaveOccurred())
 
 		matched, err := rule.Evaluate(gpuFailure("Xid31"))
@@ -155,6 +154,35 @@ var _ = Describe("IncidentRule", func() {
 		Expect(err).To(MatchError(ContainSubstring("expression did not return a boolean")))
 		Expect(IsEvaluationError(err)).To(BeTrue())
 	})
+})
+
+var _ = Describe("The rule view of a failure", func() {
+	autoResolved := gpuFailure("GpuXidError")
+	autoResolved.Impact[0].AutoResolveOnValidation = true
+
+	DescribeTable("gives each impact its entity as kind and match, its bare reason, and its agent apart",
+		func(expression string, failure *v1alpha1.IncidentEntry, want bool) {
+			matched, err := mustIncidentRule(expression).Evaluate(failure)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(matched).To(Equal(want))
+		},
+		Entry("the bare reason, which matches the stored reason agent/Reason",
+			"incident.impact.exists(i, i.reason == 'GpuXidError')", gpuFailure("GpuXidError"), true),
+		Entry("not the stored reason with its agent",
+			"incident.impact.exists(i, i.reason == '"+gpuAgent+"/GpuXidError')", gpuFailure("GpuXidError"), false),
+		Entry("the agent of the reason", "incident.impact.exists(i, i.agent == '"+gpuAgent+"')",
+			gpuFailure("GpuXidError"), true),
+		Entry("the kind and the match of a device",
+			"incident.impact.exists(i, i.entity.kind == 'gpu' && i.entity.match == '0000:3b:00.0')",
+			gpuFailure("GpuXidError"), true),
+		Entry("no entity on an entry of the node", "incident.impact.exists(i, i.entity == null)",
+			nodeFailure("node-a"), true),
+		Entry("autoResolveOnValidation of an impact with validation tests",
+			"incident.impact.exists(i, i.autoResolveOnValidation)", autoResolved, true),
+		Entry("autoResolveOnValidation of an impact with no validation tests",
+			"incident.impact.exists(i, i.autoResolveOnValidation)", gpuFailure("GpuXidError"), false),
+	)
 })
 
 var _ = Describe("CheckBooleanExpression", func() {
@@ -197,48 +225,70 @@ var _ = Describe("NewIncidentRule and NewNodeRule", func() {
 
 var _ = Describe("RoundTrip", func() {
 	// NVSentinel: commons/pkg/celrule/celrule_test.go: TestRoundTrip
-	It("converts a failure to the map that an Incident rule reads, and the numbers of a section to float64", func() {
-		entry := &v1alpha1.IncidentEntry{
+	It("converts the rule view of a failure to the map that an Incident rule reads, and the numbers of a section "+
+		"to float64", func() {
+		device := &v1alpha1.IncidentEntry{
 			Type: v1alpha1.IncidentTypeDeviceFailed,
 			Impact: []v1alpha1.Impact{
 				{
-					Entity: &v1alpha1.EntitySelector{Kind: "GPU", Match: "0000:3b:00.0"},
+					Entity: "gpu/0000:3b:00.0",
+					Reason: gpuAgent + "/E001",
 					RecoveryLadder: []v1alpha1.RecoveryStep{
 						{Scope: v1alpha1.ScopeDevice, Action: "COMPONENT_RESET"},
 						{Scope: v1alpha1.ScopeNode, Action: "REBOOT"},
 					},
-					Reason:   "E001",
-					Resolved: true,
-					Agent:    "gpu-health-monitor",
+					Resolved:                true,
+					AutoResolveOnValidation: true,
+					ValidationTests:         []string{"gpu-burn"},
 				},
-				{Entity: &v1alpha1.EntitySelector{Kind: "GPU"}, Agent: "gpu-health-monitor"},
+				{Entity: "gpu/0000:86:00.0", Reason: gpuAgent + "/E002"},
 			},
 		}
 
-		result, err := RoundTrip(entry)
+		result, err := RoundTrip(ruleView(device))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result).To(Equal(map[string]any{
 			"type":     "DeviceFailed",
 			"selector": nil,
 			"impact": []any{
 				map[string]any{
-					"entity": map[string]any{"kind": "GPU", "match": "0000:3b:00.0"},
+					"entity": map[string]any{"kind": "gpu", "match": "0000:3b:00.0"},
+					"reason": "E001",
+					"agent":  gpuAgent,
 					"recoveryLadder": []any{
 						map[string]any{"scope": "DEVICE", "action": "COMPONENT_RESET"},
 						map[string]any{"scope": "NODE", "action": "REBOOT"},
 					},
-					"reason":   "E001",
-					"resolved": true,
-					"agent":    "gpu-health-monitor",
+					"resolved":                true,
+					"autoResolveOnValidation": true,
+					"validationTests":         []any{"gpu-burn"},
 				},
 				map[string]any{
-					"entity":         map[string]any{"kind": "GPU", "match": ""},
-					"recoveryLadder": nil,
-					"reason":         "",
-					"resolved":       false,
-					"agent":          "gpu-health-monitor",
+					"entity":                  map[string]any{"kind": "gpu", "match": "0000:86:00.0"},
+					"reason":                  "E002",
+					"agent":                   gpuAgent,
+					"recoveryLadder":          nil,
+					"resolved":                false,
+					"autoResolveOnValidation": false,
+					"validationTests":         nil,
 				},
 			},
+		}))
+
+		result, err = RoundTrip(ruleView(nodeFailure("node-a")))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result).To(Equal(map[string]any{
+			"type":     "NodeFailed",
+			"selector": map[string]any{"kind": "Node", "match": "node-a"},
+			"impact": []any{map[string]any{
+				"entity":                  nil,
+				"reason":                  "GpuXidError",
+				"agent":                   gpuAgent,
+				"recoveryLadder":          nil,
+				"resolved":                false,
+				"autoResolveOnValidation": false,
+				"validationTests":         nil,
+			}},
 		}))
 
 		section, err := RoundTrip(&v1alpha1.QuarantineStatus{ObservedGeneration: 3})

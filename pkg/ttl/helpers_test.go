@@ -39,8 +39,7 @@ func openFailure(node string) v1alpha1.IncidentEntry {
 		Selector: &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node},
 		Impact: []v1alpha1.Impact{{
 			RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: "REBOOT"}},
-			Reason:         "DeviceFellOffBus",
-			Agent:          "health-check",
+			Reason:         "system:serviceaccount:monitors:health-check/DeviceFellOffBus",
 		}},
 	}
 }

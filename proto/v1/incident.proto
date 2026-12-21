@@ -1,69 +1,93 @@
 syntax = "proto3";
+
 package incident;
 
-import "google/protobuf/timestamp.proto";
 import "google/protobuf/empty.proto";
 import "google/protobuf/any.proto";
 
 option go_package = "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident";
 
+// IncidentServiceV1 is the incident gRPC API: the agents on the nodes report the health of their entities.
 service IncidentServiceV1 {
-  rpc Report(Incidents) returns (google.protobuf.Empty); 
+  // Report sends the incidents of one call. The API takes all of them, or it refuses the call with an error.
+  rpc Report(Incidents) returns (google.protobuf.Empty);
 }
 
-// Incidents are the incidents of one call. In a call with a RESOLVED report of a reason, the monitor also sends each
-// fault of that reason that is still open on that node. The service resolves the fault of a node only when no
-// incident of the call with its reason and agent is open.
+// Incidents are the incidents of one call of an agent.
+//
+// The token of the call gives the agent: its service account. The token of a node-local client gives the node of the
+// call. A privileged client sends the node in the metadata key accelerator-health-node. The API refuses the call of a
+// node-local client when that key names another node.
+//
+// In each call, the agent reports the status of each of its entities, also of the healthy entities. It sends a change
+// at once, and all of its state again at a period of 5 minutes or more. An incident with validation tests is a
+// one-off: the agent sends it once, and does not send it again.
+//
+// In a call, an entity has at most one incident of a reason. A reason can have one incident for each status. An agent
+// reports a reason at one severity only, CRITICAL or WARNING: the API refuses a call that opens a reason of an entity
+// at the other severity of its open fault. The API takes all the incidents of a call, or none: one incident that it
+// refuses refuses the call.
 message Incidents {
+  // The number of the format of the message.
   uint32 version = 1;
+  // The incidents of the call.
   repeated Incident incidents = 2;
 }
 
+// Incident is one incident: a reason, its status, and the entities that it impacts.
 message Incident {
-  Impact impact = 1;
-
-  string agent = 2;
-  string reason = 3;
-
-  IncidentStatus status = 4;
-  repeated RecoveryStep recovery_ladder = 5;
-
-  map<string, google.protobuf.Any> measurements = 6;
-  google.protobuf.Timestamp start_timestamp_utc = 7;
-
-  repeated string validation_tests = 8;
-
-  bool dry_run = 9; // true: the apiserver does not process the incident, and only the history keeps it
+  // The reason of the incident, in PascalCase, with 32 characters or less, such as GpuXidError.
+  string reason = 1;
+  // The entities that the incident impacts. Each entity gets the status and the ladder of the incident.
+  repeated Impact impact = 2;
+  // The status of the incident. UNKNOWN refuses the call.
+  IncidentStatus status = 3;
+  // The remediation steps that the agent suggests, the preferred step first. A CRITICAL or WARNING incident needs one.
+  repeated RemediationStep remediation_ladder = 4;
+  // The measurements of the agent, such as an error code.
+  map<string, google.protobuf.Any> measurements = 5;
+  // The tests that confirm the recovery, which run with the tests of the policy. An agent sets them only when it cannot
+  // judge the health itself, and then sends no RESOLVED: the passed validation resolves the incident.
+  repeated string validation_tests = 6;
+  // True: only the history keeps the incident, and the pipeline does not act on it.
+  bool dry_run = 7;
 }
 
+// Impact is one entity that an incident impacts: a device of the node of the call, or that node.
 message Impact {
+  // The scope of the entity. UNKNOWN refuses the call. NODE_GROUP is not implemented yet, and refuses the call too.
   ScopeType scope = 1;
+  // The kind of the entity in lowercase letters only, such as gpu, or node for the node. Another kind refuses the call.
   string component_kind = 2;
-
+  // The identifier of the entity: the ID of a device, the name of a node, or the label of a node group.
   oneof identifier {
     string id = 3;
     string name = 4;
     string label = 5;
   }
-
-  string node = 6; // the node of the impacted entity; for a device, the node that has the device
 }
 
-message RecoveryStep {
+// RemediationStep is one remediation step that the agent suggests.
+message RemediationStep {
+  // The scope of the step: the kind of entity that the step acts on.
   ScopeType scope = 1;
+  // The action of the step, such as COMPONENT_RESET or RESTART_BM.
   string suggested_action = 2;
 }
 
+// IncidentStatus is the status of an incident.
 enum IncidentStatus {
-  CRITICAL = 0;
-  WARNING = 1;
-  RESOLVED = 2;
-  INFO = 3; // an information: the apiserver does not process it, and only the history keeps it
+  INCIDENT_STATUS_UNKNOWN = 0; // no status: the API refuses the call
+  CRITICAL = 1; // a failure
+  WARNING = 2; // a degradation
+  INFO = 3; // an information: only the history keeps it
+  RESOLVED = 4; // the end of a failure or of a degradation
 }
 
+// ScopeType is the scope of an entity or of a step.
 enum ScopeType {
-  DEVICE = 0;
-  NODE = 1;
-  NODE_GROUP = 2;
-  NONE = 4;
+  SCOPE_TYPE_UNKNOWN = 0; // no scope: the API refuses the call
+  DEVICE = 1; // a device of a node
+  NODE = 2; // a node
+  NODE_GROUP = 3; // a group of nodes: not implemented yet, so the API refuses the call
 }

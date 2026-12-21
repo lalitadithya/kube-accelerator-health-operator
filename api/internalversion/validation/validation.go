@@ -16,8 +16,11 @@ import (
 
 // The limits of a report.
 const (
-	// MaxNameLength is the limit of the agent, the entity ID, the entity name and a test name: a DNS subdomain.
+	// MaxNameLength is the limit of the node, the entity ID, the entity name and a test name: a DNS subdomain.
 	MaxNameLength = 253
+
+	// MaxAgentLength is the limit of the agent, the service account of its token: the limit of a field manager.
+	MaxAgentLength = 128
 
 	// MaxTokenLength is the limit of the component kind, the action of a step and the key of a measurement.
 	MaxTokenLength = 64
@@ -25,8 +28,11 @@ const (
 	// MaxLabelLength is the limit of the label of a group of entities.
 	MaxLabelLength = 381
 
-	// MaxReasonLength is the limit of the reason: the length of the reason of a Kubernetes condition.
-	MaxReasonLength = 1024
+	// MaxReasonLength is the limit of the reason of an incident, in PascalCase.
+	MaxReasonLength = 32
+
+	// MaxReportImpacts is the maximum number of entities of a report.
+	MaxReportImpacts = 64
 
 	// MaxSteps is the maximum number of steps of a recovery ladder.
 	MaxSteps = 16
@@ -47,9 +53,14 @@ var (
 	statuses = []string{string(v1alpha1.ReportStatusCritical), string(v1alpha1.ReportStatusWarning),
 		string(v1alpha1.ReportStatusResolved), string(v1alpha1.ReportStatusInfo)}
 	// scopes are the values of a scope.
-	scopes = []string{string(v1alpha1.ScopeDevice), string(v1alpha1.ScopeNode), string(v1alpha1.ScopeNodeGroup),
-		string(v1alpha1.ScopeNone)}
+	scopes = []string{string(v1alpha1.ScopeDevice), string(v1alpha1.ScopeNode), string(v1alpha1.ScopeNodeGroup)}
 )
+
+// pascalCase is the format of a reason: PascalCase, letters and digits.
+var pascalCase = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`)
+
+// lowercase is the format of a component kind and of the kind of a device: lowercase letters only, such as gpu.
+var lowercase = regexp.MustCompile(`^[a-z]+$`)
 
 // uuidName is the format of the name of a report: a UUID in lowercase.
 var uuidName = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -81,25 +92,34 @@ func ValidateIncidentReport(report *v1alpha1.IncidentReport) field.ErrorList {
 // validateSpec checks the spec of a report.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apis/wardle/validation/validation.go: ValidateFlunderSpec
 func validateSpec(spec *v1alpha1.IncidentReportSpec, path *field.Path) field.ErrorList {
-	allErrs := validateImpact(&spec.Impact, path.Child("impact"))
+	allErrs := validateNode(spec.Node, path.Child("node"))
 
 	if spec.Agent == "" {
-		allErrs = append(allErrs, field.Required(path.Child("agent"), "the name of the agent that reports the incident"))
+		allErrs = append(allErrs, field.Required(path.Child("agent"), "the service account of the agent"))
 	}
 
-	allErrs = append(allErrs, maxLength(spec.Agent, MaxNameLength, path.Child("agent"))...)
-	allErrs = append(allErrs, maxLength(spec.Reason, MaxReasonLength, path.Child("reason"))...)
+	allErrs = append(allErrs, maxLength(spec.Agent, MaxAgentLength, path.Child("agent"))...)
+	allErrs = append(allErrs, validateReasonName(spec.Reason, path.Child("reason"))...)
 	allErrs = append(allErrs, oneOf(string(spec.Status), statuses, path.Child("status"))...)
+
+	if len(spec.Impacts) > MaxReportImpacts {
+		allErrs = append(allErrs, field.TooMany(path.Child("impacts"), len(spec.Impacts), MaxReportImpacts))
+	}
+
+	for i := range spec.Impacts {
+		allErrs = append(allErrs, validateImpact(&spec.Impacts[i], path.Child("impacts").Index(i))...)
+	}
+
 	allErrs = append(allErrs, validateRecoveryLadder(spec.RecoveryLadder, path.Child("recoveryLadder"))...)
 	allErrs = append(allErrs, validateMeasurements(spec.Measurements, path.Child("measurements"))...)
 
 	return append(allErrs, validateTests(spec.ValidationTests, path.Child("validationTests"))...)
 }
 
-// validateImpact checks the impact of a report: the scope, the lengths, one identifier at most, and the node name.
+// validateImpact checks the impact of a report: the scope, the kind in lowercase, the lengths, one identifier at most.
 func validateImpact(impact *v1alpha1.ReportImpact, path *field.Path) field.ErrorList {
 	allErrs := oneOf(string(impact.Scope), scopes, path.Child("scope"))
-	allErrs = append(allErrs, maxLength(impact.ComponentKind, MaxTokenLength, path.Child("componentKind"))...)
+	allErrs = append(allErrs, validateKind(impact.ComponentKind, path.Child("componentKind"))...)
 	allErrs = append(allErrs, maxLength(impact.ID, MaxNameLength, path.Child("id"))...)
 	allErrs = append(allErrs, maxLength(impact.Name, MaxNameLength, path.Child("name"))...)
 	allErrs = append(allErrs, maxLength(impact.Label, MaxLabelLength, path.Child("label"))...)
@@ -118,13 +138,50 @@ func validateImpact(impact *v1alpha1.ReportImpact, path *field.Path) field.Error
 		}
 	}
 
-	if impact.Node != "" {
-		for _, msg := range validation.IsDNS1123Subdomain(impact.Node) {
-			allErrs = append(allErrs, field.Invalid(path.Child("node"), impact.Node, msg))
-		}
+	return allErrs
+}
+
+// validateKind checks a component kind: lowercase letters only, with at most MaxTokenLength of them.
+func validateKind(kind string, path *field.Path) field.ErrorList {
+	switch {
+	case kind == "":
+		return field.ErrorList{field.Required(path, "the kind of the entity in lowercase letters, such as gpu")}
+	case len(kind) > MaxTokenLength:
+		return field.ErrorList{field.TooLong(path, "", MaxTokenLength)}
+	case !lowercase.MatchString(kind):
+		return field.ErrorList{field.Invalid(path, kind, "must have lowercase letters only, such as gpu")}
+	}
+
+	return nil
+}
+
+// validateNode checks the node of a report: a name of a Node is required.
+func validateNode(node string, path *field.Path) field.ErrorList {
+	if node == "" {
+		return field.ErrorList{field.Required(path, "the node of the call")}
+	}
+
+	allErrs := field.ErrorList{}
+	for _, msg := range validation.IsDNS1123Subdomain(node) {
+		allErrs = append(allErrs, field.Invalid(path, node, msg))
 	}
 
 	return allErrs
+}
+
+// validateReasonName checks the reason of a report: PascalCase, with at most MaxReasonLength characters.
+func validateReasonName(reason string, path *field.Path) field.ErrorList {
+	switch {
+	case reason == "":
+		return field.ErrorList{field.Required(path, "the reason of the incident, in PascalCase")}
+	case len(reason) > MaxReasonLength:
+		return field.ErrorList{field.TooLong(path, "", MaxReasonLength)}
+	case !pascalCase.MatchString(reason):
+		return field.ErrorList{field.Invalid(path, reason, "must be PascalCase: letters and digits, the first in "+
+			"upper case")}
+	}
+
+	return nil
 }
 
 // validateRecoveryLadder checks each step of a recovery ladder: its scope and its action are required.

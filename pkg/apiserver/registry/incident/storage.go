@@ -21,10 +21,10 @@ import (
 // Resource is the group and the resource of the Incidents of the apiserver.
 var Resource = schema.GroupResource{Group: v1alpha1.APIGroupName, Resource: "incidents"}
 
-// NewREST returns the storage of the resource incidents and of the subresource incidents/status.
+// NewREST returns the storage of the incidents and of incidents/status, with the username of the incident controller.
 // Kubernetes: staging/src/k8s.io/apiextensions-apiserver/pkg/registry/customresource/etcd.go: NewStorage
-func NewREST(typer runtime.ObjectTyper, optsGetter generic.RESTOptionsGetter) (*genericregistry.Store, *StatusREST,
-	error) {
+func NewREST(typer runtime.ObjectTyper, optsGetter generic.RESTOptionsGetter, incidentController string) (
+	*genericregistry.Store, *StatusREST, error) {
 	table, err := tableconvertor.New([]apiextensionsv1.CustomResourceColumnDefinition{
 		{Name: "Age", Type: "date", JSONPath: ".metadata.creationTimestamp"},
 	})
@@ -32,7 +32,8 @@ func NewREST(typer runtime.ObjectTyper, optsGetter generic.RESTOptionsGetter) (*
 		return nil, nil, err
 	}
 
-	strategy := strategy{ObjectTyper: typer, NameGenerator: names.SimpleNameGenerator}
+	strategy := strategy{ObjectTyper: typer, NameGenerator: names.SimpleNameGenerator,
+		incidentController: incidentController}
 	store := &genericregistry.Store{
 		NewFunc:                   func() runtime.Object { return &v1alpha1.Incident{} },
 		NewListFunc:               func() runtime.Object { return &v1alpha1.IncidentList{} },

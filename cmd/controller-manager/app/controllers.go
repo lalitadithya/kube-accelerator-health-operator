@@ -18,6 +18,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	drainercontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentcontroller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/gang"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/newnode"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/validation"
@@ -82,6 +83,7 @@ func NewControllerDescriptors() map[string]ControllerConstructor {
 		options.Lifecycle:      newLifecycleController,
 		options.TTL:            newTTLController,
 		options.NodeConditions: newNodeConditionsController,
+		options.Incident:       newIncidentController,
 	}
 }
 
@@ -195,6 +197,15 @@ func newNodeConditionsController(context.Context, ControllerContext) (*Controlle
 		Setup: func(_ context.Context, mgr ctrl.Manager) error {
 			return setup(mgr, nodeconditions.Name, nodeconditions.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(),
 				clock.RealClock{}))
+		},
+	}, nil
+}
+
+// newIncidentController returns the incident controller, which resolves the faults that a passed validation ends.
+func newIncidentController(context.Context, ControllerContext) (*Controller, error) {
+	return &Controller{
+		Setup: func(_ context.Context, mgr ctrl.Manager) error {
+			return setup(mgr, incidentcontroller.Name, incidentcontroller.NewReconciler(mgr.GetClient()))
 		},
 	}, nil
 }

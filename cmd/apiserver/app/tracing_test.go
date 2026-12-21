@@ -130,7 +130,7 @@ var _ = Describe("The traces of the incident service", Ordered, func() {
 
 		callerCtx := metadata.AppendToOutgoingContext(ctx, "traceparent",
 			"00-"+callerTraceID+"-"+callerSpanID+"-01")
-		Expect(full.report(callerCtx, nodeFailure(node.Name))).To(Succeed())
+		Expect(full.report(callerCtx, node.Name, nodeFailure(node.Name))).To(Succeed())
 
 		incident := &v1alpha1.Incident{}
 		Expect(env.Client.Get(ctx, client.ObjectKey{Name: node.Name}, incident)).To(Succeed())
@@ -143,7 +143,7 @@ var _ = Describe("The traces of the incident service", Ordered, func() {
 		Eventually(func(g Gomega) {
 			spans = collector.Trace(write.TraceID)
 			report = spanWithID(g, spans, write.ParentSpanID)
-			g.Expect(matching(spans, "HTTP POST")).To(ContainElement(HaveField("ParentSpanID", write.SpanID)))
+			g.Expect(matching(spans, "HTTP PATCH")).To(ContainElement(HaveField("ParentSpanID", write.SpanID)))
 		}).Should(Succeed())
 
 		Expect(report.Name).To(Equal(reportSpanName))
@@ -152,8 +152,8 @@ var _ = Describe("The traces of the incident service", Ordered, func() {
 		Expect(report.Attributes).To(HaveKeyWithValue("rpc.response.status_code", "OK"))
 
 		reports := len(matching(collector.Spans(), reportSpanName))
-		Expect(full.report(ctx, nodeFailure(node.Name))).To(Succeed())
-		Expect(full.reportAs(ctx, "", nodeFailure(node.Name))).NotTo(Succeed())
+		Expect(full.report(ctx, node.Name, nodeFailure(node.Name))).To(Succeed())
+		Expect(full.reportAs(ctx, "", node.Name, nodeFailure(node.Name))).NotTo(Succeed())
 
 		Eventually(func() []tracingtest.Span { return matching(collector.Spans(), reportSpanName) }).
 			Should(HaveLen(reports + 2))
@@ -171,7 +171,7 @@ var _ = Describe("The traces of the incident service", Ordered, func() {
 			full := startFullServer(ctx, apiservertesting.Options{}, "--tracing-config-file="+unsampled)
 			node := newNode(ctx)
 
-			Expect(full.report(ctx, nodeFailure(node.Name))).To(Succeed())
+			Expect(full.report(ctx, node.Name, nodeFailure(node.Name))).To(Succeed())
 
 			opened := &v1alpha1.Incident{}
 			Expect(env.Client.Get(ctx, client.ObjectKey{Name: node.Name}, opened)).To(Succeed())
@@ -182,7 +182,7 @@ var _ = Describe("The traces of the incident service", Ordered, func() {
 
 			resolved := nodeFailure(node.Name)
 			resolved.Status = incidentv1.IncidentStatus_RESOLVED
-			Expect(full.report(ctx, resolved)).To(Succeed())
+			Expect(full.report(ctx, node.Name, resolved)).To(Succeed())
 
 			closed := &v1alpha1.Incident{}
 			Expect(env.Client.Get(ctx, client.ObjectKey{Name: node.Name}, closed)).To(Succeed())
@@ -200,7 +200,7 @@ var _ = Describe("The traces of the incident service", Ordered, func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		node := newNode(ctx)
-		Expect(full.report(ctx, nodeFailure(node.Name))).To(Succeed())
+		Expect(full.report(ctx, node.Name, nodeFailure(node.Name))).To(Succeed())
 
 		incident := &v1alpha1.Incident{}
 		Expect(incidentsClient(admin).Get(ctx, client.ObjectKey{Name: node.Name}, incident)).To(Succeed())
@@ -219,7 +219,7 @@ var _ = Describe("The traces of the incident service", Ordered, func() {
 			}
 
 			g.Expect(commands).NotTo(BeEmpty())
-			g.Expect(matching(spans, "HTTP POST")).To(ContainElement(HaveField("ParentSpanID", write.SpanID)))
+			g.Expect(matching(spans, "HTTP PATCH")).To(ContainElement(HaveField("ParentSpanID", write.SpanID)))
 		}).Should(Succeed())
 	})
 })

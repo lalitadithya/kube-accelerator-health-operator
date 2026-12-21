@@ -42,8 +42,8 @@ const (
 // kubeletManager is the field manager of the writes of the kubelet in the specs.
 const kubeletManager = "kubelet"
 
-// agent is the reporter of the impacts of the specs.
-const agent = "health-check"
+// agent is the reporter of the impacts of the specs: the username of the service account of its token.
+const agent = "system:serviceaccount:monitors:health-check"
 
 // goneNodeUID is the UID in the nodeMeta of an Incident whose Node the spec does not create.
 const goneNodeUID types.UID = "uid-of-a-gone-node"
@@ -65,18 +65,16 @@ func uniqueName(prefix string) string {
 func nodeImpact(reason string) v1alpha1.Impact {
 	return v1alpha1.Impact{
 		RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: reboot}},
-		Reason:         reason,
-		Agent:          agent,
+		Reason:         agent + "/" + reason,
 	}
 }
 
 // gpuImpact is an open impact of a failure of the GPU gpu with the reason, and a reset of the GPU as recovery.
 func gpuImpact(gpu, reason string) v1alpha1.Impact {
 	return v1alpha1.Impact{
-		Entity:         &v1alpha1.EntitySelector{Kind: "GPU", Match: gpu},
+		Entity:         "gpu/" + gpu,
 		RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeDevice, Action: reset}},
-		Reason:         reason,
-		Agent:          agent,
+		Reason:         agent + "/" + reason,
 	}
 }
 

@@ -51,7 +51,7 @@ func QueueNewNode(reader client.Reader) func(context.Context, event.CreateEvent,
 	}
 }
 
-// DeviceNames names the devices of a partial drain for a message, such as "GPU gpu-0, GPU gpu-1".
+// DeviceNames names the devices of a partial drain for a message, such as "gpu gpu-0, gpu gpu-1".
 func DeviceNames(devices []v1alpha1.EntitySelector) string {
 	names := make([]string, 0, len(devices))
 	for _, device := range devices {

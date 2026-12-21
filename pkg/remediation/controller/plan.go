@@ -51,23 +51,31 @@ func (r *Reconciler) plan(ctx context.Context, name string,
 	return plan, true, nil
 }
 
-// plannedTargets returns a target for each entity of failure, resolved or not, in the order of the impacts.
+// plannedTargets returns a target for each entity of failure, resolved or not, with the ladders and tests of impacts.
 func (r *Reconciler) plannedTargets(failure *v1alpha1.IncidentEntry) []v1alpha1.RemediationTarget {
 	var targets []v1alpha1.RemediationTarget
 
-	for _, impact := range failure.Impact {
-		entity := cmp.Or(impact.Entity, failure.Selector)
-		if entity == nil {
+	for j := range failure.Impact {
+		impact := &failure.Impact[j]
+
+		entity, ok := v1alpha1.ImpactEntity(failure, impact)
+		if !ok {
 			continue
 		}
 
-		i := slices.IndexFunc(targets, func(t v1alpha1.RemediationTarget) bool { return t.Entity == *entity })
+		i := slices.IndexFunc(targets, func(t v1alpha1.RemediationTarget) bool { return t.Entity == entity })
 		if i < 0 {
-			targets = append(targets, v1alpha1.RemediationTarget{Entity: *entity})
+			targets = append(targets, v1alpha1.RemediationTarget{Entity: entity})
 			i = len(targets) - 1
 		}
 
 		targets[i].Ladder = append(targets[i].Ladder, impact.RecoveryLadder...)
+
+		for _, test := range impact.ValidationTests {
+			if !slices.Contains(targets[i].Tests, test) {
+				targets[i].Tests = append(targets[i].Tests, test)
+			}
+		}
 	}
 
 	for i := range targets {

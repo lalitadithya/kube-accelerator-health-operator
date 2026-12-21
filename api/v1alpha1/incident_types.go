@@ -28,7 +28,7 @@ const (
 
 // ScopeType is the entity that a recovery step or an impact acts on: the ScopeType enum of the incident gRPC API.
 // +enum
-// +kubebuilder:validation:Enum=DEVICE;NODE;NODE_GROUP;NONE
+// +kubebuilder:validation:Enum=DEVICE;NODE;NODE_GROUP
 type ScopeType string
 
 const (
@@ -38,8 +38,6 @@ const (
 	ScopeNode ScopeType = "NODE"
 	// ScopeNodeGroup is a group of nodes that act together, such as a rack.
 	ScopeNodeGroup ScopeType = "NODE_GROUP"
-	// ScopeNone is no entity.
-	ScopeNone ScopeType = "NONE"
 )
 
 // EntityKindNode is the kind of a node in an EntitySelector.
@@ -138,43 +136,55 @@ type IncidentEntry struct {
 	// +optional
 	Selector *EntitySelector `json:"selector,omitempty"`
 
-	// Impact are the faults of the failure, one for each entity and reason; the list only grows, in its order.
+	// Impact are the faults of the failure, one for each entity and reason; the list only grows.
 	// +kubebuilder:validation:MaxItems=8
-	// +listType=atomic
+	// +listType=map
+	// +listMapKey=entity
+	// +listMapKey=reason
 	// +optional
 	Impact []Impact `json:"impact,omitempty"`
 }
 
-// Impact is one fault of a failure: one entity, one reason, the recovery that the agent suggests, and its end.
+// Impact is one fault of a failure: one entity, one reason of one agent, the recovery that the agent suggests, its end.
 type Impact struct {
-	// Entity selects the faulty device of a device failure, and is empty for a node or a node-group failure.
-	// +optional
-	Entity *EntitySelector `json:"entity,omitempty"`
+	// Entity is the faulty device of a device failure as kind/match, such as gpu/GPU-0, or empty for another failure.
+	// +kubebuilder:validation:MaxLength=446
+	// +kubebuilder:validation:Pattern=`^([a-z]+/.+)?$`
+	// +required
+	Entity string `json:"entity"`
 
-	// RecoveryLadder is the recovery steps that the agent suggests, the preferred step first; it is immutable once set.
+	// Reason is the agent and the reason of the fault as agent/Reason: the service account and a PascalCase reason.
+	// +kubebuilder:validation:MaxLength=161
+	// +kubebuilder:validation:Pattern=`^[^/]{1,128}/[A-Z][A-Za-z0-9]{0,31}$`
+	// +required
+	Reason string `json:"reason"`
+
+	// RecoveryLadder is the recovery steps that the agent suggests now, the preferred step first.
 	// +kubebuilder:validation:MaxItems=16
 	// +listType=atomic
 	// +optional
 	RecoveryLadder []RecoveryStep `json:"recoveryLadder,omitempty"`
 
-	// Reason is the reason of the fault, in PascalCase, such as ThermalLimitReached; it is immutable once set.
-	// +kubebuilder:validation:MaxLength=1024
-	// +optional
-	Reason string `json:"reason,omitempty"`
-
-	// Resolved is true after the end of the fault, and false again when the fault opens again.
-	// +optional
-	Resolved bool `json:"resolved,omitempty"`
-
-	// Agent is the reporter that owns the impact; it is immutable once set.
-	// +kubebuilder:validation:MaxLength=253
+	// Resolved is true after the end of the fault, and false again when the fault opens again; an apply always sets it.
 	// +required
-	Agent string `json:"agent"`
+	Resolved bool `json:"resolved"`
+
+	// AutoResolveOnValidation is true for a fault with validation tests, which the passed validation resolves.
+	// +optional
+	AutoResolveOnValidation bool `json:"autoResolveOnValidation,omitempty"`
+
+	// ValidationTests are the names of the ValidationTests that the agent asks for, which the remediation also runs.
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=253
+	// +listType=atomic
+	// +optional
+	ValidationTests []string `json:"validationTests,omitempty"`
 }
 
 // EntitySelector selects an entity: a device, a node or a node group.
 type EntitySelector struct {
-	// Kind is the kind of the entity: a device kind such as GPU, Node, or NodeGroup.
+	// Kind is the kind of the entity: a device kind in lowercase letters such as gpu, Node, or NodeGroup.
 	// +kubebuilder:validation:MaxLength=64
 	// +required
 	Kind string `json:"kind"`
@@ -267,6 +277,12 @@ type RemediationTarget struct {
 	// +listType=atomic
 	// +optional
 	Ladder []RecoveryStep `json:"ladder,omitempty"`
+
+	// Tests are the validation tests of the impacts of the entity, each once, which run with the tests of the rule.
+	// +kubebuilder:validation:MaxItems=128
+	// +listType=atomic
+	// +optional
+	Tests []string `json:"tests,omitempty"`
 }
 
 // NVSentinel: store-client/api/v1alpha1/nodehealth_types.go: NodeDrainerStatus

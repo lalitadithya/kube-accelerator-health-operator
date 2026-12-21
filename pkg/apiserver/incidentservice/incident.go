@@ -1,254 +1,150 @@
 package incidentservice
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
-	"k8s.io/apimachinery/pkg/util/validation"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/klog/v2"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion/validation"
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcratelimit"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 )
 
-// ComponentKindNode is the component kind of the impact of a node fault.
-const ComponentKindNode = "node"
+// managerPrefix starts the field manager of the impacts of an agent on one entity in one entry type.
+const managerPrefix = "agent-"
 
-// byNode groups the incidents of a batch by node, or fails for an incident with no valid node, no action or no agent.
-// NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer.go: byNode
-func byNode(incidents []*incidentv1.Incident) (map[string][]*incidentv1.Incident, error) {
-	nodes := make(map[string][]*incidentv1.Incident)
+// errLostRace means that another write changed the Incident after the read: the caller sends the call again.
+var errLostRace = errors.New("another write changed the Incident: send the call again")
 
-	for i, incident := range incidents {
-		node, err := nodeOf(incident.GetImpact())
-		if err != nil {
-			return nil, fmt.Errorf("incident %d: %w", i, err)
-		}
+// entryTypes are the entries of the empty Incident, in order: the API server writes no node group.
+var entryTypes = []v1alpha1.IncidentType{v1alpha1.IncidentTypeDeviceFailed, v1alpha1.IncidentTypeDeviceDegraded,
+	v1alpha1.IncidentTypeNodeFailed, v1alpha1.IncidentTypeNodeDegraded}
 
-		if err := checkLadder(incident); err != nil {
-			return nil, fmt.Errorf("incident %d: %w", i, err)
-		}
-
-		if incident.GetAgent() == "" {
-			return nil, fmt.Errorf("incident %d: %w", i, errNoAgent)
-		}
-
-		nodes[node] = append(nodes[node], incident)
-	}
-
-	return nodes, nil
-}
-
-// errNoAgent is the error of an incident with no agent: the agent owns the impact of the incident.
-var errNoAgent = errors.New("the incident has no agent: set the agent to the name of the reporter")
-
-// errNoAction is the error of a CRITICAL or WARNING incident with no recovery step that has an action.
-var errNoAction = errors.New("a CRITICAL or WARNING incident needs a recovery step with an action: report an " +
-	"incident that needs no remediation as INFO, or turn the remediation off in the policy")
-
-// checkLadder returns errNoAction for a CRITICAL or WARNING incident with no recovery step that has an action.
-func checkLadder(incident *incidentv1.Incident) error {
-	switch incident.GetStatus() {
-	case incidentv1.IncidentStatus_CRITICAL, incidentv1.IncidentStatus_WARNING:
-	case incidentv1.IncidentStatus_RESOLVED, incidentv1.IncidentStatus_INFO:
-		return nil
-	}
-
-	if slices.ContainsFunc(incident.GetRecoveryLadder(), func(step *incidentv1.RecoveryStep) bool {
-		return step.GetSuggestedAction() != ""
-	}) {
-		return nil
-	}
-
-	return errNoAction
-}
-
-// nodeOf returns the node of an impact: the identifier of a node fault, or the node of a device fault.
-func nodeOf(impact *incidentv1.Impact) (string, error) {
-	if !isNodeImpact(impact) {
-		return deviceNodeOf(impact)
-	}
-
-	node := identifier(impact)
-	if node == "" {
-		return "", errors.New("the impact does not name the node: set its identifier to the node name")
-	}
-
-	if errs := validation.IsDNS1123Subdomain(node); len(errs) > 0 {
-		return "", fmt.Errorf("the identifier of the impact, %q, is not a node name: %s",
-			node, strings.Join(errs, ", "))
-	}
-
-	if impact.GetNode() != "" && impact.GetNode() != node {
-		return "", fmt.Errorf("the impact names the node %q as identifier, but %q as node", node, impact.GetNode())
-	}
-
-	return node, nil
-}
-
-// deviceNodeOf returns the node of the impact of a device fault: the node that has the device.
-func deviceNodeOf(impact *incidentv1.Impact) (string, error) {
-	if impact.GetScope() != incidentv1.ScopeType_DEVICE {
-		return "", fmt.Errorf("the impact has the scope %s and component kind %q, but only node and device faults "+
-			"are supported: set the component kind to %q, or the scope to DEVICE", impact.GetScope(),
-			impact.GetComponentKind(), ComponentKindNode)
-	}
-
-	if impact.GetComponentKind() == "" {
-		return "", errors.New("the impact of a device fault has no component kind: set it to the kind of the " +
-			"device, such as GPU")
-	}
-
-	if identifier(impact) == "" {
-		return "", errors.New("the impact of a device fault does not name the device: set its identifier to the " +
-			"ID of the device")
-	}
-
-	node := impact.GetNode()
-	if node == "" {
-		return "", fmt.Errorf("the impact of the device fault %s %s does not name the node that has the device: "+
-			"set its node", impact.GetComponentKind(), identifier(impact))
-	}
-
-	if errs := validation.IsDNS1123Subdomain(node); len(errs) > 0 {
-		return "", fmt.Errorf("the node of the impact, %q, is not a node name: %s", node, strings.Join(errs, ", "))
-	}
-
-	return node, nil
-}
-
-// isNodeImpact reports whether the component kind of the impact is node, in any letter case.
-func isNodeImpact(impact *incidentv1.Impact) bool {
-	return strings.EqualFold(impact.GetComponentKind(), ComponentKindNode)
-}
-
-// selectorOf returns the selector of the impacted entity: the node, or the device of the node.
-func selectorOf(impact *incidentv1.Impact, node string) v1alpha1.EntitySelector {
-	if isNodeImpact(impact) {
-		return v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node}
-	}
-
-	return v1alpha1.EntitySelector{Kind: impact.GetComponentKind(), Match: identifier(impact)}
-}
-
-// identifier returns the identifier of an impact, from the field of the oneof that holds it.
-func identifier(impact *incidentv1.Impact) string {
-	switch id := impact.GetIdentifier().(type) {
-	case *incidentv1.Impact_Id:
-		return id.Id
-	case *incidentv1.Impact_Name:
-		return id.Name
-	case *incidentv1.Impact_Label:
-		return id.Label
-	default:
-		return ""
-	}
-}
-
-// apply applies the incidents of one call of a node: the RESOLVED reports first, then the others, each in order.
-func apply(spec *v1alpha1.IncidentSpec, node string, incidents []*incidentv1.Incident) bool {
-	before := spec.DeepCopy()
-
-	for _, incident := range incidents {
-		if incident.GetStatus() == incidentv1.IncidentStatus_RESOLVED {
-			resolve(spec, node, incident, incidents)
-		}
+// processIncidents writes a valid call: the maps, the merge into the live Incident, the write checks and the applies.
+// NVSentinel: platform-connectors/pkg/server/platform_connector_server.go: PlatformConnectorServer.handle
+func (s *IncidentService) processIncidents(ctx context.Context, node, agent string,
+	incidents []*incidentv1.Incident) error {
+	resolved := map[string][]v1alpha1.Impact{}
+	opened := map[v1alpha1.IncidentType]map[string][]v1alpha1.Impact{
+		v1alpha1.IncidentTypeDeviceFailed:   {},
+		v1alpha1.IncidentTypeDeviceDegraded: {},
+		v1alpha1.IncidentTypeNodeFailed:     {},
+		v1alpha1.IncidentTypeNodeDegraded:   {},
 	}
 
 	for _, incident := range incidents {
-		if incident.GetStatus() != incidentv1.IncidentStatus_RESOLVED {
-			open(spec, node, incident)
-		}
-	}
-
-	return !equality.Semantic.DeepEqual(before, spec)
-}
-
-// open records a fault in the entry of its type: it opens its impact again, or resolves it for a new ladder and adds.
-func open(spec *v1alpha1.IncidentSpec, node string, incident *incidentv1.Incident) {
-	entry := entryOf(spec, typeOf(incident), node)
-	entity := entityOf(incident, entry.Type, node)
-	ladder := convert.RecoveryLadder(incident.GetRecoveryLadder())
-
-	for i := len(entry.Impact) - 1; i >= 0; i-- {
-		impact := &entry.Impact[i]
-		if !sameFault(impact, entity, incident) {
+		if s.shouldSkip(ctx, incident) {
 			continue
 		}
 
-		if equality.Semantic.DeepEqual(impact.RecoveryLadder, ladder) {
-			impact.Resolved = false
+		for _, reported := range incident.GetImpact() {
+			entity := convert.Entity(node, reported)
 
-			return
-		}
+			if incident.GetStatus() == incidentv1.IncidentStatus_RESOLVED {
+				reason := agent + "/" + incident.GetReason()
+				resolved[reason] = append(resolved[reason], v1alpha1.Impact{Entity: s.deviceEntity(entity),
+					Reason: reason, Resolved: true})
 
-		impact.Resolved = true
-
-		break
-	}
-
-	entry.Impact = append(entry.Impact, v1alpha1.Impact{Entity: entity, RecoveryLadder: ladder,
-		Reason: incident.GetReason(), Agent: incident.GetAgent()})
-}
-
-// resolve resolves the impacts of a RESOLVED incident; an impact of a node entry only when call has no open incident.
-func resolve(spec *v1alpha1.IncidentSpec, node string, incident *incidentv1.Incident, call []*incidentv1.Incident) {
-	stillOpen := slices.ContainsFunc(call, func(other *incidentv1.Incident) bool {
-		status := other.GetStatus()
-
-		return (status == incidentv1.IncidentStatus_CRITICAL || status == incidentv1.IncidentStatus_WARNING) &&
-			other.GetReason() == incident.GetReason() && other.GetAgent() == incident.GetAgent()
-	})
-
-	for i := range spec.Incidents {
-		entry := &spec.Incidents[i]
-
-		entity := entityOf(incident, entry.Type, node)
-		if entity == nil && stillOpen {
-			continue
-		}
-
-		for j := range entry.Impact {
-			if impact := &entry.Impact[j]; sameFault(impact, entity, incident) {
-				impact.Resolved = true
+				continue
 			}
+
+			entryType, impact := s.impactOf(agent, incident, entity)
+			manager := s.fieldManager(agent, entryType, impact.Entity)
+			opened[entryType][manager] = s.put(opened[entryType][manager], impact)
 		}
 	}
-}
 
-// sameFault reports whether impact is the fault of the incident: the same entity, reason and agent.
-func sameFault(impact *v1alpha1.Impact, entity *v1alpha1.EntitySelector, incident *incidentv1.Incident) bool {
-	return impact.Reason == incident.GetReason() && impact.Agent == incident.GetAgent() &&
-		equality.Semantic.DeepEqual(impact.Entity, entity)
-}
-
-// entityOf returns the entity of the impact of the incident in an entry of the type: the device, or none for a node.
-func entityOf(incident *incidentv1.Incident, entryType v1alpha1.IncidentType, node string) *v1alpha1.EntitySelector {
-	if entryType != v1alpha1.IncidentTypeDeviceFailed && entryType != v1alpha1.IncidentTypeDeviceDegraded {
-		return nil
-	}
-
-	entity := selectorOf(incident.GetImpact(), node)
-
-	return &entity
-}
-
-// typeOf returns the type of the entry of a fault, from its status and the scope of its first recovery step.
-func typeOf(incident *incidentv1.Incident) v1alpha1.IncidentType {
-	degraded := incident.GetStatus() == incidentv1.IncidentStatus_WARNING
-
-	deviceScope := !isNodeImpact(incident.GetImpact())
-	if ladder := incident.GetRecoveryLadder(); deviceScope && len(ladder) > 0 {
-		deviceScope = ladder[0].GetScope() == incidentv1.ScopeType_DEVICE
-	}
+	liveIncident := &v1alpha1.Incident{}
+	err := s.client.Get(ctx, client.ObjectKey{Name: node}, liveIncident)
+	exists := err == nil
 
 	switch {
-	case deviceScope && degraded:
+	case apierrors.IsNotFound(err):
+		liveIncident = s.emptyIncident(node)
+	case err != nil:
+		return fmt.Errorf("failed to read the Incident: %w", err)
+	}
+
+	original := liveIncident.DeepCopy()
+	open := s.openReasons(opened)
+
+	for i, live := range liveIncident.Spec.Incidents {
+		entry := s.resolveImpacts(agent, original, live, open, resolved)
+
+		merged := s.addImpacts(entry, opened[live.Type])
+		if !s.shouldSkipEntry(ctx, merged, opened[live.Type]) {
+			entry = merged
+		}
+
+		liveIncident.Spec.Incidents[i] = entry
+	}
+
+	if err := s.checkWrite(original, liveIncident); err != nil {
+		return err
+	}
+
+	return s.writeChanges(ctx, agent, original, liveIncident, exists, incidents)
+}
+
+// shouldSkip reports whether the service skips an incident, and logs the skip: an INFO, or a dry run.
+func (s *IncidentService) shouldSkip(ctx context.Context, incident *incidentv1.Incident) bool {
+	switch {
+	case incident.GetStatus() == incidentv1.IncidentStatus_INFO:
+		klog.FromContext(ctx).V(2).Info("Skipped an INFO incident", "incident", incident.GetReason())
+
+		return true
+	case incident.GetDryRun():
+		klog.FromContext(ctx).V(2).Info("Skipped a dry-run incident", "incident", incident.GetReason())
+
+		return true
+	default:
+		return false
+	}
+}
+
+// impactOf returns the entry type and the CR impact of the entity of an open incident of the agent.
+func (s *IncidentService) impactOf(agent string, incident *incidentv1.Incident,
+	entity v1alpha1.EntitySelector) (v1alpha1.IncidentType, v1alpha1.Impact) {
+	ladder := convert.RecoveryLadder(incident.GetRemediationLadder())
+	tests := slices.Clone(incident.GetValidationTests())
+	entryType := s.typeOf(entity, incident.GetStatus(), ladder)
+
+	impactEntity := ""
+	if s.deviceEntry(entryType) {
+		impactEntity = v1alpha1.EntityOf(entity)
+	}
+
+	return entryType, v1alpha1.Impact{Entity: impactEntity, Reason: agent + "/" + incident.GetReason(),
+		RecoveryLadder: ladder, ValidationTests: tests, AutoResolveOnValidation: len(tests) > 0}
+}
+
+// typeOf returns the type of the entry of an entity: a device whose first step acts on the device is a device failure.
+func (s *IncidentService) typeOf(entity v1alpha1.EntitySelector, status incidentv1.IncidentStatus,
+	ladder []v1alpha1.RecoveryStep) v1alpha1.IncidentType {
+	device := entity.Kind != v1alpha1.EntityKindNode && (len(ladder) == 0 || ladder[0].Scope == v1alpha1.ScopeDevice)
+	degraded := status == incidentv1.IncidentStatus_WARNING
+
+	switch {
+	case device && degraded:
 		return v1alpha1.IncidentTypeDeviceDegraded
-	case deviceScope:
+	case device:
 		return v1alpha1.IncidentTypeDeviceFailed
 	case degraded:
 		return v1alpha1.IncidentTypeNodeDegraded
@@ -257,39 +153,358 @@ func typeOf(incident *incidentv1.Incident) v1alpha1.IncidentType {
 	}
 }
 
-// entryOf returns the entry of spec of the type, and appends it when spec has none: a node entry selects the node.
-func entryOf(spec *v1alpha1.IncidentSpec, incidentType v1alpha1.IncidentType, node string) *v1alpha1.IncidentEntry {
-	for i := range spec.Incidents {
-		if spec.Incidents[i].Type == incidentType {
-			return &spec.Incidents[i]
+// deviceEntity returns the entity of a device as kind/match, or empty for the node.
+func (s *IncidentService) deviceEntity(entity v1alpha1.EntitySelector) string {
+	if entity.Kind == v1alpha1.EntityKindNode {
+		return ""
+	}
+
+	return v1alpha1.EntityOf(entity)
+}
+
+// fieldManager returns the field manager of the impacts of the agent on the entity in the entry type: a short hash.
+func (s *IncidentService) fieldManager(agent string, entryType v1alpha1.IncidentType, entity string) string {
+	sum := sha256.Sum256([]byte(agent + "/" + string(entryType) + "/" + entity))
+
+	return managerPrefix + hex.EncodeToString(sum[:])[:16]
+}
+
+// put returns the impacts with the impact of its key, the entity and the reason: in the old place, or at the end.
+func (s *IncidentService) put(impacts []v1alpha1.Impact, impact v1alpha1.Impact) []v1alpha1.Impact {
+	if i := slices.IndexFunc(impacts, func(old v1alpha1.Impact) bool {
+		return old.Entity == impact.Entity && old.Reason == impact.Reason
+	}); i >= 0 {
+		impacts[i] = impact
+
+		return impacts
+	}
+
+	return append(impacts, impact)
+}
+
+// openReasons returns the reasons of the impacts that the call opens: the reasons in the maps of the types.
+func (s *IncidentService) openReasons(opened map[v1alpha1.IncidentType]map[string][]v1alpha1.Impact) []string {
+	var open []string
+
+	for _, managers := range opened {
+		for _, impacts := range managers {
+			for _, impact := range impacts {
+				if !slices.Contains(open, impact.Reason) {
+					open = append(open, impact.Reason)
+				}
+			}
 		}
 	}
 
-	entry := v1alpha1.IncidentEntry{Type: incidentType}
-	if incidentType != v1alpha1.IncidentTypeDeviceFailed && incidentType != v1alpha1.IncidentTypeDeviceDegraded {
-		entry.Selector = &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node}
-	}
-
-	spec.Incidents = append(spec.Incidents, entry)
-
-	return &spec.Incidents[len(spec.Incidents)-1]
+	return open
 }
 
-// summary describes the entries of spec for the logs: the open and all impacts, for example NodeFailed=1/2.
-func summary(spec *v1alpha1.IncidentSpec) []string {
-	entries := make([]string, 0, len(spec.Incidents))
+// resolveImpacts returns the live entry with each open impact of the agent that the resolved map resolves.
+func (s *IncidentService) resolveImpacts(agent string, original *v1alpha1.Incident, live v1alpha1.IncidentEntry,
+	open []string, resolved map[string][]v1alpha1.Impact) v1alpha1.IncidentEntry {
+	entry := *live.DeepCopy()
 
-	for _, entry := range spec.Incidents {
-		open := 0
+	for j, impact := range entry.Impact {
+		if strings.HasPrefix(impact.Reason, agent+"/") && !impact.Resolved && s.resolves(original, live.Type, impact,
+			open, resolved) {
+			entry.Impact[j].Resolved = true
+		}
+	}
+
+	return entry
+}
+
+// resolves reports whether a RESOLVED ends an impact: by entity, or by reason in a node entry if no device has it open.
+func (s *IncidentService) resolves(original *v1alpha1.Incident, entryType v1alpha1.IncidentType,
+	impact v1alpha1.Impact, open []string, resolved map[string][]v1alpha1.Impact) bool {
+	if s.deviceEntry(entryType) {
+		return slices.ContainsFunc(resolved[impact.Reason], func(end v1alpha1.Impact) bool {
+			return end.Entity == impact.Entity
+		})
+	}
+
+	return !slices.Contains(open, impact.Reason) && slices.ContainsFunc(resolved[impact.Reason],
+		func(end v1alpha1.Impact) bool {
+			return !s.openIn(original, v1alpha1.IncidentTypeDeviceFailed, end) &&
+				!s.openIn(original, v1alpha1.IncidentTypeDeviceDegraded, end)
+		})
+}
+
+// addImpacts returns the entry with each impact that the call provides, by its key: in the old place, or at the end.
+func (s *IncidentService) addImpacts(entry v1alpha1.IncidentEntry,
+	provided map[string][]v1alpha1.Impact) v1alpha1.IncidentEntry {
+	merged := *entry.DeepCopy()
+
+	for _, manager := range slices.Sorted(maps.Keys(provided)) {
+		for _, impact := range provided[manager] {
+			merged.Impact = s.put(merged.Impact, impact)
+		}
+	}
+
+	return merged
+}
+
+// shouldSkipEntry reports whether the entry drops the impacts of the call, and logs it: no rule selects the entry.
+func (s *IncidentService) shouldSkipEntry(ctx context.Context, merged v1alpha1.IncidentEntry,
+	provided map[string][]v1alpha1.Impact) bool {
+	if len(provided) == 0 || s.policies == nil {
+		return false
+	}
+
+	policies, err := pipelinepolicy.MatchingPolicies(s.policies, &merged)
+	if err != nil {
+		klog.FromContext(ctx).Error(err, "A rule of the PipelinePolicies failed to evaluate: the failure keeps the "+
+			"impacts of the call", "failure", merged.Type)
+
+		return false
+	}
+
+	if len(policies) > 0 || len(s.aggregate[merged.Type]) > 0 {
+		return false
+	}
+
+	klog.FromContext(ctx).V(2).Info("Dropped the impacts of the call: no rule selects the failure", "failure",
+		merged.Type)
+
+	return true
+}
+
+// checkWrite refuses the merged Incident: a deleted Incident, an impact with tests that a RESOLVED ends, or the cap.
+func (s *IncidentService) checkWrite(original, merged *v1alpha1.Incident) error {
+	if original.DeletionTimestamp != nil {
+		return ErrDeleted
+	}
+
+	for _, entry := range merged.Spec.Incidents {
+		for _, impact := range entry.Impact {
+			if impact.AutoResolveOnValidation && impact.Resolved && s.openIn(original, entry.Type, impact) {
+				return fmt.Errorf("%w: the impact %q of %q has validation tests, so their pass resolves it, not a "+
+					"RESOLVED report", ErrRefused, impact.Reason, impact.Entity)
+			}
+		}
+	}
+
+	if errs := validation.ValidateIncidentSpec(&merged.Spec, &original.Spec, validation.APIServer); len(errs) > 0 {
+		return fmt.Errorf("%w: %w", ErrRefused, errs.ToAggregate())
+	}
+
+	return nil
+}
+
+// openIn reports whether the entry of the type of the Incident has the impact open: the same entity and reason.
+func (s *IncidentService) openIn(incident *v1alpha1.Incident, entryType v1alpha1.IncidentType,
+	impact v1alpha1.Impact) bool {
+	return slices.ContainsFunc(incident.Spec.Incidents, func(entry v1alpha1.IncidentEntry) bool {
+		return entry.Type == entryType && slices.ContainsFunc(entry.Impact, func(old v1alpha1.Impact) bool {
+			return old.Entity == impact.Entity && old.Reason == impact.Reason && !old.Resolved
+		})
+	})
+}
+
+// writeChanges writes the managers whose impacts the merge changed, counts the write, and keeps its rate-limit tokens.
+func (s *IncidentService) writeChanges(ctx context.Context, agent string, original, merged *v1alpha1.Incident,
+	exists bool, incidents []*incidentv1.Incident) error {
+	applies := s.changedManagers(agent, original, merged)
+	if len(applies) == 0 {
+		incidentWrites.WithLabelValues(writeUnchanged).Inc()
+
+		return nil
+	}
+
+	target, err := s.createIncident(ctx, merged, exists)
+	if err != nil {
+		return err
+	}
+
+	err = s.traced(ctx, target, !exists, func(ctx context.Context) error {
+		return s.applyManagers(ctx, target, agent, applies)
+	})
+	if err != nil {
+		return err
+	}
+
+	if exists {
+		incidentWrites.WithLabelValues(writeUpdated).Inc()
+	} else {
+		incidentWrites.WithLabelValues(writeCreated).Inc()
+	}
+
+	changed := s.changedImpacts(&original.Spec, &merged.Spec, original.Name, agent, incidents)
+	grpcratelimit.ReservationsFromContext(ctx).Commit(changed...)
+	impactChanges.Add(float64(len(changed)))
+	klog.FromContext(ctx).V(2).Info("Applied the call to the Incident", "applies", len(applies))
+
+	return nil
+}
+
+// changedManagers returns an entry with all the impacts of each manager whose impacts the merge changed, in order.
+func (s *IncidentService) changedManagers(agent string, original, merged *v1alpha1.Incident) []v1alpha1.IncidentEntry {
+	var applies []v1alpha1.IncidentEntry
+
+	for _, entry := range merged.Spec.Incidents {
+		var entities []string
 
 		for _, impact := range entry.Impact {
-			if !impact.Resolved {
-				open++
+			if strings.HasPrefix(impact.Reason, agent+"/") && !slices.Contains(entities, impact.Entity) {
+				entities = append(entities, impact.Entity)
 			}
 		}
 
-		entries = append(entries, fmt.Sprintf("%s=%d/%d", entry.Type, open, len(entry.Impact)))
+		for _, entity := range entities {
+			impacts := s.impactsOn(merged, agent, entry.Type, entity)
+			if !s.sameImpacts(s.impactsOn(original, agent, entry.Type, entity), impacts) {
+				applies = append(applies, v1alpha1.IncidentEntry{Type: entry.Type, Impact: impacts})
+			}
+		}
 	}
 
-	return entries
+	return applies
+}
+
+// impactsOn returns the impacts of the agent on the entity in the entry of the type of the Incident.
+func (s *IncidentService) impactsOn(incident *v1alpha1.Incident, agent string, entryType v1alpha1.IncidentType,
+	entity string) []v1alpha1.Impact {
+	var impacts []v1alpha1.Impact
+
+	for _, entry := range incident.Spec.Incidents {
+		for _, impact := range entry.Impact {
+			if entry.Type == entryType && impact.Entity == entity && strings.HasPrefix(impact.Reason, agent+"/") {
+				impacts = append(impacts, impact)
+			}
+		}
+	}
+
+	return impacts
+}
+
+// sameImpacts reports whether two lists have the same impacts, one for each reason, in any order.
+func (s *IncidentService) sameImpacts(live, desired []v1alpha1.Impact) bool {
+	return len(live) == len(desired) && !slices.ContainsFunc(desired, func(impact v1alpha1.Impact) bool {
+		i := slices.IndexFunc(live, func(old v1alpha1.Impact) bool { return old.Reason == impact.Reason })
+
+		return i < 0 || !equality.Semantic.DeepEqual(live[i], impact)
+	})
+}
+
+// createIncident creates the empty Incident when the read found none, else checks its Node; it returns the target.
+func (s *IncidentService) createIncident(ctx context.Context, incident *v1alpha1.Incident,
+	exists bool) (*v1alpha1.Incident, error) {
+	if exists {
+		return incident.DeepCopy(), s.checkNode(ctx, incident.Name, incident)
+	}
+
+	uid, err := s.nodeUID(ctx, incident.Name)
+	if err != nil {
+		return nil, err
+	}
+
+	created := s.emptyIncident(incident.Name)
+	created.Spec.NodeMeta.UID = uid
+
+	if errs := validation.ValidateIncidentSpec(&created.Spec, nil, validation.APIServer); len(errs) > 0 {
+		return nil, fmt.Errorf("%w: %w", ErrRefused, errs.ToAggregate())
+	}
+
+	err = s.client.Create(ctx, created)
+	if apierrors.IsAlreadyExists(err) {
+		return nil, fmt.Errorf("%w: %w", errLostRace, err)
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	klog.FromContext(ctx).V(2).Info("Created the empty Incident", "incident", created.Name)
+
+	return created, nil
+}
+
+// checkNode returns ErrEarlierNode when the Node of the Incident has another UID, or ErrRefused with no nodeMeta.
+// NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer.go: Writer.checkNode
+// NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer.go: ownerError
+func (s *IncidentService) checkNode(ctx context.Context, node string, incident *v1alpha1.Incident) error {
+	if incident.Spec.NodeMeta == nil {
+		return fmt.Errorf("%w: the Incident has no nodeMeta, which the API server sets at the create", ErrRefused)
+	}
+
+	uid, err := s.nodeUID(ctx, node)
+	if err != nil {
+		return err
+	}
+
+	if incident.Spec.NodeMeta.UID != uid {
+		return fmt.Errorf("the Incident has the UID %s, and the Node has the UID %s: %w", incident.Spec.NodeMeta.UID,
+			uid, ErrEarlierNode)
+	}
+
+	return nil
+}
+
+// nodeUID returns the UID of the Node from a read of its metadata only, or ErrNoNode when the Node does not exist.
+// NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer.go: Writer.nodeUID
+func (s *IncidentService) nodeUID(ctx context.Context, node string) (types.UID, error) {
+	metadata := &metav1.PartialObjectMetadata{}
+	metadata.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Node"))
+
+	err := s.nodes.Get(ctx, client.ObjectKey{Name: node}, metadata)
+	if apierrors.IsNotFound(err) {
+		return "", ErrNoNode
+	}
+
+	if err != nil {
+		return "", fmt.Errorf("failed to read the Node: %w", err)
+	}
+
+	return metadata.UID, nil
+}
+
+// applyManagers applies each changed manager with force and the resourceVersion: of the read, then of each reply.
+func (s *IncidentService) applyManagers(ctx context.Context, incident *v1alpha1.Incident, agent string,
+	applies []v1alpha1.IncidentEntry) error {
+	for _, entry := range applies {
+		manager := s.fieldManager(agent, entry.Type, entry.Impact[0].Entity)
+
+		reply, err := kubeclient.ApplySpec(ctx, s.client, incident,
+			&v1alpha1.IncidentSpec{Incidents: []v1alpha1.IncidentEntry{entry}}, manager, true)
+		if apierrors.IsConflict(err) {
+			return fmt.Errorf("%w: %w", errLostRace, err)
+		}
+
+		if err != nil {
+			return err
+		}
+
+		incident.ResourceVersion, incident.Generation = reply.GetResourceVersion(), reply.GetGeneration()
+	}
+
+	return nil
+}
+
+// emptyIncident returns the empty Incident of the node in memory, with no UID of the Node: the create reads it.
+func (s *IncidentService) emptyIncident(node string) *v1alpha1.Incident {
+	incident := &v1alpha1.Incident{Spec: s.emptySpec(node, "")}
+	incident.Name = node
+
+	return incident
+}
+
+// emptySpec returns the spec of the empty Incident of the node: its nodeMeta, and the four entries with no impact.
+func (s *IncidentService) emptySpec(node string, uid types.UID) v1alpha1.IncidentSpec {
+	spec := v1alpha1.IncidentSpec{NodeMeta: &v1alpha1.NodeMeta{Name: node, UID: uid}}
+
+	for _, entryType := range entryTypes {
+		entry := v1alpha1.IncidentEntry{Type: entryType}
+		if !s.deviceEntry(entryType) {
+			entry.Selector = &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node}
+		}
+
+		spec.Incidents = append(spec.Incidents, entry)
+	}
+
+	return spec
+}
+
+// deviceEntry reports whether an entry of the type is a device failure, whose impacts name their devices.
+func (s *IncidentService) deviceEntry(entryType v1alpha1.IncidentType) bool {
+	return entryType == v1alpha1.IncidentTypeDeviceFailed || entryType == v1alpha1.IncidentTypeDeviceDegraded
 }

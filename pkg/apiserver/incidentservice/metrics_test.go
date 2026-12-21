@@ -3,6 +3,7 @@ package incidentservice
 import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"google.golang.org/grpc/codes"
 	"k8s.io/component-base/metrics"
 	"k8s.io/component-base/metrics/testutil"
 
@@ -36,11 +37,12 @@ var _ = Describe("The metrics of the incident service", func() {
 				counterOf(unchanged), counterOf(noNode), counterOf(impactChanges)}
 
 			service := newService(false)
-			Expect(report(ctx, service, failure(name, "DeviceFellOffBus"))).To(Succeed())
-			Expect(report(ctx, service, failure(name, "DeviceFellOffBus"))).To(Succeed())
-			Expect(report(ctx, service, recovery(name, "DeviceFellOffBus"))).To(Succeed())
-			Expect(report(ctx, service, failure(uniqueName("missing"), "DeviceFellOffBus"))).
-				To(beUnavailable("the Node does not exist"))
+			missing := uniqueName("missing")
+			Expect(report(ctx, service, name, failure(name, "DeviceFellOffBus"))).To(Succeed())
+			Expect(report(ctx, service, name, failure(name, "DeviceFellOffBus"))).To(Succeed())
+			Expect(report(ctx, service, name, recovery(name, "DeviceFellOffBus"))).To(Succeed())
+			Expect(report(ctx, service, missing, failure(missing, "DeviceFellOffBus"))).
+				To(beStatus(codes.Unavailable, "the Node does not exist"))
 
 			Expect([]float64{counterOf(critical), counterOf(resolved), counterOf(created), counterOf(updated),
 				counterOf(unchanged), counterOf(noNode), counterOf(impactChanges)}).To(Equal([]float64{
@@ -56,13 +58,13 @@ var _ = Describe("The metrics of the incident service", func() {
 		infos := incidentsReceived.WithLabelValues("INFO")
 		before := counterOf(infos)
 
-		Expect(report(ctx, newService(false), info(name, "GpuTemperatureHigh"))).To(Succeed())
+		Expect(report(ctx, newService(false), name, info(name, "GpuTemperatureHigh"))).To(Succeed())
 
 		Expect(counterOf(infos)).To(Equal(before + 1))
 	})
 })
 
-// The batch of an unknown status gets the label other, so that the cardinality has a bound.
+// The incident of an unknown status gets the label other, so that the cardinality has a bound.
 var _ = Describe("The status label of the received incidents", func() {
 	It("is other for a status that the proto does not name", func() {
 		other := incidentsReceived.WithLabelValues(statusOther)

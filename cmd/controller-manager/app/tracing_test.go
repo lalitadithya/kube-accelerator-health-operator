@@ -10,6 +10,7 @@ import (
 	. "github.com/onsi/gomega"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/metadata"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -136,12 +137,13 @@ var _ = Describe("The trace of a report", func() {
 				}).WithContext(ctx).Should(BeTrue())
 			})
 
-			_, err = incidentv1.NewIncidentServiceV1Client(conn).Report(ctx, &incidentv1.Incidents{Version: 1,
+			callCtx := metadata.AppendToOutgoingContext(ctx, incidentv1.NodeMetadataKey, node.Name)
+			_, err = incidentv1.NewIncidentServiceV1Client(conn).Report(callCtx, &incidentv1.Incidents{Version: 1,
 				Incidents: []*incidentv1.Incident{{
-					Impact: &incidentv1.Impact{Scope: incidentv1.ScopeType_NODE, ComponentKind: "node",
-						Identifier: &incidentv1.Impact_Name{Name: node.Name}, Node: node.Name},
-					Agent: "health-check", Reason: "DeviceFellOffBus", Status: incidentv1.IncidentStatus_CRITICAL,
-					RecoveryLadder: []*incidentv1.RecoveryStep{{Scope: incidentv1.ScopeType_NODE,
+					Impact: []*incidentv1.Impact{{Scope: incidentv1.ScopeType_NODE, ComponentKind: "node",
+						Identifier: &incidentv1.Impact_Name{Name: node.Name}}},
+					Reason: "DeviceFellOffBus", Status: incidentv1.IncidentStatus_CRITICAL,
+					RemediationLadder: []*incidentv1.RemediationStep{{Scope: incidentv1.ScopeType_NODE,
 						SuggestedAction: "REBOOT"}}}}}, grpc.PerRPCCredentials(token))
 			Expect(err).NotTo(HaveOccurred())
 

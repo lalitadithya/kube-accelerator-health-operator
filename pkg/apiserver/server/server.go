@@ -70,6 +70,9 @@ type ExtraConfig struct {
 
 	// CountMetricPollPeriod is the period of the count of the objects of each resource, for apiserver_storage_objects.
 	CountMetricPollPeriod time.Duration
+
+	// IncidentController is the username of the incident controller, which writes the spec as IncidentController.
+	IncidentController string
 }
 
 // defaultCountMetricPollPeriod is the period of the count of the objects of each resource of the kube-apiserver.
@@ -213,7 +216,7 @@ func (c completedConfig) restStorage() (map[string]rest.Storage, error) {
 	options.EnableGarbageCollection = true
 	options.CountMetricPollPeriod = c.ExtraConfig.CountMetricPollPeriod
 
-	incidents, status, err := incident.NewREST(Scheme, options)
+	incidents, status, err := incident.NewREST(Scheme, options, c.ExtraConfig.IncidentController)
 	if err != nil {
 		reports.Destroy()
 

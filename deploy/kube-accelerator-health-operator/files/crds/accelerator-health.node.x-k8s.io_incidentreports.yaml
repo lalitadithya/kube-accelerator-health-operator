@@ -17,7 +17,7 @@ spec:
   scope: Cluster
   versions:
   - additionalPrinterColumns:
-    - jsonPath: .spec.impact.node
+    - jsonPath: .spec.node
       name: Node
       type: string
     - jsonPath: .spec.agent
@@ -59,54 +59,56 @@ spec:
             description: Spec is the incident, as the agent reported it.
             properties:
               agent:
-                description: Agent is the agent that reported the incident, such as
-                  a health check.
-                maxLength: 253
+                description: 'Agent is the agent that sent the call: the service account
+                  of its token.'
+                maxLength: 128
                 minLength: 1
                 type: string
               dryRun:
                 description: 'DryRun is true for an incident that the agent sent as
                   a dry run: dry_run of the incident gRPC API.'
                 type: boolean
-              impact:
-                description: Impact is the entity that the incident impacts.
-                properties:
-                  componentKind:
-                    description: ComponentKind is the kind of the entity, such as
-                      GPU or node.
-                    maxLength: 64
-                    type: string
-                  id:
-                    description: ID is the ID of the entity, such as the ID of a device.
-                    maxLength: 253
-                    type: string
-                  label:
-                    description: Label is a label of a group of entities, such as
-                      rack=rack-10.
-                    maxLength: 381
-                    type: string
-                  name:
-                    description: Name is the name of the entity, such as the name
-                      of a node.
-                    maxLength: 253
-                    type: string
-                  node:
-                    description: 'Node is the name of the node of the entity: for
-                      a device, the node that has the device.'
-                    maxLength: 253
-                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
-                    type: string
-                  scope:
-                    description: Scope is the scope of the entity.
-                    enum:
-                    - DEVICE
-                    - NODE
-                    - NODE_GROUP
-                    - NONE
-                    type: string
-                required:
-                - scope
-                type: object
+              impacts:
+                description: Impacts are the entities that the incident impacts.
+                items:
+                  description: 'ReportImpact is one entity that an incident impacts:
+                    the Impact message of the incident gRPC API.'
+                  properties:
+                    componentKind:
+                      description: ComponentKind is the kind of the entity in lowercase
+                        letters, such as gpu, or node for the node.
+                      maxLength: 64
+                      pattern: ^[a-z]+$
+                      type: string
+                    id:
+                      description: ID is the ID of the entity, such as the ID of a
+                        device.
+                      maxLength: 253
+                      type: string
+                    label:
+                      description: Label is a label of a group of entities, such as
+                        rack=rack-10.
+                      maxLength: 381
+                      type: string
+                    name:
+                      description: Name is the name of the entity, such as the name
+                        of a node.
+                      maxLength: 253
+                      type: string
+                    scope:
+                      description: Scope is the scope of the entity.
+                      enum:
+                      - DEVICE
+                      - NODE
+                      - NODE_GROUP
+                      type: string
+                  required:
+                  - componentKind
+                  - scope
+                  type: object
+                maxItems: 64
+                type: array
+                x-kubernetes-list-type: atomic
               measurements:
                 additionalProperties:
                   type: object
@@ -115,14 +117,21 @@ spec:
                   as an error code, as google.protobuf.Any values in JSON.
                 maxProperties: 32
                 type: object
+              node:
+                description: 'Node is the node of the call: from the token of a node-local
+                  client, or from the metadata of a privileged client.'
+                maxLength: 253
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                type: string
               reason:
                 description: Reason is the reason of the incident, in PascalCase,
                   such as GpuDoubleBitEccError.
-                maxLength: 1024
+                maxLength: 32
+                pattern: ^[A-Z][A-Za-z0-9]*$
                 type: string
               recoveryLadder:
-                description: RecoveryLadder is the recovery steps that the agent suggests,
-                  the preferred step first.
+                description: RecoveryLadder is the remediation steps that the agent
+                  suggests, the preferred step first.
                 items:
                   description: RecoveryStep is one step of a recovery ladder.
                   properties:
@@ -138,17 +147,11 @@ spec:
                       - DEVICE
                       - NODE
                       - NODE_GROUP
-                      - NONE
                       type: string
                   type: object
                 maxItems: 16
                 type: array
                 x-kubernetes-list-type: atomic
-              startTime:
-                description: 'StartTime is the start of the incident: start_timestamp_utc
-                  of the incident gRPC API.'
-                format: date-time
-                type: string
               status:
                 description: Status is CRITICAL for a failure, WARNING for a degradation,
                   RESOLVED for their end, or INFO for an information.
@@ -170,7 +173,8 @@ spec:
                 x-kubernetes-list-type: atomic
             required:
             - agent
-            - impact
+            - node
+            - reason
             - status
             type: object
         required:

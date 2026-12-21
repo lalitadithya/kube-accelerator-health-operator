@@ -1,18 +1,17 @@
-# An IncidentReport, as the incident service of the apiserver creates it with the history on: a report of a failure of the node gpu-node-17. The name is a UUID.
+# An IncidentReport, as the incident service of the apiserver creates it with the history on: one incident of a call, a failure of the node gpu-node-17. The name is a UUID. The node and the agent come from the token of the call.
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
 kind: IncidentReport
 metadata:
   name: 6b0e7d3c-1f42-4a8e-9c55-2d71f0a3b9e4
 spec:
-  impact:
-    scope: NODE
-    componentKind: node
-    name: gpu-node-17
-    node: gpu-node-17
-  agent: gpu-health-check
+  node: gpu-node-17
+  agent: system:serviceaccount:gpu-health:gpu-health-check
   reason: DeviceFellOffBus
   status: CRITICAL
+  impacts:
+  - scope: NODE
+    componentKind: node
+    name: gpu-node-17
   recoveryLadder:
   - scope: NODE
     action: REBOOT
-  startTime: "2026-12-18T09:00:00Z"

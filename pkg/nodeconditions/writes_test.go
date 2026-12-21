@@ -107,8 +107,8 @@ var _ = Describe("The writes of the controller", func() {
 
 		Expect(counted.nodes.Load()).To(BeEquivalentTo(2))
 		Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeDeviceFailed)).To(HaveField("Message",
-			"GPU gpu-0: GpuDoubleBitEccError (recovery: COMPONENT_RESET); "+
-				"GPU gpu-1: GpuDoubleBitEccError (recovery: COMPONENT_RESET)"))
+			"gpu gpu-0: GpuDoubleBitEccError (recovery: COMPONENT_RESET); "+
+				"gpu gpu-1: GpuDoubleBitEccError (recovery: COMPONENT_RESET)"))
 	})
 
 	DescribeTable("applies a condition again that someone else removes or changes",

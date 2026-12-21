@@ -92,8 +92,8 @@ spec:
             - --history-enabled={{ .Values.apiserver.history.enabled }}
             - --kube-api-qps={{ .Values.apiserver.kubeAPIQPS }}
             - --kube-api-burst={{ .Values.apiserver.kubeAPIBurst | int }}
-            # The namespace of the ConfigMaps of the circuit breakers, which the safeguards read.
-            - --circuit-breaker-namespace={{ .Release.Namespace }}
+            # The ServiceAccount of the incident controller: the one other writer of the spec of an Incident.
+            - --incident-controller-service-account={{ .Release.Namespace }}:{{ ternary "incident-controller" "controller-manager" .Values.controllerManager.useServiceAccountCredentials }}
             - --v={{ .Values.apiserver.logLevel }}
             - --logging-format={{ .Values.logFormat }}
             {{- if .Values.tracing.enabled }}

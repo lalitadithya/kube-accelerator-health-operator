@@ -43,7 +43,9 @@ func podToken(ctx context.Context, audiences ...string) (string, *corev1.Node, *
 
 	for _, object := range []client.Object{account, node, pod} {
 		Expect(env.Client.Create(ctx, object)).To(Succeed())
-		DeferCleanup(func(ctx SpecContext) { Expect(client.IgnoreNotFound(env.Client.Delete(ctx, object))).To(Succeed()) })
+		DeferCleanup(func(ctx SpecContext) {
+			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, object))).To(Succeed())
+		})
 	}
 
 	request, err := env.Clientset.CoreV1().ServiceAccounts(account.Namespace).CreateToken(ctx, account.Name,
@@ -138,7 +140,8 @@ func beCode(code codes.Code, message string) OmegaMatcher {
 }
 
 var _ = Describe("The token validator", func() {
-	It("authenticates the token of a pod: the user, its groups, the pod, and the node of the pod", func(ctx SpecContext) {
+	It("authenticates the token of a pod: the user, its groups, the pod, and the node of the "+
+		"pod", func(ctx SpecContext) {
 		token, node, account := podToken(ctx, audience)
 
 		validator, err := NewValidator(env.Clientset, audience)
@@ -169,7 +172,8 @@ var _ = Describe("The token validator", func() {
 			Expect(err).To(beCode(codes.Unauthenticated, "token not authenticated"))
 		})
 
-	It("keeps the verdict of a token for 2 minutes: one TokenReview for the requests of a caller", func(ctx SpecContext) {
+	It("keeps the verdict of a token for 2 minutes: one TokenReview for the requests of a "+
+		"caller", func(ctx SpecContext) {
 		token, _, _ := podToken(ctx, audience)
 
 		var reviews atomic.Int32
@@ -284,82 +288,92 @@ var _ = Describe("The privileged service accounts", func() {
 	})
 })
 
-// report authenticates the token and authorizes the caller for the nodes, and returns the calls of the handler.
-func report(ctx context.Context, token string, allowlist map[string]struct{}, nodes ...string) (int, error) {
+var _ = Describe("The username of a service account", func() {
+	It("is system:serviceaccount:<namespace>:<name> for the service account <namespace>:<name>", func() {
+		Expect(ServiceAccountUsername("accelerator-health:incident-controller")).
+			To(Equal("system:serviceaccount:accelerator-health:incident-controller"))
+	})
+
+	DescribeTable("is an error for a service account that is not <namespace>:<name> with good names",
+		func(account, message string) {
+			_, err := ServiceAccountUsername(account)
+			Expect(err).To(MatchError(ContainSubstring(message)))
+		},
+		Entry("no colon", "incident-controller",
+			`the service account "incident-controller" must be <namespace>:<name>`),
+		Entry("two colons", "accelerator-health:incident:controller",
+			`the service account "accelerator-health:incident:controller" must be <namespace>:<name>`),
+		Entry("a name that is not a DNS subdomain", "accelerator-health:Incident_Controller",
+			"is not the username of a service account"),
+	)
+})
+
+// report authenticates the token, authorizes the call with the metadata nodes, and returns the caller of the handler.
+func report(ctx context.Context, token string, allowlist map[string]struct{}, nodes ...string) (*Caller, error) {
 	GinkgoHelper()
 
 	validator, err := NewValidator(env.Clientset, audience)
 	Expect(err).NotTo(HaveOccurred())
 
-	calls := 0
-	info := &grpc.UnaryServerInfo{FullMethod: reportMethod}
-	authenticate := NewUnaryServerInterceptor(validator, allowlist)
-	authorize := NewAuthorizationInterceptor(reportMethod, nodesOfRequest)
-
-	_, err = authenticate(withToken(ctx, "Bearer "+token), nodes, info, func(ctx context.Context, req any) (any,
-		error) {
-		return authorize(ctx, req, info, func(context.Context, any) (any, error) {
-			calls++
-
-			return nil, nil
+	reply, err := NewUnaryServerInterceptor(validator, allowlist)(withToken(ctx, "Bearer "+token), "request",
+		&grpc.UnaryServerInfo{FullMethod: reportMethod}, func(ctx context.Context, _ any) (any, error) {
+			return authorize(ctx, nil, reportMethod, nodes...)
 		})
-	})
 
-	return calls, err
+	handled, _ := reply.(*Caller)
+
+	return handled, err
 }
 
 var _ = Describe("A privileged caller", func() {
-	It("reports for each node with the token of a scheduled pod", func(ctx SpecContext) {
-		token, username := boundToken(ctx, true, true, audience)
+	It("reports for the node that it names in the metadata of each call, with the token of a scheduled pod",
+		func(ctx SpecContext) {
+			token, username := boundToken(ctx, true, true, audience)
+			allowlist := map[string]struct{}{username: {}}
 
-		Expect(report(ctx, token, map[string]struct{}{username: {}}, "node-a", "node-b")).To(Equal(1))
-	})
+			for _, node := range []string{"node-a", "node-b"} {
+				Expect(report(ctx, token, allowlist, node)).To(HaveField("Node", node))
+			}
+		})
 
 	It("is refused with PermissionDenied with a token that is bound to no pod", func(ctx SpecContext) {
 		token, username := boundToken(ctx, false, false, audience)
 
-		calls, err := report(ctx, token, map[string]struct{}{username: {}}, "node-a")
-		Expect(err).To(beCode(codes.PermissionDenied, "may name other nodes only with a pod-bound token"))
-		Expect(calls).To(BeZero())
+		Expect(report(ctx, token, map[string]struct{}{username: {}}, "node-a")).Error().
+			To(beCode(codes.PermissionDenied, "may name other nodes only with a pod-bound token"))
 	})
 
 	It("is refused with PermissionDenied with the token of a pod that has no node", func(ctx SpecContext) {
 		token, username := boundToken(ctx, true, false, audience)
 
-		calls, err := report(ctx, token, map[string]struct{}{username: {}}, "node-a")
-		Expect(err).To(beCode(codes.PermissionDenied, "may name other nodes only with a token bound to a scheduled "+
-			"pod"))
-		Expect(calls).To(BeZero())
+		Expect(report(ctx, token, map[string]struct{}{username: {}}, "node-a")).Error().
+			To(beCode(codes.PermissionDenied, "may name other nodes only with a token bound to a scheduled pod"))
 	})
 })
 
 // The node of a node-local caller is the node name in its token. The check reads no Node.
 var _ = Describe("A node-local caller", func() {
-	It("reports for the node of the token of its pod, and gets PermissionDenied for another node",
-		func(ctx SpecContext) {
-			token, node, _ := podToken(ctx, audience)
+	It("reports for the node of the token of its pod, which it can also name in the metadata, and gets "+
+		"PermissionDenied for another node", func(ctx SpecContext) {
+		token, node, _ := podToken(ctx, audience)
 
-			Expect(report(ctx, token, nil, node.Name)).To(Equal(1))
-
-			calls, err := report(ctx, token, nil, "node-b")
-			Expect(err).To(beCode(codes.PermissionDenied, `may report only for the node "`+node.Name+
-				`" of its token, not for "node-b"`))
-			Expect(calls).To(BeZero())
-		})
+		Expect(report(ctx, token, nil)).To(HaveField("Node", node.Name))
+		Expect(report(ctx, token, nil, node.Name)).To(HaveField("Node", node.Name))
+		Expect(report(ctx, token, nil, "node-b")).Error().To(beCode(codes.PermissionDenied,
+			`may report only for the node "`+node.Name+`" of its token, not for "node-b"`))
+	})
 
 	It("is refused with PermissionDenied with a token that names no node: a token with no pod, and the token of a "+
 		"pod that has no node", func(ctx SpecContext) {
 		token, _ := boundToken(ctx, false, false, audience)
 
-		calls, err := report(ctx, token, nil, "node-a")
-		Expect(err).To(beCode(codes.PermissionDenied, "must present a pod-bound token"))
-		Expect(calls).To(BeZero())
+		Expect(report(ctx, token, nil, "node-a")).Error().
+			To(beCode(codes.PermissionDenied, "must present a pod-bound token"))
 
 		token, _ = boundToken(ctx, true, false, audience)
 
-		calls, err = report(ctx, token, nil, "node-a")
-		Expect(err).To(beCode(codes.PermissionDenied, "must present a token bound to a scheduled pod"))
-		Expect(calls).To(BeZero())
+		Expect(report(ctx, token, nil, "node-a")).Error().
+			To(beCode(codes.PermissionDenied, "must present a token bound to a scheduled pod"))
 	})
 })
 

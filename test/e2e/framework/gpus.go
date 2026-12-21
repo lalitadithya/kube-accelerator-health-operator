@@ -19,8 +19,8 @@ import (
 
 // The GPUs of the real nodes: the simulated GPUs of the example DRA driver.
 const (
-	// GPU is the device kind of a GPU in an incident.
-	GPU = "GPU"
+	// GPU is the device kind of a GPU in an incident: the component kind, in lowercase letters.
+	GPU = "gpu"
 
 	// GPUDeviceClass is the DeviceClass of the GPUs of the example DRA driver.
 	GPUDeviceClass = "gpu.example.com"

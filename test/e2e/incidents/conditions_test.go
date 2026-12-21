@@ -5,6 +5,7 @@ package incidents
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -26,6 +27,8 @@ const (
 	nodeDegraded = corev1.NodeConditionType(v1alpha1.IncidentTypeNodeDegraded)
 	// deviceFailed is the node condition of a failure of a device.
 	deviceFailed = corev1.NodeConditionType(v1alpha1.IncidentTypeDeviceFailed)
+	// deviceDegraded is the node condition of a degradation of a device.
+	deviceDegraded = corev1.NodeConditionType(v1alpha1.IncidentTypeDeviceDegraded)
 	// conditionsGPU is the UUID of the GPU of the specs.
 	conditionsGPU = "gpu-e2e-conditions"
 	// degradedReason is the reason of the degradation of the specs.
@@ -88,7 +91,8 @@ func waitForNoNodeCondition(ctx context.Context, node string) {
 		var found []corev1.NodeConditionType
 
 		for _, condition := range n.Status.Conditions {
-			if condition.Type == nodeFailed || condition.Type == nodeDegraded || condition.Type == deviceFailed {
+			if slices.Contains([]corev1.NodeConditionType{nodeFailed, nodeDegraded, deviceFailed, deviceDegraded},
+				condition.Type) {
 				found = append(found, condition.Type)
 			}
 		}
@@ -180,7 +184,7 @@ var _ = Describe("The node condition controller", func() {
 	It("removes the conditions of the Incident from the node when someone deletes the Incident", func(ctx SpecContext) {
 		node := f.SelectNode(ctx, framework.KWOK)
 
-		f.Report(ctx, framework.NewIncident(node), framework.NewGPUIncident(node, conditionsGPU))
+		f.Report(ctx, framework.NewIncident(node), framework.NewGPUIncident(node, conditionsGPU).WithReason(gpuReason))
 		waitForNodeCondition(ctx, node, deviceFailed, corev1.ConditionTrue, nodeconditions.ReasonFailureOpen)
 
 		incident := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node}}
