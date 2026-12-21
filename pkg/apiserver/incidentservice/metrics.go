@@ -42,7 +42,7 @@ const (
 	writeDeleted = "deleted"
 	// writeTooLarge is a write of an Incident that is too large for the storage.
 	writeTooLarge = "too_large"
-	// writeInvalid is a write of an Incident that the validation refuses.
+	// writeInvalid is a write of an Incident that the check of the service or the validation of the API refuses.
 	writeInvalid = "invalid"
 	// writeRuleError is a write that failed because a rule failed to evaluate.
 	writeRuleError = "rule_error"
@@ -168,7 +168,7 @@ func writeError(err error) string {
 		return writeRuleError
 	case apierrors.IsRequestEntityTooLargeError(err):
 		return writeTooLarge
-	case apierrors.IsInvalid(err):
+	case errors.Is(err, ErrRefused), apierrors.IsInvalid(err):
 		return writeInvalid
 	default:
 		return writeFailed

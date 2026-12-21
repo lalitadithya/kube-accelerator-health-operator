@@ -47,11 +47,11 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.LifecyclePolicySpec{}.OpenAPIModelName():      schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_LifecyclePolicySpec(ref),
 		v1alpha1.LifecycleRule{}.OpenAPIModelName():            schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_LifecycleRule(ref),
 		v1alpha1.Match{}.OpenAPIModelName():                    schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Match(ref),
+		v1alpha1.NodeMeta{}.OpenAPIModelName():                 schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_NodeMeta(ref),
 		v1alpha1.PipelinePolicy{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelinePolicy(ref),
 		v1alpha1.PipelinePolicyList{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelinePolicyList(ref),
 		v1alpha1.PipelinePolicySpec{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelinePolicySpec(ref),
 		v1alpha1.PipelineRule{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelineRule(ref),
-		v1alpha1.PlannedEntity{}.OpenAPIModelName():            schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PlannedEntity(ref),
 		v1alpha1.PodPolicy{}.OpenAPIModelName():                schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PodPolicy(ref),
 		v1alpha1.PolicyStatus{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PolicyStatus(ref),
 		v1alpha1.QuarantineLabel{}.OpenAPIModelName():          schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_QuarantineLabel(ref),
@@ -68,6 +68,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.RemediationRequestStatus{}.OpenAPIModelName(): schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationRequestStatus(ref),
 		v1alpha1.RemediationSection{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationSection(ref),
 		v1alpha1.RemediationStatus{}.OpenAPIModelName():        schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationStatus(ref),
+		v1alpha1.RemediationTarget{}.OpenAPIModelName():        schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationTarget(ref),
 		v1alpha1.ReportImpact{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ReportImpact(ref),
 		v1alpha1.RevalidationSection{}.OpenAPIModelName():      schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RevalidationSection(ref),
 		v1alpha1.Rule{}.OpenAPIModelName():                     schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Rule(ref),
@@ -305,6 +306,13 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainPlan
 				Description: "DrainPlan is the drain that the stage planned from one failure and the drain section of its rule.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
+					"type": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Type is the type of the failure of the plan, which a stage compares in the precedence order of the types.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"devices": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -650,7 +658,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainStat
 				Properties: map[string]spec.Schema{
 					"plan": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Plan is the drain plan of the generation, or empty when no failure is True after an older plan.",
+							Description: "Plan is the drain plan of the generation, or empty when no failure is open after an older plan.",
 							Ref:         ref(v1alpha1.DrainPlan{}.OpenAPIModelName()),
 						},
 					},
@@ -892,19 +900,23 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Impact(re
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "Impact is one entity that a failure impacts, and the recovery that the reporters suggest for it.",
+				Description: "Impact is one fault of a failure: one entity, one reason, the recovery that the agent suggests, and its end.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
-					"selector": {
+					"entity": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Selector selects the impacted entity.",
-							Default:     map[string]interface{}{},
+							Description: "Entity selects the faulty device of a device failure, and is empty for a node or a node-group failure.",
 							Ref:         ref(v1alpha1.EntitySelector{}.OpenAPIModelName()),
 						},
 					},
 					"recoveryLadder": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
 						SchemaProps: spec.SchemaProps{
-							Description: "RecoveryLadder is the recovery steps that the reporters suggest, the preferred step first.",
+							Description: "RecoveryLadder is the recovery steps that the agent suggests, the preferred step first; it is immutable once set.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -915,22 +927,30 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Impact(re
 							},
 						},
 					},
-					"reasons": {
+					"reason": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Reasons are the reasons of the failure that the reporters gave, in PascalCase, such as ThermalLimitReached.",
-							Type:        []string{"array"},
-							Items: &spec.SchemaOrArray{
-								Schema: &spec.Schema{
-									SchemaProps: spec.SchemaProps{
-										Type:   []string{"string"},
-										Format: "",
-									},
-								},
-							},
+							Description: "Reason is the reason of the fault, in PascalCase, such as ThermalLimitReached; it is immutable once set.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"resolved": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Resolved is true after the end of the fault, and false again when the fault opens again.",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+					"agent": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Agent is the reporter that owns the impact; it is immutable once set.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
 						},
 					},
 				},
-				Required: []string{"selector"},
+				Required: []string{"agent"},
 			},
 		},
 		Dependencies: []string{
@@ -991,7 +1011,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentE
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "IncidentEntry is one failure of the entity of an Incident.",
+				Description: "IncidentEntry is one failure of the entity of an Incident: the failures of one type.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"type": {
@@ -1002,30 +1022,20 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentE
 							Format:      "",
 						},
 					},
-					"status": {
+					"selector": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Status is True while the failure is open, False after it is resolved, and Unknown when its state is not known.",
-							Default:     "",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"lastTransitionTime": {
-						SchemaProps: spec.SchemaProps{
-							Description: "LastTransitionTime is the last time that the status changed.",
-							Ref:         ref(v1.Time{}.OpenAPIModelName()),
-						},
-					},
-					"message": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Message is a human-readable description of the failure.",
-							Type:        []string{"string"},
-							Format:      "",
+							Description: "Selector selects the node or the node group of a node or a node-group failure, and is empty for a device failure.",
+							Ref:         ref(v1alpha1.EntitySelector{}.OpenAPIModelName()),
 						},
 					},
 					"impact": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Impact is the entities that the failure impacts.",
+							Description: "Impact are the faults of the failure, one for each entity and reason; the list only grows, in its order.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -1037,11 +1047,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentE
 						},
 					},
 				},
-				Required: []string{"type", "status"},
+				Required: []string{"type"},
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.Impact{}.OpenAPIModelName(), v1.Time{}.OpenAPIModelName()},
+			v1alpha1.EntitySelector{}.OpenAPIModelName(), v1alpha1.Impact{}.OpenAPIModelName()},
 	}
 }
 
@@ -1302,7 +1312,22 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentS
 				Description: "IncidentSpec is the failures of the entity of an Incident.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
+					"responsePaused": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ResponsePaused is true while the pipeline stops its response to the failures of the Incident.",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
 					"incidents": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"type",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
 						SchemaProps: spec.SchemaProps{
 							Description: "Incidents are the failures of the entity, one for each type.",
 							Type:        []string{"array"},
@@ -1315,18 +1340,17 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentS
 							},
 						},
 					},
-					"nodeUID": {
+					"nodeMeta": {
 						SchemaProps: spec.SchemaProps{
-							Description: "NodeUID is the UID of the Node when the incident service created the Incident.",
-							Type:        []string{"string"},
-							Format:      "",
+							Description: "NodeMeta is the name and the UID of the Node of the Incident.",
+							Ref:         ref(v1alpha1.NodeMeta{}.OpenAPIModelName()),
 						},
 					},
 				},
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.IncidentEntry{}.OpenAPIModelName()},
+			v1alpha1.IncidentEntry{}.OpenAPIModelName(), v1alpha1.NodeMeta{}.OpenAPIModelName()},
 	}
 }
 
@@ -1688,6 +1712,36 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Match(ref
 	}
 }
 
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_NodeMeta(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "NodeMeta is the name and the UID of a Node.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Name is the name of the Node.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"uid": {
+						SchemaProps: spec.SchemaProps{
+							Description: "UID is the UID of the Node.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"name", "uid"},
+			},
+		},
+	}
+}
+
 func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelinePolicy(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -1905,45 +1959,6 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelineR
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PlannedEntity(ref common.ReferenceCallback) common.OpenAPIDefinition {
-	return common.OpenAPIDefinition{
-		Schema: spec.Schema{
-			SchemaProps: spec.SchemaProps{
-				Description: "PlannedEntity is an impacted entity of a remediation plan: the failure and the impact that name it in the spec.",
-				Type:        []string{"object"},
-				Properties: map[string]spec.Schema{
-					"type": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Type is the type of the failure whose impact names the entity.",
-							Default:     "",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"index": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Index is the place of the impact in the impact list of the failure, from 0. The list only grows.",
-							Default:     0,
-							Type:        []string{"integer"},
-							Format:      "int32",
-						},
-					},
-					"selector": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Selector selects the impacted entity, as the impact does.",
-							Default:     map[string]interface{}{},
-							Ref:         ref(v1alpha1.EntitySelector{}.OpenAPIModelName()),
-						},
-					},
-				},
-				Required: []string{"type", "index", "selector"},
-			},
-		},
-		Dependencies: []string{
-			v1alpha1.EntitySelector{}.OpenAPIModelName()},
-	}
-}
-
 func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PodPolicy(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -2101,6 +2116,13 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Quarantin
 						SchemaProps: spec.SchemaProps{
 							Description: "Operation is Quarantine for an open failure, or Unquarantine for the release of a resolved Incident.",
 							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"type": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Type is the type of the failure of the plan, which a stage compares in the precedence order of the types.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -2328,19 +2350,26 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 				Description: "RemediationPlan is the remediation and the validation that the rule of the failure gives each impacted entity.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
-					"entities": {
+					"type": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Type is the type of the failure of the plan, which a stage compares in the precedence order of the types.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"targets": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
 								"x-kubernetes-list-type": "atomic",
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Entities are the impacted entities of the failure of the plan, as the spec names them.",
+							Description: "Targets are the entities of the failure of the plan, resolved or not, each with its merged recovery ladder.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(v1alpha1.PlannedEntity{}.OpenAPIModelName()),
+										Ref: ref(v1alpha1.RemediationTarget{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -2384,7 +2413,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.PlannedEntity{}.OpenAPIModelName()},
+			v1alpha1.RemediationTarget{}.OpenAPIModelName()},
 	}
 }
 
@@ -2631,6 +2660,47 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 		},
 		Dependencies: []string{
 			v1alpha1.RemediationPlan{}.OpenAPIModelName()},
+	}
+}
+
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationTarget(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "RemediationTarget is one entity of a remediation plan, with the recovery ladders of its impacts merged in one.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"entity": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Entity selects the entity: the node or the node group of the failure, or a device of a device failure.",
+							Default:     map[string]interface{}{},
+							Ref:         ref(v1alpha1.EntitySelector{}.OpenAPIModelName()),
+						},
+					},
+					"ladder": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Ladder is the steps of the impacts of the entity, each action once, in the order of the priority list of actions.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.RecoveryStep{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"entity"},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.EntitySelector{}.OpenAPIModelName(), v1alpha1.RecoveryStep{}.OpenAPIModelName()},
 	}
 }
 

@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
-	"strings"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -12,29 +11,34 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// incidentEntryOrder orders the failure types for IncidentEntryToReconcile: node group, node, device; Failed first.
+// incidentEntryOrder is the precedence order of the failure types: node group, node, device; Failed first.
 var incidentEntryOrder = [...]v1alpha1.IncidentType{
 	v1alpha1.IncidentTypeNodeGroupFailed, v1alpha1.IncidentTypeNodeGroupDegraded,
 	v1alpha1.IncidentTypeNodeFailed, v1alpha1.IncidentTypeNodeDegraded,
 	v1alpha1.IncidentTypeDeviceFailed, v1alpha1.IncidentTypeDeviceDegraded,
 }
 
-// IncidentEntryToReconcile returns the first True entry of spec in incidentEntryOrder alone, else each entry of spec.
-func IncidentEntryToReconcile(spec *v1alpha1.IncidentSpec) []*v1alpha1.IncidentEntry {
+// SelectedEntry returns the first entry of spec with an open impact in the precedence order, or nil for a release.
+func SelectedEntry(spec *v1alpha1.IncidentSpec) *v1alpha1.IncidentEntry {
 	for _, incidentType := range incidentEntryOrder {
 		for i := range spec.Incidents {
-			if entry := &spec.Incidents[i]; entry.Type == incidentType && entry.Status == metav1.ConditionTrue {
-				return []*v1alpha1.IncidentEntry{entry}
+			if entry := &spec.Incidents[i]; entry.Type == incidentType && v1alpha1.EntryOpen(entry) {
+				return entry
 			}
 		}
 	}
 
-	entries := make([]*v1alpha1.IncidentEntry, 0, len(spec.Incidents))
-	for i := range spec.Incidents {
-		entries = append(entries, &spec.Incidents[i])
+	return nil
+}
+
+// TypeRank returns the place of a type in the precedence order, highest for NodeGroupFailed, and 0 for no type.
+func TypeRank(incidentType v1alpha1.IncidentType) int {
+	index := slices.Index(incidentEntryOrder[:], incidentType)
+	if index < 0 {
+		return 0
 	}
 
-	return entries
+	return len(incidentEntryOrder) - index
 }
 
 // CaughtUp reports whether the condition conditionType of incident has the generation of incident.
@@ -82,72 +86,29 @@ func CurrentCondition(incident *v1alpha1.Incident, conditionType string) metav1.
 	return metav1.Condition{}
 }
 
-// OpenEntries returns the failures of spec that are not resolved: the entries with the status True or Unknown.
-func OpenEntries(spec *v1alpha1.IncidentSpec) []v1alpha1.IncidentEntry {
-	var open []v1alpha1.IncidentEntry
-
-	for _, entry := range spec.Incidents {
-		if entry.Status != metav1.ConditionFalse {
-			open = append(open, entry)
-		}
-	}
-
-	return open
-}
-
-// NeedsFullDrain reports whether a failure of entries has no device type, or has an impact that needs the whole node.
-func NeedsFullDrain(entries []v1alpha1.IncidentEntry) bool {
-	return slices.ContainsFunc(entries, func(entry v1alpha1.IncidentEntry) bool {
-		return entry.Type != v1alpha1.IncidentTypeDeviceFailed && entry.Type != v1alpha1.IncidentTypeDeviceDegraded ||
-			slices.ContainsFunc(entry.Impact, nodeImpact)
-	})
-}
-
-// nodeImpact reports whether impact is on the node, or has a first recovery step with an action wider than a device.
-// NVSentinel: fault-remediation/pkg/reconciler/drain_scope.go: drainCoversAction
-func nodeImpact(impact v1alpha1.Impact) bool {
-	if impact.Selector.Kind == v1alpha1.EntityKindNode {
-		return true
-	}
-
-	if len(impact.RecoveryLadder) == 0 {
-		return false
-	}
-
-	step := impact.RecoveryLadder[0]
-
-	return step.Action != "" && step.Scope != v1alpha1.ScopeDevice
-}
-
-// DrainScope returns what a drain moves for entries: the pods of the whole node (full), or the pods of the devices.
+// DrainScope returns the devices that a drain of failure moves the pods of, or nil for the pods of the whole node.
 // NVSentinel: commons/pkg/drain/drain.go: PartialDrainEntity
-func DrainScope(entries []v1alpha1.IncidentEntry) (devices []v1alpha1.EntitySelector, full bool, err error) {
-	if NeedsFullDrain(entries) {
-		return nil, true, nil
+func DrainScope(failure *v1alpha1.IncidentEntry) ([]v1alpha1.EntitySelector, error) {
+	if failure.Type != v1alpha1.IncidentTypeDeviceFailed && failure.Type != v1alpha1.IncidentTypeDeviceDegraded {
+		return nil, nil
 	}
 
-	var unnamed []string
+	var devices []v1alpha1.EntitySelector
 
-	for _, entry := range entries {
-		if len(entry.Impact) == 0 && entry.Status != metav1.ConditionFalse {
-			unnamed = append(unnamed, string(entry.Type))
+	for _, impact := range failure.Impact {
+		if impact.Entity == nil {
+			return nil, fmt.Errorf("the failure %s has an impact with no device, so a partial drain cannot find its "+
+				"pods", failure.Type)
 		}
 
-		for _, impact := range entry.Impact {
-			if !slices.Contains(devices, impact.Selector) {
-				devices = append(devices, impact.Selector)
-			}
+		if !slices.Contains(devices, *impact.Entity) {
+			devices = append(devices, *impact.Entity)
 		}
-	}
-
-	if len(unnamed) > 0 {
-		return nil, false, fmt.Errorf("the open failure %s names no device, so a partial drain cannot find its pods",
-			strings.Join(unnamed, ", "))
 	}
 
 	slices.SortFunc(devices, func(a, b v1alpha1.EntitySelector) int {
 		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Match, b.Match))
 	})
 
-	return devices, false, nil
+	return devices, nil
 }

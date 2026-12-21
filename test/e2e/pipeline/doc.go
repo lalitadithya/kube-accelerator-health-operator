@@ -12,8 +12,8 @@
 // a record of its states.
 //
 // The specs differ from NVSentinel on purpose. A manual uncordon cancels nothing: the quarantine stage cordons the
-// node again. The specs also show that the remediation stage decides the remediation of an Incident once. After a
-// failed remediation, the quarantine holds the node.
+// node again. A GPU fault whose first step acts on the node is a node fault. A new action restarts the remediation;
+// the end of one fault changes no plan. After a failed remediation, the quarantine holds the node.
 //
 // Known gaps: the specs do not port TestDryRunMode, or the steps for the audit logs and the log collector. The
 // prototype has none of them.

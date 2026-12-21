@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/equality"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
@@ -18,7 +17,7 @@ import (
 // ComponentKindNode is the component kind of the impact of a node fault.
 const ComponentKindNode = "node"
 
-// byNode groups the incidents of a batch by node, or fails for an incident with no valid node or no action.
+// byNode groups the incidents of a batch by node, or fails for an incident with no valid node, no action or no agent.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer.go: byNode
 func byNode(incidents []*incidentv1.Incident) (map[string][]*incidentv1.Incident, error) {
 	nodes := make(map[string][]*incidentv1.Incident)
@@ -33,11 +32,18 @@ func byNode(incidents []*incidentv1.Incident) (map[string][]*incidentv1.Incident
 			return nil, fmt.Errorf("incident %d: %w", i, err)
 		}
 
+		if incident.GetAgent() == "" {
+			return nil, fmt.Errorf("incident %d: %w", i, errNoAgent)
+		}
+
 		nodes[node] = append(nodes[node], incident)
 	}
 
 	return nodes, nil
 }
+
+// errNoAgent is the error of an incident with no agent: the agent owns the impact of the incident.
+var errNoAgent = errors.New("the incident has no agent: set the agent to the name of the reporter")
 
 // errNoAction is the error of a CRITICAL or WARNING incident with no recovery step that has an action.
 var errNoAction = errors.New("a CRITICAL or WARNING incident needs a recovery step with an action: report an " +
@@ -142,44 +148,92 @@ func identifier(impact *incidentv1.Impact) string {
 	}
 }
 
-// apply applies the incidents of a node to the spec of its Incident in order, and reports whether the spec changed.
+// apply applies the incidents of one call of a node: the RESOLVED reports first, then the others, each in order.
 func apply(spec *v1alpha1.IncidentSpec, node string, incidents []*incidentv1.Incident) bool {
 	before := spec.DeepCopy()
 
 	for _, incident := range incidents {
-		selector := selectorOf(incident.GetImpact(), node)
-
 		if incident.GetStatus() == incidentv1.IncidentStatus_RESOLVED {
-			resolve(spec, selector, incident.GetReason(), "")
-		} else {
-			open(spec, selector, incident)
+			resolve(spec, node, incident, incidents)
+		}
+	}
+
+	for _, incident := range incidents {
+		if incident.GetStatus() != incidentv1.IncidentStatus_RESOLVED {
+			open(spec, node, incident)
 		}
 	}
 
 	return !equality.Semantic.DeepEqual(before, spec)
 }
 
-// open records a fault in the entry of its type, and moves its reason from an entry of another type.
-func open(spec *v1alpha1.IncidentSpec, selector v1alpha1.EntitySelector, incident *incidentv1.Incident) {
-	reason := incident.GetReason()
-	incidentType := typeOf(incident)
+// open records a fault in the entry of its type: it opens its impact again, or resolves it for a new ladder and adds.
+func open(spec *v1alpha1.IncidentSpec, node string, incident *incidentv1.Incident) {
+	entry := entryOf(spec, typeOf(incident), node)
+	entity := entityOf(incident, entry.Type, node)
+	ladder := convert.RecoveryLadder(incident.GetRecoveryLadder())
 
-	if reason != "" {
-		resolve(spec, selector, reason, incidentType)
+	for i := len(entry.Impact) - 1; i >= 0; i-- {
+		impact := &entry.Impact[i]
+		if !sameFault(impact, entity, incident) {
+			continue
+		}
+
+		if equality.Semantic.DeepEqual(impact.RecoveryLadder, ladder) {
+			impact.Resolved = false
+
+			return
+		}
+
+		impact.Resolved = true
+
+		break
 	}
 
-	entry := entryOf(spec, incidentType)
-	entry.Status = metav1.ConditionTrue
-	entry.Message = fmt.Sprintf("%s reported %s", incident.GetAgent(), reason)
+	entry.Impact = append(entry.Impact, v1alpha1.Impact{Entity: entity, RecoveryLadder: ladder,
+		Reason: incident.GetReason(), Agent: incident.GetAgent()})
+}
 
-	impact := impactOf(entry, selector)
-	if ladder := incident.GetRecoveryLadder(); len(ladder) > 0 {
-		impact.RecoveryLadder = convert.RecoveryLadder(ladder)
+// resolve resolves the impacts of a RESOLVED incident; an impact of a node entry only when call has no open incident.
+func resolve(spec *v1alpha1.IncidentSpec, node string, incident *incidentv1.Incident, call []*incidentv1.Incident) {
+	stillOpen := slices.ContainsFunc(call, func(other *incidentv1.Incident) bool {
+		status := other.GetStatus()
+
+		return (status == incidentv1.IncidentStatus_CRITICAL || status == incidentv1.IncidentStatus_WARNING) &&
+			other.GetReason() == incident.GetReason() && other.GetAgent() == incident.GetAgent()
+	})
+
+	for i := range spec.Incidents {
+		entry := &spec.Incidents[i]
+
+		entity := entityOf(incident, entry.Type, node)
+		if entity == nil && stillOpen {
+			continue
+		}
+
+		for j := range entry.Impact {
+			if impact := &entry.Impact[j]; sameFault(impact, entity, incident) {
+				impact.Resolved = true
+			}
+		}
+	}
+}
+
+// sameFault reports whether impact is the fault of the incident: the same entity, reason and agent.
+func sameFault(impact *v1alpha1.Impact, entity *v1alpha1.EntitySelector, incident *incidentv1.Incident) bool {
+	return impact.Reason == incident.GetReason() && impact.Agent == incident.GetAgent() &&
+		equality.Semantic.DeepEqual(impact.Entity, entity)
+}
+
+// entityOf returns the entity of the impact of the incident in an entry of the type: the device, or none for a node.
+func entityOf(incident *incidentv1.Incident, entryType v1alpha1.IncidentType, node string) *v1alpha1.EntitySelector {
+	if entryType != v1alpha1.IncidentTypeDeviceFailed && entryType != v1alpha1.IncidentTypeDeviceDegraded {
+		return nil
 	}
 
-	if reason != "" && !slices.Contains(impact.Reasons, reason) {
-		impact.Reasons = append(impact.Reasons, reason)
-	}
+	entity := selectorOf(incident.GetImpact(), node)
+
+	return &entity
 }
 
 // typeOf returns the type of the entry of a fault, from its status and the scope of its first recovery step.
@@ -203,104 +257,38 @@ func typeOf(incident *incidentv1.Incident) v1alpha1.IncidentType {
 	}
 }
 
-// entryOf returns the entry of spec of the type, and adds it when spec has none.
-func entryOf(spec *v1alpha1.IncidentSpec, incidentType v1alpha1.IncidentType) *v1alpha1.IncidentEntry {
+// entryOf returns the entry of spec of the type, and appends it when spec has none: a node entry selects the node.
+func entryOf(spec *v1alpha1.IncidentSpec, incidentType v1alpha1.IncidentType, node string) *v1alpha1.IncidentEntry {
 	for i := range spec.Incidents {
 		if spec.Incidents[i].Type == incidentType {
 			return &spec.Incidents[i]
 		}
 	}
 
-	spec.Incidents = append(spec.Incidents, v1alpha1.IncidentEntry{Type: incidentType})
+	entry := v1alpha1.IncidentEntry{Type: incidentType}
+	if incidentType != v1alpha1.IncidentTypeDeviceFailed && incidentType != v1alpha1.IncidentTypeDeviceDegraded {
+		entry.Selector = &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node}
+	}
+
+	spec.Incidents = append(spec.Incidents, entry)
 
 	return &spec.Incidents[len(spec.Incidents)-1]
 }
 
-// impactOf returns the impact of an entry on the selected entity, and adds it when the entry has none.
-func impactOf(entry *v1alpha1.IncidentEntry, selector v1alpha1.EntitySelector) *v1alpha1.Impact {
-	for i := range entry.Impact {
-		if entry.Impact[i].Selector == selector {
-			return &entry.Impact[i]
-		}
-	}
-
-	entry.Impact = append(entry.Impact, v1alpha1.Impact{Selector: selector})
-
-	return &entry.Impact[len(entry.Impact)-1]
-}
-
-// resolve removes reason from the impact on the entity in each open entry but skip, and resolves each empty entry.
-func resolve(spec *v1alpha1.IncidentSpec, selector v1alpha1.EntitySelector, reason string, skip v1alpha1.IncidentType) {
-	for i := range spec.Incidents {
-		entry := &spec.Incidents[i]
-		if entry.Type == skip || entry.Status == metav1.ConditionFalse {
-			continue
-		}
-
-		last := entry.DeepCopy().Impact
-		if !removeReason(entry, selector, reason) || len(entry.Impact) > 0 {
-			continue
-		}
-
-		if skip == "" {
-			entry.Impact = last
-		}
-
-		entry.Status = metav1.ConditionFalse
-		entry.Message = "Resolved"
-	}
-}
-
-// removeReason removes reason from the impact of entry on the entity, or the full impact for an empty reason.
-func removeReason(entry *v1alpha1.IncidentEntry, selector v1alpha1.EntitySelector, reason string) bool {
-	removed := false
-	kept := entry.Impact[:0]
-
-	for _, impact := range entry.Impact {
-		if impact.Selector == selector {
-			if reason == "" {
-				removed = true
-				continue
-			}
-
-			if j := slices.Index(impact.Reasons, reason); j >= 0 {
-				impact.Reasons = slices.Delete(impact.Reasons, j, j+1)
-				removed = true
-
-				if len(impact.Reasons) == 0 {
-					continue
-				}
-			}
-		}
-
-		kept = append(kept, impact)
-	}
-
-	entry.Impact = kept
-
-	return removed
-}
-
-// stampTransitions sets the lastTransitionTime of each entry of after whose status differs from the entry in before.
-func stampTransitions(before, after *v1alpha1.IncidentSpec, now metav1.Time) {
-	for i := range after.Incidents {
-		entry := &after.Incidents[i]
-
-		previous := slices.IndexFunc(before.Incidents, func(e v1alpha1.IncidentEntry) bool {
-			return e.Type == entry.Type
-		})
-		if previous < 0 || before.Incidents[previous].Status != entry.Status {
-			entry.LastTransitionTime = now.DeepCopy()
-		}
-	}
-}
-
-// summary describes the entries of spec for the logs, for example NodeFailed=True(1).
+// summary describes the entries of spec for the logs: the open and all impacts, for example NodeFailed=1/2.
 func summary(spec *v1alpha1.IncidentSpec) []string {
 	entries := make([]string, 0, len(spec.Incidents))
 
 	for _, entry := range spec.Incidents {
-		entries = append(entries, fmt.Sprintf("%s=%s(%d)", entry.Type, entry.Status, len(entry.Impact)))
+		open := 0
+
+		for _, impact := range entry.Impact {
+			if !impact.Resolved {
+				open++
+			}
+		}
+
+		entries = append(entries, fmt.Sprintf("%s=%d/%d", entry.Type, open, len(entry.Impact)))
 	}
 
 	return entries

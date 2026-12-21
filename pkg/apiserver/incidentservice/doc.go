@@ -1,17 +1,19 @@
 // Package incidentservice is the IncidentServiceV1 gRPC API of the apiserver.
 //
-// Report accepts only node and device faults, and a CRITICAL or WARNING incident needs a recovery action. Else the full
-// batch is InvalidArgument. Then two paths take the batch at the same time.
+// Report accepts node and device faults with an agent. A CRITICAL or WARNING incident needs a recovery action. Else the
+// full batch is InvalidArgument. Then two paths take the batch at the same time.
 //
-// The incident path writes the Incident of each node, and gives the reply. A failed write is Unavailable, and the
-// plugin sends the batch again: a second write of an incident changes nothing.
+// The incident path writes the Incident of each node, and gives the reply. An incident goes to the entry of its type.
+// The same entity, reason and agent is the same impact. The RESOLVED reports of a call apply first, then the others.
+// A new ladder resolves the impact and appends one. A refused Incident is FailedPrecondition. A failed write is
+// Unavailable.
 //
-// On the incident path, the safeguards drop the incidents that the pipeline would not act on: each INFO and dry-run
-// incident, and an open incident that no rule of the PipelinePolicies can select. They also drop an incident whose
-// policies all have a TRIPPED circuit breaker. They never drop another RESOLVED incident: a dropped end would keep a
-// node in quarantine.
+// A monitor that resolves a reason sends, in the same call, each fault of that reason that is still open on the node.
+// A node entry keeps no device: its impact resolves only when no incident of the call with its reason and agent is
+// open.
 //
-// The report path keeps the history: with the history on, each incident gets an IncidentReport with a new UUID name,
-// also at each resend. After the write of an Incident, the reply stops the report path. Else the reply waits for the
-// reports, so a dropped or unchanged incident always gets its report. A failed report does not fail the reply.
+// The safeguards drop each INFO and dry-run incident, and an open incident that no rule with a closed circuit breaker
+// can select. They never drop another RESOLVED incident.
+//
+// With the history on, the report path gives each incident an IncidentReport. A failed report does not fail the reply.
 package incidentservice

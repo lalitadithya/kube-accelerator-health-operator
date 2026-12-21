@@ -1,13 +1,17 @@
 package cache
 
 import (
+	"context"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
@@ -26,8 +30,11 @@ func fullIncident() *v1alpha1.Incident {
 			Annotations:     map[string]string{"c": "d", tracing.Annotation: traceparent},
 			OwnerReferences: []metav1.OwnerReference{{Kind: "Node", Name: "node-a"}},
 			ManagedFields:   []metav1.ManagedFieldsEntry{{Manager: "quarantine"}}},
-		Spec: v1alpha1.IncidentSpec{NodeUID: "node-uid", Incidents: []v1alpha1.IncidentEntry{
-			{Type: v1alpha1.IncidentTypeNodeFailed, Status: metav1.ConditionTrue, Message: "failed"}}},
+		Spec: v1alpha1.IncidentSpec{ResponsePaused: true,
+			NodeMeta: &v1alpha1.NodeMeta{Name: "node-a", UID: "node-uid"},
+			Incidents: []v1alpha1.IncidentEntry{{Type: v1alpha1.IncidentTypeNodeFailed,
+				Selector: &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: "node-a"},
+				Impact:   []v1alpha1.Impact{{Reason: "GpuXidError", Agent: "gpu-monitor"}}}}},
 		Status: v1alpha1.IncidentStatus{
 			Conditions: []metav1.Condition{
 				{Type: v1alpha1.ConditionQuarantined, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonSucceeded},
@@ -59,9 +66,12 @@ var _ = Describe("The Incident transform", func() {
 			func(i *v1alpha1.Incident) any { return i.DeletionTimestamp }),
 		Entry("the trace context, needed by quarantine, drainer, remediation, TTL and node conditions",
 			func(i *v1alpha1.Incident) any { return i.Annotations[tracing.Annotation] }),
+		Entry("the pause of the response, needed by quarantine, drainer and remediation",
+			func(i *v1alpha1.Incident) any { return i.Spec.ResponsePaused }),
 		Entry("the failures, needed by quarantine, drainer, remediation, TTL and node conditions",
 			func(i *v1alpha1.Incident) any { return i.Spec.Incidents }),
-		Entry("the UID of the Node, needed by TTL", func(i *v1alpha1.Incident) any { return i.Spec.NodeUID }),
+		Entry("the Node, needed by quarantine, drainer, remediation, TTL and node conditions",
+			func(i *v1alpha1.Incident) any { return i.Spec.NodeMeta }),
 		Entry("the conditions, needed by quarantine, drainer, remediation and TTL",
 			func(i *v1alpha1.Incident) any { return i.Status.Conditions }),
 		Entry("the quarantine section, needed by quarantine", func(i *v1alpha1.Incident) any {
@@ -96,4 +106,57 @@ var _ = Describe("The Incident transform", func() {
 		_, err := incidentTransform(&metav1.PartialObjectMetadata{})
 		Expect(err).To(MatchError(ContainSubstring("expected an Incident")))
 	})
+})
+
+var _ = Describe("The cache, with its field index of the Incidents", func() {
+	It("indexes the Incidents by the Node of their nodeMeta, with the fields that the transform keeps",
+		func(ctx SpecContext) {
+			nodeName := uniqueName("node")
+			incident := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: nodeName},
+				Spec: fullIncident().Spec}
+			incident.Spec.NodeMeta = &v1alpha1.NodeMeta{Name: nodeName, UID: "node-uid"}
+			incident.Spec.Incidents[0].Selector.Match = nodeName
+			unindexed := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: uniqueName("node")}}
+
+			for _, obj := range []*v1alpha1.Incident{incident, unindexed} {
+				Expect(env.Client.Create(ctx, obj)).To(Succeed())
+				DeferCleanup(func(ctx context.Context) {
+					Expect(client.IgnoreNotFound(env.Client.Delete(ctx, obj))).To(Succeed())
+				})
+			}
+
+			options := OptionsFor(nodecache.NewPruningKeys(), nil)
+			options.Scheme = env.Scheme
+
+			incidentCache, err := ctrlcache.New(env.Config, options)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(Setup(ctx, incidentCache, nil)).To(Succeed())
+
+			cacheCtx, cancel := context.WithCancel(context.Background())
+			DeferCleanup(cancel)
+
+			go func() {
+				defer GinkgoRecover()
+				Expect(incidentCache.Start(cacheCtx)).To(Succeed())
+			}()
+
+			Expect(incidentCache.WaitForCacheSync(ctx)).To(BeTrue())
+
+			Eventually(func(g Gomega) {
+				g.Expect(incidentCache.Get(ctx, client.ObjectKeyFromObject(unindexed), &v1alpha1.Incident{})).
+					To(Succeed())
+
+				indexed := &v1alpha1.IncidentList{}
+				g.Expect(incidentCache.List(ctx, indexed, client.MatchingFields{IncidentNodeField: nodeName})).
+					To(Succeed())
+				g.Expect(indexed.Items).To(HaveLen(1))
+				g.Expect(indexed.Items[0].Name).To(Equal(nodeName))
+				g.Expect(indexed.Items[0].Spec).To(Equal(incident.Spec))
+			}).WithContext(ctx).Should(Succeed())
+
+			none := &v1alpha1.IncidentList{}
+			Expect(incidentCache.List(ctx, none, client.MatchingFields{IncidentNodeField: unindexed.Name})).
+				To(Succeed())
+			Expect(none.Items).To(BeEmpty(), "an Incident with no nodeMeta is in no entry of the index")
+		})
 })

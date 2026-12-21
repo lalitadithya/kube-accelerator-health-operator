@@ -198,12 +198,13 @@ var _ = Describe("A node that someone uncordons during its drain", Ordered, func
 
 	// NVSentinel: fault_management_test.go: TestManualUncordonPropagation: verify FR never created CR for cancelled drain
 	It("requests the reboot of the node", func(ctx SpecContext) {
-		name := framework.RemediationRequestName(node, framework.DeviceSelector(framework.GPU, gpu0), reboot)
+		name := framework.RemediationRequestName(node, framework.NodeSelector(node), reboot)
 		Expect(f.WaitForRemediationRequest(ctx, name).Spec.RecoveryAction).To(Equal(reboot))
 		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionFalse, v1alpha1.ReasonInProgress)
 	})
 })
 
+// Both GPU faults reboot the node first, with the same reason, so the Incident has one impact of the node.
 // NVSentinel: fault_management_test.go: TestManualUncordonCancelsEveryEventOfTheSession
 var _ = Describe("A node with two failed GPUs that someone uncordons", Ordered, func() {
 	var node, namespace string
@@ -229,9 +230,8 @@ var _ = Describe("A node with two failed GPUs that someone uncordons", Ordered, 
 		Consistently(ctx, func(g Gomega) {
 			incident, err := f.GetIncident(ctx, node)
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(incident.Spec.Incidents).To(ConsistOf(openFailure(v1alpha1.IncidentTypeNodeFailed,
-				framework.DeviceSelector(framework.GPU, gpu0),
-				framework.DeviceSelector(framework.GPU, gpu1))))
+			g.Expect(incident.Spec.Incidents).To(ConsistOf(nodeFailure(node,
+				nodeImpact(framework.DefaultReason, false))))
 			g.Expect(meta.IsStatusConditionTrue(incident.Status.Conditions, v1alpha1.ConditionQuarantined)).To(BeTrue())
 			g.Expect(v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionDrained)).To(
 				Equal(v1alpha1.ReasonInProgress))
@@ -253,9 +253,8 @@ var _ = Describe("A node with two failed GPUs that someone uncordons", Ordered, 
 
 				incident, err := f.GetIncident(ctx, node)
 				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(incident.Spec.Incidents).To(ConsistOf(openFailure(v1alpha1.IncidentTypeNodeFailed,
-					framework.DeviceSelector(framework.GPU, gpu0),
-					framework.DeviceSelector(framework.GPU, gpu1))))
+				g.Expect(incident.Spec.Incidents).To(ConsistOf(nodeFailure(node,
+					nodeImpact(framework.DefaultReason, false))))
 				g.Expect(v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionQuarantined)).To(
 					Equal(v1alpha1.ReasonSucceeded))
 				g.Expect(v1alpha1.ConditionReason(incident.Status.Conditions, v1alpha1.ConditionDrained)).To(
@@ -276,7 +275,7 @@ var _ = Describe("A node that someone uncordons during its remediation", Ordered
 		f.UsePolicies(ctx, framework.Controllers, defaultPolicies()...)
 
 		node = f.SelectNode(ctx, framework.KWOK)
-		request = framework.RemediationRequestName(node, framework.DeviceSelector(framework.GPU, gpu0), reboot)
+		request = framework.RemediationRequestName(node, framework.NodeSelector(node), reboot)
 		namespace = f.CreateNamespace(ctx, immediatePrefix, nil)
 	})
 
@@ -339,7 +338,7 @@ var _ = Describe("A node whose Incident someone deletes during its remediation",
 		f.UsePolicies(ctx, framework.Controllers, defaultPolicies()...)
 
 		node = f.SelectNode(ctx, framework.KWOK)
-		request = framework.RemediationRequestName(node, framework.DeviceSelector(framework.GPU, gpu0), reboot)
+		request = framework.RemediationRequestName(node, framework.NodeSelector(node), reboot)
 		namespace = f.CreateNamespace(ctx, immediatePrefix, nil)
 	})
 
@@ -381,53 +380,85 @@ var _ = Describe("A node whose Incident someone deletes during its remediation",
 	})
 })
 
+// The chart sets no priority list of the actions, so the merged ladder of the node has CONTACT_SUPPORT before REBOOT.
 // NVSentinel: fault_management_test.go: TestPartialRecoveryClearsStaleRemediationFailed
-// BUG: parked: drain escalation and multiple faults
-var _ = PDescribe("A node whose later failure ends while its first failure stays open", Ordered, func() {
+var _ = Describe("A node whose later failure ends while its first failure stays open", Ordered, func() {
 	var (
-		node    string
-		request string
+		node           string
+		rebootRequest  string
+		supportRequest string
 	)
 
 	BeforeAll(func(ctx SpecContext) {
 		f.UsePolicies(ctx, framework.Controllers, defaultPolicies()...)
 
 		node = f.SelectNode(ctx, framework.KWOK)
-		request = framework.RemediationRequestName(node, framework.DeviceSelector(framework.GPU, gpu0), reboot)
+		rebootRequest = framework.RemediationRequestName(node, framework.NodeSelector(node), reboot)
+		supportRequest = framework.RemediationRequestName(node, framework.NodeSelector(node), contactSupport)
 	})
 
 	// NVSentinel: fault_management_test.go: TestPartialRecoveryClearsStaleRemediationFailed: supported failure on GPU0 remediates
-	It("remediates the failure of GPU 0 with a reboot", func(ctx SpecContext) {
+	It("reboots the node for the failure of GPU 0, and waits for the end of the failure", func(ctx SpecContext) {
 		f.Report(ctx, gpuFailure(node, gpu0, reboot))
 		waitForCordon(ctx, node, true)
 
-		f.WaitForRemediationRequest(ctx, request)
-		Expect(f.CompleteRemediationRequest(ctx, request, true, "The node rebooted")).To(Succeed())
+		Expect(f.WaitForRemediationRequest(ctx, rebootRequest).Spec.ImpactSelector).To(
+			Equal(framework.NodeSelector(node)))
+		Expect(f.CompleteRemediationRequest(ctx, rebootRequest, true, "The node rebooted")).To(Succeed())
 
-		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+		Eventually(ctx, func() *metav1.Condition {
+			return f.Condition(ctx, node, v1alpha1.ConditionRemediated)
+		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(HaveField("Message",
+			HavePrefix("Step 2")), "the remediation waits for the failure to resolve")
 	})
 
 	// NVSentinel: fault_management_test.go: TestPartialRecoveryClearsStaleRemediationFailed: unsupported failure on GPU1 drives remediation-failed
-	It("keeps the remediation that succeeded at a later failure of GPU 1", func(ctx SpecContext) {
-		f.Report(ctx, gpuFailure(node, gpu1, contactSupport).WithReason(xid80))
+	It("restarts the remediation for the new action of a later failure of GPU 1, and fails when no plugin supports it",
+		func(ctx SpecContext) {
+			f.Report(ctx, gpuFailure(node, gpu1, contactSupport).WithReason(xid80))
 
-		Expect(getIncident(ctx, node).Spec.Incidents).To(ConsistOf(openFailure(v1alpha1.IncidentTypeNodeFailed,
-			framework.DeviceSelector(framework.GPU, gpu0),
-			framework.DeviceSelector(framework.GPU, gpu1))))
+			Expect(getIncident(ctx, node).Spec.Incidents).To(ConsistOf(nodeFailure(node,
+				nodeImpact(framework.DefaultReason, false), nodeImpact(xid80, false))))
 
-		Consistently(ctx, func(g Gomega) {
-			g.Expect(conditionReason(ctx, node, v1alpha1.ConditionRemediated)).To(Equal(v1alpha1.ReasonSucceeded))
-			g.Expect(remediationRequestsOfNode(ctx, node)).To(ConsistOf(request))
-		}).WithTimeout(framework.NeverTimeout).WithPolling(framework.Interval).Should(Succeed())
-	})
+			Expect(f.WaitForGone(ctx, &v1alpha1.RemediationRequest{
+				ObjectMeta: metav1.ObjectMeta{Name: rebootRequest}})).To(Succeed())
+			Expect(f.WaitForRemediationRequest(ctx, supportRequest).Spec.RecoveryAction).To(Equal(contactSupport))
+
+			Expect(f.SetRemediationRequestConditions(ctx, supportRequest, metav1.Condition{
+				Type: v1alpha1.ConditionAccepted, Status: metav1.ConditionFalse, Reason: "Unsupported",
+				Message: "No remediation plugin performs " + contactSupport,
+			})).To(Succeed())
+
+			Eventually(ctx, func() *metav1.Condition {
+				return f.Condition(ctx, node, v1alpha1.ConditionRemediated)
+			}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(And(
+				HaveField("Reason", v1alpha1.ReasonFailed), HaveField("Message", "The RemediationRequest "+
+					supportRequest+" was refused: No remediation plugin performs "+contactSupport)))
+
+			Expect(getIncident(ctx, node).Status.Remediation).To(And(
+				HaveField("Plan.Type", v1alpha1.IncidentTypeNodeFailed),
+				HaveField("Plan.Targets", ConsistOf(v1alpha1.RemediationTarget{
+					Entity: framework.NodeSelector(node),
+					Ladder: []v1alpha1.RecoveryStep{
+						{Scope: v1alpha1.ScopeNode, Action: contactSupport},
+						{Scope: v1alpha1.ScopeNode, Action: reboot},
+					},
+				}))))
+		})
 
 	// NVSentinel: fault_management_test.go: TestPartialRecoveryClearsStaleRemediationFailed: recovering GPU1 recomputes label off remediation-failed
-	It("keeps the quarantine and the remediation that succeeded after the end of the failure of GPU 1",
+	It("keeps the quarantine and the failed remediation after the end of the failure of GPU 1, with the same plan",
 		func(ctx SpecContext) {
 			f.Report(ctx, gpuFailure(node, gpu1, contactSupport).WithReason(xid80).Resolved())
 
-			Expect(getIncident(ctx, node).Spec.Incidents).To(ConsistOf(openFailure(v1alpha1.IncidentTypeNodeFailed,
-				framework.DeviceSelector(framework.GPU, gpu0))))
+			Eventually(ctx, func(g Gomega) {
+				incident, err := f.GetIncident(ctx, node)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(incident.Spec.Incidents).To(ConsistOf(nodeFailure(node,
+					nodeImpact(framework.DefaultReason, false), nodeImpact(xid80, true))))
+				g.Expect(incident.Status.Remediation).To(HaveField("ObservedGeneration", incident.Generation),
+					"the remediation plans the generation of the end of the failure of GPU 1")
+			}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
 
 			Consistently(ctx, func(g Gomega) {
 				n, err := f.GetNode(ctx, node)
@@ -436,7 +467,8 @@ var _ = PDescribe("A node whose later failure ends while its first failure stays
 
 				g.Expect(f.Condition(ctx, node, v1alpha1.ConditionQuarantined)).To(And(Not(BeNil()),
 					HaveField("Status", metav1.ConditionTrue)))
-				g.Expect(conditionReason(ctx, node, v1alpha1.ConditionRemediated)).To(Equal(v1alpha1.ReasonSucceeded))
+				g.Expect(conditionReason(ctx, node, v1alpha1.ConditionRemediated)).To(Equal(v1alpha1.ReasonFailed))
+				g.Expect(remediationRequestsOfNode(ctx, node)).To(ConsistOf(supportRequest))
 			}).WithTimeout(framework.NeverTimeout).WithPolling(framework.Interval).Should(Succeed())
 		})
 })

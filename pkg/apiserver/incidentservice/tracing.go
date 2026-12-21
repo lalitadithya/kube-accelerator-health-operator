@@ -43,7 +43,7 @@ type writeChange struct {
 func (s *IncidentService) traced(ctx context.Context, incident *v1alpha1.Incident, change writeChange,
 	write func(context.Context) error) error {
 	options := []trace.SpanStartOption{trace.WithAttributes(
-		attribute.String("k8s.node.name", incident.Name),
+		attribute.String("k8s.node.name", v1alpha1.NodeName(&incident.Spec)),
 		attribute.Bool("incident.created", change.created),
 		attribute.Int("incident.kept", change.kept),
 		attribute.Int("incident.dropped", change.dropped),

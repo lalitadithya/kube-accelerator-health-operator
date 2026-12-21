@@ -34,6 +34,8 @@ type RemediationControllerConfiguration struct {
 	ConcurrentReconciles int
 	// CoolDown is the longest wait for a failure to resolve after the success of its RemediationRequest.
 	CoolDown time.Duration
+	// ActionPriority is the order of the recovery actions in a merged ladder, the first action first.
+	ActionPriority []string
 }
 
 // LifecycleControllerConfiguration is the configuration of the lifecycle controller.

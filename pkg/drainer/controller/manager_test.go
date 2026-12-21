@@ -119,9 +119,7 @@ var _ = Describe("The drainer in a manager", func() {
 			createPod(ctx, namespace, "batch", node.Name)
 			createIncident(ctx, node.Name, nodeFailure(node.Name))
 			quarantine(ctx, node)
-			seedDrain(ctx, node.Name,
-				&v1alpha1.DrainPlan{Policies: []v1alpha1.PodPolicy{timeoutPolicy(nil, time.Minute)}},
-				metav1.ConditionFalse, v1alpha1.ReasonInProgress)
+			seedDrain(ctx, node.Name, timeoutPlan(time.Minute), metav1.ConditionFalse, v1alpha1.ReasonInProgress)
 
 			startAgedManager(ctx, nil, 55*time.Second)
 

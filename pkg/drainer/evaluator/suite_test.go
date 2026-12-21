@@ -107,11 +107,20 @@ func withPriority(rule v1alpha1.PipelineRule, priority int32) v1alpha1.PipelineR
 // evict is a pod policy that evicts every pod.
 var evict = v1alpha1.PodPolicy{Mode: v1alpha1.DrainModeEvict}
 
-// failures returns one open failure of each type, as the open failures of an Incident.
+// failures returns one open failure of each type with one impact: a device failure names a GPU, else it selects node-a.
 func failures(types ...v1alpha1.IncidentType) []*v1alpha1.IncidentEntry {
 	entries := make([]*v1alpha1.IncidentEntry, 0, len(types))
 	for _, failureType := range types {
-		entries = append(entries, &v1alpha1.IncidentEntry{Type: failureType, Status: metav1.ConditionTrue})
+		entry := &v1alpha1.IncidentEntry{Type: failureType,
+			Impact: []v1alpha1.Impact{{Reason: "GpuXidError", Agent: "gpu-health-monitor"}}}
+
+		if failureType == v1alpha1.IncidentTypeDeviceFailed || failureType == v1alpha1.IncidentTypeDeviceDegraded {
+			entry.Impact[0].Entity = &v1alpha1.EntitySelector{Kind: "GPU", Match: "GPU-0"}
+		} else {
+			entry.Selector = &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: "node-a"}
+		}
+
+		entries = append(entries, entry)
 	}
 
 	return entries

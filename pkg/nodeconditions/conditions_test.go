@@ -6,7 +6,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
@@ -40,9 +39,9 @@ var _ = Describe("The conditions of the open failures", func() {
 			node := createNode(ctx, name)
 			createIncident(ctx, name, node.UID,
 				nodeFailure(name),
-				openEntry(v1alpha1.IncidentTypeNodeDegraded, nodeImpact(name, thermal)),
-				openEntry(v1alpha1.IncidentTypeDeviceFailed, gpuImpact("gpu-0", doubleBitECC)),
-				resolvedEntry(v1alpha1.IncidentTypeDeviceDegraded))
+				nodeEntry(v1alpha1.IncidentTypeNodeDegraded, name, nodeImpact(thermal)),
+				deviceEntry(v1alpha1.IncidentTypeDeviceFailed, gpuImpact("gpu-0", doubleBitECC)),
+				resolved(deviceEntry(v1alpha1.IncidentTypeDeviceDegraded, gpuImpact("gpu-1", thermal))))
 
 			applied(ctx, newReconciler(cached, newClock()), name)
 
@@ -65,26 +64,31 @@ var _ = Describe("The conditions of the open failures", func() {
 
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestK8sConnector_WithEnvtest_MultipleEntities
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestK8sConnector_WithEnvtest_SharedEntityIsNotTheSameFault
-	It("names each impacted entity with its reasons, in the order of the Incident", func(ctx SpecContext) {
-		name := uniqueName("entities")
-		node := createNode(ctx, name)
-		gpu := gpuImpact("gpu-1", "XID79")
-		gpu.RecoveryLadder = []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: reboot}}
-		createIncident(ctx, name, node.UID, openEntry(v1alpha1.IncidentTypeNodeFailed,
-			nodeImpact(name, fellOffBus, "XID48"), gpu, v1alpha1.Impact{Selector: v1alpha1.EntitySelector{Kind: "NIC"}}))
+	It("names the entity of each open impact with its reason and its first action, in the order of the Incident",
+		func(ctx SpecContext) {
+			name := uniqueName("entities")
+			node := createNode(ctx, name)
+			createIncident(ctx, name, node.UID,
+				nodeEntry(v1alpha1.IncidentTypeNodeFailed, name, nodeImpact(fellOffBus), nodeImpact("XID79")),
+				deviceEntry(v1alpha1.IncidentTypeDeviceFailed, gpuImpact("gpu-1", "XID48"),
+					gpuImpact("gpu-0", doubleBitECC), gpuImpact("gpu-1", "XID63"),
+					v1alpha1.Impact{Entity: &v1alpha1.EntitySelector{Kind: "NIC"}, Agent: agent}))
 
-		applied(ctx, newReconciler(cached, newClock()), name)
+			applied(ctx, newReconciler(cached, newClock()), name)
 
-		Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Message",
-			"Node "+name+": DeviceFellOffBus, XID48 (recovery: REBOOT); GPU gpu-1: XID79 (recovery: REBOOT); NIC"))
-	})
+			Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Message",
+				"Node "+name+": DeviceFellOffBus (recovery: REBOOT); Node "+name+": XID79 (recovery: REBOOT)"))
+			Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeDeviceFailed)).To(HaveField("Message",
+				"GPU gpu-1: XID48 (recovery: COMPONENT_RESET); GPU gpu-0: GpuDoubleBitEccError (recovery: "+
+					"COMPONENT_RESET); GPU gpu-1: XID63 (recovery: COMPONENT_RESET); NIC"))
+		})
 
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestK8sConnector_WithEnvtest_SpecialCharactersInMessage
 	It("keeps the special characters of the reasons as they are", func(ctx SpecContext) {
 		name := uniqueName("characters")
 		node := createNode(ctx, name)
 		reason := "Error: GPU failed with status <critical> @10:30AM; link 3 is down, GPU ünïcödé"
-		createIncident(ctx, name, node.UID, openEntry(v1alpha1.IncidentTypeDeviceFailed, gpuImpact("gpu-0", reason)))
+		createIncident(ctx, name, node.UID, deviceEntry(v1alpha1.IncidentTypeDeviceFailed, gpuImpact("gpu-0", reason)))
 
 		applied(ctx, newReconciler(cached, newClock()), name)
 
@@ -92,30 +96,18 @@ var _ = Describe("The conditions of the open failures", func() {
 			"GPU gpu-0: "+reason+" (recovery: COMPONENT_RESET)"))
 	})
 
-	It("applies a failure in an unknown state to a condition Unknown", func(ctx SpecContext) {
-		name := uniqueName("unknown")
-		node := createNode(ctx, name)
-		entry := nodeFailure(name)
-		entry.Status = metav1.ConditionUnknown
-		createIncident(ctx, name, node.UID, entry)
-
-		applied(ctx, newReconciler(cached, newClock()), name)
-
-		Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)).To(And(
-			HaveField("Status", corev1.ConditionUnknown), HaveField("Reason", ReasonFailureUnknown)))
-	})
-
-	It("merges the entries of one type into one condition, which is True while one of them is open",
+	It("sets the condition of a type True while one impact of the type is open, and names only the open impacts",
 		func(ctx SpecContext) {
-			name := uniqueName("merged")
+			name := uniqueName("one-open")
 			node := createNode(ctx, name)
-			createIncident(ctx, name, node.UID, resolvedEntry(v1alpha1.IncidentTypeDeviceFailed),
-				openEntry(v1alpha1.IncidentTypeDeviceFailed, gpuImpact("gpu-2", doubleBitECC)))
+			createIncident(ctx, name, node.UID, deviceEntry(v1alpha1.IncidentTypeDeviceFailed,
+				resolvedImpact(gpuImpact("gpu-1", doubleBitECC)), gpuImpact("gpu-2", doubleBitECC)))
 
 			applied(ctx, newReconciler(cached, newClock()), name)
 
 			Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeDeviceFailed)).To(And(
 				HaveField("Status", corev1.ConditionTrue),
+				HaveField("Reason", ReasonFailureOpen),
 				HaveField("Message", "GPU gpu-2: GpuDoubleBitEccError (recovery: COMPONENT_RESET)")))
 		})
 })
@@ -132,7 +124,7 @@ var _ = Describe("The end of a failure", func() {
 		applied(ctx, r, name)
 
 		clk.SetTime(start.Add(time.Hour))
-		setFailures(ctx, name, resolvedEntry(v1alpha1.IncidentTypeNodeFailed))
+		setFailures(ctx, name, resolved(nodeFailure(name)))
 		pass(ctx, r, name)
 
 		Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)).To(And(
@@ -155,7 +147,8 @@ var _ = Describe("The end of a failure", func() {
 			applied(ctx, r, name)
 
 			clk.SetTime(start.Add(time.Minute))
-			setFailures(ctx, name, openEntry(v1alpha1.IncidentTypeNodeFailed, nodeImpact(name, fellOffBus, "XID48")))
+			setFailures(ctx, name, nodeEntry(v1alpha1.IncidentTypeNodeFailed, name, nodeImpact(fellOffBus),
+				nodeImpact("XID48")))
 			pass(ctx, r, name)
 
 			Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)).To(And(
@@ -163,8 +156,8 @@ var _ = Describe("The end of a failure", func() {
 				HaveField("LastHeartbeatTime", at(start.Add(time.Minute)))))
 
 			clk.SetTime(start.Add(2 * time.Minute))
-			setFailures(ctx, name, openEntry(v1alpha1.IncidentTypeNodeFailed, nodeImpact(name, fellOffBus, "XID48")),
-				openEntry(v1alpha1.IncidentTypeDeviceFailed, gpuImpact("gpu-0", doubleBitECC)))
+			setFailures(ctx, name, nodeEntry(v1alpha1.IncidentTypeNodeFailed, name, nodeImpact(fellOffBus),
+				nodeImpact("XID48")), deviceEntry(v1alpha1.IncidentTypeDeviceFailed, gpuImpact("gpu-0", doubleBitECC)))
 			pass(ctx, r, name)
 
 			Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)).To(And(
@@ -180,14 +173,15 @@ var _ = Describe("The end of a failure", func() {
 	It("keeps the condition open while another entity of the type fails", func(ctx SpecContext) {
 		name := uniqueName("partial")
 		node := createNode(ctx, name)
-		createIncident(ctx, name, node.UID, openEntry(v1alpha1.IncidentTypeDeviceFailed,
+		createIncident(ctx, name, node.UID, deviceEntry(v1alpha1.IncidentTypeDeviceFailed,
 			gpuImpact("gpu-0", doubleBitECC), gpuImpact("gpu-1", doubleBitECC)))
 		clk := newClock()
 		r := newReconciler(cached, clk)
 		applied(ctx, r, name)
 
 		clk.SetTime(start.Add(time.Minute))
-		setFailures(ctx, name, openEntry(v1alpha1.IncidentTypeDeviceFailed, gpuImpact("gpu-1", doubleBitECC)))
+		setFailures(ctx, name, deviceEntry(v1alpha1.IncidentTypeDeviceFailed,
+			resolvedImpact(gpuImpact("gpu-0", doubleBitECC)), gpuImpact("gpu-1", doubleBitECC)))
 		pass(ctx, r, name)
 
 		Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeDeviceFailed)).To(And(
@@ -200,7 +194,7 @@ var _ = Describe("The end of a failure", func() {
 	It("opens the condition again for a new failure after the end of the earlier one", func(ctx SpecContext) {
 		name := uniqueName("again")
 		node := createNode(ctx, name)
-		createIncident(ctx, name, node.UID, resolvedEntry(v1alpha1.IncidentTypeNodeFailed))
+		createIncident(ctx, name, node.UID, resolved(nodeFailure(name)))
 		clk := newClock()
 		r := newReconciler(cached, clk)
 		applied(ctx, r, name)
@@ -208,11 +202,14 @@ var _ = Describe("The end of a failure", func() {
 			corev1.ConditionFalse))
 
 		clk.SetTime(start.Add(time.Hour))
-		setFailures(ctx, name, nodeFailure(name))
+		failure := resolved(nodeFailure(name))
+		failure.Impact = append(failure.Impact, nodeImpact("XID48"))
+		setFailures(ctx, name, failure)
 		pass(ctx, r, name)
 
 		Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)).To(And(
 			HaveField("Status", corev1.ConditionTrue),
+			HaveField("Message", "Node "+name+": XID48 (recovery: REBOOT)"),
 			HaveField("LastTransitionTime", at(start.Add(time.Hour)))))
 	})
 })

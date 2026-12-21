@@ -45,6 +45,6 @@ var _ = Describe("The start of the remediation controller", Ordered, func() {
 		Expect(request.Spec.RecoveryAction).To(Equal(framework.DefaultAction))
 
 		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionFalse, v1alpha1.ReasonInProgress)
-		expectRemediation(ctx, node, planOf(v1alpha1.IncidentTypeNodeFailed, framework.NodeSelector(node)))
+		expectRemediation(ctx, node, planOf(v1alpha1.IncidentTypeNodeFailed, framework.NodeSelector(node), rebootStep))
 	})
 })

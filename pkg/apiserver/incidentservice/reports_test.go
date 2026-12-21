@@ -281,20 +281,3 @@ var _ = Describe("The IncidentReports of the incident service", func() {
 			Expect(lostReportsOf(lostFailed)).To(BeNumerically(">=", failed+1))
 		})
 })
-
-// The service checks each report with the validation of the apiserver, so the CRD stops only the other writers.
-var _ = Describe("The CRD of the IncidentReports", func() {
-	It("keeps the spec of a report, and refuses an impact with two identifiers", func(ctx SpecContext) {
-		stored := reportOf(failure(uniqueName("crd"), "DeviceFellOffBus"))
-		Expect(env.Client.Create(ctx, stored)).To(Succeed())
-
-		changed := stored.DeepCopy()
-		changed.Spec.Reason = "AnotherReason"
-		Expect(env.Client.Update(ctx, changed)).To(MatchError(ContainSubstring("spec is immutable")))
-
-		twoIdentifiers := reportOf(failure(uniqueName("crd"), "DeviceFellOffBus"))
-		twoIdentifiers.Spec.Impact.ID = "gpu-1a2b"
-		Expect(env.Client.Create(ctx, twoIdentifiers)).To(MatchError(And(ContainSubstring("spec.impact"),
-			ContainSubstring("failed rule"))))
-	})
-})

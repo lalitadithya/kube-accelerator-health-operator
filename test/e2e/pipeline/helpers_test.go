@@ -11,7 +11,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -84,18 +83,25 @@ func haveTaint(taint corev1.Taint) OmegaMatcher {
 		HaveField("Effect", taint.Effect)))
 }
 
-// openFailure matches an open failure of the type with an impact on each entity, and on no other entity.
-func openFailure(incidentType v1alpha1.IncidentType, entities ...v1alpha1.EntitySelector) OmegaMatcher {
-	impacts := make([]any, 0, len(entities))
-	for _, entity := range entities {
-		impacts = append(impacts, HaveField("Selector", entity))
+// nodeFailure matches the NodeFailed entry of the node, which selects the node, with an impact for each matcher.
+func nodeFailure(node string, impacts ...OmegaMatcher) OmegaMatcher {
+	elements := make([]any, 0, len(impacts))
+	for _, impact := range impacts {
+		elements = append(elements, impact)
 	}
 
-	return And(HaveField("Type", incidentType), HaveField("Status", metav1.ConditionTrue),
-		HaveField("Impact", ConsistOf(impacts...)))
+	return And(HaveField("Type", v1alpha1.IncidentTypeNodeFailed),
+		HaveField("Selector", HaveValue(Equal(framework.NodeSelector(node)))),
+		HaveField("Impact", ConsistOf(elements...)))
 }
 
-// remediationRequestsOfNode returns the names of the RemediationRequests of the Incident, and of the first attempt.
+// nodeImpact matches an impact of a node failure with the reason of the default agent: it names no GPU.
+func nodeImpact(reason string, resolved bool) OmegaMatcher {
+	return And(HaveField("Entity", BeNil()), HaveField("Reason", reason), HaveField("Agent", framework.DefaultAgent),
+		HaveField("Resolved", resolved))
+}
+
+// remediationRequestsOfNode returns the names of the RemediationRequests of the Incident, and of the reboot.
 func remediationRequestsOfNode(ctx context.Context, node string) ([]string, error) {
 	requests, err := f.RemediationRequestsOfIncident(ctx, node)
 	if err != nil {
@@ -107,7 +113,7 @@ func remediationRequestsOfNode(ctx context.Context, node string) ([]string, erro
 		names = append(names, request.Name)
 	}
 
-	name := framework.RemediationRequestName(node, framework.DeviceSelector(framework.GPU, gpu0), reboot)
+	name := framework.RemediationRequestName(node, framework.NodeSelector(node), reboot)
 
 	err = f.Client.Get(ctx, types.NamespacedName{Name: name}, &v1alpha1.RemediationRequest{})
 	if err == nil && !slices.Contains(names, name) {

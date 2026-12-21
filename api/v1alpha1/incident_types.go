@@ -45,6 +45,9 @@ const (
 // EntityKindNode is the kind of a node in an EntitySelector.
 const EntityKindNode = "Node"
 
+// MaxEntities is the most impacts of an Incident, and the most devices of a drain plan: one cap for both.
+const MaxEntities = 8
+
 // NodeConditionsFinalizer is the finalizer of the node condition controller on an Incident.
 const NodeConditionsFinalizer = "accelerator-health.node.x-k8s.io/node-conditions"
 
@@ -96,65 +99,88 @@ type Incident struct {
 }
 
 // IncidentSpec is the failures of the entity of an Incident.
-// +kubebuilder:validation:XValidation:rule="!has(oldSelf.nodeUID) || has(self.nodeUID) && self.nodeUID == oldSelf.nodeUID",message="nodeUID is immutable"
-//
-//nolint:lll // kubebuilder marker must stay on one line
 type IncidentSpec struct {
+	// ResponsePaused is true while the pipeline stops its response to the failures of the Incident.
+	// +optional
+	ResponsePaused bool `json:"responsePaused,omitempty"`
+
 	// Incidents are the failures of the entity, one for each type.
+	// +kubebuilder:validation:MaxItems=6
+	// +listType=map
+	// +listMapKey=type
 	// +optional
 	Incidents []IncidentEntry `json:"incidents,omitempty"`
 
-	// NodeUID is the UID of the Node when the incident service created the Incident.
+	// NodeMeta is the name and the UID of the Node of the Incident.
 	// +optional
-	NodeUID types.UID `json:"nodeUID,omitempty"`
+	NodeMeta *NodeMeta `json:"nodeMeta,omitempty"`
 }
 
-// IncidentEntry is one failure of the entity of an Incident.
+// NodeMeta is the name and the UID of a Node.
+type NodeMeta struct {
+	// Name is the name of the Node.
+	// +kubebuilder:validation:MaxLength=253
+	// +required
+	Name string `json:"name"`
+
+	// UID is the UID of the Node.
+	// +required
+	UID types.UID `json:"uid"`
+}
+
+// IncidentEntry is one failure of the entity of an Incident: the failures of one type.
 type IncidentEntry struct {
 	// Type is the kind of the failure.
 	// +required
 	Type IncidentType `json:"type"`
 
-	// Status is True while the failure is open, False after it is resolved, and Unknown when its state is not known.
-	// +kubebuilder:validation:Enum=True;False;Unknown
-	// +required
-	Status metav1.ConditionStatus `json:"status"`
-
-	// LastTransitionTime is the last time that the status changed.
+	// Selector selects the node or the node group of a node or a node-group failure, and is empty for a device failure.
 	// +optional
-	LastTransitionTime *metav1.Time `json:"lastTransitionTime,omitempty"`
+	Selector *EntitySelector `json:"selector,omitempty"`
 
-	// Message is a human-readable description of the failure.
-	// +optional
-	Message string `json:"message,omitempty"`
-
-	// Impact is the entities that the failure impacts.
+	// Impact are the faults of the failure, one for each entity and reason; the list only grows, in its order.
+	// +kubebuilder:validation:MaxItems=8
+	// +listType=atomic
 	// +optional
 	Impact []Impact `json:"impact,omitempty"`
 }
 
-// Impact is one entity that a failure impacts, and the recovery that the reporters suggest for it.
+// Impact is one fault of a failure: one entity, one reason, the recovery that the agent suggests, and its end.
 type Impact struct {
-	// Selector selects the impacted entity.
-	// +required
-	Selector EntitySelector `json:"selector"`
+	// Entity selects the faulty device of a device failure, and is empty for a node or a node-group failure.
+	// +optional
+	Entity *EntitySelector `json:"entity,omitempty"`
 
-	// RecoveryLadder is the recovery steps that the reporters suggest, the preferred step first.
+	// RecoveryLadder is the recovery steps that the agent suggests, the preferred step first; it is immutable once set.
+	// +kubebuilder:validation:MaxItems=16
+	// +listType=atomic
 	// +optional
 	RecoveryLadder []RecoveryStep `json:"recoveryLadder,omitempty"`
 
-	// Reasons are the reasons of the failure that the reporters gave, in PascalCase, such as ThermalLimitReached.
+	// Reason is the reason of the fault, in PascalCase, such as ThermalLimitReached; it is immutable once set.
+	// +kubebuilder:validation:MaxLength=1024
 	// +optional
-	Reasons []string `json:"reasons,omitempty"`
+	Reason string `json:"reason,omitempty"`
+
+	// Resolved is true after the end of the fault, and false again when the fault opens again.
+	// +optional
+	Resolved bool `json:"resolved,omitempty"`
+
+	// Agent is the reporter that owns the impact; it is immutable once set.
+	// +kubebuilder:validation:MaxLength=253
+	// +required
+	Agent string `json:"agent"`
 }
 
 // EntitySelector selects an entity: a device, a node or a node group.
 type EntitySelector struct {
 	// Kind is the kind of the entity: a device kind such as GPU, Node, or NodeGroup.
+	// +kubebuilder:validation:MaxLength=64
 	// +required
 	Kind string `json:"kind"`
 
 	// Match identifies the entity: the ID of a device, the name of a node, or the label of a node group.
+	// +kubebuilder:validation:MaxLength=381
 	// +optional
 	Match string `json:"match,omitempty"`
 }
@@ -166,6 +192,7 @@ type RecoveryStep struct {
 	Scope ScopeType `json:"scope,omitempty"`
 
 	// Action is the recovery action that the reporters suggest, such as RESET or REBOOT.
+	// +kubebuilder:validation:MaxLength=64
 	// +optional
 	Action string `json:"action,omitempty"`
 }
@@ -207,11 +234,15 @@ type RemediationStatus struct {
 
 // RemediationPlan is the remediation and the validation that the rule of the failure gives each impacted entity.
 type RemediationPlan struct {
-	// Entities are the impacted entities of the failure of the plan, as the spec names them.
-	// +kubebuilder:validation:MaxItems=64
+	// Type is the type of the failure of the plan, which a stage compares in the precedence order of the types.
+	// +optional
+	Type IncidentType `json:"type,omitempty"`
+
+	// Targets are the entities of the failure of the plan, resolved or not, each with its merged recovery ladder.
+	// +kubebuilder:validation:MaxItems=8
 	// +listType=atomic
 	// +optional
-	Entities []PlannedEntity `json:"entities,omitempty"`
+	Targets []RemediationTarget `json:"targets,omitempty"`
 
 	// Parameters are the parameters of the remediation section of the rule, for the RemediationRequests.
 	// +kubebuilder:validation:MaxProperties=32
@@ -225,20 +256,17 @@ type RemediationPlan struct {
 	Tests []string `json:"tests,omitempty"`
 }
 
-// PlannedEntity is an impacted entity of a remediation plan: the failure and the impact that name it in the spec.
-type PlannedEntity struct {
-	// Type is the type of the failure whose impact names the entity.
+// RemediationTarget is one entity of a remediation plan, with the recovery ladders of its impacts merged in one.
+type RemediationTarget struct {
+	// Entity selects the entity: the node or the node group of the failure, or a device of a device failure.
 	// +required
-	Type IncidentType `json:"type"`
+	Entity EntitySelector `json:"entity"`
 
-	// Index is the place of the impact in the impact list of the failure, from 0. The list only grows.
-	// +kubebuilder:validation:Minimum=0
-	// +required
-	Index int32 `json:"index"`
-
-	// Selector selects the impacted entity, as the impact does.
-	// +required
-	Selector EntitySelector `json:"selector"`
+	// Ladder is the steps of the impacts of the entity, each action once, in the order of the priority list of actions.
+	// +kubebuilder:validation:MaxItems=16
+	// +listType=atomic
+	// +optional
+	Ladder []RecoveryStep `json:"ladder,omitempty"`
 }
 
 // NVSentinel: store-client/api/v1alpha1/nodehealth_types.go: NodeDrainerStatus
@@ -246,7 +274,7 @@ type PlannedEntity struct {
 
 // DrainStatus is the drain of the node of a quarantined Incident: its plan, and the generation of its apply.
 type DrainStatus struct {
-	// Plan is the drain plan of the generation, or empty when no failure is True after an older plan.
+	// Plan is the drain plan of the generation, or empty when no failure is open after an older plan.
 	// +optional
 	Plan *DrainPlan `json:"plan,omitempty"`
 
@@ -257,8 +285,12 @@ type DrainStatus struct {
 
 // DrainPlan is the drain that the stage planned from one failure and the drain section of its rule.
 type DrainPlan struct {
+	// Type is the type of the failure of the plan, which a stage compares in the precedence order of the types.
+	// +optional
+	Type IncidentType `json:"type,omitempty"`
+
 	// Devices are the devices of a partial drain, or empty for a drain of the whole node.
-	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:MaxItems=8
 	// +listType=atomic
 	// +optional
 	Devices []EntitySelector `json:"devices,omitempty"`
@@ -298,6 +330,10 @@ type QuarantinePlan struct {
 	// Operation is Quarantine for an open failure, or Unquarantine for the release of a resolved Incident.
 	// +required
 	Operation QuarantineOperation `json:"operation"`
+
+	// Type is the type of the failure of the plan, which a stage compares in the precedence order of the types.
+	// +optional
+	Type IncidentType `json:"type,omitempty"`
 
 	// Cordon cordons the node: an empty object, `cordon: {}`.
 	// +optional

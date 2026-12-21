@@ -176,7 +176,7 @@ func expectWritten(ctx context.Context, c client.Client, node *corev1.Node, fail
 
 	incident := &v1alpha1.Incident{}
 	Expect(c.Get(ctx, client.ObjectKey{Name: node.Name}, incident)).To(Succeed())
-	Expect(incident.Spec.NodeUID).To(Equal(node.UID))
+	Expect(incident.Spec.NodeMeta).To(Equal(&v1alpha1.NodeMeta{Name: node.Name, UID: node.UID}))
 	Expect(incident.Spec.Incidents).To(ConsistOf(HaveField("Type", v1alpha1.IncidentTypeNodeFailed)))
 	Expect(incident.ManagedFields).To(ContainElement(HaveField("Manager", incidentservice.FieldManager)))
 

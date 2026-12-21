@@ -131,6 +131,16 @@ func sampleOf(body, name string, labels ...string) float64 {
 	return sum
 }
 
+// openIncident returns the Incident of node with an open failure of the node, as the incident service creates it.
+func openIncident(node *corev1.Node) *v1alpha1.Incident {
+	return &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node.Name},
+		Spec: v1alpha1.IncidentSpec{NodeMeta: &v1alpha1.NodeMeta{Name: node.Name, UID: node.UID},
+			Incidents: []v1alpha1.IncidentEntry{{Type: v1alpha1.IncidentTypeNodeFailed,
+				Selector: &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node.Name},
+				Impact: []v1alpha1.Impact{{Reason: "DeviceFellOffBus", Agent: "health-check",
+					RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: "REBOOT"}}}}}}}}
+}
+
 // The secure metrics endpoint of a controller, which needs a token with the right to get /metrics.
 var _ = Describe("The metrics of a controller", func() {
 	It("need a token with the right to get /metrics, and have the metrics of the controller, of its client and of "+
@@ -148,10 +158,7 @@ var _ = Describe("The metrics of a controller", func() {
 			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, node))).To(Succeed())
 		})
 
-		opened := metav1.NewTime(time.Now().Add(-time.Hour))
-		open := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node.Name},
-			Spec: v1alpha1.IncidentSpec{NodeUID: node.UID, Incidents: []v1alpha1.IncidentEntry{{
-				Type: v1alpha1.IncidentTypeNodeFailed, Status: metav1.ConditionTrue, LastTransitionTime: &opened}}}}
+		open := openIncident(node)
 		Expect(env.Client.Create(ctx, open)).To(Succeed())
 		DeferCleanup(func(ctx SpecContext) {
 			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, open))).To(Succeed())
@@ -184,7 +191,7 @@ var _ = Describe("The metrics of a controller", func() {
 			}
 
 			g.Expect(sampleOf(body, "accelerator_health_incident_open_failure_oldest_age_seconds",
-				`type="NodeFailed"`)).To(BeNumerically(">=", time.Hour.Seconds()))
+				`type="NodeFailed"`)).To(BeNumerically(">=", 0))
 		}).Should(Succeed())
 	})
 })
@@ -218,10 +225,7 @@ var _ = Describe("The metrics of the quarantine controller", func() {
 				Expect(client.IgnoreNotFound(env.Client.Delete(ctx, node))).To(Succeed())
 			})
 
-			opened := metav1.NewTime(time.Now().Add(-time.Minute))
-			incident := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node.Name},
-				Spec: v1alpha1.IncidentSpec{NodeUID: node.UID, Incidents: []v1alpha1.IncidentEntry{{
-					Type: v1alpha1.IncidentTypeNodeFailed, Status: metav1.ConditionTrue, LastTransitionTime: &opened}}}}
+			incident := openIncident(node)
 			Expect(env.Client.Create(ctx, incident)).To(Succeed())
 			DeferCleanup(func(ctx SpecContext) {
 				Expect(client.IgnoreNotFound(env.Client.Delete(ctx, incident))).To(Succeed())

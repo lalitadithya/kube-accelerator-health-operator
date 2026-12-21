@@ -1,26 +1,28 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// plan makes the RemediationPlan of the open failure of failures from its rule: nil with none, off with no rule.
+// plan makes the RemediationPlan of the selected entry of spec from its rule: nil with none, off with no rule.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.decideCandidates
 // NVSentinel: fault-quarantine/pkg/validation/validation.go: ValidationClient.getTestsForHealthEvent
 func (r *Reconciler) plan(ctx context.Context, name string,
-	failures []*v1alpha1.IncidentEntry) (plan *v1alpha1.RemediationPlan, enabled bool, err error) {
-	if len(failures) == 0 || failures[0].Status != metav1.ConditionTrue {
+	spec *v1alpha1.IncidentSpec) (plan *v1alpha1.RemediationPlan, enabled bool, err error) {
+	failure := stage.SelectedEntry(spec)
+	if failure == nil {
 		return nil, true, nil
 	}
 
@@ -29,39 +31,73 @@ func (r *Reconciler) plan(ctx context.Context, name string,
 		return nil, false, fmt.Errorf("failed to read node %s from the cache: %w", name, err)
 	}
 
-	rule, err := pipelinepolicy.Decide(r.policies, pipelinepolicy.Remediation, failures, node)
+	rule, err := pipelinepolicy.Decide(r.policies, pipelinepolicy.Remediation, []*v1alpha1.IncidentEntry{failure}, node)
 	if err != nil {
 		return nil, false, fmt.Errorf("failed to plan the remediation of node %s: %w", name, err)
 	}
 
 	if rule.Section == nil || !rule.Section.Enabled {
-		klog.FromContext(ctx).V(2).Info("No rule turns the remediation on", "node", name, "failure", failures[0].Type)
+		klog.FromContext(ctx).V(2).Info("No rule turns the remediation on", "node", name, "failure", failure.Type)
 
 		return nil, false, nil
 	}
 
-	plan = &v1alpha1.RemediationPlan{Entities: plannedEntities(failures),
+	plan = &v1alpha1.RemediationPlan{Type: failure.Type, Targets: r.plannedTargets(failure),
 		Parameters: maps.Clone(rule.Section.Parameters), Tests: slices.Clone(r.tests[rule.Name])}
 
-	klog.FromContext(ctx).V(2).Info("Planned the remediation", "node", name, "failure", failures[0].Type,
-		"entities", len(plan.Entities), "parameters", plan.Parameters, "tests", plan.Tests)
+	klog.FromContext(ctx).V(2).Info("Planned the remediation", "node", name, "failure", failure.Type,
+		"targets", len(plan.Targets), "parameters", plan.Parameters, "tests", plan.Tests)
 
 	return plan, true, nil
 }
 
-// plannedEntities returns an entity for each impact of failures: the type of its failure and the place of its impact.
-func plannedEntities(failures []*v1alpha1.IncidentEntry) []v1alpha1.PlannedEntity {
-	var entities []v1alpha1.PlannedEntity
+// plannedTargets returns a target for each entity of failure, resolved or not, in the order of the impacts.
+func (r *Reconciler) plannedTargets(failure *v1alpha1.IncidentEntry) []v1alpha1.RemediationTarget {
+	var targets []v1alpha1.RemediationTarget
 
-	for _, failure := range failures {
-		var index int32
+	for _, impact := range failure.Impact {
+		entity := cmp.Or(impact.Entity, failure.Selector)
+		if entity == nil {
+			continue
+		}
 
-		for _, impact := range failure.Impact {
-			entities = append(entities, v1alpha1.PlannedEntity{Type: failure.Type, Index: index,
-				Selector: impact.Selector})
-			index++
+		i := slices.IndexFunc(targets, func(t v1alpha1.RemediationTarget) bool { return t.Entity == *entity })
+		if i < 0 {
+			targets = append(targets, v1alpha1.RemediationTarget{Entity: *entity})
+			i = len(targets) - 1
+		}
+
+		targets[i].Ladder = append(targets[i].Ladder, impact.RecoveryLadder...)
+	}
+
+	for i := range targets {
+		targets[i].Ladder = mergedLadder(targets[i].Ladder, r.priority)
+	}
+
+	return targets
+}
+
+// mergedLadder returns the first step of each action of ladder: in the order of priority, then by action name.
+func mergedLadder(ladder []v1alpha1.RecoveryStep, priority []string) []v1alpha1.RecoveryStep {
+	var merged []v1alpha1.RecoveryStep
+
+	for _, step := range ladder {
+		if !slices.ContainsFunc(merged, func(s v1alpha1.RecoveryStep) bool { return s.Action == step.Action }) {
+			merged = append(merged, step)
 		}
 	}
 
-	return entities
+	rank := func(action string) int {
+		if i := slices.Index(priority, action); i >= 0 {
+			return i
+		}
+
+		return len(priority)
+	}
+
+	slices.SortStableFunc(merged, func(a, b v1alpha1.RecoveryStep) int {
+		return cmp.Or(cmp.Compare(rank(a.Action), rank(b.Action)), cmp.Compare(a.Action, b.Action))
+	})
+
+	return merged
 }

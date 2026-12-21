@@ -21,11 +21,15 @@ When a node or a GPU fails, the pipeline does these steps:
 
 Each step records its progress in the `Incident` resource of the node. When
 the policy turns a step off, the pipeline stops at that step. The apiserver
-writes the `Incident` from the reports of the health checks. The TTL
-controller deletes the `Incident` of a released, deleted or replaced node, and
-each `Incident` after 14 days. The deletion of an `Incident` does not change
-its node. The node condition controller writes each type of failure of an
-`Incident` as a condition of the node, such as `NodeFailed`.
+writes the `Incident` from the reports of the health checks. A user can change
+only `spec.responsePaused` of an `Incident`: `true` pauses the quarantine, the
+drain and the remediation of its node.
+
+The TTL controller deletes the `Incident` of a released, deleted or replaced
+node, and each `Incident` with no activity for 14 days. The deletion of an
+`Incident` does not change its node. The node condition controller writes each
+type of failure of an `Incident` as a condition of the node, such as
+`NodeFailed`.
 
 ## Demo
 
@@ -101,15 +105,15 @@ kubectl annotate node accelerator-health-worker --overwrite \
   health-check-client/incident='{"reason":"DeviceFellOffBus","status":"CRITICAL","recoveryLadder":[{"scope":"NODE","suggestedAction":"REBOOT"}]}'
 
 # The pipeline cordons the node and evicts the training pod. Wait until it asks for the reboot.
-# The name of a request has a hash of the node and the entity, the place of the impact in the failure, and the action.
-REBOOT=$(printf '%s' accelerator-health-worker/Node/accelerator-health-worker | openssl dgst -sha256 -r | cut -c1-8)-0-reboot
+# The name of a request has a hash of the node and the entity that its step acts on, and the action.
+REBOOT=$(printf '%s' accelerator-health-worker/Node/accelerator-health-worker | openssl dgst -sha256 -r | cut -c1-16)-reboot
 kubectl wait --for=create remediationrequest/$REBOOT --timeout=5m
 kubectl get remediationrequest $REBOOT
 ```
 
 ```text
-NAME                ENTITY                      ACTION   ACCEPTED   SUCCEEDED   AGE
-7479d8cd-0-reboot   accelerator-health-worker   REBOOT                          0s
+NAME                      ENTITY                      ACTION   ACCEPTED   SUCCEEDED   AGE
+7479d8cd29c5ce58-reboot   accelerator-health-worker   REBOOT                          0s
 ```
 
 The new training pod waits, because no other node has eight free GPUs.
@@ -162,8 +166,8 @@ kubectl annotate node accelerator-health-worker2 --overwrite \
   health-check-client/incident='{"reason":"GpuDoubleBitEccError","status":"CRITICAL","impact":'"$IMPACT"',"recoveryLadder":[{"scope":"DEVICE","suggestedAction":"COMPONENT_RESET"}]}'
 
 # The pipeline cordons the node, and evicts only the pod of the GPU. Wait until it asks for the reset.
-# The hash in the name of the request comes from the node and the GPU.
-RESET=$(printf '%s' "accelerator-health-worker2/GPU/$GPU" | openssl dgst -sha256 -r | cut -c1-8)-0-component-reset
+# The reset acts on the GPU, so the hash in the name of the request comes from the node and the GPU.
+RESET=$(printf '%s' "accelerator-health-worker2/GPU/$GPU" | openssl dgst -sha256 -r | cut -c1-16)-component-reset
 kubectl wait --for=create remediationrequest/$RESET --timeout=5m
 kubectl -n inference-demo get pods
 kubectl get remediationrequest $RESET
@@ -175,8 +179,8 @@ inference-server-665569d64b-k9mj4   1/1     Running   0          2m40s
 inference-server-665569d64b-lhrrb   0/1     Pending   0          70s
 inference-server-665569d64b-q6jzq   1/1     Running   0          2m40s
 inference-server-665569d64b-z26qq   1/1     Running   0          2m40s
-NAME                         ENTITY                                     ACTION            ACCEPTED   SUCCEEDED   AGE
-607a1da7-0-component-reset   gpu-04bf42ba-2fb4-6e4b-0211-29fef69f8b71   COMPONENT_RESET                          0s
+NAME                               ENTITY                                     ACTION            ACCEPTED   SUCCEEDED   AGE
+607a1da786074285-component-reset   gpu-04bf42ba-2fb4-6e4b-0211-29fef69f8b71   COMPONENT_RESET                          0s
 ```
 
 The other three inference pods continue to operate. The new inference pod

@@ -17,9 +17,9 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/klog/v2"
-	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion/validation"
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcratelimit"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
@@ -32,7 +32,6 @@ const FieldManager = "incident-service"
 var (
 	// ErrNoNode means that the Node of the incidents does not exist.
 	ErrNoNode = errors.New("the Node does not exist")
-
 	// ErrEarlierNode means that the Incident of the node belongs to an earlier Node with the same name.
 	// NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer.go: ErrEarlierNode
 	ErrEarlierNode = errors.New("the Incident belongs to an earlier Node with the same name: the TTL controller " +
@@ -42,6 +41,9 @@ var (
 	ErrDeleted = errors.New("the Incident is deleted, and waits for its finalizer: a batch after the delete " +
 		"creates a new Incident")
 )
+
+// ErrRefused means that the check of the service refuses the Incident after the batch: the reply is FailedPrecondition.
+var ErrRefused = errors.New("the Incident refuses the batch")
 
 // IncidentService serves the IncidentServiceV1 gRPC API.
 type IncidentService struct {
@@ -59,9 +61,6 @@ type IncidentService struct {
 	// safeguards drop the incidents that the pipeline would not act on; nil drops only the INFO and dry-run incidents.
 	safeguards *Safeguards
 
-	// clock gives the lastTransitionTime of an entry whose status a write changes.
-	clock clock.PassiveClock
-
 	// tracer starts the span of each write of an Incident (see traced).
 	tracer trace.Tracer
 }
@@ -72,7 +71,7 @@ func NewIncidentService(c client.Client, nodes client.Reader, history bool, safe
 	RegisterMetrics()
 
 	s := &IncidentService{client: client.WithFieldOwner(c, FieldManager), nodes: nodes, history: history,
-		safeguards: safeguards, clock: clock.RealClock{}, tracer: noTracer}
+		safeguards: safeguards, tracer: noTracer}
 
 	for _, option := range options {
 		option(s)
@@ -157,7 +156,7 @@ func (s *IncidentService) writeIncidents(ctx context.Context, nodes map[string][
 			klog.FromContext(ctx).Error(err, "Batch not acknowledged", "node", node)
 
 			code := codes.Unavailable
-			if errors.Is(err, ErrRuleEvaluation) {
+			if errors.Is(err, ErrRuleEvaluation) || errors.Is(err, ErrRefused) {
 				code = codes.FailedPrecondition
 			}
 
@@ -238,9 +237,7 @@ func (s *IncidentService) writeOnce(ctx context.Context, node string, incidents 
 		return result, nil
 	}
 
-	stampTransitions(before, &incident.Spec, metav1.NewTime(s.clock.Now()))
-
-	if err := s.checkNode(ctx, incident); err != nil {
+	if err := s.checkWrite(ctx, node, incident, before); err != nil {
 		return result, err
 	}
 
@@ -260,7 +257,7 @@ func (s *IncidentService) writeOnce(ctx context.Context, node string, incidents 
 	return result, nil
 }
 
-// create creates the Incident of the node with the incidents that the safeguards keep, and the UID of the Node.
+// create creates the Incident of the node with the incidents that the safeguards keep, and the nodeMeta of the Node.
 func (s *IncidentService) create(ctx context.Context, node string, incidents []*incidentv1.Incident) (nodeWrite,
 	error) {
 	kept, dropped, err := s.safeguards.keep(node, &v1alpha1.IncidentSpec{}, incidents)
@@ -275,10 +272,15 @@ func (s *IncidentService) create(ctx context.Context, node string, incidents []*
 		return result, nil
 	}
 
-	stampTransitions(&v1alpha1.IncidentSpec{}, &incident.Spec, metav1.NewTime(s.clock.Now()))
-
-	if incident.Spec.NodeUID, err = s.nodeUID(ctx, node); err != nil {
+	uid, err := s.nodeUID(ctx, node)
+	if err != nil {
 		return result, err
+	}
+
+	incident.Spec.NodeMeta = &v1alpha1.NodeMeta{Name: node, UID: uid}
+
+	if errs := validation.ValidateIncidentSpec(&incident.Spec, nil, validation.APIServer); len(errs) > 0 {
+		return result, fmt.Errorf("%w: %w", ErrRefused, errs.ToAggregate())
 	}
 
 	impacts := changedImpacts(&v1alpha1.IncidentSpec{}, &incident.Spec, node, kept)
@@ -297,22 +299,35 @@ func (s *IncidentService) create(ctx context.Context, node string, incidents []*
 	return result, nil
 }
 
-// checkNode sets the UID of the Node in an Incident with none, or returns ErrEarlierNode for the UID of another Node.
+// checkWrite checks the Incident after the batch, before the write: the UID of its Node, and the check of its spec.
+func (s *IncidentService) checkWrite(ctx context.Context, node string, incident *v1alpha1.Incident,
+	before *v1alpha1.IncidentSpec) error {
+	if err := s.checkNode(ctx, node, incident); err != nil {
+		return err
+	}
+
+	if errs := validation.ValidateIncidentSpec(&incident.Spec, before, validation.APIServer); len(errs) > 0 {
+		return fmt.Errorf("%w: %w", ErrRefused, errs.ToAggregate())
+	}
+
+	return nil
+}
+
+// checkNode sets the nodeMeta of an Incident with none, or returns ErrEarlierNode when the Node has another UID.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer.go: Writer.checkNode
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer.go: ownerError
-func (s *IncidentService) checkNode(ctx context.Context, incident *v1alpha1.Incident) error {
-	uid, err := s.nodeUID(ctx, incident.Name)
+func (s *IncidentService) checkNode(ctx context.Context, node string, incident *v1alpha1.Incident) error {
+	uid, err := s.nodeUID(ctx, node)
 	if err != nil {
 		return err
 	}
 
-	switch incident.Spec.NodeUID {
-	case "":
-		incident.Spec.NodeUID = uid
-	case uid:
-	default:
-		return fmt.Errorf("the Incident has the UID %s, and the Node has the UID %s: %w", incident.Spec.NodeUID, uid,
-			ErrEarlierNode)
+	switch {
+	case incident.Spec.NodeMeta == nil:
+		incident.Spec.NodeMeta = &v1alpha1.NodeMeta{Name: node, UID: uid}
+	case incident.Spec.NodeMeta.UID != uid:
+		return fmt.Errorf("the Incident has the UID %s, and the Node has the UID %s: %w", incident.Spec.NodeMeta.UID,
+			uid, ErrEarlierNode)
 	}
 
 	return nil

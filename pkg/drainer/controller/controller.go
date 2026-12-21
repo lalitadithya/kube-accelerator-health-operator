@@ -3,7 +3,6 @@ package controller
 import (
 	"context"
 	"errors"
-	"time"
 
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -30,7 +29,7 @@ const (
 	reasonSucceeded = v1alpha1.ReasonSucceeded
 	// reasonFailed is the terminal state of failure: the drain of the plan cannot run.
 	reasonFailed = v1alpha1.ReasonFailed
-	// reasonStopped is the stop state: no failure is True after an older plan.
+	// reasonStopped is the stop state: no failure is open after an older plan.
 	reasonStopped = v1alpha1.ReasonStopped
 	// reasonRunning is the state while the drain moves pods.
 	reasonRunning = v1alpha1.ReasonInProgress
@@ -78,12 +77,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, nil
 	}
 
-	entries := stage.IncidentEntryToReconcile(&incident.Spec)
 	oldPlan, observedGeneration := storedPlan(incident)
 	newPlan, generationChanged := oldPlan, observedGeneration != incident.Generation
 
 	if generationChanged {
-		plan, enabled, err := r.plan(ctx, incident.Name, entries)
+		plan, enabled, err := r.plan(ctx, v1alpha1.NodeName(&incident.Spec), &incident.Spec)
 		if err != nil || !enabled {
 			return reconcile.Result{}, err
 		}
@@ -95,19 +93,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, nil
 	}
 
-	var (
-		condition    metav1.Condition
-		requeueAfter time.Duration
-		err          error
-	)
+	condition, previous, requeueAfter, err := r.apply(ctx, incident, oldPlan, newPlan)
 
-	if newPlan == nil {
-		condition = drainedCondition(incident, reasonStopped, "Nothing to drain")
-	} else {
-		condition, requeueAfter, err = r.apply(ctx, incident, oldPlan, newPlan)
+	plan, generation := newPlan, incident.Generation
+	if previous {
+		plan, generation, generationChanged = oldPlan, observedGeneration, false
 	}
 
-	if writeErr := r.persist(ctx, incident, newPlan, condition, generationChanged); writeErr != nil {
+	if writeErr := r.persist(ctx, incident, plan, generation, condition, generationChanged); writeErr != nil {
 		return reconcile.Result{}, errors.Join(writeErr, err)
 	}
 
@@ -133,16 +126,17 @@ func drainedCondition(incident *v1alpha1.Incident, reason, message string) metav
 	return v1alpha1.StageCondition(incident, conditionType, status, reason, message)
 }
 
-// persist writes the plan, the condition and the generation of the Incident, when the generation or condition changed.
+// persist writes plan, the condition and generation, when the generation or the condition changed.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.RecordDrain
 func (r *Reconciler) persist(ctx context.Context, incident *v1alpha1.Incident, plan *v1alpha1.DrainPlan,
-	condition metav1.Condition, generationChanged bool) error {
+	generation int64, condition metav1.Condition, generationChanged bool) error {
+	condition.ObservedGeneration = generation
 	if !generationChanged && !stage.ConditionChanged(incident, condition) {
 		return nil
 	}
 
 	_, err := stage.Record(ctx, r.client, incident, Name,
-		&v1alpha1.IncidentStatus{Drain: &v1alpha1.DrainStatus{Plan: plan, ObservedGeneration: incident.Generation}},
+		&v1alpha1.IncidentStatus{Drain: &v1alpha1.DrainStatus{Plan: plan, ObservedGeneration: generation}},
 		condition)
 
 	return err

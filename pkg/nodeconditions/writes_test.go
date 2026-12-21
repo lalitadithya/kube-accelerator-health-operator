@@ -94,13 +94,13 @@ var _ = Describe("The writes of the controller", func() {
 	It("writes once for a new entity of an open failure, and not again for the same Incident", func(ctx SpecContext) {
 		name := uniqueName("new-entity")
 		node := createNode(ctx, name)
-		createIncident(ctx, name, node.UID, openEntry(v1alpha1.IncidentTypeDeviceFailed,
+		createIncident(ctx, name, node.UID, deviceEntry(v1alpha1.IncidentTypeDeviceFailed,
 			gpuImpact("gpu-0", doubleBitECC)))
 		var counted writes
 		r := newReconciler(countWrites(cached, &counted), newClock())
 		applied(ctx, r, name)
 
-		setFailures(ctx, name, openEntry(v1alpha1.IncidentTypeDeviceFailed, gpuImpact("gpu-0", doubleBitECC),
+		setFailures(ctx, name, deviceEntry(v1alpha1.IncidentTypeDeviceFailed, gpuImpact("gpu-0", doubleBitECC),
 			gpuImpact("gpu-1", doubleBitECC)))
 		pass(ctx, r, name)
 		pass(ctx, r, name)

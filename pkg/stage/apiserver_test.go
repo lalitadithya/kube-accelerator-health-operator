@@ -8,6 +8,7 @@ import (
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -20,7 +21,7 @@ import (
 
 // The specs run the apiserver in process in the MongoDB mode, and use the scheme of --incidents-from-apiserver.
 var _ = Describe("The records of the stages with the Incidents of the apiserver", Ordered, func() {
-	var apiserverClient client.Client
+	var apiserverClient, writer client.Client
 
 	BeforeAll(func(ctx SpecContext) {
 		certDir := GinkgoT().TempDir()
@@ -41,16 +42,14 @@ var _ = Describe("The records of the stages with the Incidents of the apiserver"
 		Expect(err).NotTo(HaveOccurred())
 
 		apiserverClient = incidentsClient(config)
+
+		writer, err = client.New(asAPIServer(config), client.Options{Scheme: kubeclient.NewScheme(true)})
+		Expect(err).NotTo(HaveOccurred())
 	})
 
 	It("reads an Incident, and records the sections of two stages", func(ctx SpecContext) {
-		created := &v1alpha1.Incident{
-			ObjectMeta: metav1.ObjectMeta{Name: "apiserver-records"},
-			Spec: v1alpha1.IncidentSpec{Incidents: []v1alpha1.IncidentEntry{{
-				Type: v1alpha1.IncidentTypeNodeFailed, Status: metav1.ConditionTrue, Message: "XID 48",
-			}}},
-		}
-		Expect(apiserverClient.Create(ctx, created)).To(Succeed())
+		created := newIncident("apiserver-records")
+		Expect(writer.Create(ctx, created)).To(Succeed())
 
 		incident := &v1alpha1.Incident{}
 		Eventually(func(g Gomega) {
@@ -78,6 +77,15 @@ var _ = Describe("The records of the stages with the Incidents of the apiserver"
 		Expect(meta.FindStatusCondition(stored.Status.Conditions, v1alpha1.ConditionDrained)).NotTo(BeNil())
 	})
 })
+
+// asAPIServer returns config as the loopback user of the apiserver, the one writer that creates an Incident.
+func asAPIServer(config *rest.Config) *rest.Config {
+	loopback := rest.CopyConfig(config)
+	loopback.Impersonate = rest.ImpersonationConfig{UserName: user.APIServerUser,
+		Groups: []string{user.SystemPrivilegedGroup}}
+
+	return loopback
+}
 
 // incidentsClient returns a client of the Incidents of the apiserver of config, which reads them from a cache.
 func incidentsClient(config *rest.Config) client.Client {

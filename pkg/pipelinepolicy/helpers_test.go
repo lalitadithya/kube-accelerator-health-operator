@@ -92,9 +92,18 @@ func withRevalidation(r v1alpha1.PipelineRule, tests ...string) v1alpha1.Pipelin
 	return r
 }
 
-// failure returns an open failure of type t.
+// failure returns an open failure of type t with one impact: a device failure names a GPU, else it selects node-a.
 func failure(t v1alpha1.IncidentType) *v1alpha1.IncidentEntry {
-	return &v1alpha1.IncidentEntry{Type: t, Status: metav1.ConditionTrue}
+	impact := v1alpha1.Impact{Reason: "GpuXidError", Agent: "gpu-health-monitor"}
+
+	if t == v1alpha1.IncidentTypeDeviceFailed || t == v1alpha1.IncidentTypeDeviceDegraded {
+		impact.Entity = &v1alpha1.EntitySelector{Kind: "GPU", Match: "GPU-0"}
+
+		return &v1alpha1.IncidentEntry{Type: t, Impact: []v1alpha1.Impact{impact}}
+	}
+
+	return &v1alpha1.IncidentEntry{Type: t, Selector: &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode,
+		Match: "node-a"}, Impact: []v1alpha1.Impact{impact}}
 }
 
 // gpuNode returns a Node with labels, as a stage gives it to the rules.

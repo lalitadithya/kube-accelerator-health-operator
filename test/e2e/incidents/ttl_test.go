@@ -25,7 +25,7 @@ func cordonPolicy() *v1alpha1.PipelinePolicy {
 			Priority: 100,
 			Match: v1alpha1.Match{All: []v1alpha1.Rule{{
 				Kind:       v1alpha1.RuleKindIncident,
-				Expression: "incident.impact.exists(i, '" + framework.DefaultReason + "' in i.reasons)",
+				Expression: "incident.impact.exists(i, i.reason == '" + framework.DefaultReason + "')",
 			}}},
 			Quarantine: &v1alpha1.QuarantineSection{Enabled: true, Cordon: &v1alpha1.Cordon{}},
 			Drain: &v1alpha1.DrainSection{Enabled: true, Policies: []v1alpha1.PodPolicy{{
@@ -69,14 +69,14 @@ var _ = Describe("The TTL controller", Ordered, func() {
 		f.UsePolicies(ctx, pipelineControllers, cordonPolicy())
 	})
 
-	It("writes the UID of the Node in the Incident of the node", func(ctx SpecContext) {
+	It("writes the name and the UID of the Node in the Incident of the node", func(ctx SpecContext) {
 		node := f.SelectNode(ctx, framework.KWOK)
 
 		incident := quarantine(ctx, node)
 
 		n, err := f.GetNode(ctx, node)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(incident.Spec.NodeUID).To(Equal(n.UID))
+		Expect(incident.Spec.NodeMeta).To(Equal(&v1alpha1.NodeMeta{Name: node, UID: n.UID}))
 	})
 
 	It("deletes the Incident of a node that someone deletes, and the incident service writes no Incident for the node",
@@ -110,7 +110,8 @@ var _ = Describe("The TTL controller", Ordered, func() {
 
 		replacement, err := f.GetNode(ctx, node)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(replacement.UID).NotTo(Equal(earlier.Spec.NodeUID))
+		Expect(earlier.Spec.NodeMeta).NotTo(BeNil())
+		Expect(replacement.UID).NotTo(Equal(earlier.Spec.NodeMeta.UID))
 		Expect(f.GetIncident(ctx, node)).To(HaveField("UID", earlier.UID), "no TTL controller deletes the Incident")
 
 		Expect(f.StartController(ctx, framework.TTL)).To(Succeed())
@@ -118,7 +119,7 @@ var _ = Describe("The TTL controller", Ordered, func() {
 		waitForIncidentGone(ctx, node)
 
 		f.Report(ctx, framework.NewIncident(node))
-		Expect(f.GetIncident(ctx, node)).To(HaveField("Spec.NodeUID", replacement.UID))
+		Expect(f.GetIncident(ctx, node)).To(HaveField("Spec.NodeMeta.UID", replacement.UID))
 	})
 
 	It("deletes the Incident of a node after the release of its quarantine", func(ctx SpecContext) {

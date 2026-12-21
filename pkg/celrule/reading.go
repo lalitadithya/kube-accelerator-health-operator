@@ -17,7 +17,7 @@ import (
 type Reading int
 
 const (
-	// ReadsType is a rule that reads only the type and the status of a failure, as incident.type == 'NodeFailed'.
+	// ReadsType is a rule that reads only the type and the selector of a failure, as incident.type == 'NodeFailed'.
 	ReadsType Reading = iota
 
 	// ReadsOneIncident is a rule that matches a failure only when one of its incidents alone matches the rule.
@@ -59,7 +59,7 @@ func (ir *IncidentRule) Reading() Reading {
 	return scope{}.failure(parsed.NativeRep().Expr())
 }
 
-// EvaluateType reports whether a failure with the type and the status of entry can match the rule.
+// EvaluateType reports whether a failure with the type of entry, and its selector when set, can match the rule.
 func (ir *IncidentRule) EvaluateType(entry *v1alpha1.IncidentEntry) (bool, error) {
 	env, checked, err := typeCheck(IncidentVar, ir.expression)
 	if err != nil {
@@ -71,11 +71,17 @@ func (ir *IncidentRule) EvaluateType(entry *v1alpha1.IncidentEntry) (bool, error
 		return false, &EvaluationError{err: fmt.Errorf("failed to compile expression: %w", err)}
 	}
 
-	failure := map[string]any{"type": string(entry.Type), "status": string(entry.Status), "impact": []any{},
-		"message": ""}
+	failure, err := RoundTrip(&v1alpha1.IncidentEntry{Type: entry.Type, Selector: entry.Selector})
+	if err != nil {
+		return false, &EvaluationError{err: fmt.Errorf("error roundtripping incident: %w", err)}
+	}
 
-	activation, err := cel.PartialVars(map[string]any{IncidentVar: failure},
-		cel.AttributePattern(IncidentVar).QualString("impact"), cel.AttributePattern(IncidentVar).QualString("message"))
+	unknowns := []*cel.AttributePatternType{cel.AttributePattern(IncidentVar).QualString("impact")}
+	if entry.Selector == nil {
+		unknowns = append(unknowns, cel.AttributePattern(IncidentVar).QualString("selector"))
+	}
+
+	activation, err := cel.PartialVars(map[string]any{IncidentVar: failure}, unknowns...)
 	if err != nil {
 		return false, &EvaluationError{err: fmt.Errorf("failed to create the activation: %w", err)}
 	}
@@ -105,8 +111,6 @@ const (
 	unbound binding = iota
 	// boundImpact is the variable of incident.impact.exists: one impact of the failure.
 	boundImpact
-	// boundReason is the variable of i.reasons.exists, with i an impact: one reason of the impact.
-	boundReason
 )
 
 // scope holds the variables of the exists calls around an expression, by name.
@@ -151,7 +155,7 @@ func (s scope) failure(e ast.Expr) Reading {
 	return ReadsAggregate
 }
 
-// impact returns what e, the condition of incident.impact.exists, reads of one impact: its selector, or one reason.
+// impact returns what e, the condition of incident.impact.exists, reads of one impact: the fields of one incident.
 func (s scope) impact(e ast.Expr) Reading {
 	if s.constant(e) {
 		return ReadsType
@@ -168,24 +172,9 @@ func (s scope) impact(e ast.Expr) Reading {
 		return s.impact(call.Args()[0]).And(s.impact(call.Args()[1]))
 	case operators.LogicalOr:
 		return s.impact(call.Args()[0]).Or(s.impact(call.Args()[1]))
-	case operators.In, operators.Exists:
-		if s.oneReason(call) {
-			return ReadsOneIncident
-		}
 	}
 
 	return ReadsAggregate
-}
-
-// oneReason reports whether call tests one reason of a bound impact, with a condition that is constant for a reason.
-func (s scope) oneReason(call ast.CallExpr) bool {
-	if call.FunctionName() == operators.In {
-		return s.isReasons(call.Args()[1]) && s.constant(call.Args()[0])
-	}
-
-	name, condition, ok := s.exists(call, s.isReasons)
-
-	return ok && s.with(name, boundReason).constant(condition)
 }
 
 // exists returns the variable and the condition of target.exists(variable, condition), when isTarget accepts target.
@@ -205,22 +194,15 @@ func (s scope) isImpacts(e ast.Expr) bool {
 	return root == IncidentVar && s[root] == unbound && slices.Equal(path, []string{"impact"})
 }
 
-// isReasons reports whether e is the reasons of a bound impact.
-func (s scope) isReasons(e ast.Expr) bool {
-	root, path := fieldChain(e)
-
-	return root != "" && s[root] == boundImpact && slices.Equal(path, []string{"reasons"})
-}
-
 // constant reports whether e has one value for all the incidents of a failure, of an impact, or of a reason.
 func (s scope) constant(e ast.Expr) bool {
 	switch e.Kind() {
 	case ast.LiteralKind:
 		return true
 	case ast.IdentKind:
-		return s[e.AsIdent()] == boundReason
+		return false
 	case ast.SelectKind:
-		return s.constantField(e)
+		return s.constantField(e) || s.constant(e.AsSelect().Operand())
 	case ast.CallKind:
 		return s.constantCall(e.AsCall())
 	case ast.ListKind:
@@ -244,7 +226,7 @@ func (s scope) constantEntry(entry ast.EntryExpr) bool {
 	return s.constant(entry.AsMapEntry().Key()) && s.constant(entry.AsMapEntry().Value())
 }
 
-// constantField reports whether the field chain e is the type or the status of the failure, a selector, or a reason.
+// constantField reports whether the field chain e is the type or the selector of a failure, or a field of an incident.
 func (s scope) constantField(e ast.Expr) bool {
 	root, path := fieldChain(e)
 	if root == "" {
@@ -253,11 +235,9 @@ func (s scope) constantField(e ast.Expr) bool {
 
 	switch s[root] {
 	case boundImpact:
-		return path[0] == "selector"
-	case boundReason:
-		return true
+		return slices.Contains([]string{"entity", "reason", "agent", "recoveryLadder"}, path[0])
 	case unbound:
-		return root == IncidentVar && (path[0] == "type" || path[0] == "status")
+		return root == IncidentVar && (path[0] == "type" || path[0] == "selector")
 	}
 
 	return false

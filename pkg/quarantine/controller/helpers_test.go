@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -227,7 +228,7 @@ func (s *quarantineStage) pass(ctx context.Context, name string) (reconcile.Resu
 
 	s.syncInformers(ctx)
 
-	return s.Reconcile(ctx, stage.IncidentRequest(name))
+	return s.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: name}})
 }
 
 // syncInformers waits until the cache of the stage holds the Nodes and the Incidents of the API server.
@@ -257,7 +258,7 @@ func (s *quarantineStage) runPass(ctx context.Context, incident *v1alpha1.Incide
 		return c.Get(ctx, key, obj, opts...)
 	}})
 
-	_, err = reading.Reconcile(ctx, stage.IncidentRequest(stale.Name))
+	_, err = reading.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: stale.Name}})
 
 	return err
 }
@@ -357,6 +358,7 @@ func runController() (stop func()) {
 
 	mgr, err := ctrl.NewManager(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())
+	Expect(healthcache.Setup(ctx, mgr.GetCache(), nil)).To(Succeed())
 
 	breakers, err := LoadCircuitBreakers(ctx, policies, mgr.GetCache(), env.Clientset, breakerNamespace)
 	Expect(err).NotTo(HaveOccurred())
@@ -498,6 +500,14 @@ func taintsOf(node *corev1.Node) []corev1.Taint {
 	return taints
 }
 
+// The agents of the reports of the specs.
+const (
+	// monitor is the agent of each failure of the specs.
+	monitor = "gpu-monitor"
+	// secondMonitor is the agent of a second report of a failure.
+	secondMonitor = "second-gpu-monitor"
+)
+
 // checkFailure is the open failure of a report of the check on the GPU: DeviceFailed when fatal, else DeviceDegraded.
 func checkFailure(check, gpu string, fatal bool) v1alpha1.IncidentEntry {
 	incidentType := v1alpha1.IncidentTypeDeviceDegraded
@@ -505,11 +515,28 @@ func checkFailure(check, gpu string, fatal bool) v1alpha1.IncidentEntry {
 		incidentType = v1alpha1.IncidentTypeDeviceFailed
 	}
 
-	return v1alpha1.IncidentEntry{Type: incidentType, Status: metav1.ConditionTrue, Message: check + " on " + gpu,
-		Impact: []v1alpha1.Impact{{Selector: v1alpha1.EntitySelector{Kind: "GPU", Match: gpu}, Reasons: []string{check}}}}
+	return v1alpha1.IncidentEntry{Type: incidentType, Impact: []v1alpha1.Impact{{
+		Entity: &v1alpha1.EntitySelector{Kind: "GPU", Match: gpu}, Reason: check, Agent: monitor}}}
 }
 
-// checkMatch matches the failures of the check, which is the reason of the GPU impact of a failure.
+// nodeFailure is the open failure of a report of the check on the node name: NodeFailed, with the node as selector.
+func nodeFailure(check, name string) v1alpha1.IncidentEntry {
+	return v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeNodeFailed,
+		Selector: &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: name},
+		Impact:   []v1alpha1.Impact{{Reason: check, Agent: monitor}}}
+}
+
+// reportedAgain returns the failure with one more impact: its first impact, which secondMonitor reports.
+func reportedAgain(entry v1alpha1.IncidentEntry) v1alpha1.IncidentEntry {
+	again := *entry.DeepCopy()
+	impact := *again.Impact[0].DeepCopy()
+	impact.Agent = secondMonitor
+	again.Impact = append(again.Impact, impact)
+
+	return again
+}
+
+// checkMatch matches the failures of the check, which is the reason of an impact of a failure.
 func checkMatch(check string) v1alpha1.Match {
 	return incidentMatch(checkExpression(check))
 }
@@ -521,23 +548,58 @@ func fatalCheckMatch(check string) v1alpha1.Match {
 
 // checkExpression returns the expression of an Incident rule that matches the failures of the check.
 func checkExpression(check string) string {
-	return fmt.Sprintf("has(incident.impact) && incident.impact.exists(i, has(i.reasons) && '%s' in i.reasons)", check)
+	return fmt.Sprintf("incident.impact.exists(i, i.reason == '%s')", check)
 }
 
-// resolvedFailure returns the failure with the status False.
+// resolvedFailure returns the failure with each of its impacts resolved.
 func resolvedFailure(entry v1alpha1.IncidentEntry) v1alpha1.IncidentEntry {
-	entry.Status = metav1.ConditionFalse
+	resolved := *entry.DeepCopy()
+	for i := range resolved.Impact {
+		resolved.Impact[i].Resolved = true
+	}
 
-	return entry
+	return resolved
 }
 
-// createIncident creates the Incident of the node, as the incident service does.
+// failuresOf merges the failures as the incident service does: one entry for each type, with the impacts in order.
+func failuresOf(entries []v1alpha1.IncidentEntry) []v1alpha1.IncidentEntry {
+	var failures []v1alpha1.IncidentEntry
+
+	for _, entry := range entries {
+		i := slices.IndexFunc(failures, func(f v1alpha1.IncidentEntry) bool { return f.Type == entry.Type })
+		if i < 0 {
+			failures = append(failures, *entry.DeepCopy())
+
+			continue
+		}
+
+		failures[i].Impact = append(failures[i].Impact, entry.DeepCopy().Impact...)
+	}
+
+	return failures
+}
+
+// nodeMetaOf returns the name and the UID of the Node name, or the UID name-uid when no such Node exists.
+func nodeMetaOf(ctx context.Context, name string) *v1alpha1.NodeMeta {
+	GinkgoHelper()
+
+	node := &corev1.Node{}
+	if err := env.Client.Get(ctx, client.ObjectKey{Name: name}, node); err != nil {
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "error: %v", err)
+
+		return &v1alpha1.NodeMeta{Name: name, UID: types.UID(name + "-uid")}
+	}
+
+	return &v1alpha1.NodeMeta{Name: name, UID: node.UID}
+}
+
+// createIncident creates the Incident of the node with the failures and nodeMeta, as the incident service does.
 func createIncident(ctx context.Context, name string, entries ...v1alpha1.IncidentEntry) *v1alpha1.Incident {
 	GinkgoHelper()
 
 	incident := &v1alpha1.Incident{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1alpha1.IncidentSpec{Incidents: entries},
+		Spec:       v1alpha1.IncidentSpec{Incidents: failuresOf(entries), NodeMeta: nodeMetaOf(ctx, name)},
 	}
 	Expect(env.Client.Create(ctx, incident)).To(Succeed())
 	DeferCleanup(removeIncident, name)
@@ -545,8 +607,8 @@ func createIncident(ctx context.Context, name string, entries ...v1alpha1.Incide
 	return incident
 }
 
-// setFailures replaces the failures of the Incident, as the incident service does.
-func setFailures(ctx context.Context, name string, entries ...v1alpha1.IncidentEntry) {
+// updateIncident changes the spec of the Incident with mutate, as the incident service or a user does.
+func updateIncident(ctx context.Context, name string, mutate func(*v1alpha1.IncidentSpec)) {
 	GinkgoHelper()
 
 	Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -555,10 +617,24 @@ func setFailures(ctx context.Context, name string, entries ...v1alpha1.IncidentE
 			return err
 		}
 
-		incident.Spec.Incidents = entries
+		mutate(&incident.Spec)
 
 		return env.Client.Update(ctx, incident)
 	})).To(Succeed())
+}
+
+// setFailures replaces the failures of the Incident, as the incident service does.
+func setFailures(ctx context.Context, name string, entries ...v1alpha1.IncidentEntry) {
+	GinkgoHelper()
+
+	updateIncident(ctx, name, func(spec *v1alpha1.IncidentSpec) { spec.Incidents = failuresOf(entries) })
+}
+
+// setPaused sets responsePaused of the Incident, as a user does.
+func setPaused(ctx context.Context, name string, paused bool) {
+	GinkgoHelper()
+
+	updateIncident(ctx, name, func(spec *v1alpha1.IncidentSpec) { spec.ResponsePaused = paused })
 }
 
 // getIncident reads the Incident name from the API server.

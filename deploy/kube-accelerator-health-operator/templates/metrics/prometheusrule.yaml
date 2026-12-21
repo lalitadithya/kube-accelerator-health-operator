@@ -51,8 +51,8 @@ spec:
           annotations:
             summary: A failure of a node is open for more than one day.
             description: >-
-              The oldest open failure of the type {{`{{ $labels.type }}`}} opened
-              {{`{{ $value | humanizeDuration }}`}} ago. Find its node with
+              The oldest Incident with an open failure of the type {{`{{ $labels.type }}`}} was
+              made {{`{{ $value | humanizeDuration }}`}} ago. Find its node with
               "kubectl get incidents", and check that its health check runs.
         # The gRPC API refuses callers: a bad token, or a report for another node.
         - alert: AcceleratorHealthCredentialAbuseSuspected

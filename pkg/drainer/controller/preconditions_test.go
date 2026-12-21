@@ -23,10 +23,12 @@ func setCordon(ctx context.Context, name string, cordoned bool) {
 	Expect(env.Client.Update(ctx, node)).To(Succeed())
 }
 
-// addReason adds a reason to the first impact of the first failure, as for a later failure of the same device.
+// addReason appends an open copy of the first impact with the reason, as the incident service does for a later fault.
 func addReason(ctx context.Context, name, reason string) {
 	updateSpec(ctx, name, func(spec *v1alpha1.IncidentSpec) {
-		spec.Incidents[0].Impact[0].Reasons = append(spec.Incidents[0].Impact[0].Reasons, reason)
+		impact := *spec.Incidents[0].Impact[0].DeepCopy()
+		impact.Reason, impact.Resolved = reason, false
+		spec.Incidents[0].Impact = append(spec.Incidents[0].Impact, impact)
 	})
 }
 
@@ -218,7 +220,8 @@ var _ = Describe("A drain that runs", func() {
 			createPod(ctx, namespace, "app", node.Name)
 			createIncident(ctx, node.Name, nodeFailure(node.Name))
 			quarantine(ctx, node)
-			seedDrain(ctx, node.Name, evictPlan(), metav1.ConditionFalse, v1alpha1.ReasonInProgress)
+			seedDrain(ctx, node.Name, evictPlan(v1alpha1.IncidentTypeNodeFailed), metav1.ConditionFalse,
+				v1alpha1.ReasonInProgress)
 			endQuarantine(ctx, node.Name, v1alpha1.ReasonUnquarantined)
 			ended := getIncident(ctx, node.Name).ResourceVersion
 
@@ -239,7 +242,8 @@ var _ = Describe("A drain that runs", func() {
 			createPod(ctx, namespace, "app", node.Name)
 			createIncident(ctx, node.Name, nodeFailure(node.Name))
 			quarantine(ctx, node)
-			seedDrain(ctx, node.Name, evictPlan(), metav1.ConditionFalse, v1alpha1.ReasonInProgress)
+			seedDrain(ctx, node.Name, evictPlan(v1alpha1.IncidentTypeNodeFailed), metav1.ConditionFalse,
+				v1alpha1.ReasonInProgress)
 			endQuarantine(ctx, node.Name, v1alpha1.ReasonUnquarantined)
 			r := newDrainer(ctx, nil)
 
@@ -337,6 +341,44 @@ var _ = Describe("A drain that runs", func() {
 		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
 		Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(recorded), "a deleted Incident gets no record")
 	})
+
+	It("writes nothing and moves no pod while the response is paused, and goes on with its plan after the pause",
+		func(ctx SpecContext) {
+			evictPolicy(ctx)
+			node := createNode(ctx, nil)
+			namespace := createNamespace(ctx)
+			pod := createPod(ctx, namespace, "app", node.Name, withLabels(map[string]string{"app": "app"}))
+			runPod(ctx, pod)
+			unblock := blockEvictions(ctx, namespace, "app", "app")
+			createIncident(ctx, node.Name, nodeFailure(node.Name))
+			quarantine(ctx, node)
+			r := newDrainer(ctx, nil)
+
+			planned := startDrain(ctx, r, node.Name)
+			expectRefusedEviction(ctx, r, node.Name)
+
+			setPaused(ctx, node.Name, true)
+			catchUp(ctx, node.Name)
+			unblock()
+
+			paused := getIncident(ctx, node.Name).ResourceVersion
+
+			for range 2 {
+				Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
+			}
+
+			Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(paused), "a paused pass writes nothing")
+			Expect(evicted(ctx, namespace, "app")).To(BeFalse(), "a paused pass moves no pod")
+
+			setPaused(ctx, node.Name, false)
+			catchUp(ctx, node.Name)
+
+			mustPass(ctx, r, node.Name)
+			Expect(evicted(ctx, namespace, "app")).To(BeTrue(), "the drain goes on after the pause")
+			Expect(drainPlan(ctx, node.Name)).To(Equal(planned), "the pause does not change the plan")
+			Expect(drainedOf(ctx, node.Name)).To(And(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
+				"Draining the node"), HaveField("ObservedGeneration", getIncident(ctx, node.Name).Generation)))
+		})
 })
 
 var _ = Describe("A drain that ended", func() {
@@ -445,9 +487,7 @@ var _ = Describe("A drain that ended", func() {
 		mustPass(ctx, r, node.Name)
 
 		createPod(ctx, namespace, "later", node.Name)
-		updateSpec(ctx, node.Name, func(spec *v1alpha1.IncidentSpec) {
-			spec.Incidents = []v1alpha1.IncidentEntry{nodeFailure(node.Name)}
-		})
+		addReason(ctx, node.Name, "XidError")
 		quarantine(ctx, node)
 
 		Eventually(func(g Gomega) {

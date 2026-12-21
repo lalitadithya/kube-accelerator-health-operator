@@ -17,9 +17,9 @@ import (
 // memoryTaint is the taint of memoryRule.
 var memoryTaint = corev1.Taint{Key: "nvidia.com/gpu-memory-error", Value: "true", Effect: corev1.TaintEffectNoSchedule}
 
-// memoryRule cordons and taints the node of a fatal GpuMemoryError failure, with a priority over the GpuXidError rule.
+// memoryRule cordons and taints the node of a GpuMemoryError failure, with a priority over the GpuXidError rule.
 func memoryRule() v1alpha1.PipelineRule {
-	return withPriority(sectionRule("gpu-memory-critical", fatalCheckMatch("GpuMemoryError"),
+	return withPriority(sectionRule("gpu-memory-critical", checkMatch("GpuMemoryError"),
 		v1alpha1.QuarantineSection{Cordon: &v1alpha1.Cordon{}, Taint: memoryTaint.DeepCopy()}), 10)
 }
 
@@ -132,7 +132,7 @@ var _ = Describe("The release of a node", func() {
 		s := newStage(ctx,
 			pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError")), memoryRule()))
 		createNode(ctx, name)
-		xid, memory := checkFailure("GpuXidError", "gpu-0", true), checkFailure("GpuMemoryError", "gpu-1", true)
+		xid, memory := checkFailure("GpuXidError", "gpu-0", true), checkFailure("GpuMemoryError", "gpu-1", false)
 		createIncident(ctx, name, xid)
 		s.settle(ctx, name)
 		setFailures(ctx, name, xid, memory)
@@ -168,7 +168,7 @@ var _ = Describe("The release of a node", func() {
 				pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError")),
 					memoryRule()))
 			createNode(ctx, name)
-			xid, memory = checkFailure("GpuXidError", "gpu-0", true), checkFailure("GpuMemoryError", "gpu-1", true)
+			xid, memory = checkFailure("GpuXidError", "gpu-0", true), checkFailure("GpuMemoryError", "gpu-1", false)
 			createIncident(ctx, name, xid)
 			s.settle(ctx, name)
 			setFailures(ctx, name, xid, memory)
@@ -193,8 +193,10 @@ var _ = Describe("The release of a node", func() {
 				setFailures(ctx, name, resolvedFailure(xid), memory)
 				s.settle(ctx, name)
 				Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
+				Expect(taintsOf(getNode(ctx, name))).To(ConsistOf(memoryTaint),
+					"the move to the degraded failure lifts the taint that only the old plan has")
 
-				request := resolve(ctx, xidTaint, memoryTaint)
+				request := resolve(ctx, memoryTaint)
 
 				s.endValidation(ctx, name, request, v1alpha1.ValidationPhaseSucceeded, tests...)
 				s.settle(ctx, name)
@@ -369,9 +371,49 @@ var _ = Describe("The release of a node", func() {
 		expectReleased(ctx, nodeA)
 		expectHeld(ctx, nodeB, quarantinedAgain, xidTaint)
 	})
+
+	It("lifts on each pass a cordon that comes back after the release, until the delete of the Incident",
+		func(ctx context.Context) {
+			name := uniqueName("forced-release")
+			s := newStage(ctx, pipelinePolicy(uniqueName("gpu"),
+				xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError"))))
+			createNode(ctx, name)
+			failure := checkFailure("GpuXidError", "gpu-0", true)
+			createIncident(ctx, name, failure)
+			s.settle(ctx, name)
+			setFailures(ctx, name, resolvedFailure(failure))
+			s.recordNoValidation(ctx, name)
+			s.settle(ctx, name)
+			expectReleased(ctx, name)
+			released := getIncident(ctx, name)
+
+			for range 2 {
+				updateNode(ctx, name, cordoned)
+				s.settle(ctx, name)
+
+				Expect(getNode(ctx, name).Spec.Unschedulable).To(BeFalse())
+				expectNoRecord(ctx, released)
+			}
+
+			addNodeConditionsFinalizer(ctx, name)
+			deleteIncident(ctx, name)
+			updateNode(ctx, name, cordoned)
+			s.settle(ctx, name)
+
+			Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue(), "a deleted Incident lifts nothing")
+		})
 })
 
-// deleteIncident deletes the Incident, as an operator does. The finalizer of the stage keeps it.
+// addNodeConditionsFinalizer adds the finalizer of the node condition controller to the Incident, as it does.
+func addNodeConditionsFinalizer(ctx context.Context, name string) {
+	GinkgoHelper()
+
+	incident := getIncident(ctx, name)
+	incident.Finalizers = append(incident.Finalizers, v1alpha1.NodeConditionsFinalizer)
+	Expect(env.Client.Update(ctx, incident)).To(Succeed())
+}
+
+// deleteIncident deletes the Incident, as an operator does, and checks that a finalizer keeps it.
 func deleteIncident(ctx context.Context, name string) {
 	GinkgoHelper()
 

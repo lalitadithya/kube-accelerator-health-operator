@@ -75,7 +75,8 @@ var _ = Describe("The tokens of the secondary limits in the incident service", f
 				Expect(send(ctx, failure(name, reason))).To(Succeed())
 			}
 
-			Expect(send(ctx, recovery(name, ""))).To(Succeed())
+			Expect(send(ctx, recovery(name, "DeviceFellOffBus"), recovery(name, "GpuXidError"),
+				recovery(name, "NvLinkDown"))).To(Succeed())
 			Expect(send(ctx, failure(name, "DeviceFellOffBus"))).To(beExhausted(name))
 		})
 

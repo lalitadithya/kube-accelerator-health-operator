@@ -11,13 +11,14 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 )
 
 // blindToRequests returns a client whose reads come from a cache that never has a RemediationRequest, as a lag.
-func blindToRequests() client.Client {
+func blindToRequests() client.WithWatch {
 	blind, err := cache.New(env.Config, cache.Options{Scheme: env.Scheme, ByObject: map[client.Object]cache.ByObject{
 		&v1alpha1.RemediationRequest{}: {Label: labels.SelectorFromSet(labels.Set{"example.com/never": "set"})},
 	}})
@@ -40,10 +41,26 @@ func blindToRequests() client.Client {
 
 	Expect(blind.WaitForCacheSync(ctx)).To(BeTrue())
 
-	c, err := client.New(env.Config, client.Options{Scheme: env.Scheme, Cache: &client.CacheOptions{Reader: blind}})
+	c, err := client.NewWithWatch(env.Config, client.Options{Scheme: env.Scheme,
+		Cache: &client.CacheOptions{Reader: blind}})
 	Expect(err).NotTo(HaveOccurred())
 
 	return c
+}
+
+// freedAtCollision returns c with a create that deletes the request that holds the name when the create finds it.
+func freedAtCollision(c client.WithWatch) client.WithWatch {
+	return interceptor.NewClient(c, interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			err := c.Create(ctx, obj, opts...)
+			if apierrors.IsAlreadyExists(err) {
+				Expect(env.Client.Delete(ctx, &v1alpha1.RemediationRequest{
+					ObjectMeta: metav1.ObjectMeta{Name: obj.GetName()}})).To(Succeed())
+			}
+
+			return err
+		},
+	})
 }
 
 var _ = Describe("The state of a RemediationRequest", func() {
@@ -175,18 +192,55 @@ var _ = Describe("The create of a RemediationRequest", func() {
 		// NVSentinel: fault-remediation/pkg/remediation/remediation_test.go: TestCreateMaintenanceResource_UnverifiedCollision/read fails
 		Entry("its read fails", func() client.Client { return forbiddenClient() }),
 		// NVSentinel: fault-remediation/pkg/remediation/remediation_test.go: TestCreateMaintenanceResource_UnverifiedCollision/deleted again before the second read
-		PEntry("it is gone at each read", func() client.Client { return blindToRequests() }),
+		Entry("it is gone at each read", func() client.Client { return blindToRequests() }),
 	)
 
 	// NVSentinel: fault-remediation/pkg/remediation/remediation_test.go: TestCreateMaintenanceResource_UnverifiedCollision/deleted between create and read, created on retry
-	PIt("creates the request when the request that held the name is deleted before it is read", func(ctx SpecContext) {
-		createRequest(ctx, requestName(incident.Name), incident.Name, nil)
+	It("creates the request when the request that held the name is deleted before it is read", func(ctx SpecContext) {
+		held := createRequest(ctx, requestName(incident.Name), incident.Name, nil)
 
-		request, err := newClient().Create(ctx, incident, requestName(incident.Name), nodeSelector(incident.Name),
-			"REBOOT", nil)
+		request, err := NewClient(freedAtCollision(blindToRequests()), env.Scheme).Create(ctx, incident,
+			requestName(incident.Name), nodeSelector(incident.Name), "REBOOT", nil)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(metav1.IsControlledBy(request, incident)).To(BeTrue())
+		Expect(request.UID).NotTo(Equal(held.UID))
 	})
+
+	It("reports the request with its name that the Incident of another node controls as another owner",
+		func(ctx SpecContext) {
+			other := createIncident(ctx, uniqueName("node"))
+			createRequest(ctx, requestName(incident.Name), other.Name, other)
+
+			_, err := newClient().Create(ctx, incident, requestName(incident.Name), nodeSelector(incident.Name),
+				"REBOOT", nil)
+			Expect(kubeclient.IsCollision(err)).To(BeTrue())
+			Expect(err).To(MatchError(kubeclient.ErrOwnerMismatch))
+			Expect(err).To(MatchError(kubeclient.ErrOtherOwner))
+
+			_, err = newClient().Get(ctx, incident, requestName(incident.Name))
+			Expect(err).To(MatchError(kubeclient.ErrOtherOwner))
+		})
+
+	It("reports the request of an earlier Incident of the node as a mismatch, and not as another owner",
+		func(ctx SpecContext) {
+			createRequest(ctx, requestName(incident.Name), incident.Name, incident)
+			Expect(env.Client.Delete(ctx, incident)).To(Succeed())
+			Eventually(func() bool {
+				return apierrors.IsNotFound(env.Client.Get(ctx, client.ObjectKeyFromObject(incident),
+					&v1alpha1.Incident{}))
+			}).Should(BeTrue())
+
+			again := createIncident(ctx, incident.Name)
+
+			_, err := newClient().Create(ctx, again, requestName(again.Name), nodeSelector(again.Name), "REBOOT", nil)
+			Expect(kubeclient.IsCollision(err)).To(BeTrue())
+			Expect(err).To(MatchError(kubeclient.ErrOwnerMismatch))
+			Expect(err).NotTo(MatchError(kubeclient.ErrOtherOwner))
+
+			_, err = newClient().Get(ctx, again, requestName(again.Name))
+			Expect(err).To(MatchError(kubeclient.ErrOwnerMismatch))
+			Expect(err).NotTo(MatchError(kubeclient.ErrOtherOwner))
+		})
 
 	// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestHandleEvent/Failed RESTART_VM action
 	It("returns another error of the create as an error that is not a collision", func(ctx SpecContext) {

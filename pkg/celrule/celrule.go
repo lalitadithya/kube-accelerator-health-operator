@@ -84,15 +84,13 @@ func NewIncidentRule(expression string) (*IncidentRule, error) {
 	}, nil
 }
 
-// Evaluate evaluates the rule against entry, one failure of an Incident, with no time of the failure.
+// Evaluate evaluates the rule against entry, one failure of an Incident.
 // NVSentinel: commons/pkg/celrule/celrule.go: HealthEventRule.Evaluate
 func (ir *IncidentRule) Evaluate(entry *v1alpha1.IncidentEntry) (bool, error) {
 	obj, err := RoundTrip(entry)
 	if err != nil {
 		return false, &EvaluationError{err: fmt.Errorf("error roundtripping incident: %w", err)}
 	}
-
-	delete(obj, "lastTransitionTime")
 
 	return evaluate(ir.program, map[string]any{
 		IncidentVar: obj,

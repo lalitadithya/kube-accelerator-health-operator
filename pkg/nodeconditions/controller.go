@@ -50,9 +50,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Named(Name).
 		For(&v1alpha1.Incident{}).
 		Watches(&corev1.Node{}, handler.Funcs{
-			CreateFunc: stage.QueueNewNode,
-			UpdateFunc: queueChangedNode,
-			DeleteFunc: queueDeletedNode,
+			CreateFunc: stage.QueueNewNode(r.client),
+			UpdateFunc: r.queueChangedNode,
+			DeleteFunc: r.queueDeletedNode,
 		}).
 		Complete(stage.Traced[v1alpha1.Incident](Name, mgr.GetCache(), r))
 }
@@ -117,28 +117,28 @@ func (r *Reconciler) persistFinalizer(ctx context.Context, incident *v1alpha1.In
 		return fmt.Errorf("failed to %s Incident %s: %w", action, incident.Name, err)
 	}
 
-	klog.FromContext(ctx).V(2).Info(done, "node", incident.Name)
+	klog.FromContext(ctx).V(2).Info(done, "node", v1alpha1.NodeName(&incident.Spec))
 
 	return nil
 }
 
-// queueChangedNode queues the Incident of a Node whose conditions of the types of the controller change.
+// queueChangedNode queues the Incidents of a Node whose conditions of the types of the controller change.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: nodeChangeQueuesPass
-func queueChangedNode(
-	_ context.Context, e event.UpdateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request],
+func (r *Reconciler) queueChangedNode(
+	ctx context.Context, e event.UpdateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request],
 ) {
 	oldNode, oldOK := e.ObjectOld.(*corev1.Node)
 	newNode, newOK := e.ObjectNew.(*corev1.Node)
 
 	if !oldOK || !newOK ||
 		!sameConditions(ownConditions(oldNode.Status.Conditions), ownConditions(newNode.Status.Conditions)) {
-		q.Add(stage.IncidentRequest(e.ObjectNew.GetName()))
+		stage.QueueIncidents(ctx, r.client, e.ObjectNew.GetName(), q)
 	}
 }
 
-// queueDeletedNode queues the Incident of a deleted Node: a deleted Incident with no Node needs no finalizer.
-func queueDeletedNode(
-	_ context.Context, e event.DeleteEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request],
+// queueDeletedNode queues the Incidents of a deleted Node: a deleted Incident with no Node needs no finalizer.
+func (r *Reconciler) queueDeletedNode(
+	ctx context.Context, e event.DeleteEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request],
 ) {
-	q.Add(stage.IncidentRequest(e.Object.GetName()))
+	stage.QueueIncidents(ctx, r.client, e.Object.GetName(), q)
 }

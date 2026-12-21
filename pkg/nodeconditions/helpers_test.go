@@ -2,6 +2,7 @@ package nodeconditions
 
 import (
 	"context"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
+	"k8s.io/client-go/util/workqueue"
 	testingclock "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -21,7 +23,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // The reasons and the actions of the failures of the specs.
@@ -41,6 +42,12 @@ const (
 // kubeletManager is the field manager of the writes of the kubelet in the specs.
 const kubeletManager = "kubelet"
 
+// agent is the reporter of the impacts of the specs.
+const agent = "health-check"
+
+// goneNodeUID is the UID in the nodeMeta of an Incident whose Node the spec does not create.
+const goneNodeUID types.UID = "uid-of-a-gone-node"
+
 // start is the time of the fake clocks of the specs, in whole seconds as the API server keeps the condition times.
 var start = time.Date(2026, time.December, 17, 10, 0, 0, 0, time.UTC)
 
@@ -54,38 +61,56 @@ func uniqueName(prefix string) string {
 	return prefix + "-" + utilrand.String(6)
 }
 
-// nodeImpact is the impact of a failure of the node named node, with a reboot as recovery.
-func nodeImpact(node string, reasons ...string) v1alpha1.Impact {
+// nodeImpact is an open impact of a failure of a node with the reason, and a reboot as recovery.
+func nodeImpact(reason string) v1alpha1.Impact {
 	return v1alpha1.Impact{
-		Selector:       v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node},
 		RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: reboot}},
-		Reasons:        reasons,
+		Reason:         reason,
+		Agent:          agent,
 	}
 }
 
-// gpuImpact is the impact of a failure of the GPU gpu, with a reset of the GPU as recovery.
-func gpuImpact(gpu string, reasons ...string) v1alpha1.Impact {
+// gpuImpact is an open impact of a failure of the GPU gpu with the reason, and a reset of the GPU as recovery.
+func gpuImpact(gpu, reason string) v1alpha1.Impact {
 	return v1alpha1.Impact{
-		Selector:       v1alpha1.EntitySelector{Kind: "GPU", Match: gpu},
+		Entity:         &v1alpha1.EntitySelector{Kind: "GPU", Match: gpu},
 		RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeDevice, Action: reset}},
-		Reasons:        reasons,
+		Reason:         reason,
+		Agent:          agent,
 	}
 }
 
-// openEntry is an open failure of the given type with the impacts, as the incident service records it.
-func openEntry(incidentType v1alpha1.IncidentType, impacts ...v1alpha1.Impact) v1alpha1.IncidentEntry {
-	return v1alpha1.IncidentEntry{Type: incidentType, Status: metav1.ConditionTrue, Message: "e2e reported a failure",
-		Impact: impacts}
+// nodeEntry is a failure of the given type of the node named node with the impacts, as the incident service records it.
+func nodeEntry(incidentType v1alpha1.IncidentType, node string, impacts ...v1alpha1.Impact) v1alpha1.IncidentEntry {
+	return v1alpha1.IncidentEntry{Type: incidentType,
+		Selector: &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node}, Impact: impacts}
 }
 
-// resolvedEntry is a failure of the given type after the incident service resolved it.
-func resolvedEntry(incidentType v1alpha1.IncidentType) v1alpha1.IncidentEntry {
-	return v1alpha1.IncidentEntry{Type: incidentType, Status: metav1.ConditionFalse, Message: "Resolved"}
+// deviceEntry is a failure of the given device type with the impacts, as the incident service records it.
+func deviceEntry(incidentType v1alpha1.IncidentType, impacts ...v1alpha1.Impact) v1alpha1.IncidentEntry {
+	return v1alpha1.IncidentEntry{Type: incidentType, Impact: impacts}
+}
+
+// resolvedImpact returns impact after the incident service records the end of its fault.
+func resolvedImpact(impact v1alpha1.Impact) v1alpha1.Impact {
+	impact.Resolved = true
+
+	return impact
+}
+
+// resolved returns entry with each impact resolved, as the incident service records the end of each fault.
+func resolved(entry v1alpha1.IncidentEntry) v1alpha1.IncidentEntry {
+	entry.Impact = slices.Clone(entry.Impact)
+	for i := range entry.Impact {
+		entry.Impact[i] = resolvedImpact(entry.Impact[i])
+	}
+
+	return entry
 }
 
 // nodeFailure is an open failure of the node named node: the GPU fell off the bus, and the recovery is a reboot.
 func nodeFailure(node string) v1alpha1.IncidentEntry {
-	return openEntry(v1alpha1.IncidentTypeNodeFailed, nodeImpact(node, fellOffBus))
+	return nodeEntry(v1alpha1.IncidentTypeNodeFailed, node, nodeImpact(fellOffBus))
 }
 
 // createNode creates the Node named name with the condition Ready of its kubelet, and deletes it after the spec.
@@ -146,14 +171,15 @@ func typesOf(ctx context.Context, name string) []corev1.NodeConditionType {
 	return conditionTypes
 }
 
-// createIncident creates the Incident of the node named name with nodeUID and entries, and deletes it after the spec.
+// createIncident creates the Incident of the Node named name with nodeUID and entries, and deletes it after the spec.
 func createIncident(ctx context.Context, name string, nodeUID types.UID,
 	entries ...v1alpha1.IncidentEntry) *v1alpha1.Incident {
 	GinkgoHelper()
 
 	incident := &v1alpha1.Incident{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1alpha1.IncidentSpec{Incidents: entries, NodeUID: nodeUID},
+		Spec: v1alpha1.IncidentSpec{Incidents: entries,
+			NodeMeta: &v1alpha1.NodeMeta{Name: name, UID: nodeUID}},
 	}
 	Expect(env.Client.Create(ctx, incident)).To(Succeed())
 	DeferCleanup(func(ctx SpecContext) {
@@ -179,6 +205,15 @@ func setFailures(ctx context.Context, name string, entries ...v1alpha1.IncidentE
 
 	incident := getIncident(ctx, name)
 	incident.Spec.Incidents = entries
+	Expect(env.Client.Update(ctx, incident)).To(Succeed())
+}
+
+// pause sets responsePaused of the Incident named name, as a user does to stop the response of the pipeline.
+func pause(ctx context.Context, name string) {
+	GinkgoHelper()
+
+	incident := getIncident(ctx, name)
+	incident.Spec.ResponsePaused = true
 	Expect(env.Client.Update(ctx, incident)).To(Succeed())
 }
 
@@ -247,13 +282,21 @@ func versionOf(ctx context.Context, g Gomega, reader client.Reader, name string,
 	return string(obj.GetUID()) + "/" + obj.GetResourceVersion()
 }
 
+// requestQueue is the work queue of the controller.
+type requestQueue = workqueue.TypedRateLimitingInterface[reconcile.Request]
+
+// requestOf returns the reconcile request of the Incident named name.
+func requestOf(name string) reconcile.Request {
+	return reconcile.Request{NamespacedName: types.NamespacedName{Name: name}}
+}
+
 // pass runs one pass of r for the Incident named name, after the cache of the suite has the objects of the API server.
 func pass(ctx context.Context, r *Reconciler, name string) {
 	GinkgoHelper()
 
 	synced(ctx, informers, name)
 
-	result, err := r.Reconcile(ctx, stage.IncidentRequest(name))
+	result, err := r.Reconcile(ctx, requestOf(name))
 	Expect(err).NotTo(HaveOccurred())
 	Expect(result).To(Equal(reconcile.Result{}))
 }
@@ -264,7 +307,7 @@ func removal(ctx context.Context, r *Reconciler, name string) {
 
 	synced(ctx, informers, name)
 
-	result, err := r.Reconcile(ctx, stage.IncidentRequest(name))
+	result, err := r.Reconcile(ctx, requestOf(name))
 	Expect(err).NotTo(HaveOccurred())
 	Expect(result).To(Equal(reconcile.Result{RequeueAfter: removalCheckDelay}),
 		"no change of the cache shows the change of the field managers of the Node")

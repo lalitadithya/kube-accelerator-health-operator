@@ -8,8 +8,11 @@ import (
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apiserver/pkg/authentication/user"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
@@ -17,7 +20,6 @@ import (
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // The spec of the stage with --incidents-from-apiserver, with the MongoDB of MONGODB_URI or of a container.
@@ -45,12 +47,15 @@ var _ = Describe("The quarantine stage with the Incidents of the apiserver", fun
 			apiserverClient, err := client.New(config, client.Options{Scheme: scheme})
 			Expect(err).NotTo(HaveOccurred())
 
+			incidentService, err := client.New(loopbackIdentity(config), client.Options{Scheme: scheme})
+			Expect(err).NotTo(HaveOccurred())
+
 			name := uniqueName("apiserver")
 			createPolicies(ctx, pipelinePolicy(uniqueName("gpu"), cordonRule("cordon", checkMatch("GpuXidError"))))
 			createNode(ctx, name)
-			Expect(apiserverClient.Create(ctx, &v1alpha1.Incident{
+			Expect(incidentService.Create(ctx, &v1alpha1.Incident{
 				ObjectMeta: metav1.ObjectMeta{Name: name},
-				Spec: v1alpha1.IncidentSpec{Incidents: []v1alpha1.IncidentEntry{
+				Spec: v1alpha1.IncidentSpec{NodeMeta: nodeMetaOf(ctx, name), Incidents: []v1alpha1.IncidentEntry{
 					checkFailure("GpuXidError", "gpu-0", true)}},
 			})).To(Succeed())
 
@@ -95,7 +100,7 @@ var _ = Describe("The quarantine stage with the Incidents of the apiserver", fun
 			Eventually(func(g Gomega) {
 				syncCache(ctx, nodeInformers)
 
-				_, err := reconciler.Reconcile(ctx, stage.IncidentRequest(name))
+				_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: name}})
 				g.Expect(err).NotTo(HaveOccurred())
 				g.Expect(apiserverClient.Get(ctx, client.ObjectKey{Name: name}, incident)).To(Succeed())
 				g.Expect(meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionQuarantined)).To(And(
@@ -104,10 +109,19 @@ var _ = Describe("The quarantine stage with the Incidents of the apiserver", fun
 
 			Expect(incident.Status.Quarantine).To(Equal(&v1alpha1.QuarantineStatus{
 				Plan: &v1alpha1.QuarantinePlan{Operation: v1alpha1.QuarantineOperationQuarantine,
-					Cordon: &v1alpha1.Cordon{}},
+					Type: v1alpha1.IncidentTypeDeviceFailed, Cordon: &v1alpha1.Cordon{}},
 				ObservedGeneration: incident.Generation}))
 			Expect(incident.ManagedFields).To(ContainElement(And(HaveField("Manager", Name),
 				HaveField("Subresource", "status"))))
 			Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
 		})
 })
+
+// loopbackIdentity returns a copy of config that acts as the loopback user of the apiserver, which writes Incidents.
+func loopbackIdentity(config *rest.Config) *rest.Config {
+	loopback := rest.CopyConfig(config)
+	loopback.Impersonate = rest.ImpersonationConfig{UserName: user.APIServerUser,
+		Groups: []string{user.SystemPrivilegedGroup}}
+
+	return loopback
+}

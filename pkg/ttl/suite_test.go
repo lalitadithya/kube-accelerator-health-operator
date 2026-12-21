@@ -51,6 +51,7 @@ var _ = BeforeSuite(func() {
 	var ctx context.Context
 
 	ctx, stopInformers = context.WithCancel(context.Background())
+	Expect(healthcache.Setup(ctx, informers, nil)).To(Succeed())
 
 	go func() {
 		defer GinkgoRecover()

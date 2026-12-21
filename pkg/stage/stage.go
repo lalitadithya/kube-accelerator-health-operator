@@ -6,22 +6,48 @@ import (
 
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
+	"k8s.io/klog/v2"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 )
 
-// IncidentRequest returns the reconcile request of the Incident of a node, which has the name of the node.
-func IncidentRequest(node string) reconcile.Request {
-	return reconcile.Request{NamespacedName: types.NamespacedName{Name: node}}
+// IncidentRequests returns the reconcile requests of the Incidents of a node, from the index of their nodeMeta.
+func IncidentRequests(ctx context.Context, reader client.Reader, node string) []reconcile.Request {
+	list := &v1alpha1.IncidentList{}
+	if err := reader.List(ctx, list, client.MatchingFields{cache.IncidentNodeField: node}); err != nil {
+		klog.FromContext(ctx).Error(err, "Failed to list the Incidents of a node", "node", node)
+
+		return nil
+	}
+
+	requests := make([]reconcile.Request, 0, len(list.Items))
+	for _, incident := range list.Items {
+		requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Name: incident.Name}})
+	}
+
+	return requests
 }
 
-// QueueNewNode queues the Incident of a Node that the watch adds after the start, because the Incident can wait for it.
+// QueueIncidents adds to q the reconcile request of each Incident of the node.
+func QueueIncidents(ctx context.Context, reader client.Reader, node string,
+	q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+	for _, request := range IncidentRequests(ctx, reader, node) {
+		q.Add(request)
+	}
+}
+
+// QueueNewNode returns the create handler that queues the Incidents of a Node that the watch adds after the start.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.setupNodeTriggers
-func QueueNewNode(_ context.Context, e event.CreateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
-	if !e.IsInInitialList {
-		q.Add(IncidentRequest(e.Object.GetName()))
+func QueueNewNode(reader client.Reader) func(context.Context, event.CreateEvent,
+	workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+	return func(ctx context.Context, e event.CreateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+		if !e.IsInInitialList {
+			QueueIncidents(ctx, reader, e.Object.GetName(), q)
+		}
 	}
 }
 

@@ -3,7 +3,6 @@ package ruleset
 import (
 	g "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/celrule"
@@ -169,14 +168,13 @@ var _ = g.Describe("First", func() {
 	)
 
 	g.It("matches one of several failures, and gives the place of the first failure that the winner matches", func() {
-		other := &v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeDeviceFailed, Status: metav1.ConditionTrue}
 		evaluator := compileRuleSets([]testRuleSet{
 			ruleSetAll("node-failed", 10, incidentMatches),
-			ruleSetAll("any-failure", 1, "incident.status == 'True'"),
+			ruleSetAll("any-failure", 1, "incident.impact.exists(i, !i.resolved)"),
 		})
 
 		winner, index, matched, err := evaluator.First([]Input{
-			{Entry: other, Node: testNode()}, {Entry: testEntry(), Node: testNode()},
+			{Entry: gpuEntry(), Node: testNode()}, {Entry: testEntry(), Node: testNode()},
 		}, nil)
 
 		Expect(err).NotTo(HaveOccurred())
@@ -186,14 +184,12 @@ var _ = g.Describe("First", func() {
 	})
 
 	g.It("goes on after a rule set fails for one failure, and matches it for another failure", func() {
-		other := &v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeDeviceFailed, Status: metav1.ConditionTrue,
-			Impact: []v1alpha1.Impact{{Selector: v1alpha1.EntitySelector{Kind: "GPU", Match: "GPU-0"}}}}
 		evaluator := compileRuleSets([]testRuleSet{
-			ruleSetAll("first-impact", 0, `incident.impact[0].selector.kind == "GPU"`),
+			ruleSetAll("first-impact", 0, `incident.impact[0].entity.kind == "GPU"`),
 		})
 
 		winner, index, matched, err := evaluator.First([]Input{
-			{Entry: testEntry(), Node: testNode()}, {Entry: other, Node: testNode()},
+			{Entry: testEntry(), Node: testNode()}, {Entry: gpuEntry(), Node: testNode()},
 		}, nil)
 
 		Expect(matched).To(BeTrue())
@@ -263,8 +259,8 @@ var _ = g.Describe("Names and Entries", func() {
 // One incident can make a rule set match only when one incident can make the rules of the rule set match together.
 var _ = g.Describe("Reading", func() {
 	const (
-		reasonA = "incident.impact.exists(i, 'A' in i.reasons)"
-		reasonB = "incident.impact.exists(i, 'B' in i.reasons)"
+		reasonA = "incident.impact.exists(i, i.reason == 'A')"
+		reasonB = "incident.impact.exists(i, i.reason == 'B')"
 		count   = "incident.type == 'DeviceFailed' && size(incident.impact) >= 2"
 	)
 

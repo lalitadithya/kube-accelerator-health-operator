@@ -295,21 +295,21 @@ spec:
                                   the drain until DeleteAfterTimeout deletes the pods
                                   that are left.
                                 type: string
-                                x-kubernetes-validations:
-                                - message: must be at least 1m
-                                  rule: duration(self) >= duration('1m')
                             required:
                             - mode
                             type: object
-                            x-kubernetes-validations:
-                            - message: set timeout with the mode DeleteAfterTimeout,
-                                and only with it
-                              rule: 'self.mode == ''DeleteAfterTimeout'' ? has(self.timeout)
-                                : !has(self.timeout)'
                           maxItems: 32
                           minItems: 1
                           type: array
                           x-kubernetes-list-type: atomic
+                          x-kubernetes-validations:
+                          - message: set timeout with the mode DeleteAfterTimeout,
+                              and only with it
+                            rule: 'self.all(p, p.mode == ''DeleteAfterTimeout'' ?
+                              has(p.timeout) : !has(p.timeout))'
+                          - message: a timeout must be at least 1m
+                            rule: self.all(p, !has(p.timeout) || duration(p.timeout)
+                              >= duration('1m'))
                       required:
                       - enabled
                       type: object

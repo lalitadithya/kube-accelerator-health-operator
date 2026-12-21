@@ -156,6 +156,11 @@ func (in Match) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in NodeMeta) OpenAPIModelName() string {
+	return "io.x-k8s.node.accelerator-health.v1alpha1.NodeMeta"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in PipelinePolicy) OpenAPIModelName() string {
 	return "io.x-k8s.node.accelerator-health.v1alpha1.PipelinePolicy"
 }
@@ -173,11 +178,6 @@ func (in PipelinePolicySpec) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in PipelineRule) OpenAPIModelName() string {
 	return "io.x-k8s.node.accelerator-health.v1alpha1.PipelineRule"
-}
-
-// OpenAPIModelName returns the OpenAPI model name for this type.
-func (in PlannedEntity) OpenAPIModelName() string {
-	return "io.x-k8s.node.accelerator-health.v1alpha1.PlannedEntity"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
@@ -258,6 +258,11 @@ func (in RemediationSection) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in RemediationStatus) OpenAPIModelName() string {
 	return "io.x-k8s.node.accelerator-health.v1alpha1.RemediationStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in RemediationTarget) OpenAPIModelName() string {
+	return "io.x-k8s.node.accelerator-health.v1alpha1.RemediationTarget"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.

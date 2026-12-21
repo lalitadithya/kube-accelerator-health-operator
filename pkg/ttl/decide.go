@@ -22,14 +22,14 @@ type rule string
 const (
 	// noRule is the decision to delete nothing.
 	noRule rule = ""
-	// nodeGone is rule 1: the Node with the name of the Incident does not exist.
+	// nodeGone is rule 1: the Node of the nodeMeta of the Incident does not exist.
 	nodeGone rule = "the Node does not exist"
-	// nodeReplaced is rule 2: a new Node with the same name replaced the Node of the Incident.
+	// nodeReplaced is rule 2: the Node of the nodeMeta has another UID: a new Node with the same name replaced it.
 	nodeReplaced rule = "the Node has another UID: a new Node with the same name replaced it"
 	// released is rule 3: the failures are resolved, and the quarantine stage lifted its quarantine.
 	released rule = "the failures are resolved, and the quarantine stage lifted its quarantine"
-	// expired is rule 4: the Incident is older than the TTL.
-	expired rule = "the Incident is older than the TTL"
+	// expired is rule 4: the Incident has no activity for the TTL, and its response is not paused.
+	expired rule = "the Incident has no activity for the TTL"
 )
 
 // rules are the rules of the package, in the order of the decision.
@@ -40,7 +40,7 @@ type decision struct {
 	// rule is the rule that deletes the Incident, or noRule.
 	rule rule
 
-	// expiry is the time of rule 4: the creation of the Incident plus the TTL.
+	// expiry is the time of rule 4: the last activity of the Incident plus the TTL.
 	expiry time.Time
 
 	// nodeUID is the UID of the Node, or "" when the Node does not exist.
@@ -51,16 +51,17 @@ type decision struct {
 // Kubernetes: pkg/controller/podgc/gc_controller.go: PodGCController.gcOrphaned
 // Kubernetes: pkg/controller/podgc/gc_controller.go: PodGCController.discoverDeletedNodes
 func (r *Reconciler) decide(ctx context.Context, incident *v1alpha1.Incident) (decision, error) {
-	d := decision{expiry: incident.CreationTimestamp.Add(r.ttl)}
+	d := decision{expiry: lastActivity(incident).Add(r.ttl)}
 	now := r.clock.Now()
+	name := v1alpha1.NodeName(&incident.Spec)
 
 	var err error
-	if d.nodeUID, err = nodeUID(ctx, r.client, incident.Name, &corev1.Node{}); err != nil {
+	if d.nodeUID, err = nodeUID(ctx, r.client, name, &corev1.Node{}); err != nil {
 		return d, err
 	}
 
 	if candidate := d.firstMatch(incident, now); candidate == nodeGone || candidate == nodeReplaced {
-		if d.nodeUID, err = nodeUID(ctx, r.live, incident.Name, nodeMetadata()); err != nil {
+		if d.nodeUID, err = nodeUID(ctx, r.live, name, nodeMetadata()); err != nil {
 			return d, err
 		}
 	}
@@ -87,16 +88,29 @@ func (d decision) matches(candidate rule, incident *v1alpha1.Incident, now time.
 	case nodeGone:
 		return d.nodeUID == ""
 	case nodeReplaced:
-		return d.nodeUID != "" && incident.Spec.NodeUID != "" && incident.Spec.NodeUID != d.nodeUID
+		return d.nodeUID != "" && incident.Spec.NodeMeta != nil && incident.Spec.NodeMeta.UID != d.nodeUID
 	case released:
 		return v1alpha1.IncidentResolved(&incident.Spec) &&
 			stage.Reports(incident, v1alpha1.ConditionQuarantined, v1alpha1.ReasonUnquarantined)
 	case expired:
-		return !now.Before(d.expiry)
+		return !incident.Spec.ResponsePaused && !now.Before(d.expiry)
 	case noRule:
 	}
 
 	return false
+}
+
+// lastActivity returns the newest lastTransitionTime of the conditions of the stages, or else the creation time.
+func lastActivity(incident *v1alpha1.Incident) time.Time {
+	last := incident.CreationTimestamp.Time
+
+	for _, condition := range incident.Status.Conditions {
+		if condition.LastTransitionTime.After(last) {
+			last = condition.LastTransitionTime.Time
+		}
+	}
+
+	return last
 }
 
 // nodeUID reads the Node with reader into node, and returns the UID of the Node, or "" when the Node does not exist.

@@ -115,6 +115,8 @@ controllerManager:
     concurrentReconciles: 1
     # The longest wait for a failure to resolve after the success of its RemediationRequest (--remediation-cool-down).
     coolDown: 10m
+    # The order of the recovery actions in the merged ladder of an entity (--remediation-action-priority). The actions that are not in the list come after it, in alphabetical order.
+    actionPriority: []
   # The lifecycle controller. It runs the tests of the ValidationRequests in the namespace of the release.
   lifecycle:
     # The QPS of the client of the controller (--lifecycle-qps).
@@ -129,7 +131,7 @@ controllerManager:
     burst: 400
     # The number of passes that the controller runs at the same time (--ttl-concurrent-reconciles).
     concurrentReconciles: 1
-    # The age at which the controller deletes an Incident, whatever its status says (--incident-ttl). The minimum is 1m.
+    # The time with no activity after which the controller deletes an Incident, unless spec.responsePaused is true (--incident-ttl). The minimum is 1m.
     incidentTTL: 336h
   # The node condition controller.
   nodeConditions:

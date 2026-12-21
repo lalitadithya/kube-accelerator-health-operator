@@ -186,8 +186,7 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 			expectFullQuarantine(ctx, name)
 			held := getNode(ctx, name)
 
-			again := failure
-			again.Message = "GpuXidError on gpu-0, reported again"
+			again := reportedAgain(failure)
 			setFailures(ctx, name, again)
 			s.settle(ctx, name)
 			Expect(getNode(ctx, name).ResourceVersion).To(Equal(held.ResourceVersion))
@@ -202,7 +201,7 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 			Expect(released.Labels).NotTo(HaveKey(faultLabelKey))
 			expectReleased(ctx, name)
 
-			setFailures(ctx, name, failure)
+			setFailures(ctx, name, again)
 			s.settle(ctx, name)
 			expectQuarantined(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
 			expectFullQuarantine(ctx, name)
@@ -235,7 +234,7 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_LateCallbackAfterAJoin_StillCancelsTheSession/a fault on another GPU
-	It("cordons the node again, and adds the taint of a failure that joins in the same "+
+	It("cordons the node again, and moves to the taint of a failure of a higher type that joins in the same "+
 		"pass", func(ctx context.Context) {
 		name := uniqueName("repair-join")
 		nicTaint := corev1.Taint{Key: "nvidia.com/nic-fault", Value: "true", Effect: corev1.TaintEffectNoSchedule}
@@ -253,8 +252,9 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 
 		node := getNode(ctx, name)
 		Expect(node.Spec.Unschedulable).To(BeTrue())
-		Expect(taintsOf(node)).To(ConsistOf(xidTaint, nicTaint))
-		expectQuarantined(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+		Expect(taintsOf(node)).To(ConsistOf(nicTaint), "the escalation lifts the taint that only the old plan has")
+		incident := expectQuarantined(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+		Expect(incident.Status.Quarantine.Plan).To(HaveField("Type", v1alpha1.IncidentTypeDeviceFailed))
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_crash_test.go: TestNodeStoreLoop_CrashAfterCancelRecord_CleansWithoutASecondRecord

@@ -37,7 +37,7 @@ type Input struct {
 	// AnyNode makes each Node rule match when Node is nil.
 	AnyNode bool
 
-	// TypeOnly makes each Incident rule read only the type and the status of Entry, and match when it needs more.
+	// TypeOnly makes each Incident rule read only the type of Entry and a set selector, and match when it needs more.
 	TypeOnly bool
 }
 

@@ -48,9 +48,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Named(Name).
 		For(&v1alpha1.Incident{}).
 		Watches(&corev1.Node{}, handler.Funcs{
-			CreateFunc: stage.QueueNewNode,
-			UpdateFunc: queueReplacedNode,
-			DeleteFunc: queueDeletedNode,
+			CreateFunc: stage.QueueNewNode(r.client),
+			UpdateFunc: r.queueReplacedNode,
+			DeleteFunc: r.queueDeletedNode,
 		}).
 		Complete(stage.Traced[v1alpha1.Incident](Name, mgr.GetCache(), r))
 }
@@ -87,26 +87,26 @@ func (r *Reconciler) checkPreconditions(ctx context.Context, incident *v1alpha1.
 		return true
 	}
 
-	klog.FromContext(ctx).V(2).Info("Skipped the pass: a prerequisite is not met", "node", incident.Name,
-		"why", "the Incident is deleted")
+	klog.FromContext(ctx).V(2).Info("Skipped the pass: a prerequisite is not met", "node",
+		v1alpha1.NodeName(&incident.Spec), "why", "the Incident is deleted")
 
 	return false
 }
 
-// queueReplacedNode queues the Incident of a Node that someone created again with the same name: rule 2 can match.
+// queueReplacedNode queues the Incidents of a Node that someone created again with the same name: rule 2 can match.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: nodeChangeQueuesPass
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.nodeTriggers
-func queueReplacedNode(
-	_ context.Context, e event.UpdateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request],
+func (r *Reconciler) queueReplacedNode(
+	ctx context.Context, e event.UpdateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request],
 ) {
 	if e.ObjectOld.GetUID() != e.ObjectNew.GetUID() {
-		q.Add(stage.IncidentRequest(e.ObjectNew.GetName()))
+		stage.QueueIncidents(ctx, r.client, e.ObjectNew.GetName(), q)
 	}
 }
 
-// queueDeletedNode queues the Incident of a deleted Node: rule 1 can match.
-func queueDeletedNode(
-	_ context.Context, e event.DeleteEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request],
+// queueDeletedNode queues the Incidents of a deleted Node: rule 1 can match.
+func (r *Reconciler) queueDeletedNode(
+	ctx context.Context, e event.DeleteEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request],
 ) {
-	q.Add(stage.IncidentRequest(e.Object.GetName()))
+	stage.QueueIncidents(ctx, r.client, e.Object.GetName(), q)
 }

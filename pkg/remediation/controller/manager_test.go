@@ -18,7 +18,7 @@ var _ = Describe("The remediation controller", func() {
 
 			startManager(ctx, policies)
 
-			request := RemediationRequestName(name, nodeSelector(name), 0, reboot)
+			request := RequestName(name, nodeSelector(name), reboot)
 			Eventually(ctx, func(g Gomega) {
 				g.Expect(remediationRequest(ctx, request)).NotTo(BeNil())
 				g.Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress,

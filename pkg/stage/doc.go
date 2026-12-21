@@ -9,12 +9,14 @@
 //  4. execute: apply the decision as it is, with no new checks.
 //  5. persistCondition: write the condition when it changed or has an older generation.
 //
-// Only the persist steps write. A pass takes one action at most, and no step waits.
+// Only the persist steps write. A pass takes one action at most.
 //
-// A stage reads the other stages only through their conditions and the spec of the Incident, never their sections. The
-// conditions are the only state of the stages, and the sections hold their data. A stage starts when the condition of
-// the stage before it has the generation of the Incident. Reports also checks its reason.
+// A stage reads the other stages only through their conditions and the spec, never their sections. A stage starts
+// when the condition of the stage before it has the generation of the Incident. Reports also checks its reason.
 //
-// Record writes the section and the condition of a stage in one server-side apply with no resourceVersion. A condition
-// keeps its own generation, such as the generation of a stored plan.
+// SelectedEntry gives the entry of a plan, and TypeRank orders the types of two plans. A watch finds the Incidents of
+// a node through the nodeMeta index.
+//
+// Record writes the section and the condition of a stage in one server-side apply. A condition keeps its own
+// generation, such as that of a stored plan.
 package stage

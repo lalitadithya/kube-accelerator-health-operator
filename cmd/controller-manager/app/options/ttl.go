@@ -31,7 +31,7 @@ func newTTLControllerOptions() *TTLControllerOptions {
 func (o *TTLControllerOptions) AddFlags(fs *pflag.FlagSet) {
 	addControllerFlags(fs, TTL, &o.Client, &o.ConcurrentReconciles)
 	fs.DurationVar(&o.IncidentTTL, "incident-ttl", o.IncidentTTL,
-		"Set the age at which the TTL controller deletes an Incident.")
+		"Set the time with no activity after which the TTL controller deletes an Incident that is not paused.")
 }
 
 // ApplyTo fills cfg with the options.

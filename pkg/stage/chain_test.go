@@ -2,6 +2,7 @@ package stage
 
 import (
 	"context"
+	"slices"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -22,28 +23,61 @@ func withCondition(generation, observedGeneration int64) *v1alpha1.Incident {
 	}
 }
 
-// gpuEntry returns an entry of the type with an impact on each GPU of gpus, whose recovery is a reset of the GPU.
-func gpuEntry(entryType v1alpha1.IncidentType, status metav1.ConditionStatus, gpus ...string) v1alpha1.IncidentEntry {
-	reset := v1alpha1.RecoveryStep{Scope: v1alpha1.ScopeDevice, Action: "COMPONENT_RESET"}
+// The reasons and the reporter of the impacts of the specs.
+const (
+	// xidReason is the reason of a fault that a GPU reports with an XID.
+	xidReason = "GpuXidError"
+	// thermalReason is the reason of a fault of a GPU that is too hot.
+	thermalReason = "ThermalLimitReached"
+	// reporter is the agent that owns the impacts of the specs.
+	reporter = "gpu-monitor"
+)
 
-	return withFirstStep(entryType, status, reset, gpus...)
+// gpu returns the selector of the GPU name.
+func gpu(name string) v1alpha1.EntitySelector {
+	return v1alpha1.EntitySelector{Kind: "GPU", Match: name}
 }
 
-// withFirstStep returns an entry with an impact on each GPU of gpus, with a recovery ladder of step when step is set.
-func withFirstStep(entryType v1alpha1.IncidentType, status metav1.ConditionStatus, step v1alpha1.RecoveryStep,
-	gpus ...string) v1alpha1.IncidentEntry {
-	entry := v1alpha1.IncidentEntry{Type: entryType, Status: status}
-	for _, gpu := range gpus {
-		impact := v1alpha1.Impact{Selector: v1alpha1.EntitySelector{Kind: "GPU", Match: gpu}}
-		if step != (v1alpha1.RecoveryStep{}) {
-			impact.RecoveryLadder = []v1alpha1.RecoveryStep{step}
-		}
+// failure returns an entry of the type with impacts; a node or a node-group entry selects node.
+func failure(entryType v1alpha1.IncidentType, node string, impacts ...v1alpha1.Impact) v1alpha1.IncidentEntry {
+	entry := v1alpha1.IncidentEntry{Type: entryType, Impact: impacts}
+	if entryType == v1alpha1.IncidentTypeDeviceFailed || entryType == v1alpha1.IncidentTypeDeviceDegraded {
+		return entry
+	}
 
-		entry.Impact = append(entry.Impact, impact)
+	kind := v1alpha1.EntityKindNode
+	if entryType == v1alpha1.IncidentTypeNodeGroupFailed || entryType == v1alpha1.IncidentTypeNodeGroupDegraded {
+		kind = v1alpha1.EntityKindNodeGroup
+	}
+
+	entry.Selector = &v1alpha1.EntitySelector{Kind: kind, Match: node}
+
+	return entry
+}
+
+// deviceFault returns an open impact of reason on the GPU named name, whose recovery is a reset of the GPU.
+func deviceFault(name, reason string) v1alpha1.Impact {
+	return v1alpha1.Impact{Entity: new(gpu(name)), Reason: reason, Agent: reporter,
+		RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeDevice, Action: "COMPONENT_RESET"}}}
+}
+
+// nodeFault returns an open impact of reason on the entity of its entry, whose recovery starts with step.
+func nodeFault(reason string, step v1alpha1.RecoveryStep) v1alpha1.Impact {
+	return v1alpha1.Impact{Reason: reason, Agent: reporter, RecoveryLadder: []v1alpha1.RecoveryStep{step}}
+}
+
+// resolved returns entry with each of its impacts resolved.
+func resolved(entry v1alpha1.IncidentEntry) v1alpha1.IncidentEntry {
+	entry.Impact = slices.Clone(entry.Impact)
+	for i := range entry.Impact {
+		entry.Impact[i].Resolved = true
 	}
 
 	return entry
 }
+
+// reboot is the first recovery step of a reboot of the node.
+var reboot = v1alpha1.RecoveryStep{Scope: v1alpha1.ScopeNode, Action: "REBOOT"}
 
 var _ = Describe("The generation of the condition of a stage", func() {
 	It("is the generation of the condition, or of the Incident for a condition with none, also with no other change",
@@ -62,7 +96,7 @@ var _ = Describe("The generation of the condition of a stage", func() {
 				HaveField("ObservedGeneration", incident.Generation))
 			Expect(CaughtUp(incident, v1alpha1.ConditionQuarantined)).To(BeTrue())
 
-			incident.Spec.Incidents[0].Message = "XID 79"
+			incident.Spec.Incidents[0].Impact[0].Resolved = true
 			Expect(env.Client.Update(ctx, incident)).To(Succeed())
 
 			incident = getIncident(ctx, incident.Name)
@@ -97,35 +131,51 @@ var _ = Describe("CaughtUp", func() {
 	)
 })
 
-var _ = Describe("IncidentEntryToReconcile", func() {
-	entry := func(entryType v1alpha1.IncidentType, status metav1.ConditionStatus) v1alpha1.IncidentEntry {
-		return v1alpha1.IncidentEntry{Type: entryType, Status: status,
-			Message: string(entryType) + " " + string(status)}
-	}
-	deviceFailed, deviceDegraded := entry(v1alpha1.IncidentTypeDeviceFailed, metav1.ConditionTrue),
-		entry(v1alpha1.IncidentTypeDeviceDegraded, metav1.ConditionTrue)
-	nodeDegraded, nodeResolved := entry(v1alpha1.IncidentTypeNodeDegraded, metav1.ConditionTrue),
-		entry(v1alpha1.IncidentTypeNodeFailed, metav1.ConditionFalse)
-	deviceResolved := entry(v1alpha1.IncidentTypeDeviceFailed, metav1.ConditionFalse)
+var _ = Describe("SelectedEntry", func() {
+	deviceFailed := failure(v1alpha1.IncidentTypeDeviceFailed, "", deviceFault("gpu-0", xidReason))
+	deviceDegraded := failure(v1alpha1.IncidentTypeDeviceDegraded, "", deviceFault("gpu-1", thermalReason))
+	nodeDegraded := failure(v1alpha1.IncidentTypeNodeDegraded, "node-a", nodeFault(thermalReason, reboot))
+	nodeResolved := resolved(failure(v1alpha1.IncidentTypeNodeFailed, "node-a", nodeFault(xidReason, reboot)))
+	groupFailed := failure(v1alpha1.IncidentTypeNodeGroupFailed, "rack-1", nodeFault(xidReason, reboot))
+	ended := nodeFault(xidReason, reboot)
+	ended.Resolved = true
+	partlyResolved := failure(v1alpha1.IncidentTypeNodeFailed, "node-a", ended, nodeFault(thermalReason, reboot))
+	noImpact := failure(v1alpha1.IncidentTypeNodeFailed, "node-a")
 
-	DescribeTable("returns the open entry of the highest scope alone, else each entry of the spec",
-		func(entries, want []v1alpha1.IncidentEntry) {
-			got := make([]v1alpha1.IncidentEntry, 0, len(want))
-			for _, entry := range IncidentEntryToReconcile(&v1alpha1.IncidentSpec{Incidents: entries}) {
-				got = append(got, *entry)
-			}
-
-			Expect(got).To(Equal(want))
+	DescribeTable("returns the first entry with an open impact in the precedence order, else none for a release",
+		func(entries []v1alpha1.IncidentEntry, want *v1alpha1.IncidentEntry) {
+			Expect(SelectedEntry(&v1alpha1.IncidentSpec{Incidents: entries})).To(Equal(want))
 		},
 		Entry("the open entry of the highest scope", []v1alpha1.IncidentEntry{deviceFailed, nodeDegraded},
-			[]v1alpha1.IncidentEntry{nodeDegraded}),
+			&nodeDegraded),
 		Entry("a Failed entry before a Degraded entry of the same scope",
-			[]v1alpha1.IncidentEntry{deviceDegraded, deviceFailed}, []v1alpha1.IncidentEntry{deviceFailed}),
+			[]v1alpha1.IncidentEntry{deviceDegraded, deviceFailed}, &deviceFailed),
 		Entry("an open failure of a device alone, with a resolved failure of the node",
-			[]v1alpha1.IncidentEntry{nodeResolved, deviceFailed}, []v1alpha1.IncidentEntry{deviceFailed}),
-		Entry("no open entry: each entry of the spec", []v1alpha1.IncidentEntry{deviceResolved, nodeResolved},
-			[]v1alpha1.IncidentEntry{deviceResolved, nodeResolved}),
-		Entry("no entry: none", []v1alpha1.IncidentEntry(nil), []v1alpha1.IncidentEntry{}),
+			[]v1alpha1.IncidentEntry{nodeResolved, deviceFailed}, &deviceFailed),
+		Entry("the failure of the node group before each other failure",
+			[]v1alpha1.IncidentEntry{deviceDegraded, deviceFailed, nodeDegraded, groupFailed}, &groupFailed),
+		Entry("an entry with one open impact among resolved impacts, which the plan covers in full",
+			[]v1alpha1.IncidentEntry{deviceFailed, partlyResolved}, &partlyResolved),
+		Entry("not an entry with no impact", []v1alpha1.IncidentEntry{noImpact, deviceDegraded}, &deviceDegraded),
+		Entry("no open entry: none, for a release",
+			[]v1alpha1.IncidentEntry{resolved(deviceFailed), nodeResolved}, (*v1alpha1.IncidentEntry)(nil)),
+		Entry("no entry: none", []v1alpha1.IncidentEntry(nil), (*v1alpha1.IncidentEntry)(nil)),
+	)
+})
+
+var _ = Describe("TypeRank", func() {
+	DescribeTable("orders the types of two plans: a higher rank is an escalation, a lower rank a de-escalation",
+		func(incidentType v1alpha1.IncidentType, want int) {
+			Expect(TypeRank(incidentType)).To(Equal(want))
+		},
+		Entry("NodeGroupFailed", v1alpha1.IncidentTypeNodeGroupFailed, 6),
+		Entry("NodeGroupDegraded", v1alpha1.IncidentTypeNodeGroupDegraded, 5),
+		Entry("NodeFailed", v1alpha1.IncidentTypeNodeFailed, 4),
+		Entry("NodeDegraded", v1alpha1.IncidentTypeNodeDegraded, 3),
+		Entry("DeviceFailed", v1alpha1.IncidentTypeDeviceFailed, 2),
+		Entry("DeviceDegraded", v1alpha1.IncidentTypeDeviceDegraded, 1),
+		Entry("no type: the plan of a release, lower than each type", v1alpha1.IncidentType(""), 0),
+		Entry("a type that the order does not have", v1alpha1.IncidentType("NotAType"), 0),
 	)
 })
 
@@ -156,92 +206,80 @@ var _ = Describe("ConditionChanged", func() {
 })
 
 var _ = Describe("The scope of a drain", func() {
-	gpu := func(name string) v1alpha1.EntitySelector { return v1alpha1.EntitySelector{Kind: "GPU", Match: name} }
+	withLadder := func(impact v1alpha1.Impact, steps ...v1alpha1.RecoveryStep) v1alpha1.Impact {
+		impact.RecoveryLadder = steps
+
+		return impact
+	}
+	ended := deviceFault("gpu-0", xidReason)
+	ended.Resolved = true
 
 	// NVSentinel: commons/pkg/drain/drain_test.go: TestPartialDrainEntity_UsesScopedActions/built-in scoped action
-	DescribeTable("reads only the spec",
-		func(entries []v1alpha1.IncidentEntry, wantDevices []v1alpha1.EntitySelector, wantFull bool) {
-			devices, full, err := DrainScope(entries)
+	DescribeTable("reads only the failure",
+		func(entry v1alpha1.IncidentEntry, want []v1alpha1.EntitySelector) {
+			devices, err := DrainScope(&entry)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(devices).To(Equal(wantDevices))
-			Expect(full).To(Equal(wantFull))
-			Expect(NeedsFullDrain(entries)).To(Equal(wantFull))
+			Expect(devices).To(Equal(want))
 		},
-		Entry("the failed devices of the failures of devices, once each and in order",
-			[]v1alpha1.IncidentEntry{
-				gpuEntry(v1alpha1.IncidentTypeDeviceFailed, metav1.ConditionTrue, "gpu-2", "gpu-0"),
-				gpuEntry(v1alpha1.IncidentTypeDeviceDegraded, metav1.ConditionTrue, "gpu-0"),
-			},
-			[]v1alpha1.EntitySelector{gpu("gpu-0"), gpu("gpu-2")}, false),
+		Entry("the devices of a failure of devices, once each and in order",
+			failure(v1alpha1.IncidentTypeDeviceFailed, "", deviceFault("gpu-2", xidReason),
+				deviceFault("gpu-0", xidReason), deviceFault("gpu-0", thermalReason)),
+			[]v1alpha1.EntitySelector{gpu("gpu-0"), gpu("gpu-2")}),
 		// NVSentinel: commons/pkg/drain/drain_test.go: TestPartialDrainEntity_UsesScopedActions/action that is not scoped drains the full node
 		Entry("the whole node for a failure of the node",
-			[]v1alpha1.IncidentEntry{
-				gpuEntry(v1alpha1.IncidentTypeDeviceFailed, metav1.ConditionTrue, "gpu-0"),
-				gpuEntry(v1alpha1.IncidentTypeNodeFailed, metav1.ConditionTrue, "gpu-1"),
-			},
-			[]v1alpha1.EntitySelector(nil), true),
-		Entry("the whole node for an impact on the node",
-			[]v1alpha1.IncidentEntry{{Type: v1alpha1.IncidentTypeDeviceFailed, Status: metav1.ConditionTrue,
-				Impact: []v1alpha1.Impact{{Selector: v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode,
-					Match: "node-a"}}}}},
-			[]v1alpha1.EntitySelector(nil), true),
-		Entry("the whole node for a resolved failure of the node: its type stays in the spec",
-			[]v1alpha1.IncidentEntry{
-				{Type: v1alpha1.IncidentTypeNodeFailed, Status: metav1.ConditionFalse},
-				{Type: v1alpha1.IncidentTypeDeviceFailed, Status: metav1.ConditionFalse},
-			},
-			[]v1alpha1.EntitySelector(nil), true),
+			failure(v1alpha1.IncidentTypeNodeFailed, "node-a", nodeFault("KernelPanic", reboot)),
+			[]v1alpha1.EntitySelector(nil)),
+		Entry("the whole node for a failure of the node group",
+			failure(v1alpha1.IncidentTypeNodeGroupDegraded, "rack-1", nodeFault(thermalReason, reboot)),
+			[]v1alpha1.EntitySelector(nil)),
+		Entry("the whole node for a failure of the node whose impacts are all resolved",
+			resolved(failure(v1alpha1.IncidentTypeNodeFailed, "node-a", nodeFault(xidReason, reboot))),
+			[]v1alpha1.EntitySelector(nil)),
 		// NVSentinel: fault-remediation/pkg/reconciler/drain_scope_test.go: TestDrainCoversAction/partial drain does not cover an action on the full node
-		Entry("the whole node for a failure of a device whose recovery starts with a reboot of the node",
-			[]v1alpha1.IncidentEntry{withFirstStep(v1alpha1.IncidentTypeDeviceFailed, metav1.ConditionTrue,
-				v1alpha1.RecoveryStep{Scope: v1alpha1.ScopeNode, Action: "REBOOT"}, "gpu-0")},
-			[]v1alpha1.EntitySelector(nil), true),
-		Entry("the whole node for a recovery at the scope of a node group",
-			[]v1alpha1.IncidentEntry{withFirstStep(v1alpha1.IncidentTypeDeviceFailed, metav1.ConditionTrue,
-				v1alpha1.RecoveryStep{Scope: v1alpha1.ScopeNodeGroup, Action: "REPLACE_RACK"}, "gpu-0")},
-			[]v1alpha1.EntitySelector(nil), true),
+		Entry("the whole node for a fault of a device whose recovery starts with a reboot of the node: the API "+
+			"server puts it in the entry of the node",
+			failure(v1alpha1.IncidentTypeNodeFailed, "node-a", nodeFault(xidReason, reboot)),
+			[]v1alpha1.EntitySelector(nil)),
+		Entry("the whole node for a recovery at the scope of a node group: the API server puts it in the entry of the "+
+			"node",
+			failure(v1alpha1.IncidentTypeNodeFailed, "node-a",
+				nodeFault(xidReason, v1alpha1.RecoveryStep{Scope: v1alpha1.ScopeNodeGroup, Action: "REPLACE_RACK"})),
+			[]v1alpha1.EntitySelector(nil)),
 		// NVSentinel: fault-remediation/pkg/reconciler/drain_scope_test.go: TestDrainCoversAction/partial drain covers the action on the same entity
 		Entry("the device for a recovery that starts with a reset of the device",
-			[]v1alpha1.IncidentEntry{gpuEntry(v1alpha1.IncidentTypeDeviceFailed, metav1.ConditionTrue, "gpu-0")},
-			[]v1alpha1.EntitySelector{gpu("gpu-0")}, false),
-		Entry("the whole node for the action NONE at the scope of a node: NONE is an action as any other",
-			[]v1alpha1.IncidentEntry{withFirstStep(v1alpha1.IncidentTypeDeviceFailed, metav1.ConditionTrue,
-				v1alpha1.RecoveryStep{Scope: v1alpha1.ScopeNode, Action: "NONE"}, "gpu-0")},
-			[]v1alpha1.EntitySelector(nil), true),
+			failure(v1alpha1.IncidentTypeDeviceFailed, "", deviceFault("gpu-0", xidReason)),
+			[]v1alpha1.EntitySelector{gpu("gpu-0")}),
+		Entry("the device for a recovery that resets the device first and reboots the node next",
+			failure(v1alpha1.IncidentTypeDeviceFailed, "", withLadder(deviceFault("gpu-0", xidReason),
+				v1alpha1.RecoveryStep{Scope: v1alpha1.ScopeDevice, Action: "COMPONENT_RESET"}, reboot)),
+			[]v1alpha1.EntitySelector{gpu("gpu-0")}),
+		Entry("the whole node for the action NONE at the scope of a node: NONE is an action as any other, and the API "+
+			"server puts it in the entry of the node",
+			failure(v1alpha1.IncidentTypeNodeFailed, "node-a",
+				nodeFault(xidReason, v1alpha1.RecoveryStep{Scope: v1alpha1.ScopeNode, Action: "NONE"})),
+			[]v1alpha1.EntitySelector(nil)),
 		Entry("the device for a recovery ladder with no action",
-			[]v1alpha1.IncidentEntry{withFirstStep(v1alpha1.IncidentTypeDeviceDegraded, metav1.ConditionTrue,
-				v1alpha1.RecoveryStep{}, "gpu-1")},
-			[]v1alpha1.EntitySelector{gpu("gpu-1")}, false),
-		Entry("the device of a resolved failure of a device, which keeps its impact",
-			[]v1alpha1.IncidentEntry{gpuEntry(v1alpha1.IncidentTypeDeviceFailed, metav1.ConditionFalse, "gpu-0")},
-			[]v1alpha1.EntitySelector{gpu("gpu-0")}, false),
-		Entry("no device and no full drain for no failure", []v1alpha1.IncidentEntry(nil),
-			[]v1alpha1.EntitySelector(nil), false),
+			failure(v1alpha1.IncidentTypeDeviceDegraded, "", withLadder(deviceFault("gpu-1", thermalReason))),
+			[]v1alpha1.EntitySelector{gpu("gpu-1")}),
+		Entry("the devices of the resolved and the open impacts of a failure of devices: a plan covers each impact",
+			failure(v1alpha1.IncidentTypeDeviceFailed, "", ended, deviceFault("gpu-1", xidReason)),
+			[]v1alpha1.EntitySelector{gpu("gpu-0"), gpu("gpu-1")}),
 	)
 
 	// NVSentinel: node-drainer/pkg/evaluator/evaluator_integration_test.go: TestDrainScopeFor_VaryingEventShapes_ReturnsEntityAndMatchingScope/no entities at all
-	It("is an error for an open failure of a device that names no device, unless the node needs a full drain", func() {
-		unnamed := v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeDeviceDegraded, Status: metav1.ConditionUnknown}
+	It("is an error for a failure of devices with an impact that names no device, and not for a failure of the node",
+		func() {
+			unnamed := failure(v1alpha1.IncidentTypeDeviceDegraded, "", deviceFault("gpu-0", xidReason),
+				v1alpha1.Impact{Reason: thermalReason, Agent: reporter})
 
-		_, _, err := DrainScope([]v1alpha1.IncidentEntry{
-			gpuEntry(v1alpha1.IncidentTypeDeviceFailed, metav1.ConditionTrue, "gpu-0"), unnamed,
+			_, err := DrainScope(&unnamed)
+			Expect(err).To(MatchError(ContainSubstring("the failure DeviceDegraded has an impact with no device")))
+
+			node := failure(v1alpha1.IncidentTypeNodeDegraded, "node-a", v1alpha1.Impact{Reason: thermalReason,
+				Agent: reporter})
+
+			devices, err := DrainScope(&node)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(devices).To(BeNil())
 		})
-		Expect(err).To(MatchError(ContainSubstring("the open failure DeviceDegraded names no device")))
-
-		devices, full, err := DrainScope([]v1alpha1.IncidentEntry{
-			unnamed, gpuEntry(v1alpha1.IncidentTypeNodeDegraded, metav1.ConditionTrue),
-		})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(devices).To(BeNil())
-		Expect(full).To(BeTrue())
-	})
-
-	It("reads the open failures of the spec: the entries with the status True or Unknown", func() {
-		open := gpuEntry(v1alpha1.IncidentTypeDeviceFailed, metav1.ConditionTrue, "gpu-0")
-		unknown := gpuEntry(v1alpha1.IncidentTypeDeviceDegraded, metav1.ConditionUnknown, "gpu-1")
-		resolved := v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeNodeFailed, Status: metav1.ConditionFalse}
-
-		Expect(OpenEntries(&v1alpha1.IncidentSpec{Incidents: []v1alpha1.IncidentEntry{open, resolved, unknown}})).To(
-			Equal([]v1alpha1.IncidentEntry{open, unknown}))
-	})
 })

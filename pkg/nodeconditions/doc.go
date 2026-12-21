@@ -1,14 +1,14 @@
 // Package nodeconditions implements the node condition controller. It applies the failures of each Incident to
-// conditions of the Node with the name of the Incident.
+// conditions of the Node of its nodeMeta.
 //
-// Only the leader runs the controller. The incident service merges the reports into the Incident, so a report costs
-// no Node write.
+// Only the leader runs the controller. A report costs no Node write.
 //
 // Each type of failure, such as NodeFailed or DeviceDegraded, is one Node condition of the same type. The condition is
-// True while a failure of the type is open, and False after the reporters resolve it.
+// True while an impact of the type is open, and False after the reporters resolve each impact. A paused response does
+// not stop the controller.
 //
-// The message names each impacted entity, with its reasons and the first action of its recovery ladder. Each Node
-// write goes to each watcher of the Nodes, so a message has at most 1024 bytes.
+// The message names the entity of each open impact, with its reason and the first action of its recovery ladder.
+// Each Node write goes to each watcher of the Nodes, so a message has at most 1024 bytes.
 //
 // The Incident is the source of truth, and the controller writes no status in it. Each pass builds the conditions
 // from the Incident, and applies them when the Node differs, so it repairs a changed or removed condition. The write

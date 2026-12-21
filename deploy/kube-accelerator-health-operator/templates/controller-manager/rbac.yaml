@@ -249,8 +249,8 @@ subjects:
     name: {{ ternary "drainer-controller" "controller-manager" $credentials }}
     namespace: {{ .Release.Namespace }}
 ---
-# The rights of the remediation controller: the Nodes, the RemediationRequests, the ValidationRequests and the
-# Incidents.
+# The rights of the remediation controller: the Nodes, the Incidents, and the RemediationRequests and the
+# ValidationRequests, which it creates and deletes at a move between plans.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -282,7 +282,7 @@ rules:
       - list
       - watch
       - create
-      - patch
+      - delete
   - apiGroups:
       - ""
     resources:

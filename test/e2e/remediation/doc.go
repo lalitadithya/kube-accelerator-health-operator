@@ -15,5 +15,5 @@
 // The GPU reset spec runs on a real worker node, with the GPUs of the example DRA driver. A rule that turns off the
 // remediation stops the pipeline at the remediation stage, which then writes no condition and no section.
 //
-// Known gaps: one spec is pending: two impacts with a step on the node give two requests.
+// Two failures whose first steps reboot the node share one RemediationRequest.
 package remediation

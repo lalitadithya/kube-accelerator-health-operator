@@ -1,36 +1,36 @@
-# An Incident, as the incident service of the apiserver writes it for the node gpu-node-17, with the status that the stages report. kubectl apply ignores the status.
+# An Incident, as the incident service of the apiserver writes it for the node gpu-node-17, with the status that the stages report. kubectl apply ignores the status. A user changes only spec.responsePaused.
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
 kind: Incident
 metadata:
   name: gpu-node-17
 spec:
+  nodeMeta:
+    name: gpu-node-17
+    uid: 5c2f6a1e-8d4b-4f0a-9b3e-2a7c1d9e6f40
   incidents:
-  # An open failure: a health check reported that a GPU fell off the bus, and suggested a reboot of the node.
+  # An open node failure: a health check reported that a GPU fell off the bus, and suggested a reboot of the node.
   - type: NodeFailed
-    status: "True"
-    message: gpu-health-check reported DeviceFellOffBus
+    selector:
+      kind: Node
+      match: gpu-node-17
     impact:
-    - selector:
-        kind: Node
-        match: gpu-node-17
+    - reason: DeviceFellOffBus
+      agent: gpu-health-check
       recoveryLadder:
       - scope: NODE
         action: REBOOT
-      reasons:
-      - DeviceFellOffBus
-  # A failure that the reporter resolved: its status is False. It keeps the impact of its last failure.
-  - type: NodeDegraded
-    status: "False"
-    message: Resolved
+  # A device failure that the reporter resolved. A device failure has no selector: each impact names its device.
+  - type: DeviceFailed
     impact:
-    - selector:
-        kind: Node
-        match: gpu-node-17
+    - entity:
+        kind: GPU
+        match: gpu-04bf42ba-2fb4-6e4b-0211-29fef69f8b71
+      reason: GpuDoubleBitEccError
+      agent: gpu-health-check
       recoveryLadder:
-      - scope: NODE
-        action: REBOOT
-      reasons:
-      - GpuThermalWatch
+      - scope: DEVICE
+        action: COMPONENT_RESET
+      resolved: true
 status:
   conditions:
   - type: Quarantined

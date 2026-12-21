@@ -12,6 +12,9 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
+// laterReason is the reason of the failure that arrives while the RemediationRequest runs: XID 48 of NVSentinel.
+const laterReason = "GpuDoubleBitEccError"
+
 // NVSentinel: fault_remediation_test.go: TestNewCRsAreCreatedAfterFaultsAreRemediated
 var _ = Describe("The remediation of a failed node", Ordered, func() {
 	var (
@@ -45,7 +48,7 @@ var _ = Describe("The remediation of a failed node", Ordered, func() {
 		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(HaveField("Message",
 			HavePrefix("Step 2")), "the remediation waits for the failure to resolve")
 
-		expectRemediation(ctx, node, planOf(v1alpha1.IncidentTypeNodeFailed, framework.NodeSelector(node)))
+		expectRemediation(ctx, node, planOf(v1alpha1.IncidentTypeNodeFailed, framework.NodeSelector(node), rebootStep))
 	})
 
 	// NVSentinel: fault_remediation_test.go: TestNewCRsAreCreatedAfterFaultsAreRemediated: new CR should be created on the same node after success
@@ -76,16 +79,19 @@ var _ = Describe("The remediation of a failed node", Ordered, func() {
 	})
 })
 
+// The first step of both failures reboots the node, so they share one RemediationRequest, and the node reboots once.
 // NVSentinel: fault_remediation_inprogress_test.go: TestEventDuringInProgressCRIsRetriedAfterCompletion
-// BUG: parked: remediation follow-ups (two impacts with a step on the node give two requests)
-var _ = PDescribe("A failure that arrives while a RemediationRequest runs", Ordered, func() {
+var _ = Describe("A failure that arrives while a RemediationRequest runs", Ordered, func() {
 	var (
-		node  string
-		first *v1alpha1.RemediationRequest
+		node   string
+		first  *v1alpha1.RemediationRequest
+		states *framework.StateRecorder
 	)
 
 	BeforeAll(func(ctx SpecContext) {
 		node = f.SelectNode(ctx, framework.KWOK)
+
+		states = f.RecordStates(ctx, node)
 	})
 
 	// NVSentinel: fault_remediation_inprogress_test.go: TestEventDuringInProgressCRIsRetriedAfterCompletion: event received while CR is InProgress is remediated after the CR completes
@@ -99,17 +105,19 @@ var _ = PDescribe("A failure that arrives while a RemediationRequest runs", Orde
 		Expect(meta.FindStatusCondition(first.Status.Conditions, v1alpha1.ConditionSucceeded)).To(BeNil())
 
 		second := framework.DeviceSelector(framework.GPU, "GPU-1")
-		f.Report(ctx, framework.NewIncident(node).WithDevice(second.Kind, second.Match))
+		f.Report(ctx, framework.NewIncident(node).WithDevice(second.Kind, second.Match).WithReason(laterReason))
 
 		Eventually(ctx, func(g Gomega) {
 			incident, err := f.GetIncident(ctx, node)
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(incident.Spec.Incidents).To(ContainElement(And(
-				HaveField("Status", metav1.ConditionTrue),
-				HaveField("Impact", ContainElement(HaveField("Selector", second))))))
+			g.Expect(incident.Spec.Incidents).To(ConsistOf(And(HaveField("Type", v1alpha1.IncidentTypeNodeFailed),
+				HaveField("Impact", ConsistOf(openNodeImpact(framework.DefaultReason), openNodeImpact(laterReason))))))
+			g.Expect(incident.Status.Remediation).To(HaveField("ObservedGeneration", incident.Generation),
+				"the remediation plans the generation of the later failure")
 		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
 
 		consistentlyRemediationRequests(ctx, node, first.UID)
+		expectRemediation(ctx, node, planOf(v1alpha1.IncidentTypeNodeFailed, framework.NodeSelector(node), rebootStep))
 
 		condition := f.Condition(ctx, node, v1alpha1.ConditionRemediated)
 		Expect(condition).NotTo(BeNil())
@@ -117,17 +125,25 @@ var _ = PDescribe("A failure that arrives while a RemediationRequest runs", Orde
 	})
 
 	// NVSentinel: fault_remediation_inprogress_test.go: TestEventDuringInProgressCRIsRetriedAfterCompletion: event received while CR is InProgress is remediated after the CR completes
-	It("records the success of the RemediationRequest", func(ctx SpecContext) {
-		Expect(f.CompleteRemediationRequest(ctx, first.Name, true, "The node rebooted")).To(Succeed())
-		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
-	})
+	It("waits for the end of both failures after the success of the RemediationRequest, and creates no other request",
+		func(ctx SpecContext) {
+			Expect(f.CompleteRemediationRequest(ctx, first.Name, true, "The node rebooted")).To(Succeed())
+
+			Eventually(ctx, func() *metav1.Condition {
+				return f.Condition(ctx, node, v1alpha1.ConditionRemediated)
+			}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(HaveField("Message",
+				HavePrefix("Step 2")), "the remediation waits for the failures to resolve")
+			consistentlyRemediationRequests(ctx, node, first.UID)
+		})
 
 	// NVSentinel: fault_remediation_inprogress_test.go: TestEventDuringInProgressCRIsRetriedAfterCompletion: event received while CR is InProgress is remediated after the CR completes
-	PIt("remediates the failure that arrived during the RemediationRequest after the request ends", func(ctx SpecContext) {
-		second := waitForNewRemediationRequest(ctx, node, first.UID)
-		Expect(second.Spec.RecoveryAction).To(Equal(framework.DefaultAction))
+	It("remediates the failure that arrived during the RemediationRequest with the same reboot, and releases the node",
+		func(ctx SpecContext) {
+			Expect(f.ResolveNode(ctx, node)).To(Succeed())
 
-		Expect(f.CompleteRemediationRequest(ctx, second.Name, true, "The node rebooted")).To(Succeed())
-		f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
-	})
+			released := waitForRelease(ctx, node, states)
+			Expect(meta.FindStatusCondition(released.Status.Conditions, v1alpha1.ConditionRemediated)).To(And(
+				Not(BeNil()), HaveField("Reason", v1alpha1.ReasonSucceeded),
+				HaveField("Message", "Remediated with no test: Node "+node)))
+		})
 })

@@ -85,9 +85,18 @@ func fullInput() Input {
 	return Input{Entry: testEntry(), Node: testNode()}
 }
 
-// testEntry returns an open failure of a node.
+// testEntry returns an open failure of the node of testNode, with one impact of an agent.
 func testEntry() *v1alpha1.IncidentEntry {
-	return &v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeNodeFailed, Status: metav1.ConditionTrue}
+	return &v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeNodeFailed,
+		Selector: &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: "node-a"},
+		Impact:   []v1alpha1.Impact{{Reason: "GpuXidError", Agent: "gpu-health-monitor"}}}
+}
+
+// gpuEntry returns an open failure of the GPU GPU-0, with one impact of an agent.
+func gpuEntry() *v1alpha1.IncidentEntry {
+	return &v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeDeviceFailed, Impact: []v1alpha1.Impact{{
+		Entity: &v1alpha1.EntitySelector{Kind: "GPU", Match: "GPU-0"}, Reason: "GpuXidError",
+		Agent: "gpu-health-monitor"}}}
 }
 
 // testNode returns the Node node-a with the label pool=gpu.

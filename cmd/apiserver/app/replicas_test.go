@@ -96,7 +96,7 @@ var _ = Describe("Two replicas of the apiserver on MongoDB", Ordered, func() {
 
 	It("lists on one replica, with no resourceVersion, an Incident that the other replica wrote just before",
 		func(ctx SpecContext) {
-			created := createIncident(ctx, incidentsClient(first), "node-replicas-consistent-list")
+			created := createIncident(ctx, apiServerClient(first), "node-replicas-consistent-list")
 
 			list := &v1alpha1.IncidentList{}
 			Expect(incidentsClient(second).List(ctx, list)).To(Succeed())
@@ -105,7 +105,7 @@ var _ = Describe("Two replicas of the apiserver on MongoDB", Ordered, func() {
 		})
 
 	It("serves on each replica the Incidents that the other replica writes", func(ctx SpecContext) {
-		created := createIncident(ctx, incidentsClient(first), "node-replicas-incident")
+		created := createIncident(ctx, apiServerClient(first), "node-replicas-incident")
 
 		Eventually(ctx, func() error {
 			return incidentsClient(second).Get(ctx, client.ObjectKeyFromObject(created), &v1alpha1.Incident{},

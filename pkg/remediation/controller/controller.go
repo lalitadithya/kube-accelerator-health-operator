@@ -48,6 +48,8 @@ type Reconciler struct {
 	validationRequests *validationrequests.Client
 	// coolDown is the longest wait for a failure to resolve after the success of its RemediationRequest.
 	coolDown time.Duration
+	// priority is the order of the recovery actions in a merged ladder; the other actions follow by name.
+	priority []string
 	// clock gives the time of the cool-downs.
 	clock clock.PassiveClock
 }
@@ -56,7 +58,7 @@ type Reconciler struct {
 // NVSentinel: fault-remediation/pkg/reconciler/reconciler.go: NewFaultRemediationReconciler
 func NewReconciler(c client.Client, policies *pipelinepolicy.Policies,
 	remediationRequests *remediationrequests.Client, validationRequests *validationrequests.Client,
-	coolDown time.Duration, clk clock.PassiveClock) *Reconciler {
+	coolDown time.Duration, priority []string, clk clock.PassiveClock) *Reconciler {
 	tests := map[string][]string{}
 
 	for _, rule := range pipelinepolicy.Rules(policies, pipelinepolicy.Revalidation) {
@@ -70,7 +72,7 @@ func NewReconciler(c client.Client, policies *pipelinepolicy.Policies,
 	}
 
 	return &Reconciler{client: c, policies: policies, tests: tests, remediationRequests: remediationRequests,
-		validationRequests: validationRequests, coolDown: coolDown, clock: clk}
+		validationRequests: validationRequests, coolDown: coolDown, priority: priority, clock: clk}
 }
 
 // SetupWithManager registers the controller with mgr: it watches the Incidents and their requests.
@@ -97,11 +99,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, nil
 	}
 
-	entries := stage.IncidentEntryToReconcile(&incident.Spec)
 	oldPlan, observedGeneration := storedPlan(incident)
 	generationChanged := observedGeneration != incident.Generation
 
-	newPlan, enabled, err := r.planFor(ctx, incident.Name, entries, oldPlan, generationChanged, newWork)
+	newPlan, enabled, err := r.planFor(ctx, &incident.Spec, oldPlan, generationChanged, newWork)
 	if err != nil || !enabled {
 		return reconcile.Result{}, err
 	}
@@ -125,15 +126,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 }
 
 // planFor returns the plan of apply: none with no new work, a new plan for a new generation, else the stored plan.
-func (r *Reconciler) planFor(ctx context.Context, name string, entries []*v1alpha1.IncidentEntry,
-	oldPlan *v1alpha1.RemediationPlan, generationChanged, newWork bool) (*v1alpha1.RemediationPlan, bool, error) {
+func (r *Reconciler) planFor(ctx context.Context, spec *v1alpha1.IncidentSpec, oldPlan *v1alpha1.RemediationPlan,
+	generationChanged, newWork bool) (*v1alpha1.RemediationPlan, bool, error) {
 	switch {
 	case !newWork:
 		return nil, true, nil
 	case !generationChanged:
 		return oldPlan, true, nil
 	default:
-		return r.plan(ctx, name, entries)
+		return r.plan(ctx, v1alpha1.NodeName(spec), spec)
 	}
 }
 

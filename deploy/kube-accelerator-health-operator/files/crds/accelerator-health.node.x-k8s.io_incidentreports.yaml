@@ -107,9 +107,6 @@ spec:
                 required:
                 - scope
                 type: object
-                x-kubernetes-validations:
-                - rule: '[has(self.id), has(self.name), has(self.label)].filter(x,
-                    x).size() <= 1'
               measurements:
                 additionalProperties:
                   type: object
@@ -118,8 +115,6 @@ spec:
                   as an error code, as google.protobuf.Any values in JSON.
                 maxProperties: 32
                 type: object
-                x-kubernetes-validations:
-                - rule: self.all(k, k.size() >= 1 && k.size() <= 64)
               reason:
                 description: Reason is the reason of the incident, in PascalCase,
                   such as GpuDoubleBitEccError.
@@ -134,6 +129,7 @@ spec:
                     action:
                       description: Action is the recovery action that the reporters
                         suggest, such as RESET or REBOOT.
+                      maxLength: 64
                       type: string
                     scope:
                       description: Scope is the scope of the recovery, which can differ
@@ -148,9 +144,6 @@ spec:
                 maxItems: 16
                 type: array
                 x-kubernetes-list-type: atomic
-                x-kubernetes-validations:
-                - rule: self.all(s, has(s.scope) && has(s.action) && s.action.size()
-                    <= 64)
               startTime:
                 description: 'StartTime is the start of the incident: start_timestamp_utc
                   of the incident gRPC API.'
@@ -180,9 +173,6 @@ spec:
             - impact
             - status
             type: object
-            x-kubernetes-validations:
-            - message: spec is immutable
-              rule: self == oldSelf
         required:
         - spec
         type: object

@@ -119,8 +119,8 @@ var _ = Describe("A fatal failure of a GPU of a real node", Ordered, func() {
 	It("cordons and taints the node", func(ctx SpecContext) {
 		expectCordonedByRule(ctx, node)
 
-		Expect(getIncident(ctx, node).Spec.Incidents).To(ConsistOf(openFailure(v1alpha1.IncidentTypeNodeFailed,
-			framework.DeviceSelector(framework.GPU, gpu0))))
+		Expect(getIncident(ctx, node).Spec.Incidents).To(ConsistOf(nodeFailure(node,
+			nodeImpact(framework.DefaultReason, false))))
 	})
 
 	// NVSentinel: smoke_test.go: TestFatalHealthEvent: Drain label is set and pods are not evicted, delete the pod to move the process forward
@@ -130,7 +130,7 @@ var _ = Describe("A fatal failure of a GPU of a real node", Ordered, func() {
 
 	// NVSentinel: smoke_test.go: TestFatalHealthEvent: RebootNode CR is created and completes
 	It("requests the reboot of the node, and waits after its success", func(ctx SpecContext) {
-		name := framework.RemediationRequestName(node, framework.DeviceSelector(framework.GPU, gpu0), reboot)
+		name := framework.RemediationRequestName(node, framework.NodeSelector(node), reboot)
 		request := f.WaitForRemediationRequest(ctx, name)
 		Expect(request.Spec.RecoveryAction).To(Equal(reboot))
 		Expect(request.Spec.ImpactSelector).To(Equal(framework.NodeSelector(node)))
@@ -245,7 +245,7 @@ var _ = Describe("A fatal failure of a GPU of a real node with an action that no
 
 	// NVSentinel: smoke_test.go: TestFatalUnsupportedHealthEvent: Remediation failed label is set
 	It("fails the remediation when the remediation plugin refuses the action", func(ctx SpecContext) {
-		name := framework.RemediationRequestName(node, framework.DeviceSelector(framework.GPU, gpu0), contactSupport)
+		name := framework.RemediationRequestName(node, framework.NodeSelector(node), contactSupport)
 		request := f.WaitForRemediationRequest(ctx, name)
 		Expect(request.Spec.RecoveryAction).To(Equal(contactSupport))
 
@@ -307,8 +307,8 @@ var _ = Describe("A real node that fails again after its release", func() {
 		node := f.SelectNode(ctx, framework.Real)
 		namespace := f.CreateNamespace(ctx, immediatePrefix, nil)
 		states := f.RecordStates(ctx, node)
-		name := framework.RemediationRequestName(node, framework.DeviceSelector(framework.GPU, gpu0), reboot)
-		validation := framework.ValidationRequestName(node, framework.DeviceSelector(framework.GPU, gpu0))
+		name := framework.RemediationRequestName(node, framework.NodeSelector(node), reboot)
+		validation := framework.ValidationRequestName(node, framework.NodeSelector(node), reboot)
 
 		By("the first failure: the pipeline drains, remediates, validates and releases the node")
 
@@ -343,10 +343,9 @@ var _ = Describe("A real node that fails again after its release", func() {
 		Expect(getIncident(ctx, node).UID).NotTo(Equal(earlier.UID))
 		f.WaitForPodsDeleted(ctx, namespace, pods)
 
-		secondName := framework.RemediationRequestName(node, framework.DeviceSelector(framework.GPU, gpu1), reboot)
-		second := f.WaitForRemediationRequest(ctx, secondName)
+		second := f.WaitForRemediationRequest(ctx, name)
 		Expect(second.UID).NotTo(Equal(first.UID))
-		Expect(f.CompleteRemediationRequest(ctx, secondName, true, "The node rebooted")).To(Succeed())
+		Expect(f.CompleteRemediationRequest(ctx, name, true, "The node rebooted")).To(Succeed())
 		Eventually(ctx, func() *metav1.Condition {
 			return f.Condition(ctx, node, v1alpha1.ConditionRemediated)
 		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(HaveField("Message",

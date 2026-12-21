@@ -4,12 +4,15 @@ import (
 	"context"
 	"time"
 
+	"github.com/go-logr/logr/funcr"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
@@ -25,16 +28,24 @@ const (
 	remediationStage = "remediation"
 )
 
-// createIncident creates an Incident with an open failure, and deletes it when the spec ends.
+// newIncident returns the Incident of the node name with an open failure of the node, as the API server writes it.
+func newIncident(name string) *v1alpha1.Incident {
+	return &v1alpha1.Incident{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: v1alpha1.IncidentSpec{
+			NodeMeta: &v1alpha1.NodeMeta{Name: name, UID: types.UID(name + "-uid")},
+			Incidents: []v1alpha1.IncidentEntry{
+				failure(v1alpha1.IncidentTypeNodeFailed, name, nodeFault(xidReason, reboot)),
+			},
+		},
+	}
+}
+
+// createIncident creates the Incident of the node name with an open failure, and deletes it when the spec ends.
 func createIncident(ctx context.Context, name string) *v1alpha1.Incident {
 	GinkgoHelper()
 
-	incident := &v1alpha1.Incident{
-		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec: v1alpha1.IncidentSpec{Incidents: []v1alpha1.IncidentEntry{{
-			Type: v1alpha1.IncidentTypeNodeFailed, Status: metav1.ConditionTrue, Message: "XID 48",
-		}}},
-	}
+	incident := newIncident(name)
 	Expect(env.Client.Create(ctx, incident)).To(Succeed())
 	DeferCleanup(func(ctx context.Context) {
 		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, &v1alpha1.Incident{
@@ -186,6 +197,21 @@ var _ = Describe("The record of a stage", func() {
 			&v1alpha1.IncidentStatus{Drain: &v1alpha1.DrainStatus{ObservedGeneration: 1}}, condition)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(getIncident(ctx, incident.Name).Status.Drain).To(Equal(&v1alpha1.DrainStatus{ObservedGeneration: 1}))
+	})
+
+	It("logs the node of the nodeMeta of the Incident", func(ctx context.Context) {
+		incident := createIncident(ctx, "record-log")
+
+		var logged []string
+
+		logger := funcr.New(func(_, args string) { logged = append(logged, args) }, funcr.Options{Verbosity: 2})
+
+		_, err := Record(klog.NewContext(ctx, logger), env.Client, incident, quarantineStage,
+			&v1alpha1.IncidentStatus{Quarantine: &v1alpha1.QuarantineStatus{ObservedGeneration: 1}},
+			quarantined(incident))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(logged).To(ContainElement(And(ContainSubstring(`"node"="record-log"`),
+			ContainSubstring(`"stage"="quarantine"`))))
 	})
 })
 

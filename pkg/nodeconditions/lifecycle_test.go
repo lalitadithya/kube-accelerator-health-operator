@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ttl"
 )
@@ -55,9 +56,9 @@ var _ = Describe("The deletion of the Incident", func() {
 		Entry("an open failure, at the TTL", func(name string) []v1alpha1.IncidentEntry {
 			return []v1alpha1.IncidentEntry{nodeFailure(name)}
 		}),
-		Entry("resolved failures of two types, after the release", func(string) []v1alpha1.IncidentEntry {
-			return []v1alpha1.IncidentEntry{resolvedEntry(v1alpha1.IncidentTypeNodeFailed),
-				resolvedEntry(v1alpha1.IncidentTypeDeviceFailed)}
+		Entry("resolved failures of two types, after the release", func(name string) []v1alpha1.IncidentEntry {
+			return []v1alpha1.IncidentEntry{resolved(nodeFailure(name)),
+				resolved(deviceEntry(v1alpha1.IncidentTypeDeviceFailed, gpuImpact("gpu-0", doubleBitECC)))}
 		}),
 	)
 
@@ -112,7 +113,7 @@ var _ = Describe("The deletion of the Incident", func() {
 		synced(ctx, informers, name)
 
 		_, err := newReconciler(clientOf(splitReader{incidents: informers, nodes: lagging}), newClock()).Reconcile(ctx,
-			stage.IncidentRequest(name))
+			requestOf(name))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(getIncident(ctx, name).Finalizers).To(ContainElement(v1alpha1.NodeConditionsFinalizer))
 		Expect(typesOf(ctx, name)).To(ContainElement(corev1.NodeConditionType("NodeFailed")))
@@ -152,7 +153,7 @@ var _ = Describe("The preconditions of a pass", func() {
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestK8sConnector_WithEnvtest_NodeNotFound
 	It("skips an Incident whose Node does not exist, and writes nothing", func(ctx SpecContext) {
 		name := uniqueName("no-node")
-		createIncident(ctx, name, "", nodeFailure(name))
+		createIncident(ctx, name, goneNodeUID, nodeFailure(name))
 		var counted writes
 
 		pass(ctx, newReconciler(countWrites(cached, &counted), newClock()), name)
@@ -189,14 +190,26 @@ var _ = Describe("The preconditions of a pass", func() {
 		Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)).NotTo(BeNil())
 	})
 
-	It("applies the conditions of an Incident with no node UID", func(ctx SpecContext) {
-		name := uniqueName("no-uid")
-		createNode(ctx, name)
-		createIncident(ctx, name, "", nodeFailure(name))
+	It("applies, changes and removes the conditions of an Incident whose response is paused", func(ctx SpecContext) {
+		name := uniqueName("paused")
+		node := createNode(ctx, name)
+		createIncident(ctx, name, node.UID, nodeFailure(name))
+		pause(ctx, name)
+		r := newReconciler(cached, newClock())
 
-		applied(ctx, newReconciler(cached, newClock()), name)
+		applied(ctx, r, name)
+		Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Status", corev1.ConditionTrue))
 
-		Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)).NotTo(BeNil())
+		setFailures(ctx, name, resolved(nodeFailure(name)))
+		pass(ctx, r, name)
+		Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Status", corev1.ConditionFalse))
+
+		deleteIncident(ctx, name)
+		removal(ctx, r, name)
+		pass(ctx, r, name)
+
+		Expect(gone(ctx, name)).To(BeTrue())
+		Expect(typesOf(ctx, name)).To(ConsistOf(corev1.NodeReady))
 	})
 
 	It("removes the finalizer of a live Incident with no failure, after the removal of its conditions",
@@ -217,15 +230,15 @@ var _ = Describe("The preconditions of a pass", func() {
 
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestK8sConnector_WithEnvtest_EmptyHealthEvents
 	It("ends the pass with no error for an Incident that is gone", func(ctx SpecContext) {
-		result, err := newReconciler(cached, newClock()).Reconcile(ctx, stage.IncidentRequest(uniqueName("gone")))
+		result, err := newReconciler(cached, newClock()).Reconcile(ctx, requestOf(uniqueName("gone")))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result).To(Equal(reconcile.Result{}))
 	})
 })
 
 var _ = Describe("The watch of the Nodes", func() {
-	nodeOf := func(uid string, conditions []corev1.NodeCondition) *corev1.Node {
-		return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-1", UID: types.UID(uid)},
+	nodeOf := func(name, uid string, conditions []corev1.NodeCondition) *corev1.Node {
+		return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(uid)},
 			Status: corev1.NodeStatus{Conditions: conditions}}
 	}
 	ready := corev1.NodeCondition{Type: corev1.NodeReady, Status: corev1.ConditionTrue,
@@ -239,12 +252,15 @@ var _ = Describe("The watch of the Nodes", func() {
 		return condition
 	}
 
-	DescribeTable("queues the Incident with the name of the Node only when a pass can change something",
-		func(queue func(q workqueue.TypedRateLimitingInterface[reconcile.Request]), want bool) {
+	DescribeTable("queues the Incidents of the Node by the index of nodeMeta, only when a pass can change something",
+		func(ctx SpecContext, send func(ctx context.Context, r *Reconciler, node string, q requestQueue), want bool) {
+			name := uniqueName("watched")
+			createIncident(ctx, name, "uid-1", nodeFailure(name))
+			synced(ctx, informers, name)
 			q := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
 			DeferCleanup(q.ShutDown)
 
-			queue(q)
+			send(ctx, newReconciler(cached, newClock()), name, q)
 
 			if !want {
 				Expect(q.Len()).To(BeZero())
@@ -255,52 +271,58 @@ var _ = Describe("The watch of the Nodes", func() {
 			Expect(q.Len()).To(Equal(1))
 
 			request, _ := q.Get()
-			Expect(request).To(Equal(stage.IncidentRequest("node-1")))
+			Expect(request).To(Equal(requestOf(name)))
 		},
-		Entry("someone removes a condition of the controller", func(q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
-			queueChangedNode(context.Background(), event.UpdateEvent{
-				ObjectOld: nodeOf("uid-1", []corev1.NodeCondition{ready, failed}),
-				ObjectNew: nodeOf("uid-1", []corev1.NodeCondition{ready})}, q)
-		}, true),
+		Entry("someone removes a condition of the controller",
+			func(ctx context.Context, r *Reconciler, node string, q requestQueue) {
+				r.queueChangedNode(ctx, event.UpdateEvent{
+					ObjectOld: nodeOf(node, "uid-1", []corev1.NodeCondition{ready, failed}),
+					ObjectNew: nodeOf(node, "uid-1", []corev1.NodeCondition{ready})}, q)
+			}, true),
 		Entry("someone changes the message of a condition of the controller",
-			func(q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
-				queueChangedNode(context.Background(), event.UpdateEvent{
-					ObjectOld: nodeOf("uid-1", []corev1.NodeCondition{ready, failed}),
-					ObjectNew: nodeOf("uid-1", []corev1.NodeCondition{ready, changed(func(c *corev1.NodeCondition) {
-						c.Message = "edited"
-					})})}, q)
+			func(ctx context.Context, r *Reconciler, node string, q requestQueue) {
+				edited := changed(func(c *corev1.NodeCondition) { c.Message = "edited" })
+				r.queueChangedNode(ctx, event.UpdateEvent{
+					ObjectOld: nodeOf(node, "uid-1", []corev1.NodeCondition{ready, failed}),
+					ObjectNew: nodeOf(node, "uid-1", []corev1.NodeCondition{ready, edited})}, q)
 			}, true),
 		// NVSentinel: node-drainer/pkg/reconciler/nodestore_loop_test.go: TestNodeChangeQueuesPass_NodeChanges_QueueOnlyANewUIDOrNewFaults/the Node is created again
-		Entry("the Node is created again with the same name", func(q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
-			queueChangedNode(context.Background(), event.UpdateEvent{
-				ObjectOld: nodeOf("uid-1", []corev1.NodeCondition{ready, failed}),
-				ObjectNew: nodeOf("uid-2", []corev1.NodeCondition{ready})}, q)
-		}, true),
-		Entry("only the UID changes", func(q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
-			queueChangedNode(context.Background(), event.UpdateEvent{
-				ObjectOld: nodeOf("uid-1", []corev1.NodeCondition{ready}),
-				ObjectNew: nodeOf("uid-2", []corev1.NodeCondition{ready})}, q)
+		Entry("the Node is created again with the same name",
+			func(ctx context.Context, r *Reconciler, node string, q requestQueue) {
+				r.queueChangedNode(ctx, event.UpdateEvent{
+					ObjectOld: nodeOf(node, "uid-1", []corev1.NodeCondition{ready, failed}),
+					ObjectNew: nodeOf(node, "uid-2", []corev1.NodeCondition{ready})}, q)
+			}, true),
+		Entry("only the UID changes", func(ctx context.Context, r *Reconciler, node string, q requestQueue) {
+			r.queueChangedNode(ctx, event.UpdateEvent{
+				ObjectOld: nodeOf(node, "uid-1", []corev1.NodeCondition{ready}),
+				ObjectNew: nodeOf(node, "uid-2", []corev1.NodeCondition{ready})}, q)
 		}, false),
 		// NVSentinel: node-drainer/pkg/reconciler/nodestore_loop_test.go: TestNodeChangeQueuesPass_NodeChanges_QueueOnlyANewUIDOrNewFaults/a heartbeat
-		Entry("a heartbeat of the kubelet", func(q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+		Entry("a heartbeat of the kubelet", func(ctx context.Context, r *Reconciler, node string, q requestQueue) {
 			beat := ready
 			beat.LastHeartbeatTime = metav1.NewTime(start.Add(time.Minute))
-			queueChangedNode(context.Background(), event.UpdateEvent{
-				ObjectOld: nodeOf("uid-1", []corev1.NodeCondition{ready, failed}),
-				ObjectNew: nodeOf("uid-1", []corev1.NodeCondition{beat, failed})}, q)
+			r.queueChangedNode(ctx, event.UpdateEvent{
+				ObjectOld: nodeOf(node, "uid-1", []corev1.NodeCondition{ready, failed}),
+				ObjectNew: nodeOf(node, "uid-1", []corev1.NodeCondition{beat, failed})}, q)
 		}, false),
-		Entry("a time alone of a condition of the controller", func(q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
-			queueChangedNode(context.Background(), event.UpdateEvent{
-				ObjectOld: nodeOf("uid-1", []corev1.NodeCondition{failed}),
-				ObjectNew: nodeOf("uid-1", []corev1.NodeCondition{changed(func(c *corev1.NodeCondition) {
-					c.LastHeartbeatTime = metav1.NewTime(start.Add(time.Hour))
-				})})}, q)
-		}, false),
-		Entry("a Node that someone deletes", func(q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
-			queueDeletedNode(context.Background(), event.DeleteEvent{Object: nodeOf("uid-1", nil)}, q)
+		Entry("a time alone of a condition of the controller",
+			func(ctx context.Context, r *Reconciler, node string, q requestQueue) {
+				r.queueChangedNode(ctx, event.UpdateEvent{
+					ObjectOld: nodeOf(node, "uid-1", []corev1.NodeCondition{failed}),
+					ObjectNew: nodeOf(node, "uid-1", []corev1.NodeCondition{changed(func(c *corev1.NodeCondition) {
+						c.LastHeartbeatTime = metav1.NewTime(start.Add(time.Hour))
+					})})}, q)
+			}, false),
+		Entry("a Node that someone deletes", func(ctx context.Context, r *Reconciler, node string, q requestQueue) {
+			r.queueDeletedNode(ctx, event.DeleteEvent{Object: nodeOf(node, "uid-1", nil)}, q)
 		}, true),
-		Entry("a Node that someone creates", func(q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
-			stage.QueueNewNode(context.Background(), event.CreateEvent{Object: nodeOf("uid-1", nil)}, q)
+		Entry("a Node with no Incident that someone deletes",
+			func(ctx context.Context, r *Reconciler, node string, q requestQueue) {
+				r.queueDeletedNode(ctx, event.DeleteEvent{Object: nodeOf(node+"-other", "uid-1", nil)}, q)
+			}, false),
+		Entry("a Node that someone creates", func(ctx context.Context, r *Reconciler, node string, q requestQueue) {
+			stage.QueueNewNode(r.client)(ctx, event.CreateEvent{Object: nodeOf(node, "uid-1", nil)}, q)
 		}, true),
 	)
 })
@@ -311,7 +333,7 @@ var _ = Describe("The node condition controller in a manager", func() {
 		node := createNode(ctx, name)
 		createIncident(ctx, name, node.UID, nodeFailure(name))
 
-		startManager(configWithChartRules(ctx))
+		startManager(ctx, configWithChartRules(ctx))
 
 		Eventually(func() *corev1.NodeCondition {
 			return conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)
@@ -325,7 +347,7 @@ var _ = Describe("The node condition controller in a manager", func() {
 			return conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)
 		}).Should(HaveField("Status", corev1.ConditionTrue))
 
-		setFailures(ctx, name, resolvedEntry(v1alpha1.IncidentTypeNodeFailed))
+		setFailures(ctx, name, resolved(nodeFailure(name)))
 		Eventually(func() *corev1.NodeCondition {
 			return conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)
 		}).Should(HaveField("Status", corev1.ConditionFalse))
@@ -340,7 +362,7 @@ var _ = Describe("The node condition controller in a manager", func() {
 		node := createNode(ctx, name)
 		createIncident(ctx, name, node.UID, nodeFailure(name))
 
-		startManager(env.Config)
+		startManager(ctx, env.Config)
 
 		Eventually(func() *corev1.NodeCondition {
 			return conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)
@@ -368,8 +390,8 @@ var _ = Describe("The node condition controller with the TTL controller", func()
 			createIncident(ctx, name, createNode(ctx, name).UID, nodeFailure(name))
 		}
 
-		startManager(env.Config)
-		startTTLManager()
+		startManager(ctx, env.Config)
+		startTTLManager(ctx)
 
 		for _, name := range []string{deleted, released} {
 			Eventually(func() *corev1.NodeCondition {
@@ -380,7 +402,7 @@ var _ = Describe("The node condition controller with the TTL controller", func()
 		deleteNode(ctx, deleted)
 		Eventually(func() bool { return gone(ctx, deleted) }).Should(BeTrue())
 
-		setFailures(ctx, released, resolvedEntry(v1alpha1.IncidentTypeNodeFailed))
+		setFailures(ctx, released, resolved(nodeFailure(released)))
 		incident := getIncident(ctx, released)
 		_, err := stage.Record(ctx, env.Client, incident, "quarantine", &v1alpha1.IncidentStatus{},
 			v1alpha1.StageCondition(incident, v1alpha1.ConditionQuarantined, metav1.ConditionFalse,
@@ -456,22 +478,36 @@ func configWithChartRules(ctx context.Context) *rest.Config {
 	return cfg
 }
 
-// startManager runs the controller in a manager with cfg and the cache options of the controller, until the spec ends.
-func startManager(cfg *rest.Config) {
+// startManager runs the controller with the clients of cfg and a shared cache, as the controller-manager does.
+func startManager(ctx context.Context, cfg *rest.Config) {
 	GinkgoHelper()
 
-	options := env.ManagerOptions()
-	options.Cache = cacheOptions()
+	mgr := newManager(ctx)
 
-	mgr, err := ctrl.NewManager(cfg, options)
+	c, err := client.New(cfg, client.Options{Scheme: env.Scheme, Mapper: mgr.GetRESTMapper(),
+		Cache: &client.CacheOptions{Reader: mgr.GetCache()}})
 	Expect(err).NotTo(HaveOccurred())
-	Expect(NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), clock.RealClock{}).SetupWithManager(mgr)).To(Succeed())
+
+	live, err := client.New(cfg, client.Options{Scheme: env.Scheme, Mapper: mgr.GetRESTMapper()})
+	Expect(err).NotTo(HaveOccurred())
+	Expect(NewReconciler(c, live, clock.RealClock{}).SetupWithManager(mgr)).To(Succeed())
 
 	run(mgr)
 }
 
 // startTTLManager runs the TTL controller in a manager of its own, as its pod does, and stops it after the spec.
-func startTTLManager() {
+func startTTLManager(ctx context.Context) {
+	GinkgoHelper()
+
+	mgr := newManager(ctx)
+	Expect(ttl.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), 24*time.Hour, clock.RealClock{}).
+		SetupWithManager(mgr)).To(Succeed())
+
+	run(mgr)
+}
+
+// newManager returns a manager with the shared cache of the controller-manager: its options and its indexes.
+func newManager(ctx context.Context) ctrl.Manager {
 	GinkgoHelper()
 
 	options := env.ManagerOptions()
@@ -479,10 +515,9 @@ func startTTLManager() {
 
 	mgr, err := ctrl.NewManager(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())
-	Expect(ttl.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), 24*time.Hour, clock.RealClock{}).
-		SetupWithManager(mgr)).To(Succeed())
+	Expect(healthcache.Setup(ctx, mgr.GetCache(), nil)).To(Succeed())
 
-	run(mgr)
+	return mgr
 }
 
 // run starts mgr, and stops it after the spec.

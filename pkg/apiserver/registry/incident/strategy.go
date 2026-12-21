@@ -7,10 +7,13 @@ import (
 	"k8s.io/apimachinery/pkg/api/validation"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"k8s.io/apiserver/pkg/authentication/user"
+	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/apiserver/pkg/registry/rest"
 	"k8s.io/apiserver/pkg/storage/names"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
+	incidentvalidation "github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion/validation"
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
@@ -57,10 +60,13 @@ func (strategy) PrepareForUpdate(_ context.Context, obj, old runtime.Object) {
 	}
 }
 
-// Validate implements rest.RESTCreateStrategy: the name of an Incident is a DNS subdomain, as for a custom resource.
-func (strategy) Validate(_ context.Context, obj runtime.Object) field.ErrorList {
-	return validation.ValidateObjectMetaAccessor(&obj.(*v1alpha1.Incident).ObjectMeta, false,
-		validation.NameIsDNSSubdomain, field.NewPath("metadata"))
+// Validate implements rest.RESTCreateStrategy: the name is a DNS subdomain, and the check of the spec passes.
+func (strategy) Validate(ctx context.Context, obj runtime.Object) field.ErrorList {
+	incident := obj.(*v1alpha1.Incident)
+	allErrs := validation.ValidateObjectMetaAccessor(&incident.ObjectMeta, false, validation.NameIsDNSSubdomain,
+		field.NewPath("metadata"))
+
+	return append(allErrs, incidentvalidation.ValidateIncidentSpec(&incident.Spec, nil, writerOf(ctx))...)
 }
 
 // WarningsOnCreate implements rest.RESTCreateStrategy.
@@ -81,14 +87,20 @@ func (strategy) AllowUnconditionalUpdate(context.Context) bool {
 	return false
 }
 
-// ValidateUpdate implements rest.RESTUpdateStrategy: it checks only that a set nodeUID does not change.
-func (strategy) ValidateUpdate(_ context.Context, obj, old runtime.Object) field.ErrorList {
+// ValidateUpdate implements rest.RESTUpdateStrategy: it runs the check of the spec for the writer of the request.
+func (strategy) ValidateUpdate(ctx context.Context, obj, old runtime.Object) field.ErrorList {
 	incident, previous := obj.(*v1alpha1.Incident), old.(*v1alpha1.Incident)
-	if previous.Spec.NodeUID != "" && incident.Spec.NodeUID != previous.Spec.NodeUID {
-		return field.ErrorList{field.Invalid(field.NewPath("spec"), incident.Spec, "nodeUID is immutable")}
+
+	return incidentvalidation.ValidateIncidentSpec(&incident.Spec, &previous.Spec, writerOf(ctx))
+}
+
+// writerOf returns the writer of the request: the API server for its loopback user, and a user for each other identity.
+func writerOf(ctx context.Context) incidentvalidation.Writer {
+	if requester, ok := genericapirequest.UserFrom(ctx); ok && requester.GetName() == user.APIServerUser {
+		return incidentvalidation.APIServer
 	}
 
-	return nil
+	return incidentvalidation.User
 }
 
 // WarningsOnUpdate implements rest.RESTUpdateStrategy.
@@ -119,7 +131,7 @@ func (statusStrategy) PrepareForUpdate(_ context.Context, obj, old runtime.Objec
 	incident.Status, incident.ManagedFields = status, managedFields
 }
 
-// ValidateUpdate implements rest.RESTUpdateStrategy. The status keeps the spec, so the rule of the nodeUID holds.
+// ValidateUpdate implements rest.RESTUpdateStrategy. The status keeps the spec, so the check of the spec holds.
 func (statusStrategy) ValidateUpdate(context.Context, runtime.Object, runtime.Object) field.ErrorList {
 	return nil
 }

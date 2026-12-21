@@ -36,7 +36,6 @@ type IncidentReport struct {
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
 	// Spec is the incident, as the agent reported it.
-	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec is immutable"
 	// +required
 	Spec IncidentReportSpec `json:"spec,omitempty"`
 }
@@ -68,14 +67,12 @@ type IncidentReportSpec struct {
 
 	// RecoveryLadder is the recovery steps that the agent suggests, the preferred step first.
 	// +kubebuilder:validation:MaxItems=16
-	// +kubebuilder:validation:XValidation:rule="self.all(s, has(s.scope) && has(s.action) && s.action.size() <= 64)"
 	// +listType=atomic
 	// +optional
 	RecoveryLadder []RecoveryStep `json:"recoveryLadder,omitempty"`
 
 	// Measurements are the measurements of the agent, such as an error code, as google.protobuf.Any values in JSON.
 	// +kubebuilder:validation:MaxProperties=32
-	// +kubebuilder:validation:XValidation:rule="self.all(k, k.size() >= 1 && k.size() <= 64)"
 	// +optional
 	Measurements map[string]runtime.RawExtension `json:"measurements,omitempty"`
 
@@ -93,7 +90,6 @@ type IncidentReportSpec struct {
 }
 
 // ReportImpact is the entity that an incident impacts: the Impact message of the incident gRPC API.
-// +kubebuilder:validation:XValidation:rule="[has(self.id), has(self.name), has(self.label)].filter(x, x).size() <= 1"
 type ReportImpact struct {
 	// Scope is the scope of the entity.
 	// +required

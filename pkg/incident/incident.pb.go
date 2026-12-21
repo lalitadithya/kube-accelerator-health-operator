@@ -128,6 +128,9 @@ func (ScopeType) EnumDescriptor() ([]byte, []int) {
 	return file_incident_proto_rawDescGZIP(), []int{1}
 }
 
+// Incidents are the incidents of one call. In a call with a RESOLVED report of a reason, the monitor also sends each
+// fault of that reason that is still open on that node. The service resolves the fault of a node only when no
+// incident of the call with its reason and agent is open.
 type Incidents struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Version       uint32                 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`

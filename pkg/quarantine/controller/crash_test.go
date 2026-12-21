@@ -155,8 +155,8 @@ var _ = Describe("A pass whose write fails", func() {
 	It("does not release the node while a new failure is open and the Node update of its join fails",
 		func(ctx context.Context) {
 			name := uniqueName("failed-join")
-			s, xid := quarantineWithXid(ctx, name,
-				sectionRule("nic-rule", checkMatch("NicFault"), v1alpha1.QuarantineSection{Taint: nicTaint.DeepCopy()}))
+			s, xid := quarantineWithXid(ctx, name, sectionRule("nic-rule", checkMatch("NicFault"),
+				v1alpha1.QuarantineSection{Cordon: &v1alpha1.Cordon{}, Taint: nicTaint.DeepCopy()}))
 			setFailures(ctx, name, resolvedFailure(xid), checkFailure("NicFault", "gpu-1", true))
 
 			allow := denyUpdates(ctx, getNode(ctx, name), "")
@@ -172,7 +172,7 @@ var _ = Describe("A pass whose write fails", func() {
 
 			node = getNode(ctx, name)
 			Expect(node.Spec.Unschedulable).To(BeTrue())
-			Expect(taintsOf(node)).To(ConsistOf(xidTaint, nicTaint))
+			Expect(taintsOf(node)).To(ConsistOf(nicTaint), "the rule of the new failure decides the entry")
 			expectQuarantined(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
 		})
 

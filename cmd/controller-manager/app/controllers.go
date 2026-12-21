@@ -126,7 +126,7 @@ func newRemediationController(_ context.Context, cc ControllerContext) (*Control
 			return setup(mgr, remediationcontroller.Name, remediationcontroller.NewReconciler(mgr.GetClient(),
 				policies, remediationrequests.NewClient(mgr.GetClient(), cc.Scheme),
 				validationrequests.NewClient(mgr.GetClient(), cc.Scheme), cc.ComponentConfig.Remediation.CoolDown,
-				clock.RealClock{}))
+				cc.ComponentConfig.Remediation.ActionPriority, clock.RealClock{}))
 		},
 	}, nil
 }

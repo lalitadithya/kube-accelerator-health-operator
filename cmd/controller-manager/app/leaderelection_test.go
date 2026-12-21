@@ -8,6 +8,7 @@ import (
 	. "github.com/onsi/gomega"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
@@ -27,7 +28,8 @@ const (
 func expectDeletedByTTL(ctx context.Context, node string) {
 	GinkgoHelper()
 
-	incident := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node}}
+	incident := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node},
+		Spec: v1alpha1.IncidentSpec{NodeMeta: &v1alpha1.NodeMeta{Name: node, UID: types.UID("uid-of-" + node)}}}
 	Expect(env.Client.Create(ctx, incident)).To(Succeed())
 
 	Eventually(ctx, func() error {

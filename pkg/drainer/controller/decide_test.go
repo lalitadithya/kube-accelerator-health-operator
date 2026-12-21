@@ -18,6 +18,14 @@ import (
 const stateLabelStop = `"example.com/state" in node.metadata.labels && ` +
 	`node.metadata.labels["example.com/state"] == "quarantined"`
 
+// rebootFailure returns a GPU fault whose first step is a reboot: the incident service puts it in the node failure.
+func rebootFailure(node string) v1alpha1.IncidentEntry {
+	failure := nodeFailure(node)
+	failure.Impact[0].Reason = gpuReason
+
+	return failure
+}
+
 var _ = Describe("The plan of a drain", func() {
 	DescribeTable("records the devices of a partial drain, and none for a drain of the whole node",
 		func(ctx SpecContext, kinds devices.Kinds, failure func(node string) v1alpha1.IncidentEntry,
@@ -41,14 +49,7 @@ var _ = Describe("The plan of a drain", func() {
 			[]v1alpha1.EntitySelector(nil), "Draining the node"),
 		// NVSentinel: fault-remediation/pkg/reconciler/drain_scope_test.go: TestDrainCoversAction/partial drain does not cover an action on the full node
 		Entry("the failure of a GPU whose recovery starts with a reboot drains the whole node", gpuKinds(),
-			func(string) v1alpha1.IncidentEntry {
-				failure := gpuFailure("GPU-123")
-				failure.Impact[0].RecoveryLadder = []v1alpha1.RecoveryStep{
-					{Scope: v1alpha1.ScopeNode, Action: "REBOOT"}}
-
-				return failure
-			},
-			[]v1alpha1.EntitySelector(nil), "Draining the node"),
+			rebootFailure, []v1alpha1.EntitySelector(nil), "Draining the node"),
 	)
 
 	// NVSentinel: node-drainer/pkg/evaluator/custom_drain_test.go: TestEvaluateEventWithDatabase_NewDecision_RecordsPartialDrainScope/partial drain off drains the full node
@@ -95,9 +96,9 @@ var _ = Describe("The plan of a drain", func() {
 		},
 		Entry("a GPU with no kind of the mapper", devices.Kinds{}, gpuFailure("GPU-123"), "GPU", "GPU GPU-123"),
 		Entry("a NIC next to a GPU", gpuKinds(),
-			v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeDeviceFailed, Status: metav1.ConditionTrue,
-				Impact: []v1alpha1.Impact{{Selector: v1alpha1.EntitySelector{Kind: "NIC", Match: "eth0"}},
-					gpuImpact("GPU-def")}},
+			v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeDeviceFailed,
+				Impact: []v1alpha1.Impact{{Entity: &v1alpha1.EntitySelector{Kind: "NIC", Match: "eth0"},
+					Reason: "NicLinkDown", Agent: agent}, gpuImpact("GPU-def")}},
 			"NIC", "NIC eth0"),
 	)
 
@@ -107,7 +108,7 @@ var _ = Describe("The plan of a drain", func() {
 			evictPolicy(ctx)
 			node := createNode(ctx, nil)
 			createIncident(ctx, node.Name, v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeDeviceFailed,
-				Status: metav1.ConditionTrue})
+				Impact: []v1alpha1.Impact{{Reason: gpuReason, Agent: agent}}})
 			quarantine(ctx, node)
 			r := newDrainer(ctx, gpuKinds())
 
@@ -115,7 +116,7 @@ var _ = Describe("The plan of a drain", func() {
 
 			for range 2 {
 				_, err := pass(ctx, r, node.Name)
-				Expect(err).To(MatchError(ContainSubstring("the open failure DeviceFailed names no device")))
+				Expect(err).To(MatchError(ContainSubstring("the failure DeviceFailed has an impact with no device")))
 			}
 
 			Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(recorded), "a plan error writes nothing")
@@ -260,7 +261,7 @@ var _ = Describe("The plan of a drain", func() {
 			namespace := createNamespace(ctx)
 			createPod(ctx, namespace, "app", node.Name)
 			resolved := gpuFailure("GPU-0")
-			resolved.Status = metav1.ConditionFalse
+			resolved.Impact[0].Resolved = true
 			createIncident(ctx, node.Name, resolved)
 			quarantine(ctx, node)
 			r := newDrainer(ctx, gpuKinds())

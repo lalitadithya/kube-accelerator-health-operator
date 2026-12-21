@@ -83,7 +83,8 @@ var _ = Describe("The reset of a failed GPU", Ordered, func() {
 			HavePrefix("Step 2")), "the remediation waits for the failure to resolve")
 
 		expectRemediation(ctx, node, planOf(v1alpha1.IncidentTypeDeviceFailed,
-			framework.DeviceSelector(framework.GPU, gpu)))
+			framework.DeviceSelector(framework.GPU, gpu),
+			v1alpha1.RecoveryStep{Scope: v1alpha1.ScopeDevice, Action: framework.ComponentReset}))
 	})
 
 	// NVSentinel: gpu_reset_test.go: TestGPUReset: Can send healthy event

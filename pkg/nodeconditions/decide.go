@@ -1,6 +1,7 @@
 package nodeconditions
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"strconv"
@@ -15,12 +16,10 @@ import (
 
 // The reasons of the conditions, one for each status of the failures of a type.
 const (
-	// ReasonFailureOpen is the reason of the status True: a failure of the type is open.
+	// ReasonFailureOpen is the reason of the status True: an impact of the failure of the type is open.
 	ReasonFailureOpen = "FailureOpen"
-	// ReasonFailureResolved is the reason of the status False: the reporters resolved the failures of the type.
+	// ReasonFailureResolved is the reason of the status False: the reporters resolved each impact of the type.
 	ReasonFailureResolved = "FailureResolved"
-	// ReasonFailureUnknown is the reason of the status Unknown: the state of a failure of the type is not known.
-	ReasonFailureUnknown = "FailureUnknown"
 )
 
 // MaxMessageLength is the largest message of a condition, in bytes, as in the default limit of NVSentinel.
@@ -54,7 +53,7 @@ type decision struct {
 // decide is step 2: it builds the conditions of the Incident, or an empty decision when the cached Node has them.
 // NVSentinel: platform-connectors/pkg/connectors/kubernetes/process_node_events.go: buildConditionEventsMap
 func (r *Reconciler) decide(ctx context.Context, incident *v1alpha1.Incident) (decision, error) {
-	node, err := r.cachedNode(ctx, incident.Name)
+	node, err := r.cachedNode(ctx, v1alpha1.NodeName(&incident.Spec))
 	if err != nil || node == nil {
 		return decision{}, err
 	}
@@ -80,16 +79,21 @@ func wantedConditions(entries []v1alpha1.IncidentEntry, onNode []corev1.NodeCond
 	var wanted []corev1.NodeCondition
 
 	for _, conditionType := range conditionTypes {
-		entry, found := mergedEntry(entries, conditionType)
-		if !found {
+		i := slices.IndexFunc(entries, func(entry v1alpha1.IncidentEntry) bool { return entry.Type == conditionType })
+		if i < 0 {
 			continue
+		}
+
+		status := corev1.ConditionFalse
+		if v1alpha1.EntryOpen(&entries[i]) {
+			status = corev1.ConditionTrue
 		}
 
 		condition := corev1.NodeCondition{
 			Type:               corev1.NodeConditionType(conditionType),
-			Status:             corev1.ConditionStatus(entry.Status),
-			Reason:             reasonOf(entry.Status),
-			Message:            message(entry),
+			Status:             status,
+			Reason:             reasonOf(status),
+			Message:            message(&entries[i]),
 			LastHeartbeatTime:  now,
 			LastTransitionTime: now,
 		}
@@ -110,80 +114,37 @@ func wantedConditions(entries []v1alpha1.IncidentEntry, onNode []corev1.NodeCond
 	return wanted
 }
 
-// mergedEntry returns the entries of the given type as one entry with the most severe status, and whether one exists.
-func mergedEntry(entries []v1alpha1.IncidentEntry, incidentType v1alpha1.IncidentType) (v1alpha1.IncidentEntry, bool) {
-	var (
-		merged v1alpha1.IncidentEntry
-		found  bool
-	)
-
-	for _, entry := range entries {
-		if entry.Type != incidentType {
-			continue
-		}
-
-		if !found {
-			merged, found = entry, true
-			continue
-		}
-
-		if severity(entry.Status) > severity(merged.Status) {
-			merged.Status = entry.Status
-		}
-
-		merged.Impact = slices.Concat(merged.Impact, entry.Impact)
-	}
-
-	return merged, found
-}
-
-// severity orders the statuses of the failures: True, then Unknown, then False.
-func severity(status metav1.ConditionStatus) int {
-	switch status {
-	case metav1.ConditionTrue:
-		return 2
-	case metav1.ConditionUnknown:
-		return 1
-	case metav1.ConditionFalse:
-	}
-
-	return 0
-}
-
-// reasonOf returns the reason of a condition with the status of the failures.
+// reasonOf returns the reason of a condition with the status of the failure of its type.
 // NVSentinel: platform-connectors/pkg/connectors/kubernetes/process_node_events.go: K8sConnector.updateHealthEventReason
-func reasonOf(status metav1.ConditionStatus) string {
-	switch status {
-	case metav1.ConditionTrue:
+func reasonOf(status corev1.ConditionStatus) string {
+	if status == corev1.ConditionTrue {
 		return ReasonFailureOpen
-	case metav1.ConditionFalse:
-		return ReasonFailureResolved
-	case metav1.ConditionUnknown:
 	}
 
-	return ReasonFailureUnknown
+	return ReasonFailureResolved
 }
 
-// message returns the message of the condition of entry, such as "GPU gpu-0: XID79 (recovery: COMPONENT_RESET)".
+// message returns the message of the condition of entry from its open impacts, such as "GPU gpu-0: XID79", or Resolved.
 // NVSentinel: platform-connectors/pkg/connectors/kubernetes/process_node_events.go: K8sConnector.constructHealthEventMessage
-func message(entry v1alpha1.IncidentEntry) string {
-	if len(entry.Impact) == 0 || entry.Status == metav1.ConditionFalse {
-		return fit([]string{entry.Message}, MaxMessageLength)
-	}
-
-	parts := make([]string, 0, len(entry.Impact))
+func message(entry *v1alpha1.IncidentEntry) string {
+	var parts []string
 
 	for _, impact := range entry.Impact {
-		var b strings.Builder
-
-		b.WriteString(impact.Selector.Kind)
-
-		if impact.Selector.Match != "" {
-			b.WriteString(" " + impact.Selector.Match)
+		entity := cmp.Or(impact.Entity, entry.Selector)
+		if impact.Resolved || entity == nil {
+			continue
 		}
 
-		if len(impact.Reasons) > 0 {
-			b.WriteString(": " + strings.Join(impact.Reasons, ", "))
+		var b strings.Builder
+
+		b.WriteString(entity.Kind)
+
+		if entity.Match != "" {
+			b.WriteString(" " + entity.Match)
+		}
+
+		if impact.Reason != "" {
+			b.WriteString(": " + impact.Reason)
 		}
 
 		if len(impact.RecoveryLadder) > 0 && impact.RecoveryLadder[0].Action != "" {
@@ -191,6 +152,10 @@ func message(entry v1alpha1.IncidentEntry) string {
 		}
 
 		parts = append(parts, b.String())
+	}
+
+	if len(parts) == 0 {
+		return "Resolved"
 	}
 
 	return fit(parts, MaxMessageLength)

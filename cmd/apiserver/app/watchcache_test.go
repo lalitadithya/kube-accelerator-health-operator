@@ -17,7 +17,7 @@ import (
 var _ = Describe("The Incidents of the apiserver, through the watch cache", func() {
 	It("serves a streamed list: an ADDED event for each Incident, then a BOOKMARK with the annotation "+
 		"k8s.io/initial-events-end", func(ctx SpecContext) {
-		c := incidentsClient(incidentsAdmin)
+		c := apiServerClient(incidentsAdmin)
 		for _, name := range []string{"streamed-list-a", "streamed-list-b"} {
 			createIncident(ctx, c, name)
 		}
@@ -42,7 +42,7 @@ var _ = Describe("The Incidents of the apiserver, through the watch cache", func
 	})
 
 	It("lists with no resourceVersion: the list has an Incident at once after its write", func(ctx SpecContext) {
-		c := incidentsClient(incidentsAdmin)
+		c := apiServerClient(incidentsAdmin)
 		incident := createIncident(ctx, c, "consistent-list")
 
 		list := &v1alpha1.IncidentList{}

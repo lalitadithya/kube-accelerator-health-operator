@@ -8,7 +8,6 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
@@ -174,35 +173,14 @@ func (g *Safeguards) drop(node string, incident *incidentv1.Incident, more func(
 	}
 }
 
-// mergedPolicies returns the policies of the rules that can select a failure that incident i changes in the batch.
+// mergedPolicies returns the policies of the rules that can select the failure of incident i after the batch.
 func (g *Safeguards) mergedPolicies(merged *mergedBatch, i int) ([]string, error) {
 	after, err := merged.policiesAfter(g, typeOf(merged.incidents[i]))
 	if err != nil {
 		return nil, err
 	}
 
-	policies := slices.Clone(after)
-
-	for j := range merged.moved[i] {
-		moved := &merged.moved[i][j]
-		if moved.Status == metav1.ConditionTrue {
-			selecting, err := g.selecting(moved)
-			if err != nil {
-				return nil, err
-			}
-
-			policies = append(policies, selecting...)
-		}
-
-		after, err := merged.policiesAfter(g, moved.Type)
-		if err != nil {
-			return nil, err
-		}
-
-		policies = append(policies, after...)
-	}
-
-	return policies, nil
+	return slices.Clone(after), nil
 }
 
 // selecting returns the policies with a rule that can select the failure, or the error of a rule evaluation.
@@ -241,7 +219,7 @@ func failureOf(node string, incident *incidentv1.Incident) *v1alpha1.IncidentEnt
 	apply(spec, node, []*incidentv1.Incident{incident})
 
 	for i := range spec.Incidents {
-		if spec.Incidents[i].Status == metav1.ConditionTrue {
+		if v1alpha1.EntryOpen(&spec.Incidents[i]) {
 			return &spec.Incidents[i]
 		}
 	}
@@ -255,28 +233,18 @@ type mergedBatch struct {
 	incidents []*incidentv1.Incident
 	// spec is the Incident after the full batch.
 	spec *v1alpha1.IncidentSpec
-	// moved holds copies of the failures that the reason of each incident moves from, just before the incident.
-	moved [][]v1alpha1.IncidentEntry
 	// policies holds the policies of policiesAfter for each failure type, after the first evaluation.
 	policies map[v1alpha1.IncidentType][]string
 }
 
-// mergeBatch applies the incidents of the node that the service processes to a copy of spec, in order.
+// mergeBatch applies the incidents of the node that the service processes to a copy of spec, as one call.
 func mergeBatch(spec *v1alpha1.IncidentSpec, node string, incidents []*incidentv1.Incident) *mergedBatch {
-	merged := &mergedBatch{incidents: incidents, spec: spec.DeepCopy(),
-		moved: make([][]v1alpha1.IncidentEntry, len(incidents)), policies: map[v1alpha1.IncidentType][]string{}}
+	merged := &mergedBatch{incidents: incidents, spec: spec.DeepCopy(), policies: map[v1alpha1.IncidentType][]string{}}
+	processed := slices.DeleteFunc(slices.Clone(incidents), func(incident *incidentv1.Incident) bool {
+		return notProcessed(incident) != ""
+	})
 
-	for i, incident := range incidents {
-		if notProcessed(incident) != "" {
-			continue
-		}
-
-		if incident.GetStatus() != incidentv1.IncidentStatus_RESOLVED {
-			merged.moved[i] = movedFrom(merged.spec, node, incident)
-		}
-
-		apply(merged.spec, node, incidents[i:i+1])
-	}
+	apply(merged.spec, node, processed)
 
 	return merged
 }
@@ -290,7 +258,7 @@ func (m *mergedBatch) policiesAfter(g *Safeguards, incidentType v1alpha1.Inciden
 
 	for i := range m.spec.Incidents {
 		failure := &m.spec.Incidents[i]
-		if failure.Type == incidentType && failure.Status == metav1.ConditionTrue {
+		if failure.Type == incidentType && v1alpha1.EntryOpen(failure) {
 			var err error
 			if policies, err = g.selecting(failure); err != nil {
 				return nil, err
@@ -301,30 +269,6 @@ func (m *mergedBatch) policiesAfter(g *Safeguards, incidentType v1alpha1.Inciden
 	m.policies[incidentType] = policies
 
 	return policies, nil
-}
-
-// movedFrom returns copies of the open failures of other types that the reason of the incident moves from.
-func movedFrom(spec *v1alpha1.IncidentSpec, node string, incident *incidentv1.Incident) []v1alpha1.IncidentEntry {
-	reason := incident.GetReason()
-	if reason == "" {
-		return nil
-	}
-
-	selector := selectorOf(incident.GetImpact(), node)
-	incidentType := typeOf(incident)
-
-	var failures []v1alpha1.IncidentEntry
-
-	for _, entry := range spec.Incidents {
-		hasReason := slices.ContainsFunc(entry.Impact, func(impact v1alpha1.Impact) bool {
-			return impact.Selector == selector && slices.Contains(impact.Reasons, reason)
-		})
-		if entry.Type != incidentType && entry.Status != metav1.ConditionFalse && hasReason {
-			failures = append(failures, *entry.DeepCopy())
-		}
-	}
-
-	return failures
 }
 
 // recordDrops counts and logs the dropped incidents of the node, and adds each drop as an event of the span.

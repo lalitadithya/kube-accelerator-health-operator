@@ -135,10 +135,10 @@ const (
 
 var _ = g.Describe("Compile, for the rule sets of the quarantine stage", func() {
 	ruleSet1 := testRuleSet{RuleSet: RuleSet{Name: "rule-set-1", Priority: 1, Match: v1alpha1.Match{Any: rules([]string{
-		`incident.status == "True"`, `incident.type == "NodeFailed"`,
+		`incident.impact.exists(i, !i.resolved)`, `incident.type == "NodeFailed"`,
 	})}}}
 	ruleSet2 := testRuleSet{RuleSet: RuleSet{Name: "rule-set-2", Priority: 2, Match: v1alpha1.Match{All: rules([]string{
-		`incident.status == "True"`,
+		`incident.impact.exists(i, !i.resolved)`,
 	})}}}
 	ruleSetInvalid := testRuleSet{RuleSet: RuleSet{Name: "rule-set-invalid", Priority: 3, Match: v1alpha1.Match{
 		Any: []v1alpha1.Rule{{Kind: "UnknownKind", Expression: ""}},
@@ -216,7 +216,7 @@ var _ = g.Describe("Compile, for the rule sets of the quarantine stage", func() 
 
 var (
 	// validRule is an Incident rule that compiles.
-	validRule = v1alpha1.Rule{Kind: v1alpha1.RuleKindIncident, Expression: `incident.status == "True"`}
+	validRule = v1alpha1.Rule{Kind: v1alpha1.RuleKindIncident, Expression: `incident.impact.exists(i, !i.resolved)`}
 	// invalidKindRule is a rule of a kind that no stage reads.
 	invalidKindRule = v1alpha1.Rule{Kind: "UnknownKind", Expression: ""}
 	// invalidExpressionRule is an Incident rule that does not parse.

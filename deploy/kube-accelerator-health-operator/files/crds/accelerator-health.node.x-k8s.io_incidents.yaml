@@ -44,23 +44,49 @@ spec:
                 description: Incidents are the failures of the entity, one for each
                   type.
                 items:
-                  description: IncidentEntry is one failure of the entity of an Incident.
+                  description: 'IncidentEntry is one failure of the entity of an Incident:
+                    the failures of one type.'
                   properties:
                     impact:
-                      description: Impact is the entities that the failure impacts.
+                      description: Impact are the faults of the failure, one for each
+                        entity and reason; the list only grows, in its order.
                       items:
-                        description: Impact is one entity that a failure impacts,
-                          and the recovery that the reporters suggest for it.
+                        description: 'Impact is one fault of a failure: one entity,
+                          one reason, the recovery that the agent suggests, and its
+                          end.'
                         properties:
-                          reasons:
-                            description: Reasons are the reasons of the failure that
-                              the reporters gave, in PascalCase, such as ThermalLimitReached.
-                            items:
-                              type: string
-                            type: array
+                          agent:
+                            description: Agent is the reporter that owns the impact;
+                              it is immutable once set.
+                            maxLength: 253
+                            type: string
+                          entity:
+                            description: Entity selects the faulty device of a device
+                              failure, and is empty for a node or a node-group failure.
+                            properties:
+                              kind:
+                                description: 'Kind is the kind of the entity: a device
+                                  kind such as GPU, Node, or NodeGroup.'
+                                maxLength: 64
+                                type: string
+                              match:
+                                description: 'Match identifies the entity: the ID
+                                  of a device, the name of a node, or the label of
+                                  a node group.'
+                                maxLength: 381
+                                type: string
+                            required:
+                            - kind
+                            type: object
+                          reason:
+                            description: Reason is the reason of the fault, in PascalCase,
+                              such as ThermalLimitReached; it is immutable once set.
+                            maxLength: 1024
+                            type: string
                           recoveryLadder:
                             description: RecoveryLadder is the recovery steps that
-                              the reporters suggest, the preferred step first.
+                              the agent suggests, the preferred step first; it is
+                              immutable once set.
                             items:
                               description: RecoveryStep is one step of a recovery
                                 ladder.
@@ -68,6 +94,7 @@ spec:
                                 action:
                                   description: Action is the recovery action that
                                     the reporters suggest, such as RESET or REBOOT.
+                                  maxLength: 64
                                   type: string
                                 scope:
                                   description: Scope is the scope of the recovery,
@@ -79,43 +106,37 @@ spec:
                                   - NONE
                                   type: string
                               type: object
+                            maxItems: 16
                             type: array
-                          selector:
-                            description: Selector selects the impacted entity.
-                            properties:
-                              kind:
-                                description: 'Kind is the kind of the entity: a device
-                                  kind such as GPU, Node, or NodeGroup.'
-                                type: string
-                              match:
-                                description: 'Match identifies the entity: the ID
-                                  of a device, the name of a node, or the label of
-                                  a node group.'
-                                type: string
-                            required:
-                            - kind
-                            type: object
+                            x-kubernetes-list-type: atomic
+                          resolved:
+                            description: Resolved is true after the end of the fault,
+                              and false again when the fault opens again.
+                            type: boolean
                         required:
-                        - selector
+                        - agent
                         type: object
+                      maxItems: 8
                       type: array
-                    lastTransitionTime:
-                      description: LastTransitionTime is the last time that the status
-                        changed.
-                      format: date-time
-                      type: string
-                    message:
-                      description: Message is a human-readable description of the
+                      x-kubernetes-list-type: atomic
+                    selector:
+                      description: Selector selects the node or the node group of
+                        a node or a node-group failure, and is empty for a device
                         failure.
-                      type: string
-                    status:
-                      description: Status is True while the failure is open, False
-                        after it is resolved, and Unknown when its state is not known.
-                      enum:
-                      - "True"
-                      - "False"
-                      - Unknown
-                      type: string
+                      properties:
+                        kind:
+                          description: 'Kind is the kind of the entity: a device kind
+                            such as GPU, Node, or NodeGroup.'
+                          maxLength: 64
+                          type: string
+                        match:
+                          description: 'Match identifies the entity: the ID of a device,
+                            the name of a node, or the label of a node group.'
+                          maxLength: 381
+                          type: string
+                      required:
+                      - kind
+                      type: object
                     type:
                       description: Type is the kind of the failure.
                       enum:
@@ -127,19 +148,32 @@ spec:
                       - NodeGroupDegraded
                       type: string
                   required:
-                  - status
                   - type
                   type: object
+                maxItems: 6
                 type: array
-              nodeUID:
-                description: NodeUID is the UID of the Node when the incident service
-                  created the Incident.
-                type: string
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              nodeMeta:
+                description: NodeMeta is the name and the UID of the Node of the Incident.
+                properties:
+                  name:
+                    description: Name is the name of the Node.
+                    maxLength: 253
+                    type: string
+                  uid:
+                    description: UID is the UID of the Node.
+                    type: string
+                required:
+                - name
+                - uid
+                type: object
+              responsePaused:
+                description: ResponsePaused is true while the pipeline stops its response
+                  to the failures of the Incident.
+                type: boolean
             type: object
-            x-kubernetes-validations:
-            - message: nodeUID is immutable
-              rule: '!has(oldSelf.nodeUID) || has(self.nodeUID) && self.nodeUID ==
-                oldSelf.nodeUID'
           status:
             description: Status is the progress of the pipeline.
             properties:
@@ -214,7 +248,7 @@ spec:
                     type: integer
                   plan:
                     description: Plan is the drain plan of the generation, or empty
-                      when no failure is True after an older plan.
+                      when no failure is open after an older plan.
                     properties:
                       devices:
                         description: Devices are the devices of a partial drain, or
@@ -226,16 +260,18 @@ spec:
                             kind:
                               description: 'Kind is the kind of the entity: a device
                                 kind such as GPU, Node, or NodeGroup.'
+                              maxLength: 64
                               type: string
                             match:
                               description: 'Match identifies the entity: the ID of
                                 a device, the name of a node, or the label of a node
                                 group.'
+                              maxLength: 381
                               type: string
                           required:
                           - kind
                           type: object
-                        maxItems: 64
+                        maxItems: 8
                         type: array
                         x-kubernetes-list-type: atomic
                       policies:
@@ -332,20 +368,23 @@ spec:
                                 drain until DeleteAfterTimeout deletes the pods that
                                 are left.
                               type: string
-                              x-kubernetes-validations:
-                              - message: must be at least 1m
-                                rule: duration(self) >= duration('1m')
                           required:
                           - mode
                           type: object
-                          x-kubernetes-validations:
-                          - message: set timeout with the mode DeleteAfterTimeout,
-                              and only with it
-                            rule: 'self.mode == ''DeleteAfterTimeout'' ? has(self.timeout)
-                              : !has(self.timeout)'
                         maxItems: 32
                         type: array
                         x-kubernetes-list-type: atomic
+                      type:
+                        description: Type is the type of the failure of the plan,
+                          which a stage compares in the precedence order of the types.
+                        enum:
+                        - DeviceFailed
+                        - DeviceDegraded
+                        - NodeFailed
+                        - NodeDegraded
+                        - NodeGroupFailed
+                        - NodeGroupDegraded
+                        type: string
                     type: object
                 type: object
               quarantine:
@@ -415,6 +454,17 @@ spec:
                         maxItems: 64
                         type: array
                         x-kubernetes-list-type: atomic
+                      type:
+                        description: Type is the type of the failure of the plan,
+                          which a stage compares in the precedence order of the types.
+                        enum:
+                        - DeviceFailed
+                        - DeviceDegraded
+                        - NodeFailed
+                        - NodeDegraded
+                        - NodeGroupFailed
+                        - NodeGroupDegraded
+                        type: string
                     required:
                     - operation
                     type: object
@@ -432,55 +482,6 @@ spec:
                     description: Plan is the remediation and the validation that the
                       stage planned for the generation.
                     properties:
-                      entities:
-                        description: Entities are the impacted entities of the failure
-                          of the plan, as the spec names them.
-                        items:
-                          description: 'PlannedEntity is an impacted entity of a remediation
-                            plan: the failure and the impact that name it in the spec.'
-                          properties:
-                            index:
-                              description: Index is the place of the impact in the
-                                impact list of the failure, from 0. The list only
-                                grows.
-                              format: int32
-                              minimum: 0
-                              type: integer
-                            selector:
-                              description: Selector selects the impacted entity, as
-                                the impact does.
-                              properties:
-                                kind:
-                                  description: 'Kind is the kind of the entity: a
-                                    device kind such as GPU, Node, or NodeGroup.'
-                                  type: string
-                                match:
-                                  description: 'Match identifies the entity: the ID
-                                    of a device, the name of a node, or the label
-                                    of a node group.'
-                                  type: string
-                              required:
-                              - kind
-                              type: object
-                            type:
-                              description: Type is the type of the failure whose impact
-                                names the entity.
-                              enum:
-                              - DeviceFailed
-                              - DeviceDegraded
-                              - NodeFailed
-                              - NodeDegraded
-                              - NodeGroupFailed
-                              - NodeGroupDegraded
-                              type: string
-                          required:
-                          - index
-                          - selector
-                          - type
-                          type: object
-                        maxItems: 64
-                        type: array
-                        x-kubernetes-list-type: atomic
                       parameters:
                         additionalProperties:
                           type: string
@@ -488,6 +489,65 @@ spec:
                           section of the rule, for the RemediationRequests.
                         maxProperties: 32
                         type: object
+                      targets:
+                        description: Targets are the entities of the failure of the
+                          plan, resolved or not, each with its merged recovery ladder.
+                        items:
+                          description: RemediationTarget is one entity of a remediation
+                            plan, with the recovery ladders of its impacts merged
+                            in one.
+                          properties:
+                            entity:
+                              description: 'Entity selects the entity: the node or
+                                the node group of the failure, or a device of a device
+                                failure.'
+                              properties:
+                                kind:
+                                  description: 'Kind is the kind of the entity: a
+                                    device kind such as GPU, Node, or NodeGroup.'
+                                  maxLength: 64
+                                  type: string
+                                match:
+                                  description: 'Match identifies the entity: the ID
+                                    of a device, the name of a node, or the label
+                                    of a node group.'
+                                  maxLength: 381
+                                  type: string
+                              required:
+                              - kind
+                              type: object
+                            ladder:
+                              description: Ladder is the steps of the impacts of the
+                                entity, each action once, in the order of the priority
+                                list of actions.
+                              items:
+                                description: RecoveryStep is one step of a recovery
+                                  ladder.
+                                properties:
+                                  action:
+                                    description: Action is the recovery action that
+                                      the reporters suggest, such as RESET or REBOOT.
+                                    maxLength: 64
+                                    type: string
+                                  scope:
+                                    description: Scope is the scope of the recovery,
+                                      which can differ from the scope of the impact.
+                                    enum:
+                                    - DEVICE
+                                    - NODE
+                                    - NODE_GROUP
+                                    - NONE
+                                    type: string
+                                type: object
+                              maxItems: 16
+                              type: array
+                              x-kubernetes-list-type: atomic
+                          required:
+                          - entity
+                          type: object
+                        maxItems: 8
+                        type: array
+                        x-kubernetes-list-type: atomic
                       tests:
                         description: Tests are the ValidationTests of the revalidation
                           section of the rule, for the ValidationRequests.
@@ -496,6 +556,17 @@ spec:
                         maxItems: 16
                         type: array
                         x-kubernetes-list-type: atomic
+                      type:
+                        description: Type is the type of the failure of the plan,
+                          which a stage compares in the precedence order of the types.
+                        enum:
+                        - DeviceFailed
+                        - DeviceDegraded
+                        - NodeFailed
+                        - NodeDegraded
+                        - NodeGroupFailed
+                        - NodeGroupDegraded
+                        type: string
                     type: object
                 type: object
             type: object

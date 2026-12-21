@@ -22,6 +22,9 @@ const NodeIndex = "spec.nodeName"
 // ValidationRequestNodeField indexes the ValidationRequests by the names of the nodes that they target.
 const ValidationRequestNodeField = ".spec.targets.name"
 
+// IncidentNodeField indexes the Incidents by the name of their Node, from spec.nodeMeta.
+const IncidentNodeField = ".spec.nodeMeta.name"
+
 // Options returns the options of the cache of the controller-manager, with the keys that the rules of policies read.
 func Options(policies *pipelinepolicy.Policies) ctrlcache.Options {
 	return OptionsFor(NodeKeys(policies), PodLabelKeys(policies))
@@ -60,6 +63,16 @@ func Setup(ctx context.Context, c ctrlcache.Cache, kinds devices.Kinds) error {
 			return obj.(*v1alpha1.ValidationRequest).TargetNodeNames()
 		}); err != nil {
 		return fmt.Errorf("failed to index the ValidationRequests by node: %w", err)
+	}
+
+	if err := c.IndexField(ctx, &v1alpha1.Incident{}, IncidentNodeField, func(obj client.Object) []string {
+		if node := v1alpha1.NodeName(&obj.(*v1alpha1.Incident).Spec); node != "" {
+			return []string{node}
+		}
+
+		return nil
+	}); err != nil {
+		return fmt.Errorf("failed to index the Incidents by node: %w", err)
 	}
 
 	if len(kinds) == 0 {

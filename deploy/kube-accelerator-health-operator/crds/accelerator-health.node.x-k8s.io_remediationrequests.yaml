@@ -63,10 +63,12 @@ spec:
                   kind:
                     description: 'Kind is the kind of the entity: a device kind such
                       as GPU, Node, or NodeGroup.'
+                    maxLength: 64
                     type: string
                   match:
                     description: 'Match identifies the entity: the ID of a device,
                       the name of a node, or the label of a node group.'
+                    maxLength: 381
                     type: string
                 required:
                 - kind

@@ -68,8 +68,7 @@ func (c *Client) Get(ctx context.Context, incident *v1alpha1.Incident, name stri
 	}
 
 	if !metav1.IsControlledBy(request, incident) {
-		return nil, fmt.Errorf("%w: RemediationRequest %s is not controlled by Incident %s",
-			kubeclient.ErrOwnerMismatch, name, incident.Name)
+		return nil, kubeclient.OwnerError(request, incident)
 	}
 
 	return request, nil
@@ -138,8 +137,8 @@ func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, name s
 			request.Spec.ImpactSelector.Kind, request.Spec.ImpactSelector.Match, action, target.Kind, target.Match)
 	}
 
-	klog.FromContext(ctx).V(2).Info("Applied the RemediationRequest", "node", incident.Name, "request", name,
-		"action", action, "created", created)
+	klog.FromContext(ctx).V(2).Info("Applied the RemediationRequest", "node", v1alpha1.NodeName(&incident.Spec),
+		"request", name, "action", action, "created", created)
 
 	return request, nil
 }

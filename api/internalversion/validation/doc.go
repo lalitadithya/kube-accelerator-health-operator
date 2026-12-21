@@ -1,4 +1,4 @@
-// Package validation checks the IncidentReports.
+// Package validation checks the IncidentReports and the writes of the spec of an Incident.
 //
 // The apiserver checks each report that it serves. It has no admission, so its storage does all the checks. The
 // incident service checks each report before its create, also for the custom resource.
@@ -10,4 +10,7 @@
 //
 // The limits keep the spec of a report below about 45 KiB. Each limit comes from the object that gets the value, and
 // the lengths are in bytes. A writer can check its reports against the limits before it sends them.
+//
+// A user changes only responsePaused of an Incident. The API server sets the Node at the create, and the lists only
+// grow. An impact keeps its entity, agent, reason and ladder.
 package validation

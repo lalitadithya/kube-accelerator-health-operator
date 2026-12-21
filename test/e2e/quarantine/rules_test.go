@@ -26,7 +26,7 @@ func basicMatchPolicy() *v1alpha1.PipelinePolicy {
 			Name: "basic-match-rule",
 			Match: v1alpha1.Match{All: []v1alpha1.Rule{{
 				Kind:       v1alpha1.RuleKindIncident,
-				Expression: "incident.impact.exists(i, '" + framework.DefaultReason + "' in i.reasons)",
+				Expression: "incident.impact.exists(i, i.reason == '" + framework.DefaultReason + "')",
 			}}},
 			Quarantine: &v1alpha1.QuarantineSection{
 				Enabled: true,

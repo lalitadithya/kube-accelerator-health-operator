@@ -28,7 +28,7 @@ const breakerName = "nodes"
 
 // reasonRule returns a rule of the quarantine stage that one incident with the reason makes match.
 func reasonRule(name, reason string) v1alpha1.PipelineRule {
-	return expressionRule(name, "incident.impact.exists(i, '"+reason+"' in i.reasons)")
+	return expressionRule(name, "incident.impact.exists(i, i.reason == '"+reason+"')")
 }
 
 // twoGPUs is a rule expression that matches a failure of two or more GPUs: it needs two incidents.
@@ -199,7 +199,7 @@ var _ = Describe("The safeguards of the incident path", func() {
 		func(ctx SpecContext) {
 			remediationOnly := v1alpha1.PipelineRule{Name: "remediation-only",
 				Match: v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindIncident,
-					Expression: "incident.impact.exists(i, 'NvLinkDown' in i.reasons)"}}},
+					Expression: "incident.impact.exists(i, i.reason == 'NvLinkDown')"}}},
 				Remediation: &v1alpha1.RemediationSection{Enabled: false}}
 			createPolicy(ctx, false, reasonRule("xid", "GpuXidError"), remediationOnly)
 			safeguards, _ := startSafeguards(ctx)
@@ -217,8 +217,8 @@ var _ = Describe("The safeguards of the incident path", func() {
 
 	It("fail the write of a node with FailedPrecondition when a rule cannot be evaluated for its open incident",
 		func(ctx SpecContext) {
-			broken := expressionRule("broken", "incident.impact.exists(i, 'NvLinkDown' in i.reasons) && "+
-				"incident.impact[3].selector.kind == 'GPU'")
+			broken := expressionRule("broken", "incident.impact.exists(i, i.reason == 'NvLinkDown') && "+
+				"incident.impact[3].entity.kind == 'GPU'")
 			policy := createPolicy(ctx, false, reasonRule("xid", "GpuXidError"), broken)
 			safeguards, _ := startSafeguards(ctx)
 
@@ -286,7 +286,7 @@ var _ = Describe("The safeguards of the incident path", func() {
 		Expect(report(ctx, NewIncidentService(env.Client, env.Client, false, safeguards),
 			recovery(name, "UnknownCheck"))).To(Succeed())
 
-		Expect(getIncident(ctx, name).Spec.Incidents).To(HaveEach(HaveField("Status", metav1.ConditionFalse)))
+		Expect(v1alpha1.IncidentResolved(&getIncident(ctx, name).Spec)).To(BeTrue())
 		Expect(droppedOf(dropNoRule)).To(Equal(before))
 	})
 
@@ -439,7 +439,8 @@ var _ = Describe("The safeguards of the incident path, on the merged failures", 
 		Expect(droppedOf(dropBreakerTripped)).To(Equal(before + 1))
 	})
 
-	It("keep an incident whose reason moves from a failure that a rule selects", func(ctx SpecContext) {
+	It("drop an open incident of a type that no rule selects, also when a failure that a rule selects has its fault: "+
+		"a report moves no reason to another type", func(ctx SpecContext) {
 		createPolicy(ctx, false, expressionRule("degraded", "incident.type == 'DeviceDegraded'"))
 		safeguards, _ := startSafeguards(ctx)
 
@@ -447,14 +448,16 @@ var _ = Describe("The safeguards of the incident path, on the merged failures", 
 		createNode(ctx, name)
 		cleanupIncident(name)
 
+		before := droppedOf(dropNoRule)
 		service := NewIncidentService(env.Client, env.Client, false, safeguards)
 		Expect(report(ctx, service, deviceWarning(name, "gpu-0", "GpuEccError"))).To(Succeed())
 		Expect(report(ctx, service, deviceFailure(name, "gpu-0", "GpuEccError"))).To(Succeed())
 
 		incident := getIncident(ctx, name)
-		Expect(failureOfType(incident, v1alpha1.IncidentTypeDeviceDegraded)).
-			To(HaveField("Status", metav1.ConditionFalse))
-		Expect(failureOfType(incident, v1alpha1.IncidentTypeDeviceFailed)).To(HaveField("Status", metav1.ConditionTrue))
+		Expect(failureOfType(incident, v1alpha1.IncidentTypeDeviceDegraded)).To(HaveField("Impact",
+			HaveExactElements(And(HaveField("Reason", "GpuEccError"), HaveField("Resolved", false)))))
+		Expect(failureOfType(incident, v1alpha1.IncidentTypeDeviceFailed)).To(BeNil())
+		Expect(droppedOf(dropNoRule)).To(Equal(before + 1))
 	})
 })
 
@@ -596,17 +599,15 @@ var _ = Describe("The two paths of a report", func() {
 	})
 })
 
-// incidentReasonsOf returns the reasons of the open failures of the Incident.
+// incidentReasonsOf returns the reasons of the open impacts of the Incident.
 func incidentReasonsOf(incident *v1alpha1.Incident) []string {
 	var reasons []string
 
 	for _, entry := range incident.Spec.Incidents {
-		if entry.Status != metav1.ConditionTrue {
-			continue
-		}
-
 		for _, impact := range entry.Impact {
-			reasons = append(reasons, impact.Reasons...)
+			if !impact.Resolved {
+				reasons = append(reasons, impact.Reason)
+			}
 		}
 	}
 

@@ -149,6 +149,9 @@ type DrainSection struct {
 	// Policies are the pod policies of the drain, in order.
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=32
+	//nolint:lll // kubebuilder marker must stay on one line
+	// +kubebuilder:validation:XValidation:rule="self.all(p, p.mode == 'DeleteAfterTimeout' ? has(p.timeout) : !has(p.timeout))",message="set timeout with the mode DeleteAfterTimeout, and only with it"
+	// +kubebuilder:validation:XValidation:rule="self.all(p, !has(p.timeout) || duration(p.timeout) >= duration('1m'))",message="a timeout must be at least 1m"
 	// +listType=atomic
 	// +optional
 	Policies []PodPolicy `json:"policies,omitempty"`
@@ -157,9 +160,6 @@ type DrainSection struct {
 // NVSentinel: node-drainer/pkg/config/pod_policies.go: PodDrainPolicy
 
 // PodPolicy is how the pods that match all of its selectors leave the node.
-// +kubebuilder:validation:XValidation:rule="self.mode == 'DeleteAfterTimeout' ? has(self.timeout) : !has(self.timeout)",message="set timeout with the mode DeleteAfterTimeout, and only with it"
-//
-//nolint:lll // kubebuilder marker must stay on one line
 type PodPolicy struct {
 	// Namespaces are glob patterns of the namespaces of the pods, such as `training-*`.
 	// +kubebuilder:validation:MaxItems=32
@@ -186,7 +186,6 @@ type PodPolicy struct {
 	Mode DrainMode `json:"mode"`
 
 	// Timeout is the time from the start of the drain until DeleteAfterTimeout deletes the pods that are left.
-	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1m')",message="must be at least 1m"
 	// +optional
 	Timeout *metav1.Duration `json:"timeout,omitempty"`
 

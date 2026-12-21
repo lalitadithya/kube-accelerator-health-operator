@@ -20,7 +20,7 @@ const (
 	// deviceFailed matches a failure of the type DeviceFailed.
 	deviceFailed = "incident.type == 'DeviceFailed'"
 	// failsToEvaluate reads an impact that the failures of the specs do not have.
-	failsToEvaluate = "incident.impact[3].selector.kind == 'GPU'"
+	failsToEvaluate = "incident.impact[3].entity.kind == 'GPU'"
 )
 
 var _ = Describe("Load", func() {
@@ -338,7 +338,7 @@ var _ = Describe("AggregatePolicies", func() {
 			count := createPolicy(ctx, uniqueName("a-count"),
 				withQuarantine(rule("count", 0, "incident.type == 'DeviceFailed' && size(incident.impact) >= 2"), true))
 			createPolicy(ctx, uniqueName("b-reason"),
-				withQuarantine(rule("reason", 0, "incident.impact.exists(i, 'GpuXidError' in i.reasons)"), true))
+				withQuarantine(rule("reason", 0, "incident.impact.exists(i, i.reason == 'GpuXidError')"), true))
 			createPolicy(ctx, uniqueName("c-type"), withQuarantine(rule("type", 0, deviceFailed), true))
 			broken := createPolicy(ctx, uniqueName("d-broken"), withRevalidation(rule("broken", 0,
 				"incident.missing == 'x'")))

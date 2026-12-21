@@ -11,6 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
+	"k8s.io/client-go/util/workqueue"
 	testingclock "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -28,24 +29,28 @@ func uniqueName(prefix string) string {
 	return prefix + "-" + utilrand.String(6)
 }
 
+// goneNodeUID is the UID in the nodeMeta of an Incident whose Node the spec does not create.
+const goneNodeUID types.UID = "uid-of-a-gone-node"
+
 // openFailure is an open failure of the node named node, as the incident service records it.
 func openFailure(node string) v1alpha1.IncidentEntry {
 	return v1alpha1.IncidentEntry{
-		Type:    v1alpha1.IncidentTypeNodeFailed,
-		Status:  metav1.ConditionTrue,
-		Message: "e2e reported DeviceFellOffBus",
+		Type:     v1alpha1.IncidentTypeNodeFailed,
+		Selector: &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node},
 		Impact: []v1alpha1.Impact{{
-			Selector:       v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node},
 			RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: "REBOOT"}},
-			Reasons:        []string{"DeviceFellOffBus"},
+			Reason:         "DeviceFellOffBus",
+			Agent:          "health-check",
 		}},
 	}
 }
 
-// resolvedFailure is the failure of openFailure after the incident service resolved it.
-func resolvedFailure() v1alpha1.IncidentEntry {
-	return v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeNodeFailed, Status: metav1.ConditionFalse,
-		Message: "Resolved"}
+// resolvedFailure is the failure of openFailure after the incident service resolved its impact.
+func resolvedFailure(node string) v1alpha1.IncidentEntry {
+	failure := openFailure(node)
+	failure.Impact[0].Resolved = true
+
+	return failure
 }
 
 // createNode creates the Node named name, and deletes it after the spec.
@@ -70,14 +75,15 @@ func deleteNode(ctx context.Context, name string) {
 	Expect(apierrors.IsNotFound(env.Client.Get(ctx, client.ObjectKey{Name: name}, &corev1.Node{}))).To(BeTrue())
 }
 
-// createIncident creates the Incident named name with nodeUID and entries, and deletes it after the spec.
+// createIncident creates the Incident of the Node named name with nodeUID and entries, and deletes it after the spec.
 func createIncident(ctx context.Context, name string, nodeUID types.UID,
 	entries ...v1alpha1.IncidentEntry) *v1alpha1.Incident {
 	GinkgoHelper()
 
 	incident := &v1alpha1.Incident{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1alpha1.IncidentSpec{Incidents: entries, NodeUID: nodeUID},
+		Spec: v1alpha1.IncidentSpec{Incidents: entries,
+			NodeMeta: &v1alpha1.NodeMeta{Name: name, UID: nodeUID}},
 	}
 	Expect(env.Client.Create(ctx, incident)).To(Succeed())
 	DeferCleanup(func(ctx SpecContext) {
@@ -117,6 +123,15 @@ func setFailures(ctx context.Context, name string, entries ...v1alpha1.IncidentE
 	Expect(env.Client.Update(ctx, incident)).To(Succeed())
 }
 
+// setPaused sets responsePaused of the Incident named name to paused, as a user does.
+func setPaused(ctx context.Context, name string, paused bool) {
+	GinkgoHelper()
+
+	incident := getIncident(ctx, name)
+	incident.Spec.ResponsePaused = paused
+	Expect(env.Client.Update(ctx, incident)).To(Succeed())
+}
+
 // recordQuarantine records the condition Quarantined of the Incident named name, as the quarantine stage does.
 func recordQuarantine(ctx context.Context, name string, status metav1.ConditionStatus, reason string) {
 	GinkgoHelper()
@@ -130,6 +145,19 @@ func recordQuarantine(ctx context.Context, name string, status metav1.ConditionS
 	incident := getIncident(ctx, name)
 	_, err := stage.Record(ctx, env.Client, incident, "quarantine", &v1alpha1.IncidentStatus{Quarantine: section},
 		v1alpha1.StageCondition(incident, v1alpha1.ConditionQuarantined, status, reason, "set by the spec"))
+	Expect(err).NotTo(HaveOccurred())
+}
+
+// recordAt records the condition conditionType of the stage owner in the Incident named name, with transition time at.
+func recordAt(ctx context.Context, name, owner, conditionType string, at time.Time) {
+	GinkgoHelper()
+
+	incident := getIncident(ctx, name)
+	condition := v1alpha1.StageCondition(incident, conditionType, metav1.ConditionTrue, v1alpha1.ReasonInProgress,
+		"set by the spec")
+	condition.LastTransitionTime = metav1.NewTime(at)
+
+	_, err := stage.Record(ctx, env.Client, incident, owner, &v1alpha1.IncidentStatus{}, condition)
 	Expect(err).NotTo(HaveOccurred())
 }
 
@@ -193,13 +221,21 @@ func versionOf(ctx context.Context, g Gomega, reader client.Reader, name string,
 	return string(obj.GetUID()) + "/" + obj.GetResourceVersion()
 }
 
+// requestQueue is the work queue of the controller.
+type requestQueue = workqueue.TypedRateLimitingInterface[reconcile.Request]
+
+// requestOf returns the reconcile request of the Incident named name.
+func requestOf(name string) reconcile.Request {
+	return reconcile.Request{NamespacedName: types.NamespacedName{Name: name}}
+}
+
 // pass runs one pass of r for the Incident named name, after the cache of the suite has the objects of the API server.
 func pass(ctx context.Context, r *Reconciler, name string) reconcile.Result {
 	GinkgoHelper()
 
 	synced(ctx, informers, name)
 
-	result, err := r.Reconcile(ctx, stage.IncidentRequest(name))
+	result, err := r.Reconcile(ctx, requestOf(name))
 	Expect(err).NotTo(HaveOccurred())
 
 	return result

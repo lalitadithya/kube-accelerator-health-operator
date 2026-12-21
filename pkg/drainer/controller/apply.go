@@ -14,32 +14,36 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// apply runs the next step of newPlan on the pods that are on the node now, also as a repair, and ignores oldPlan.
+// apply runs the next step of newPlan on the pods of the node now, also as a repair; false: it always takes newPlan.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.runDrains
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.runDrain
 func (r *Reconciler) apply(ctx context.Context, incident *v1alpha1.Incident,
-	_, newPlan *v1alpha1.DrainPlan) (metav1.Condition, time.Duration, error) {
-	name := incident.Name
+	_, newPlan *v1alpha1.DrainPlan) (metav1.Condition, bool, time.Duration, error) {
+	if newPlan == nil {
+		return drainedCondition(incident, reasonStopped, "Nothing to drain"), false, 0, nil
+	}
+
+	name := v1alpha1.NodeName(&incident.Spec)
 	running := drainedCondition(incident, reasonRunning, "Draining "+scopeOf(newPlan))
 
 	podPolicies, err := r.podPolicies(name, newPlan)
 	if err != nil {
-		return drainedCondition(incident, reasonFailed, "Cannot drain: "+err.Error()), 0,
+		return drainedCondition(incident, reasonFailed, "Cannot drain: "+err.Error()), false, 0,
 			fmt.Errorf("failed to drain node %s: %w", name, err)
 	}
 
 	action, err := r.evaluator.EvaluateRecordedDrain(ctx, name, podPolicies, newPlan.Devices)
 	if err != nil {
-		return running, 0, fmt.Errorf("failed to evaluate the drain of node %s: %w", name, err)
+		return running, false, 0, fmt.Errorf("failed to evaluate the drain of node %s: %w", name, err)
 	}
 
 	if action.Action == evaluator.ActionUpdateStatus {
-		return drainedCondition(incident, reasonSucceeded, "Drained "+scopeOf(newPlan)), 0, nil
+		return drainedCondition(incident, reasonSucceeded, "Drained "+scopeOf(newPlan)), false, 0, nil
 	}
 
 	timeout, err := r.runAction(ctx, action, name, incident.CreationTimestamp.Time)
 	if err != nil {
-		return running, 0, err
+		return running, false, 0, err
 	}
 
 	requeueAfter := untilFirst(time.Now(), action.NextDeadline, timeout)
@@ -47,7 +51,7 @@ func (r *Reconciler) apply(ctx context.Context, incident *v1alpha1.Incident,
 	klog.FromContext(ctx).V(4).Info("The drain runs", "node", name, "action", action.Action, "requeueAfter",
 		requeueAfter)
 
-	return running, requeueAfter, nil
+	return running, false, requeueAfter, nil
 }
 
 // podPolicies compiles the pod policies of plan, after a check that the pod device mapper records each device kind.

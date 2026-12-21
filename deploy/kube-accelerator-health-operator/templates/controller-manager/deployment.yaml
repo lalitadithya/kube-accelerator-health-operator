@@ -64,6 +64,9 @@ spec:
             - --remediation-burst={{ .remediation.burst | int }}
             - --remediation-concurrent-reconciles={{ .remediation.concurrentReconciles | int }}
             - --remediation-cool-down={{ .remediation.coolDown }}
+            {{- with .remediation.actionPriority }}
+            - --remediation-action-priority={{ join "," . }}
+            {{- end }}
             - --lifecycle-qps={{ .lifecycle.qps }}
             - --lifecycle-burst={{ .lifecycle.burst | int }}
             - --test-namespace={{ $.Release.Namespace }}

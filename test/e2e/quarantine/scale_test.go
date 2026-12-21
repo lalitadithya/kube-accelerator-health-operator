@@ -147,7 +147,8 @@ var _ = Describe("Quarantine circuit breaker at scale", Ordered, func() {
 
 			incident, err := f.GetIncident(ctx, node)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(incident.Spec.Incidents).NotTo(ContainElement(HaveField("Message", ContainSubstring(otherAgent))))
+			Expect(incident.Spec.Incidents).NotTo(ContainElement(HaveField("Impact",
+				ContainElement(HaveField("Agent", otherAgent)))))
 
 			Consistently(ctx, func(g Gomega) {
 				expectNotQuarantined(ctx, g, node)

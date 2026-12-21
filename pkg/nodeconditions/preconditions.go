@@ -26,28 +26,29 @@ func (r *Reconciler) checkPreconditions(ctx context.Context, incident *v1alpha1.
 		return r.checkDeleted(ctx, incident, finalizer)
 	}
 
-	node, err := r.cachedNode(ctx, incident.Name)
+	node, err := r.cachedNode(ctx, v1alpha1.NodeName(&incident.Spec))
 	if err != nil {
 		return false, finalizer, err
 	}
 
 	if node == nil {
-		klog.FromContext(ctx).V(2).Info("Skipped the pass: a prerequisite is not met", "node", incident.Name,
-			"why", "the Node does not exist")
+		klog.FromContext(ctx).V(2).Info("Skipped the pass: a prerequisite is not met", "node",
+			v1alpha1.NodeName(&incident.Spec), "why", "the Node does not exist")
 
 		return false, finalizer, nil
 	}
 
 	wanted := len(incident.Spec.Incidents) > 0
 	if !wanted {
-		if wanted, err = r.ownsLiveConditions(ctx, incident.Name); err != nil {
+		if wanted, err = r.ownsLiveConditions(ctx, v1alpha1.NodeName(&incident.Spec)); err != nil {
 			return false, finalizer, err
 		}
 	}
 
 	if !wanted && !finalizer {
-		klog.FromContext(ctx).V(2).Info("Skipped the pass: a prerequisite is not met", "node", incident.Name,
-			"why", "the Incident has no failure, and the Node has no condition of the controller")
+		klog.FromContext(ctx).V(2).Info("Skipped the pass: a prerequisite is not met", "node",
+			v1alpha1.NodeName(&incident.Spec), "why",
+			"the Incident has no failure, and the Node has no condition of the controller")
 
 		return false, false, nil
 	}
@@ -58,7 +59,7 @@ func (r *Reconciler) checkPreconditions(ctx context.Context, incident *v1alpha1.
 // checkDeleted is step 1 for a deleted Incident: the pass goes on while the live Node has conditions of the controller.
 func (r *Reconciler) checkDeleted(ctx context.Context, incident *v1alpha1.Incident, finalizer bool) (bool, bool,
 	error) {
-	owned, err := r.ownsLiveConditions(ctx, incident.Name)
+	owned, err := r.ownsLiveConditions(ctx, v1alpha1.NodeName(&incident.Spec))
 	if err != nil {
 		return false, finalizer, err
 	}

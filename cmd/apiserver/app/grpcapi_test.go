@@ -21,7 +21,6 @@ import (
 	apiserveroptions "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // servedCertificate returns the certificate that the address serves, after a TLS handshake with h2 and the CA.
@@ -89,7 +88,7 @@ func expectNoIncident(ctx context.Context, node string) {
 	Expect(apierrors.IsNotFound(env.Client.Get(ctx, client.ObjectKey{Name: node}, &v1alpha1.Incident{}))).To(BeTrue())
 }
 
-// incidentReasons returns the reasons of the open failures of the Incident of the node in the API server of envtest.
+// incidentReasons returns the reasons of the open impacts of the Incident of the node in the API server of envtest.
 func incidentReasons(ctx context.Context, node string) []string {
 	GinkgoHelper()
 
@@ -98,9 +97,11 @@ func incidentReasons(ctx context.Context, node string) []string {
 
 	var reasons []string
 
-	for _, entry := range stage.OpenEntries(&incident.Spec) {
+	for _, entry := range incident.Spec.Incidents {
 		for _, impact := range entry.Impact {
-			reasons = append(reasons, impact.Reasons...)
+			if !impact.Resolved {
+				reasons = append(reasons, impact.Reason)
+			}
 		}
 	}
 
@@ -191,7 +192,7 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 		}
 	})
 
-	It("keeps the impact of a failure after its resolution, with the status False", func(ctx SpecContext) {
+	It("keeps the impact of a failure after its resolution, with resolved true", func(ctx SpecContext) {
 		node := newNode(ctx)
 		Expect(full.report(ctx, nodeFailure(node.Name))).To(Succeed())
 
@@ -202,10 +203,13 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 		recovered.Status = incidentv1.IncidentStatus_RESOLVED
 		Expect(full.report(ctx, recovered)).To(Succeed())
 
+		want := open.Spec.Incidents[0].Impact[0]
+		want.Resolved = true
+
 		resolved := &v1alpha1.Incident{}
 		Expect(env.Client.Get(ctx, client.ObjectKey{Name: node.Name}, resolved)).To(Succeed())
-		Expect(resolved.Spec.Incidents).To(HaveExactElements(And(HaveField("Status", metav1.ConditionFalse),
-			HaveField("Message", "Resolved"), HaveField("Impact", open.Spec.Incidents[0].Impact))))
+		Expect(resolved.Spec.Incidents).To(HaveExactElements(And(HaveField("Selector", open.Spec.Incidents[0].Selector),
+			HaveField("Impact", HaveExactElements(want)))))
 		Expect(incidentReasons(ctx, node.Name)).To(BeEmpty())
 
 		Expect(full.report(ctx, recovered)).To(Succeed())

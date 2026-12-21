@@ -4,8 +4,6 @@ import (
 	"maps"
 	"slices"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 )
@@ -55,15 +53,16 @@ func impactKey(node string, selector v1alpha1.EntitySelector) string {
 	return node + "/" + selector.Kind + "/" + selector.Match
 }
 
-// isOpen reports whether the state of the impact on the selected entity is open: an open entry of spec has it.
+// isOpen reports whether an open impact of spec names the entity: as its entity, or as the selector of its entry.
 func isOpen(spec *v1alpha1.IncidentSpec, selector v1alpha1.EntitySelector) bool {
 	for _, entry := range spec.Incidents {
-		if entry.Status == metav1.ConditionFalse {
-			continue
-		}
-
 		for _, impact := range entry.Impact {
-			if impact.Selector == selector {
+			entity := impact.Entity
+			if entity == nil {
+				entity = entry.Selector
+			}
+
+			if !impact.Resolved && entity != nil && *entity == selector {
 				return true
 			}
 		}

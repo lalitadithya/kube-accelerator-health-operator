@@ -41,23 +41,19 @@ var _ = AfterSuite(func() {
 
 var _ = Describe("The API server of the tests", func() {
 	It("serves the CRDs of the chart, with their validation", func(ctx context.Context) {
-		incident := &v1alpha1.Incident{
-			ObjectMeta: metav1.ObjectMeta{Name: "smoke-node"},
-			Spec: v1alpha1.IncidentSpec{Incidents: []v1alpha1.IncidentEntry{{
-				Type:   v1alpha1.IncidentTypeNodeFailed,
-				Status: metav1.ConditionTrue,
-			}}},
-		}
+		full := testenv.FullIncident()
+		incident := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: full.Name}, Spec: full.Spec}
 		Expect(env.Client.Create(ctx, incident)).To(Succeed())
 		DeferCleanup(func(ctx context.Context) {
 			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, incident))).To(Succeed())
 		})
+		Expect(incident.Spec).To(Equal(full.Spec), "the schema keeps each field of the spec")
 
 		invalid := &v1alpha1.Incident{
 			ObjectMeta: metav1.ObjectMeta{Name: "smoke-invalid"},
 			Spec: v1alpha1.IncidentSpec{Incidents: []v1alpha1.IncidentEntry{{
 				Type:   "NotAType",
-				Status: metav1.ConditionTrue,
+				Impact: []v1alpha1.Impact{{Reason: "GpuXidError", Agent: "gpu-monitor"}},
 			}}},
 		}
 		Expect(apierrors.IsInvalid(env.Client.Create(ctx, invalid))).To(BeTrue())
@@ -68,7 +64,8 @@ var _ = Describe("The API server of the tests", func() {
 		Expect(env.Client.Create(ctx, node)).To(Succeed())
 		DeferCleanup(func(ctx context.Context) { Expect(env.Client.Delete(ctx, node)).To(Succeed()) })
 
-		incident := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: "smoke-apply"}}
+		incident := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: "smoke-apply"},
+			Spec: v1alpha1.IncidentSpec{NodeMeta: &v1alpha1.NodeMeta{Name: node.Name, UID: node.UID}}}
 		Expect(env.Client.Create(ctx, incident)).To(Succeed())
 		DeferCleanup(func(ctx context.Context) { Expect(env.Client.Delete(ctx, incident)).To(Succeed()) })
 

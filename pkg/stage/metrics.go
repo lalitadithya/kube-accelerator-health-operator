@@ -113,7 +113,7 @@ func startTimeOf(before *v1alpha1.Incident, status *v1alpha1.IncidentStatus) *me
 func allowedAt(before *v1alpha1.Incident, condition metav1.Condition) (time.Time, bool) {
 	switch {
 	case condition.Type == v1alpha1.ConditionQuarantined && condition.Status == metav1.ConditionTrue:
-		return lastOpened(before)
+		return firstOpened(before)
 	case condition.Type == v1alpha1.ConditionDrained && condition.Reason == v1alpha1.ReasonInProgress:
 		return transitionOf(before, v1alpha1.ConditionQuarantined)
 	case condition.Type == v1alpha1.ConditionRemediated && condition.Reason == v1alpha1.ReasonInProgress:
@@ -123,18 +123,14 @@ func allowedAt(before *v1alpha1.Incident, condition metav1.Condition) (time.Time
 	}
 }
 
-// lastOpened returns the last time that a failure of the Incident opened, when a cache keeps the failures.
-func lastOpened(incident *v1alpha1.Incident) (time.Time, bool) {
-	var last time.Time
-
-	for _, entry := range incident.Spec.Incidents {
-		if entry.Status == metav1.ConditionTrue && entry.LastTransitionTime != nil &&
-			entry.LastTransitionTime.After(last) {
-			last = entry.LastTransitionTime.Time
-		}
+// firstOpened returns the creation of the Incident, when its first failure opened, before its first quarantine.
+func firstOpened(incident *v1alpha1.Incident) (time.Time, bool) {
+	if incident.CreationTimestamp.IsZero() ||
+		meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionQuarantined) != nil {
+		return time.Time{}, false
 	}
 
-	return last, !last.IsZero()
+	return incident.CreationTimestamp.Time, true
 }
 
 // transitionOf returns the time that the condition of the type became True.

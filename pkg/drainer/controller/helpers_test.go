@@ -35,6 +35,12 @@ import (
 // quarantineStage is the field manager of the quarantine stage, with which the specs record the quarantine.
 const quarantineStage = "quarantine"
 
+// agent is the reporter that owns the impacts of the specs.
+const agent = "health-monitor"
+
+// gpuReason is the reason of the GPU faults of the specs.
+const gpuReason = "GpuDoubleBitEccError"
+
 // names counts the objects that the specs create, so each object has a name of its own.
 var names atomic.Int64
 
@@ -197,14 +203,16 @@ func evictPolicy(ctx context.Context) string {
 		"drain")
 }
 
-// evictPlan returns the plan of evictPolicy for the devices, or for the whole node with no device.
-func evictPlan(devices ...v1alpha1.EntitySelector) *v1alpha1.DrainPlan {
-	return &v1alpha1.DrainPlan{Devices: devices, Policies: []v1alpha1.PodPolicy{{Mode: v1alpha1.DrainModeEvict}}}
+// evictPlan returns the plan of evictPolicy for a failure of the type: the devices, or the whole node with no device.
+func evictPlan(failureType v1alpha1.IncidentType, devices ...v1alpha1.EntitySelector) *v1alpha1.DrainPlan {
+	return &v1alpha1.DrainPlan{Type: failureType, Devices: devices,
+		Policies: []v1alpha1.PodPolicy{{Mode: v1alpha1.DrainModeEvict}}}
 }
 
-// timeoutPlan returns the plan of a rule with timeoutPolicy for every pod, for the whole node.
+// timeoutPlan returns the plan of a rule with timeoutPolicy for every pod, for a failure of the whole node.
 func timeoutPlan(timeout time.Duration) *v1alpha1.DrainPlan {
-	return &v1alpha1.DrainPlan{Policies: []v1alpha1.PodPolicy{timeoutPolicy(nil, timeout)}}
+	return &v1alpha1.DrainPlan{Type: v1alpha1.IncidentTypeNodeFailed,
+		Policies: []v1alpha1.PodPolicy{timeoutPolicy(nil, timeout)}}
 }
 
 // timeoutPolicy returns a pod policy that deletes the selected pods after timeout.
@@ -374,30 +382,31 @@ func blockEvictions(ctx context.Context, namespace, key, value string) func() {
 // nodeFailure returns an open failure of the node, whose recovery is a reboot.
 func nodeFailure(node string) v1alpha1.IncidentEntry {
 	return v1alpha1.IncidentEntry{
-		Type: v1alpha1.IncidentTypeNodeFailed, Status: metav1.ConditionTrue, Message: "DeviceFellOffBus",
+		Type:     v1alpha1.IncidentTypeNodeFailed,
+		Selector: &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node},
 		Impact: []v1alpha1.Impact{{
-			Selector:       v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node},
 			RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: "REBOOT"}},
-			Reasons:        []string{"DeviceFellOffBus"},
+			Reason:         "DeviceFellOffBus",
+			Agent:          agent,
 		}},
 	}
 }
 
-// gpuImpact returns the impact on the GPU gpu of a failure whose recovery is a reset of the GPU.
-func gpuImpact(gpu string) v1alpha1.Impact {
+// gpuImpact returns the open impact on the GPU id of a failure whose recovery is a reset of the GPU.
+func gpuImpact(id string) v1alpha1.Impact {
 	return v1alpha1.Impact{
-		Selector:       v1alpha1.EntitySelector{Kind: "GPU", Match: gpu},
+		Entity:         new(gpu(id)),
 		RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeDevice, Action: "COMPONENT_RESET"}},
-		Reasons:        []string{"GpuDoubleBitEccError"},
+		Reason:         gpuReason,
+		Agent:          agent,
 	}
 }
 
 // gpuFailure returns the open failure of the GPUs, which the incident service aggregates in one entry.
 func gpuFailure(gpus ...string) v1alpha1.IncidentEntry {
-	entry := v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeDeviceFailed, Status: metav1.ConditionTrue,
-		Message: "GpuDoubleBitEccError"}
-	for _, gpu := range gpus {
-		entry.Impact = append(entry.Impact, gpuImpact(gpu))
+	entry := v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeDeviceFailed}
+	for _, id := range gpus {
+		entry.Impact = append(entry.Impact, gpuImpact(id))
 	}
 
 	return entry
@@ -412,7 +421,7 @@ func gpu(id string) v1alpha1.EntitySelector {
 func createIncident(ctx context.Context, node string, failures ...v1alpha1.IncidentEntry) *v1alpha1.Incident {
 	incident := &v1alpha1.Incident{
 		ObjectMeta: metav1.ObjectMeta{Name: node},
-		Spec:       v1alpha1.IncidentSpec{Incidents: failures},
+		Spec:       v1alpha1.IncidentSpec{NodeMeta: nodeMetaOf(ctx, node), Incidents: failures},
 	}
 	Expect(env.Client.Create(ctx, incident)).To(Succeed())
 	DeferCleanup(func(ctx context.Context) {
@@ -420,6 +429,20 @@ func createIncident(ctx context.Context, node string, failures ...v1alpha1.Incid
 	})
 
 	return incident
+}
+
+// nodeMetaOf returns the nodeMeta of the Node name: the UID of the Node, or a unique UID when the Node does not exist.
+func nodeMetaOf(ctx context.Context, name string) *v1alpha1.NodeMeta {
+	node := &corev1.Node{}
+
+	err := env.Client.Get(ctx, client.ObjectKey{Name: name}, node)
+	if apierrors.IsNotFound(err) {
+		return &v1alpha1.NodeMeta{Name: name, UID: types.UID(uniqueName("absent-node-uid"))}
+	}
+
+	Expect(err).NotTo(HaveOccurred())
+
+	return &v1alpha1.NodeMeta{Name: name, UID: node.UID}
 }
 
 // getIncident reads the Incident from the API server.
@@ -437,13 +460,22 @@ func updateSpec(ctx context.Context, name string, change func(spec *v1alpha1.Inc
 	Expect(env.Client.Update(ctx, incident)).To(Succeed())
 }
 
-// resolveAll resolves every failure of the Incident, as the incident service does, and keeps each impact.
+// resolveAll resolves every impact of the Incident, as the incident service does, and keeps each impact.
 func resolveAll(ctx context.Context, name string) {
 	updateSpec(ctx, name, func(spec *v1alpha1.IncidentSpec) {
 		for i := range spec.Incidents {
-			spec.Incidents[i].Status = metav1.ConditionFalse
+			for j := range spec.Incidents[i].Impact {
+				spec.Incidents[i].Impact[j].Resolved = true
+			}
 		}
 	})
+}
+
+// setPaused sets responsePaused of the Incident to paused, as a user does.
+func setPaused(ctx context.Context, name string, paused bool) {
+	incident := getIncident(ctx, name)
+	incident.Spec.ResponsePaused = paused
+	Expect(env.Client.Update(ctx, incident)).To(Succeed())
 }
 
 // recordQuarantine records the condition Quarantined and the quarantine section q, as the quarantine stage does.
@@ -559,14 +591,14 @@ func runPass(ctx context.Context, r *Reconciler, incident *v1alpha1.Incident) (r
 		return c.Get(ctx, key, obj, opts...)
 	}})
 
-	return reading.Reconcile(ctx, stage.IncidentRequest(stale.Name))
+	return reading.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: stale.Name}})
 }
 
 // pass runs one pass of the drainer for the Incident name, after the cache has the Incident of the API server.
 func pass(ctx context.Context, r *Reconciler, name string) (reconcile.Result, error) {
 	waitForCache(ctx, getIncident(ctx, name))
 
-	return r.Reconcile(ctx, stage.IncidentRequest(name))
+	return r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
 }
 
 // mustPass runs one pass that must not fail.

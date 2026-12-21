@@ -3,16 +3,23 @@ package controller
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/klog/v2"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/validationrequests"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // progress is where the first step of the recovery ladder of one target stands after a pass.
@@ -27,20 +34,172 @@ type progress struct {
 	requeueAfter time.Duration
 }
 
-// apply runs oldPlan while its work runs (true), then newPlan; with no newPlan it runs only oldPlan (true).
+// move is the move of the remediation from the stored plan to a new plan.
+type move int
+
+// The moves of the remediation from the stored plan to a new plan.
+const (
+	// moveNone runs the new plan: no stored plan, or a new plan of the same type with the same targets.
+	moveNone move = iota
+	// moveFinish runs the stored plan to its end first: a lower type, or no new plan.
+	moveFinish
+	// moveReplace deletes the requests of the stored plan: a higher type, or new targets or actions of the same type.
+	moveReplace
+)
+
+// moveOf returns the move from oldPlan to newPlan, from their types and their targets.
+func moveOf(oldPlan, newPlan *v1alpha1.RemediationPlan) move {
+	switch {
+	case oldPlan == nil:
+		return moveNone
+	case newPlan == nil || stage.TypeRank(newPlan.Type) < stage.TypeRank(oldPlan.Type):
+		return moveFinish
+	case stage.TypeRank(newPlan.Type) > stage.TypeRank(oldPlan.Type) ||
+		!equality.Semantic.DeepEqual(oldPlan.Targets, newPlan.Targets):
+		return moveReplace
+	default:
+		return moveNone
+	}
+}
+
+// apply moves from oldPlan to newPlan by moveOf; true: the pass stays on oldPlan, which it runs, ends or undoes.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.advanceRecords
 func (r *Reconciler) apply(ctx context.Context, incident *v1alpha1.Incident, oldPlan,
 	newPlan *v1alpha1.RemediationPlan) (metav1.Condition, bool, time.Duration, error) {
-	if oldPlan != nil {
-		condition, requeueAfter, err := r.runSteps(ctx, incident, oldPlan)
-		if err != nil || newPlan == nil || condition.Reason == reasonRunning {
+	switch moveOf(oldPlan, newPlan) {
+	case moveFinish:
+		if condition, stay, requeueAfter, err := r.endStored(ctx, incident, oldPlan, newPlan); stay || err != nil {
 			return condition, true, requeueAfter, err
 		}
+	case moveReplace:
+		if condition, wait, err := r.undoStored(ctx, incident, oldPlan, newPlan, reasonRunning); wait || err != nil {
+			return condition, true, 0, err
+		}
+	case moveNone:
 	}
 
 	condition, requeueAfter, err := r.runSteps(ctx, incident, newPlan)
 
 	return condition, false, requeueAfter, err
+}
+
+// endStored runs the stored plan of a lower type to Succeeded, and then undoes it; true while the pass stays on it.
+func (r *Reconciler) endStored(ctx context.Context, incident *v1alpha1.Incident, oldPlan,
+	newPlan *v1alpha1.RemediationPlan) (metav1.Condition, bool, time.Duration, error) {
+	condition, requeueAfter, err := r.finishStored(ctx, incident, oldPlan)
+	if err != nil || newPlan == nil || condition.Reason != reasonSucceeded {
+		return condition, true, requeueAfter, err
+	}
+
+	condition, wait, err := r.undoStored(ctx, incident, oldPlan, newPlan, reasonSucceeded)
+
+	return condition, wait, 0, err
+}
+
+// finishStored runs the stored plan to its end, or gives the condition of a stored plan that already succeeded.
+func (r *Reconciler) finishStored(ctx context.Context, incident *v1alpha1.Incident,
+	oldPlan *v1alpha1.RemediationPlan) (metav1.Condition, time.Duration, error) {
+	if current := stage.CurrentCondition(incident, conditionType); current.Reason == reasonSucceeded {
+		return current, 0, nil
+	}
+
+	return r.runSteps(ctx, incident, oldPlan)
+}
+
+// undoStored deletes the requests of oldPlan; true while the move waits for one of them, with a condition of reason.
+func (r *Reconciler) undoStored(ctx context.Context, incident *v1alpha1.Incident, oldPlan,
+	newPlan *v1alpha1.RemediationPlan, reason string) (metav1.Condition, bool, error) {
+	remaining, err := r.deleteRequests(ctx, incident, oldPlan)
+	if err != nil {
+		return metav1.Condition{}, true, err
+	}
+
+	if !waitsFor(remaining, oldPlan, newPlan, incident) {
+		return metav1.Condition{}, false, nil
+	}
+
+	return remediatedCondition(incident, reason, "Waiting for the requests of the old plan to go: "+
+		strings.Join(remaining, ", ")), true, nil
+}
+
+// waitsFor reports whether a move waits for the names that the cache has: a restart for all, another type for a reuse.
+func waitsFor(remaining []string, oldPlan, newPlan *v1alpha1.RemediationPlan, incident *v1alpha1.Incident) bool {
+	if stage.TypeRank(newPlan.Type) == stage.TypeRank(oldPlan.Type) {
+		return len(remaining) > 0
+	}
+
+	return slices.ContainsFunc(remaining, func(name string) bool {
+		return slices.ContainsFunc(newPlan.Targets, func(planned v1alpha1.RemediationTarget) bool {
+			return newTarget(v1alpha1.NodeName(&incident.Spec), &planned).name == name
+		})
+	})
+}
+
+// deleteRequests deletes the requests of plan that the cache has, and returns the names of those that it still has.
+func (r *Reconciler) deleteRequests(ctx context.Context, incident *v1alpha1.Incident,
+	plan *v1alpha1.RemediationPlan) ([]string, error) {
+	var remaining []string
+
+	for i := range plan.Targets {
+		t := newTarget(v1alpha1.NodeName(&incident.Spec), &plan.Targets[i])
+		if t.problem != "" || slices.Contains(remaining, t.name) {
+			continue
+		}
+
+		cached, err := r.deleteNamed(ctx, incident, t.name)
+		if err != nil {
+			return nil, err
+		}
+
+		if cached {
+			remaining = append(remaining, t.name)
+		}
+	}
+
+	return remaining, nil
+}
+
+// deleteNamed deletes the RemediationRequest and the ValidationRequest of name, and reports whether the cache has one.
+func (r *Reconciler) deleteNamed(ctx context.Context, incident *v1alpha1.Incident, name string) (bool, error) {
+	request, err := r.remediationRequests.Get(ctx, incident, name)
+	if err != nil && !errors.Is(err, kubeclient.ErrOtherOwner) {
+		return false, err
+	}
+
+	validation, err := r.validationRequests.Get(ctx, incident, name)
+	if err != nil && !errors.Is(err, kubeclient.ErrOtherOwner) {
+		return false, err
+	}
+
+	if request != nil {
+		if err := r.deleteRequest(ctx, request); err != nil {
+			return false, err
+		}
+	}
+
+	if validation != nil {
+		if err := r.deleteRequest(ctx, validation); err != nil {
+			return false, err
+		}
+	}
+
+	return request != nil || validation != nil, nil
+}
+
+// deleteRequest deletes the request obj of the old plan once, with the precondition of its UID.
+func (r *Reconciler) deleteRequest(ctx context.Context, obj client.Object) error {
+	if obj.GetDeletionTimestamp() != nil {
+		return nil
+	}
+
+	uid := obj.GetUID()
+	if err := r.client.Delete(ctx, obj, client.Preconditions{UID: &uid}); client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("failed to delete the request %s of the old plan: %w", obj.GetName(), err)
+	}
+
+	klog.FromContext(ctx).V(2).Info("Deleted the request of the old plan", "request", obj.GetName())
+
+	return nil
 }
 
 // runSteps runs the first ladder step of each entity of plan, the node first, and gives Remediated.
@@ -92,7 +251,7 @@ func (r *Reconciler) runStep(ctx context.Context, incident *v1alpha1.Incident, p
 		return p, err
 	}
 
-	if p := r.step2CoolDown(incident, t, request); p.reason != reasonSucceeded {
+	if p := r.step2CoolDown(incident, plan, t, request); p.reason != reasonSucceeded {
 		return p, nil
 	}
 
@@ -105,12 +264,22 @@ func (r *Reconciler) runStep(ctx context.Context, incident *v1alpha1.Incident, p
 func (r *Reconciler) step1RemediationRequest(ctx context.Context, incident *v1alpha1.Incident,
 	plan *v1alpha1.RemediationPlan, t target) (*v1alpha1.RemediationRequest, progress, error) {
 	request := t.request
+	if request != nil && request.DeletionTimestamp != nil {
+		return nil, progress{step: 1, reason: reasonRunning,
+			message: "Step 1: waiting for the old RemediationRequest " + request.Name + " to go"}, nil
+	}
+
 	if request == nil {
 		created, err := r.remediationRequests.Create(ctx, incident, t.name, t.entity, t.action,
 			maps.Clone(plan.Parameters))
+		if errors.Is(err, kubeclient.ErrOtherOwner) {
+			return nil, progress{step: 1, reason: reasonFailed, message: "Cannot remediate " + t.entity.Kind + " " +
+				t.entity.Match + ": " + err.Error()}, nil
+		}
+
 		if err != nil {
 			return nil, progress{}, fmt.Errorf("failed to create the RemediationRequest %s of node %s: %w", t.name,
-				incident.Name, err)
+				v1alpha1.NodeName(&incident.Spec), err)
 		}
 
 		request = created
@@ -132,9 +301,11 @@ func (r *Reconciler) step1RemediationRequest(ctx context.Context, incident *v1al
 }
 
 // step2CoolDown is step 2: it waits for the failure of t to resolve, at most the cool-down after the success.
-func (r *Reconciler) step2CoolDown(incident *v1alpha1.Incident, t target,
+func (r *Reconciler) step2CoolDown(incident *v1alpha1.Incident, plan *v1alpha1.RemediationPlan, t target,
 	request *v1alpha1.RemediationRequest) progress {
-	if !failureOpen(&incident.Spec, incident.Name, t.entity) {
+	if !slices.ContainsFunc(t.planned, func(planned v1alpha1.EntitySelector) bool {
+		return failureOpen(&incident.Spec, plan.Type, planned)
+	}) {
 		return progress{step: 2, reason: reasonSucceeded}
 	}
 
@@ -154,9 +325,19 @@ func (r *Reconciler) step2CoolDown(incident *v1alpha1.Incident, t target,
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.createValidationRequestIfRequested
 func (r *Reconciler) step3ValidationRequest(ctx context.Context, incident *v1alpha1.Incident,
 	plan *v1alpha1.RemediationPlan, t target) (progress, error) {
-	validation, err := r.validationRequests.Get(ctx, incident, t.validation)
+	validation, err := r.validationRequests.Get(ctx, incident, t.name)
+	if errors.Is(err, kubeclient.ErrOtherOwner) {
+		return progress{step: 3, reason: reasonFailed, message: "Cannot validate " + t.entity.Kind + " " +
+			t.entity.Match + ": " + err.Error()}, nil
+	}
+
 	if err != nil {
 		return progress{}, err
+	}
+
+	if validation != nil && validation.DeletionTimestamp != nil {
+		return progress{step: 3, reason: reasonRunning,
+			message: "Step 3: waiting for the old ValidationRequest " + validation.Name + " to go"}, nil
 	}
 
 	if validation == nil && len(plan.Tests) == 0 {
@@ -164,11 +345,16 @@ func (r *Reconciler) step3ValidationRequest(ctx context.Context, incident *v1alp
 	}
 
 	if validation == nil {
-		created, err := r.validationRequests.Create(ctx, incident, t.validation,
-			validationTarget(incident.Name, t.entity), plan.Tests)
+		created, err := r.validationRequests.Create(ctx, incident, t.name,
+			validationTarget(v1alpha1.NodeName(&incident.Spec), t.entity), plan.Tests)
+		if errors.Is(err, kubeclient.ErrOtherOwner) {
+			return progress{step: 3, reason: reasonFailed, message: "Cannot validate " + t.entity.Kind + " " +
+				t.entity.Match + ": " + err.Error()}, nil
+		}
+
 		if err != nil {
-			return progress{}, fmt.Errorf("failed to create the ValidationRequest %s of node %s: %w", t.validation,
-				incident.Name, err)
+			return progress{}, fmt.Errorf("failed to create the ValidationRequest %s of node %s: %w", t.name,
+				v1alpha1.NodeName(&incident.Spec), err)
 		}
 
 		validation = created

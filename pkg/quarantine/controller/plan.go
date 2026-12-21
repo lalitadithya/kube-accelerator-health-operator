@@ -6,19 +6,31 @@ import (
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// plan recommends the QuarantinePlan of failures from their rules and the Node: Quarantine for an open failure.
+// plan recommends the QuarantinePlan of spec: Quarantine for the selected entry, else Unquarantine for all entries.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.planPass
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.evaluateSessionActions
 func (r *Reconciler) plan(ctx context.Context, name string,
-	failures []*v1alpha1.IncidentEntry) (plan *v1alpha1.QuarantinePlan, enabled bool, err error) {
+	spec *v1alpha1.IncidentSpec) (plan *v1alpha1.QuarantinePlan, enabled bool, err error) {
+	plan = &v1alpha1.QuarantinePlan{Operation: v1alpha1.QuarantineOperationUnquarantine}
+	failures := make([]*v1alpha1.IncidentEntry, 0, len(spec.Incidents))
+
+	if selected := stage.SelectedEntry(spec); selected != nil {
+		plan.Operation, plan.Type = v1alpha1.QuarantineOperationQuarantine, selected.Type
+		failures = append(failures, selected)
+	} else {
+		for i := range spec.Incidents {
+			failures = append(failures, &spec.Incidents[i])
+		}
+	}
+
 	if len(failures) == 0 {
 		klog.FromContext(ctx).V(2).Info("No failure gives a rule for the quarantine", "node", name)
 
@@ -28,11 +40,6 @@ func (r *Reconciler) plan(ctx context.Context, name string,
 	node := &corev1.Node{}
 	if err = r.client.Get(ctx, client.ObjectKey{Name: name}, node); err != nil {
 		return nil, false, fmt.Errorf("failed to read node %s from the cache: %w", name, err)
-	}
-
-	plan = &v1alpha1.QuarantinePlan{Operation: v1alpha1.QuarantineOperationUnquarantine}
-	if failures[0].Status == metav1.ConditionTrue {
-		plan.Operation = v1alpha1.QuarantineOperationQuarantine
 	}
 
 	for _, failure := range failures {
@@ -50,12 +57,12 @@ func (r *Reconciler) plan(ctx context.Context, name string,
 	}
 
 	if !enabled {
-		klog.FromContext(ctx).V(2).Info("No rule turns the quarantine on", "node", name, "failure", failures[0].Type)
+		klog.FromContext(ctx).V(2).Info("No rule turns the quarantine on", "node", name, "operation", plan.Operation)
 
 		return nil, false, nil
 	}
 
-	klog.FromContext(ctx).V(2).Info("Planned the quarantine", "node", name, "failure", failures[0].Type, "operation",
+	klog.FromContext(ctx).V(2).Info("Planned the quarantine", "node", name, "type", plan.Type, "operation",
 		plan.Operation, "cordon", plan.Cordon != nil, "taints", plan.Taints, "labels", plan.Labels)
 
 	return plan, true, nil

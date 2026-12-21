@@ -16,14 +16,14 @@ import (
 	remediationcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/controller"
 )
 
-// RemediationRequestName returns the name of the RemediationRequest of action for the first impact, on entity of node.
+// RemediationRequestName returns the name of the RemediationRequest of action on entity of node.
 func RemediationRequestName(node string, entity v1alpha1.EntitySelector, action string) string {
-	return remediationcontroller.RemediationRequestName(node, entity, 0, action)
+	return remediationcontroller.RequestName(node, entity, action)
 }
 
-// ValidationRequestName returns the name of the ValidationRequest of the first impact, on entity of node.
-func ValidationRequestName(node string, entity v1alpha1.EntitySelector) string {
-	return remediationcontroller.ValidationRequestName(node, entity, 0)
+// ValidationRequestName returns the name of the ValidationRequest after action on entity of node.
+func ValidationRequestName(node string, entity v1alpha1.EntitySelector, action string) string {
+	return remediationcontroller.RequestName(node, entity, action)
 }
 
 // WaitForRemediationRequest waits until the RemediationRequest exists, and returns it.

@@ -11,6 +11,9 @@ service IncidentServiceV1 {
   rpc Report(Incidents) returns (google.protobuf.Empty); 
 }
 
+// Incidents are the incidents of one call. In a call with a RESOLVED report of a reason, the monitor also sends each
+// fault of that reason that is still open on that node. The service resolves the fault of a node only when no
+// incident of the call with its reason and agent is open.
 message Incidents {
   uint32 version = 1;
   repeated Incident incidents = 2;

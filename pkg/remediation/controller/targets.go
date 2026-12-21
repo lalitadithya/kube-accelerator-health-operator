@@ -1,54 +1,63 @@
 package controller
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// target is the first step of the recovery ladder of one impact: the entity that it acts on, and its requests.
+// target is the first step of the merged ladder of one entity of a plan: the entity that it acts on, and its requests.
 type target struct {
+	// planned are the entities of the plan whose impacts the step remediates: more than one share a request.
+	planned []v1alpha1.EntitySelector
 	// entity is the entity that the step acts on: the node, or a device of the node.
 	entity v1alpha1.EntitySelector
 	// action is the recovery action of the step.
 	action string
-	// name is the name of the RemediationRequest of the step.
+	// name is the name of the RemediationRequest and of the ValidationRequest of the step.
 	name string
-	// validation is the name of the ValidationRequest of the step.
-	validation string
 	// request is the RemediationRequest of the step, or nil when step 1 creates it.
 	request *v1alpha1.RemediationRequest
 	// problem says why the step cannot run, or is empty.
 	problem string
 }
 
-// targetsOf returns a target for each entity of plan, the node first, with its RemediationRequest when it exists.
+// targetsOf returns a target for each entity of plan, once for each request name, the node first, with its request.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.candidate
 func (r *Reconciler) targetsOf(ctx context.Context, incident *v1alpha1.Incident,
 	plan *v1alpha1.RemediationPlan) ([]target, error) {
-	if len(plan.Entities) == 0 {
+	if len(plan.Targets) == 0 {
 		return []target{{problem: "The failure of the plan names no impacted entity"}}, nil
 	}
 
-	targets := make([]target, 0, len(plan.Entities))
+	targets := make([]target, 0, len(plan.Targets))
 
-	for _, entity := range plan.Entities {
-		t := newTarget(&incident.Spec, incident.Name, entity)
+	for i := range plan.Targets {
+		t := newTarget(v1alpha1.NodeName(&incident.Spec), &plan.Targets[i])
 
-		if slices.ContainsFunc(targets, func(other target) bool { return other.name == t.name }) {
+		shared := slices.IndexFunc(targets, func(other target) bool { return t.problem == "" && other.name == t.name })
+		if shared >= 0 {
+			targets[shared].planned = append(targets[shared].planned, t.planned...)
+
 			continue
 		}
 
 		if t.problem == "" {
 			request, err := r.remediationRequests.Get(ctx, incident, t.name)
-			if err != nil {
+
+			switch {
+			case errors.Is(err, kubeclient.ErrOtherOwner):
+				t.problem = "Cannot remediate " + t.entity.Kind + " " + t.entity.Match + ": " + err.Error()
+			case err != nil:
 				return nil, err
 			}
 
@@ -63,79 +72,63 @@ func (r *Reconciler) targetsOf(ctx context.Context, incident *v1alpha1.Incident,
 	return targets, nil
 }
 
-// newTarget returns the target of entity on node: the first step of its impact in spec, its names, or its problem.
-func newTarget(spec *v1alpha1.IncidentSpec, node string, entity v1alpha1.PlannedEntity) target {
-	selector := entity.Selector
-
-	impact, found := impactOf(spec, entity)
-	if !found {
-		return target{problem: fmt.Sprintf("The failure %s has no impact on %s %s at the place %d", entity.Type,
-			selector.Kind, selector.Match, entity.Index)}
-	}
-
-	acted, action, problem := firstStepOf(impact, node)
-	name := RemediationRequestName(node, selector, int(entity.Index), action)
-
-	if errs := validation.IsDNS1123Subdomain(name); problem == "" && len(errs) > 0 {
-		problem = fmt.Sprintf("The action %s of %s %s gives no valid request name: %s", action, selector.Kind,
-			selector.Match, strings.Join(errs, ", "))
-	}
-
-	return target{entity: acted, action: action, name: name, problem: problem,
-		validation: ValidationRequestName(node, selector, int(entity.Index))}
-}
-
-// impactOf returns the impact of spec at the place of entity in the impact list of its failure, when it names entity.
-func impactOf(spec *v1alpha1.IncidentSpec, entity v1alpha1.PlannedEntity) (v1alpha1.Impact, bool) {
-	for _, failure := range spec.Incidents {
-		if failure.Type == entity.Type && int(entity.Index) < len(failure.Impact) &&
-			failure.Impact[entity.Index].Selector == entity.Selector {
-			return failure.Impact[entity.Index], true
-		}
-	}
-
-	return v1alpha1.Impact{}, false
-}
-
-// firstStepOf returns the entity and the action of the first step of the ladder of impact, or why it cannot run.
+// newTarget returns the target of planned on node: the first step of its ladder, its request name, or its problem.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.qualifyingFault
-func firstStepOf(impact v1alpha1.Impact, node string) (v1alpha1.EntitySelector, string, string) {
-	onNode := v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node}
-	selector := impact.Selector
+func newTarget(node string, planned *v1alpha1.RemediationTarget) target {
+	t := target{planned: []v1alpha1.EntitySelector{planned.Entity}}
 
-	if len(impact.RecoveryLadder) == 0 || impact.RecoveryLadder[0].Action == "" {
-		return v1alpha1.EntitySelector{}, "", fmt.Sprintf("%s %s has no first recovery action", selector.Kind,
-			selector.Match)
+	if len(planned.Ladder) == 0 || planned.Ladder[0].Action == "" {
+		t.problem = fmt.Sprintf("%s %s has no first recovery action", planned.Entity.Kind, planned.Entity.Match)
+
+		return t
 	}
 
-	step := impact.RecoveryLadder[0]
+	t.action = planned.Ladder[0].Action
+	if t.entity, t.problem = actedEntity(node, planned.Entity, planned.Ladder[0]); t.problem != "" {
+		return t
+	}
+
+	t.name = RequestName(node, t.entity, t.action)
+	if errs := validation.IsDNS1123Subdomain(t.name); len(errs) > 0 {
+		t.problem = fmt.Sprintf("The action %s of %s %s gives no valid request name: %s", t.action, t.entity.Kind,
+			t.entity.Match, strings.Join(errs, ", "))
+	}
+
+	return t
+}
+
+// actedEntity returns the entity that step acts on for the planned entity of node, or why the step cannot run.
+func actedEntity(node string, planned v1alpha1.EntitySelector,
+	step v1alpha1.RecoveryStep) (v1alpha1.EntitySelector, string) {
+	onNode := v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node}
 
 	switch {
-	case selector == onNode:
-		return onNode, step.Action, ""
-	case selector.Kind == v1alpha1.EntityKindNode || selector.Kind == v1alpha1.EntityKindNodeGroup:
-		return v1alpha1.EntitySelector{}, "", fmt.Sprintf("%s %s is not node %s or a device of it", selector.Kind,
-			selector.Match, node)
+	case planned == onNode:
+		return onNode, ""
+	case planned.Kind == v1alpha1.EntityKindNode || planned.Kind == v1alpha1.EntityKindNodeGroup:
+		return v1alpha1.EntitySelector{}, fmt.Sprintf("%s %s is not node %s or a device of it", planned.Kind,
+			planned.Match, node)
 	case step.Scope == v1alpha1.ScopeDevice:
-		return selector, step.Action, ""
+		return planned, ""
 	case step.Scope == v1alpha1.ScopeNode || step.Scope == "":
-		return onNode, step.Action, ""
+		return onNode, ""
 	default:
-		return v1alpha1.EntitySelector{}, "", fmt.Sprintf("The first recovery step of %s %s has the scope %s: only "+
-			"the scopes %s and %s are remediated yet", selector.Kind, selector.Match, step.Scope, v1alpha1.ScopeNode,
+		return v1alpha1.EntitySelector{}, fmt.Sprintf("The first recovery step of %s %s has the scope %s: only the "+
+			"scopes %s and %s are remediated yet", planned.Kind, planned.Match, step.Scope, v1alpha1.ScopeNode,
 			v1alpha1.ScopeDevice)
 	}
 }
 
-// failureOpen reports whether an open failure of spec impacts entity, or has a first recovery step that acts on it.
-func failureOpen(spec *v1alpha1.IncidentSpec, node string, entity v1alpha1.EntitySelector) bool {
+// failureOpen reports whether an impact of the entry of the type on the planned entity is open.
+func failureOpen(spec *v1alpha1.IncidentSpec, entryType v1alpha1.IncidentType, planned v1alpha1.EntitySelector) bool {
 	for _, entry := range spec.Incidents {
-		if entry.Status == metav1.ConditionFalse {
+		if entry.Type != entryType {
 			continue
 		}
 
 		for _, impact := range entry.Impact {
-			if acted, _, _ := firstStepOf(impact, node); impact.Selector == entity || acted == entity {
+			entity := cmp.Or(impact.Entity, entry.Selector)
+			if !impact.Resolved && entity != nil && *entity == planned {
 				return true
 			}
 		}

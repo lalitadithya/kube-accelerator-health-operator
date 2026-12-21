@@ -7,6 +7,7 @@ import (
 	. "github.com/onsi/gomega"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -24,9 +25,10 @@ func requestName(incident string) string {
 	return incident + "-r1-g1"
 }
 
-// createIncident creates the Incident named name, and deletes it and its request after the spec.
+// createIncident creates the Incident of the node named name, and deletes it and its request after the spec.
 func createIncident(ctx context.Context, name string) *v1alpha1.Incident {
-	incident := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	incident := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: v1alpha1.IncidentSpec{NodeMeta: &v1alpha1.NodeMeta{Name: name, UID: types.UID(name + "-uid")}}}
 	Expect(env.Client.Create(ctx, incident)).To(Succeed())
 	DeferCleanup(func(ctx SpecContext) {
 		request := &v1alpha1.RemediationRequest{ObjectMeta: metav1.ObjectMeta{Name: requestName(name)}}

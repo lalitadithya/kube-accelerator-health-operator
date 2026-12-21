@@ -63,7 +63,7 @@ The controllers:
   {{ .Release.Namespace }}, and reconciles the new Nodes and the pods of the
   gangs. It reads the ValidationTests when it starts.
 - ttl: deletes the Incidents of the nodes that are gone, replaced or released,
-  and each Incident after {{ .Values.controllerManager.ttl.incidentTTL }}.
+  and each Incident with no activity for {{ .Values.controllerManager.ttl.incidentTTL }}.
 - nodeconditions: applies each type of failure of an Incident to a condition of
   its Node.
 {{- if .Values.controllerManager.useServiceAccountCredentials }}

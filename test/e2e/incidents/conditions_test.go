@@ -30,6 +30,8 @@ const (
 	conditionsGPU = "gpu-e2e-conditions"
 	// degradedReason is the reason of the degradation of the specs.
 	degradedReason = "ThermalLimitReached"
+	// gpuReason is the reason of a GPU failure next to a node failure: the end of each finds only its own impact.
+	gpuReason = "GpuDoubleBitEccError"
 )
 
 // nodeCondition returns the condition of the given type of the node, or nil when the node has none.
@@ -147,10 +149,10 @@ var _ = Describe("The node condition controller", func() {
 	It("sets the condition of a resolved failure False, while another failure stays open", func(ctx SpecContext) {
 		node := f.SelectNode(ctx, framework.KWOK)
 
-		f.Report(ctx, framework.NewIncident(node), framework.NewGPUIncident(node, conditionsGPU))
+		f.Report(ctx, framework.NewIncident(node), framework.NewGPUIncident(node, conditionsGPU).WithReason(gpuReason))
 		waitForNodeCondition(ctx, node, deviceFailed, corev1.ConditionTrue, nodeconditions.ReasonFailureOpen)
 
-		f.Report(ctx, framework.NewGPUIncident(node, conditionsGPU).Resolved())
+		f.Report(ctx, framework.NewGPUIncident(node, conditionsGPU).WithReason(gpuReason).Resolved())
 
 		waitForNodeCondition(ctx, node, deviceFailed, corev1.ConditionFalse, nodeconditions.ReasonFailureResolved)
 		waitForNodeCondition(ctx, node, nodeFailed, corev1.ConditionTrue, nodeconditions.ReasonFailureOpen)

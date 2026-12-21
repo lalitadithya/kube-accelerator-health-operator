@@ -6,7 +6,6 @@ import (
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -194,8 +193,7 @@ func MatchingPolicies(p *Policies, failure *v1alpha1.IncidentEntry) ([]string, e
 
 // AggregatePolicies returns the names of the policies with a rule that can need more than one incident of incidentType.
 func AggregatePolicies(p *Policies, incidentType v1alpha1.IncidentType) ([]string, error) {
-	input := ruleset.Input{Entry: &v1alpha1.IncidentEntry{Type: incidentType, Status: metav1.ConditionTrue},
-		AnyNode: true, TypeOnly: true}
+	input := ruleset.Input{Entry: &v1alpha1.IncidentEntry{Type: incidentType}, AnyNode: true, TypeOnly: true}
 	aggregate := func(e entry) bool { return p.evaluator.Reading(e.name) == celrule.ReadsAggregate }
 
 	matched, _, err := p.evaluator.Matching(input, aggregate)

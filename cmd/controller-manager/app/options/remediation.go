@@ -2,6 +2,8 @@ package options
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/spf13/pflag"
@@ -31,6 +33,9 @@ func (o *RemediationControllerOptions) AddFlags(fs *pflag.FlagSet) {
 	addControllerFlags(fs, Remediation, &o.Client, &o.ConcurrentReconciles)
 	fs.DurationVar(&o.CoolDown, "remediation-cool-down", o.CoolDown,
 		"Set the longest wait for a failure to resolve after the success of its RemediationRequest.")
+	fs.StringSliceVar(&o.ActionPriority, "remediation-action-priority", o.ActionPriority,
+		"Set the order of the recovery actions in the merged ladder of an entity, as a comma-separated list. "+
+			"The actions that are not in the list come after it, in alphabetical order.")
 }
 
 // ApplyTo fills cfg with the options.
@@ -48,6 +53,15 @@ func (o *RemediationControllerOptions) Validate() []error {
 
 	if o.CoolDown <= 0 {
 		errs = append(errs, fmt.Errorf("--remediation-cool-down must be positive, got %s", o.CoolDown))
+	}
+
+	for i, action := range o.ActionPriority {
+		if action == "" || slices.Contains(o.ActionPriority[:i], action) {
+			errs = append(errs, fmt.Errorf("--remediation-action-priority must list each action once, with no "+
+				"empty action, got %q", strings.Join(o.ActionPriority, ",")))
+
+			break
+		}
 	}
 
 	return errs

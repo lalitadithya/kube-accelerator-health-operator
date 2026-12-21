@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -31,7 +30,7 @@ var (
 	// openFailureAgeDesc describes the gauge of the age of the oldest open failure of each type.
 	// NVSentinel: janitor/pkg/ttl/nodehealth.go: openFaultOldestAge
 	openFailureAgeDesc = prometheus.NewDesc("accelerator_health_incident_open_failure_oldest_age_seconds",
-		"The age of the oldest open failure of the Incidents since it opened, by type.", []string{"type"}, nil)
+		"The age of the oldest Incident with an open failure, from its creation, by type.", []string{"type"}, nil)
 )
 
 // incidentCollector reads the Incidents of a cache at each scrape.
@@ -86,18 +85,15 @@ func (c *incidentCollector) Collect(ch chan<- prometheus.Metric) {
 			ages[key] = max(ages[key], now.Sub(condition.LastTransitionTime.Time).Seconds())
 		}
 
-		for _, entry := range incident.Spec.Incidents {
-			if entry.Status != metav1.ConditionTrue {
+		for i := range incident.Spec.Incidents {
+			entry := &incident.Spec.Incidents[i]
+			if !v1alpha1.EntryOpen(entry) {
 				continue
 			}
 
-			opened := incident.CreationTimestamp.Time
-			if entry.LastTransitionTime != nil {
-				opened = entry.LastTransitionTime.Time
-			}
-
 			failures[string(entry.Type)]++
-			failureAges[string(entry.Type)] = max(failureAges[string(entry.Type)], now.Sub(opened).Seconds())
+			failureAges[string(entry.Type)] = max(failureAges[string(entry.Type)],
+				now.Sub(incident.CreationTimestamp.Time).Seconds())
 		}
 	}
 

@@ -99,7 +99,10 @@ var _ = Describe("The drain sections of the PipelinePolicies", func() {
 		// NVSentinel: node-drainer/pkg/config/rule_sets_test.go: TestLoadTomlConfigFromString_RuleSets/ValidStopWithBadTimeout_ReturnsTimeoutError
 		Entry("has a timeout that is too short", drainRule("bounded", nodeMatch("true"), v1alpha1.PodPolicy{
 			Mode: v1alpha1.DrainModeDeleteAfterTimeout, Timeout: &metav1.Duration{Duration: 30 * time.Second},
-		}), "must be at least 1m"),
+		}), "a timeout must be at least 1m"),
+		Entry("has the mode DeleteAfterTimeout with no timeout", drainRule("unbounded", nodeMatch("true"),
+			v1alpha1.PodPolicy{Mode: v1alpha1.DrainModeDeleteAfterTimeout}),
+			"set timeout with the mode DeleteAfterTimeout, and only with it"),
 		Entry("has an enabled drain with no pod policy", drainRule("no-pod-policy", nodeMatch("true")),
 			"an enabled drain sets policies, and a disabled drain sets no other field"),
 	)

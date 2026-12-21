@@ -134,11 +134,21 @@ func expectRemediation(ctx context.Context, node string, want v1alpha1.Remediati
 	Expect(*got).To(Equal(want))
 }
 
-// planOf returns the remediation section of a plan with no test for the impact on entity of a failure of the type.
-func planOf(failure v1alpha1.IncidentType, entity v1alpha1.EntitySelector) v1alpha1.RemediationStatus {
+// planOf returns the remediation section of a plan with no test for a failure of the type, with one target: entity.
+func planOf(failure v1alpha1.IncidentType, entity v1alpha1.EntitySelector,
+	ladder ...v1alpha1.RecoveryStep) v1alpha1.RemediationStatus {
 	return v1alpha1.RemediationStatus{Plan: &v1alpha1.RemediationPlan{
-		Entities: []v1alpha1.PlannedEntity{{Type: failure, Selector: entity}},
+		Type:    failure,
+		Targets: []v1alpha1.RemediationTarget{{Entity: entity, Ladder: ladder}},
 	}}
+}
+
+// rebootStep is the recovery step of the default action: a reboot of the node.
+var rebootStep = v1alpha1.RecoveryStep{Scope: v1alpha1.ScopeNode, Action: framework.DefaultAction}
+
+// openNodeImpact matches an open impact of a node failure with the reason: it names no device.
+func openNodeImpact(reason string) OmegaMatcher {
+	return And(HaveField("Entity", BeNil()), HaveField("Reason", reason), HaveField("Resolved", false))
 }
 
 // requestUIDs returns the UIDs of the RemediationRequests that the Incident of the node controls.

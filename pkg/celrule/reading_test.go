@@ -3,13 +3,17 @@ package celrule
 import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// twoImpacts is a rule that matches a failure of two or more GPUs: it needs two incidents.
-const twoImpacts = "incident.type == 'DeviceFailed' && size(incident.impact) >= 2"
+// The rules that more than one spec reads.
+const (
+	// twoImpacts is a rule that matches a failure of two or more GPUs: it needs two incidents.
+	twoImpacts = "incident.type == 'DeviceFailed' && size(incident.impact) >= 2"
+	// nodeA is a rule that matches a failure whose selector selects the node node-a.
+	nodeA = "incident.selector.match == 'node-a'"
+)
 
 // mustIncidentRule compiles an Incident rule, and fails the spec when it does not compile.
 func mustIncidentRule(expression string) *IncidentRule {
@@ -28,55 +32,53 @@ var _ = Describe("IncidentRule.Reading", func() {
 		},
 		Entry("a constant", "true", ReadsType),
 		Entry("the type", "incident.type in ['NodeFailed', 'DeviceFailed']", ReadsType),
-		Entry("the status, and a function of the type",
-			"incident.status == 'True' && incident.type.startsWith('Device')", ReadsType),
-		Entry("one reason of an impact", "incident.impact.exists(i, 'GpuXidError' in i.reasons)", ReadsOneIncident),
-		Entry("the type, the selector and one reason",
-			"incident.type == 'DeviceFailed' && incident.impact.exists(i, i.selector.kind == 'GPU' && "+
-				"'GpuXidError' in i.reasons)", ReadsOneIncident),
-		Entry("one of two reasons", "incident.impact.exists(i, 'A' in i.reasons || 'B' in i.reasons)",
+		Entry("the selector, and a function of the type",
+			"incident.selector.match == 'node-a' && incident.type.startsWith('Node')", ReadsType),
+		Entry("one reason of an impact", "incident.impact.exists(i, i.reason == 'GpuXidError')", ReadsOneIncident),
+		Entry("the type, the entity and one reason",
+			"incident.type == 'DeviceFailed' && incident.impact.exists(i, i.entity.kind == 'GPU' && "+
+				"i.reason == 'GpuXidError')", ReadsOneIncident),
+		Entry("one of two reasons", "incident.impact.exists(i, i.reason == 'A' || i.reason == 'B')",
 			ReadsOneIncident),
-		Entry("a condition on one reason", "incident.impact.exists(i, i.reasons.exists(r, r.startsWith('Xid')))",
+		Entry("a condition on one reason", "incident.impact.exists(i, i.reason.startsWith('Xid'))",
 			ReadsOneIncident),
-		Entry("one of two impacts", "incident.impact.exists(i, 'A' in i.reasons) || "+
-			"incident.impact.exists(i, 'B' in i.reasons)", ReadsOneIncident),
-		Entry("a count of the impacts", twoImpacts, ReadsAggregate),
-		Entry("an impact by its index", "incident.impact[1].selector.kind == 'GPU'", ReadsAggregate),
-		Entry("two reasons of one impact", "incident.impact.exists(i, 'A' in i.reasons && 'B' in i.reasons)",
-			ReadsAggregate),
-		Entry("two impacts", "incident.impact.exists(i, 'A' in i.reasons) && "+
-			"incident.impact.exists(i, 'B' in i.reasons)", ReadsAggregate),
-		Entry("a count of the reasons", "incident.impact.exists(i, size(i.reasons) >= 2)", ReadsAggregate),
-		Entry("a negation", "!incident.impact.exists(i, 'A' in i.reasons)", ReadsAggregate),
-		Entry("all the impacts", "incident.impact.all(i, 'A' in i.reasons)", ReadsAggregate),
+		Entry("the agent of an impact", "incident.impact.exists(i, i.agent == 'gpu-health-monitor')",
+			ReadsOneIncident),
+		Entry("one of two impacts", "incident.impact.exists(i, i.reason == 'A') || "+
+			"incident.impact.exists(i, i.reason == 'B')", ReadsOneIncident),
 		Entry("the recovery ladder", "incident.impact.exists(i, i.recoveryLadder[0].action == 'RESTART_BM')",
+			ReadsOneIncident),
+		Entry("a count of the impacts", twoImpacts, ReadsAggregate),
+		Entry("an impact by its index", "incident.impact[1].entity.kind == 'GPU'", ReadsAggregate),
+		Entry("the resolved field of an impact", "incident.impact.exists(i, i.reason == 'A' && !i.resolved)",
 			ReadsAggregate),
-		Entry("the message", "incident.message.contains('Xid')", ReadsAggregate),
+		Entry("two impacts", "incident.impact.exists(i, i.reason == 'A') && "+
+			"incident.impact.exists(i, i.reason == 'B')", ReadsAggregate),
+		Entry("a negation", "!incident.impact.exists(i, i.reason == 'A')", ReadsAggregate),
+		Entry("all the impacts", "incident.impact.all(i, i.reason == 'A')", ReadsAggregate),
 	)
 })
 
 var _ = Describe("IncidentRule.EvaluateType", func() {
-	DescribeTable("tells whether a failure of the type can match the rule",
-		func(expression string, incidentType v1alpha1.IncidentType, want bool) {
-			matches, err := mustIncidentRule(expression).EvaluateType(
-				&v1alpha1.IncidentEntry{Type: incidentType, Status: metav1.ConditionTrue})
+	DescribeTable("tells whether a failure of the type, with its selector when set, can match the rule",
+		func(expression string, failure *v1alpha1.IncidentEntry, want bool) {
+			matches, err := mustIncidentRule(expression).EvaluateType(failure)
 
 			Expect(err).NotTo(HaveOccurred())
 			Expect(matches).To(Equal(want))
 		},
-		Entry("a count of the impacts of the type", twoImpacts, v1alpha1.IncidentTypeDeviceFailed, true),
-		Entry("a count of the impacts of another type", twoImpacts, v1alpha1.IncidentTypeNodeFailed, false),
+		Entry("a count of the impacts of the type", twoImpacts, gpuFailure("GpuXidError"), true),
+		Entry("a count of the impacts of another type", twoImpacts, nodeFailure("node-a"), false),
 		Entry("a test for the impacts", "has(incident.impact) && incident.type == 'DeviceFailed'",
-			v1alpha1.IncidentTypeDeviceFailed, true),
-		Entry("the message", "incident.type == 'NodeFailed' || incident.message.contains('Xid')",
-			v1alpha1.IncidentTypeDeviceFailed, true),
-		Entry("the status of a resolved failure", "incident.status == 'False'", v1alpha1.IncidentTypeNodeFailed,
-			false),
+			gpuFailure("GpuXidError"), true),
+		Entry("the selector of a failure that has no selector", "incident.type == 'NodeFailed' || "+nodeA,
+			gpuFailure("GpuXidError"), true),
+		Entry("the selector of the failure", nodeA, nodeFailure("node-a"), true),
+		Entry("the selector of a failure of another node", nodeA, nodeFailure("node-b"), false),
 	)
 
 	It("reports a rule that fails for the type as an EvaluationError", func() {
-		_, err := mustIncidentRule("incident.missing == 'x'").EvaluateType(
-			&v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeNodeFailed, Status: metav1.ConditionTrue})
+		_, err := mustIncidentRule("incident.missing == 'x'").EvaluateType(nodeFailure("node-a"))
 
 		Expect(IsEvaluationError(err)).To(BeTrue(), "want an EvaluationError, got %v", err)
 	})

@@ -213,7 +213,7 @@ func (f *Framework) TryReportAs(ctx context.Context, token string, incidents ...
 	return f.Incidents.ReportAs(ctx, token, batch...)
 }
 
-// ResolveNode reports a RESOLVED incident with no reason, which ends the whole impact, for each impact of the Incident.
+// ResolveNode reports a RESOLVED incident with the agent, the reason and the entity of each impact of the Incident.
 // NVSentinel: tests/helpers/healthevent.go: SendHealthyEvent
 func (f *Framework) ResolveNode(ctx context.Context, node string) error {
 	incident, err := f.GetIncident(ctx, node)
@@ -229,9 +229,9 @@ func (f *Framework) ResolveNode(ctx context.Context, node string) error {
 
 	for _, entry := range incident.Spec.Incidents {
 		for _, impact := range entry.Impact {
-			b := NewIncident(node).WithReason("").Resolved()
-			if impact.Selector.Kind != v1alpha1.EntityKindNode {
-				b.WithDevice(impact.Selector.Kind, impact.Selector.Match)
+			b := NewIncident(node).WithAgent(impact.Agent).WithReason(impact.Reason).Resolved()
+			if impact.Entity != nil {
+				b.WithDevice(impact.Entity.Kind, impact.Entity.Match)
 			}
 
 			batch = append(batch, b.incident)

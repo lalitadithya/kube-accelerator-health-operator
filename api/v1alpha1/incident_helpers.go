@@ -41,11 +41,23 @@ func (vr *ValidationRequest) TargetNodeNames() []string {
 	return names
 }
 
-// IncidentResolved reports whether every failure of spec is resolved: no entry has the status True or Unknown.
+// IncidentResolved reports whether every fault of spec is resolved: each impact of each entry is resolved.
 func IncidentResolved(spec *IncidentSpec) bool {
-	return !slices.ContainsFunc(spec.Incidents, func(entry IncidentEntry) bool {
-		return entry.Status != metav1.ConditionFalse
-	})
+	return !slices.ContainsFunc(spec.Incidents, func(entry IncidentEntry) bool { return EntryOpen(&entry) })
+}
+
+// EntryOpen reports whether a fault of entry is open: an impact of the entry is not resolved.
+func EntryOpen(entry *IncidentEntry) bool {
+	return slices.ContainsFunc(entry.Impact, func(impact Impact) bool { return !impact.Resolved })
+}
+
+// NodeName returns the name of the Node of spec, from its nodeMeta, or empty when spec has no nodeMeta.
+func NodeName(spec *IncidentSpec) string {
+	if spec.NodeMeta == nil {
+		return ""
+	}
+
+	return spec.NodeMeta.Name
 }
 
 // ConditionReason returns the reason of the condition conditionType, such as InProgress, or "" with no condition.

@@ -27,6 +27,12 @@ var ErrOwnerMismatch = errors.New("another object controls the existing object")
 // NVSentinel: fault-remediation/pkg/remediation/remediation.go: ErrMaintenanceCRUnverified
 var ErrUnverified = errors.New("the existing object could not be verified")
 
+// ErrOtherOwner reports that another object of the kind of the owner, with another name, controls the object.
+var ErrOtherOwner = errors.New("another object of the kind of the owner controls the existing object")
+
+// createAttempts is the number of creates of ApplyControlled: the object can go between a create and a read.
+const createAttempts = 2
+
 // IsCollision reports whether err says that another object holds, or can hold, the name, so the call created nothing.
 // NVSentinel: fault-remediation/pkg/remediation/remediation.go: IsMaintenanceCRCollision
 func IsCollision(err error) bool {
@@ -46,51 +52,82 @@ type Object[T any] interface {
 func ApplyControlled[T Object[T]](ctx context.Context, c client.Client, live client.Reader, owner client.Object,
 	obj T, fieldOwner string) (bool, error) {
 	kind := kindOf(obj)
-	existing := newObject(obj)
 
-	err := live.Get(ctx, client.ObjectKeyFromObject(obj), existing)
-	if err == nil {
-		if !metav1.IsControlledBy(existing, owner) {
-			return false, fmt.Errorf("%w: %s %s is not controlled by %s %s", ErrOwnerMismatch, kind, obj.GetName(),
-				kindOf(owner), owner.GetName())
+	for range createAttempts {
+		existing := newObject(obj)
+
+		err := live.Get(ctx, client.ObjectKeyFromObject(obj), existing)
+		if err == nil {
+			if !metav1.IsControlledBy(existing, owner) {
+				return false, OwnerError(existing, owner)
+			}
+
+			existing.DeepCopyInto(obj)
+
+			return false, nil
 		}
 
-		existing.DeepCopyInto(obj)
+		if !apierrors.IsNotFound(err) {
+			return false, fmt.Errorf("%w: reading %s %s: %w", ErrUnverified, kind, obj.GetName(), err)
+		}
 
-		return false, nil
+		created, err := create(ctx, c, obj, fieldOwner)
+		if !apierrors.IsAlreadyExists(err) {
+			return created, err
+		}
+
+		klog.FromContext(ctx).V(4).Info("The object exists, but the read did not find it", "kind", kind, "name",
+			obj.GetName())
 	}
 
-	if !apierrors.IsNotFound(err) {
-		return false, fmt.Errorf("%w: reading %s %s: %w", ErrUnverified, kind, obj.GetName(), err)
+	return false, fmt.Errorf("%w: %s %s exists at each create, and is gone at each read", ErrUnverified, kind,
+		obj.GetName())
+}
+
+// OwnerError returns the error for obj, which owner does not control: also ErrOtherOwner for an owner of its kind.
+func OwnerError(obj, owner client.Object) error {
+	ownerKind := kindOf(owner)
+
+	controller := metav1.GetControllerOf(obj)
+	if controller != nil && controller.Kind == ownerKind && controller.Name != owner.GetName() {
+		return fmt.Errorf("%w: %w: %s %s is controlled by %s %s", ErrOwnerMismatch, ErrOtherOwner, kindOf(obj),
+			obj.GetName(), ownerKind, controller.Name)
 	}
+
+	return fmt.Errorf("%w: %s %s is not controlled by %s %s", ErrOwnerMismatch, kindOf(obj), obj.GetName(),
+		ownerKind, owner.GetName())
+}
+
+// create creates obj as fieldOwner, with the trace context of the pass, and reads the created object into obj.
+func create(ctx context.Context, c client.Client, obj client.Object, fieldOwner string) (bool, error) {
+	kind := kindOf(obj)
 
 	span := trace.SpanFromContext(ctx)
 	if span.SpanContext().IsValid() {
 		tracing.SetAnnotation(ctx, obj)
 	}
 
-	apply, err := applyConfiguration(c, obj)
+	content, err := applyConfiguration(c, obj)
 	if err != nil {
 		return false, err
 	}
 
-	if err := c.Apply(ctx, client.ApplyConfigurationFromUnstructured(apply),
-		client.FieldOwner(fieldOwner)); err != nil {
+	if err := c.Create(ctx, content, client.FieldOwner(fieldOwner)); err != nil {
 		return false, fmt.Errorf("failed to create %s %s: %w", kind, obj.GetName(), err)
 	}
 
-	klog.FromContext(ctx).V(4).Info("Applied the object", "kind", kind, "name", obj.GetName())
+	klog.FromContext(ctx).V(4).Info("Created the object", "kind", kind, "name", obj.GetName())
 	span.AddEvent("object.created", trace.WithAttributes(attribute.String("k8s.object.kind", kind),
 		attribute.String("k8s.object.name", obj.GetName())))
 
-	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(apply.Object, obj); err != nil {
-		return true, fmt.Errorf("failed to read the %s %s that the apply created: %w", kind, obj.GetName(), err)
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(content.Object, obj); err != nil {
+		return true, fmt.Errorf("failed to read the %s %s that the create made: %w", kind, obj.GetName(), err)
 	}
 
 	return true, nil
 }
 
-// applyConfiguration returns obj as the configuration of an apply that creates it, with no creation time and no status.
+// applyConfiguration returns obj as the unstructured object of a create, with no creation time and no status.
 func applyConfiguration(c client.Client, obj client.Object) (*unstructured.Unstructured, error) {
 	gvk, err := apiutil.GVKForObject(obj, c.Scheme())
 	if err != nil {

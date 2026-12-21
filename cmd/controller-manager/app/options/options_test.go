@@ -81,6 +81,7 @@ var _ = Describe("The options of the controller-manager", func() {
 		Expect(cfg.Drainer.Client).To(Equal(config.ClientConfiguration{QPS: 500, Burst: 1000}))
 		Expect(cfg.Remediation.Client).To(Equal(config.ClientConfiguration{QPS: 500, Burst: 1000}))
 		Expect(cfg.Remediation.CoolDown).To(Equal(10 * time.Minute))
+		Expect(cfg.Remediation.ActionPriority).To(BeEmpty())
 		Expect(cfg.Lifecycle.Client).To(Equal(config.ClientConfiguration{QPS: 700, Burst: 1400}))
 		Expect(cfg.TTL.Client).To(Equal(config.ClientConfiguration{QPS: 200, Burst: 400}))
 		Expect(cfg.NodeConditions.Client).To(Equal(config.ClientConfiguration{QPS: 200, Burst: 400}))
@@ -123,9 +124,10 @@ var _ = Describe("The options of the controller-manager", func() {
 		fss := NewOptions().Flags()
 
 		own := map[string][]string{
-			Quarantine:     {},
-			Drainer:        {"drainer-concurrent-reconciles", "device-config"},
-			Remediation:    {"remediation-concurrent-reconciles", "remediation-cool-down"},
+			Quarantine: {},
+			Drainer:    {"drainer-concurrent-reconciles", "device-config"},
+			Remediation: {"remediation-concurrent-reconciles", "remediation-cool-down",
+				"remediation-action-priority"},
 			Lifecycle:      {"test-namespace"},
 			TTL:            {"ttl-concurrent-reconciles", "incident-ttl"},
 			NodeConditions: {"nodeconditions-concurrent-reconciles"},
@@ -142,8 +144,10 @@ var _ = Describe("The options of the controller-manager", func() {
 
 	It("apply the flags of each controller to its configuration", func() {
 		cfg := applied(parse(chartFlags("--quarantine-qps=50", "--quarantine-burst=60", "--ttl-concurrent-reconciles=4",
-			"--test-namespace=tests", "--nodeconditions-qps=7")...))
+			"--test-namespace=tests", "--nodeconditions-qps=7",
+			"--remediation-action-priority=COMPONENT_RESET,REBOOT")...))
 		Expect(cfg.Quarantine.Client).To(Equal(config.ClientConfiguration{QPS: 50, Burst: 60}))
+		Expect(cfg.Remediation.ActionPriority).To(Equal([]string{"COMPONENT_RESET", "REBOOT"}))
 		Expect(cfg.TTL.ConcurrentReconciles).To(Equal(4))
 		Expect(cfg.Lifecycle.TestNamespace).To(Equal("tests"))
 		Expect(cfg.NodeConditions.Client.QPS).To(BeEquivalentTo(7))
@@ -162,6 +166,12 @@ var _ = Describe("The options of the controller-manager", func() {
 		Entry("no cool-down", "--remediation-cool-down=0s", "--remediation-cool-down must be positive, got 0s"),
 		Entry("a test namespace that is not a name", "--test-namespace=Not_A_Namespace",
 			`--test-namespace "Not_A_Namespace" is not a namespace name`),
+		Entry("an empty action in the priority list", "--remediation-action-priority=REBOOT,,COMPONENT_RESET",
+			`--remediation-action-priority must list each action once, with no empty action, got `+
+				`"REBOOT,,COMPONENT_RESET"`),
+		Entry("an action twice in the priority list", "--remediation-action-priority=REBOOT,COMPONENT_RESET,REBOOT",
+			`--remediation-action-priority must list each action once, with no empty action, got `+
+				`"REBOOT,COMPONENT_RESET,REBOOT"`),
 	)
 
 	It("need the namespaces of a pod outside a pod, only for the parts that run", func() {

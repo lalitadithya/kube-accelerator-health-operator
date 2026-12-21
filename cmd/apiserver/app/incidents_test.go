@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
-	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -17,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
+	authuser "k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -39,14 +39,26 @@ func incidentsClient(config *rest.Config) client.WithWatch {
 	return c
 }
 
-// newIncident returns the Incident of the node with an open failure and a Node UID, as the incident service writes it.
+// apiServerClient returns a client of the Incidents as the loopback user of the apiserver: the writer APIServer.
+func apiServerClient(config *rest.Config) client.WithWatch {
+	GinkgoHelper()
+
+	loopback := rest.CopyConfig(config)
+	loopback.Impersonate = rest.ImpersonationConfig{UserName: authuser.APIServerUser,
+		Groups: []string{authuser.SystemPrivilegedGroup}}
+
+	return incidentsClient(loopback)
+}
+
+// newIncident returns the Incident of the node as the incident service writes it: an open failure and the nodeMeta.
 func newIncident(name string) *v1alpha1.Incident {
 	return &v1alpha1.Incident{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec: v1alpha1.IncidentSpec{
 			Incidents: []v1alpha1.IncidentEntry{{Type: v1alpha1.IncidentTypeNodeFailed,
-				Status: metav1.ConditionTrue, Message: "XID 79"}},
-			NodeUID: types.UID(name + "-uid"),
+				Selector: &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: name},
+				Impact:   []v1alpha1.Impact{{Reason: "XidError79", Agent: "health-check"}}}},
+			NodeMeta: &v1alpha1.NodeMeta{Name: name, UID: types.UID(name + "-uid")},
 		},
 	}
 }
@@ -145,7 +157,7 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 	})
 
 	It("creates an Incident with no status and the generation 1, and gets and lists it", func(ctx SpecContext) {
-		c := incidentsClient(incidentsAdmin)
+		c := apiServerClient(incidentsAdmin)
 		incident := newIncident("create")
 		incident.Labels = map[string]string{"example.com/pool": "training"}
 		incident.Status.Drain = &v1alpha1.DrainStatus{ObservedGeneration: 1}
@@ -169,7 +181,7 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 	It("keeps the sections and the conditions of two stages that apply the status with their own field managers",
 		func(ctx SpecContext) {
 			c := incidentsClient(incidentsAdmin)
-			incident := createIncident(ctx, c, "two-stages")
+			incident := createIncident(ctx, apiServerClient(incidentsAdmin), "two-stages")
 
 			quarantined := v1alpha1.StageCondition(incident, v1alpha1.ConditionQuarantined,
 				metav1.ConditionTrue, v1alpha1.ReasonSucceeded, "Quarantined")
@@ -209,13 +221,13 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 
 	It("keeps the status at a write of the resource, and the spec at a write of the status, and increments the "+
 		"generation only at a change of the spec", func(ctx SpecContext) {
-		c := incidentsClient(incidentsAdmin)
+		c := apiServerClient(incidentsAdmin)
 		incident := createIncident(ctx, c, "generation")
 		applyStatus(ctx, c, incident, "quarantine", &v1alpha1.IncidentStatus{
 			Quarantine: &v1alpha1.QuarantineStatus{ObservedGeneration: 1}})
 
 		incident = getIncident(ctx, c, "generation")
-		incident.Spec.Incidents[0].Status = metav1.ConditionFalse
+		incident.Spec.Incidents[0].Impact[0].Resolved = true
 		incident.Status.Quarantine = nil
 		Expect(c.Update(ctx, incident)).To(Succeed())
 		Expect(incident.Generation).To(BeEquivalentTo(2))
@@ -233,39 +245,55 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 		Expect(incident.Generation).To(BeEquivalentTo(2))
 	})
 
-	It("keeps the lastTransitionTime of each entry, and refuses a time that is not RFC 3339, as the CRD does",
-		func(ctx SpecContext) {
-			c := incidentsClient(incidentsAdmin)
-			incident := newIncident("transition-time")
-			opened := metav1.NewTime(time.Date(2026, time.December, 19, 10, 0, 0, 0, time.UTC))
-			incident.Spec.Incidents[0].LastTransitionTime = &opened
-			Expect(c.Create(ctx, incident)).To(Succeed())
-			DeferCleanup(c.Delete, newIncident("transition-time"))
+	It("refuses a change of the nodeMeta, also by the API server", func(ctx SpecContext) {
+		c := apiServerClient(incidentsAdmin)
+		incident := createIncident(ctx, c, "node-meta")
 
-			Expect(getIncident(ctx, c, "transition-time").Spec.Incidents).To(ConsistOf(
-				HaveField("LastTransitionTime.Time", BeTemporally("==", opened.Time))))
-
-			body := `{"apiVersion": "` + v1alpha1.APIGroupVersion.String() + `", "kind": "Incident", ` +
-				`"metadata": {"name": "bad-transition-time"}, "spec": {"incidents": [{"type": "NodeFailed", ` +
-				`"status": "True", "lastTransitionTime": "yesterday"}]}}`
-			err := groupClient(incidentsAdmin).Post().Resource("incidents").Body([]byte(body)).Do(ctx).Error()
-			Expect(apierrors.IsBadRequest(err)).To(BeTrue(), "%v", err)
-		})
-
-	It("refuses a change of the nodeUID, as the rule of the CRD does", func(ctx SpecContext) {
-		c := incidentsClient(incidentsAdmin)
-		incident := createIncident(ctx, c, "node-uid")
-
-		incident.Spec.NodeUID = "another-uid"
+		incident.Spec.NodeMeta.UID = "another-uid"
 		err := c.Update(ctx, incident)
 		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
-		Expect(err).To(MatchError(ContainSubstring("nodeUID is immutable")))
+		Expect(err).To(MatchError(ContainSubstring("nodeMeta is immutable once set")))
 	})
+
+	It("lets a user set and clear responsePaused of an Incident, and increments the generation at each change",
+		func(ctx SpecContext) {
+			createIncident(ctx, apiServerClient(incidentsAdmin), "paused")
+			c := incidentsClient(incidentsAdmin)
+			incident := getIncident(ctx, c, "paused")
+
+			for _, paused := range []bool{true, false} {
+				patch := client.MergeFrom(incident.DeepCopy())
+				incident.Spec.ResponsePaused = paused
+				Expect(c.Patch(ctx, incident, patch)).To(Succeed())
+				Expect(getIncident(ctx, c, "paused").Spec.ResponsePaused).To(Equal(paused))
+			}
+
+			Expect(incident.Generation).To(BeEquivalentTo(3))
+			Expect(incident.Spec).To(Equal(newIncident("paused").Spec))
+		})
+
+	It("refuses each other write of the spec by a user: a create, and a change of a field other than responsePaused",
+		func(ctx SpecContext) {
+			c := incidentsClient(incidentsAdmin)
+
+			err := c.Create(ctx, newIncident("user-create"))
+			Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
+			Expect(err).To(MatchError(ContainSubstring("only the API server creates an Incident")))
+
+			incident := createIncident(ctx, apiServerClient(incidentsAdmin), "user-change")
+			incident.Spec.ResponsePaused = true
+			incident.Spec.Incidents[0].Impact[0].Resolved = true
+
+			err = c.Update(ctx, incident)
+			Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
+			Expect(err).To(MatchError(ContainSubstring("a user changes only responsePaused")))
+			Expect(getIncident(ctx, c, "user-change").Spec).To(Equal(newIncident("user-change").Spec))
+		})
 
 	It("holds the deletion of an Incident with a finalizer, and increments its generation, until the finalizer goes",
 		func(ctx SpecContext) {
 			c := incidentsClient(incidentsAdmin)
-			incident := createIncident(ctx, c, "finalizer")
+			incident := createIncident(ctx, apiServerClient(incidentsAdmin), "finalizer")
 			incident.Finalizers = []string{v1alpha1.NodeConditionsFinalizer}
 			Expect(c.Update(ctx, incident)).To(Succeed())
 
@@ -280,7 +308,7 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 		})
 
 	It("sends a watch the events of an Incident after the resourceVersion of the watch", func(ctx SpecContext) {
-		c := incidentsClient(incidentsAdmin)
+		c := apiServerClient(incidentsAdmin)
 		incident := createIncident(ctx, c, "watch")
 		start := incident.ResourceVersion
 
@@ -301,7 +329,7 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 	})
 
 	It("serves a list at an exact earlier resourceVersion from the snapshot of the watch cache", func(ctx SpecContext) {
-		c := incidentsClient(incidentsAdmin)
+		c := apiServerClient(incidentsAdmin)
 		incident := createIncident(ctx, c, "snapshot")
 		start := incident.ResourceVersion
 
@@ -339,7 +367,7 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 		})
 
 	It("serves the table of kubectl of a CRD with no printer column: the name and the age", func(ctx SpecContext) {
-		createIncident(ctx, incidentsClient(incidentsAdmin), "table")
+		createIncident(ctx, apiServerClient(incidentsAdmin), "table")
 
 		code, body := get(ctx, incidentsAdmin, groupVersionPath+"/incidents/table", tableMediaType)
 		Expect(code).To(Equal(http.StatusOK), string(body))
@@ -350,7 +378,7 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 	})
 
 	It("authorizes the users with a SubjectAccessReview of its group, not of the group of the CRD", func(ctx SpecContext) {
-		createIncident(ctx, incidentsClient(incidentsAdmin), "rbac")
+		createIncident(ctx, apiServerClient(incidentsAdmin), "rbac")
 
 		for user, group := range map[string]string{"incidents-apiserver-reader": v1alpha1.APIGroupName,
 			"incidents-crd-reader": v1alpha1.GroupVersion.Group} {
