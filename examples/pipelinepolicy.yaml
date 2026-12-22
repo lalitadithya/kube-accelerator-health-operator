@@ -5,7 +5,7 @@ metadata:
   name: gpu-nodes
 spec:
   rules:
-  # When a node of the pool training or one of its GPUs fails: cordon the node, evict the training pods that have the label example.com/drain-mode=immediate, and repair the node. After the failure ends, test the node with dcgm-diag-test.
+  # When a node of the pool training or one of its GPUs fails: cordon the node, evict the training pods that have the label example.com/drain-mode=immediate, collect the logs of the node, and repair the node. After the failure ends, test the node with dcgm-diag-test.
   - name: training
     match:
       all:
@@ -24,6 +24,8 @@ spec:
           matchLabels:
             example.com/drain-mode: immediate
         mode: Evict
+    logCollection:
+      enabled: true
     remediation:
       enabled: true
     revalidation:

@@ -33,6 +33,7 @@ import (
 	drainercontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/controller"
 	incidentcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
+	logcollectorcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/logcollector/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	quarantinecontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/controller"
 	remediationcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/controller"
@@ -84,6 +85,8 @@ func settingsOf(opts options.CompletedOptions) map[string]controllerSettings {
 	return map[string]controllerSettings{
 		options.Quarantine: {opts.Quarantine.Client, 1, quarantinecontroller.Name},
 		options.Drainer:    {opts.Drainer.Client, opts.Drainer.ConcurrentReconciles, drainercontroller.Name},
+		options.LogCollector: {opts.LogCollector.Client, opts.LogCollector.ConcurrentReconciles,
+			logcollectorcontroller.Name},
 		options.Remediation: {opts.Remediation.Client, opts.Remediation.ConcurrentReconciles,
 			remediationcontroller.Name},
 		options.Lifecycle: {opts.Lifecycle.Client, 1, options.Lifecycle},

@@ -247,6 +247,50 @@ subjects:
     name: {{ ternary "drainer-controller" "controller-manager" $credentials }}
     namespace: {{ .Release.Namespace }}
 ---
+# The rights of the logcollector controller: the Incidents, and the Nodes of its rules.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-logcollector-controller
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      {{- include "kube-accelerator-health-operator.incidentGroups" . | nindent 6 }}
+    resources:
+      - incidents
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      {{- include "kube-accelerator-health-operator.incidentGroups" . | nindent 6 }}
+    resources:
+      - incidents/status
+    verbs:
+      - patch
+  - apiGroups:
+      - ""
+    resources:
+      - nodes
+    verbs:
+      - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-logcollector-controller
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-logcollector-controller
+subjects:
+  - kind: ServiceAccount
+    name: {{ ternary "logcollector-controller" "controller-manager" $credentials }}
+    namespace: {{ .Release.Namespace }}
+---
 # The rights of the remediation controller: the Nodes, the Incidents, and the RemediationRequests and the
 # ValidationRequests, which it creates and never deletes. It sets the condition CoolOff of a RemediationRequest.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -456,6 +500,39 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: {{ ternary "quarantine-controller" "controller-manager" $credentials }}
+    namespace: {{ .Release.Namespace }}
+---
+# The pods that collect the logs of the nodes, in the namespace of the release. The logcollector controller creates them
+# and never deletes them: the garbage collector deletes each pod with its Incident. The shared cache reads the pods.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: logcollector-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - create
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: logcollector-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: logcollector-controller
+subjects:
+  - kind: ServiceAccount
+    name: {{ ternary "logcollector-controller" "controller-manager" $credentials }}
     namespace: {{ .Release.Namespace }}
 ---
 # The Jobs and the Pods of the validation tests of the lifecycle controller, in the namespace of the release.

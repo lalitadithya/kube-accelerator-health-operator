@@ -52,8 +52,8 @@ var _ = g.Describe("The API server, for the rules of the PipelinePolicies", func
 		// NVSentinel: commons/pkg/ruleset/validate_test.go: TestValidate/MissingOutcome_ReturnsErrMissingOutcome
 		g.Entry("a rule with no section",
 			[]map[string]any{{"name": "no-outcome", "match": allOf(nodeRule("true"))}},
-			[]string{"spec.rules[0]: Invalid value: set at least one of quarantine, drain, remediation and " +
-				"revalidation"}),
+			[]string{"spec.rules[0]: Invalid value: set at least one of quarantine, drain, logCollection, " +
+				"remediation and revalidation"}),
 		// NVSentinel: commons/pkg/ruleset/validate_test.go: TestValidate/MissingOutcome_ReturnsErrMissingOutcome
 		g.Entry("an enabled quarantine with no cordon, taint or label",
 			[]map[string]any{policyRule("no-outcome", allOf(nodeRule("true")), section("quarantine", true)...)},

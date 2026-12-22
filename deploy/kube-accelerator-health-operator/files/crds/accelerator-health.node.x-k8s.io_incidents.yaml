@@ -188,7 +188,7 @@ spec:
             properties:
               conditions:
                 description: 'Conditions are the states of the stages of the pipeline:
-                  Quarantined, Drained and Remediated.'
+                  Quarantined, Drained, LogCollected and Remediated.'
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -444,6 +444,32 @@ spec:
                     maxItems: 8
                     type: array
                     x-kubernetes-list-type: atomic
+                type: object
+              logCollection:
+                description: LogCollection is the log collection of the drained node.
+                properties:
+                  observedGeneration:
+                    description: ObservedGeneration is the generation of the Incident
+                      of the plan and of the condition LogCollected.
+                    format: int64
+                    type: integer
+                  plan:
+                    description: Plan is the log collection plan of the generation,
+                      or empty when no rule turns the log collection on.
+                    properties:
+                      type:
+                        description: Type is the type of the failure of the plan.
+                        enum:
+                        - DeviceFailed
+                        - DeviceDegraded
+                        - NodeFailed
+                        - NodeDegraded
+                        - NodeGroupFailed
+                        - NodeGroupDegraded
+                        type: string
+                    required:
+                    - type
+                    type: object
                 type: object
               quarantine:
                 description: Quarantine is the quarantine of the node.

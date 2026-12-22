@@ -26,6 +26,18 @@ type DrainerControllerConfiguration struct {
 	DeviceConfig string
 }
 
+// LogCollectorControllerConfiguration is the configuration of the logcollector controller.
+type LogCollectorControllerConfiguration struct {
+	// Client is the rate limit of the client of the controller.
+	Client ClientConfiguration
+	// ConcurrentReconciles is the number of passes that the controller runs at the same time.
+	ConcurrentReconciles int
+	// PodFile is the YAML file of the pod that collects the logs of a node: a v1 Pod.
+	PodFile string
+	// Namespace is the namespace of the pods that collect the logs.
+	Namespace string
+}
+
 // RemediationControllerConfiguration is the configuration of the remediation controller.
 type RemediationControllerConfiguration struct {
 	// Client is the rate limit of the client of the controller.

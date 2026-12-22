@@ -70,7 +70,7 @@ func matchesPodFilters(pod *v1.Pod, filters []PodFilter) bool {
 	return true
 }
 
-// filterEvictablePods drops the DaemonSet pods, the completed pods, and in a full drain the stuck or unready pods.
+// filterEvictablePods drops the DaemonSet and Incident pods, ended pods, and in a full drain stuck or unready pods.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.filterEvictablePods
 func filterEvictablePods(ctx context.Context, pods []*v1.Pod, fullDrain bool) []*v1.Pod {
 	logger := klog.FromContext(ctx)
@@ -78,6 +78,15 @@ func filterEvictablePods(ctx context.Context, pods []*v1.Pod, fullDrain bool) []
 
 	for _, pod := range pods {
 		if isDaemonSetPod(ctx, pod) {
+			continue
+		}
+
+		if cache.IsIncidentOwned(pod.OwnerReferences) {
+			logger.V(5).Info("Ignoring a pod of the pipeline during eviction check",
+				"pod", pod.Name,
+				"namespace", pod.Namespace,
+				"node", pod.Spec.NodeName)
+
 			continue
 		}
 

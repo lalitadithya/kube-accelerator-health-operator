@@ -69,10 +69,12 @@ var _ = Describe("The controller-manager", func() {
 			before[kind] = watches(ctx, Default, kind)
 		}
 
-		r := startReplica("--leader-elect=false", "--test-namespace="+namespace.Name)
+		r := startReplica("--leader-elect=false", "--test-namespace="+namespace.Name,
+			"--log-collector-pod-file="+writePodFile("apiVersion: v1\nkind: Pod\nspec:\n  containers: []\n"),
+			"--log-collector-namespace="+namespace.Name)
 
-		for _, name := range []string{"quarantine", "drainer", "remediation", "validation", "newnode", "gang",
-			"incident-controller"} {
+		for _, name := range []string{"quarantine", "drainer", "logcollector", "remediation", "validation", "newnode",
+			"gang", "incident-controller"} {
 			Eventually(r.metric).WithArguments(workerMetric, `controller="`+name+`"`).Should(Equal(1.0), name)
 		}
 
@@ -84,7 +86,8 @@ var _ = Describe("The controller-manager", func() {
 	})
 
 	It("runs only the controllers of --controllers", func() {
-		r := startReplica("--leader-elect=false", "--controllers=*,-quarantine,-drainer,-remediation,-lifecycle")
+		r := startReplica("--leader-elect=false",
+			"--controllers=*,-quarantine,-drainer,-logcollector,-remediation,-lifecycle")
 
 		Eventually(r.metric).WithArguments(workerMetric, incidentController).Should(Equal(1.0))
 		Consistently(r.metric).WithArguments(workerMetric, `controller="quarantine"`).Should(Equal(-1.0))

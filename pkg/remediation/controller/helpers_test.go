@@ -73,6 +73,8 @@ const (
 	quarantineStage = "quarantine"
 	// drainStage is the field manager of the drain stage.
 	drainStage = "drainer"
+	// logCollectionStage is the field manager of the log collection stage.
+	logCollectionStage = "logcollector"
 )
 
 // uniqueName returns a name for an object of one spec: the specs share the API server.
@@ -341,9 +343,14 @@ func recordStage(ctx context.Context, name, fieldOwner, conditionType, reason st
 
 	section := &v1alpha1.IncidentStatus{Drain: &v1alpha1.DrainStatus{Plan: &v1alpha1.DrainPlan{},
 		ObservedGeneration: incident.Generation}}
-	if fieldOwner == quarantineStage {
+
+	switch fieldOwner {
+	case quarantineStage:
 		section = &v1alpha1.IncidentStatus{
 			Quarantine: &v1alpha1.QuarantineStatus{ObservedGeneration: incident.Generation}}
+	case logCollectionStage:
+		section = &v1alpha1.IncidentStatus{
+			LogCollection: &v1alpha1.LogCollectionStatus{ObservedGeneration: incident.Generation}}
 	}
 
 	_, err := stage.Record(ctx, env.Client, incident, fieldOwner, section,
@@ -351,18 +358,18 @@ func recordStage(ctx context.Context, name, fieldOwner, conditionType, reason st
 	Expect(err).NotTo(HaveOccurred())
 }
 
-// drain records Drained Succeeded at the generation of the Incident named name, as the drain stage does.
-func drain(ctx context.Context, name string) {
-	recordStage(ctx, name, drainStage, v1alpha1.ConditionDrained, v1alpha1.ReasonSucceeded)
+// collectLogs records LogCollected Succeeded at the generation of the Incident named name, as the logcollector does.
+func collectLogs(ctx context.Context, name string) {
+	recordStage(ctx, name, logCollectionStage, v1alpha1.ConditionLogCollected, v1alpha1.ReasonSucceeded)
 }
 
-// drainedNode creates a Node and its Incident with entries, quarantined and drained at its generation.
+// drainedNode creates a Node and its Incident with entries, quarantined, with the logs collected at its generation.
 func drainedNode(ctx context.Context, entries func(node string) []v1alpha1.IncidentEntry) string {
 	name := uniqueName("node")
 	createNode(ctx, name)
 	createIncident(ctx, name, entries(name)...)
 	recordStage(ctx, name, quarantineStage, v1alpha1.ConditionQuarantined, v1alpha1.ReasonSucceeded)
-	drain(ctx, name)
+	collectLogs(ctx, name)
 
 	return name
 }

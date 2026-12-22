@@ -2,7 +2,7 @@
 // sections of the PipelinePolicies say, with the condition Remediated. It ports fault-remediation of NVSentinel.
 //
 // A pass is level triggered, and trusts the cache. It holds the lock of package incidentlock. It acts when the
-// Incident is not deleted or paused, and Drained is Succeeded at the generation or Remediated is InProgress. plan
+// Incident is not deleted or paused, and LogCollected is Succeeded at the generation or Remediated is InProgress. plan
 // takes the rule of stage.SelectedEntry: a target for each entity with its merged ladder and tests. A node entry
 // targets the node.
 //

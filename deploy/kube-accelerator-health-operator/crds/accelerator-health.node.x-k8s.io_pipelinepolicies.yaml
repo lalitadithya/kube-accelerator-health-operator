@@ -317,6 +317,17 @@ spec:
                       - message: an enabled drain sets policies, and a disabled drain
                           sets no other field
                         rule: 'self.enabled ? has(self.policies) : !has(self.policies)'
+                    logCollection:
+                      description: 'LogCollection is the log collection section: whether
+                        the core collects the logs of the drained node.'
+                      properties:
+                        enabled:
+                          description: Enabled is true when the stage collects the
+                            logs of the node before its remediation.
+                          type: boolean
+                      required:
+                      - enabled
+                      type: object
                     match:
                       description: Match is the condition of the rule on one failure
                         of the Incident and on the Node.
@@ -545,10 +556,10 @@ spec:
                     rule: (!has(self.match.all) || self.match.all.all(r, r.kind !=
                       'Pod')) && (!has(self.match.any) || self.match.any.all(r, r.kind
                       != 'Pod'))
-                  - message: set at least one of quarantine, drain, remediation and
-                      revalidation
-                    rule: has(self.quarantine) || has(self.drain) || has(self.remediation)
-                      || has(self.revalidation)
+                  - message: set at least one of quarantine, drain, logCollection,
+                      remediation and revalidation
+                    rule: has(self.quarantine) || has(self.drain) || has(self.logCollection)
+                      || has(self.remediation) || has(self.revalidation)
                 maxItems: 64
                 type: array
                 x-kubernetes-list-map-keys:

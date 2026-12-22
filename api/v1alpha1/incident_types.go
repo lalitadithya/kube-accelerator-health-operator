@@ -52,12 +52,18 @@ const NodeConditionsFinalizer = "accelerator-health.node.x-k8s.io/node-condition
 // TraceparentAnnotation is the annotation of a W3C trace context, as the value of the traceparent header.
 const TraceparentAnnotation = "accelerator-health.node.x-k8s.io/traceparent"
 
+// LogCollectorLabel is the label of a pod that collects the logs of a node for an Incident, with the value "true".
+// NVSentinel: fault-remediation/pkg/remediation/remediation.go: logCollectorNodeLabel
+const LogCollectorLabel = "accelerator-health.node.x-k8s.io/log-collector"
+
 // The condition types of an Incident: one for each stage of the pipeline.
 const (
 	// ConditionQuarantined is the state of the quarantine: the cordon, the taints and the labels on the Node.
 	ConditionQuarantined = "Quarantined"
 	// ConditionDrained is the state of the drain of the workloads from the node.
 	ConditionDrained = "Drained"
+	// ConditionLogCollected is the state of the log collection of the drained node.
+	ConditionLogCollected = "LogCollected"
 	// ConditionRemediated is the state of the remediation and of the validation of the impacted entities.
 	ConditionRemediated = "Remediated"
 )
@@ -220,7 +226,7 @@ type RecoveryStep struct {
 
 // IncidentStatus is the progress of the pipeline on an Incident.
 type IncidentStatus struct {
-	// Conditions are the states of the stages of the pipeline: Quarantined, Drained and Remediated.
+	// Conditions are the states of the stages of the pipeline: Quarantined, Drained, LogCollected and Remediated.
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -233,6 +239,10 @@ type IncidentStatus struct {
 	// Drain is the drain of the node.
 	// +optional
 	Drain *DrainStatus `json:"drain,omitempty"`
+
+	// LogCollection is the log collection of the drained node.
+	// +optional
+	LogCollection *LogCollectionStatus `json:"logCollection,omitempty"`
 
 	// Remediation is the remediation and the validation of the impacted entities.
 	// +optional
@@ -368,6 +378,24 @@ type DrainPlan struct {
 	// +listType=atomic
 	// +optional
 	Policies []PodPolicy `json:"policies,omitempty"`
+}
+
+// LogCollectionStatus is the log collection of a drained Incident: its plan, and the generation of its apply.
+type LogCollectionStatus struct {
+	// Plan is the log collection plan of the generation, or empty when no rule turns the log collection on.
+	// +optional
+	Plan *LogCollectionPlan `json:"plan,omitempty"`
+
+	// ObservedGeneration is the generation of the Incident of the plan and of the condition LogCollected.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+}
+
+// LogCollectionPlan is the log collection that the stage planned from one failure and the log collection section.
+type LogCollectionPlan struct {
+	// Type is the type of the failure of the plan.
+	// +required
+	Type IncidentType `json:"type"`
 }
 
 // QuarantineStatus is the quarantine of an Incident: its plan, and the generation of its apply.

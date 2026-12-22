@@ -3,7 +3,8 @@
 # chart 0.3.0, as NVSentinel uses them:
 #   helm template kwok-stage-fast stage-fast --repo https://kwok.sigs.k8s.io/charts/ --version 0.3.0
 # The last Stage replaces pod-delete of the chart. It deletes a pod only after
-# its finalizers are gone, as a kubelet does.
+# its finalizers are gone, as a kubelet does. pod-complete also completes the
+# pods of the log collection.
 # Source: stage-fast/templates/node-heartbeat-with-lease.yaml
 apiVersion: kwok.x-k8s.io/v1alpha1
 kind: Stage
@@ -174,6 +175,8 @@ spec:
       operator: 'In'
       values:
       - 'Job'
+      # The pods of the log collection, which an Incident owns.
+      - 'Incident'
   next:
     statusTemplate: |
       {{ $now := Now }}

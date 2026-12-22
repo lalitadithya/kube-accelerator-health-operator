@@ -34,13 +34,21 @@ func (o CompletedOptions) Validate() []error {
 	errs = append(errs, validateBindAddress("--metrics-bind-address", o.MetricsBindAddress)...)
 	errs = append(errs, validateBindAddress("--health-probe-bind-address", o.HealthProbeBindAddress)...)
 
-	for _, controllerErrs := range [][]error{o.Quarantine.Validate(), o.Drainer.Validate(), o.Remediation.Validate(),
-		o.Lifecycle.Validate(), o.Incident.Validate()} {
+	for _, controllerErrs := range [][]error{o.Quarantine.Validate(), o.Drainer.Validate(), o.LogCollector.Validate(),
+		o.Remediation.Validate(), o.Lifecycle.Validate(), o.Incident.Validate()} {
 		errs = append(errs, controllerErrs...)
 	}
 
+	if o.IsControllerEnabled(LogCollector) {
+		if o.LogCollector.PodFile == "" {
+			errs = append(errs, errors.New("--log-collector-pod-file is required with the logcollector controller"))
+		}
+
+		errs = append(errs, validateNamespace("--log-collector-namespace", o.LogCollector.Namespace)...)
+	}
+
 	if o.IsControllerEnabled(Lifecycle) {
-		errs = append(errs, o.validateTestNamespace()...)
+		errs = append(errs, validateNamespace("--test-namespace", o.Lifecycle.TestNamespace)...)
 	}
 
 	return append(errs, o.validateLeaderElection()...)
@@ -65,16 +73,14 @@ func (o CompletedOptions) validateControllers() []error {
 	return errs
 }
 
-// validateTestNamespace checks the namespace of the resources of the tests of the lifecycle controller.
-func (o CompletedOptions) validateTestNamespace() []error {
-	namespace := o.Lifecycle.TestNamespace
+// validateNamespace checks the namespace of flag: it is required outside a pod, and it is a namespace name.
+func validateNamespace(flag, namespace string) []error {
 	if namespace == "" {
-		return []error{errors.New("--test-namespace is required outside a pod")}
+		return []error{fmt.Errorf("%s is required outside a pod", flag)}
 	}
 
 	if msgs := validation.IsDNS1123Label(namespace); len(msgs) != 0 {
-		return []error{fmt.Errorf("--test-namespace %q is not a namespace name: %s", namespace,
-			strings.Join(msgs, ", "))}
+		return []error{fmt.Errorf("%s %q is not a namespace name: %s", flag, namespace, strings.Join(msgs, ", "))}
 	}
 
 	return nil

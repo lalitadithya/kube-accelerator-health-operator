@@ -1,0 +1,28 @@
+# The pod file of the logcollector controller: the pod that collects the logs of a node, from controllerManager.logCollector.podSpec.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: log-collector-pod
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+data:
+  pod.yaml: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      labels:
+        {{- include "kube-accelerator-health-operator.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: log-collector
+    spec:
+      {{- toYaml .Values.controllerManager.logCollector.podSpec | nindent 6 }}
+---
+# The ServiceAccount of the default pod of the log collection. It has no API rights.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: log-collector
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+automountServiceAccountToken: false

@@ -51,7 +51,7 @@ type PipelinePolicySpec struct {
 
 // PipelineRule is a rule of the stages of the pipeline: a match, and a section for each stage that it decides.
 // +kubebuilder:validation:XValidation:rule="(!has(self.match.all) || self.match.all.all(r, r.kind != 'Pod')) && (!has(self.match.any) || self.match.any.all(r, r.kind != 'Pod'))",message="match can use only Incident and Node rules"
-// +kubebuilder:validation:XValidation:rule="has(self.quarantine) || has(self.drain) || has(self.remediation) || has(self.revalidation)",message="set at least one of quarantine, drain, remediation and revalidation"
+// +kubebuilder:validation:XValidation:rule="has(self.quarantine) || has(self.drain) || has(self.logCollection) || has(self.remediation) || has(self.revalidation)",message="set at least one of quarantine, drain, logCollection, remediation and revalidation"
 //
 //nolint:lll // kubebuilder marker must stay on one line
 //nolint:lll // kubebuilder marker must stay on one line
@@ -77,6 +77,10 @@ type PipelineRule struct {
 	// Drain is the drain section: how the workloads leave the quarantined node.
 	// +optional
 	Drain *DrainSection `json:"drain,omitempty"`
+
+	// LogCollection is the log collection section: whether the core collects the logs of the drained node.
+	// +optional
+	LogCollection *LogCollectionSection `json:"logCollection,omitempty"`
 
 	// Remediation is the remediation section: whether the core remediates the drained node.
 	// +optional
@@ -215,6 +219,15 @@ const (
 	// DrainModeSkip leaves the pods on the node, and the drain does not wait for them.
 	DrainModeSkip DrainMode = "Skip"
 )
+
+// NVSentinel: fault-remediation/pkg/reconciler/reconciler.go: ReconcilerConfig
+
+// LogCollectionSection is the log collection of the failures of a rule: a pod that collects the logs of the node.
+type LogCollectionSection struct {
+	// Enabled is true when the stage collects the logs of the node before its remediation.
+	// +required
+	Enabled bool `json:"enabled"`
+}
 
 // NVSentinel: fault-remediation/pkg/config/rule_sets.go: RemediationRuleSet
 

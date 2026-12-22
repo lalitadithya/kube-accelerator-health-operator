@@ -24,15 +24,15 @@ func checkPreconditions(ctx context.Context, incident *v1alpha1.Incident) (goOn,
 		logger.V(2).Info("Skipped the pass: the response is paused", "node", v1alpha1.NodeName(&incident.Spec))
 
 		return false, false
-	case stage.Reports(incident, v1alpha1.ConditionDrained, v1alpha1.ReasonSucceeded):
+	case stage.Reports(incident, v1alpha1.ConditionLogCollected, v1alpha1.ReasonSucceeded):
 		return true, true
 	case v1alpha1.ConditionReason(incident.Status.Conditions, conditionType) == reasonRunning:
-		logger.V(2).Info("No new work: the drain of the generation is not done", "node",
+		logger.V(2).Info("No new work: the log collection of the generation is not done", "node",
 			v1alpha1.NodeName(&incident.Spec))
 
 		return true, false
 	default:
-		logger.V(2).Info("Skipped the pass: the condition Drained is not Succeeded at the generation of the "+
+		logger.V(2).Info("Skipped the pass: the condition LogCollected is not Succeeded at the generation of the "+
 			"Incident, and no remediation is in progress", "node", v1alpha1.NodeName(&incident.Spec))
 
 		return false, false

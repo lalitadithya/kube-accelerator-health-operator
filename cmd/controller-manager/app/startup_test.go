@@ -31,6 +31,24 @@ func withDeviceKinds(kinds string) func(context.Context) []string {
 	}
 }
 
+// writePodFile writes a pod file with content, and returns its path.
+func writePodFile(content string) string {
+	GinkgoHelper()
+
+	path := filepath.Join(GinkgoT().TempDir(), "pod.yaml")
+	Expect(os.WriteFile(path, []byte(content), 0o600)).To(Succeed())
+
+	return path
+}
+
+// withLogCollectorPod writes a pod file with content, and returns the flags of a start of the logcollector with it.
+func withLogCollectorPod(content string) func(context.Context) []string {
+	return func(context.Context) []string {
+		return []string{"--controllers=logcollector", "--log-collector-pod-file=" + writePodFile(content),
+			"--log-collector-namespace=" + metav1.NamespaceDefault}
+	}
+}
+
 // withBrokenPolicy creates the PipelinePolicy start-broken, whose rule broken does not compile, until the spec ends.
 func withBrokenPolicy(ctx context.Context) []string {
 	create(ctx, &v1alpha1.PipelinePolicy{ObjectMeta: metav1.ObjectMeta{Name: "start-broken"},
@@ -72,6 +90,9 @@ var _ = Describe("The start of the controller-manager", func() {
 		Entry("a device kind of --device-config with letters that are not lowercase, as the chart of NVSentinel "+
 			"names it", withDeviceKinds(`{GPU_UUID: {devices: [{resourceNames: [nvidia.com/gpu]}]}}`),
 			[]string{"GPU_UUID", "must have lowercase letters only, as the component kind of an incident"}),
+		Entry("a field of --log-collector-pod-file that a v1 Pod does not have",
+			withLogCollectorPod("apiVersion: v1\nkind: Pod\nspec:\n  containerz: []\n"),
+			[]string{"failed to load the log collector pod", "strict decoding error: unknown field", "spec.containerz"}),
 		Entry("a PipelinePolicy whose rule does not compile", withBrokenPolicy,
 			[]string{"failed to compile the PipelinePolicies", "start-broken/broken",
 				"failed to compile match.all[0].expression: invalid rule expression"}),

@@ -179,7 +179,7 @@ k8s_resource(
 )
 
 # The controller-manager starts after the node-agent: it mounts the device kinds of the node-agent.
-controllers = ['quarantine', 'drainer', 'remediation', 'lifecycle', 'incident']
+controllers = ['quarantine', 'drainer', 'logcollector', 'remediation', 'lifecycle', 'incident']
 k8s_resource(
     'controller-manager',
     objects=[
@@ -192,6 +192,10 @@ k8s_resource(
         'quarantine-controller:rolebinding',
         'lifecycle-controller:role',
         'lifecycle-controller:rolebinding',
+        'logcollector-controller:role',
+        'logcollector-controller:rolebinding',
+        'log-collector-pod:configmap',
+        'log-collector:serviceaccount',
         '%s-lifecycle-test-runners:clusterrole' % namespace,
         'lifecycle-test-runners:rolebinding',
         '%s-accelerator-health:prioritylevelconfiguration' % namespace,

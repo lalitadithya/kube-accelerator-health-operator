@@ -27,6 +27,11 @@ var (
 	Drain Stage[v1alpha1.DrainSection] = func(rule *v1alpha1.PipelineRule) *v1alpha1.DrainSection {
 		return rule.Drain
 	}
+	// LogCollection gives the log collection section of a rule.
+	LogCollection Stage[v1alpha1.LogCollectionSection] = func(
+		rule *v1alpha1.PipelineRule) *v1alpha1.LogCollectionSection {
+		return rule.LogCollection
+	}
 	// Remediation gives the remediation section of a rule.
 	Remediation Stage[v1alpha1.RemediationSection] = func(rule *v1alpha1.PipelineRule) *v1alpha1.RemediationSection {
 		return rule.Remediation

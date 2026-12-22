@@ -7,6 +7,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	toolscache "k8s.io/client-go/tools/cache"
 
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 )
 
@@ -19,6 +20,17 @@ const GangConfigVolumeName = "accelerator-health-gang-config"
 func IsDaemonSetOwned(ownerReferences []metav1.OwnerReference) bool {
 	for _, owner := range ownerReferences {
 		if owner.Kind == "DaemonSet" {
+			return true
+		}
+	}
+
+	return false
+}
+
+// IsIncidentOwned reports whether an Incident owns the pod of ownerReferences: a pod of the pipeline.
+func IsIncidentOwned(ownerReferences []metav1.OwnerReference) bool {
+	for _, owner := range ownerReferences {
+		if owner.Kind == "Incident" {
 			return true
 		}
 	}
@@ -77,6 +89,16 @@ func podTransform(podLabelKeys []string) toolscache.TransformFunc {
 				ResourceClaimStatuses:       pod.Status.ResourceClaimStatuses,
 				ExtendedResourceClaimStatus: pod.Status.ExtendedResourceClaimStatus,
 			}
+		}
+
+		// needed by logcollector: the label and the creation time of a log collector pod, with its node and phase above
+		if value, found := pod.Labels[v1alpha1.LogCollectorLabel]; found {
+			if kept.Labels == nil {
+				kept.Labels = map[string]string{}
+			}
+
+			kept.Labels[v1alpha1.LogCollectorLabel] = value
+			kept.CreationTimestamp = pod.CreationTimestamp
 		}
 
 		// needed by lifecycle: what the gang controller reads of a pod of a gang, with the kind of a DaemonSet owner

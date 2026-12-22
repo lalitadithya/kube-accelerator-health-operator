@@ -171,6 +171,21 @@ func (in LifecycleRule) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in LogCollectionPlan) OpenAPIModelName() string {
+	return "io.x-k8s.node.accelerator-health.v1alpha1.LogCollectionPlan"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in LogCollectionSection) OpenAPIModelName() string {
+	return "io.x-k8s.node.accelerator-health.v1alpha1.LogCollectionSection"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in LogCollectionStatus) OpenAPIModelName() string {
+	return "io.x-k8s.node.accelerator-health.v1alpha1.LogCollectionStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in Match) OpenAPIModelName() string {
 	return "io.x-k8s.node.accelerator-health.v1alpha1.Match"
 }

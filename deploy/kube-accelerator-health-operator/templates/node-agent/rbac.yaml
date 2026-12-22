@@ -22,12 +22,11 @@ rules:
     verbs:
       - get
       - patch
-  # The /pods endpoint of the kubelet: nodes/pods with the fine-grained authorization of the kubelet, else nodes/proxy.
+  # The /pods endpoint of the kubelet, with the fine-grained authorization of the kubelet (Kubernetes 1.33 and later).
   - apiGroups:
       - ""
     resources:
       - nodes/pods
-      - nodes/proxy
     verbs:
       - get
   # The values of the DRA devices of the node.

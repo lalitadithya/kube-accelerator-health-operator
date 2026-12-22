@@ -21,7 +21,9 @@ import (
 
 var _ = Describe("The preconditions of the remediation", func() {
 	// NVSentinel: fault-remediation/pkg/reconciler/nodestore_never_test.go: TestNodeStoreRemediation_UndrainedOrHealthy_NeverCreatesARequest/a drain that runs
-	It("start no work, and write nothing, while the drain of the generation is not done", func(ctx SpecContext) {
+	// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestRunLogCollectorJobErrorScenarios/Log collector job return requeue
+	It("start no work, and write nothing, while the log collection of the generation is not done, also after the "+
+		"drain", func(ctx SpecContext) {
 		r := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
 		name := uniqueName("node")
 		createNode(ctx, name)
@@ -30,7 +32,10 @@ var _ = Describe("The preconditions of the remediation", func() {
 
 		expectNoWrite(ctx, r, name)
 
-		recordStage(ctx, name, drainStage, v1alpha1.ConditionDrained, v1alpha1.ReasonInProgress)
+		recordStage(ctx, name, drainStage, v1alpha1.ConditionDrained, v1alpha1.ReasonSucceeded)
+		expectNoWrite(ctx, r, name)
+
+		recordStage(ctx, name, logCollectionStage, v1alpha1.ConditionLogCollected, v1alpha1.ReasonInProgress)
 		expectNoWrite(ctx, r, name)
 	})
 
@@ -55,7 +60,7 @@ var _ = Describe("The preconditions of the remediation", func() {
 		incident.Spec.ResponsePaused = true
 		incident.Spec.Incidents = []v1alpha1.IncidentEntry{gpuFailure("GPU-0", "GPU-1")}
 		Expect(env.Client.Update(ctx, incident)).To(Succeed())
-		drain(ctx, name)
+		collectLogs(ctx, name)
 		paused := getIncident(ctx, name)
 
 		mustPass(ctx, r, name)
@@ -65,7 +70,7 @@ var _ = Describe("The preconditions of the remediation", func() {
 			"the running request stays, and no request starts")
 	})
 
-	It("follow the stored plan with no new work while Remediated is InProgress and the drain did not catch up",
+	It("follow the stored plan with no new work while Remediated is InProgress and the log collection did not catch up",
 		func(ctx SpecContext) {
 			r := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
 			name := drainedNode(ctx, rebootFailure)
@@ -214,7 +219,7 @@ var _ = Describe("The plan of the remediation", func() {
 		r := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
 		name := drainedNode(ctx, rebootFailure)
 		resolveAll(ctx, name)
-		drain(ctx, name)
+		collectLogs(ctx, name)
 
 		expectNoWrite(ctx, r, name)
 	})
@@ -646,7 +651,7 @@ var _ = Describe("The stored plan", func() {
 		stored := sectionOf(ctx, name)
 
 		setEntries(ctx, name, gpuFailure("GPU-0"), resolved(nodeFailure(name, reboot)))
-		drain(ctx, name)
+		collectLogs(ctx, name)
 		mustPass(ctx, r, name)
 
 		Expect(requestsOf(ctx, name)).To(HaveLen(1), "the plan of the lower type waits for the stored plan")
@@ -687,7 +692,7 @@ var _ = Describe("The stored plan", func() {
 		stored := sectionOf(ctx, name)
 
 		setEntries(ctx, name, gpuFailure("GPU-0"), resolved(nodeFailure(name, reboot)))
-		drain(ctx, name)
+		collectLogs(ctx, name)
 		mustPass(ctx, r, name)
 		mustPass(ctx, r, name)
 
@@ -709,7 +714,7 @@ var _ = Describe("The stored plan", func() {
 		stored := sectionOf(ctx, name)
 
 		setEntries(ctx, name, gpuFailure("GPU-0"), nodeFailure(name, reboot))
-		drain(ctx, name)
+		collectLogs(ctx, name)
 		mustPass(ctx, r, name)
 
 		Expect(remediationRequest(ctx, rebootName)).To(BeNil(), "the new steps wait")
@@ -739,7 +744,7 @@ var _ = Describe("The stored plan", func() {
 		old := remediationRequest(ctx, first)
 
 		setEntries(ctx, name, gpuFailure("GPU-0", "GPU-1"))
-		drain(ctx, name)
+		collectLogs(ctx, name)
 		mustPass(ctx, r, name)
 
 		Expect(requestsOf(ctx, name)).To(ConsistOf(HaveField("UID", old.UID)), "GPU-0 goes on, and GPU-1 waits")
@@ -750,7 +755,7 @@ var _ = Describe("The stored plan", func() {
 		devices := gpuFailure("GPU-0", "GPU-1")
 		devices.Impact[0].Resolved = true
 		setEntries(ctx, name, devices)
-		drain(ctx, name)
+		collectLogs(ctx, name)
 		mustPass(ctx, r, name)
 
 		Expect(remediationRequest(ctx, second)).NotTo(BeNil(), "GPU-1 runs after the ladder of GPU-0 ends")
@@ -765,7 +770,7 @@ var _ = Describe("The stored plan", func() {
 		old := remediationRequest(ctx, resetName)
 
 		setEntries(ctx, name, gpuDegraded("GPU-0"), gpuFailure("GPU-0"))
-		drain(ctx, name)
+		collectLogs(ctx, name)
 		mustPass(ctx, r, name)
 
 		Expect(requestsOf(ctx, name)).To(ConsistOf(HaveField("UID", old.UID)))
@@ -787,12 +792,12 @@ var _ = Describe("The stored plan", func() {
 		old := remediationRequest(ctx, resetName)
 
 		setEntries(ctx, name, twoDeviceActions("GPU-0"), nodeFailure(name, reboot))
-		drain(ctx, name)
+		collectLogs(ctx, name)
 		mustPass(ctx, r, name)
 		remediationSucceeded(ctx, rebootName)
 
 		setEntries(ctx, name, twoDeviceActions("GPU-0"), resolved(nodeFailure(name, reboot)))
-		drain(ctx, name)
+		collectLogs(ctx, name)
 		mustPass(ctx, newRemediation(policies, afterCoolDown()), name)
 
 		Expect(remediationRequest(ctx, resetName)).To(HaveField("UID", old.UID), "the reset counts, with no second run")
@@ -870,7 +875,7 @@ var _ = Describe("The ladder of an entity", func() {
 		Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionTrue, v1alpha1.ReasonSucceeded))
 
 		setEntries(ctx, name, rebootThenSupport(name)...)
-		drain(ctx, name)
+		collectLogs(ctx, name)
 		mustPass(ctx, r, name)
 
 		Expect(requestsOf(ctx, name)).To(ConsistOf(HaveField("Name", rebootName), HaveField("Name", supportName)),
@@ -905,7 +910,7 @@ var _ = Describe("The ladder of an entity", func() {
 		supportName := remediationrequests.RequestName(name, nodeSelector(name), contactSupport)
 
 		setEntries(ctx, name, laterSupportFailure(name)...)
-		drain(ctx, name)
+		collectLogs(ctx, name)
 		mustPass(ctx, r, name)
 
 		Expect(sectionOf(ctx, name).Plan.Targets[0].Ladder).To(HaveExactElements(HaveField("Action", contactSupport),
@@ -961,7 +966,7 @@ var _ = Describe("The hand-off of a ladder at a step on the node", func() {
 		devices := rebootAfterReset("GPU-0", "GPU-1")
 		devices.Impact[0].Resolved = true
 		setEntries(ctx, name, devices)
-		drain(ctx, name)
+		collectLogs(ctx, name)
 		mustPass(ctx, r, name)
 		reportRequest(ctx, second, metav1.ConditionTrue, metav1.ConditionFalse, "reset failed")
 		mustPass(ctx, r, name)
@@ -991,7 +996,7 @@ var _ = Describe("The hand-off of a ladder at a step on the node", func() {
 		copied := copiesOf(name, "GPU-0")
 		copied.Impact[0].ValidationTests = []string{gpuBurn}
 		setEntries(ctx, name, devices, copied)
-		drain(ctx, name)
+		collectLogs(ctx, name)
 		mustPass(ctx, r, name)
 		remediationSucceeded(ctx, rebootName)
 		mustPass(ctx, r, name)
@@ -1006,7 +1011,7 @@ var _ = Describe("The hand-off of a ladder at a step on the node", func() {
 
 		devices.Impact[0].Resolved, copied.Impact[0].Resolved = true, true
 		setEntries(ctx, name, devices, copied)
-		drain(ctx, name)
+		collectLogs(ctx, name)
 		mustPass(ctx, r, name)
 
 		Expect(remediationRequest(ctx, second)).NotTo(BeNil(), "the hand-off of GPU-0 ends, and GPU-1 starts")

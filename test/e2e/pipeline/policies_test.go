@@ -29,6 +29,8 @@ const (
 	failedNodesRule = "failed-nodes"
 	// postRebootValidation is the name of the remediation rule with a test after a reboot.
 	postRebootValidation = "post-reboot-validation"
+	// collectLogsRule is the name of the log collection rule of logCollectionPolicies.
+	collectLogsRule = "collect-logs"
 )
 
 // The prefixes of the namespaces of the pods, one for each mode of nd-all-modes.yaml of NVSentinel.
@@ -63,6 +65,18 @@ func smokePolicies() []client.Object {
 // defaultPolicies are the policies of the fault management tests: the Tilt environment of NVSentinel, and nd-all-modes.
 func defaultPolicies() []client.Object {
 	return []client.Object{pipelinePolicy(gpuFatalErrorQuarantine()), dcgmDiagTestPolicy()}
+}
+
+// logCollectionPolicies are defaultPolicies with a rule that collects the logs of the node of each failure.
+func logCollectionPolicies() []client.Object {
+	policy := pipelinePolicy(gpuFatalErrorQuarantine())
+	policy.Spec.Rules = append(policy.Spec.Rules, v1alpha1.PipelineRule{
+		Name:          collectLogsRule,
+		Match:         incidentMatch(failedTypes),
+		LogCollection: &v1alpha1.LogCollectionSection{Enabled: true},
+	})
+
+	return []client.Object{policy, dcgmDiagTestPolicy()}
 }
 
 // pipelinePolicy returns the PipelinePolicy of the suite with the quarantine rule, and the rules of the other stages.

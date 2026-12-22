@@ -105,6 +105,66 @@ controllerManager:
     burst: 1000
     # The number of passes that the controller runs at the same time (--drainer-concurrent-reconciles).
     concurrentReconciles: 1
+  # The logcollector controller. When a rule turns the log collection on, it collects the logs of the drained node in a pod of the release namespace.
+  logCollector:
+    # The QPS of the client of the controller (--logcollector-qps).
+    qps: 300
+    # The burst of the client of the controller (--logcollector-burst).
+    burst: 600
+    # The number of passes that the controller runs at the same time (--logcollector-concurrent-reconciles).
+    concurrentReconciles: 1
+    # The spec of the pod that collects the logs of a node (--log-collector-pod-file). Over this spec, the controller sets spec.nodeName, and spec.activeDeadlineSeconds to 300 seconds. The default pod prints the system logs of the node, and its ServiceAccount has no API rights.
+    podSpec:
+      serviceAccountName: log-collector
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 5
+      # The pod runs on a quarantined node, so it tolerates each taint.
+      tolerations:
+        - operator: Exists
+      containers:
+        - name: log-collector
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - |
+              echo "The logs of the node ${NODE_NAME}: $(uname -a)"
+              for log in /host/var/log/kern.log /host/var/log/syslog /host/var/log/messages; do
+                if [ -f "$log" ]; then echo "== ${log#/host}"; tail -n 200 "$log"; fi
+              done
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          # The pod runs as root with only the capability that reads each log file.
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+              add:
+                - DAC_READ_SEARCH
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+          volumeMounts:
+            - name: logs
+              mountPath: /host/var/log
+              readOnly: true
+      volumes:
+        - name: logs
+          hostPath:
+            path: /var/log
+            type: Directory
   # The remediation controller. It also validates the remediated entities.
   remediation:
     # The QPS of the client of the controller (--remediation-qps).

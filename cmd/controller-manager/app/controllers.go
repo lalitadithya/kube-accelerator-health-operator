@@ -23,6 +23,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/gang"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/newnode"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/validation"
+	logcollectorcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/logcollector/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	quarantinecontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/controller"
 	remediationcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/controller"
@@ -63,11 +64,12 @@ type ControllerConstructor func(ctx context.Context, cc ControllerContext) (*Con
 // Kubernetes: cmd/kube-controller-manager/app/controllermanager.go: NewControllerDescriptors
 func NewControllerDescriptors() map[string]ControllerConstructor {
 	return map[string]ControllerConstructor{
-		options.Quarantine:  newQuarantineController,
-		options.Drainer:     newDrainerController,
-		options.Remediation: newRemediationController,
-		options.Lifecycle:   newLifecycleController,
-		options.Incident:    newIncidentController,
+		options.Quarantine:   newQuarantineController,
+		options.Drainer:      newDrainerController,
+		options.LogCollector: newLogCollectorController,
+		options.Remediation:  newRemediationController,
+		options.Lifecycle:    newLifecycleController,
+		options.Incident:     newIncidentController,
 	}
 }
 
@@ -112,6 +114,27 @@ func newDrainerController(ctx context.Context, cc ControllerContext) (*Controlle
 
 			if err := drainercontroller.NewReconciler(mgr.GetClient(), cc.Clientset, kinds, drain,
 				policies).SetupWithManager(mgr); err != nil {
+				return fmt.Errorf("failed to register the reconciler: %w", err)
+			}
+
+			return nil
+		},
+	}, nil
+}
+
+// newLogCollectorController returns the log collection stage, with the policies and the pod file that it reads now.
+func newLogCollectorController(_ context.Context, cc ControllerContext) (*Controller, error) {
+	pod, err := logcollectorcontroller.LoadPod(cc.Options.LogCollector.PodFile)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load the log collector pod: %w", err)
+	}
+
+	policies, namespace := cc.Policies, cc.Options.LogCollector.Namespace
+
+	return &Controller{
+		Setup: func(_ context.Context, mgr ctrl.Manager) error {
+			if err := logcollectorcontroller.NewReconciler(mgr.GetClient(), policies, pod, namespace,
+				clock.RealClock{}).SetupWithManager(mgr); err != nil {
 				return fmt.Errorf("failed to register the reconciler: %w", err)
 			}
 

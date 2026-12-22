@@ -6,11 +6,11 @@
 // Each node has at most one Incident: its failures and the progress of the pipeline. The incident service writes the
 // spec from the agent reports, and the incident controller resolves the faults that a validation ends.
 //
-// Each stage writes its data in its status section, and its state in its condition: Quarantined, Drained or
-// Remediated.
+// Each stage writes its data in its status section, and its state in its condition.
 //
-// For each stage, the PipelinePolicy rule with the highest priority that matches and has the section of the stage
-// decides. With no such rule, or with `enabled: false`, the stage and the later stages write nothing.
+// For each stage, the PipelinePolicy rule with the highest priority that matches and has its section decides. With no
+// such rule, or with `enabled: false`, the stage and the later stages write nothing, but the log collection records
+// Succeeded.
 //
 // A RemediationRequest asks a remediation plugin for one recovery action. A ValidationRequest runs ValidationTests.
 //

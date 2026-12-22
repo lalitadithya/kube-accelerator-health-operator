@@ -58,6 +58,12 @@ spec:
             - --drainer-concurrent-reconciles={{ .drainer.concurrentReconciles | int }}
             # The DeviceConfiguration of the node-agent: a drain moves only the pods of a failed device.
             - --device-config=/etc/devices/devices.yaml
+            - --logcollector-qps={{ .logCollector.qps }}
+            - --logcollector-burst={{ .logCollector.burst | int }}
+            - --logcollector-concurrent-reconciles={{ .logCollector.concurrentReconciles | int }}
+            # The pod that collects the logs of a node, in the namespace of the release.
+            - --log-collector-pod-file=/etc/log-collector/pod.yaml
+            - --log-collector-namespace={{ $.Release.Namespace }}
             - --remediation-qps={{ .remediation.qps }}
             - --remediation-burst={{ .remediation.burst | int }}
             - --remediation-concurrent-reconciles={{ .remediation.concurrentReconciles | int }}
@@ -108,6 +114,9 @@ spec:
             - name: devices
               mountPath: /etc/devices
               readOnly: true
+            - name: log-collector-pod
+              mountPath: /etc/log-collector
+              readOnly: true
             {{- if $.Values.tracing.enabled }}
             {{- include "kube-accelerator-health-operator.tracingMount" $ | nindent 12 }}
             {{- end }}
@@ -115,6 +124,9 @@ spec:
         - name: devices
           configMap:
             name: device-kinds
+        - name: log-collector-pod
+          configMap:
+            name: log-collector-pod
         {{- if $.Values.tracing.enabled }}
         {{- include "kube-accelerator-health-operator.tracingVolume" $ | nindent 8 }}
         {{- end }}

@@ -15,25 +15,30 @@ func NodeKeys(policies *pipelinepolicy.Policies) nodecache.Keys {
 
 	for _, policy := range policies.Items() {
 		for _, rule := range policy.Spec.Rules {
-			if rule.Quarantine == nil && rule.Drain == nil && rule.Remediation == nil {
-				continue
-			}
-
-			// needed by quarantine, drainer and remediation: the fields that their Node rules read
-			for _, r := range slices.Concat(rule.Match.All, rule.Match.Any) {
-				if r.Kind == v1alpha1.RuleKindNode {
-					keys.AddNodeExpression(r.Expression)
-				}
-			}
-
-			// needed by quarantine: the label that its rule sets on the Node
-			if rule.Quarantine != nil && rule.Quarantine.Label != nil {
-				keys.AddLabel(rule.Quarantine.Label.Key)
-			}
+			addRuleKeys(&keys, &rule)
 		}
 	}
 
 	return keys
+}
+
+// addRuleKeys adds to keys what the Node rules of rule read for its stages, and the label key of its quarantine.
+func addRuleKeys(keys *nodecache.Keys, rule *v1alpha1.PipelineRule) {
+	if rule.Quarantine == nil && rule.Drain == nil && rule.LogCollection == nil && rule.Remediation == nil {
+		return
+	}
+
+	// needed by quarantine, drainer, logcollector and remediation: the fields that their Node rules read
+	for _, r := range slices.Concat(rule.Match.All, rule.Match.Any) {
+		if r.Kind == v1alpha1.RuleKindNode {
+			keys.AddNodeExpression(r.Expression)
+		}
+	}
+
+	// needed by quarantine: the label that its rule sets on the Node
+	if rule.Quarantine != nil && rule.Quarantine.Label != nil {
+		keys.AddLabel(rule.Quarantine.Label.Key)
+	}
 }
 
 // PodLabelKeys returns the pod labels that the selectors of the pod policies of the drain sections read.

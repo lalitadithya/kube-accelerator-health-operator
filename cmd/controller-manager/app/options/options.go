@@ -20,6 +20,8 @@ const (
 	Quarantine = "quarantine"
 	// Drainer is the name of the drainer.
 	Drainer = "drainer"
+	// LogCollector is the name of the logcollector controller.
+	LogCollector = "logcollector"
 	// Remediation is the name of the remediation controller.
 	Remediation = "remediation"
 	// Lifecycle is the name of the lifecycle controller.
@@ -29,7 +31,7 @@ const (
 )
 
 // ControllerNames are the names of the controllers, in the order of the pipeline.
-var ControllerNames = []string{Quarantine, Drainer, Remediation, Lifecycle, Incident}
+var ControllerNames = []string{Quarantine, Drainer, LogCollector, Remediation, Lifecycle, Incident}
 
 // LeaseName is the default name of the lease of the leader election.
 const LeaseName = "controller-manager"
@@ -77,6 +79,8 @@ type Options struct {
 	Quarantine *QuarantineControllerOptions
 	// Drainer holds the options of the drainer.
 	Drainer *DrainerControllerOptions
+	// LogCollector holds the options of the logcollector controller.
+	LogCollector *LogCollectorControllerOptions
 	// Remediation holds the options of the remediation controller.
 	Remediation *RemediationControllerOptions
 	// Lifecycle holds the options of the lifecycle controller.
@@ -108,11 +112,12 @@ func NewOptions() *Options {
 			RetryPeriod:   metav1.Duration{Duration: 2 * time.Second},
 			ResourceLock:  resourcelock.LeasesResourceLock,
 		},
-		Quarantine:  newQuarantineControllerOptions(),
-		Drainer:     newDrainerControllerOptions(),
-		Remediation: newRemediationControllerOptions(),
-		Lifecycle:   newLifecycleControllerOptions(),
-		Incident:    newIncidentControllerOptions(),
+		Quarantine:   newQuarantineControllerOptions(),
+		Drainer:      newDrainerControllerOptions(),
+		LogCollector: newLogCollectorControllerOptions(),
+		Remediation:  newRemediationControllerOptions(),
+		Lifecycle:    newLifecycleControllerOptions(),
+		Incident:     newIncidentControllerOptions(),
 	}
 }
 
@@ -152,6 +157,7 @@ func (o *Options) Flags() (fss cliflag.NamedFlagSets) {
 
 	o.Quarantine.AddFlags(fss.FlagSet("quarantine controller"))
 	o.Drainer.AddFlags(fss.FlagSet("drainer controller"))
+	o.LogCollector.AddFlags(fss.FlagSet("logcollector controller"))
 	o.Remediation.AddFlags(fss.FlagSet("remediation controller"))
 	o.Lifecycle.AddFlags(fss.FlagSet("lifecycle controller"))
 	o.Incident.AddFlags(fss.FlagSet("incident controller"))

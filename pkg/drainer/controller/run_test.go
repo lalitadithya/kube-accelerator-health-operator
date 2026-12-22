@@ -497,26 +497,29 @@ var _ = Describe("A drain that runs", func() {
 
 	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_ProcessEvent/DaemonSet pods are ignored during eviction
 	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestExcludedPodTransformDetectsDaemonSetOwners
-	It("leaves the pods of DaemonSets, and does not wait for them", func(ctx SpecContext) {
-		evictPolicy(ctx)
-		node := createNode(ctx, nil)
-		namespace := createNamespace(ctx)
-		createPod(ctx, namespace, "daemonset-pod", node.Name, ownedBy("apps/v1", "DaemonSet"))
-		createPod(ctx, namespace, "app", node.Name)
-		createIncident(ctx, node.Name, nodeFailure(node.Name))
-		quarantine(ctx, node)
-		r := newDrainer(ctx, nil)
+	It("leaves the pods of DaemonSets and the log collector pods of the Incidents, and does not wait for them",
+		func(ctx SpecContext) {
+			evictPolicy(ctx)
+			node := createNode(ctx, nil)
+			namespace := createNamespace(ctx)
+			createPod(ctx, namespace, "daemonset-pod", node.Name, ownedBy("apps/v1", "DaemonSet"))
+			createPod(ctx, namespace, "log-collector", node.Name, ownedBy(v1alpha1.GroupVersion.String(), "Incident"))
+			createPod(ctx, namespace, "app", node.Name)
+			createIncident(ctx, node.Name, nodeFailure(node.Name))
+			quarantine(ctx, node)
+			r := newDrainer(ctx, nil)
 
-		startDrain(ctx, r, node.Name)
-		mustPass(ctx, r, node.Name)
-		Expect(evicted(ctx, namespace, "app")).To(BeTrue())
+			startDrain(ctx, r, node.Name)
+			mustPass(ctx, r, node.Name)
+			Expect(evicted(ctx, namespace, "app")).To(BeTrue())
 
-		endPod(ctx, namespace, "app")
+			endPod(ctx, namespace, "app")
 
-		mustPass(ctx, r, node.Name)
-		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded, ""))
-		Expect(evicted(ctx, namespace, "daemonset-pod")).To(BeFalse())
-	})
+			mustPass(ctx, r, node.Name)
+			Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded, ""))
+			Expect(evicted(ctx, namespace, "daemonset-pod")).To(BeFalse())
+			Expect(evicted(ctx, namespace, "log-collector")).To(BeFalse())
+		})
 
 	It("with the mode DeleteAfterTimeout counts the timeout from the creation of the Incident, and not from an "+
 		"earlier start of the quarantine", func(ctx SpecContext) {

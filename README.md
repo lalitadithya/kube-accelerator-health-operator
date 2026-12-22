@@ -103,10 +103,11 @@ kubectl get pods -A -l 'app in (trainer,inference-server)' -o wide -w
 kubectl annotate node accelerator-health-worker --overwrite \
   health-check-client/incident='{"reason":"DeviceFellOffBus","status":"CRITICAL","remediationLadder":[{"scope":"NODE","suggestedAction":"REBOOT"}]}'
 
-# The pipeline cordons the node and evicts the training pod. Wait until it asks for the reboot.
+# The pipeline cordons the node, evicts the training pod, and collects the logs of the node in a pod. Wait until it asks for the reboot.
 # The name of a request has a hash of the node and the entity that its step acts on, and the action.
 REBOOT=$(printf '%s' accelerator-health-worker/Node/accelerator-health-worker | openssl dgst -sha256 -r | cut -c1-16)-reboot
 kubectl wait --for=create remediationrequest/$REBOOT --timeout=5m
+kubectl -n kube-accelerator-health-operator logs -l accelerator-health.node.x-k8s.io/log-collector
 kubectl get remediationrequest $REBOOT
 ```
 
