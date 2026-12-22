@@ -2,6 +2,7 @@ package newnode
 
 import (
 	"context"
+	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/klog/v2"
@@ -29,10 +30,14 @@ func NewReconciler(c client.Client) *Reconciler {
 
 // SetupWithManager registers the controller with mgr, for the Nodes that the watch adds after the start.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	if err := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		For(&corev1.Node{}, builder.WithPredicates(newNodes())).
-		Complete(r)
+		Complete(r); err != nil {
+		return fmt.Errorf("failed to build the controller: %w", err)
+	}
+
+	return nil
 }
 
 // newNodes selects the Nodes that the watch adds after the start.
@@ -53,11 +58,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	if err := r.client.Get(ctx, req.NamespacedName, node); err != nil {
 		logger.V(4).Info("No Node", "error", err)
 
-		return reconcile.Result{}, client.IgnoreNotFound(err)
+		return reconcile.Result{}, client.IgnoreNotFound(fmt.Errorf("failed to read the Node: %w", err))
 	}
 
-	logger.V(2).Info("Reconciling new Node", "created", node.CreationTimestamp.Time, "unschedulable",
-		node.Spec.Unschedulable)
+	logger.V(2).Info("Reconciling new Node", "unschedulable", node.Spec.Unschedulable)
 
 	return reconcile.Result{}, nil
 }

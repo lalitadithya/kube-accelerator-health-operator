@@ -20,9 +20,9 @@ const (
 
 // The reasons of EnvironmentReady when it is False.
 const (
-	// ReasonBusy makes the core wait for the environment.
+	// ReasonBusy is the reason of a plugin whose environment is in use by another run.
 	ReasonBusy = "Busy"
-	// ReasonNotUsable ends the run before it starts, with the outcome Unknown.
+	// ReasonNotUsable is the reason of a plugin whose environment cannot run the tests.
 	ReasonNotUsable = "NotUsable"
 )
 

@@ -62,21 +62,6 @@ func RegisterMetrics() {
 	})
 }
 
-// backendNamer is a driver that names its backend, such as mongodb.
-type backendNamer interface {
-	// Backend returns the name of the backend.
-	Backend() string
-}
-
-// backendOf returns the name of the backend of driver for the list metrics, or mvcc when the driver names none.
-func backendOf(driver Driver) string {
-	if named, ok := driver.(backendNamer); ok {
-		return named.Backend()
-	}
-
-	return "mvcc"
-}
-
 // errorKind returns the label of the error of a request of a driver.
 func errorKind(err error) string {
 	switch {
@@ -131,11 +116,6 @@ func (d *instrumented) Range(ctx context.Context, request RangeRequest) (*RangeR
 	d.observe(operationRange, start, err)
 
 	return response, err
-}
-
-// Backend returns the name of the backend of the driver that d holds.
-func (d *instrumented) Backend() string {
-	return backendOf(d.Driver)
 }
 
 // Revision implements Driver.

@@ -46,7 +46,7 @@ func NewReconciler(c client.Client, live client.Reader, clk clock.PassiveClock) 
 
 // SetupWithManager registers the controller with mgr, whose cache must keep the conditions of the controller.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	err := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		For(&v1alpha1.Incident{}).
 		Watches(&corev1.Node{}, handler.Funcs{
@@ -55,6 +55,11 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			DeleteFunc: r.queueDeletedNode,
 		}).
 		Complete(stage.Traced[v1alpha1.Incident](Name, mgr.GetCache(), r))
+	if err != nil {
+		return fmt.Errorf("failed to build the controller: %w", err)
+	}
+
+	return nil
 }
 
 // Reconcile runs one pass on the Incident of req, with the steps 1, 2 and 4 of package stage.
@@ -62,25 +67,33 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	incident := &v1alpha1.Incident{}
 	if err := r.client.Get(ctx, req.NamespacedName, incident); err != nil {
-		return reconcile.Result{}, client.IgnoreNotFound(err)
+		return reconcile.Result{}, client.IgnoreNotFound(fmt.Errorf("failed to read the Incident: %w", err))
 	}
 
 	proceed, finalizer, err := r.checkPreconditions(ctx, incident)
+	if err != nil {
+		return reconcile.Result{}, fmt.Errorf("failed to check the preconditions: %w", err)
+	}
+
 	if !proceed {
-		if finalizer != controllerutil.ContainsFinalizer(incident, v1alpha1.NodeConditionsFinalizer) {
-			return reconcile.Result{}, r.persistFinalizer(ctx, incident, finalizer)
+		if finalizer == controllerutil.ContainsFinalizer(incident, v1alpha1.NodeConditionsFinalizer) {
+			return reconcile.Result{}, nil
 		}
 
-		return reconcile.Result{}, err
+		if err := r.persistFinalizer(ctx, incident, finalizer); err != nil {
+			return reconcile.Result{}, fmt.Errorf("failed to write the finalizer: %w", err)
+		}
+
+		return reconcile.Result{}, nil
 	}
 
 	decision, err := r.decide(ctx, incident)
 	if err != nil {
-		return reconcile.Result{}, err
+		return reconcile.Result{}, fmt.Errorf("failed to decide the conditions: %w", err)
 	}
 
 	if err := r.execute(ctx, decision); err != nil {
-		return reconcile.Result{}, err
+		return reconcile.Result{}, fmt.Errorf("failed to execute the decision: %w", err)
 	}
 
 	if decision.node != "" && len(decision.wanted) == 0 {
@@ -93,11 +106,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 // persistFinalizer adds the finalizer of the controller to the Incident, or removes it, with a server-side apply.
 func (r *Reconciler) persistFinalizer(ctx context.Context, incident *v1alpha1.Incident, finalizer bool) error {
 	metadata := map[string]any{"name": incident.Name, "uid": string(incident.UID)}
-	action, done := "remove the finalizer from", "Removed the finalizer: the Node has no condition of the Incident"
 
 	if finalizer {
 		metadata["finalizers"] = []any{v1alpha1.NodeConditionsFinalizer}
-		action, done = "add the finalizer to", "Added the finalizer before the first condition of the Node"
 	}
 
 	gvk, err := apiutil.GVKForObject(incident, r.client.Scheme())
@@ -109,15 +120,20 @@ func (r *Reconciler) persistFinalizer(ctx context.Context, incident *v1alpha1.In
 	apply.SetGroupVersionKind(gvk)
 
 	err = r.client.Apply(ctx, client.ApplyConfigurationFromUnstructured(apply), client.FieldOwner(Name))
-	if !finalizer && (apierrors.IsConflict(err) || apierrors.IsNotFound(err)) {
-		return nil
-	}
 
-	if err != nil {
-		return fmt.Errorf("failed to %s Incident %s: %w", action, incident.Name, err)
+	switch {
+	case finalizer && err != nil:
+		return fmt.Errorf("failed to add the finalizer to Incident %s: %w", incident.Name, err)
+	case finalizer:
+		klog.FromContext(ctx).V(2).Info("Added the finalizer before the first condition of the Node", "node",
+			v1alpha1.NodeName(&incident.Spec))
+	case apierrors.IsConflict(err) || apierrors.IsNotFound(err):
+	case err != nil:
+		return fmt.Errorf("failed to remove the finalizer from Incident %s: %w", incident.Name, err)
+	default:
+		klog.FromContext(ctx).V(2).Info("Removed the finalizer: the Node has no condition of the Incident", "node",
+			v1alpha1.NodeName(&incident.Spec))
 	}
-
-	klog.FromContext(ctx).V(2).Info(done, "node", v1alpha1.NodeName(&incident.Spec))
 
 	return nil
 }

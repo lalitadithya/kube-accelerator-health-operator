@@ -2,9 +2,11 @@ package ttl
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/util/workqueue"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
@@ -40,11 +42,7 @@ func NewReconciler(c client.Client, live client.Reader, ttl time.Duration, clk c
 
 // SetupWithManager registers the controller with mgr, with a watch of the Incidents and of the Nodes.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if err := serveStateMetrics(mgr); err != nil {
-		return err
-	}
-
-	return ctrl.NewControllerManagedBy(mgr).
+	err := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		For(&v1alpha1.Incident{}).
 		Watches(&corev1.Node{}, handler.Funcs{
@@ -53,15 +51,30 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			DeleteFunc: r.queueDeletedNode,
 		}).
 		Complete(stage.Traced[v1alpha1.Incident](Name, mgr.GetCache(), r))
+	if err != nil {
+		return fmt.Errorf("failed to build the controller: %w", err)
+	}
+
+	return nil
 }
 
-// Reconcile runs one pass on the Incident of req, in the five steps of package stage.
+// Reconcile runs one pass on the Incident of req, with the steps 1, 2 and 4 of package stage, and sets its gauges.
 // NVSentinel: janitor/pkg/ttl/nodehealth.go: nodeHealthReconciler.Reconcile
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	incident := &v1alpha1.Incident{}
-	if err := r.client.Get(ctx, req.NamespacedName, incident); err != nil {
-		return reconcile.Result{}, client.IgnoreNotFound(err)
+
+	err := r.client.Get(ctx, req.NamespacedName, incident)
+	if apierrors.IsNotFound(err) {
+		deleteGauges(req.Name)
+
+		return reconcile.Result{}, nil
 	}
+
+	if err != nil {
+		return reconcile.Result{}, fmt.Errorf("failed to read the Incident: %w", err)
+	}
+
+	setGauges(incident)
 
 	if !r.checkPreconditions(ctx, incident) {
 		return reconcile.Result{}, nil
@@ -69,12 +82,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	decision, err := r.decide(ctx, incident)
 	if err != nil {
-		return reconcile.Result{}, err
+		return reconcile.Result{}, fmt.Errorf("failed to match the rules: %w", err)
 	}
 
 	requeueAfter, err := r.execute(ctx, incident, decision)
 	if err != nil {
-		return reconcile.Result{}, err
+		return reconcile.Result{}, fmt.Errorf("failed to execute the decision: %w", err)
 	}
 
 	return reconcile.Result{RequeueAfter: requeueAfter}, nil

@@ -119,14 +119,14 @@ type Driver interface {
 	Watch(ctx context.Context, after int64) iter.Seq2[Event, error]
 }
 
-// ReadRevision returns the revision of a read at requested, or current for 0, and checks it against oldest and current.
-func ReadRevision(requested, current, oldest int64) (int64, error) {
+// ReadRevision returns the revision of a read at requested, or current for 0. The driver keeps only current.
+func ReadRevision(requested, current int64) (int64, error) {
 	switch {
 	case requested == 0:
 		return current, nil
 	case requested > current:
 		return 0, ErrFutureRevision
-	case requested < oldest:
+	case requested < current:
 		return 0, ErrTooOld
 	default:
 		return requested, nil

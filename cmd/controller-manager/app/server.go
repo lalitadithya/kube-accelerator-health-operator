@@ -46,21 +46,25 @@ elect a leader, and only the leader runs the controllers.`,
 			logfields.Set("version", productversion.Get())
 
 			if err := logsapi.ValidateAndApply(o.Logs, o.FeatureGate); err != nil {
-				return err
+				return fmt.Errorf("failed to apply the log options: %w", err)
 			}
 
 			cliflag.PrintFlags(fs)
 
-			completedOptions, err := o.Complete(ctx)
+			completedOptions, err := o.Complete()
 			if err != nil {
-				return err
+				return fmt.Errorf("failed to complete the options: %w", err)
 			}
 
 			if errs := completedOptions.Validate(); len(errs) != 0 {
 				return utilerrors.NewAggregate(errs)
 			}
 
-			return Run(ctx, completedOptions)
+			if err := Run(ctx, completedOptions); err != nil {
+				return fmt.Errorf("failed to run the controller-manager: %w", err)
+			}
+
+			return nil
 		},
 		Args: func(cmd *cobra.Command, args []string) error {
 			for _, arg := range args {
@@ -107,27 +111,33 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 
 	config, err := NewConfig(ctx, opts, base)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to create the configuration: %w", err)
 	}
 
-	completed := config.Complete()
-
-	for _, controller := range completed.Controllers {
+	for _, controller := range config.Controllers {
 		if err := controller.Controller.Setup(klog.NewContext(ctx, controllerLogger(base, controller.Name)),
 			controller.Manager); err != nil {
-			return err
+			return fmt.Errorf("failed to set up controller %s: %w", controller.Name, err)
 		}
 	}
 
 	logger.Info("Starting the controllers", "controllers", opts.EnabledControllers(),
 		"lease", opts.LeaderElection.ResourceNamespace+"/"+opts.LeaderElection.ResourceName)
 
-	err = completed.Manager.Start(ctx)
+	runErr := config.Manager.Start(ctx)
+	if runErr != nil {
+		runErr = fmt.Errorf("failed to run the manager: %w", runErr)
+	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tracerShutdownTimeout)
 	defer cancel()
 
-	return utilerrors.NewAggregate([]error{err, completed.TracerProvider.Shutdown(shutdownCtx)})
+	shutdownErr := config.TracerProvider.Shutdown(shutdownCtx)
+	if shutdownErr != nil {
+		shutdownErr = fmt.Errorf("failed to shut down the tracer provider: %w", shutdownErr)
+	}
+
+	return utilerrors.NewAggregate([]error{runErr, shutdownErr})
 }
 
 // tracerShutdownTimeout is the longest wait for the export of the last spans at the end of the process.

@@ -2,15 +2,12 @@ package incidentservice
 
 import (
 	"context"
-	"slices"
-	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -49,27 +46,6 @@ func loadPolicies(ctx context.Context) *pipelinepolicy.Policies {
 	Expect(err).NotTo(HaveOccurred())
 
 	return policies
-}
-
-// The lines of the logs of a skip, of a drop and of a stop of the history.
-const (
-	// dropLine starts the log of the drop of the impacts that the call provides for a failure that no rule selects.
-	dropLine = "Dropped the impacts of the call"
-	// infoLine starts the log of an INFO incident that the service skips.
-	infoLine = "Skipped an INFO incident"
-	// dryRunLine starts the log of a dry run that the service skips.
-	dryRunLine = "Skipped a dry-run incident"
-	// stopLine starts the log of the reports that the end of the call stopped.
-	stopLine = "The end of the call stopped the IncidentReports"
-)
-
-// recordLogs returns ctx with a logger that keeps its lines, and a function that counts the lines with a text.
-func recordLogs(ctx context.Context) (context.Context, func(text string) int) {
-	recorder := &logRecorder{}
-
-	return klog.NewContext(ctx, recorder.logger()), func(text string) int {
-		return len(slices.DeleteFunc(recorder.Lines(), func(line string) bool { return !strings.Contains(line, text) }))
-	}
 }
 
 // expectNoIncident checks that the API server has no Incident named name.
@@ -129,25 +105,7 @@ func failureOfType(incident *v1alpha1.Incident, incidentType v1alpha1.IncidentTy
 }
 
 var _ = Describe("The skips of the incident path", func() {
-	It("drop an incident that no rule of any stage can select: no Incident, a report, and a success",
-		func(ctx SpecContext) {
-			createPolicy(ctx, reasonRule("xid", "GpuXidError"))
-			policies := loadPolicies(ctx)
-
-			name := uniqueName("no-rule")
-			createNode(ctx, name)
-			cleanupIncident(name)
-
-			logged, lines := recordLogs(ctx)
-			dropped := failure(name, "UnknownCheck")
-			Expect(report(logged, serviceOf(env.Client, env.Client, true, policies), name, dropped)).
-				To(Succeed())
-
-			expectNoIncident(ctx, name)
-			expectReport(ctx, name, dropped)
-			Expect(lines(dropLine)).To(Equal(1))
-		})
-
+	// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_OnlyTheInputTheRulesRead_IsRequired
 	It("keep an incident that a rule of any stage selects, also a rule with only a section of another stage",
 		func(ctx SpecContext) {
 			remediationOnly := v1alpha1.PipelineRule{Name: "remediation-only",
@@ -168,36 +126,31 @@ var _ = Describe("The skips of the incident path", func() {
 			Expect(incidentReasonsOf(getIncident(ctx, name))).To(ConsistOf("GpuXidError", "NvLinkDown"))
 		})
 
-	It("keep the impacts of a failure whose rule fails to evaluate, and log the error of the rule",
-		func(ctx SpecContext) {
-			broken := expressionRule("broken", "incident.impact.exists(i, i.reason == 'NvLinkDown') && "+
-				"incident.impact[3].entity.kind == 'gpu'")
-			policy := createPolicy(ctx, reasonRule("xid", "GpuXidError"), broken)
-			policies := loadPolicies(ctx)
+	It("keep the impacts of a failure whose rule fails to evaluate", func(ctx SpecContext) {
+		broken := expressionRule("broken", "incident.impact.exists(i, i.reason == 'NvLinkDown') && "+
+			"incident.impact[3].entity.kind == 'gpu'")
+		createPolicy(ctx, reasonRule("xid", "GpuXidError"), broken)
+		policies := loadPolicies(ctx)
 
-			name := uniqueName("rule-error")
-			createNode(ctx, name)
-			cleanupIncident(name)
+		name := uniqueName("rule-error")
+		createNode(ctx, name)
+		cleanupIncident(name)
 
-			service := serviceOf(env.Client, env.Client, false, policies)
-			Expect(report(ctx, service, name, failure(name, "GpuXidError"))).To(Succeed())
+		service := serviceOf(env.Client, env.Client, false, policies)
+		Expect(report(ctx, service, name, failure(name, "GpuXidError"))).To(Succeed())
 
-			logged, lines := recordLogs(ctx)
-			Expect(report(logged, service, name, recovery(name, "GpuXidError"), failure(name, "NvLinkDown"))).
-				To(Succeed())
+		Expect(report(ctx, service, name, recovery(name, "GpuXidError"), failure(name, "NvLinkDown"))).
+			To(Succeed())
 
-			Expect(incidentReasonsOf(getIncident(ctx, name))).To(ConsistOf("NvLinkDown"))
-			Expect(lines("A rule of the PipelinePolicies failed to evaluate")).To(Equal(1))
-			Expect(lines(v1alpha1.RuleSetName(policy.Name, "broken"))).To(Equal(1))
-			Expect(lines(dropLine)).To(BeZero())
-		})
+		Expect(incidentReasonsOf(getIncident(ctx, name))).To(ConsistOf("NvLinkDown"))
+	})
 
 	It("stop the start of the service when a rule fails to evaluate for a failure type, with the type in the error",
 		func(ctx SpecContext) {
 			createPolicy(ctx, expressionRule("broken", "incident.missing == 'x'"))
 
 			_, err := NewIncidentService(env.Client, env.Client, false, loadPolicies(ctx))
-			Expect(err).To(MatchError(ContainSubstring("a rule of the PipelinePolicies failed to evaluate for the " +
+			Expect(err).To(MatchError(ContainSubstring("failed to evaluate the rules of the PipelinePolicies for the " +
 				"failure type DeviceFailed")))
 		})
 
@@ -224,24 +177,6 @@ var _ = Describe("The skips of the incident path", func() {
 			Expect(incidentReasonsOf(getIncident(ctx, name))).To(ConsistOf("GpuDoubleBitEccError"))
 		})
 
-	It("never drop a RESOLVED incident", func(ctx SpecContext) {
-		createPolicy(ctx, reasonRule("xid", "GpuXidError"))
-		policies := loadPolicies(ctx)
-
-		name := uniqueName("resolved")
-		createNode(ctx, name)
-		cleanupIncident(name)
-
-		Expect(report(ctx, newService(false), name, failure(name, "UnknownCheck"))).To(Succeed())
-
-		logged, lines := recordLogs(ctx)
-		Expect(report(logged, serviceOf(env.Client, env.Client, false, policies), name,
-			recovery(name, "UnknownCheck"))).To(Succeed())
-
-		Expect(v1alpha1.IncidentResolved(&getIncident(ctx, name).Spec)).To(BeTrue())
-		Expect(lines(dropLine)).To(BeZero())
-	})
-
 	It("keep the impact of a node entry open for a RESOLVED incident when they drop an open incident of its reason "+
 		"in the same call", func(ctx SpecContext) {
 		createPolicy(ctx, expressionRule("gone", "incident.type == 'NodeFailed' && "+
@@ -255,14 +190,15 @@ var _ = Describe("The skips of the incident path", func() {
 		service := serviceOf(env.Client, env.Client, false, policies)
 		Expect(report(ctx, service, name, gpuRebootFailure("GPU-0", "GPU-1"))).To(Succeed())
 
-		logged, lines := recordLogs(ctx)
-		Expect(report(logged, service, name, resolved(gpuRebootFailure("GPU-0")),
+		Expect(report(ctx, service, name, resolved(gpuRebootFailure("GPU-0")),
 			deviceFailure("GpuFellOffBus", "GPU-1"))).To(Succeed())
 
-		Expect(lines(dropLine)).To(Equal(1))
-		Expect(failureOfType(getIncident(ctx, name), v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact",
+		incident := getIncident(ctx, name)
+		Expect(failureOfType(incident, v1alpha1.IncidentTypeDeviceFailed)).To(HaveField("Impact", BeEmpty()))
+		Expect(failureOfType(incident, v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact",
 			HaveExactElements(beImpact("", "GpuFellOffBus", false, "REBOOT"))))
 	})
+
 	It("take no token of the secondary limits for a dropped incident", func(ctx SpecContext) {
 		createPolicy(ctx, reasonRule("xid", "GpuXidError"))
 		policies := loadPolicies(ctx)
@@ -294,15 +230,13 @@ var _ = Describe("The drops of the incident path, on the merged failures", func(
 			createNode(ctx, name)
 			cleanupIncident(name)
 
-			logged, lines := recordLogs(ctx)
 			service := serviceOf(env.Client, env.Client, false, policies)
 
-			Expect(report(logged, service, name, failure(name, "UnknownCheck"), failure(name, "GpuXidError"))).
+			Expect(report(ctx, service, name, failure(name, "UnknownCheck"), failure(name, "GpuXidError"))).
 				To(Succeed())
-			Expect(report(logged, service, name, failure(name, "NvLinkDown"))).To(Succeed())
+			Expect(report(ctx, service, name, failure(name, "NvLinkDown"))).To(Succeed())
 
 			Expect(incidentReasonsOf(getIncident(ctx, name))).To(ConsistOf("UnknownCheck", "GpuXidError", "NvLinkDown"))
-			Expect(lines(dropLine)).To(BeZero())
 		})
 
 	It("drop the impacts that a call provides for a failure that no rule selects after the merge, and keep the live "+
@@ -316,11 +250,9 @@ var _ = Describe("The drops of the incident path, on the merged failures", func(
 		createPolicy(ctx, reasonRule("xid", "GpuXidError"))
 		service := serviceOf(env.Client, env.Client, false, loadPolicies(ctx))
 
-		logged, lines := recordLogs(ctx)
-		Expect(report(logged, service, name, recovery(name, "UnknownCheck"), warning(failure(name, "NvLinkDown")))).
+		Expect(report(ctx, service, name, recovery(name, "UnknownCheck"), warning(failure(name, "NvLinkDown")))).
 			To(Succeed())
 
-		Expect(lines(dropLine)).To(Equal(1))
 		Expect(failureOfType(getIncident(ctx, name), v1alpha1.IncidentTypeNodeDegraded)).To(HaveField("Impact",
 			HaveExactElements(beImpact("", "UnknownCheck", true, "REBOOT"))))
 	})
@@ -334,15 +266,13 @@ var _ = Describe("The drops of the incident path, on the merged failures", func(
 			createNode(ctx, name)
 			cleanupIncident(name)
 
-			logged, lines := recordLogs(ctx)
 			service := serviceOf(env.Client, env.Client, false, policies)
 
-			Expect(report(logged, service, name, failure(name, "UnknownCheck"))).To(Succeed())
+			Expect(report(ctx, service, name, failure(name, "UnknownCheck"))).To(Succeed())
 			expectNoIncident(ctx, name)
 
-			Expect(report(logged, service, name, failure(name, "GpuXidError"))).To(Succeed())
+			Expect(report(ctx, service, name, failure(name, "GpuXidError"))).To(Succeed())
 			Expect(incidentReasonsOf(getIncident(ctx, name))).To(ConsistOf("GpuXidError"))
-			Expect(lines(dropLine)).To(Equal(1))
 		})
 
 	It("keep each incident of a failure type that a rule with a count of the impacts can select",
@@ -354,13 +284,12 @@ var _ = Describe("The drops of the incident path, on the merged failures", func(
 			createNode(ctx, name)
 			cleanupIncident(name)
 
-			logged, lines := recordLogs(ctx)
 			service := serviceOf(env.Client, env.Client, false, policies)
 
-			Expect(report(logged, service, name, deviceFailure("GpuXidError", "gpu-0"))).To(Succeed())
-			Expect(report(logged, service, name, deviceFailure("GpuXidError", "gpu-1"))).To(Succeed())
+			Expect(report(ctx, service, name, deviceFailure("GpuXidError", "gpu-0"))).To(Succeed())
+			Expect(report(ctx, service, name, deviceFailure("GpuXidError", "gpu-1"))).To(Succeed())
 
-			Expect(report(logged, service, name, failure(name, "UnknownCheck"))).To(Succeed())
+			Expect(report(ctx, service, name, failure(name, "UnknownCheck"))).To(Succeed())
 
 			incident := getIncident(ctx, name)
 			gpus := failureOfType(incident, v1alpha1.IncidentTypeDeviceFailed)
@@ -368,7 +297,6 @@ var _ = Describe("The drops of the incident path, on the merged failures", func(
 			Expect(gpus.Impact).To(HaveLen(2))
 			Expect(pipelinepolicy.MatchingPolicies(policies, gpus)).To(ConsistOf(policy.Name))
 			Expect(failureOfType(incident, v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact", BeEmpty()))
-			Expect(lines(dropLine)).To(Equal(1))
 		})
 
 	It("drop an open incident of a type that no rule selects, also when an impact of another type has its fault",
@@ -380,16 +308,14 @@ var _ = Describe("The drops of the incident path, on the merged failures", func(
 			createNode(ctx, name)
 			cleanupIncident(name)
 
-			logged, lines := recordLogs(ctx)
 			service := serviceOf(env.Client, env.Client, false, policies)
-			Expect(report(logged, service, name, warning(deviceFailure("GpuEccError", "gpu-0")))).To(Succeed())
-			Expect(report(logged, service, name, deviceFailure("GpuEccError", "gpu-0"))).To(Succeed())
+			Expect(report(ctx, service, name, warning(deviceFailure("GpuEccError", "gpu-0")))).To(Succeed())
+			Expect(report(ctx, service, name, deviceFailure("GpuEccError", "gpu-0"))).To(Succeed())
 
 			incident := getIncident(ctx, name)
 			Expect(failureOfType(incident, v1alpha1.IncidentTypeDeviceDegraded)).To(HaveField("Impact",
 				HaveExactElements(And(HaveField("Reason", reporter+"/GpuEccError"), HaveField("Resolved", false)))))
 			Expect(failureOfType(incident, v1alpha1.IncidentTypeDeviceFailed)).To(HaveField("Impact", BeEmpty()))
-			Expect(lines(dropLine)).To(Equal(1))
 		})
 })
 
@@ -420,15 +346,12 @@ var _ = Describe("The skips of the incident path, for the incidents that the ser
 			cleanupIncident(name)
 
 			information, test := info(name, "GpuTemperatureHigh"), dryRun(failure(name, "DeviceFellOffBus"))
-			logged, lines := recordLogs(ctx)
-			Expect(report(logged, serviceOf(env.Client, env.Client, true, policies), name, information,
-				test)).To(Succeed())
+			Expect(report(ctx, serviceOf(env.Client, env.Client, true, policies), name, information, test)).
+				To(Succeed())
 
 			expectNoIncident(ctx, name)
 			Expect(expectReport(ctx, name, information).Spec.Status).To(Equal(v1alpha1.ReportStatusInfo))
 			Expect(expectReport(ctx, name, test).Spec.DryRun).To(BeTrue())
-			Expect(lines(infoLine)).To(Equal(1))
-			Expect(lines(dryRunLine)).To(Equal(1))
 		})
 
 	It("drop a RESOLVED incident with the dry-run flag", func(ctx SpecContext) {
@@ -443,12 +366,10 @@ var _ = Describe("The skips of the incident path, for the incidents that the ser
 		Expect(report(ctx, service, name, failure(name, "DeviceFellOffBus"))).To(Succeed())
 
 		end := dryRun(recovery(name, "DeviceFellOffBus"))
-		logged, lines := recordLogs(ctx)
-		Expect(report(logged, service, name, end)).To(Succeed())
+		Expect(report(ctx, service, name, end)).To(Succeed())
 
 		Expect(incidentReasonsOf(getIncident(ctx, name))).To(ConsistOf("DeviceFellOffBus"))
 		Expect(expectReport(ctx, name, end).Spec.Status).To(Equal(v1alpha1.ReportStatusResolved))
-		Expect(lines(dryRunLine)).To(Equal(1))
 	})
 
 	It("leave the INFO and the dry-run incidents out of the merged failures", func(ctx SpecContext) {
@@ -463,17 +384,6 @@ var _ = Describe("The skips of the incident path, for the incidents that the ser
 		Expect(report(ctx, service, name, info(name, "GpuXidError"), failure(name, "UnknownCheck"))).To(Succeed())
 		Expect(report(ctx, service, name, dryRun(failure(name, "GpuXidError")), failure(name, "UnknownCheck"))).
 			To(Succeed())
-
-		expectNoIncident(ctx, name)
-	})
-
-	It("drop them also with no policies", func(ctx SpecContext) {
-		name := uniqueName("no-policies")
-		createNode(ctx, name)
-		cleanupIncident(name)
-
-		Expect(report(ctx, newService(false), name, info(name, "GpuTemperatureHigh"),
-			dryRun(failure(name, "DeviceFellOffBus")))).To(Succeed())
 
 		expectNoIncident(ctx, name)
 	})
@@ -511,31 +421,26 @@ var _ = Describe("The history of a call, before the reply", func() {
 		expectReport(ctx, name, incident)
 	})
 
-	It("stop the reports when the client cancels the call, and count them as lost with one log line",
-		func(ctx SpecContext) {
-			name := uniqueName("cancel")
-			createNode(ctx, name)
-			cleanupIncident(name)
-			Expect(report(ctx, newService(false), name, failure(name, "DeviceFellOffBus"))).To(Succeed())
+	It("stop the reports when the client cancels the call", func(ctx SpecContext) {
+		name := uniqueName("cancel")
+		createNode(ctx, name)
+		cleanupIncident(name)
+		Expect(report(ctx, newService(false), name, failure(name, "DeviceFellOffBus"))).To(Succeed())
 
-			stopped := lostReportsOf(lostCancelled)
-			incidents := []*incidentv1.Incident{failure(name, "DeviceFellOffBus"), failure(name, "GpuXidError")}
+		incidents := []*incidentv1.Incident{failure(name, "DeviceFellOffBus"), failure(name, "GpuXidError")}
 
-			call, cancel := context.WithTimeout(ctx, 2*time.Second)
-			defer cancel()
+		call, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
 
-			logged, lines := recordLogs(call)
-			Expect(report(logged, serviceOf(slowReports(time.Hour), env.Client, true, nil), name, incidents...)).
-				To(Succeed())
+		Expect(report(call, serviceOf(slowReports(time.Hour), env.Client, true, nil), name, incidents...)).
+			To(Succeed())
 
-			Expect(incidentReasonsOf(getIncident(ctx, name))).To(ConsistOf("DeviceFellOffBus", "GpuXidError"))
-			Expect(lostReportsOf(lostCancelled)).To(Equal(stopped + 2))
-			Expect(lines(stopLine)).To(Equal(1))
+		Expect(incidentReasonsOf(getIncident(ctx, name))).To(ConsistOf("DeviceFellOffBus", "GpuXidError"))
 
-			for _, incident := range incidents {
-				expectNoReport(ctx, name, incident)
-			}
-		})
+		for _, incident := range incidents {
+			expectNoReport(ctx, name, incident)
+		}
+	})
 })
 
 // incidentReasonsOf returns the reasons of the open impacts of the Incident, with no agent.

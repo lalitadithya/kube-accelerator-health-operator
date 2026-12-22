@@ -26,14 +26,6 @@ func (o *QuarantineControllerOptions) AddFlags(fs *pflag.FlagSet) {
 	addControllerFlags(fs, Quarantine, &o.Client, nil)
 }
 
-// ApplyTo fills cfg with the options.
-// Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions.ApplyTo
-func (o *QuarantineControllerOptions) ApplyTo(cfg *config.QuarantineControllerConfiguration) error {
-	*cfg = *o.QuarantineControllerConfiguration
-
-	return nil
-}
-
 // Validate checks the options and returns each error that it finds.
 // Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions.Validate
 func (o *QuarantineControllerOptions) Validate() []error {

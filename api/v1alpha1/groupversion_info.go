@@ -25,11 +25,13 @@ var (
 // addKnownTypes adds the API types to scheme, each in the group of the CRDs.
 // NVSentinel: store-client/api/v1alpha1/groupversion_info.go: addKnownTypes
 func addKnownTypes(scheme *runtime.Scheme) error {
-	return AddToSchemeWithServedIn(scheme, GroupVersion)
+	AddToSchemeWithServedIn(scheme, GroupVersion)
+
+	return nil
 }
 
 // AddToSchemeWithServedIn adds the API types to scheme, with the Incidents and the IncidentReports in served.
-func AddToSchemeWithServedIn(scheme *runtime.Scheme, served schema.GroupVersion) error {
+func AddToSchemeWithServedIn(scheme *runtime.Scheme, served schema.GroupVersion) {
 	AddServedTypes(scheme, served)
 	scheme.AddKnownTypes(GroupVersion,
 		&PipelinePolicy{}, &PipelinePolicyList{},
@@ -44,8 +46,6 @@ func AddToSchemeWithServedIn(scheme *runtime.Scheme, served schema.GroupVersion)
 	if served != GroupVersion {
 		metav1.AddToGroupVersion(scheme, served)
 	}
-
-	return nil
 }
 
 // AddServedTypes adds the types that the apiserver can serve to scheme, in version: the Incidents and the reports.

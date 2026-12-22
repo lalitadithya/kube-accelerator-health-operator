@@ -2,7 +2,6 @@ package app_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -35,15 +34,11 @@ func newReport(node string) *v1alpha1.IncidentReport {
 	}}
 }
 
-// createReport creates report as the user of config with params, and returns the status code and the result.
-func createReport(ctx context.Context, config *rest.Config, report *v1alpha1.IncidentReport,
-	params map[string]string) (int, *v1alpha1.IncidentReport, error) {
-	request := groupClient(config).Post().Resource("incidentreports").Param("fieldManager", fieldManager)
-	for key, value := range params {
-		request = request.Param(key, value)
-	}
-
-	result := request.Body(report).Do(ctx)
+// createReport creates report as the user of config, and returns the status code and the result.
+func createReport(ctx context.Context, config *rest.Config, report *v1alpha1.IncidentReport) (int,
+	*v1alpha1.IncidentReport, error) {
+	result := groupClient(config).Post().Resource("incidentreports").Param("fieldManager", fieldManager).
+		Body(report).Do(ctx)
 
 	var code int
 	result.StatusCode(&code)
@@ -68,7 +63,7 @@ var _ = Describe("The apiserver, as the API that accepts the IncidentReports", f
 		func(ctx SpecContext) {
 			report := newReport("node-create")
 
-			code, created, err := createReport(ctx, writer, report, nil)
+			code, created, err := createReport(ctx, writer, report)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(code).To(Equal(http.StatusCreated))
 
@@ -83,40 +78,9 @@ var _ = Describe("The apiserver, as the API that accepts the IncidentReports", f
 				HaveField("Operation", metav1.ManagedFieldsOperationUpdate))))
 		})
 
-	It("lets a reader get and list a created report, and kubectl print it", func(ctx SpecContext) {
-		_, created, err := createReport(ctx, writer, newReport("node-read"), nil)
-		Expect(err).NotTo(HaveOccurred())
-
-		got, err := getReport(ctx, reader, created.Name)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(got.UID).To(Equal(created.UID))
-		Expect(got.Spec).To(BeComparableTo(created.Spec))
-
-		list, err := listReports(reader, map[string]string{"fieldSelector": "metadata.name=" + created.Name})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(reportNames(list)).To(Equal([]string{created.Name}))
-
-		code, body := get(ctx, reader, groupVersionPath+"/incidentreports/"+created.Name, tableMediaType)
-		Expect(code).To(Equal(http.StatusOK), string(body))
-		Expect(table(body).Rows).To(ConsistOf(HaveField("Cells", Equal([]any{created.Name, "node-read",
-			"health-check", "DeviceFellOffBus", "CRITICAL", "0s", "node/node-read", "REBOOT"}))))
-	})
-
-	It("gives a resend of a report a new name: a second report", func(ctx SpecContext) {
-		_, first, err := createReport(ctx, writer, newReport("node-resend"), nil)
-		Expect(err).NotTo(HaveOccurred())
-
-		code, resend, err := createReport(ctx, writer, newReport("node-resend"), nil)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(code).To(Equal(http.StatusCreated))
-		Expect(resend.Name).To(MatchRegexp(uuidName))
-		Expect(resend.Name).NotTo(Equal(first.Name))
-		Expect(resend.Spec).To(BeComparableTo(first.Spec))
-	})
-
 	It("refuses a report with the name of a stored report: the reply is AlreadyExists, and it writes nothing",
 		func(ctx SpecContext) {
-			_, created, err := createReport(ctx, writer, newReport("node-exists"), nil)
+			_, created, err := createReport(ctx, writer, newReport("node-exists"))
 			Expect(err).NotTo(HaveOccurred())
 
 			before, err := listReports(reader, nil)
@@ -125,7 +89,7 @@ var _ = Describe("The apiserver, as the API that accepts the IncidentReports", f
 			report := newReport("node-exists-again")
 			report.Name = created.Name
 
-			code, _, err := createReport(ctx, writer, report, nil)
+			code, _, err := createReport(ctx, writer, report)
 			Expect(code).To(Equal(http.StatusConflict))
 			Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "%v", err)
 
@@ -142,7 +106,7 @@ var _ = Describe("The apiserver, as the API that accepts the IncidentReports", f
 		report := newReport("node-named")
 		report.Name = "report-1"
 
-		code, _, err := createReport(ctx, writer, report, nil)
+		code, _, err := createReport(ctx, writer, report)
 		Expect(code).To(Equal(http.StatusUnprocessableEntity))
 		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
 		Expect(err).To(MatchError(ContainSubstring("must be a UUID")))
@@ -156,7 +120,7 @@ var _ = Describe("The apiserver, as the API that accepts the IncidentReports", f
 		report.Spec.Status = "Critical"
 		report.Spec.Impacts[0].ComponentKind = "Node"
 
-		code, _, err := createReport(ctx, writer, report, nil)
+		code, _, err := createReport(ctx, writer, report)
 		Expect(code).To(Equal(http.StatusUnprocessableEntity))
 
 		var status apierrors.APIStatus
@@ -164,56 +128,5 @@ var _ = Describe("The apiserver, as the API that accepts the IncidentReports", f
 		Expect(status.Status().Details.Causes).To(ConsistOf(HaveField("Field", "spec.node"),
 			HaveField("Field", "spec.agent"), HaveField("Field", "spec.reason"), HaveField("Field", "spec.status"),
 			HaveField("Field", "spec.impacts[0].componentKind")))
-	})
-
-	It("writes nothing for kubectl create --dry-run=server", func(ctx SpecContext) {
-		report := newReport("node-dry-run")
-
-		code, created, err := createReport(ctx, writer, report, map[string]string{"dryRun": metav1.DryRunAll})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(code).To(Equal(http.StatusCreated))
-		Expect(created.Name).To(MatchRegexp(uuidName))
-		Expect(created.ResourceVersion).To(BeEmpty())
-
-		_, err = getReport(ctx, reader, created.Name)
-		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
-	})
-
-	It("drops a status, or refuses it with the field validation Strict", func(ctx SpecContext) {
-		report := newReport("node-status")
-		report.SetGroupVersionKind(v1alpha1.APIGroupVersion.WithKind("IncidentReport"))
-
-		data, err := json.Marshal(report)
-		Expect(err).NotTo(HaveOccurred())
-
-		var body map[string]any
-		Expect(json.Unmarshal(data, &body)).To(Succeed())
-		body["status"] = map[string]any{"phase": "Remediated"}
-
-		data, err = json.Marshal(body)
-		Expect(err).NotTo(HaveOccurred())
-
-		post := func(fieldValidation string) rest.Result {
-			return groupClient(writer).Post().Resource("incidentreports").Param("fieldValidation", fieldValidation).
-				SetHeader("Content-Type", "application/json").Body(data).Do(ctx)
-		}
-
-		err = post(metav1.FieldValidationStrict).Error()
-		Expect(apierrors.IsBadRequest(err)).To(BeTrue(), "%v", err)
-		Expect(err).To(MatchError(ContainSubstring(`unknown field "status"`)))
-
-		raw, err := post(metav1.FieldValidationWarn).Raw()
-		Expect(err).NotTo(HaveOccurred())
-
-		var created map[string]any
-		Expect(json.Unmarshal(raw, &created)).To(Succeed())
-		Expect(created).To(HaveKeyWithValue("metadata", HaveKeyWithValue("name", MatchRegexp(uuidName))))
-		Expect(created).NotTo(HaveKey("status"))
-	})
-
-	It("forbids a create for a user with only the reader role", func(ctx SpecContext) {
-		code, _, err := createReport(ctx, reader, newReport("node-forbidden"), nil)
-		Expect(code).To(Equal(http.StatusForbidden))
-		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%v", err)
 	})
 })

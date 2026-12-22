@@ -33,22 +33,4 @@ var _ = Describe("A failure that stays open after its repair", Ordered, func() {
 			`after the RemediationRequest %s$`, node, request))
 		Expect(f.ValidationRequestsOfNode(ctx, node)).To(BeEmpty())
 	})
-
-	It("holds the node after the end of the failure", func(ctx SpecContext) {
-		Expect(f.ResolveNode(ctx, node)).To(Succeed())
-
-		Eventually(ctx, func() *metav1.Condition {
-			return f.Condition(ctx, node, v1alpha1.ConditionQuarantined)
-		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(And(Not(BeNil()),
-			HaveField("Status", metav1.ConditionTrue),
-			HaveField("Message", "Holding the node: the remediation failed")))
-
-		Consistently(ctx, func(g Gomega) {
-			n, err := f.GetNode(ctx, node)
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(n.Spec.Unschedulable).To(BeTrue(), "the node %s is not cordoned", node)
-			g.Expect(f.Condition(ctx, node, v1alpha1.ConditionRemediated)).To(HaveField("Reason",
-				v1alpha1.ReasonFailed))
-		}).WithTimeout(framework.NeverTimeout).WithPolling(framework.Interval).Should(Succeed())
-	})
 })

@@ -37,13 +37,9 @@ func Record(ctx context.Context, c client.Client, incident *v1alpha1.Incident, f
 		attribute.String("condition.status", string(condition.Status)),
 		attribute.String("condition.reason", condition.Reason)))
 
-	keysAndValues := []any{"node", v1alpha1.NodeName(&incident.Spec), labelStage, fieldOwner}
-	for _, condition := range section.Conditions {
-		keysAndValues = append(keysAndValues, "condition", condition.Type, "status", condition.Status,
-			"reason", condition.Reason, "message", condition.Message)
-	}
-
-	klog.FromContext(ctx).V(2).Info("Recorded the stage", keysAndValues...)
+	klog.FromContext(ctx).V(2).Info("Recorded the stage", "node", v1alpha1.NodeName(&incident.Spec), labelStage,
+		fieldOwner, "condition", condition.Type, "status", condition.Status, "reason", condition.Reason, "message",
+		condition.Message)
 
 	return reply, nil
 }

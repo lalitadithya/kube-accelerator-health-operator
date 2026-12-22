@@ -3,6 +3,7 @@ package grpcauth
 import (
 	"sync"
 
+	"google.golang.org/grpc/codes"
 	"k8s.io/component-base/metrics"
 	"k8s.io/component-base/metrics/legacyregistry"
 )
@@ -12,40 +13,6 @@ const (
 	metricsNamespace = "accelerator_health"
 	// metricsSubsystem is the subsystem of the metrics of the package.
 	metricsSubsystem = "grpc"
-)
-
-// The reasons of a refusal, in the metric authRefusals. They are the names of NVSentinel where they exist.
-const (
-	// reasonMissing is a request with no token.
-	reasonMissing = "token_missing"
-	// reasonMalformed is an authorization header that is not one Bearer token.
-	reasonMalformed = "malformed_credentials"
-	// reasonInvalid is a token that the TokenReview does not authenticate.
-	reasonInvalid = "token_invalid"
-	// reasonAudienceMismatch is a token for another audience.
-	reasonAudienceMismatch = "audience_mismatch"
-	// reasonReviewAmbiguous is a TokenReview with two values of a field of the pod or of the node.
-	reasonReviewAmbiguous = "review_ambiguous"
-	// reasonValidatorTimeout is a TokenReview that the end of the request of the caller stopped.
-	reasonValidatorTimeout = "validator_timeout"
-	// reasonValidatorUnavailable is a TokenReview that failed with an error that can go away.
-	reasonValidatorUnavailable = "validator_unavailable"
-	// reasonValidatorError is a TokenReview that failed permanently.
-	reasonValidatorError = "validator_error"
-	// reasonUnboundToken is a token with no pod.
-	reasonUnboundToken = "unbound_token"
-	// reasonNodeClaimAbsent is a token of a pod with no node.
-	reasonNodeClaimAbsent = "node_claim_absent"
-	// reasonNodeMismatch is a node-local caller that reports for another node.
-	reasonNodeMismatch = "node_mismatch"
-	// reasonNodeMissing is a privileged caller that sends no node in the metadata key of the node.
-	reasonNodeMissing = "node_missing"
-	// reasonNodeInvalid is a metadata key of the node that holds no node name, or more than one value.
-	reasonNodeInvalid = "node_invalid"
-	// reasonAgentTooLong is a username that is longer than a field manager, so it cannot be an agent.
-	reasonAgentTooLong = "agent_too_long"
-	// crossNodePrefix marks the reason of a privileged caller, which may report for each node.
-	crossNodePrefix = "cross_node_"
 )
 
 // The scopes of an authorized request, in the metric authDecisions.
@@ -76,15 +43,15 @@ var (
 		StabilityLevel: metrics.ALPHA,
 	}, []string{"scope"})
 
-	// authRefusals counts the requests that the authentication or the authorization refused, by reason.
+	// authRefusals counts the requests that the authentication or the authorization refused, by gRPC code.
 	// NVSentinel: platform-connectors/pkg/auth/nodebinding.go: authViolations
 	authRefusals = metrics.NewCounterVec(&metrics.CounterOpts{
 		Namespace:      metricsNamespace,
 		Subsystem:      metricsSubsystem,
 		Name:           "auth_refusals_total",
-		Help:           "The requests that the authentication or the authorization of the gRPC API refused, by reason.",
+		Help:           "The requests that the authentication or the authorization of the gRPC API refused, by gRPC code.",
 		StabilityLevel: metrics.ALPHA,
-	}, []string{"reason"})
+	}, []string{"code"})
 
 	// tokenCacheRequests counts the reads of the cache of the verdicts, by result: hit or miss.
 	tokenCacheRequests = metrics.NewCounterVec(&metrics.CounterOpts{
@@ -99,7 +66,7 @@ var (
 	registerMetrics sync.Once
 )
 
-// RegisterMetrics adds the metrics to the registry of /metrics, with each label value at 0; a second call does nothing.
+// RegisterMetrics registers the metrics, and sets each scope, cache result and refusal code of a caller to 0, once.
 func RegisterMetrics() {
 	registerMetrics.Do(func() {
 		legacyregistry.MustRegister(authDecisions, authRefusals, tokenCacheRequests)
@@ -108,23 +75,12 @@ func RegisterMetrics() {
 			authDecisions.WithLabelValues(scope)
 		}
 
-		for _, reason := range []string{reasonMissing, reasonMalformed, reasonInvalid, reasonAudienceMismatch,
-			reasonReviewAmbiguous, reasonValidatorTimeout, reasonValidatorUnavailable, reasonValidatorError,
-			reasonUnboundToken, crossNodePrefix + reasonUnboundToken, reasonNodeClaimAbsent,
-			crossNodePrefix + reasonNodeClaimAbsent, reasonNodeMismatch, reasonNodeMissing, reasonNodeInvalid,
-			reasonAgentTooLong} {
-			authRefusals.WithLabelValues(reason)
+		for _, code := range []codes.Code{codes.Unauthenticated, codes.PermissionDenied, codes.InvalidArgument} {
+			authRefusals.WithLabelValues(code.String())
 		}
 
 		for _, result := range []string{cacheHit, cacheMiss} {
 			tokenCacheRequests.WithLabelValues(result)
 		}
 	})
-}
-
-// refuse counts a refusal with the reason, and returns err.
-func refuse(reason string, err error) error {
-	authRefusals.WithLabelValues(reason).Inc()
-
-	return err
 }

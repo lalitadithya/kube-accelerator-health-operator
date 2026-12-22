@@ -16,24 +16,33 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// plan makes the RemediationPlan of the selected entry of spec from its rule: nil with none, off with no rule.
+// plan returns the plan of apply: nil with no new work, the stored plan at its generation, else a plan from the rule.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.decideCandidates
 // NVSentinel: fault-quarantine/pkg/validation/validation.go: ValidationClient.getTestsForHealthEvent
-func (r *Reconciler) plan(ctx context.Context, name string,
-	spec *v1alpha1.IncidentSpec) (plan *v1alpha1.RemediationPlan, enabled bool, err error) {
+func (r *Reconciler) plan(ctx context.Context, spec *v1alpha1.IncidentSpec, oldPlan *v1alpha1.RemediationPlan,
+	generationChanged, newWork bool) (plan *v1alpha1.RemediationPlan, enabled bool, err error) {
+	switch {
+	case !newWork:
+		return nil, true, nil
+	case !generationChanged:
+		return oldPlan, true, nil
+	}
+
 	failure := stage.SelectedEntry(spec)
 	if failure == nil {
 		return nil, true, nil
 	}
+
+	name := v1alpha1.NodeName(spec)
 
 	node := &corev1.Node{}
 	if err = r.client.Get(ctx, client.ObjectKey{Name: name}, node); err != nil {
 		return nil, false, fmt.Errorf("failed to read node %s from the cache: %w", name, err)
 	}
 
-	rule, err := pipelinepolicy.Decide(r.policies, pipelinepolicy.Remediation, []*v1alpha1.IncidentEntry{failure}, node)
+	rule, err := pipelinepolicy.Decide(r.policies, pipelinepolicy.Remediation, failure, node)
 	if err != nil {
-		return nil, false, fmt.Errorf("failed to plan the remediation of node %s: %w", name, err)
+		return nil, false, fmt.Errorf("failed to evaluate the remediation rules: %w", err)
 	}
 
 	if rule.Section == nil || !rule.Section.Enabled {

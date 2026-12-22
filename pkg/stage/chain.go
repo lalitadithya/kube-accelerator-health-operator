@@ -2,7 +2,6 @@ package stage
 
 import (
 	"cmp"
-	"fmt"
 	"slices"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -39,13 +38,6 @@ func TypeRank(incidentType v1alpha1.IncidentType) int {
 	}
 
 	return len(incidentEntryOrder) - index
-}
-
-// CaughtUp reports whether the condition conditionType of incident has the generation of incident.
-func CaughtUp(incident *v1alpha1.Incident, conditionType string) bool {
-	condition := meta.FindStatusCondition(incident.Status.Conditions, conditionType)
-
-	return condition != nil && condition.ObservedGeneration == incident.Generation
 }
 
 // Reports tells whether the condition conditionType of incident has one of reasons, at the generation of incident.
@@ -88,21 +80,15 @@ func CurrentCondition(incident *v1alpha1.Incident, conditionType string) metav1.
 
 // DrainScope returns the devices that a drain of failure moves the pods of, or nil for the pods of the whole node.
 // NVSentinel: commons/pkg/drain/drain.go: PartialDrainEntity
-func DrainScope(failure *v1alpha1.IncidentEntry) ([]v1alpha1.EntitySelector, error) {
+func DrainScope(failure *v1alpha1.IncidentEntry) []v1alpha1.EntitySelector {
 	if failure.Type != v1alpha1.IncidentTypeDeviceFailed && failure.Type != v1alpha1.IncidentTypeDeviceDegraded {
-		return nil, nil
+		return nil
 	}
 
 	var devices []v1alpha1.EntitySelector
 
 	for _, impact := range failure.Impact {
-		device, ok := v1alpha1.SelectorOf(impact.Entity)
-		if !ok {
-			return nil, fmt.Errorf("the failure %s has an impact with no device, so a partial drain cannot find its "+
-				"pods", failure.Type)
-		}
-
-		if !slices.Contains(devices, device) {
+		if device, _ := v1alpha1.SelectorOf(impact.Entity); !slices.Contains(devices, device) {
 			devices = append(devices, device)
 		}
 	}
@@ -111,5 +97,5 @@ func DrainScope(failure *v1alpha1.IncidentEntry) ([]v1alpha1.EntitySelector, err
 		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Match, b.Match))
 	})
 
-	return devices, nil
+	return devices
 }

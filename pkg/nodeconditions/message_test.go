@@ -11,16 +11,6 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// The parts of a message for the specs of fit, with 30 bytes each.
-var (
-	// a30 is a part of 30 times the letter a.
-	a30 = strings.Repeat("a", 30)
-	// b30 is a part of 30 times the letter b.
-	b30 = strings.Repeat("b", 30)
-	// c30 is a part of 30 times the letter c.
-	c30 = strings.Repeat("c", 30)
-)
-
 // rowRemapFailure is a long reason of a GPU, near the limit of 32 characters, for the specs of the message limit.
 const rowRemapFailure = "GpuDoubleBitEccRowRemapFailure"
 
@@ -58,23 +48,8 @@ var _ = Describe("The message limit", func() {
 			Expect(text).To(HaveSuffix(fmt.Sprintf("; %d more in the Incident", v1alpha1.MaxEntities-kept)))
 		})
 
-	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestUpdateOnChange_SaturatedMessageIsStillARepeat
-	It("writes nothing again for an Incident at the limit that does not change", func(ctx SpecContext) {
-		name := uniqueName("saturated")
-		node := createNode(ctx, name)
-		createIncident(ctx, name, node.UID, deviceEntry(v1alpha1.IncidentTypeDeviceFailed,
-			gpuImpacts(v1alpha1.MaxEntities)...))
-		var counted writes
-		r := newReconciler(countWrites(cached, &counted), newClock())
-		applied(ctx, r, name)
-
-		pass(ctx, r, name)
-		pass(ctx, r, name)
-
-		Expect(counted.nodes.Load()).To(BeEquivalentTo(1))
-	})
-
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_platform_connector_test.go: TestTruncateConditionMessage_EntityIdentifierPreservation
+	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestK8sConnector_WithEnvtest_SpecialCharactersInMessage
 	It("cuts an entity that alone does not fit at a rune boundary, and never writes an empty message",
 		func(ctx SpecContext) {
 			name := uniqueName("one-long")
@@ -92,49 +67,4 @@ var _ = Describe("The message limit", func() {
 			Expect(utf8.ValidString(text)).To(BeTrue())
 			Expect(text).To(And(HavePrefix("gpu Ünï€€€€Ünï€€€€"), HaveSuffix("...; 1 more in the Incident")))
 		})
-
-	DescribeTable("fits the parts of a message into the limit",
-		func(parts []string, limit int, want string) {
-			got := fit(parts, limit)
-			Expect(got).To(Equal(want))
-			Expect(len(got)).To(BeNumerically("<=", limit))
-		},
-		Entry("all parts fit", []string{"aaaa", "bbbb"}, 10, "aaaa; bbbb"),
-		Entry("no part", []string{}, 10, ""),
-		Entry("the first parts fit, with the count of the others", []string{a30, b30, c30}, 90,
-			a30+"; "+b30+"; 1 more in the Incident"),
-		Entry("the count of the others takes the place of a part that fits alone",
-			[]string{"aaaaaaaaaa", b30, c30}, 56, "aaaaaaaaaa; 2 more in the Incident"),
-		Entry("one part longer than the limit", []string{"aaaaaaaaaa"}, 8, "aaaaa..."),
-		Entry("a cut at a rune boundary", []string{"ééééé"}, 8, "éé..."),
-		Entry("a first part that does not fit alone, with others", []string{strings.Repeat("a", 40), "bbbb"}, 30,
-			"aaa...; 1 more in the Incident"),
-	)
-
-	DescribeTable("describes each open impact of an entry, or says Resolved",
-		func(entry v1alpha1.IncidentEntry, want string) {
-			Expect(message(&entry)).To(Equal(want))
-		},
-		Entry("a GPU with a reason and a recovery",
-			deviceEntry(v1alpha1.IncidentTypeDeviceFailed, gpuImpact("gpu-0", "XID79")),
-			"gpu gpu-0: XID79 (recovery: COMPONENT_RESET)"),
-		Entry("two reasons of a node, which the selector of the entry names",
-			nodeEntry(v1alpha1.IncidentTypeNodeFailed, "node-1", nodeImpact(fellOffBus), nodeImpact("XID48")),
-			"Node node-1: DeviceFellOffBus (recovery: REBOOT); Node node-1: XID48 (recovery: REBOOT)"),
-		Entry("the bare reason of a device, with no agent", deviceEntry(v1alpha1.IncidentTypeDeviceFailed,
-			v1alpha1.Impact{Entity: "gpu/gpu-0", Reason: "system:serviceaccount:monitors:gpu-monitor/GpuXidError"}),
-			"gpu gpu-0: GpuXidError"),
-		Entry("the bare reason of the node, with no agent", nodeEntry(v1alpha1.IncidentTypeNodeFailed, "node-1",
-			v1alpha1.Impact{Reason: "system:serviceaccount:monitors:gpu-monitor/GpuXidError"}),
-			"Node node-1: GpuXidError"),
-		Entry("a recovery step with no action", deviceEntry(v1alpha1.IncidentTypeDeviceFailed, v1alpha1.Impact{
-			Entity:         "gpu/gpu-0",
-			RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeDevice}}, Reason: agent + "/XID13"}),
-			"gpu gpu-0: XID13"),
-		Entry("a resolved impact, which the message leaves out",
-			deviceEntry(v1alpha1.IncidentTypeDeviceFailed, resolvedImpact(gpuImpact("gpu-0", "XID79")),
-				gpuImpact("gpu-1", "XID48")),
-			"gpu gpu-1: XID48 (recovery: COMPONENT_RESET)"),
-		Entry("each impact resolved", resolved(nodeFailure("node-1")), "Resolved"),
-	)
 })

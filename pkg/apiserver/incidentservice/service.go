@@ -58,7 +58,7 @@ type IncidentService struct {
 	// aggregate are the policies of each failure type with a rule that can need more than one incident of a failure.
 	aggregate map[v1alpha1.IncidentType][]string
 
-	// tracer starts the span of each write of an Incident (see traced).
+	// tracer starts the span of each write of an Incident (see startWrite).
 	tracer trace.Tracer
 }
 
@@ -81,7 +81,7 @@ func NewIncidentService(c client.Client, nodes client.Reader, history bool, poli
 	for _, incidentType := range entryTypes {
 		names, err := pipelinepolicy.AggregatePolicies(policies, incidentType)
 		if err != nil {
-			return nil, fmt.Errorf("a rule of the PipelinePolicies failed to evaluate for the failure type %s: %w",
+			return nil, fmt.Errorf("failed to evaluate the rules of the PipelinePolicies for the failure type %s: %w",
 				incidentType, err)
 		}
 
@@ -100,17 +100,15 @@ func NewIncidentService(c client.Client, nodes client.Reader, history bool, poli
 func (s *IncidentService) Report(ctx context.Context, call *incidentv1.Incidents) (*emptypb.Empty, error) {
 	defer grpcratelimit.ReservationsFromContext(ctx).Settle()
 
-	node, agent, err := s.callerOf(ctx)
-	if err != nil {
-		return nil, err
-	}
+	caller := grpcauth.CallerFromContext(ctx)
+	node, agent := caller.Node, caller.Username
 
 	ctx = klog.NewContext(ctx, klog.FromContext(ctx).WithValues("node", node, "agent", agent))
 
-	countReceived(call.GetIncidents())
+	incidentsReceived.Add(float64(len(call.GetIncidents())))
 
 	history := s.startHistory(ctx, node, agent, call.GetIncidents())
-	err = s.processIncidents(ctx, node, agent, call.GetIncidents())
+	err := s.processIncidents(ctx, node, agent, call.GetIncidents())
 
 	<-history
 
@@ -122,14 +120,4 @@ func (s *IncidentService) Report(ctx context.Context, call *incidentv1.Incidents
 	}
 
 	return &emptypb.Empty{}, nil
-}
-
-// callerOf returns the node and the agent of the call, from the caller that the authorization put in ctx.
-func (s *IncidentService) callerOf(ctx context.Context) (string, string, error) {
-	caller := grpcauth.CallerFromContext(ctx)
-	if caller == nil || caller.Node == "" {
-		return "", "", status.Error(codes.Unauthenticated, "the request has no authorized caller with a node")
-	}
-
-	return caller.Node, caller.Username, nil
 }

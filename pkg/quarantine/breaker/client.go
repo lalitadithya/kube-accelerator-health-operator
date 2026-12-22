@@ -66,27 +66,11 @@ func (c *Client) GetCordonedNodes(ctx context.Context) (int, error) {
 	return quarantined, nil
 }
 
-// NodeExists reports whether the node is in the node cache.
-// NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.NodeExists
-func (c *Client) NodeExists(ctx context.Context, name string) (bool, error) {
-	err := c.cache.Get(ctx, client.ObjectKey{Name: name}, &v1.Node{})
-	if apierrors.IsNotFound(err) {
-		return false, nil
-	}
-
-	if err != nil {
-		return false, fmt.Errorf("failed to get node %s from the cache: %w", name, err)
-	}
-
-	return true, nil
-}
-
-// EnsureCircuitBreakerConfigMap creates the ConfigMap of a breaker with initialStatus and owner when it does not exist.
+// EnsureCircuitBreakerConfigMap creates the ConfigMap of a breaker, CLOSED and with owner, when it does not exist.
 // NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.EnsureCircuitBreakerConfigMap
 func (c *Client) EnsureCircuitBreakerConfigMap(ctx context.Context,
-	name, namespace string, initialStatus State, owner *metav1.OwnerReference) error {
-	klog.FromContext(ctx).Info("Ensuring circuit breaker config map",
-		"name", name, "namespace", namespace, "initialStatus", initialStatus)
+	name, namespace string, owner *metav1.OwnerReference) error {
+	klog.FromContext(ctx).Info("Ensuring circuit breaker config map", "name", name, "namespace", namespace)
 
 	cmClient := c.clientset.CoreV1().ConfigMaps(namespace)
 
@@ -97,19 +81,12 @@ func (c *Client) EnsureCircuitBreakerConfigMap(ctx context.Context,
 	}
 
 	if !apierrors.IsNotFound(err) {
-		klog.FromContext(ctx).Error(err, "Error getting circuit breaker config map", "name", name,
-			"namespace", namespace)
-
 		return fmt.Errorf("failed to get config map %s in namespace %s: %w", name, namespace, err)
 	}
 
-	cm := stateConfigMap(name, namespace, initialStatus, owner)
+	cm := stateConfigMap(name, namespace, StateClosed, owner)
 
-	_, err = cmClient.Apply(ctx, cm, metav1.ApplyOptions{FieldManager: fieldManager})
-	if err != nil {
-		klog.FromContext(ctx).Error(err, "Error creating circuit breaker config map",
-			"name", name, "namespace", namespace)
-
+	if _, err := cmClient.Apply(ctx, cm, metav1.ApplyOptions{FieldManager: fieldManager}); err != nil {
 		return fmt.Errorf("failed to create config map %s in namespace %s: %w", name, namespace, err)
 	}
 
@@ -137,7 +114,7 @@ func stateConfigMap(name, namespace string, state State,
 	return cm
 }
 
-// ReadCircuitBreakerState returns the state in the ConfigMap of a breaker, or "" for a ConfigMap with no data.
+// ReadCircuitBreakerState returns the state in the ConfigMap of a breaker, or "" for a ConfigMap with no state.
 // NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.ReadCircuitBreakerState
 func (c *Client) ReadCircuitBreakerState(
 	ctx context.Context, name, namespace string,
@@ -148,10 +125,6 @@ func (c *Client) ReadCircuitBreakerState(
 	cm, err := c.clientset.CoreV1().ConfigMaps(namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return "", fmt.Errorf("failed to get config map %s in namespace %s: %w", name, namespace, err)
-	}
-
-	if cm.Data == nil {
-		return "", nil
 	}
 
 	return State(cm.Data[StatusKey]), nil
@@ -166,10 +139,7 @@ func (c *Client) WriteCircuitBreakerState(
 
 	current, err := cmClient.Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
-		klog.FromContext(ctx).Error(err, "Error getting circuit breaker config map", "name", name,
-			"namespace", namespace)
-
-		return err
+		return fmt.Errorf("failed to get config map %s in namespace %s: %w", name, namespace, err)
 	}
 
 	if owner != nil && !slices.ContainsFunc(current.OwnerReferences, func(ref metav1.OwnerReference) bool {
@@ -181,11 +151,10 @@ func (c *Client) WriteCircuitBreakerState(
 	_, err = cmClient.Apply(ctx, stateConfigMap(name, namespace, state, owner).WithUID(current.UID),
 		metav1.ApplyOptions{FieldManager: fieldManager, Force: true})
 	if err != nil {
-		klog.FromContext(ctx).Error(err, "Error updating circuit breaker config map", "name", name,
-			"namespace", namespace)
+		return fmt.Errorf("failed to apply the state to config map %s in namespace %s: %w", name, namespace, err)
 	}
 
-	return err
+	return nil
 }
 
 // ReadCursorMode returns the cursor in the ConfigMap of a breaker. A ConfigMap with no cursor gives CursorModeResume.
@@ -196,10 +165,6 @@ func (c *Client) ReadCursorMode(
 	cm, err := c.clientset.CoreV1().ConfigMaps(namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return CursorModeResume, fmt.Errorf("failed to get config map %s in namespace %s: %w", name, namespace, err)
-	}
-
-	if cm.Data == nil {
-		return CursorModeResume, nil
 	}
 
 	cursor := cm.Data["cursor"]

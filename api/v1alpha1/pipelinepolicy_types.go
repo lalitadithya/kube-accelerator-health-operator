@@ -185,7 +185,7 @@ type PodPolicy struct {
 	// +required
 	Mode DrainMode `json:"mode"`
 
-	// Timeout is the time from the start of the drain until DeleteAfterTimeout deletes the pods that are left.
+	// Timeout is the time from the creation of the Incident until DeleteAfterTimeout deletes the pods that are left.
 	// +optional
 	Timeout *metav1.Duration `json:"timeout,omitempty"`
 
@@ -262,7 +262,7 @@ type RevalidationSection struct {
 //nolint:lll // kubebuilder marker must stay on one line
 //nolint:lll // kubebuilder marker must stay on one line
 type CircuitBreaker struct {
-	// Name identifies the breaker in the status, the events and the metrics.
+	// Name identifies the breaker in the name of its ConfigMap, in the logs and in the metric labels.
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	// +required

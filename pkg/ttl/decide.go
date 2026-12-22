@@ -9,13 +9,14 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// rule is a rule of the package that deletes an Incident. Its value is the reason of the delete in the log.
+// rule is a rule of the package that deletes an Incident. Its value is the reason of the delete, which decide logs.
 type rule string
 
 // The rules of the package.
@@ -57,16 +58,18 @@ func (r *Reconciler) decide(ctx context.Context, incident *v1alpha1.Incident) (d
 
 	var err error
 	if d.nodeUID, err = nodeUID(ctx, r.client, name, &corev1.Node{}); err != nil {
-		return d, err
+		return d, fmt.Errorf("failed to find the Node in the cache: %w", err)
 	}
 
 	if candidate := d.firstMatch(incident, now); candidate == nodeGone || candidate == nodeReplaced {
 		if d.nodeUID, err = nodeUID(ctx, r.live, name, nodeMetadata()); err != nil {
-			return d, err
+			return d, fmt.Errorf("failed to confirm the Node with the API server: %w", err)
 		}
 	}
 
-	d.rule = d.firstMatch(incident, now)
+	if d.rule = d.firstMatch(incident, now); d.rule != noRule {
+		klog.FromContext(ctx).V(2).Info("Decided to delete the Incident", "node", name, "why", string(d.rule))
+	}
 
 	return d, nil
 }

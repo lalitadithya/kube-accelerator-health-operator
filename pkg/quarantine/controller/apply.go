@@ -20,17 +20,24 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// apply moves from oldPlan to newPlan on the cached Node; true: a de-escalation holds the stored plan for remediation.
+// apply moves from the stored plan to newPlan on the cached Node; true: a de-escalation holds the stored plan.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.runSteps2And3
 func (r *Reconciler) apply(ctx context.Context, incident *v1alpha1.Incident,
-	oldPlan, newPlan *v1alpha1.QuarantinePlan) (metav1.Condition, bool, error) {
+	newPlan *v1alpha1.QuarantinePlan) (metav1.Condition, bool, error) {
+	oldPlan, _ := storedPlan(incident)
+
 	if err := r.checkLabelKeys(oldPlan, newPlan); err != nil {
-		return metav1.Condition{}, false, err
+		return metav1.Condition{}, false, fmt.Errorf("failed to check the label keys: %w", err)
 	}
 
 	if oldPlan != nil && stage.TypeRank(newPlan.Type) < stage.TypeRank(oldPlan.Type) {
-		if condition, hold, err := holdForRemediation(incident); hold || err != nil {
-			return condition, true, err
+		condition, hold, err := holdForRemediation(incident)
+		if err != nil {
+			return metav1.Condition{}, true, fmt.Errorf("failed to check the remediation: %w", err)
+		}
+
+		if hold {
+			return condition, true, nil
 		}
 	}
 
@@ -42,14 +49,20 @@ func (r *Reconciler) apply(ctx context.Context, incident *v1alpha1.Incident,
 	}
 
 	if newPlan.Operation == v1alpha1.QuarantineOperationUnquarantine {
-		condition, err := r.release(ctx, incident, node, oldPlan, newPlan)
+		condition, err := r.release(ctx, incident, node, newPlan)
+		if err != nil {
+			return metav1.Condition{}, false, fmt.Errorf("failed to release node %s: %w", name, err)
+		}
 
-		return condition, false, err
+		return condition, false, nil
 	}
 
-	condition, err := r.quarantine(ctx, incident, node, oldPlan, newPlan)
+	condition, err := r.quarantine(ctx, incident, node, newPlan)
+	if err != nil {
+		return metav1.Condition{}, false, fmt.Errorf("failed to quarantine node %s: %w", name, err)
+	}
 
-	return condition, false, err
+	return condition, false, nil
 }
 
 // checkLabelKeys returns an error for a label of the plans whose key the Node cache does not keep.
@@ -90,11 +103,12 @@ func holdForRemediation(incident *v1alpha1.Incident) (metav1.Condition, bool, er
 	}
 }
 
-// quarantine adds the parts of newPlan that the node lacks and lifts the parts that only oldPlan has, in one patch.
+// quarantine adds the parts of newPlan that the node lacks, and lifts the parts that only the stored plan has.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.startOnNode
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.recordCordonEventInCircuitBreaker
 func (r *Reconciler) quarantine(ctx context.Context, incident *v1alpha1.Incident, node *corev1.Node,
-	oldPlan, newPlan *v1alpha1.QuarantinePlan) (metav1.Condition, error) {
+	newPlan *v1alpha1.QuarantinePlan) (metav1.Condition, error) {
+	oldPlan, _ := storedPlan(incident)
 	quarantined := meta.IsStatusConditionTrue(incident.Status.Conditions, conditionType)
 	desired := node.DeepCopy()
 
@@ -104,7 +118,7 @@ func (r *Reconciler) quarantine(ctx context.Context, incident *v1alpha1.Incident
 	if !quarantined && len(missing) > 0 {
 		stop, err := r.breakerStops(ctx)
 		if err != nil {
-			return metav1.Condition{}, err
+			return metav1.Condition{}, fmt.Errorf("failed to get the state of the circuit breakers: %w", err)
 		}
 
 		if stop {
@@ -114,7 +128,7 @@ func (r *Reconciler) quarantine(ctx context.Context, incident *v1alpha1.Incident
 
 	repair := quarantined && equality.Semantic.DeepEqual(oldPlan, newPlan)
 	if err := r.addMissing(ctx, node, desired, missing, lifted, repair); err != nil {
-		return metav1.Condition{}, err
+		return metav1.Condition{}, fmt.Errorf("failed to add the missing parts: %w", err)
 	}
 
 	if !quarantined {
@@ -152,11 +166,12 @@ func onlyIn(oldPlan, newPlan *v1alpha1.QuarantinePlan) *v1alpha1.QuarantinePlan 
 	return parts
 }
 
-// release lifts the parts of newPlan and of a Quarantine oldPlan from the node, on each pass until the delete.
+// release lifts the parts of newPlan and of a Quarantine stored plan from the node, on each pass until the delete.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.releaseClearedFaults
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.performUncordon
 func (r *Reconciler) release(ctx context.Context, incident *v1alpha1.Incident, node *corev1.Node,
-	oldPlan, newPlan *v1alpha1.QuarantinePlan) (metav1.Condition, error) {
+	newPlan *v1alpha1.QuarantinePlan) (metav1.Condition, error) {
+	oldPlan, _ := storedPlan(incident)
 	unquarantined := quarantinedCondition(incident, reasonUnquarantined, "Unquarantined")
 	desired := node.DeepCopy()
 
@@ -167,14 +182,14 @@ func (r *Reconciler) release(ctx context.Context, incident *v1alpha1.Incident, n
 
 	if len(lifted) == 0 {
 		if err := r.checkNodeVersion(ctx, node); err != nil {
-			return metav1.Condition{}, fmt.Errorf("failed to release node %s with no part to lift: %w", node.Name, err)
+			return metav1.Condition{}, fmt.Errorf("failed to check the version of the Node: %w", err)
 		}
 
 		return unquarantined, nil
 	}
 
 	if err := r.patchNode(ctx, node, desired); err != nil {
-		return metav1.Condition{}, fmt.Errorf("failed to release node %s: %w", node.Name, err)
+		return metav1.Condition{}, fmt.Errorf("failed to lift the parts: %w", err)
 	}
 
 	klog.FromContext(ctx).Info("Unquarantined node", "node", node.Name, "parts", lifted)
@@ -191,7 +206,7 @@ func (r *Reconciler) addMissing(ctx context.Context, node, desired *corev1.Node,
 	}
 
 	if err := r.patchNode(ctx, node, desired); err != nil {
-		return fmt.Errorf("failed to quarantine node %s: %w", node.Name, err)
+		return fmt.Errorf("failed to update the Node: %w", err)
 	}
 
 	if len(lifted) > 0 {
@@ -203,7 +218,7 @@ func (r *Reconciler) addMissing(ctx context.Context, node, desired *corev1.Node,
 	case !repair:
 		klog.FromContext(ctx).V(2).Info("Quarantined node", "node", node.Name, "parts", missing)
 	default:
-		countRepairs(missing)
+		repairs.Inc()
 		klog.FromContext(ctx).Info("Applied the quarantine again: the node lacked a part of it", "node", node.Name,
 			"parts", missing)
 	}
@@ -216,20 +231,27 @@ func (r *Reconciler) addMissing(ctx context.Context, node, desired *corev1.Node,
 func (r *Reconciler) checkNodeVersion(ctx context.Context, cached *corev1.Node) error {
 	patch, err := json.Marshal(map[string]map[string]string{"metadata": {"resourceVersion": cached.ResourceVersion}})
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to encode the patch: %w", err)
 	}
 
 	_, err = r.nodes.Patch(ctx, cached.Name, types.MergePatchType, patch, metav1.PatchOptions{FieldManager: Name})
+	if err != nil {
+		return fmt.Errorf("failed to patch the resourceVersion of node %s: %w", cached.Name, err)
+	}
 
-	return err
+	return nil
 }
 
 // patchNode patches the difference of desired from the cached node to the Node, in one merge patch with its version.
 // NVSentinel: commons/pkg/kubeclient/nodepatch.go: NodePatcher.Patch
 func (r *Reconciler) patchNode(ctx context.Context, cached, desired *corev1.Node) error {
 	patch, err := kubeclient.VersionedNodeMergePatch(cached, desired)
-	if err != nil || patch == nil {
-		return err
+	if err != nil {
+		return fmt.Errorf("failed to build the patch of node %s: %w", cached.Name, err)
+	}
+
+	if patch == nil {
+		return nil
 	}
 
 	if _, err := r.nodes.Patch(ctx, cached.Name, types.MergePatchType, patch,
@@ -237,7 +259,7 @@ func (r *Reconciler) patchNode(ctx context.Context, cached, desired *corev1.Node
 		return fmt.Errorf("failed to patch node %s: %w", cached.Name, err)
 	}
 
-	countNodeChanges(cached, desired)
+	nodeWrites.Inc()
 
 	return nil
 }

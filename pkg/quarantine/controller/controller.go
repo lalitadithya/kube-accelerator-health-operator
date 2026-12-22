@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -12,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
@@ -47,21 +49,27 @@ type Reconciler struct {
 	nodeKeys nodecache.Keys
 }
 
-// NewReconciler returns a Reconciler with the manager client c, the Node client, the policies, breakers and Node keys.
+// NewReconciler returns a Reconciler with the manager client c, the Node client, the policies and the breakers.
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: NewReconciler
 func NewReconciler(c client.Client, nodes typedcorev1.NodeInterface, policies *pipelinepolicy.Policies,
-	breakers CircuitBreakers, nodeKeys nodecache.Keys) *Reconciler {
-	return &Reconciler{client: c, nodes: nodes, policies: policies, breakers: breakers, nodeKeys: nodeKeys}
+	breakers CircuitBreakers) *Reconciler {
+	return &Reconciler{client: c, nodes: nodes, policies: policies, breakers: breakers,
+		nodeKeys: healthcache.NodeKeys(policies)}
 }
 
 // SetupWithManager registers the controller with mgr: it watches the Incidents and their Nodes.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.setupNodeTriggers
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	err := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		For(&v1alpha1.Incident{}).
 		Watches(&v1.Node{}, handler.EnqueueRequestsFromMapFunc(r.incidentOfNode)).
 		Complete(stage.Traced[v1alpha1.Incident](Name, mgr.GetCache(), r))
+	if err != nil {
+		return fmt.Errorf("failed to build the controller: %w", err)
+	}
+
+	return nil
 }
 
 // Reconcile runs a pass on the cached Incident: the preconditions, a plan for a changed generation, apply, one write.
@@ -69,7 +77,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	incident := &v1alpha1.Incident{}
 	if err := r.client.Get(ctx, req.NamespacedName, incident); err != nil {
-		return reconcile.Result{}, client.IgnoreNotFound(err)
+		return reconcile.Result{}, client.IgnoreNotFound(fmt.Errorf("failed to read the Incident: %w", err))
 	}
 
 	if !checkPreconditions(ctx, incident) {
@@ -77,27 +85,37 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 
 	oldPlan, observedGeneration := storedPlan(incident)
-	newPlan, generationChanged := oldPlan, observedGeneration != incident.Generation
+	newPlan := oldPlan
 
-	if generationChanged {
-		plan, enabled, err := r.plan(ctx, v1alpha1.NodeName(&incident.Spec), &incident.Spec)
-		if err != nil || !enabled {
-			return reconcile.Result{}, err
+	if observedGeneration != incident.Generation {
+		plan, enabled, err := r.plan(ctx, &incident.Spec)
+		if err != nil {
+			return reconcile.Result{}, fmt.Errorf("failed to plan the quarantine of node %s: %w",
+				v1alpha1.NodeName(&incident.Spec), err)
+		}
+
+		if !enabled {
+			return reconcile.Result{}, nil
 		}
 
 		newPlan = plan
 	}
 
-	condition, previous, err := r.apply(ctx, incident, oldPlan, newPlan)
+	condition, previous, err := r.apply(ctx, incident, newPlan)
 	if err != nil {
-		return reconcile.Result{}, err
+		return reconcile.Result{}, fmt.Errorf("failed to apply the plan: %w", err)
 	}
 
+	recorded, generation := newPlan, incident.Generation
 	if previous {
-		return reconcile.Result{}, r.persist(ctx, incident, oldPlan, observedGeneration, condition, false)
+		recorded, generation = oldPlan, observedGeneration
 	}
 
-	return reconcile.Result{}, r.persist(ctx, incident, newPlan, incident.Generation, condition, generationChanged)
+	if err := r.persist(ctx, incident, recorded, generation, condition); err != nil {
+		return reconcile.Result{}, fmt.Errorf("failed to record the plan: %w", err)
+	}
+
+	return reconcile.Result{}, nil
 }
 
 // storedPlan returns the plan in the quarantine section of incident and the generation of the section, or nil and 0.
@@ -119,17 +137,22 @@ func quarantinedCondition(incident *v1alpha1.Incident, reason, message string) m
 	return v1alpha1.StageCondition(incident, conditionType, status, reason, message)
 }
 
-// persist writes plan, the condition and generation, when the generation or the condition changed.
+// persist writes plan, the condition and generation, when the generation of the section or the condition changed.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.RecordQuarantine
 func (r *Reconciler) persist(ctx context.Context, incident *v1alpha1.Incident, plan *v1alpha1.QuarantinePlan,
-	generation int64, condition metav1.Condition, generationChanged bool) error {
+	generation int64, condition metav1.Condition) error {
+	_, observedGeneration := storedPlan(incident)
 	condition.ObservedGeneration = generation
-	if !generationChanged && !stage.ConditionChanged(incident, condition) {
+
+	if generation == observedGeneration && !stage.ConditionChanged(incident, condition) {
 		return nil
 	}
 
 	_, err := stage.Record(ctx, r.client, incident, Name, &v1alpha1.IncidentStatus{
 		Quarantine: &v1alpha1.QuarantineStatus{Plan: plan, ObservedGeneration: generation}}, condition)
+	if err != nil {
+		return fmt.Errorf("failed to record the quarantine section: %w", err)
+	}
 
-	return err
+	return nil
 }

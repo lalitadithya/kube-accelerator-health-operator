@@ -20,9 +20,13 @@ const maxRequeueInterval = time.Hour
 // NVSentinel: janitor/pkg/ttl/ttl.go: Process
 func (r *Reconciler) execute(ctx context.Context, incident *v1alpha1.Incident, d decision) (time.Duration, error) {
 	if d.rule != noRule {
-		deleted, err := r.deleteDecided(ctx, incident, d)
-		if err != nil || deleted {
-			return 0, err
+		deleted, err := r.deleteDecided(ctx, incident)
+		if err != nil {
+			return 0, fmt.Errorf("failed to apply the rule: %w", err)
+		}
+
+		if deleted {
+			return 0, nil
 		}
 	}
 
@@ -31,7 +35,7 @@ func (r *Reconciler) execute(ctx context.Context, incident *v1alpha1.Incident, d
 
 // deleteDecided deletes the version of the Incident that the pass read, and reports whether it deleted the Incident.
 // NVSentinel: janitor/pkg/ttl/nodehealth.go: nodeHealthReconciler.deleteIfIdle
-func (r *Reconciler) deleteDecided(ctx context.Context, cached *v1alpha1.Incident, d decision) (bool, error) {
+func (r *Reconciler) deleteDecided(ctx context.Context, cached *v1alpha1.Incident) (bool, error) {
 	uid, resourceVersion := cached.UID, cached.ResourceVersion
 
 	err := r.client.Delete(ctx, cached, client.Preconditions{UID: &uid, ResourceVersion: &resourceVersion})
@@ -43,8 +47,8 @@ func (r *Reconciler) deleteDecided(ctx context.Context, cached *v1alpha1.Inciden
 		return false, fmt.Errorf("failed to delete the Incident %s: %w", cached.Name, err)
 	}
 
-	deletions.WithLabelValues(ruleLabels[d.rule]).Inc()
-	klog.FromContext(ctx).V(2).Info("Deleted the Incident", "node", cached.Name, "uid", uid, "why", string(d.rule))
+	deletions.Inc()
+	klog.FromContext(ctx).V(2).Info("Deleted the Incident", "node", cached.Name, "uid", uid)
 
 	return true, nil
 }

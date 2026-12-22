@@ -52,7 +52,7 @@ func CompilePodDrainPolicies(policies []v1alpha1.PodPolicy) (*PodPolicyMatcher, 
 	for index, policy := range policies {
 		compiled, err := compilePodDrainPolicy(policy)
 		if err != nil {
-			return nil, fmt.Errorf("podPolicies[%d]: %w", index, err)
+			return nil, fmt.Errorf("failed to compile podPolicies[%d]: %w", index, err)
 		}
 
 		matcher.policies = append(matcher.policies, compiled)
@@ -70,17 +70,17 @@ func compilePodDrainPolicy(policy v1alpha1.PodPolicy) (compiledPodDrainPolicy, e
 
 	mode, err := compileMode(policy)
 	if err != nil {
-		return compiledPodDrainPolicy{}, err
+		return compiledPodDrainPolicy{}, fmt.Errorf("failed to compile the mode: %w", err)
 	}
 
 	namespaces, err := compileNamespaces(policy.Namespaces)
 	if err != nil {
-		return compiledPodDrainPolicy{}, err
+		return compiledPodDrainPolicy{}, fmt.Errorf("failed to compile the namespaces: %w", err)
 	}
 
 	ownerKinds, err := compileOwnerKinds(policy.OwnerKinds)
 	if err != nil {
-		return compiledPodDrainPolicy{}, err
+		return compiledPodDrainPolicy{}, fmt.Errorf("failed to compile the owner kinds: %w", err)
 	}
 
 	if policy.PodSelector == nil {
@@ -91,7 +91,7 @@ func compilePodDrainPolicy(policy v1alpha1.PodPolicy) (compiledPodDrainPolicy, e
 
 	selector, err := metav1.LabelSelectorAsSelector(policy.PodSelector)
 	if err != nil {
-		return compiledPodDrainPolicy{}, fmt.Errorf("invalid podSelector: %w", err)
+		return compiledPodDrainPolicy{}, fmt.Errorf("failed to parse the podSelector: %w", err)
 	}
 
 	return compiledPodDrainPolicy{
@@ -99,7 +99,7 @@ func compilePodDrainPolicy(policy v1alpha1.PodPolicy) (compiledPodDrainPolicy, e
 	}, nil
 }
 
-// compileMode validates the mode of the pod policy, and returns the mode with its timeout.
+// compileMode refuses a mode that the drainer does not support yet, and returns the mode with its timeout.
 // NVSentinel: node-drainer/pkg/config/pod_policies.go: compilePodDrainPolicy
 func compileMode(policy v1alpha1.PodPolicy) (podMode, error) {
 	switch policy.Mode {
@@ -107,8 +107,6 @@ func compileMode(policy v1alpha1.PodPolicy) (podMode, error) {
 		v1alpha1.DrainModeSkip:
 	case v1alpha1.DrainModeEvictionRequest, v1alpha1.DrainModeExternal:
 		return podMode{}, fmt.Errorf("mode %q is not supported yet", policy.Mode)
-	default:
-		return podMode{}, fmt.Errorf("unsupported mode %q", policy.Mode)
 	}
 
 	mode := podMode{mode: policy.Mode}
@@ -128,7 +126,7 @@ func compileNamespaces(namespaces []string) ([]string, error) {
 
 	for _, namespace := range namespaces {
 		if _, err := filepath.Match(namespace, ""); err != nil {
-			return nil, fmt.Errorf("invalid namespace pattern: %w", err)
+			return nil, fmt.Errorf("failed to parse the namespace glob %q: %w", namespace, err)
 		}
 	}
 
@@ -145,7 +143,7 @@ func compileOwnerKinds(kinds []string) (map[string]bool, error) {
 	ownerKinds := make(map[string]bool, len(kinds))
 
 	for index, kind := range kinds {
-		if kind == "" || strings.TrimSpace(kind) != kind {
+		if strings.TrimSpace(kind) != kind {
 			return nil, fmt.Errorf("ownerKinds[%d]: invalid kind %q", index, kind)
 		}
 

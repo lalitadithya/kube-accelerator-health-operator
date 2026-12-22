@@ -7,8 +7,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/component-base/metrics"
 	"k8s.io/component-base/metrics/legacyregistry"
-
-	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 )
 
 const (
@@ -20,9 +18,9 @@ const (
 
 // The reasons of a lost IncidentReport, in the metric lostReports.
 const (
-	// lostCancelled is a report that the reply stopped after the write of an Incident.
+	// lostCancelled is a report that a cancel of the call by the client stopped.
 	lostCancelled = "cancelled"
-	// lostFailed is a report whose create or conversion failed.
+	// lostFailed is a report whose create failed.
 	lostFailed = "failed"
 )
 
@@ -40,16 +38,11 @@ const (
 	writeEarlierNode = "earlier_node"
 	// writeDeleted is a write for a deleted Incident, which waits for its finalizers.
 	writeDeleted = "deleted"
-	// writeTooLarge is a write of an Incident that is too large for the storage.
-	writeTooLarge = "too_large"
 	// writeInvalid is a write of an Incident that the check of the service or the validation of the API refuses.
 	writeInvalid = "invalid"
 	// writeFailed is a write that failed with another error.
 	writeFailed = "error"
 )
-
-// statusOther is the label of a status that the proto does not name.
-const statusOther = "other"
 
 var (
 	// lostReports counts the IncidentReports that the report path did not create, by reason: cancelled or failed.
@@ -57,34 +50,34 @@ var (
 		Namespace: metricsNamespace,
 		Subsystem: metricsSubsystem,
 		Name:      "lost_reports_total",
-		Help: "The IncidentReports that the incident service did not create, by reason: cancelled, when the reply " +
-			"after the write of an Incident stopped the report, or failed.",
+		Help: "The IncidentReports that the incident service did not create, by reason: cancelled, when the client " +
+			"cancelled the call before the report, or failed.",
 		StabilityLevel: metrics.ALPHA,
 	}, []string{"reason"})
 
-	// incidentsReceived counts the incidents of the valid batches, by status.
+	// incidentsReceived counts the incidents of the valid calls.
 	// NVSentinel: platform-connectors/pkg/server/platform_connector_server.go: healthEventsReceived
-	incidentsReceived = metrics.NewCounterVec(&metrics.CounterOpts{
+	incidentsReceived = metrics.NewCounter(&metrics.CounterOpts{
 		Namespace:      metricsNamespace,
 		Subsystem:      metricsSubsystem,
 		Name:           "incidents_received_total",
-		Help:           "The incidents of the valid batches of the incident service, by status.",
+		Help:           "The incidents of the valid calls of the incident service.",
 		StabilityLevel: metrics.ALPHA,
-	}, []string{"status"})
+	})
 
-	// incidentWrites counts the writes of the Incident of each node of a batch, by result.
-	// NVSentinel: platform-connectors/pkg/connectors/store/store_connector.go: storeBatches
+	// incidentWrites counts the writes of the Incident of the node of a call, by result.
+	// NVSentinel: platform-connectors/pkg/connectors/store/store_connector.go: batchesWritten
 	incidentWrites = metrics.NewCounterVec(&metrics.CounterOpts{
 		Namespace: metricsNamespace,
 		Subsystem: metricsSubsystem,
 		Name:      "incident_writes_total",
-		Help: "The writes of the Incident of each node of a batch, by result: created, updated, unchanged, " +
-			"no_node, earlier_node, deleted, too_large, invalid or error.",
+		Help: "The writes of the Incident of the node of a call, by result: created, updated, unchanged, no_node, " +
+			"earlier_node, deleted, invalid or error.",
 		StabilityLevel: metrics.ALPHA,
 	}, []string{"result"})
 
 	// impactChanges counts the impacts whose state a write changed: the changes that the secondary limit counts.
-	// NVSentinel: platform-connectors/pkg/connectors/nodehealth/connector.go: nodeHealthWrites
+	// NVSentinel: platform-connectors/pkg/connectors/nodehealth/connector.go: writes
 	impactChanges = metrics.NewCounter(&metrics.CounterOpts{
 		Namespace: metricsNamespace,
 		Subsystem: metricsSubsystem,
@@ -108,22 +101,10 @@ func RegisterMetrics() {
 		}
 
 		for _, result := range []string{writeCreated, writeUpdated, writeUnchanged, writeNoNode, writeEarlierNode,
-			writeDeleted, writeTooLarge, writeInvalid, writeFailed} {
+			writeDeleted, writeInvalid, writeFailed} {
 			incidentWrites.WithLabelValues(result)
 		}
 	})
-}
-
-// countReceived counts the incidents of a valid batch by status.
-func countReceived(incidents []*incidentv1.Incident) {
-	for _, incident := range incidents {
-		status := incident.GetStatus().String()
-		if _, named := incidentv1.IncidentStatus_value[status]; !named {
-			status = statusOther
-		}
-
-		incidentsReceived.WithLabelValues(status).Inc()
-	}
 }
 
 // writeError returns the label of the result of a write that failed with err.
@@ -135,8 +116,6 @@ func writeError(err error) string {
 		return writeEarlierNode
 	case errors.Is(err, ErrDeleted):
 		return writeDeleted
-	case apierrors.IsRequestEntityTooLargeError(err):
-		return writeTooLarge
 	case errors.Is(err, ErrRefused), apierrors.IsInvalid(err):
 		return writeInvalid
 	default:

@@ -1,4 +1,4 @@
-package controller
+package remediationrequests
 
 import (
 	"crypto/sha256"

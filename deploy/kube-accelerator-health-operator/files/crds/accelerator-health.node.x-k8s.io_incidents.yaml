@@ -369,9 +369,9 @@ spec:
                               type: object
                               x-kubernetes-map-type: atomic
                             timeout:
-                              description: Timeout is the time from the start of the
-                                drain until DeleteAfterTimeout deletes the pods that
-                                are left.
+                              description: Timeout is the time from the creation of
+                                the Incident until DeleteAfterTimeout deletes the
+                                pods that are left.
                               type: string
                           required:
                           - mode

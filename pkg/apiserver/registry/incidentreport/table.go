@@ -36,9 +36,8 @@ var columns = []metav1.TableColumnDefinition{
 // ConvertToTable implements rest.TableConvertor: it converts a report or a list of reports to a table.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/registry/rest/table.go: defaultTableConvertor.ConvertToTable
 // metrics-server: pkg/api/node.go: nodeMetrics.ConvertToTable
-func (r *REST) ConvertToTable(_ context.Context, object runtime.Object, tableOptions runtime.Object) (*metav1.Table,
-	error) {
-	table := &metav1.Table{}
+func (r *REST) ConvertToTable(_ context.Context, object runtime.Object, _ runtime.Object) (*metav1.Table, error) {
+	table := &metav1.Table{ColumnDefinitions: slices.Clone(columns)}
 
 	switch obj := object.(type) {
 	case *v1alpha1.IncidentReport:
@@ -55,10 +54,6 @@ func (r *REST) ConvertToTable(_ context.Context, object runtime.Object, tableOpt
 		}
 	default:
 		return nil, fmt.Errorf("cannot convert %T to a table of IncidentReports", object)
-	}
-
-	if opts, ok := tableOptions.(*metav1.TableOptions); !ok || !opts.NoHeaders {
-		table.ColumnDefinitions = slices.Clone(columns)
 	}
 
 	return table, nil
@@ -89,23 +84,15 @@ func (r *REST) row(report *v1alpha1.IncidentReport) metav1.TableRow {
 // age returns the time since timestamp as kubectl prints an age, such as 5m, with the clock of the storage.
 // Kubernetes: pkg/printers/internalversion/printers.go: translateTimestampSince
 func (r *REST) age(timestamp metav1.Time) string {
-	if timestamp.IsZero() {
-		return "<unknown>"
-	}
-
 	return duration.HumanDuration(r.clock.Since(timestamp.Time))
 }
 
 // component returns the kind and the identifier of the entity of impact, such as gpu/gpu-1a2b.
 func component(impact *v1alpha1.ReportImpact) string {
 	id := cmp.Or(impact.ID, impact.Name, impact.Label)
-
-	switch {
-	case impact.ComponentKind == "":
-		return id
-	case id == "":
+	if id == "" {
 		return impact.ComponentKind
-	default:
-		return impact.ComponentKind + "/" + id
 	}
+
+	return impact.ComponentKind + "/" + id
 }

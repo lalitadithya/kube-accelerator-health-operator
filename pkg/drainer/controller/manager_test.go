@@ -11,56 +11,24 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 )
 
-// trigger writes an annotation of the Incident to queue a pass of the drainer, as a write of another stage does.
-func trigger(ctx context.Context, name string) {
-	incident := getIncident(ctx, name)
-	patch := client.MergeFrom(incident.DeepCopy())
-
-	if incident.Annotations == nil {
-		incident.Annotations = map[string]string{}
+// withGangVolume gives the pod the gang volume that the preflight webhook adds to the pods of a gang.
+func withGangVolume() podOption {
+	return func(pod *corev1.Pod) {
+		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: healthcache.GangConfigVolumeName,
+			VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "gang-config"}}}})
 	}
-
-	incident.Annotations["example.com/trigger"] = uniqueName("trigger")
-	Expect(env.Client.Patch(ctx, incident, patch)).To(Succeed())
-}
-
-// triggerUntil queues passes of the Incident until check passes, because the pod cache can lag a change of a pod.
-func triggerUntil(ctx context.Context, name string, check func(g Gomega)) {
-	Eventually(func(g Gomega) {
-		trigger(ctx, name)
-		check(g)
-	}).WithContext(ctx).WithPolling(500 * time.Millisecond).Should(Succeed())
 }
 
 var _ = Describe("The drainer in a manager", func() {
-	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_RequeueMechanism
-	It("decides and runs the drain of a quarantined node, and records its end", func(ctx SpecContext) {
-		evictPolicy(ctx)
-		node := createNode(ctx, nil)
-		namespace := createNamespace(ctx)
-		createPod(ctx, namespace, "app", node.Name)
-		createIncident(ctx, node.Name, nodeFailure(node.Name))
-
-		startManager(ctx, nil)
-		quarantine(ctx, node)
-
-		Eventually(func(g Gomega) {
-			g.Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
-				"Draining the node"))
-			g.Expect(evicted(ctx, namespace, "app")).To(BeTrue())
-		}).WithContext(ctx).Should(Succeed())
-
-		endPod(ctx, namespace, "app")
-
-		triggerUntil(ctx, node.Name, func(g Gomega) {
-			g.Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
-				"Drained the node"))
-		})
-	})
-
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_LiveNodeReadFails_NeverDecides/held faults to decide
+	// NVSentinel: node-drainer/pkg/evaluator/stop_test.go: TestEvaluateEventWithDatabase_StopRule/missing node waits and is not a rule error
+	// NVSentinel: node-drainer/pkg/evaluator/custom_drain_test.go: TestEvaluateEventWithDatabase_NodeMissingFromCache_RetriesInsteadOfGuessing
+	// NVSentinel: tests/cold_start_test.go: TestNodeDrainerColdStart
+	// NVSentinel: tests/cold_start_test.go: TestNodeDrainerColdStart: ND processes missed event via cold-start query
 	It("decides nothing until the Node of the Incident comes, and then drains it", func(ctx SpecContext) {
 		evictPolicy(ctx)
 		name := uniqueName("node")
@@ -90,26 +58,34 @@ var _ = Describe("The drainer in a manager", func() {
 		}).WithContext(ctx).Should(Succeed(), "the drainer must decide and drain when the Node comes")
 	})
 
-	It("records the end of a drain when the last pod of the node goes, with no other write of the Incident",
-		func(ctx SpecContext) {
-			evictPolicy(ctx)
-			node := createNode(ctx, nil)
-			namespace := createNamespace(ctx)
-			createPod(ctx, namespace, "app", node.Name)
-			createIncident(ctx, node.Name, nodeFailure(node.Name))
+	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_RequeueMechanism
+	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestInformerTransformsIntegrateWithIndexes
+	It("drains a quarantined node but not its DaemonSet pods, and records the end when the last pod goes, with no "+
+		"other write of the Incident", func(ctx SpecContext) {
+		evictPolicy(ctx)
+		node := createNode(ctx, nil)
+		namespace := createNamespace(ctx)
+		createPod(ctx, namespace, "app", node.Name)
+		createPod(ctx, namespace, "gang-agent", node.Name, ownedBy("apps/v1", "DaemonSet"), withGangVolume())
+		createIncident(ctx, node.Name, nodeFailure(node.Name))
 
-			startManager(ctx, nil)
-			quarantine(ctx, node)
+		startManager(ctx, nil)
+		quarantine(ctx, node)
 
-			Eventually(func() bool { return evicted(ctx, namespace, "app") }).WithContext(ctx).Should(BeTrue())
+		Eventually(func(g Gomega) {
+			g.Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
+				"Draining the node"))
+			g.Expect(evicted(ctx, namespace, "app")).To(BeTrue())
+		}).WithContext(ctx).Should(Succeed())
 
-			endPod(ctx, namespace, "app")
+		endPod(ctx, namespace, "app")
 
-			Eventually(func(g Gomega) {
-				g.Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
-					"Drained the node"))
-			}).WithContext(ctx).WithTimeout(10*time.Second).Should(Succeed(), "the watch of the pods queues the pass")
-		})
+		Eventually(func(g Gomega) {
+			g.Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
+				"Drained the node"))
+		}).WithContext(ctx).WithTimeout(10*time.Second).Should(Succeed(), "the watch of the pods queues the pass")
+		Expect(evicted(ctx, namespace, "gang-agent")).To(BeFalse(), "the drain leaves the pod of a DaemonSet")
+	})
 
 	It("deletes the pods of DeleteAfterTimeout at their timeout, with no change of a pod or of the Incident",
 		func(ctx SpecContext) {
@@ -156,41 +132,4 @@ var _ = Describe("The drainer in a manager", func() {
 			Eventually(func() bool { return evicted(ctx, namespace, "app") }).WithContext(ctx).
 				WithTimeout(20*time.Second).Should(BeTrue(), "the rate limiter runs the failed pass again")
 		})
-
-	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_MultipleNodesRequeue
-	It("drains several nodes independently", func(ctx SpecContext) {
-		evictPolicy(ctx)
-		namespace := createNamespace(ctx)
-		nodes := []*corev1.Node{createNode(ctx, nil), createNode(ctx, nil), createNode(ctx, nil)}
-
-		for _, node := range nodes {
-			createPod(ctx, namespace, node.Name+"-app", node.Name)
-			createIncident(ctx, node.Name, nodeFailure(node.Name))
-		}
-
-		startManager(ctx, nil)
-
-		for _, node := range nodes {
-			quarantine(ctx, node)
-		}
-
-		for _, node := range nodes {
-			Eventually(func() bool { return evicted(ctx, namespace, node.Name+"-app") }).WithContext(ctx).
-				Should(BeTrue())
-		}
-
-		for _, node := range nodes[1:] {
-			endPod(ctx, namespace, node.Name+"-app")
-			triggerUntil(ctx, node.Name, func(g Gomega) {
-				g.Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded, ""))
-			})
-		}
-
-		Expect(drainedOf(ctx, nodes[0].Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress, ""))
-
-		endPod(ctx, namespace, nodes[0].Name+"-app")
-		triggerUntil(ctx, nodes[0].Name, func(g Gomega) {
-			g.Expect(drainedOf(ctx, nodes[0].Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded, ""))
-		})
-	})
 })

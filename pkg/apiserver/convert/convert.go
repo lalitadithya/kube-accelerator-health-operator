@@ -26,7 +26,7 @@ import (
 func IncidentReport(node, agent string, incident *incidentv1.Incident) (*v1alpha1.IncidentReport, error) {
 	spec, err := IncidentReportSpec(node, agent, incident)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to build the spec of the IncidentReport: %w", err)
 	}
 
 	report := &v1alpha1.IncidentReport{ObjectMeta: metav1.ObjectMeta{Name: string(uuid.NewUUID())}, Spec: spec}
@@ -62,7 +62,7 @@ func IncidentReportSpec(node, agent string, incident *incidentv1.Incident) (v1al
 
 	var err error
 	if spec.Measurements, err = measurements(incident.GetMeasurements()); err != nil {
-		return v1alpha1.IncidentReportSpec{}, err
+		return v1alpha1.IncidentReportSpec{}, fmt.Errorf("failed to convert the measurements: %w", err)
 	}
 
 	return spec, nil
@@ -116,12 +116,12 @@ func measurements(values map[string]*anypb.Any) (map[string]runtime.RawExtension
 	for _, key := range slices.Sorted(maps.Keys(values)) {
 		value, err := protojson.Marshal(values[key])
 		if err != nil {
-			return nil, fmt.Errorf("measurement %q: %w", key, err)
+			return nil, fmt.Errorf("failed to marshal the measurement %q: %w", key, err)
 		}
 
 		var compact bytes.Buffer
 		if err := json.Compact(&compact, value); err != nil {
-			return nil, fmt.Errorf("measurement %q: %w", key, err)
+			return nil, fmt.Errorf("failed to compact the JSON of the measurement %q: %w", key, err)
 		}
 
 		raw[key] = runtime.RawExtension{Raw: compact.Bytes()}

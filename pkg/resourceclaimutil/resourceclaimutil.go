@@ -3,12 +3,12 @@ package resourceclaimutil
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 
 	v1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -19,7 +19,7 @@ import (
 // FilterPodsUsingDevices keeps the pods that use one of the failed devices of kinds, or every pod for no device.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.filterPodsUsingEntity
 func FilterPodsUsingDevices(ctx context.Context, reader client.Reader, kinds devices.Kinds, pods []*v1.Pod,
-	failed []v1alpha1.EntitySelector, nodeName string) ([]*v1.Pod, error) {
+	failed []v1alpha1.EntitySelector) ([]*v1.Pod, error) {
 	if len(failed) == 0 {
 		return pods, nil
 	}
@@ -37,8 +37,7 @@ func FilterPodsUsingDevices(ctx context.Context, reader client.Reader, kinds dev
 		failedKinds[device.Kind] = kind
 	}
 
-	logger.V(4).Info("Filtering pods using devices for a partial node drain", "nodeName", nodeName,
-		"devices", failed)
+	logger.V(4).Info("Filtering pods using devices for a partial node drain", "devices", failed)
 
 	var filteredPods []*v1.Pod
 
@@ -58,7 +57,7 @@ func FilterPodsUsingDevices(ctx context.Context, reader client.Reader, kinds dev
 		for _, device := range failed {
 			if isPodUsingPartialDrainEntity(deviceAnnotation, failedKinds[device.Kind].AnnotationKeys(), device) {
 				logger.V(2).Info("Pod is eligible to be drained since it's using impacted entity",
-					"podName", pod.Name, "nodeName", nodeName, "entityType", device.Kind,
+					"podName", pod.Name, "nodeName", pod.Spec.NodeName, "entityType", device.Kind,
 					"entityValue", device.Match)
 				filteredPods = append(filteredPods, pod)
 
@@ -81,7 +80,7 @@ func podDeviceAnnotation(pod *v1.Pod) (devices.DeviceAnnotation, bool, error) {
 	}
 
 	if err := json.Unmarshal([]byte(deviceAnnotationJSON), &deviceAnnotation); err != nil {
-		return deviceAnnotation, true, fmt.Errorf("error unmarshalling device annotation for pod %s: %w", pod.Name, err)
+		return deviceAnnotation, true, fmt.Errorf("failed to parse the device annotation: %w", err)
 	}
 
 	return deviceAnnotation, true, nil
@@ -118,8 +117,12 @@ func unrecordedRequest(ctx context.Context, reader client.Reader, pod *v1.Pod, k
 	}
 
 	unrecorded, err := unrecordedExtendedResource(ctx, reader, pod, kind, deviceAnnotation)
-	if err != nil || unrecorded != "" {
-		return unrecorded, err
+	if err != nil {
+		return "", fmt.Errorf("failed to read the extended resources: %w", err)
+	}
+
+	if unrecorded != "" {
+		return unrecorded, nil
 	}
 
 	if len(pod.Spec.ResourceClaims) == 0 || hasAnnotationEntries(deviceAnnotation, kind.Drivers()) {
@@ -128,7 +131,7 @@ func unrecordedRequest(ctx context.Context, reader client.Reader, pod *v1.Pod, k
 
 	claimed, err := claimedDrivers(ctx, reader, pod, kind)
 	if err != nil {
-		return "", fmt.Errorf("failed to read the DRA drivers of pod %s: %w", pod.Name, err)
+		return "", fmt.Errorf("failed to read the DRA drivers: %w", err)
 	}
 
 	for _, device := range claimed {
@@ -144,8 +147,7 @@ func unrecordedRequest(ctx context.Context, reader client.Reader, pod *v1.Pod, k
 // NVSentinel: node-drainer/pkg/informers/informers.go: unrecordedResourceName
 func unrecordedResourceName(pod *v1.Pod, kind devices.Kind, deviceAnnotation devices.DeviceAnnotation) string {
 	for _, resourceName := range kind.ResourceNames() {
-		byDevicePlugin, _ := resourceRequestSources(pod, resourceName)
-		if byDevicePlugin && !hasAnnotationEntry(deviceAnnotation, resourceName) {
+		if requestedByDevicePlugin(pod, resourceName) && !hasAnnotationEntry(deviceAnnotation, resourceName) {
 			return "resource " + resourceName
 		}
 	}
@@ -231,26 +233,20 @@ func hasAnnotationEntries(deviceAnnotation devices.DeviceAnnotation, names []str
 	return true
 }
 
-// resourceRequestSources reports whether a device plugin or a DRA driver serves the resource to a container.
+// requestedByDevicePlugin reports whether a container has a limit above zero of the resource that no DRA driver serves.
 // NVSentinel: node-drainer/pkg/informers/informers.go: resourceRequestSources
-func resourceRequestSources(pod *v1.Pod, resourceName string) (byDevicePlugin, byDRA bool) {
-	resourceNames := []string{resourceName}
-
+// NVSentinel: node-drainer/pkg/informers/informers.go: areContainersRequestingDevice
+func requestedByDevicePlugin(pod *v1.Pod, resourceName string) bool {
 	for _, containers := range [][]v1.Container{pod.Spec.InitContainers, pod.Spec.Containers} {
 		for _, container := range containers {
-			if !areContainersRequestingDevice([]v1.Container{container}, resourceNames) {
-				continue
-			}
-
-			if isResourceServedByDRA(pod, container.Name, resourceName) {
-				byDRA = true
-			} else {
-				byDevicePlugin = true
+			limit, ok := container.Resources.Limits[v1.ResourceName(resourceName)]
+			if ok && limit.Sign() > 0 && !isResourceServedByDRA(pod, container.Name, resourceName) {
+				return true
 			}
 		}
 	}
 
-	return byDevicePlugin, byDRA
+	return false
 }
 
 // isResourceServedByDRA reports whether the extended resource claim status maps the resource of the container to DRA.
@@ -284,8 +280,7 @@ func claimedDrivers(ctx context.Context, reader client.Reader, pod *v1.Pod,
 	for _, podClaim := range pod.Spec.ResourceClaims {
 		claim, err := getPodResourceClaim(ctx, reader, pod, podClaim)
 		if err != nil {
-			return nil, fmt.Errorf("failed to resolve claim %s of pod %s/%s: %w",
-				podClaim.Name, pod.Namespace, pod.Name, err)
+			return nil, fmt.Errorf("failed to resolve claim %s: %w", podClaim.Name, err)
 		}
 
 		if claim != nil {
@@ -348,8 +343,7 @@ func getPodResourceClaim(ctx context.Context, reader client.Reader, pod *v1.Pod,
 	}
 
 	if claimName == nil {
-		return nil, fmt.Errorf("no ResourceClaim is bound to claim %s of pod %s/%s", podClaim.Name, pod.Namespace,
-			pod.Name)
+		return nil, errors.New("no ResourceClaim is bound to the claim")
 	}
 
 	claim := &resourcev1.ResourceClaim{}
@@ -386,22 +380,6 @@ func isPodUsingPartialDrainEntity(deviceAnnotation devices.DeviceAnnotation, ann
 		if devicesForKey, ok := deviceAnnotation.Devices[key]; ok {
 			if slices.Contains(devicesForKey, partialDrainEntity.Match) {
 				return true
-			}
-		}
-	}
-
-	return false
-}
-
-// areContainersRequestingDevice reports whether a container has a limit above zero of one of resourceNames.
-// NVSentinel: node-drainer/pkg/informers/informers.go: areContainersRequestingDevice
-func areContainersRequestingDevice(containers []v1.Container, resourceNames []string) bool {
-	for _, resourceName := range resourceNames {
-		for _, container := range containers {
-			if qty, ok := container.Resources.Limits[v1.ResourceName(resourceName)]; ok {
-				if qty.Cmp(resource.MustParse("0")) == 1 {
-					return true
-				}
 			}
 		}
 	}

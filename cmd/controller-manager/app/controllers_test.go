@@ -20,6 +20,17 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app"
 )
 
+// workerMetric is the number of the concurrent passes of a controller, which controller-runtime sets at its start.
+const workerMetric = "controller_runtime_max_concurrent_reconciles"
+
+// create creates object, and deletes it at the end of the spec.
+func create(ctx context.Context, object client.Object) {
+	GinkgoHelper()
+
+	Expect(env.Client.Create(ctx, object)).To(Succeed())
+	DeferCleanup(func(ctx SpecContext) { Expect(client.IgnoreNotFound(env.Client.Delete(ctx, object))).To(Succeed()) })
+}
+
 // watches returns the number of the watches of resource that the API server serves now.
 func watches(ctx context.Context, g Gomega, resource string) int {
 	body, err := env.Clientset.CoreV1().RESTClient().Get().AbsPath("/metrics").DoRaw(ctx)

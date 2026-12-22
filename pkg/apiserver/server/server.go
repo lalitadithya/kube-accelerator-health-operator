@@ -65,19 +65,16 @@ type ExtraConfig struct {
 	// Clock gives the creation time of a report, and its age in the table of kubectl.
 	Clock clock.PassiveClock
 
-	// Disconnect closes the connections that the storages share, after the storages close; it can be nil.
+	// Disconnect closes the connections that the storages share, after the storages close.
 	Disconnect func()
-
-	// CountMetricPollPeriod is the period of the count of the objects of each resource, for apiserver_storage_objects.
-	CountMetricPollPeriod time.Duration
 
 	// IncidentController is the username of the incident controller, which writes the spec as IncidentController.
 	IncidentController string
 }
 
-// defaultCountMetricPollPeriod is the period of the count of the objects of each resource of the kube-apiserver.
+// countMetricPollPeriod is the period of the count of the objects of each resource, as in the kube-apiserver.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/server/options/etcd.go: NewEtcdOptions
-const defaultCountMetricPollPeriod = time.Minute
+const countMetricPollPeriod = time.Minute
 
 // RESTOptions returns the options of the generic registry of a resource, with the JSON of v1alpha1 and the decorator.
 func RESTOptions(resource schema.GroupResource, decorator generic.StorageDecorator) generic.RESTOptions {
@@ -117,17 +114,9 @@ type CompletedConfig struct {
 	*completedConfig
 }
 
-// Complete fills in the fields that have no value. It changes cfg.
+// Complete completes the configuration of the generic server.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apiserver/apiserver.go: Config.Complete
 func (cfg *Config) Complete() CompletedConfig {
-	if cfg.ExtraConfig.Clock == nil {
-		cfg.ExtraConfig.Clock = clock.RealClock{}
-	}
-
-	if cfg.ExtraConfig.CountMetricPollPeriod <= 0 {
-		cfg.ExtraConfig.CountMetricPollPeriod = defaultCountMetricPollPeriod
-	}
-
 	return CompletedConfig{&completedConfig{
 		GenericConfig: cfg.GenericConfig.Complete(),
 		ExtraConfig:   &cfg.ExtraConfig,
@@ -140,9 +129,9 @@ func (cfg *Config) Complete() CompletedConfig {
 func (c completedConfig) New() (*Server, error) {
 	storage, err := c.restStorage()
 	if err != nil {
-		c.disconnect()
+		c.ExtraConfig.Disconnect()
 
-		return nil, err
+		return nil, fmt.Errorf("failed to create the storages: %w", err)
 	}
 
 	server, err := c.install(storage)
@@ -151,9 +140,9 @@ func (c completedConfig) New() (*Server, error) {
 			s.Destroy()
 		}
 
-		c.disconnect()
+		c.ExtraConfig.Disconnect()
 
-		return nil, err
+		return nil, fmt.Errorf("failed to make the generic server: %w", err)
 	}
 
 	return &Server{GenericAPIServer: server}, nil
@@ -177,10 +166,7 @@ func (c completedConfig) install(storage map[string]rest.Storage) (*genericapise
 	}
 
 	server.Handler.NonGoRestfulMux.Handle(preflight.Path, preflight.NewWebhook().Handler())
-
-	if c.ExtraConfig.Disconnect != nil {
-		server.RegisterDestroyFunc(sync.OnceFunc(c.ExtraConfig.Disconnect))
-	}
+	server.RegisterDestroyFunc(sync.OnceFunc(c.ExtraConfig.Disconnect))
 
 	if err := server.AddReadyzChecks(readinessChecks(storage)...); err != nil {
 		return nil, fmt.Errorf("failed to add the readiness checks of the storage: %w", err)
@@ -189,12 +175,8 @@ func (c completedConfig) install(storage map[string]rest.Storage) (*genericapise
 	return server, nil
 }
 
-// disconnect closes the connections that the storages share.
-func (c completedConfig) disconnect() {
-	if c.ExtraConfig.Disconnect != nil {
-		c.ExtraConfig.Disconnect()
-	}
-}
+// useStoreFeatures makes the feature checker of k8s.io/apiserver report RequestWatchProgress, once in the process.
+var useStoreFeatures = sync.OnceFunc(func() { mvcc.UseStoreFeatures() })
 
 // restStorage returns the storage of each resource of the API group, or none with no storage in the configuration.
 func (c completedConfig) restStorage() (map[string]rest.Storage, error) {
@@ -205,22 +187,22 @@ func (c completedConfig) restStorage() (map[string]rest.Storage, error) {
 	useStoreFeatures()
 
 	reportOptions := RESTOptions(incidentreport.Resource, c.ExtraConfig.Storage)
-	reportOptions.CountMetricPollPeriod = c.ExtraConfig.CountMetricPollPeriod
+	reportOptions.CountMetricPollPeriod = countMetricPollPeriod
 
 	reports, err := incidentreport.NewREST(Scheme, reportOptions, c.ExtraConfig.Clock)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to create the storage of the IncidentReports: %w", err)
 	}
 
 	options := RESTOptions(incident.Resource, mvcc.WithWatchCache(c.ExtraConfig.Storage))
 	options.EnableGarbageCollection = true
-	options.CountMetricPollPeriod = c.ExtraConfig.CountMetricPollPeriod
+	options.CountMetricPollPeriod = countMetricPollPeriod
 
 	incidents, status, err := incident.NewREST(Scheme, options, c.ExtraConfig.IncidentController)
 	if err != nil {
 		reports.Destroy()
 
-		return nil, err
+		return nil, fmt.Errorf("failed to create the storage of the Incidents: %w", err)
 	}
 
 	return map[string]rest.Storage{"incidentreports": reports, "incidents": incidents, "incidents/status": status},
@@ -244,7 +226,7 @@ func readinessChecks(storage map[string]rest.Storage) []healthz.HealthChecker {
 		}
 
 		if err := incidents.ReadinessCheck(); err != nil {
-			return err
+			return fmt.Errorf("failed to fill the watch cache of the Incidents: %w", err)
 		}
 
 		listed.Store(true)

@@ -31,9 +31,9 @@ func WithTracerProvider(provider trace.TracerProvider) Option {
 	}
 }
 
-// traced runs write, the applies of a call, in the span of the write, which tells whether the call created it.
-func (s *IncidentService) traced(ctx context.Context, incident *v1alpha1.Incident, created bool,
-	write func(context.Context) error) error {
+// startWrite starts the span of the applies of a call, and puts its context into the annotation of the Incident.
+func (s *IncidentService) startWrite(ctx context.Context, incident *v1alpha1.Incident,
+	created bool) (context.Context, trace.Span) {
 	options := []trace.SpanStartOption{trace.WithAttributes(
 		attribute.String("k8s.node.name", v1alpha1.NodeName(&incident.Spec)),
 		attribute.Bool("incident.created", created))}
@@ -51,17 +51,18 @@ func (s *IncidentService) traced(ctx context.Context, incident *v1alpha1.Inciden
 	}
 
 	ctx, span := s.tracer.Start(ctx, WriteSpanName, options...)
-	defer span.End()
-
 	tracing.SetAnnotation(ctx, incident)
 
-	if err := write(ctx); err != nil {
-		span.SetStatus(codes.Error, err.Error())
+	return ctx, span
+}
 
-		return err
+// endWrite ends the span of the applies: with their error, or with the generation that they made.
+func (s *IncidentService) endWrite(span trace.Span, incident *v1alpha1.Incident, err error) {
+	if err != nil {
+		span.SetStatus(codes.Error, err.Error())
+	} else {
+		span.SetAttributes(attribute.Int64("incident.generation", incident.Generation))
 	}
 
-	span.SetAttributes(attribute.Int64("incident.generation", incident.Generation))
-
-	return nil
+	span.End()
 }

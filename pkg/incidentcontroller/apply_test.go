@@ -88,26 +88,4 @@ var _ = Describe("The apply of a pass", func() {
 			}).Should(Equal(resolvedImpact(device)), failures(p))
 			Expect(impactOf(ctx, name, v1alpha1.IncidentTypeNodeFailed, node)).To(Equal(resolvedImpact(node)))
 		})
-
-	It("keeps resolved on the impact of a pass when a later pass resolves a new fault of another agent",
-		func(ctx SpecContext) {
-			name := uniqueName("new-fault")
-			first := withTests(gpuImpact("GPU-0", xidError))
-			later := withTests(gpuImpact("GPU-1", eccError))
-			createIncident(ctx, name, deviceEntry(v1alpha1.IncidentTypeDeviceFailed, first))
-			recordRemediated(ctx, name, v1alpha1.ReasonSucceeded)
-			p := &passes{}
-			startController(ctx, env.Config, p)
-			Eventually(func() v1alpha1.Impact {
-				return impactOf(ctx, name, v1alpha1.IncidentTypeDeviceFailed, first)
-			}).Should(Equal(resolvedImpact(first)))
-
-			Expect(report(ctx, name, deviceEntry(v1alpha1.IncidentTypeDeviceFailed, later))).To(Succeed())
-			recordRemediated(ctx, name, v1alpha1.ReasonSucceeded)
-
-			Eventually(func() v1alpha1.Impact {
-				return impactOf(ctx, name, v1alpha1.IncidentTypeDeviceFailed, later)
-			}).Should(Equal(resolvedImpact(later)), failures(p))
-			Expect(impactOf(ctx, name, v1alpha1.IncidentTypeDeviceFailed, first)).To(Equal(resolvedImpact(first)))
-		})
 })

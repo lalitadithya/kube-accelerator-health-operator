@@ -11,6 +11,6 @@
 // Validate refuses a name or a DeviceClass under two kinds, two separators of a resource name, and two attributes of
 // a driver. Then the controller-manager does not start.
 //
-// The specs differ from NVSentinel on purpose: NVSentinel refuses a configuration with no key of device kinds. Here an
-// empty path gives no kind, and the drainer then drains the whole node for a device failure.
+// NVSentinel refuses a configuration with no key of device kinds. Here an empty path gives no kind. Then the drainer
+// records Failed for a device failure, because it cannot find the pods of the device.
 package devices

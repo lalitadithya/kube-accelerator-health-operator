@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -17,36 +16,36 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// apply runs the next step of newPlan on the pods of the node now, also as a repair; false: it always takes newPlan.
+// apply runs the next step of plan on the pods of the node now, also as a repair.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.runDrains
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.runDrain
 func (r *Reconciler) apply(ctx context.Context, incident *v1alpha1.Incident,
-	_, newPlan *v1alpha1.DrainPlan) (metav1.Condition, bool, time.Duration, error) {
-	if newPlan == nil {
-		return drainedCondition(incident, reasonStopped, "Nothing to drain"), false, 0, nil
+	plan *v1alpha1.DrainPlan) (metav1.Condition, time.Duration, error) {
+	if plan == nil {
+		return drainedCondition(incident, reasonStopped, "Nothing to drain"), 0, nil
 	}
 
 	name := v1alpha1.NodeName(&incident.Spec)
-	running := drainedCondition(incident, reasonRunning, "Draining "+scopeOf(newPlan))
+	running := drainedCondition(incident, reasonRunning, "Draining "+scopeOf(plan))
 
-	podPolicies, err := r.podPolicies(name, newPlan)
+	podPolicies, err := r.podPolicies(name, plan)
 	if err != nil {
-		return drainedCondition(incident, reasonFailed, "Cannot drain: "+err.Error()), false, 0,
+		return drainedCondition(incident, reasonFailed, "Cannot drain: "+err.Error()), 0,
 			fmt.Errorf("failed to drain node %s: %w", name, err)
 	}
 
-	action, err := r.evaluator.EvaluateRecordedDrain(ctx, name, podPolicies, newPlan.Devices)
+	action, err := r.evaluator.EvaluateRecordedDrain(ctx, name, podPolicies, plan.Devices)
 	if err != nil {
-		return running, false, 0, fmt.Errorf("failed to evaluate the drain of node %s: %w", name, err)
+		return running, 0, fmt.Errorf("failed to evaluate the drain of node %s: %w", name, err)
 	}
 
 	if action.Action == evaluator.ActionUpdateStatus {
-		return drainedCondition(incident, reasonSucceeded, "Drained "+scopeOf(newPlan)), false, 0, nil
+		return drainedCondition(incident, reasonSucceeded, "Drained "+scopeOf(plan)), 0, nil
 	}
 
 	timeout, err := r.runAction(ctx, action, name, incident.CreationTimestamp.Time)
 	if err != nil {
-		return running, false, 0, err
+		return running, 0, fmt.Errorf("failed to run the %s step of the drain: %w", action.Action, err)
 	}
 
 	requeueAfter := untilFirst(time.Now(), action.NextDeadline, timeout)
@@ -54,11 +53,12 @@ func (r *Reconciler) apply(ctx context.Context, incident *v1alpha1.Incident,
 	klog.FromContext(ctx).V(4).Info("The drain runs", "node", name, "action", action.Action, "requeueAfter",
 		requeueAfter)
 
-	return running, false, requeueAfter, nil
+	return running, requeueAfter, nil
 }
 
 // podPolicies compiles the pod policies of plan, after a check of the device kinds and of the label keys of the cache.
-// NVSentinel: node-drainer/pkg/evaluator/evaluator.go: NodeDrainEvaluator.eventDrainScope
+// NVSentinel: node-drainer/pkg/informers/informers.go: Informers.filterPodsUsingEntity
+// NVSentinel: node-drainer/pkg/config/pod_policies.go: CompilePodDrainPolicies
 func (r *Reconciler) podPolicies(node string, plan *v1alpha1.DrainPlan) (*evaluator.PodPolicyMatcher, error) {
 	for _, device := range plan.Devices {
 		if _, ok := r.kinds[device.Kind]; !ok {
@@ -74,21 +74,36 @@ func (r *Reconciler) podPolicies(node string, plan *v1alpha1.DrainPlan) (*evalua
 		}
 	}
 
-	return evaluator.CompilePodDrainPolicies(plan.Policies)
+	matcher, err := evaluator.CompilePodDrainPolicies(plan.Policies)
+	if err != nil {
+		return nil, fmt.Errorf("failed to compile the pod policies of the plan: %w", err)
+	}
+
+	return matcher, nil
 }
 
 // runAction runs the one action of the step, and returns the timeout of DeleteAfterTimeout from startedAt, or zero.
+// NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.runDrain
 // NVSentinel: node-drainer/pkg/reconciler/reconciler.go: Reconciler.executeCheckCompletion
+// NVSentinel: node-drainer/pkg/reconciler/reconciler.go: Reconciler.executeImmediateEviction
+// NVSentinel: node-drainer/pkg/reconciler/reconciler.go: Reconciler.executeTimeoutEviction
 func (r *Reconciler) runAction(ctx context.Context, action *evaluator.DrainActionResult, name string,
 	startedAt time.Time) (time.Time, error) {
 	switch action.Action {
 	case evaluator.ActionEvictImmediate:
-		return time.Time{}, r.executeImmediateEviction(ctx, action, name)
+		if err := podutil.EvictAllPodsInImmediateMode(ctx, r.clientset, action.Pods); err != nil {
+			return time.Time{}, fmt.Errorf("failed to request the evictions: %w", err)
+		}
 	case evaluator.ActionEvictWithTimeout:
-		return startedAt.Add(action.Timeout), r.executeTimeoutEviction(ctx, action, name, startedAt)
+		if err := podutil.DeletePodsAfterTimeout(ctx, r.clientset, action.Pods, action.Timeout,
+			startedAt); err != nil {
+			return time.Time{}, fmt.Errorf("failed to delete the pods after their timeout: %w", err)
+		}
+
+		return startedAt.Add(action.Timeout), nil
 	case evaluator.ActionCheckCompletion:
 		klog.FromContext(ctx).V(2).Info("Pods still running on node, the drain waits for their end", "node", name,
-			"remainingPods", action.Pods)
+			"remainingPods", len(action.Pods))
 	case evaluator.ActionWait, evaluator.ActionUpdateStatus:
 	}
 
@@ -119,33 +134,4 @@ func scopeOf(plan *v1alpha1.DrainPlan) string {
 	}
 
 	return "the pods of " + stage.DeviceNames(plan.Devices)
-}
-
-// executeImmediateEviction requests the eviction of the selected pods in each namespace, and joins the errors.
-// NVSentinel: node-drainer/pkg/reconciler/reconciler.go: Reconciler.executeImmediateEviction
-func (r *Reconciler) executeImmediateEviction(ctx context.Context, action *evaluator.DrainActionResult,
-	nodeName string) error {
-	var errs []error
-
-	for _, namespace := range action.Namespaces {
-		if err := podutil.EvictAllPodsInImmediateMode(ctx, r.client, r.clientset, r.kinds, namespace, nodeName,
-			action.Devices, action.PodFilter); err != nil {
-			errs = append(errs, fmt.Errorf("failed immediate eviction for namespace %s on node %s: %w", namespace,
-				nodeName, err))
-		}
-	}
-
-	return errors.Join(errs...)
-}
-
-// executeTimeoutEviction runs the DeleteAfterTimeout step: it deletes the pods after the timeout from startedAt.
-// NVSentinel: node-drainer/pkg/reconciler/reconciler.go: Reconciler.executeTimeoutEviction
-func (r *Reconciler) executeTimeoutEviction(ctx context.Context, action *evaluator.DrainActionResult,
-	nodeName string, startedAt time.Time) error {
-	if err := podutil.DeletePodsAfterTimeout(ctx, r.client, r.clientset, r.kinds, nodeName, action.Namespaces,
-		action.Timeout, startedAt, action.Devices, action.PodFilter); err != nil {
-		return fmt.Errorf("failed timeout eviction for node %s: %w", nodeName, err)
-	}
-
-	return nil
 }

@@ -39,23 +39,20 @@ var _ = Describe("Quarantine rules that read the Node", Ordered, func() {
 
 		control = f.SelectNode(ctx, framework.KWOK)
 
-		f.UsePolicies(ctx, []string{framework.Quarantine}, optOutPolicy())
+		f.UsePolicies(ctx, optOutPolicy())
 	})
 
-	// NVSentinel: fault_quarantine_test.go: TestDontCordonNodeWithManagedByNVSentinelFalse
-	It("does not quarantine a node with the opt-out label, and writes nothing", func(ctx SpecContext) {
-		f.Report(ctx, framework.NewIncident(optedOut))
+	// NVSentinel: tests/fault_quarantine_test.go: TestDontCordonNodeWithManagedByNVSentinelFalse
+	It("does not quarantine a node with the opt-out label and writes nothing, while it quarantines a node with no "+
+		"opt-out label for the same failure", func(ctx SpecContext) {
+		f.Report(ctx, framework.NewIncident(optedOut), framework.NewIncident(control))
+
+		f.WaitForCondition(ctx, control, v1alpha1.ConditionQuarantined, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+		expectQuarantined(ctx, Default, control)
 
 		Consistently(ctx, func(g Gomega) {
 			expectNotQuarantined(ctx, g, optedOut)
 			g.Expect(f.Condition(ctx, optedOut, v1alpha1.ConditionQuarantined)).To(BeNil())
 		}).WithTimeout(framework.NeverTimeout).WithPolling(framework.Interval).Should(Succeed())
-	})
-
-	It("quarantines a node with no opt-out label for the same failure", func(ctx SpecContext) {
-		f.Report(ctx, framework.NewIncident(control))
-
-		f.WaitForCondition(ctx, control, v1alpha1.ConditionQuarantined, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
-		expectQuarantined(ctx, Default, control)
 	})
 })

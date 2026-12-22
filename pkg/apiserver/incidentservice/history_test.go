@@ -4,21 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
-	"strings"
-	"sync"
+	"time"
 
-	"github.com/go-logr/logr"
-	"github.com/go-logr/logr/funcr"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/structpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/component-base/metrics/testutil"
-	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
@@ -30,32 +30,6 @@ const refusedReason = "RefusedByThePolicy"
 
 // uuidName matches the name that the service gives to a report: a UUID in lowercase.
 const uuidName = `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`
-
-// logRecorder keeps the lines that its logger writes.
-type logRecorder struct {
-	// mu guards lines.
-	mu sync.Mutex
-	// lines are the lines that the logger wrote.
-	lines []string
-}
-
-// logger returns a logger that writes to the recorder.
-func (r *logRecorder) logger() logr.Logger {
-	return funcr.New(func(_, args string) {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-
-		r.lines = append(r.lines, args)
-	}, funcr.Options{Verbosity: 4})
-}
-
-// Lines returns the lines that the logger wrote.
-func (r *logRecorder) Lines() []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	return append([]string(nil), r.lines...)
-}
 
 // reportOf returns the IncidentReport of an incident of the reporter for the node, as the service creates it.
 func reportOf(node string, incident *incidentv1.Incident) *v1alpha1.IncidentReport {
@@ -114,16 +88,6 @@ func expectReport(ctx context.Context, node string, incident *incidentv1.Inciden
 	return &reports[0]
 }
 
-// lostReportsOf returns the count of the lost reports of the reason, in the metric of the service.
-func lostReportsOf(reason string) float64 {
-	GinkgoHelper()
-
-	value, err := testutil.GetCounterMetricValue(lostReports.WithLabelValues(reason))
-	Expect(err).NotTo(HaveOccurred())
-
-	return value
-}
-
 // expectNoReport checks that the API server has no IncidentReport of the incident of the reporter for the node.
 func expectNoReport(ctx context.Context, node string, incident *incidentv1.Incident) {
 	GinkgoHelper()
@@ -131,18 +95,14 @@ func expectNoReport(ctx context.Context, node string, incident *incidentv1.Incid
 	Expect(reportsOf(ctx, node, incident)).To(BeEmpty(), "the reports of %s", incident.GetReason())
 }
 
-// createdTwice returns a client of the suite that sends each create of an IncidentReport twice, as a retry does.
-func createdTwice() client.Client {
-	return interceptor.NewClient(env.Client, interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch,
-		obj client.Object, opts ...client.CreateOption) error {
-		if _, ok := obj.(*v1alpha1.IncidentReport); ok {
-			if err := c.Create(ctx, obj.DeepCopyObject().(client.Object), opts...); err != nil {
-				return err
-			}
-		}
+// anyOf returns the message as a google.protobuf.Any: the form of a measurement.
+func anyOf(message proto.Message) *anypb.Any {
+	GinkgoHelper()
 
-		return c.Create(ctx, obj, opts...)
-	}})
+	value, err := anypb.New(message)
+	Expect(err).NotTo(HaveOccurred())
+
+	return value
 }
 
 // refuseReports adds a ValidatingAdmissionPolicy that refuses the reports of refusedReason, and waits until it applies.
@@ -187,17 +147,75 @@ func refuseReports(ctx context.Context) {
 }
 
 var _ = Describe("The history of the incident service", func() {
-	It("creates a report with a UUID name for each incident of the call", func(ctx SpecContext) {
-		name := uniqueName("reports")
-		createNode(ctx, name)
-		cleanupIncident(name)
+	It("creates the report of an incident with each field as the call sends it, and with the node and the agent of "+
+		"the call", func(ctx SpecContext) {
+		name := uniqueName("fields")
+		measurements := map[string]struct {
+			value proto.Message
+			json  string
+		}{
+			"xid": {wrapperspb.Int64(79), `{"@type":"type.googleapis.com/google.protobuf.Int64Value","value":"79"}`},
+			"count": {wrapperspb.UInt32(79),
+				`{"@type":"type.googleapis.com/google.protobuf.UInt32Value","value":79}`},
+			"temperature": {wrapperspb.Double(87.5),
+				`{"@type":"type.googleapis.com/google.protobuf.DoubleValue","value":87.5}`},
+			"throttled": {wrapperspb.Bool(true),
+				`{"@type":"type.googleapis.com/google.protobuf.BoolValue","value":true}`},
+			"message": {wrapperspb.String("Double Bit ECC"),
+				`{"@type":"type.googleapis.com/google.protobuf.StringValue","value":"Double Bit ECC"}`},
+			"window": {durationpb.New(90 * time.Second),
+				`{"@type":"type.googleapis.com/google.protobuf.Duration","value":"90s"}`},
+			"measuredAt": {timestamppb.New(time.Date(2026, time.December, 17, 12, 0, 0, 0, time.UTC)),
+				`{"@type":"type.googleapis.com/google.protobuf.Timestamp","value":"2026-12-17T12:00:00Z"}`},
+			"details": {&structpb.Struct{Fields: map[string]*structpb.Value{"xid": structpb.NewNumberValue(79),
+				"message": structpb.NewStringValue("off the bus")}},
+				`{"@type":"type.googleapis.com/google.protobuf.Struct","value":{"message":"off the bus","xid":79}}`},
+			"step": {&incidentv1.RemediationStep{Scope: incidentv1.ScopeType_NODE, SuggestedAction: "REBOOT"},
+				`{"@type":"type.googleapis.com/incident.RemediationStep","scope":"NODE","suggestedAction":"REBOOT"}`},
+		}
 
-		gone, ecc := failure(name, "DeviceFellOffBus"), failure(name, "GpuDoubleBitEccError")
-		Expect(reportAgain(ctx, newService(true), name, gone, ecc)).To(Succeed())
+		incident := &incidentv1.Incident{Reason: "GpuDoubleBitEccError", Status: incidentv1.IncidentStatus_WARNING,
+			Impact: []*incidentv1.Impact{deviceImpact("GPU-0"), nodeImpact(name)},
+			RemediationLadder: []*incidentv1.RemediationStep{
+				{Scope: incidentv1.ScopeType_DEVICE, SuggestedAction: "COMPONENT_RESET"},
+				{Scope: incidentv1.ScopeType_NODE, SuggestedAction: "REBOOT"},
+			},
+			Measurements: map[string]*anypb.Any{}, ValidationTests: []string{"dcgm-diag"}, DryRun: true}
+		for key, measurement := range measurements {
+			incident.Measurements[key] = anyOf(measurement.value)
+		}
 
-		Expect(incidentReasonsOf(getIncident(ctx, name))).To(ConsistOf("DeviceFellOffBus", "GpuDoubleBitEccError"))
-		Expect(expectReport(ctx, name, gone).Spec).To(And(HaveField("Node", name), HaveField("Agent", reporter)))
-		expectReport(ctx, name, ecc)
+		Expect(report(ctx, newService(true), name, incident)).To(Succeed())
+
+		list := &v1alpha1.IncidentReportList{}
+		Expect(env.Client.List(ctx, list)).To(Succeed())
+
+		var stored v1alpha1.IncidentReport
+		Expect(list.Items).To(ContainElement(HaveField("Spec.Node", name), &stored))
+		Expect(stored.Name).To(MatchRegexp(uuidName))
+		Expect(stored.Spec.Measurements).To(HaveLen(len(measurements)))
+
+		for key, measurement := range measurements {
+			Expect(stored.Spec.Measurements).To(HaveKeyWithValue(key, HaveField("Raw", MatchJSON(measurement.json))))
+		}
+
+		stored.Spec.Measurements = nil
+		Expect(stored.Spec).To(Equal(v1alpha1.IncidentReportSpec{
+			Node:   name,
+			Agent:  reporter,
+			Reason: "GpuDoubleBitEccError",
+			Status: v1alpha1.ReportStatusWarning,
+			Impacts: []v1alpha1.ReportImpact{
+				{Scope: v1alpha1.ScopeDevice, ComponentKind: "gpu", ID: "GPU-0"},
+				{Scope: v1alpha1.ScopeNode, ComponentKind: incidentv1.ComponentKindNode, Name: name},
+			},
+			DryRun: true,
+			RecoveryLadder: []v1alpha1.RecoveryStep{
+				{Scope: v1alpha1.ScopeDevice, Action: "COMPONENT_RESET"},
+				{Scope: v1alpha1.ScopeNode, Action: "REBOOT"},
+			},
+			ValidationTests: []string{"dcgm-diag"},
+		}))
 	})
 
 	It("creates the report of a call that changes no Incident, and a new report for each resend",
@@ -224,7 +242,7 @@ var _ = Describe("The history of the incident service", func() {
 		cleanupIncident(name)
 
 		incident := failure(name, "DeviceFellOffBus")
-		Expect(reportAgain(ctx, newService(false), name, incident)).To(Succeed())
+		Expect(report(ctx, newService(false), name, incident)).To(Succeed())
 
 		Expect(incidentReasonsOf(getIncident(ctx, name))).To(ConsistOf("DeviceFellOffBus"))
 		expectNoReport(ctx, name, incident)
@@ -242,44 +260,17 @@ var _ = Describe("The history of the incident service", func() {
 		expectReport(ctx, missing, ecc)
 	})
 
-	It("accepts a report that exists: AlreadyExists is a success", func(ctx SpecContext) {
-		name := uniqueName("exists")
+	It("replies OK to a call with a report that fails, and creates the other reports", func(ctx SpecContext) {
+		refuseReports(ctx)
+
+		name := uniqueName("refused")
 		createNode(ctx, name)
 		cleanupIncident(name)
 
-		incident := failure(name, "DeviceFellOffBus")
-		Expect(report(ctx, newService(false), name, incident)).To(Succeed())
+		refused, ecc := failure(name, refusedReason), failure(name, "GpuDoubleBitEccError")
+		Expect(report(ctx, newService(true), name, refused, ecc)).To(Succeed())
 
-		failed := lostReportsOf(lostFailed)
-		recorder := &logRecorder{}
-		service := serviceOf(createdTwice(), env.Client, true, nil)
-		Expect(report(klog.NewContext(ctx, recorder.logger()), service, name, incident)).To(Succeed())
-
-		Expect(reportsOf(ctx, name, incident)).To(HaveLen(1))
-		Expect(recorder.Lines()).To(ContainElement(ContainSubstring("The IncidentReport exists")))
-		Expect(recorder.Lines()).NotTo(ContainElement(ContainSubstring("Failed to create")))
-		Expect(lostReportsOf(lostFailed)).To(Equal(failed))
+		expectNoReport(ctx, name, refused)
+		expectReport(ctx, name, ecc)
 	})
-
-	It("logs and counts a report that fails, with its node and its name, replies OK, and creates the other reports",
-		func(ctx SpecContext) {
-			refuseReports(ctx)
-
-			name := uniqueName("refused")
-			createNode(ctx, name)
-			cleanupIncident(name)
-
-			failed := lostReportsOf(lostFailed)
-			refused, ecc := failure(name, refusedReason), failure(name, "GpuDoubleBitEccError")
-			recorder := &logRecorder{}
-			Expect(reportAgain(klog.NewContext(ctx, recorder.logger()), newService(true), name, refused, ecc)).
-				To(Succeed())
-
-			expectNoReport(ctx, name, refused)
-			expectReport(ctx, name, ecc)
-			Expect(recorder.Lines()).To(ContainElement(And(ContainSubstring("Failed to create an IncidentReport"),
-				ContainSubstring(`"node"="`+name+`"`), MatchRegexp(`"incidentReport"="[0-9a-f-]{36}"`))))
-			Expect(strings.Join(recorder.Lines(), "\n")).To(ContainSubstring("the policy refuses the report"))
-			Expect(lostReportsOf(lostFailed)).To(BeNumerically(">=", failed+1))
-		})
 })

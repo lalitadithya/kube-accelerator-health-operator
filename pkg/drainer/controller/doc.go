@@ -7,9 +7,9 @@
 // policies. With no open entry, the plan is nil. A plan error fails the pass with no write. When no rule turns the
 // drain on, the pass writes nothing.
 //
-// No plans give no write. Else apply gets both plans, and always takes the new plan: its bool is false, because an
-// eviction cannot be undone. A nil new plan gives Stopped. Else apply moves the selected pods on the node now, also
-// after Succeeded. Each timeout counts from the creation of the Incident. One write at the end records the result.
+// No plans give no write. Else apply runs the new plan and never the stored plan, because an eviction cannot be
+// undone. A nil new plan gives Stopped. Else apply moves the selected pods on the node now, also after Succeeded. Each
+// timeout counts from the creation of the Incident. One write at the end records the result.
 //
 // No pass waits: a change of a pod queues the Incidents of its node, and a time limit gives a requeue.
 package controller

@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
-	"sort"
 	"sync"
 	"time"
 
@@ -39,7 +37,6 @@ func FindEvictablePodsInNamespaceAndNode(ctx context.Context, reader client.Read
 	list := &v1.PodList{}
 	if err := reader.List(ctx, list, client.InNamespace(namespace),
 		client.MatchingFields{cache.NodeIndex: nodeName}); err != nil {
-		klog.FromContext(ctx).Error(err, "Failed to get pods by index")
 		return nil, fmt.Errorf("failed to get pods by index: %w", err)
 	}
 
@@ -52,9 +49,9 @@ func FindEvictablePodsInNamespaceAndNode(ctx context.Context, reader client.Read
 		}
 	}
 
-	pods = filterEvictablePods(ctx, pods, devices)
+	pods = filterEvictablePods(ctx, pods, len(devices) == 0)
 
-	pods, err := resourceclaimutil.FilterPodsUsingDevices(ctx, reader, kinds, pods, devices, nodeName)
+	pods, err := resourceclaimutil.FilterPodsUsingDevices(ctx, reader, kinds, pods, devices)
 	if err != nil {
 		return nil, fmt.Errorf("failed to filter pods using devices: %w", err)
 	}
@@ -76,7 +73,7 @@ func matchesPodFilters(pod *v1.Pod, filters []PodFilter) bool {
 
 // filterEvictablePods drops the DaemonSet pods, the completed pods, and in a full drain the stuck or unready pods.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.filterEvictablePods
-func filterEvictablePods(ctx context.Context, pods []*v1.Pod, devices []v1alpha1.EntitySelector) []*v1.Pod {
+func filterEvictablePods(ctx context.Context, pods []*v1.Pod, fullDrain bool) []*v1.Pod {
 	logger := klog.FromContext(ctx)
 	filteredPods := []*v1.Pod{}
 
@@ -95,7 +92,7 @@ func filterEvictablePods(ctx context.Context, pods []*v1.Pod, devices []v1alpha1
 			continue
 		}
 
-		if len(devices) == 0 && (isPodStuckInTerminating(ctx, pod) || isPodNotReady(ctx, pod)) {
+		if fullDrain && (isPodStuckInTerminating(ctx, pod) || isPodNotReady(ctx, pod)) {
 			logger.V(2).Info("Ignoring pod in namespace on node",
 				"pod", pod.Name,
 				"namespace", pod.Namespace,
@@ -132,19 +129,13 @@ func isPodStuckInTerminating(ctx context.Context, pod *v1.Pod) bool {
 		return false
 	}
 
-	gracePeriod := 30
-	if pod.Spec.TerminationGracePeriodSeconds != nil {
-		gracePeriod = int(*pod.Spec.TerminationGracePeriodSeconds)
-	}
-
-	timeoutThreshold := pod.DeletionTimestamp.Add(time.Duration(gracePeriod) * time.Second)
+	timeoutThreshold := pod.DeletionTimestamp.Add(gracePeriod(pod))
 
 	if time.Now().After(timeoutThreshold) {
 		klog.FromContext(ctx).V(2).Info("Pod in namespace is stuck in terminating state",
 			"pod", pod.Name,
 			"namespace", pod.Namespace,
 			"deletionTimestamp", pod.DeletionTimestamp,
-			"gracePeriod", gracePeriod,
 			"timeoutThreshold", timeoutThreshold)
 
 		return true
@@ -173,42 +164,24 @@ func isPodNotReady(ctx context.Context, pod *v1.Pod) bool {
 	return false
 }
 
-// EvictAllPodsInImmediateMode requests the eviction of the selected pods that do not have a deletion time yet.
+// EvictAllPodsInImmediateMode requests the eviction of the pods that do not have a deletion time yet.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.EvictAllPodsInImmediateMode
-func EvictAllPodsInImmediateMode(ctx context.Context, reader client.Reader, clientset kubernetes.Interface,
-	kinds devices.Kinds, namespace, nodeName string, devices []v1alpha1.EntitySelector, podFilters ...PodFilter) error {
-	logger := klog.FromContext(ctx)
-
-	pods, err := FindEvictablePodsInNamespaceAndNode(ctx, reader, kinds, namespace, nodeName, devices, podFilters...)
-	if err != nil {
-		logger.Error(err, "Failed to find evictable pods in namespace on node",
-			"namespace", namespace,
-			"node", nodeName)
-
-		return fmt.Errorf("failed to find evictable pods in namespace %s on node %s: %w", namespace, nodeName, err)
-	}
-
-	pods = slices.DeleteFunc(pods, func(pod *v1.Pod) bool { return pod.DeletionTimestamp != nil })
+func EvictAllPodsInImmediateMode(ctx context.Context, clientset kubernetes.Interface, pods []*v1.Pod) error {
+	pods = slices.DeleteFunc(slices.Clone(pods), func(pod *v1.Pod) bool { return pod.DeletionTimestamp != nil })
 	if len(pods) == 0 {
 		return nil
 	}
 
-	err = evictPodsInNamespaceAndNode(ctx, clientset, namespace, pods)
-	if err != nil {
-		logger.Error(err, "Failed to evict pods in namespace on node",
-			"namespace", namespace,
-			"node", nodeName)
-
-		return fmt.Errorf("failed to evict pods in namespace %s on node %s: %w", namespace, nodeName, err)
+	if err := evictPods(ctx, clientset, pods); err != nil {
+		return fmt.Errorf("failed to evict the pods: %w", err)
 	}
 
 	return nil
 }
 
-// evictPodsInNamespaceAndNode sends the evictions of the pods at the same time, and joins their errors.
+// evictPods sends the evictions of the pods at the same time, and joins their errors.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.evictPodsInNamespaceAndNode
-func evictPodsInNamespaceAndNode(ctx context.Context, clientset kubernetes.Interface, namespace string,
-	pods []*v1.Pod) error {
+func evictPods(ctx context.Context, clientset kubernetes.Interface, pods []*v1.Pod) error {
 	logger := klog.FromContext(ctx)
 
 	var wg sync.WaitGroup
@@ -223,30 +196,20 @@ func evictPodsInNamespaceAndNode(ctx context.Context, clientset kubernetes.Inter
 		go func(ctx context.Context, pod *v1.Pod) {
 			defer wg.Done()
 
-			err := sendEvictionRequestForPod(ctx, clientset, namespace, pod)
-			if err != nil {
-				if apierrors.IsNotFound(err) {
-					logger.V(2).Info("Pod already evicted from namespace on node",
-						"pod", pod.Name,
-						"namespace", pod.Namespace,
-						"node", pod.Spec.NodeName)
-				} else {
-					logger.Error(err, "Failed to evict pod from namespace on node",
-						"pod", pod.Name,
-						"namespace", pod.Namespace,
-						"node", pod.Spec.NodeName)
-					mu.Lock()
+			if err := sendEvictionRequestForPod(ctx, clientset, pod); err != nil {
+				mu.Lock()
 
-					errs = append(errs, fmt.Errorf("pod %s/%s: %w", pod.Namespace, pod.Name, err))
+				errs = append(errs, err)
 
-					mu.Unlock()
-				}
-			} else {
-				logger.V(2).Info("Pod eviction initiated for namespace on node",
-					"pod", pod.Name,
-					"namespace", pod.Namespace,
-					"node", pod.Spec.NodeName)
+				mu.Unlock()
+
+				return
 			}
+
+			logger.V(2).Info("Pod eviction initiated for namespace on node",
+				"pod", pod.Name,
+				"namespace", pod.Namespace,
+				"node", pod.Spec.NodeName)
 		}(ctx, pod)
 	}
 
@@ -257,11 +220,10 @@ func evictPodsInNamespaceAndNode(ctx context.Context, clientset kubernetes.Inter
 
 // sendEvictionRequestForPod evicts the pod with the preconditions of the observation, and returns nil for a gone pod.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.sendEvictionRequestForPod
-func sendEvictionRequestForPod(ctx context.Context, clientset kubernetes.Interface, namespace string,
-	pod *v1.Pod) error {
+func sendEvictionRequestForPod(ctx context.Context, clientset kubernetes.Interface, pod *v1.Pod) error {
 	eviction := &policyv1.Eviction{
 		Name:      pod.Name,
-		Namespace: namespace,
+		Namespace: pod.Namespace,
 		DeleteOptions: &metav1.DeleteOptions{
 			Preconditions: podDeletionPreconditions(pod),
 		},
@@ -275,66 +237,35 @@ func sendEvictionRequestForPod(ctx context.Context, clientset kubernetes.Interfa
 			return nil
 		}
 
-		return fmt.Errorf("error evicting pod %s from namespace %s: %w", pod.Name, pod.Namespace, err)
+		return fmt.Errorf("failed to evict pod %s/%s: %w", pod.Namespace, pod.Name, err)
 	}
 
 	return nil
 }
 
-// DeletePodsAfterTimeout force-deletes the selected pods when timeout after startedAt is over, and else logs them.
+// DeletePodsAfterTimeout force-deletes the pods when timeout after startedAt is over, and else logs them.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.DeletePodsAfterTimeout
-func DeletePodsAfterTimeout(ctx context.Context, reader client.Reader, clientset kubernetes.Interface,
-	kinds devices.Kinds, nodeName string, namespaces []string, timeout time.Duration, startedAt time.Time,
-	devices []v1alpha1.EntitySelector, podFilters ...PodFilter) error {
+func DeletePodsAfterTimeout(ctx context.Context, clientset kubernetes.Interface, pods []*v1.Pod,
+	timeout time.Duration, startedAt time.Time) error {
 	logger := klog.FromContext(ctx)
 
 	drainTimeout := getNodeDrainTimeout(timeout, startedAt)
+	if drainTimeout <= 0 {
+		logger.V(2).Info("Timeout reached for node, force deleting remaining pods", "count", len(pods))
 
-	timeoutDeadline := startedAt.Add(timeout)
-	deleteDateTimeUTC := timeoutDeadline.UTC().Format(time.RFC3339)
-	timeoutReached := drainTimeout <= 0
-
-	evicted, remainingPods := checkIfPodsPresentInNamespaceAndNode(ctx, reader, kinds, namespaces, nodeName, devices,
-		podFilters...)
-	if evicted {
-		logger.V(2).Info("All pods on node have been deleted", "node", nodeName)
-
-		return nil
-	}
-
-	if len(remainingPods) == 0 {
-		return fmt.Errorf("could not check every namespace on node %s", nodeName)
-	}
-
-	if timeoutReached {
-		logger.V(2).Info("Timeout reached for node, force deleting remaining pods",
-			"node", nodeName,
-			"count", len(remainingPods))
-
-		if err := ForceDeletePods(ctx, clientset, remainingPods); err != nil {
-			logger.Error(err, "Failed to force delete pods on node", "node", nodeName)
-
-			return fmt.Errorf("failed to force delete pods on node %s: %w", nodeName, err)
+		if err := ForceDeletePods(ctx, clientset, pods); err != nil {
+			return fmt.Errorf("failed to force-delete the pods: %w", err)
 		}
 
-		logger.V(2).Info("Force deleted pods on node", "node", nodeName, "count", len(remainingPods))
+		logger.V(2).Info("Force deleted pods on node", "count", len(pods))
 
 		return nil
 	}
 
-	podNames := make([]string, 0, len(remainingPods))
-	for _, pod := range remainingPods {
-		podNames = append(podNames, pod.Name)
-	}
-
-	sort.Strings(podNames)
-
 	logger.V(2).Info("Still waiting for pods to finish",
-		"pods", podNames,
-		"namespaces", namespaces,
-		"node", nodeName,
+		"count", len(pods),
 		"timeout", drainTimeout,
-		"forceDeleteAt", deleteDateTimeUTC)
+		"forceDeleteAt", startedAt.Add(timeout))
 
 	return nil
 }
@@ -371,12 +302,9 @@ func ForceDeletePods(ctx context.Context, clientset kubernetes.Interface, pods [
 			})
 			if err != nil {
 				if !apierrors.IsNotFound(err) {
-					logger.Error(err, "Failed to force delete pod in namespace",
-						"pod", p.Name,
-						"namespace", p.Namespace)
 					mu.Lock()
 
-					errs = append(errs, fmt.Errorf("pod %s/%s: %w", p.Namespace, p.Name, err))
+					errs = append(errs, fmt.Errorf("failed to delete pod %s/%s: %w", p.Namespace, p.Name, err))
 
 					mu.Unlock()
 				}
@@ -409,100 +337,20 @@ func podDeletionPreconditions(pod *v1.Pod) *metav1.Preconditions {
 	return preconditions
 }
 
-// GetNamespacesMatchingPattern returns the namespaces of the pods of the node that match includePattern, a glob.
+// Namespaces returns the sorted namespaces of the cached pods of the node.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.GetNamespacesMatchingPattern
-func GetNamespacesMatchingPattern(ctx context.Context, reader client.Reader,
-	includePattern string, nodeName string) ([]string, error) {
+func Namespaces(ctx context.Context, reader client.Reader, nodeName string) ([]string, error) {
 	list := &v1.PodList{}
 	if err := reader.List(ctx, list, client.MatchingFields{cache.NodeIndex: nodeName}); err != nil {
-		return nil, fmt.Errorf("failed to get pods on node %s: %w", nodeName, err)
+		return nil, fmt.Errorf("failed to list the pods of node %s: %w", nodeName, err)
 	}
 
-	namespaceSet, err := extractNamespacesFromPods(ctx, list.Items, includePattern)
-	if err != nil {
-		klog.FromContext(ctx).Error(err, "Failed to extract namespaces from pods")
-		return nil, fmt.Errorf("failed to extract namespaces from pods: %w", err)
+	namespaces := make([]string, 0, len(list.Items))
+	for i := range list.Items {
+		namespaces = append(namespaces, list.Items[i].Namespace)
 	}
 
-	return convertSetToSlice(namespaceSet), nil
-}
+	slices.Sort(namespaces)
 
-// extractNamespacesFromPods returns the set of the namespaces of pods that match includePattern.
-// NVSentinel: node-drainer/pkg/informers/informers.go: Informers.extractNamespacesFromPods
-func extractNamespacesFromPods(ctx context.Context, pods []v1.Pod,
-	includePattern string) (map[string]struct{}, error) {
-	namespaceSet := make(map[string]struct{})
-
-	for idx := range pods {
-		pod := &pods[idx]
-
-		shouldIncludeNamespace, err := shouldIncludeNamespace(pod.Namespace, includePattern)
-		if err != nil {
-			klog.FromContext(ctx).Error(err, "Failed to check if namespace should be included",
-				"namespace", pod.Namespace)
-
-			return nil, fmt.Errorf("failed to check if namespace %s should be included: %w", pod.Namespace, err)
-		}
-
-		if shouldIncludeNamespace {
-			namespaceSet[pod.Namespace] = struct{}{}
-		}
-	}
-
-	return namespaceSet, nil
-}
-
-// shouldIncludeNamespace reports whether the glob includePattern matches namespace.
-// NVSentinel: node-drainer/pkg/informers/informers.go: Informers.shouldIncludeNamespace
-func shouldIncludeNamespace(namespace string, includePattern string) (bool, error) {
-	includeMatches, err := filepath.Match(includePattern, namespace)
-	if err != nil {
-		return false, fmt.Errorf("failed to match include pattern: %w", err)
-	}
-
-	return includeMatches, nil
-}
-
-// convertSetToSlice returns the namespaces of namespaceSet in sorted order.
-// NVSentinel: node-drainer/pkg/informers/informers.go: Informers.convertSetToSlice
-func convertSetToSlice(namespaceSet map[string]struct{}) []string {
-	namespaceNames := make([]string, 0, len(namespaceSet))
-	for namespace := range namespaceSet {
-		namespaceNames = append(namespaceNames, namespace)
-	}
-
-	sort.Strings(namespaceNames)
-
-	return namespaceNames
-}
-
-// checkIfPodsPresentInNamespaceAndNode returns the pods that stay, and true only when each read finds no selected pod.
-// NVSentinel: node-drainer/pkg/informers/informers.go: Informers.checkIfPodsPresentInNamespaceAndNode
-func checkIfPodsPresentInNamespaceAndNode(ctx context.Context, reader client.Reader, kinds devices.Kinds,
-	namespaces []string, nodeName string, devices []v1alpha1.EntitySelector,
-	podFilters ...PodFilter) (bool, []*v1.Pod) {
-	allEvicted := true
-
-	var remainingPods []*v1.Pod
-
-	for _, namespace := range namespaces {
-		pods, err := FindEvictablePodsInNamespaceAndNode(ctx, reader, kinds, namespace, nodeName, devices,
-			podFilters...)
-		if err != nil {
-			klog.FromContext(ctx).Error(err, "Failed to check namespace on node",
-				"namespace", namespace,
-				"node", nodeName)
-
-			allEvicted = false
-
-			continue
-		}
-
-		if len(pods) > 0 {
-			remainingPods = append(remainingPods, pods...)
-			allEvicted = false
-		}
-	}
-
-	return allEvicted, remainingPods
+	return slices.Compact(namespaces), nil
 }

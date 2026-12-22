@@ -62,9 +62,8 @@ var _ = BeforeSuite(func() {
 
 	Expect(healthcache.Setup(context.Background(), informers, nil)).To(Succeed())
 
-	testOptions := healthcache.TestObjectOptions("")
-	testOptions.Scheme = env.Scheme
-	testObjects, err = cache.New(env.Config, testOptions)
+	testObjects, err = cache.New(env.Config, cache.Options{Scheme: env.Scheme,
+		DefaultTransform: cache.TransformStripManagedFields()})
 	Expect(err).NotTo(HaveOccurred())
 
 	var ctx context.Context

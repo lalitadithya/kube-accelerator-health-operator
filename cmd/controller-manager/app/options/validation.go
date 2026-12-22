@@ -115,7 +115,7 @@ func validateBindAddress(flag, address string) []error {
 	}
 
 	if _, _, err := net.SplitHostPort(address); err != nil {
-		return []error{fmt.Errorf("%s must be host:port or 0, got %q: %w", flag, address, err)}
+		return []error{fmt.Errorf("failed to parse %s as host:port or 0: %w", flag, err)}
 	}
 
 	return nil

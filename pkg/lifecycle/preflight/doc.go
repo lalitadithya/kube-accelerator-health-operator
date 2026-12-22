@@ -8,6 +8,5 @@
 // Unlike NVSentinel, the webhook answers a body that it cannot decode with the HTTP status 200. Its AdmissionReview
 // denies the request with the code 400.
 //
-// The specs test the handler alone, with no API server. The specs of cmd/apiserver/app check that the apiserver serves
-// the webhook, and that the kube-apiserver calls it.
+// The specs of cmd/apiserver/app check that the apiserver serves the webhook, and that the kube-apiserver calls it.
 package preflight

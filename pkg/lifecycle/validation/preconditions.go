@@ -31,27 +31,44 @@ func (r *Reconciler) checkPreconditions(ctx context.Context, validationRequest *
 
 	existingNodes, _, err := r.classifyPendingNodes(ctx, validationRequest)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("failed to read the target nodes: %w", err)
 	}
 
 	held, err := r.nodesHeld(ctx, validationRequest, existingNodes)
+	if err != nil {
+		return false, fmt.Errorf("failed to check the claims of the target nodes: %w", err)
+	}
 
-	return !held && err == nil, err
+	return !held, nil
 }
 
 // nodesHeld reports whether another request runs on one of nodes, the nodes of the request that exist.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_nodes.go: ValidationRequestReconciler.addToSessionAndCheckEligibility
 func (r *Reconciler) nodesHeld(ctx context.Context, validationRequest *v1alpha1.ValidationRequest,
 	nodes map[string]bool) (bool, error) {
-	holder, err := r.nodeHolder(ctx, validationRequest, nodes)
-	if err != nil || holder == "" {
-		return false, err
+	for _, node := range slices.Sorted(maps.Keys(nodes)) {
+		list := &v1alpha1.ValidationRequestList{}
+		if err := r.List(ctx, list, client.MatchingFields{cache.ValidationRequestNodeField: node}); err != nil {
+			return false, fmt.Errorf("failed to list the ValidationRequests of node %s: %w", node, err)
+		}
+
+		claimed := r.claimOf(node)
+
+		for _, other := range list.Items {
+			if other.UID == validationRequest.UID || other.DeletionTimestamp != nil {
+				continue
+			}
+
+			if holdsNode(&other, claimed) {
+				klog.FromContext(ctx).Info("Node claimed by another validation request, waiting",
+					"activeValidationRequest", other.Name)
+
+				return true, nil
+			}
+		}
 	}
 
-	klog.FromContext(ctx).Info("Node claimed by another validation request, waiting",
-		"activeValidationRequest", holder)
-
-	return true, nil
+	return false, nil
 }
 
 // classifyPendingNodes splits the target nodes of the request into the nodes that exist and the deleted nodes.
@@ -62,9 +79,10 @@ func (r *Reconciler) classifyPendingNodes(ctx context.Context,
 	existingNodes = make(map[string]bool, len(nodes))
 
 	for _, name := range nodes {
-		exists, err := r.nodeExists(ctx, name)
+		exists, err := kubeclient.GetCachedOrLive(ctx, r.Client, r.APIReader, client.ObjectKey{Name: name},
+			&corev1.Node{})
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, fmt.Errorf("failed to read node %s: %w", name, err)
 		}
 
 		if !exists {
@@ -77,31 +95,6 @@ func (r *Reconciler) classifyPendingNodes(ctx context.Context,
 	}
 
 	return existingNodes, deletedNodes, nil
-}
-
-// nodeHolder returns the name of another request that runs on one of nodes, or "" when the nodes are free.
-func (r *Reconciler) nodeHolder(ctx context.Context, validationRequest *v1alpha1.ValidationRequest,
-	nodes map[string]bool) (string, error) {
-	for _, node := range slices.Sorted(maps.Keys(nodes)) {
-		list := &v1alpha1.ValidationRequestList{}
-		if err := r.List(ctx, list, client.MatchingFields{cache.ValidationRequestNodeField: node}); err != nil {
-			return "", fmt.Errorf("list the ValidationRequests of node %q: %w", node, err)
-		}
-
-		claimed := r.claimOf(node)
-
-		for _, other := range list.Items {
-			if other.UID == validationRequest.UID || other.DeletionTimestamp != nil {
-				continue
-			}
-
-			if holdsNode(&other, claimed) {
-				return other.Name, nil
-			}
-		}
-	}
-
-	return "", nil
 }
 
 // holdsNode reports whether other holds a node: it is Running, or it is the claimed request and has not ended.
@@ -143,9 +136,10 @@ func (r *Reconciler) fetchDeletedNodes(ctx context.Context, g *v1alpha1.TestGrou
 	var deletedNodes []string
 
 	for _, nodeName := range g.Nodes {
-		exists, err := r.nodeExists(ctx, nodeName)
+		exists, err := kubeclient.GetCachedOrLive(ctx, r.Client, r.APIReader, client.ObjectKey{Name: nodeName},
+			&corev1.Node{})
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("failed to read node %s: %w", nodeName, err)
 		}
 
 		if !exists {
@@ -154,9 +148,4 @@ func (r *Reconciler) fetchDeletedNodes(ctx context.Context, g *v1alpha1.TestGrou
 	}
 
 	return deletedNodes, nil
-}
-
-// nodeExists reports whether the node exists in the cache, or else in the API server.
-func (r *Reconciler) nodeExists(ctx context.Context, name string) (bool, error) {
-	return kubeclient.GetCachedOrLive(ctx, r.Client, r.APIReader, client.ObjectKey{Name: name}, &corev1.Node{})
 }

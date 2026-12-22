@@ -44,8 +44,6 @@ type Rule[S any] struct {
 	Name string
 	// Priority is the priority of the rule.
 	Priority int32
-	// Order is the place of the rule among the rules of all the policies, which settles equal priorities.
-	Order int32
 	// Match is the match of the rule.
 	Match v1alpha1.Match
 	// Section is the section of the stage in the rule.
@@ -55,9 +53,6 @@ type Rule[S any] struct {
 // Decision is the rule that decides a stage. Its Section is nil when no rule decides.
 type Decision[S any] struct {
 	Rule[S]
-
-	// Failure is the first failure that the rule matches, in the order of the caller.
-	Failure *v1alpha1.IncidentEntry
 }
 
 // entry is a rule of the PipelinePolicies as the package ruleset compiles it.
@@ -67,8 +62,6 @@ type entry struct {
 	name string
 	// policy is the name of the policy.
 	policy string
-	// order is the place of the rule among the rules of all the policies.
-	order int32
 	// rule is the rule in the policy.
 	rule *v1alpha1.PipelineRule
 }
@@ -85,8 +78,6 @@ type Policies struct {
 	items []v1alpha1.PipelinePolicy
 	// evaluator holds the compiled rules in the order of evaluation.
 	evaluator *ruleset.Evaluator[entry]
-	// place is the place of each rule in the order of evaluation.
-	place map[string]int
 }
 
 // Load reads the PipelinePolicies with reader, and compiles the match of each rule, or fails on a rule that does not.
@@ -99,10 +90,7 @@ func Load(ctx context.Context, reader client.Reader) (*Policies, error) {
 
 	ruleset.SortByName(list.Items)
 
-	var (
-		entries []entry
-		order   int32
-	)
+	var entries []entry
 
 	for i := range list.Items {
 		policy := &list.Items[i]
@@ -111,30 +99,23 @@ func Load(ctx context.Context, reader client.Reader) (*Policies, error) {
 			entries = append(entries, entry{
 				name:   v1alpha1.RuleSetName(policy.Name, policy.Spec.Rules[j].Name),
 				policy: policy.Name,
-				order:  order,
 				rule:   &policy.Spec.Rules[j],
 			})
-			order++
 		}
 	}
 
 	evaluator, err := ruleset.Compile(entries)
 	if err != nil {
-		return nil, fmt.Errorf("failed to initialize the PipelinePolicies: %w", err)
-	}
-
-	place := map[string]int{}
-	for i, name := range evaluator.Names() {
-		place[name] = i
+		return nil, fmt.Errorf("failed to compile the PipelinePolicies: %w", err)
 	}
 
 	if len(entries) == 0 {
 		klog.FromContext(ctx).Info("No rule in the PipelinePolicies: the stages act on no node")
 	} else {
-		klog.FromContext(ctx).Info("Read the PipelinePolicies", "rules", evaluator.Names())
+		klog.FromContext(ctx).Info("Read the PipelinePolicies", "policies", len(list.Items), "rules", len(entries))
 	}
 
-	return &Policies{items: list.Items, evaluator: evaluator, place: place}, nil
+	return &Policies{items: list.Items, evaluator: evaluator}, nil
 }
 
 // Items returns the PipelinePolicies in the order of their names.
@@ -142,28 +123,20 @@ func (p *Policies) Items() []v1alpha1.PipelinePolicy {
 	return p.items
 }
 
-// Precedes reports whether the rule named a comes before the rule named b, with an unknown rule after every rule.
-func (p *Policies) Precedes(a, b string) bool {
-	placeA, okA := p.place[a]
-	placeB, okB := p.place[b]
-
-	return okA && (!okB || placeA < placeB)
-}
-
-// Decide returns the first rule with the section of stage that matches one of failures on node, or no section.
-func Decide[S any](p *Policies, stage Stage[S], failures []*v1alpha1.IncidentEntry,
+// Decide returns the first rule with the section of stage that matches failure on node, or no section.
+func Decide[S any](p *Policies, stage Stage[S], failure *v1alpha1.IncidentEntry,
 	node *corev1.Node) (Decision[S], error) {
-	inputs := make([]ruleset.Input, len(failures))
-	for i, failure := range failures {
-		inputs[i] = ruleset.Input{Entry: failure, Node: node}
+	winner, matched, err := p.evaluator.First(ruleset.Input{Entry: failure, Node: node},
+		func(e entry) bool { return stage(e.rule) != nil })
+	if err != nil {
+		err = fmt.Errorf("failed to evaluate the rules: %w", err)
 	}
 
-	winner, index, matched, err := p.evaluator.First(inputs, func(e entry) bool { return stage(e.rule) != nil })
 	if !matched {
 		return Decision[S]{}, err
 	}
 
-	return Decision[S]{Rule: ruleOf(winner, stage), Failure: failures[index]}, err
+	return Decision[S]{Rule: ruleOf(winner, stage)}, err
 }
 
 // Rules returns the rules that have the section of stage, in the order of evaluation.
@@ -181,24 +154,30 @@ func Rules[S any](p *Policies, stage Stage[S]) []Rule[S] {
 
 // ruleOf returns the rule of e with the section of stage.
 func ruleOf[S any](e entry, stage Stage[S]) Rule[S] {
-	return Rule[S]{Name: e.name, Priority: e.rule.Priority, Order: e.order, Match: e.rule.Match, Section: stage(e.rule)}
+	return Rule[S]{Name: e.name, Priority: e.rule.Priority, Match: e.rule.Match, Section: stage(e.rule)}
 }
 
 // MatchingPolicies returns the names of the policies with a rule of any stage that can select failure on any Node.
 func MatchingPolicies(p *Policies, failure *v1alpha1.IncidentEntry) ([]string, error) {
 	matched, _, err := p.evaluator.Matching(ruleset.Input{Entry: failure, AnyNode: true}, nil)
+	if err != nil {
+		return policyNames(matched), fmt.Errorf("failed to match the rules: %w", err)
+	}
 
-	return policyNames(matched), err
+	return policyNames(matched), nil
 }
 
 // AggregatePolicies returns the names of the policies with a rule that can need more than one incident of incidentType.
 func AggregatePolicies(p *Policies, incidentType v1alpha1.IncidentType) ([]string, error) {
 	input := ruleset.Input{Entry: &v1alpha1.IncidentEntry{Type: incidentType}, AnyNode: true, TypeOnly: true}
-	aggregate := func(e entry) bool { return p.evaluator.Reading(e.name) == celrule.ReadsAggregate }
+	aggregate := func(_ entry, reading celrule.Reading) bool { return reading == celrule.ReadsAggregate }
 
 	matched, _, err := p.evaluator.Matching(input, aggregate)
+	if err != nil {
+		return policyNames(matched), fmt.Errorf("failed to match the rules: %w", err)
+	}
 
-	return policyNames(matched), err
+	return policyNames(matched), nil
 }
 
 // policyNames returns the names of the policies of the rules, once each, in the order of the names.

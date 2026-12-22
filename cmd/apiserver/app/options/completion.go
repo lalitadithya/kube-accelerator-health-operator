@@ -1,7 +1,7 @@
 package options
 
 import (
-	"context"
+	"fmt"
 
 	tracingapi "k8s.io/component-base/tracing/api/v1"
 
@@ -23,18 +23,14 @@ type CompletedOptions struct {
 }
 
 // Complete completes the generic options, and reads the file of --tracing-config-file.
-func (s *ServerRunOptions) Complete(_ context.Context) (CompletedOptions, error) {
-	if s == nil {
-		return CompletedOptions{completedOptions: &completedOptions{}}, nil
-	}
-
+func (s *ServerRunOptions) Complete() (CompletedOptions, error) {
 	if err := s.GenericServerRunOptions.Complete(); err != nil {
-		return CompletedOptions{}, err
+		return CompletedOptions{}, fmt.Errorf("failed to complete the generic server run options: %w", err)
 	}
 
 	tracingConfig, err := tracing.ReadConfiguration(s.TracingConfigFile)
 	if err != nil {
-		return CompletedOptions{}, err
+		return CompletedOptions{}, fmt.Errorf("failed to load --tracing-config-file: %w", err)
 	}
 
 	return CompletedOptions{

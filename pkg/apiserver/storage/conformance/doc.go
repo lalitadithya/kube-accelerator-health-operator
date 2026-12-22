@@ -6,13 +6,13 @@
 // Each spec runs one upstream test against a new Store over a new driver, as a subtest of the suite. A skip fails the
 // spec, unless the entry gives the reason, because t.Run reports a skipped test as passed.
 //
-// With the option Cacher, the specs run only the upstream tests, through the watch cache, which serves the watches
-// that the store cannot serve. These specs turn on the consistency checker of each cache, as the apiserver does, and a
-// mismatch panics.
+// With the option Cacher, the specs run only the upstream tests, through the watch cache with the feature checker of
+// the apiserver. The watch cache serves the watches that the store cannot serve. These specs turn on the consistency
+// checker of each cache, as the apiserver does, and a mismatch panics.
 //
-// The specs also run traps, which come from the bugs of kine, k8s-dqlite and the stores of NVSentinel. They check the
-// pages of a list after writes, the ends of a key range, an aborted write, and an object that does not decode.
+// The specs also run traps, which come from the bugs of kine, k8s-dqlite and the stores of NVSentinel. They check a
+// list with writes between its internal pages, and an object that does not decode.
 //
-// UseStoreFeatures and CheckCaches change global values of k8s.io/apiserver: call them and their restore functions
+// mvcc.UseStoreFeatures and CheckCaches change global values of k8s.io/apiserver: call them and their restore functions
 // only when no cache and no request runs.
 package conformance

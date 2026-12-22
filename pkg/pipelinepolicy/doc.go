@@ -1,7 +1,7 @@
 // Package pipelinepolicy reads the PipelinePolicies, and gives each stage of the pipeline the rule that decides it.
 //
-// A controller calls Load once, when it starts, so a change of a policy takes effect at the next start. Load compiles
-// the rules of all the stages, so a bad rule stops each controller.
+// Each process calls Load once, when it starts, and gives the result to its users. Thus a change of a policy takes
+// effect at the next start. Load compiles the rules of all the stages, so a bad rule stops the process.
 //
 // The rules of all the policies have one order: the highest priority first, then the policy name, then the place of
 // the rule in its policy. For each stage, the first rule that has the section of the stage and that matches one of

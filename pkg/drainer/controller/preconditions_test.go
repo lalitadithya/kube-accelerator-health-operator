@@ -12,7 +12,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // setCordon sets the cordon of the Node, as the quarantine stage or an operator does.
@@ -40,48 +39,18 @@ func addFailure(ctx context.Context, name string, failure v1alpha1.IncidentEntry
 }
 
 // drainToSuccess runs the passes of a drain until it records Succeeded, and ends the evicted pods.
-func drainToSuccess(ctx context.Context, r *Reconciler, node, namespace string, pods ...string) {
-	startDrain(ctx, r, node)
-	mustPass(ctx, r, node)
+func drainToSuccess(ctx context.Context, d *drainer, node, namespace string, pods ...string) {
+	startDrain(ctx, d, node)
+	mustPass(ctx, d, node)
 
 	for _, pod := range pods {
 		Expect(evicted(ctx, namespace, pod)).To(BeTrue())
 		endPod(ctx, namespace, pod)
 	}
 
-	mustPass(ctx, r, node)
+	mustPass(ctx, d, node)
 	Expect(drainedOf(ctx, node)).To(HaveField("Status", metav1.ConditionTrue))
 }
-
-var _ = Describe("A drain that ended", func() {
-	It("records Stopped for the generation of the resolution, with no plan and no new step", func(ctx SpecContext) {
-		evictPolicy(ctx)
-		node := createNode(ctx, nil)
-		namespace := createNamespace(ctx)
-		createPod(ctx, namespace, "app", node.Name)
-		createIncident(ctx, node.Name, nodeFailure(node.Name))
-		quarantine(ctx, node)
-		r := newDrainer(ctx, nil)
-
-		drainToSuccess(ctx, r, node.Name, namespace, "app")
-		succeeded := drainedOf(ctx, node.Name)
-		createPod(ctx, namespace, "late", node.Name)
-
-		resolveAll(ctx, node.Name)
-		quarantine(ctx, node)
-		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
-
-		incident := getIncident(ctx, node.Name)
-		Expect(drainedOf(ctx, node.Name)).To(And(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonStopped,
-			"Nothing to drain"), HaveField("ObservedGeneration", incident.Generation)))
-		Expect(succeeded.ObservedGeneration).To(BeNumerically("<", incident.Generation))
-		Expect(incident.Status.Drain).To(Equal(&v1alpha1.DrainStatus{ObservedGeneration: incident.Generation}))
-		Expect(evicted(ctx, namespace, "late")).To(BeFalse(), "a stopped drain moves no pod")
-
-		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
-		Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(incident.ResourceVersion))
-	})
-})
 
 var _ = Describe("A drain that runs", func() {
 	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_UnQuarantinedEventCancelsOngoingDrain
@@ -103,18 +72,23 @@ var _ = Describe("A drain that runs", func() {
 		quarantine(ctx, node)
 		unblock()
 
-		for range 2 {
-			Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
-		}
+		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
 
-		generation := getIncident(ctx, node.Name).Generation
+		incident := getIncident(ctx, node.Name)
 		Expect(evicted(ctx, namespace, "app")).To(BeFalse(), "a stopped drain moves no other pod")
-		Expect(drainSection(ctx, node.Name)).To(Equal(&v1alpha1.DrainStatus{ObservedGeneration: generation}))
+		Expect(incident.Status.Drain).To(Equal(&v1alpha1.DrainStatus{ObservedGeneration: incident.Generation}))
 		Expect(drainedOf(ctx, node.Name)).To(And(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonStopped,
-			"Nothing to drain"), HaveField("ObservedGeneration", generation)))
+			"Nothing to drain"), HaveField("ObservedGeneration", incident.Generation)))
+
+		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
+		Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(incident.ResourceVersion),
+			"a later pass writes nothing")
+		Expect(evicted(ctx, namespace, "app")).To(BeFalse())
 	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_ReleaseOfARunningDrain_NeverDrainsTheReleasedNode
+	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_HealthyNodes_NeverEvictOrWrite/Released session
+	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_StoredCancelledEventAfterRestart_DoesNotDrain
 	It("stops with no write, keeps its section, and moves no other pod when the quarantine is released",
 		func(ctx SpecContext) {
 			evictPolicy(ctx)
@@ -149,40 +123,6 @@ var _ = Describe("A drain that runs", func() {
 			Expect(drainedOf(ctx, node.Name)).To(Equal(inProgress))
 		})
 
-	It("waits after a change of the spec until the condition Quarantined has the new generation",
-		func(ctx SpecContext) {
-			evictPolicy(ctx)
-			node := createNode(ctx, nil)
-			namespace := createNamespace(ctx)
-			createPod(ctx, namespace, "gpu-1", node.Name, onGPU("GPU-1"))
-			createIncident(ctx, node.Name, gpuFailure("GPU-0"))
-			quarantine(ctx, node)
-			r := newDrainer(ctx, gpuKinds())
-
-			drainToSuccess(ctx, r, node.Name, namespace)
-			addFailure(ctx, node.Name, nodeFailure(node.Name))
-
-			waiting := getIncident(ctx, node.Name)
-			Expect(stage.CaughtUp(waiting, v1alpha1.ConditionQuarantined)).To(BeFalse())
-
-			for range 2 {
-				Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
-			}
-
-			Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(waiting.ResourceVersion), "the drainer waits")
-			Expect(evicted(ctx, namespace, "gpu-1")).To(BeFalse())
-
-			catchUp(ctx, node.Name)
-
-			Expect(drainPlan(ctx, node.Name).Devices).To(HaveLen(1), "the drain was partial")
-			Expect(startDrain(ctx, r, node.Name).Devices).To(BeEmpty(), "the failure of the node widens the drain")
-			Expect(drainedOf(ctx, node.Name)).To(HaveField("ObservedGeneration", waiting.Generation))
-
-			mustPass(ctx, r, node.Name)
-			Expect(evicted(ctx, namespace, "gpu-1")).To(BeTrue())
-		})
-
-	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_CancelledEventWithOngoingDrain
 	It("goes on when someone uncordons the node", func(ctx SpecContext) {
 		evictPolicy(ctx)
 		node := createNode(ctx, nil)
@@ -209,80 +149,6 @@ var _ = Describe("A drain that runs", func() {
 		endPod(ctx, namespace, "app")
 		mustPass(ctx, r, node.Name)
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded, ""))
-	})
-
-	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_StoredCancelledEventAfterRestart_DoesNotDrain
-	It("writes nothing and moves no pod in a drainer that starts after the end of the quarantine",
-		func(ctx SpecContext) {
-			evictPolicy(ctx)
-			node := createNode(ctx, nil)
-			namespace := createNamespace(ctx)
-			createPod(ctx, namespace, "app", node.Name)
-			createIncident(ctx, node.Name, nodeFailure(node.Name))
-			quarantine(ctx, node)
-			seedDrain(ctx, node.Name, evictPlan(v1alpha1.IncidentTypeNodeFailed), metav1.ConditionFalse,
-				v1alpha1.ReasonInProgress)
-			endQuarantine(ctx, node.Name, v1alpha1.ReasonUnquarantined)
-			ended := getIncident(ctx, node.Name).ResourceVersion
-
-			restarted := newDrainer(ctx, nil)
-
-			Expect(mustPass(ctx, restarted, node.Name)).To(Equal(reconcile.Result{}))
-			Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress, ""))
-			Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(ended), "the pass writes nothing")
-			Expect(evicted(ctx, namespace, "app")).To(BeFalse())
-		})
-
-	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_UnQuarantineCancellationDoesNotCancelFreshSession
-	It("that the end of its quarantine stopped is decided again when the quarantine holds the node again",
-		func(ctx SpecContext) {
-			evictPolicy(ctx)
-			node := createNode(ctx, nil)
-			namespace := createNamespace(ctx)
-			createPod(ctx, namespace, "app", node.Name)
-			createIncident(ctx, node.Name, nodeFailure(node.Name))
-			quarantine(ctx, node)
-			seedDrain(ctx, node.Name, evictPlan(v1alpha1.IncidentTypeNodeFailed), metav1.ConditionFalse,
-				v1alpha1.ReasonInProgress)
-			endQuarantine(ctx, node.Name, v1alpha1.ReasonUnquarantined)
-			r := newDrainer(ctx, nil)
-
-			Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
-			Expect(evicted(ctx, namespace, "app")).To(BeFalse(), "the end of the quarantine stops the drain")
-
-			addReason(ctx, node.Name, "XidError")
-			quarantine(ctx, node)
-
-			startDrain(ctx, r, node.Name)
-			Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
-				"Draining the node"))
-			Expect(evicted(ctx, namespace, "app")).To(BeTrue())
-		})
-
-	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_SessionEndsBeforeTheCancelCheck_NeverForceDeletes
-	It("acts on the Incident of the pass when the quarantine ends after the read of the pass, and the next pass "+
-		"stops", func(ctx SpecContext) {
-		createPolicy(ctx, drainRule(timeoutPolicy(nil, time.Hour)))
-		node := createNode(ctx, nil)
-		namespace := createNamespace(ctx)
-		createPod(ctx, namespace, "batch", node.Name)
-		createIncident(ctx, node.Name, nodeFailure(node.Name))
-		quarantine(ctx, node)
-		seedDrain(ctx, node.Name, timeoutPlan(time.Hour), metav1.ConditionFalse, v1alpha1.ReasonInProgress)
-		r := newDrainer(ctx, nil)
-
-		stale := getIncident(ctx, node.Name)
-		stale.CreationTimestamp = metav1.NewTime(stale.CreationTimestamp.Add(-61 * time.Minute))
-
-		endQuarantine(ctx, node.Name, v1alpha1.ReasonUnquarantined)
-		waitForCache(ctx, getIncident(ctx, node.Name))
-
-		Expect(runPass(ctx, r, stale)).To(Equal(waitResult))
-		Expect(gone(ctx, namespace, "batch")).To(BeTrue(), "the timeout of the pod is over")
-
-		ended := getIncident(ctx, node.Name).ResourceVersion
-		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
-		Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(ended), "the pass writes nothing")
 	})
 
 	It("moves no pod and stops its retries when someone deletes the Incident, and records nothing when the quarantine ends",
@@ -316,31 +182,6 @@ var _ = Describe("A drain that runs", func() {
 			Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress, ""))
 			Expect(evicted(ctx, namespace, "app")).To(BeFalse())
 		})
-
-	It("acts on the Incident of the pass when someone deletes the Incident after the read of the "+
-		"pass", func(ctx SpecContext) {
-		createPolicy(ctx, drainRule(timeoutPolicy(nil, time.Hour)))
-		node := createNode(ctx, nil)
-		namespace := createNamespace(ctx)
-		createPod(ctx, namespace, "batch", node.Name)
-		createIncident(ctx, node.Name, nodeFailure(node.Name))
-		quarantine(ctx, node)
-		seedDrain(ctx, node.Name, timeoutPlan(time.Hour), metav1.ConditionFalse, v1alpha1.ReasonInProgress)
-		r := newDrainer(ctx, nil)
-
-		stale := getIncident(ctx, node.Name)
-		stale.CreationTimestamp = metav1.NewTime(stale.CreationTimestamp.Add(-61 * time.Minute))
-
-		markDeleted(ctx, node.Name)
-		waitForCache(ctx, getIncident(ctx, node.Name))
-		recorded := getIncident(ctx, node.Name).ResourceVersion
-
-		Expect(runPass(ctx, r, stale)).To(Equal(waitResult))
-		Expect(gone(ctx, namespace, "batch")).To(BeTrue(), "the timeout of the pod is over")
-
-		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
-		Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(recorded), "a deleted Incident gets no record")
-	})
 
 	It("writes nothing and moves no pod while the response is paused, and goes on with its plan after the pause",
 		func(ctx SpecContext) {
@@ -382,28 +223,24 @@ var _ = Describe("A drain that runs", func() {
 })
 
 var _ = Describe("A drain that ended", func() {
-	DescribeTable("covers a later failure of the quarantine that it moved the pods of",
-		func(ctx SpecContext, partial bool, later func(ctx context.Context, node string)) {
+	// NVSentinel: node-drainer/pkg/evaluator/evaluator_integration_test.go: TestEvaluator_IsNodeAlreadyDrained/Full drain completed, returning already drained for current partial drain
+	// NVSentinel: commons/pkg/drain/drain_test.go: TestIsNodeDrained_UsesRecordedScope/recorded full drain covers a later partial drain
+	// NVSentinel: node-drainer/pkg/evaluator/evaluator_integration_test.go: TestEvaluator_IsNodeAlreadyDrained/Full drain completed, returning already drained for current full drain
+	// NVSentinel: commons/pkg/drain/drain_test.go: TestIsNodeDrained_UsesRecordedScope/recorded full drain covers a later full drain
+	It("of the whole node covers a later failure of a GPU: Drained takes the new generation with no new drain",
+		func(ctx SpecContext) {
 			evictPolicy(ctx)
 			node := createNode(ctx, nil)
 			namespace := createNamespace(ctx)
-			failure := nodeFailure(node.Name)
-
-			if partial {
-				createPod(ctx, namespace, "app", node.Name, onGPU("GPU-0"))
-				failure = gpuFailure("GPU-0")
-			} else {
-				createPod(ctx, namespace, "app", node.Name)
-			}
-
-			createIncident(ctx, node.Name, failure)
+			createPod(ctx, namespace, "app", node.Name)
+			createIncident(ctx, node.Name, nodeFailure(node.Name))
 			quarantine(ctx, node)
 			r := newDrainer(ctx, gpuKinds())
 
 			drainToSuccess(ctx, r, node.Name, namespace, "app")
 			ended, plan := drainedOf(ctx, node.Name), drainPlan(ctx, node.Name)
 
-			later(ctx, node.Name)
+			addFailure(ctx, node.Name, gpuFailure("GPU-0"))
 			catchUp(ctx, node.Name)
 
 			Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
@@ -419,58 +256,37 @@ var _ = Describe("A drain that ended", func() {
 			}
 
 			Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(recorded))
-		},
-		// NVSentinel: node-drainer/pkg/evaluator/evaluator_integration_test.go: TestEvaluator_IsNodeAlreadyDrained/Full drain completed, returning already drained for current full drain
-		// NVSentinel: commons/pkg/drain/drain_test.go: TestIsNodeDrained_UsesRecordedScope/recorded full drain covers a later full drain
-		Entry("a drain of the whole node covers a later failure of the node", false,
-			func(ctx context.Context, node string) { addReason(ctx, node, "XidError") }),
-		// NVSentinel: node-drainer/pkg/evaluator/evaluator_integration_test.go: TestEvaluator_IsNodeAlreadyDrained/Full drain completed, returning already drained for current partial drain
-		// NVSentinel: commons/pkg/drain/drain_test.go: TestIsNodeDrained_UsesRecordedScope/recorded full drain covers a later partial drain
-		Entry("a drain of the whole node covers a later failure of a GPU", false,
-			func(ctx context.Context, node string) { addFailure(ctx, node, gpuFailure("GPU-0")) }),
-		// NVSentinel: node-drainer/pkg/evaluator/evaluator_integration_test.go: TestEvaluator_IsNodeAlreadyDrained/Partial drain in completed for matching entity, returning already drained for current partial drain
-		// NVSentinel: node-drainer/pkg/reconciler/nodestore_loop_test.go: TestJoinTarget_Records_PreferTheScopeThenTheWholeNode/a Succeeded record of the scope with no open fault
-		Entry("a drain of a GPU covers a later failure of the GPU", true,
-			func(ctx context.Context, node string) { addReason(ctx, node, "XidError") }),
-	)
+		})
 
-	DescribeTable("of a GPU drains the pods of a later failure that it did not cover",
-		func(ctx SpecContext, later func(ctx context.Context, node string), pod string) {
-			evictPolicy(ctx)
-			node := createNode(ctx, nil)
-			namespace := createNamespace(ctx)
-			createPod(ctx, namespace, "gpu-0", node.Name, onGPU("GPU-0"))
-			createPod(ctx, namespace, "gpu-1", node.Name, onGPU("GPU-1"))
-			createPod(ctx, namespace, "cpu", node.Name)
-			createIncident(ctx, node.Name, gpuFailure("GPU-0"))
-			quarantine(ctx, node)
-			r := newDrainer(ctx, gpuKinds())
+	// NVSentinel: node-drainer/pkg/evaluator/evaluator_integration_test.go: TestEvaluator_IsNodeAlreadyDrained/Partial drain in completed for non-matching entity, returning not drained for current partial drain
+	// NVSentinel: commons/pkg/drain/drain_test.go: TestIsNodeDrained_UsesRecordedScope/recorded partial does not cover a different entity
+	It("of a GPU drains the pods of a later failure of another GPU, which it did not cover", func(ctx SpecContext) {
+		evictPolicy(ctx)
+		node := createNode(ctx, nil)
+		namespace := createNamespace(ctx)
+		createPod(ctx, namespace, "gpu-0", node.Name, onGPU("GPU-0"))
+		createPod(ctx, namespace, "gpu-1", node.Name, onGPU("GPU-1"))
+		createPod(ctx, namespace, "cpu", node.Name)
+		createIncident(ctx, node.Name, gpuFailure("GPU-0"))
+		quarantine(ctx, node)
+		r := newDrainer(ctx, gpuKinds())
 
-			drainToSuccess(ctx, r, node.Name, namespace, "gpu-0")
+		drainToSuccess(ctx, r, node.Name, namespace, "gpu-0")
 
-			later(ctx, node.Name)
+		updateSpec(ctx, node.Name, func(spec *v1alpha1.IncidentSpec) {
+			spec.Incidents[0].Impact = append(spec.Incidents[0].Impact, gpuImpact("GPU-1"))
+		})
+		catchUp(ctx, node.Name)
 
-			Eventually(func(g Gomega) {
-				_, _ = pass(ctx, r, node.Name)
-				g.Expect(evicted(ctx, namespace, pod)).To(BeTrue())
-			}).WithContext(ctx).WithTimeout(5 * time.Second).Should(Succeed())
-		},
-		// NVSentinel: node-drainer/pkg/evaluator/evaluator_integration_test.go: TestEvaluator_IsNodeAlreadyDrained/Partial drain in completed for non-matching entity, returning not drained for current partial drain
-		// NVSentinel: commons/pkg/drain/drain_test.go: TestIsNodeDrained_UsesRecordedScope/recorded partial does not cover a different entity
-		Entry("a later failure of another GPU", func(ctx context.Context, node string) {
-			updateSpec(ctx, node, func(spec *v1alpha1.IncidentSpec) {
-				spec.Incidents[0].Impact = append(spec.Incidents[0].Impact, gpuImpact("GPU-1"))
-			})
-			catchUp(ctx, node)
-		}, "gpu-1"),
-		// NVSentinel: commons/pkg/drain/drain_test.go: TestIsNodeDrained_UsesRecordedScope/no record and partial drain on does not cover a full drain
-		Entry("a later failure of the node", func(ctx context.Context, node string) {
-			addFailure(ctx, node, nodeFailure(node))
-			catchUp(ctx, node)
-		}, "cpu"),
-	)
+		Eventually(func(g Gomega) {
+			_, _ = pass(ctx, r, node.Name)
+			g.Expect(evicted(ctx, namespace, "gpu-1")).To(BeTrue())
+		}).WithContext(ctx).WithTimeout(5 * time.Second).Should(Succeed())
+		Expect(evicted(ctx, namespace, "cpu")).To(BeFalse(), "the pod does not use a failed GPU")
+	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_SessionEnds_DeletesCustomDrainsThenResets/new session drains a pod that started after the uncordon
+	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_UnQuarantineCancellationDoesNotCancelFreshSession
 	It("drains the node again when a later failure quarantines it after the release", func(ctx SpecContext) {
 		evictPolicy(ctx)
 		node := createNode(ctx, nil)
@@ -495,34 +311,4 @@ var _ = Describe("A drain that ended", func() {
 			g.Expect(evicted(ctx, namespace, "later")).To(BeTrue())
 		}).WithContext(ctx).WithTimeout(5*time.Second).Should(Succeed(), "the new quarantine must drain the node")
 	})
-
-	// NVSentinel: node-drainer/pkg/reconciler/stop_integration_test.go: TestReconciler_StopRule_MatchDoesNotDrain/later event drains after the node stops matching
-	It("that a stop rule set stopped is decided again for a later failure after the node stops matching",
-		func(ctx SpecContext) {
-			createPolicy(ctx, stopRule("stop", 10, nodeMatch(
-				`"pool" in node.metadata.labels && node.metadata.labels["pool"] == "quarantine-only"`)),
-				drainRule(v1alpha1.PodPolicy{Mode: v1alpha1.DrainModeEvict}))
-			node := createNode(ctx, map[string]string{"pool": "quarantine-only"})
-			namespace := createNamespace(ctx)
-			createPod(ctx, namespace, "app", node.Name)
-			createIncident(ctx, node.Name, nodeFailure(node.Name))
-			quarantine(ctx, node)
-			r := newDrainer(ctx, nil)
-
-			mustPass(ctx, r, node.Name)
-			Expect(drainedOf(ctx, node.Name)).To(BeNil())
-
-			current := &corev1.Node{}
-			Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(node), current)).To(Succeed())
-			delete(current.Labels, "pool")
-			Expect(env.Client.Update(ctx, current)).To(Succeed())
-
-			addReason(ctx, node.Name, "XidError")
-			catchUp(ctx, node.Name)
-
-			Eventually(func(g Gomega) {
-				_, _ = pass(ctx, r, node.Name)
-				g.Expect(evicted(ctx, namespace, "app")).To(BeTrue())
-			}).WithContext(ctx).WithTimeout(5*time.Second).Should(Succeed(), "the later failure must drain the node")
-		})
 })

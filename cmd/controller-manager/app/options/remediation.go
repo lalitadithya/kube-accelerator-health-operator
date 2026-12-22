@@ -38,14 +38,6 @@ func (o *RemediationControllerOptions) AddFlags(fs *pflag.FlagSet) {
 			"The actions that are not in the list come after it, in alphabetical order.")
 }
 
-// ApplyTo fills cfg with the options.
-// Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions.ApplyTo
-func (o *RemediationControllerOptions) ApplyTo(cfg *config.RemediationControllerConfiguration) error {
-	*cfg = *o.RemediationControllerConfiguration
-
-	return nil
-}
-
 // Validate checks the options and returns each error that it finds.
 // Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions.Validate
 func (o *RemediationControllerOptions) Validate() []error {

@@ -12,8 +12,6 @@ import (
 	componentbaseoptions "k8s.io/component-base/config/options"
 	"k8s.io/component-base/featuregate"
 	logsapi "k8s.io/component-base/logs/api/v1"
-
-	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/config"
 )
 
 // The names of the controllers, which --controllers takes.
@@ -171,26 +169,6 @@ func (o *Options) Flags() (fss cliflag.NamedFlagSets) {
 	o.Incident.AddFlags(fss.FlagSet("incident controller"))
 
 	return fss
-}
-
-// ApplyTo fills cfg with the options of each controller.
-// Kubernetes: cmd/kube-controller-manager/app/options/options.go: KubeControllerManagerOptions.ApplyTo
-func (o *Options) ApplyTo(cfg *config.ControllerManagerConfiguration) error {
-	for _, err := range []error{
-		o.Quarantine.ApplyTo(&cfg.Quarantine),
-		o.Drainer.ApplyTo(&cfg.Drainer),
-		o.Remediation.ApplyTo(&cfg.Remediation),
-		o.Lifecycle.ApplyTo(&cfg.Lifecycle),
-		o.TTL.ApplyTo(&cfg.TTL),
-		o.NodeConditions.ApplyTo(&cfg.NodeConditions),
-		o.Incident.ApplyTo(&cfg.Incident),
-	} {
-		if err != nil {
-			return err
-		}
-	}
-
-	return nil
 }
 
 // IsControllerEnabled reports whether --controllers turns on the controller name.

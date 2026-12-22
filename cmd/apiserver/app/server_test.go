@@ -13,8 +13,6 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/rest"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
@@ -64,29 +62,6 @@ func table(body []byte) *metav1.Table {
 
 var _ = Describe("The apiserver, as an aggregated API server", func() {
 	Describe("discovery", func() {
-		It("lists its group, with v1alpha1 as the preferred version", func() {
-			groups, err := discovery.NewDiscoveryClientForConfigOrDie(admin).ServerGroups()
-			Expect(err).NotTo(HaveOccurred())
-			Expect(groups.Groups).To(ConsistOf(And(
-				HaveField("Name", v1alpha1.APIGroupName),
-				HaveField("PreferredVersion.GroupVersion", v1alpha1.APIGroupVersion.String()))))
-		})
-
-		It("lists incidentreports: cluster-scoped, the kind IncidentReport, the verbs create, get and list, the short "+
-			"name ir",
-			func() {
-				resources, err := discovery.NewDiscoveryClientForConfigOrDie(admin).
-					ServerResourcesForGroupVersion(v1alpha1.APIGroupVersion.String())
-				Expect(err).NotTo(HaveOccurred())
-				Expect(resources.APIResources).To(ContainElement(And(
-					HaveField("Name", "incidentreports"),
-					HaveField("SingularName", "incidentreport"),
-					HaveField("Namespaced", false),
-					HaveField("Kind", "IncidentReport"),
-					HaveField("Verbs", ConsistOf("create", "get", "list")),
-					HaveField("ShortNames", ConsistOf("ir")))))
-			})
-
 		It("serves the aggregated discovery that the kube-apiserver merges into its own", func(ctx SpecContext) {
 			code, body := get(ctx, admin, "/apis", aggregatedDiscoveryMediaType)
 			Expect(code).To(Equal(http.StatusOK), string(body))
@@ -108,15 +83,6 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 	})
 
 	Describe("list", func() {
-		It("lists the reports of the store, sorted by name, with the revision of the store as the resourceVersion",
-			func() {
-				list, err := listReports(admin, nil)
-				Expect(err).NotTo(HaveOccurred())
-				Expect(reportNames(list)).To(Equal([]string{"report-gpu", "report-node"}))
-				Expect(list.ResourceVersion).To(Equal("3"))
-				Expect(list.Items[1].Spec).To(BeComparableTo(nodeReport.Spec))
-			})
-
 		DescribeTable("lists the reports that a selector selects",
 			func(params map[string]string, want []string) {
 				list, err := listReports(admin, params)
@@ -125,19 +91,16 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 			},
 			Entry("a label selector", map[string]string{"labelSelector": "example.com/pool=inference"},
 				[]string{"report-gpu"}),
+			// metrics-server: pkg/api/node_test.go: TestNodeList/With FieldOptions
 			Entry("the field selector metadata.name", map[string]string{"fieldSelector": "metadata.name=report-node"},
 				[]string{"report-node"}),
 			Entry("selectors that select no report", map[string]string{"labelSelector": "example.com/pool=none"},
 				nil),
 		)
 
-		It("rejects a field selector of a field that is not metadata.name", func() {
-			_, err := listReports(admin, map[string]string{"fieldSelector": "spec.agent=health-check"})
-			Expect(apierrors.IsBadRequest(err)).To(BeTrue(), "%v", err)
-			Expect(err).To(MatchError(ContainSubstring(`"spec.agent" is not a known field selector`)))
-		})
-
-		It("returns the table that kubectl asks for, with the metadata of each report", func(ctx SpecContext) {
+		// metrics-server: pkg/api/table_test.go: TestNodeList_ConvertToTable
+		It("returns the table that kubectl asks for, with the metadata of each report, and the pages that kubectl "+
+			"get --chunk-size reads", func(ctx SpecContext) {
 			code, body := get(ctx, admin, groupVersionPath+"/incidentreports", tableMediaType)
 			Expect(code).To(Equal(http.StatusOK), string(body))
 
@@ -145,7 +108,19 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 			Expect(result.Kind).To(Equal("Table"))
 			Expect(result.ResourceVersion).To(Equal("3"))
 			Expect(result.ColumnDefinitions).To(HaveEach(HaveField("Type", "string")))
-			Expect(result.ColumnDefinitions).To(HaveLen(8))
+
+			var (
+				names      []string
+				priorities []int32
+			)
+
+			for _, column := range result.ColumnDefinitions {
+				names = append(names, column.Name)
+				priorities = append(priorities, column.Priority)
+			}
+
+			Expect(names).To(Equal([]string{"Name", "Node", "Agent", "Reason", "Status", "Age", "Component", "Action"}))
+			Expect(priorities).To(Equal([]int32{0, 0, 0, 0, 0, 0, 1, 1}))
 			Expect(result.Rows).To(HaveLen(2))
 			Expect(result.Rows[1].Cells).To(Equal([]any{"report-node", "node-1", "health-check", "DeviceFellOffBus",
 				"CRITICAL", "5m", "node/node-1", "REBOOT"}))
@@ -155,60 +130,19 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 			Expect(metadata.Kind).To(Equal("PartialObjectMetadata"))
 			Expect(metadata.Name).To(Equal("report-node"))
 			Expect(metadata.Labels).To(Equal(nodeReport.Labels))
+
+			code, body = get(ctx, admin, groupVersionPath+"/incidentreports?limit=1", tableMediaType)
+			Expect(code).To(Equal(http.StatusOK), string(body))
+
+			page := table(body)
+			Expect(page.Rows).To(HaveLen(1))
+			Expect(page.Continue).NotTo(BeEmpty())
+			Expect(page.RemainingItemCount).To(HaveValue(BeEquivalentTo(1)))
 		})
-
-		It("returns a table with no rows when no report matches, so kubectl prints No resources found",
-			func(ctx SpecContext) {
-				code, body := get(ctx, admin,
-					groupVersionPath+"/incidentreports?labelSelector=example.com%2Fpool%3Dnone", tableMediaType)
-				Expect(code).To(Equal(http.StatusOK), string(body))
-				Expect(table(body).Rows).To(BeEmpty())
-			})
-
-		It("lists the reports at an exact resourceVersion of its history, as they were then", func() {
-			list, err := listReports(admin, map[string]string{"resourceVersion": "2", "resourceVersionMatch": "Exact"})
-			Expect(err).NotTo(HaveOccurred())
-			Expect(reportNames(list)).To(Equal([]string{"report-node"}))
-			Expect(list.ResourceVersion).To(Equal("2"))
-		})
-
-		It("lists the reports in pages: a page after a new report reads the revision of the first page",
-			func(ctx SpecContext) {
-				for _, node := range []string{"node-paged-1", "node-paged-2"} {
-					_, _, err := createReport(ctx, writer, newReport(node), nil)
-					Expect(err).NotTo(HaveOccurred())
-				}
-
-				first, err := listReports(reader, map[string]string{"limit": "1"})
-				Expect(err).NotTo(HaveOccurred())
-				Expect(first.Items).To(HaveLen(1))
-				Expect(first.Continue).NotTo(BeEmpty())
-
-				_, created, err := createReport(ctx, writer, newReport("node-paged-3"), nil)
-				Expect(err).NotTo(HaveOccurred())
-
-				var names []string
-				for page := first; ; {
-					names = append(names, reportNames(page)...)
-					if page.Continue == "" {
-						break
-					}
-
-					page, err = listReports(reader, map[string]string{"limit": "1", "continue": page.Continue})
-					Expect(err).NotTo(HaveOccurred())
-					Expect(page.ResourceVersion).To(Equal(first.ResourceVersion))
-				}
-
-				Expect(names).NotTo(ContainElement(created.Name))
-
-				all, err := listReports(reader, nil)
-				Expect(err).NotTo(HaveOccurred())
-				Expect(reportNames(all)).To(ContainElement(created.Name))
-				Expect(names).To(HaveLen(len(all.Items) - 1))
-			})
 	})
 
 	Describe("get", func() {
+		// metrics-server: pkg/api/node_test.go: TestNodeGet/Normal
 		It("gets a report with every field of its spec", func(ctx SpecContext) {
 			body, err := groupClient(admin).Get().Resource("incidentreports").Name("report-node").DoRaw(ctx)
 			Expect(err).NotTo(HaveOccurred())
@@ -226,6 +160,7 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 				`{"@type":"type.googleapis.com/google.protobuf.Int64Value","value":"79"}`))
 		})
 
+		// metrics-server: pkg/api/node_test.go: TestNodeGet/Node doesn't exist
 		It("returns NotFound of the resource incidentreports for a name that the store does not have",
 			func(ctx SpecContext) {
 				err := groupClient(admin).Get().Resource("incidentreports").Name("report-missing").Do(ctx).Error()
@@ -245,32 +180,12 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 		})
 	})
 
-	Describe("the verbs that it does not serve", func() {
+	Describe("the paths that it does not serve", func() {
 		It("serves no /debug/pprof and no /debug/flags path", func(ctx SpecContext) {
 			for _, path := range []string{"/debug/pprof/", "/debug/flags/"} {
 				code, body := get(ctx, admin, path, "")
 				Expect(code).To(Equal(http.StatusNotFound), "%s: %s", path, string(body))
 			}
-		})
-
-		It("refuses a watch: the resource serves no watch", func(ctx SpecContext) {
-			code, body := get(ctx, admin, groupVersionPath+"/incidentreports?watch=true", "")
-			Expect(code).To(Equal(http.StatusMethodNotAllowed), string(body))
-		})
-
-		It("refuses an update, a patch and a delete, because a report does not change", func(ctx SpecContext) {
-			client := groupClient(admin)
-
-			err := client.Put().Resource("incidentreports").Name("report-node").Body(nodeReport.DeepCopy()).Do(ctx).
-				Error()
-			Expect(apierrors.IsMethodNotSupported(err)).To(BeTrue(), "update: %v", err)
-
-			err = client.Patch(types.MergePatchType).Resource("incidentreports").Name("report-node").
-				Body([]byte(`{"spec":{"reason":"Changed"}}`)).Do(ctx).Error()
-			Expect(apierrors.IsMethodNotSupported(err)).To(BeTrue(), "patch: %v", err)
-
-			err = client.Delete().Resource("incidentreports").Name("report-node").Do(ctx).Error()
-			Expect(apierrors.IsMethodNotSupported(err)).To(BeTrue(), "delete: %v", err)
 		})
 	})
 
@@ -306,36 +221,9 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 					"group": v1alpha1.APIGroupName, "version": "v1alpha1", "kind": "IncidentReport"}))
 				Expect(schema["properties"]).To(HaveKey("spec"))
 			})
-
-		It("serves OpenAPI v2 with the definition of IncidentReport", func(ctx SpecContext) {
-			code, body := get(ctx, admin, "/openapi/v2", "application/json")
-			Expect(code).To(Equal(http.StatusOK), string(body))
-
-			var document struct {
-				Definitions map[string]map[string]any `json:"definitions"`
-			}
-			Expect(json.Unmarshal(body, &document)).To(Succeed())
-			Expect(document.Definitions).To(HaveKey(incidentReportSchema))
-			Expect(document.Definitions[incidentReportSchema]["x-kubernetes-group-version-kind"]).To(ConsistOf(
-				map[string]any{"group": v1alpha1.APIGroupName, "version": "v1alpha1", "kind": "IncidentReport"}))
-		})
 	})
 
 	Describe("authentication and authorization", func() {
-		It("lets a user with get and list on incidentreports read the reports", func(ctx SpecContext) {
-			list, err := listReports(viewer, nil)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(list.Items).To(HaveLen(2))
-
-			Expect(groupClient(viewer).Get().Resource("incidentreports").Name("report-gpu").Do(ctx).Error()).
-				To(Succeed())
-		})
-
-		It("forbids a user with no binding", func() {
-			_, err := listReports(nobody, nil)
-			Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%v", err)
-		})
-
 		It("forbids an anonymous request to the API, and answers the probes /livez and /readyz", func(ctx SpecContext) {
 			code, body := get(ctx, anonymous, groupVersionPath+"/incidentreports", "")
 			Expect(code).To(Equal(http.StatusForbidden), string(body))

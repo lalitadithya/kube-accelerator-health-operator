@@ -16,33 +16,10 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/utils/ptr"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 )
-
-// createTestGroupObject creates the test resource of an attempt of group, which the request controls.
-// NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.createTestGroupObject
-func (r *Reconciler) createTestGroupObject(ctx context.Context, vr *v1alpha1.ValidationRequest,
-	group *v1alpha1.TestGroupStatus, testCfg *test, objectName string) error {
-	u, err := r.renderTestGroupObject(vr, group, testCfg, objectName)
-	if err != nil {
-		return err
-	}
-
-	if err := ctrl.SetControllerReference(vr, u, r.Scheme, controllerutil.WithBlockOwnerDeletion(false)); err != nil {
-		return fmt.Errorf("set owner reference: %w", err)
-	}
-
-	if _, err := kubeclient.ApplyControlled(ctx, r.Client, r.APIReader, vr, u, Name); err != nil {
-		return err
-	}
-
-	return nil
-}
 
 // deleteTestGroupObject deletes the test resource of a finished attempt, in the foreground.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.deleteTestGroupObject
@@ -54,7 +31,7 @@ func (r *Reconciler) deleteTestGroupObject(ctx context.Context, testCfg *test, o
 
 	deleteOpt := client.PropagationPolicy(metav1.DeletePropagationForeground)
 	if err := r.Delete(ctx, u, deleteOpt); client.IgnoreNotFound(err) != nil {
-		return fmt.Errorf("delete %s %q: %w", testCfg.gvk.Kind, objectName, err)
+		return fmt.Errorf("failed to delete %s %s: %w", testCfg.gvk.Kind, objectName, err)
 	}
 
 	return nil
@@ -72,7 +49,7 @@ func (r *Reconciler) checkTestGroupObjectDeleted(ctx context.Context, testCfg *t
 			return true, nil
 		}
 
-		return false, fmt.Errorf("checking %s %q is deleted: %w", testCfg.gvk.Kind, objectName, err)
+		return false, fmt.Errorf("failed to read %s %s from the cache: %w", testCfg.gvk.Kind, objectName, err)
 	}
 
 	return false, nil
@@ -93,7 +70,7 @@ func (r *Reconciler) checkTestGroupObjectStatus(ctx context.Context, testCfg *te
 			}, nil
 		}
 
-		return false, false, testReport{}, err
+		return false, false, testReport{}, fmt.Errorf("failed to read %s %s: %w", testCfg.gvk.Kind, objectName, err)
 	}
 
 	var done bool
@@ -107,8 +84,13 @@ func (r *Reconciler) checkTestGroupObjectStatus(ctx context.Context, testCfg *te
 		done, report, err = runnerReport(testCfg, u)
 	}
 
-	if err != nil || !done {
-		return false, false, testReport{}, err
+	if err != nil {
+		return false, false, testReport{}, fmt.Errorf("failed to read the report of %s %s: %w", testCfg.gvk.Kind,
+			objectName, err)
+	}
+
+	if !done {
+		return false, false, testReport{}, nil
 	}
 
 	if testCfg.kind != kindRunner {
@@ -124,7 +106,8 @@ func (r *Reconciler) checkTestGroupObjectStatus(ctx context.Context, testCfg *te
 func runnerReport(testCfg *test, u *unstructured.Unstructured) (bool, testReport, error) {
 	conditions, _, err := unstructured.NestedSlice(u.Object, "status", "conditions")
 	if err != nil {
-		return false, testReport{}, fmt.Errorf("read status.conditions of %s %q: %w", testCfg.gvk.Kind, u.GetName(), err)
+		return false, testReport{}, fmt.Errorf("failed to read status.conditions of %s %s: %w", testCfg.gvk.Kind,
+			u.GetName(), err)
 	}
 
 	for _, raw := range conditions {
@@ -149,40 +132,43 @@ func runnerReport(testCfg *test, u *unstructured.Unstructured) (bool, testReport
 	return false, testReport{}, nil
 }
 
-// renderTestGroupObject builds the test resource of an attempt from the template of the test of group.
+// renderTestGroupObject builds the test resource of the next attempt of group from the template of the test of group.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.renderTestGroupObject
 func (r *Reconciler) renderTestGroupObject(vr *v1alpha1.ValidationRequest,
-	group *v1alpha1.TestGroupStatus, testCfg *test, objectName string) (*unstructured.Unstructured, error) {
-	u := testCfg.template.DeepCopy()
+	group *v1alpha1.TestGroupStatus) (*unstructured.Unstructured, error) {
+	testCfg, _ := r.testOf(group)
+
+	var (
+		u   *unstructured.Unstructured
+		err error
+	)
 
 	switch testCfg.kind {
 	case kindJob:
-		if err := renderJob(u, testCfg, group.Nodes[0], vr.Spec.PriorityClassName); err != nil {
-			return nil, err
-		}
+		u, err = renderJob(testCfg, group.Nodes[0], vr.Spec.PriorityClassName)
 	case kindPod:
-		if err := renderPod(u, testCfg, group.Nodes[0], vr.Spec.PriorityClassName); err != nil {
-			return nil, err
-		}
+		u, err = renderPod(testCfg, group.Nodes[0], vr.Spec.PriorityClassName)
 	case kindRunner:
-		if err := unstructured.SetNestedStringSlice(u.Object, group.Nodes, testCfg.nodesPath...); err != nil {
-			return nil, fmt.Errorf("set %s in %s of test %s: %w", testCfg.spec.NodesPath, testCfg.gvk.Kind,
-				testCfg.name, err)
-		}
+		u = testCfg.template.DeepCopy()
+		err = unstructured.SetNestedStringSlice(u.Object, group.Nodes, testCfg.nodesPath...)
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to render the template of test %s: %w", testCfg.name, err)
 	}
 
 	u.SetGroupVersionKind(testCfg.gvk)
-	u.SetName(objectName)
+	u.SetName(attemptObjectName(vr.Name, group.Name, len(group.Attempts)+1))
 	u.SetNamespace(r.Namespace)
 
 	return u, nil
 }
 
-// renderJob changes the Job template u of a test so that the Job runs once on node, with no retry and no TTL.
-func renderJob(u *unstructured.Unstructured, testCfg *test, node, priorityClassName string) error {
+// renderJob returns the Job of the template of a test, which runs once on node, with no retry and no TTL.
+func renderJob(testCfg *test, node, priorityClassName string) (*unstructured.Unstructured, error) {
 	job := &batchv1.Job{}
-	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, job); err != nil {
-		return fmt.Errorf("read the Job of test %s: %w", testCfg.name, err)
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(testCfg.template.Object, job); err != nil {
+		return nil, fmt.Errorf("failed to decode the Job: %w", err)
 	}
 
 	if timeout := testCfg.timeout(); timeout > 0 {
@@ -195,19 +181,17 @@ func renderJob(u *unstructured.Unstructured, testCfg *test, node, priorityClassN
 
 	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(job)
 	if err != nil {
-		return fmt.Errorf("write the Job of test %s: %w", testCfg.name, err)
+		return nil, fmt.Errorf("failed to encode the Job: %w", err)
 	}
 
-	u.Object = object
-
-	return nil
+	return &unstructured.Unstructured{Object: object}, nil
 }
 
-// renderPod changes the Pod template u of a test so that the pod runs once on node.
-func renderPod(u *unstructured.Unstructured, testCfg *test, node, priorityClassName string) error {
+// renderPod returns the Pod of the template of a test, which runs once on node.
+func renderPod(testCfg *test, node, priorityClassName string) (*unstructured.Unstructured, error) {
 	pod := &corev1.Pod{}
-	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, pod); err != nil {
-		return fmt.Errorf("read the Pod of test %s: %w", testCfg.name, err)
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(testCfg.template.Object, pod); err != nil {
+		return nil, fmt.Errorf("failed to decode the Pod: %w", err)
 	}
 
 	if timeout := testCfg.timeout(); timeout > 0 {
@@ -218,12 +202,10 @@ func renderPod(u *unstructured.Unstructured, testCfg *test, node, priorityClassN
 
 	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(pod)
 	if err != nil {
-		return fmt.Errorf("write the Pod of test %s: %w", testCfg.name, err)
+		return nil, fmt.Errorf("failed to encode the Pod: %w", err)
 	}
 
-	u.Object = object
-
-	return nil
+	return &unstructured.Unstructured{Object: object}, nil
 }
 
 // renderPodSpec binds a test pod to node for one run, and sets its tolerations and its priority class.
@@ -262,10 +244,6 @@ func hashTruncate(base string, maxBase int) string {
 	h := fnv.New32a()
 	h.Write([]byte(base))
 	hash := fmt.Sprintf("%08x", h.Sum32())
-
-	if maxBase <= len(hash) {
-		return hash[:maxBase]
-	}
 
 	return fmt.Sprintf("%s-%s", base[:maxBase-len(hash)-1], hash)
 }

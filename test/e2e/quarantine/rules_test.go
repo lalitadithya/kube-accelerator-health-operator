@@ -41,14 +41,14 @@ var _ = Describe("Quarantine rules", Ordered, func() {
 	var node string
 
 	BeforeAll(func(ctx SpecContext) {
-		f.UsePolicies(ctx, []string{framework.Quarantine}, basicMatchPolicy())
+		f.UsePolicies(ctx, basicMatchPolicy())
 	})
 
 	BeforeEach(func(ctx SpecContext) {
 		node = f.SelectNode(ctx, framework.KWOK)
 	})
 
-	// NVSentinel: fault_quarantine_test.go: TestDontCordonIfEventDoesntMatchCELExpression
+	// NVSentinel: tests/fault_quarantine_test.go: TestDontCordonIfEventDoesntMatchCELExpression
 	It("drops a failure that no rule matches: no Incident and no quarantine, and an IncidentReport",
 		func(ctx SpecContext) {
 			unknown := framework.NewIncident(node).WithReason("UnknownCheck").

@@ -34,7 +34,7 @@ spec:
         # A drain waits longer than two hours for its pods.
         - alert: AcceleratorHealthDrainTooLong
           expr: |
-            max by (namespace) (accelerator_health_incident_condition_age_seconds{ {{- $ns }}, condition="Drained", status="False", reason="InProgress"}) > 7200
+            max by (namespace) (time() - accelerator_health_incident_drain_start_time_seconds{ {{- $ns }}}) > 7200
           labels:
             severity: warning
           annotations:
@@ -45,19 +45,19 @@ spec:
         # A failure is open for more than one day, for example after a health check stops.
         - alert: AcceleratorHealthOpenFailureOld
           expr: |
-            max by (namespace, type) (accelerator_health_incident_open_failure_oldest_age_seconds{ {{- $ns }}}) > 86400
+            max by (namespace) (time() - accelerator_health_incident_open_failure_start_time_seconds{ {{- $ns }}}) > 86400
           labels:
             severity: warning
           annotations:
             summary: A failure of a node is open for more than one day.
             description: >-
-              The oldest Incident with an open failure of the type {{`{{ $labels.type }}`}} was
-              made {{`{{ $value | humanizeDuration }}`}} ago. Find its node with
+              The oldest Incident with an open failure was made
+              {{`{{ $value | humanizeDuration }}`}} ago. Find its node with
               "kubectl get incidents", and check that its health check runs.
         # The gRPC API refuses callers: a bad token, or a report for another node.
         - alert: AcceleratorHealthCredentialAbuseSuspected
           expr: |
-            sum by (namespace) (rate(accelerator_health_grpc_auth_refusals_total{ {{- $ns }}, reason!~"validator_.*"}[5m])) > 0
+            sum by (namespace) (rate(accelerator_health_grpc_auth_refusals_total{ {{- $ns }}, code=~"Unauthenticated|PermissionDenied|InvalidArgument"}[5m])) > 0
           for: 10m
           labels:
             severity: warning
@@ -66,12 +66,14 @@ spec:
             description: >-
               The gRPC API refuses {{`{{ $value | humanize }}`}} requests each
               second. The metric accelerator_health_grpc_auth_refusals_total
-              gives the reasons.
+              counts the refusals by gRPC code. The line "gRPC call" of the log
+              of the apiserver gives the message of each refusal.
         {{- if $mongoDB }}
         # A change stream of the MongoDB storage is late, so the watch cache of the apiserver is late.
         - alert: AcceleratorHealthWatchBehind
           expr: |
-            accelerator_health_storage_watch_lag_seconds{ {{- $ns }}} > 900
+            time() - accelerator_health_storage_watch_proof_time_seconds{ {{- $ns }}} > 900
+              and accelerator_health_storage_watch_proof_time_seconds{ {{- $ns }}} > 0
           for: 10m
           labels:
             severity: warning
@@ -84,7 +86,7 @@ spec:
         # A change stream that never proved that it is caught up.
         - alert: AcceleratorHealthWatchLagUnknown
           expr: |
-            accelerator_health_storage_watch_lag_known{ {{- $ns }}} == 0
+            accelerator_health_storage_watch_proof_time_seconds{ {{- $ns }}} == 0
           for: 10m
           labels:
             severity: warning
@@ -148,7 +150,7 @@ spec:
         # The incident service fails to write the Incidents of nodes.
         - alert: AcceleratorHealthIncidentWriteFailures
           expr: |
-            sum by (namespace, result) (increase(accelerator_health_incident_service_incident_writes_total{ {{- $ns }}, result=~"error|invalid|too_large"}[10m])) > 0
+            sum by (namespace, result) (increase(accelerator_health_incident_service_incident_writes_total{ {{- $ns }}, result=~"error|invalid"}[10m])) > 0
           labels:
             severity: warning
           annotations:

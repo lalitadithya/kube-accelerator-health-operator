@@ -6,13 +6,11 @@ import (
 
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/config"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/options"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
@@ -22,7 +20,6 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/gang"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/newnode"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/validation"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodeconditions"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	quarantinecontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/controller"
@@ -35,14 +32,8 @@ import (
 // ControllerContext is what the constructor of a controller gets.
 // Kubernetes: cmd/kube-controller-manager/app/controllermanager.go: ControllerContext
 type ControllerContext struct {
-	// Options are the options of the process.
+	// Options are the options of the process, with the configuration of each controller.
 	Options options.CompletedOptions
-
-	// ComponentConfig is the configuration of each controller.
-	ComponentConfig config.ControllerManagerConfiguration
-
-	// RESTConfig is the configuration of the client of the controller: its credentials and its rate limit.
-	RESTConfig *rest.Config
 
 	// Scheme is the scheme of the clients and of the manager.
 	Scheme *runtime.Scheme
@@ -55,12 +46,6 @@ type ControllerContext struct {
 
 	// DeviceKinds are the device kinds of the pod device mapper, which the manager read when the process started.
 	DeviceKinds devices.Kinds
-
-	// NodeKeys are the Node keys that the cache of the manager keeps: of the rules, and of the stored plans.
-	NodeKeys nodecache.Keys
-
-	// PodLabelKeys are the pod label keys that the cache of the manager keeps: of the rules, and of the stored plans.
-	PodLabelKeys []string
 }
 
 // Controller is a controller of the controller-manager: the setup of its reconcilers.
@@ -96,11 +81,15 @@ func newQuarantineController(_ context.Context, cc ControllerContext) (*Controll
 			breakers, err := quarantinecontroller.LoadCircuitBreakers(ctx, policies, mgr.GetCache(), cc.Clientset,
 				cc.Options.LeaderElection.ResourceNamespace)
 			if err != nil {
-				return err
+				return fmt.Errorf("failed to load the circuit breakers: %w", err)
 			}
 
-			return setup(mgr, quarantinecontroller.Name, quarantinecontroller.NewReconciler(mgr.GetClient(),
-				cc.Clientset.CoreV1().Nodes(), policies, breakers, cc.NodeKeys))
+			if err := quarantinecontroller.NewReconciler(mgr.GetClient(), cc.Clientset.CoreV1().Nodes(), policies,
+				breakers).SetupWithManager(mgr); err != nil {
+				return fmt.Errorf("failed to register the reconciler: %w", err)
+			}
+
+			return nil
 		},
 	}, nil
 }
@@ -110,20 +99,24 @@ func newDrainerController(ctx context.Context, cc ControllerContext) (*Controlle
 	policies, kinds := cc.Policies, cc.DeviceKinds
 
 	if err := evaluator.CompileSections(ctx, policies); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to compile the drain sections: %w", err)
 	}
 
 	return &Controller{
 		Setup: func(ctx context.Context, mgr ctrl.Manager) error {
 			if len(kinds) > 0 {
 				klog.FromContext(ctx).Info("Read the device kinds of the pod device mapper: a drain for the failures "+
-					"of devices moves only their pods", "kinds", kinds.Names())
+					"of devices moves only their pods", "kinds", len(kinds))
 			}
 
 			drain := evaluator.NewNodeDrainEvaluator(policies, mgr.GetClient(), cc.Clientset, kinds)
 
-			return setup(mgr, drainercontroller.Name, drainercontroller.NewReconciler(mgr.GetClient(), cc.Clientset,
-				kinds, drain, cc.PodLabelKeys))
+			if err := drainercontroller.NewReconciler(mgr.GetClient(), cc.Clientset, kinds, drain,
+				policies).SetupWithManager(mgr); err != nil {
+				return fmt.Errorf("failed to register the reconciler: %w", err)
+			}
+
+			return nil
 		},
 	}, nil
 }
@@ -134,10 +127,14 @@ func newRemediationController(_ context.Context, cc ControllerContext) (*Control
 
 	return &Controller{
 		Setup: func(_ context.Context, mgr ctrl.Manager) error {
-			return setup(mgr, remediationcontroller.Name, remediationcontroller.NewReconciler(mgr.GetClient(),
-				policies, remediationrequests.NewClient(mgr.GetClient(), cc.Scheme),
-				validationrequests.NewClient(mgr.GetClient(), cc.Scheme), cc.ComponentConfig.Remediation.CoolDown,
-				cc.ComponentConfig.Remediation.ActionPriority, clock.RealClock{}))
+			if err := remediationcontroller.NewReconciler(mgr.GetClient(), policies,
+				remediationrequests.NewClient(mgr.GetClient()),
+				validationrequests.NewClient(mgr.GetClient()), cc.Options.Remediation.CoolDown,
+				cc.Options.Remediation.ActionPriority, clock.RealClock{}).SetupWithManager(mgr); err != nil {
+				return fmt.Errorf("failed to register the reconciler: %w", err)
+			}
+
+			return nil
 		},
 	}, nil
 }
@@ -146,7 +143,7 @@ func newRemediationController(_ context.Context, cc ControllerContext) (*Control
 func newLifecycleController(_ context.Context, cc ControllerContext) (*Controller, error) {
 	return &Controller{
 		Setup: func(ctx context.Context, mgr ctrl.Manager) error {
-			namespace := cc.ComponentConfig.Lifecycle.TestNamespace
+			namespace := cc.Options.Lifecycle.TestNamespace
 
 			testCacheOptions := healthcache.TestObjectOptions(namespace)
 			testCacheOptions.HTTPClient = mgr.GetHTTPClient()
@@ -164,19 +161,23 @@ func newLifecycleController(_ context.Context, cc ControllerContext) (*Controlle
 
 			tests, err := validation.LoadTests(ctx, mgr.GetAPIReader(), mgr.GetRESTMapper())
 			if err != nil {
-				return err
+				return fmt.Errorf("failed to load the validation tests: %w", err)
 			}
 
-			if err := validation.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), testCache, mgr.GetScheme(), tests,
+			if err := validation.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), testCache, tests,
 				namespace).SetupWithManager(ctx, mgr); err != nil {
-				return fmt.Errorf("failed to set up the %s controller: %w", validation.Name, err)
+				return fmt.Errorf("failed to register the %s reconciler: %w", validation.Name, err)
 			}
 
-			if err := setup(mgr, newnode.Name, newnode.NewReconciler(mgr.GetClient())); err != nil {
-				return err
+			if err := newnode.NewReconciler(mgr.GetClient()).SetupWithManager(mgr); err != nil {
+				return fmt.Errorf("failed to register the %s reconciler: %w", newnode.Name, err)
 			}
 
-			return setup(mgr, gang.Name, gang.NewReconciler(mgr.GetClient()))
+			if err := gang.NewReconciler(mgr.GetClient()).SetupWithManager(mgr); err != nil {
+				return fmt.Errorf("failed to register the %s reconciler: %w", gang.Name, err)
+			}
+
+			return nil
 		},
 	}, nil
 }
@@ -185,8 +186,12 @@ func newLifecycleController(_ context.Context, cc ControllerContext) (*Controlle
 func newTTLController(_ context.Context, cc ControllerContext) (*Controller, error) {
 	return &Controller{
 		Setup: func(_ context.Context, mgr ctrl.Manager) error {
-			return setup(mgr, ttl.Name, ttl.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(),
-				cc.ComponentConfig.TTL.IncidentTTL, clock.RealClock{}))
+			if err := ttl.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), cc.Options.TTL.IncidentTTL,
+				clock.RealClock{}).SetupWithManager(mgr); err != nil {
+				return fmt.Errorf("failed to register the reconciler: %w", err)
+			}
+
+			return nil
 		},
 	}, nil
 }
@@ -195,8 +200,12 @@ func newTTLController(_ context.Context, cc ControllerContext) (*Controller, err
 func newNodeConditionsController(context.Context, ControllerContext) (*Controller, error) {
 	return &Controller{
 		Setup: func(_ context.Context, mgr ctrl.Manager) error {
-			return setup(mgr, nodeconditions.Name, nodeconditions.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(),
-				clock.RealClock{}))
+			if err := nodeconditions.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(),
+				clock.RealClock{}).SetupWithManager(mgr); err != nil {
+				return fmt.Errorf("failed to register the reconciler: %w", err)
+			}
+
+			return nil
 		},
 	}, nil
 }
@@ -205,22 +214,11 @@ func newNodeConditionsController(context.Context, ControllerContext) (*Controlle
 func newIncidentController(context.Context, ControllerContext) (*Controller, error) {
 	return &Controller{
 		Setup: func(_ context.Context, mgr ctrl.Manager) error {
-			return setup(mgr, incidentcontroller.Name, incidentcontroller.NewReconciler(mgr.GetClient()))
+			if err := incidentcontroller.NewReconciler(mgr.GetClient()).SetupWithManager(mgr); err != nil {
+				return fmt.Errorf("failed to register the reconciler: %w", err)
+			}
+
+			return nil
 		},
 	}, nil
-}
-
-// reconciler is a reconciler that registers itself with a manager, as each reconciler of the pipeline does.
-type reconciler interface {
-	// SetupWithManager registers the reconciler with mgr.
-	SetupWithManager(mgr ctrl.Manager) error
-}
-
-// setup registers r with mgr, and names the controller in the error.
-func setup(mgr ctrl.Manager, name string, r reconciler) error {
-	if err := r.SetupWithManager(mgr); err != nil {
-		return fmt.Errorf("failed to set up the %s controller: %w", name, err)
-	}
-
-	return nil
 }

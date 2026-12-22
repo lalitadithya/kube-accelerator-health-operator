@@ -9,7 +9,7 @@
 // the evaluation then returns the error.
 //
 // The first pod policy that selects a pod gives its mode. A step moves the pods of one mode: Evict, then
-// DeleteAfterTimeout with the shortest timeout first, then WaitForCompletion. Each timeout counts from the start of
-// the drain. A forced deletion of overdue pods of Evict is the one action of its step, which then waits. The drain
-// ignores a pod that no pod policy selects, or that has the mode Skip. The drain ends when no mode has pods left.
+// DeleteAfterTimeout with the shortest timeout first, then WaitForCompletion. Each timeout counts from the creation
+// of the Incident. A forced deletion of overdue pods of Evict is the one action of its step, which then waits. The
+// drain ignores a pod that no pod policy selects, or that has the mode Skip. The drain ends when no mode has pods left.
 package evaluator

@@ -62,12 +62,12 @@ func AddServerUser(ctx context.Context, env *testenv.Environment, dir string) (s
 
 		return err == nil && configMap.Data["client-ca-file"] != "", nil
 	}); err != nil {
-		return "", fmt.Errorf("the API server did not publish its client CA: %w", err)
+		return "", fmt.Errorf("failed to wait for the client CA of the API server: %w", err)
 	}
 
 	user, err := env.AddUser(ServerUser)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("failed to add the user %s: %w", ServerUser, err)
 	}
 
 	subjects := []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: ServerUser}}
@@ -99,18 +99,21 @@ func AddServerUser(ctx context.Context, env *testenv.Environment, dir string) (s
 		},
 	} {
 		if err := env.Client.Create(ctx, object); err != nil {
-			return "", err
+			return "", fmt.Errorf("failed to create the RBAC object %s: %w", object.GetName(), err)
 		}
 	}
 
 	kubeconfig, err := user.KubeConfig()
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("failed to get the kubeconfig of the user %s: %w", ServerUser, err)
 	}
 
 	path := filepath.Join(dir, "apiserver.kubeconfig")
+	if err := os.WriteFile(path, kubeconfig, 0o600); err != nil {
+		return "", fmt.Errorf("failed to write the kubeconfig of the user %s: %w", ServerUser, err)
+	}
 
-	return path, os.WriteFile(path, kubeconfig, 0o600)
+	return path, nil
 }
 
 // incidentServiceRules are the rules of the ClusterRole of the incident service in the chart, in the CRD mode.
@@ -162,9 +165,6 @@ type Options struct {
 
 	// Full runs the whole apiserver as its command does, with the gRPC server of the incident service.
 	Full bool
-
-	// CountMetricPollPeriod is the period of the count of the objects of apiserver_storage_objects, or zero.
-	CountMetricPollPeriod time.Duration
 }
 
 // StartTestServer starts an apiserver on free ports of 127.0.0.1, with the options of the command and customFlags.
@@ -179,21 +179,21 @@ func StartTestServer(ctx context.Context, kubeconfig, certDir string, testOption
 	}
 
 	if err := fs.Parse(customFlags); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to parse the flags: %w", err)
 	}
 
 	dir, err := os.MkdirTemp("", "apiserver-")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to create the directory of the test server: %w", err)
 	}
 
 	if err := useFiles(opts, dir, testOptions.MongoDB); err != nil {
-		return nil, errors.Join(err, os.RemoveAll(dir))
+		return nil, errors.Join(fmt.Errorf("failed to write the files of the test server: %w", err), removeDir(dir))
 	}
 
 	listeners, err := listen(ctx, testOptions.Full)
 	if err != nil {
-		return nil, errors.Join(err, os.RemoveAll(dir))
+		return nil, errors.Join(fmt.Errorf("failed to open the listeners: %w", err), removeDir(dir))
 	}
 
 	opts.RecommendedOptions.SecureServing.Listener = listeners[0]
@@ -212,20 +212,29 @@ func StartTestServer(ctx context.Context, kubeconfig, certDir string, testOption
 
 	server, run, err := newServer(ctx, opts, testOptions)
 	if err != nil {
-		return nil, errors.Join(err, closeAll(listeners), os.RemoveAll(dir))
+		return nil, errors.Join(fmt.Errorf("failed to create the test server: %w", err), closeAll(listeners),
+			removeDir(dir))
 	}
 
 	ca, err := os.ReadFile(filepath.Clean(filepath.Join(certDir, "apiserver.crt")))
 	if err != nil {
 		server.GenericAPIServer.Destroy()
 
-		return nil, errors.Join(err, closeAll(listeners), os.RemoveAll(dir))
+		return nil, errors.Join(fmt.Errorf("failed to read the certificate of the apiserver: %w", err),
+			closeAll(listeners), removeDir(dir))
 	}
 
 	runCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
 	done := make(chan error, 1)
 
-	go func() { done <- run(runCtx) }()
+	go func() {
+		err := run(runCtx)
+		if err != nil {
+			err = fmt.Errorf("failed to run the apiserver: %w", err)
+		}
+
+		done <- err
+	}()
 
 	testServer.CA, testServer.stop, testServer.done = ca, stop, done
 
@@ -246,7 +255,7 @@ func listen(ctx context.Context, full bool) ([]net.Listener, error) {
 	for range count {
 		listener, err := listenConfig.Listen(ctx, "tcp", "127.0.0.1:0")
 		if err != nil {
-			return nil, errors.Join(err, closeAll(listeners))
+			return nil, errors.Join(fmt.Errorf("failed to listen on a free port: %w", err), closeAll(listeners))
 		}
 
 		listeners = append(listeners, listener)
@@ -258,11 +267,23 @@ func listen(ctx context.Context, full bool) ([]net.Listener, error) {
 // closeAll closes the listeners.
 func closeAll(listeners []net.Listener) error {
 	var errs []error
+
 	for _, listener := range listeners {
-		errs = append(errs, listener.Close())
+		if err := listener.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("failed to close the listener %s: %w", listener.Addr(), err))
+		}
 	}
 
 	return errors.Join(errs...)
+}
+
+// removeDir removes the directory of the files of the test server.
+func removeDir(dir string) error {
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("failed to remove the directory %s: %w", dir, err)
+	}
+
+	return nil
 }
 
 // useFiles puts the connection string of the replica set in a file of dir, and a new database when no flag sets one.
@@ -276,45 +297,53 @@ func useFiles(opts *options.ServerRunOptions, dir string, replicaSet *mongodbtes
 		opts.MongoDBDatabase = replicaSet.NewDatabase()
 	}
 
-	return os.WriteFile(opts.MongoDBURIFile, []byte(replicaSet.URI), 0o600)
+	if err := os.WriteFile(opts.MongoDBURIFile, []byte(replicaSet.URI), 0o600); err != nil {
+		return fmt.Errorf("failed to write the connection string of MongoDB: %w", err)
+	}
+
+	return nil
 }
 
 // newServer completes and checks the options, and returns the apiserver of the test server and its run function.
 func newServer(ctx context.Context, opts *options.ServerRunOptions, testOptions Options) (*server.Server,
 	func(context.Context) error, error) {
-	completed, err := opts.Complete(ctx)
+	completed, err := opts.Complete()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("failed to complete the options: %w", err)
 	}
 
 	if errs := completed.Validate(); len(errs) > 0 {
 		return nil, nil, utilerrors.NewAggregate(errs)
 	}
 
+	create := newFullServer
 	if !testOptions.Full {
-		return newAPIServer(ctx, completed, testOptions)
+		create = newAPIServer
 	}
 
-	return newFullServer(ctx, completed, testOptions)
+	s, run, err := create(ctx, completed, testOptions)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to create the apiserver: %w", err)
+	}
+
+	return s, run, nil
 }
 
 // newAPIServer creates only the aggregated API server of the apiserver.
 func newAPIServer(ctx context.Context, completed options.CompletedOptions, testOptions Options) (*server.Server,
 	func(context.Context) error, error) {
-	config, err := app.NewAPIServerConfig(ctx, completed)
+	config, err := app.NewAPIServerConfig(ctx, completed, nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("failed to create the configuration of the API server: %w", err)
 	}
 
 	if testOptions.Clock != nil {
 		config.ExtraConfig.Clock = testOptions.Clock
 	}
 
-	config.ExtraConfig.CountMetricPollPeriod = testOptions.CountMetricPollPeriod
-
 	s, err := config.Complete().New()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("failed to create the API server: %w", err)
 	}
 
 	return s, s.GenericAPIServer.PrepareRun().RunWithContext, nil
@@ -325,25 +354,23 @@ func newFullServer(ctx context.Context, completed options.CompletedOptions, test
 	func(context.Context) error, error) {
 	config, err := app.NewConfig(ctx, completed)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("failed to create the configuration: %w", err)
 	}
 
 	if testOptions.Clock != nil {
 		config.APIServer.ExtraConfig.Clock = testOptions.Clock
 	}
 
-	config.APIServer.ExtraConfig.CountMetricPollPeriod = testOptions.CountMetricPollPeriod
-
 	s, err := app.CreateServer(config.Complete())
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("failed to create the server: %w", err)
 	}
 
 	prepared, err := s.PrepareRun()
 	if err != nil {
 		s.GenericAPIServer.Destroy()
 
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("failed to prepare the server: %w", err)
 	}
 
 	return s, prepared.Run, nil
@@ -356,7 +383,7 @@ func (s *TestServer) Stop() error {
 
 		select {
 		case err := <-s.done:
-			s.stopErr = errors.Join(err, os.RemoveAll(s.dir))
+			s.stopErr = errors.Join(err, removeDir(s.dir))
 		case <-time.After(time.Minute):
 			s.stopErr = errors.New("the apiserver did not stop within one minute")
 		}
@@ -369,7 +396,7 @@ func (s *TestServer) Stop() error {
 func (s *TestServer) ClientConfig(env *testenv.Environment, user string, groups ...string) (*rest.Config, error) {
 	authenticated, err := env.AddUser(user, groups...)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to add the user %s: %w", user, err)
 	}
 
 	config := rest.CopyConfig(authenticated.Config())
@@ -386,7 +413,7 @@ func (s *TestServer) WriterConfig(ctx context.Context, env *testenv.Environment,
 	error) {
 	config, err := s.ClientConfig(env, user)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to get the client configuration of the user %s: %w", user, err)
 	}
 
 	if err := env.Client.Create(ctx, &rbacv1.ClusterRoleBinding{
@@ -394,12 +421,12 @@ func (s *TestServer) WriterConfig(ctx context.Context, env *testenv.Environment,
 		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: WriterRole},
 		Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: user}},
 	}); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to bind the role %s to the user %s: %w", WriterRole, user, err)
 	}
 
 	groupClient, err := groupClient(config)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to create the client of the API group: %w", err)
 	}
 
 	report := &v1alpha1.IncidentReport{Spec: v1alpha1.IncidentReportSpec{Node: "testing", Agent: "testing",
@@ -410,7 +437,7 @@ func (s *TestServer) WriterConfig(ctx context.Context, env *testenv.Environment,
 		return groupClient.Post().Resource("incidentreports").Param("dryRun", metav1.DryRunAll).Body(report).
 			Do(ctx).Error() == nil, nil
 	}); err != nil {
-		return nil, fmt.Errorf("the apiserver does not let the user %s create a report: %w", user, err)
+		return nil, fmt.Errorf("failed to wait until the user %s can create a report: %w", user, err)
 	}
 
 	return config, nil
@@ -421,19 +448,19 @@ func (s *TestServer) AdminConfig(ctx context.Context, env *testenv.Environment, 
 	error) {
 	config, err := s.ClientConfig(env, user, "system:masters")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to get the client configuration of the user %s: %w", user, err)
 	}
 
 	groupClient, err := groupClient(config)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to create the client of the API group: %w", err)
 	}
 
 	if err := wait.PollUntilContextTimeout(ctx, pollInterval, pollTimeout, true, func(ctx context.Context) (bool,
 		error) {
 		return groupClient.Get().Resource("incidentreports").Do(ctx).Error() == nil, nil
 	}); err != nil {
-		return nil, fmt.Errorf("the apiserver does not accept the user %s: %w", user, err)
+		return nil, fmt.Errorf("failed to wait until the apiserver accepts the user %s: %w", user, err)
 	}
 
 	return config, nil
@@ -446,5 +473,10 @@ func groupClient(config *rest.Config) (*rest.RESTClient, error) {
 	groupConfig.GroupVersion = &v1alpha1.APIGroupVersion
 	groupConfig.NegotiatedSerializer = server.Codecs.WithoutConversion()
 
-	return rest.RESTClientFor(groupConfig)
+	restClient, err := rest.RESTClientFor(groupConfig)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create the REST client: %w", err)
+	}
+
+	return restClient, nil
 }

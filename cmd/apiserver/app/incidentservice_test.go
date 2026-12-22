@@ -7,25 +7,23 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
-	"net/http"
 	"reflect"
 	"slices"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"go.mongodb.org/mongo-driver/v2/bson"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
-	"google.golang.org/grpc/status"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
@@ -120,25 +118,40 @@ type fullServer struct {
 func startFullServer(ctx context.Context, options apiservertesting.Options, flags ...string) *fullServer {
 	GinkgoHelper()
 
+	return startFullServerIn(ctx, certDir, options, flags...)
+}
+
+// startFullServerIn starts a whole apiserver as startFullServer does, with the certificate in the folder dir.
+func startFullServerIn(ctx context.Context, dir string, options apiservertesting.Options,
+	flags ...string) *fullServer {
+	GinkgoHelper()
+
 	options.Full = true
 
-	server, err := apiservertesting.StartTestServer(ctx, serverKubeconfig, certDir, options, append([]string{
+	server, err := apiservertesting.StartTestServer(ctx, serverKubeconfig, dir, options, append([]string{
 		"--history-enabled", "--grpc-privileged-service-accounts=default:" + reporterAccount + ",default:" +
 			secondAccount, "--grpc-primary-rate-limit-enabled=false", "--grpc-secondary-rate-limit-enabled=false"},
 		flags...)...)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(server.Stop)
 
-	roots := x509.NewCertPool()
-	Expect(roots.AppendCertsFromPEM(server.CA)).To(BeTrue())
+	return &fullServer{server: server, incidents: incidentsClientOf(server.GRPCAddress, server.CA),
+		reporter: reporterToken(ctx, reporterAccount)}
+}
 
-	conn, err := grpc.NewClient(server.GRPCAddress, grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{
+// incidentsClientOf returns a client of the gRPC API at the address over TLS with the CA, until the container ends.
+func incidentsClientOf(address string, ca []byte) incidentv1.IncidentServiceV1Client {
+	GinkgoHelper()
+
+	roots := x509.NewCertPool()
+	Expect(roots.AppendCertsFromPEM(ca)).To(BeTrue())
+
+	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{
 		RootCAs: roots, MinVersion: tls.VersionTLS12})))
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(conn.Close)
 
-	return &fullServer{server: server, incidents: incidentv1.NewIncidentServiceV1Client(conn),
-		reporter: reporterToken(ctx, reporterAccount)}
+	return incidentv1.NewIncidentServiceV1Client(conn)
 }
 
 // newNode creates a Node with a new name, and deletes it and its Incident of the CRD after the spec.
@@ -189,12 +202,6 @@ func (s *fullServer) reportAs(ctx context.Context, token bearer, node string,
 	_, err := s.incidents.Report(ctx, &incidentv1.Incidents{Version: 1, Incidents: incidents}, opts...)
 
 	return err
-}
-
-// reportRetried sends the incidents again while the call gets Unavailable, as a caller does after a lost race.
-func (s *fullServer) reportRetried(ctx context.Context, token bearer, incidents ...*incidentv1.Incident) error {
-	return retry.OnError(retry.DefaultBackoff, func(err error) bool { return status.Code(err) == codes.Unavailable },
-		func() error { return s.reportAs(ctx, token, "", incidents...) })
 }
 
 // entryOf returns the entry of the type in the Incident, and fails the spec when the Incident has no such entry.
@@ -327,6 +334,7 @@ var _ = Describe("The apiserver with its incident service in the CRD mode", Orde
 		Expect(err).NotTo(HaveOccurred())
 	})
 
+	// NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer_test.go: TestApplyHealthEvents_NewFault_CreatesObjectOwnedByNode
 	It("writes the Incident of the node of a report on its gRPC API, and then the IncidentReport: custom resources",
 		func(ctx SpecContext) {
 			node := newNode(ctx)
@@ -335,11 +343,6 @@ var _ = Describe("The apiserver with its incident service in the CRD mode", Orde
 			Expect(full.report(ctx, node.Name, failure)).To(Succeed())
 			expectWritten(ctx, env.Client, node, failure)
 		})
-
-	It("keeps the impacts of two agents of one node: an apply of each agent as its field manager, with the keys "+
-		"<agent>/<Reason>, and a resolution of one agent that leaves the impact of the other", func(ctx SpecContext) {
-		expectTwoAgents(ctx, full, env.Client)
-	})
 
 	It("adds the readiness of the gRPC server to /readyz", func(ctx SpecContext) {
 		Eventually(ctx, func() string {
@@ -363,13 +366,15 @@ var _ = Describe("The apiserver with its incident service in the CRD mode", Orde
 // The incident service in the MongoDB mode, which writes with the loopback client of the apiserver.
 var _ = Describe("The apiserver with its incident service in the MongoDB mode", Ordered, func() {
 	var (
-		full   *fullServer
-		admin  *rest.Config
-		served client.Client
+		full     *fullServer
+		admin    *rest.Config
+		served   client.Client
+		database string
 	)
 
 	BeforeAll(func(ctx SpecContext) {
-		full = startFullServer(ctx, apiservertesting.Options{MongoDB: replicaSet})
+		database = replicaSet.NewDatabase()
+		full = startFullServer(ctx, apiservertesting.Options{MongoDB: replicaSet}, "--mongodb-database="+database)
 
 		var err error
 
@@ -397,28 +402,81 @@ var _ = Describe("The apiserver with its incident service in the MongoDB mode", 
 			expectTwoAgents(ctx, full, served)
 		})
 
-	It("creates a new report for a resend that does not change the Incident", func(ctx SpecContext) {
+	It("keeps responsePaused of an Incident that a user paused, when an agent reports a new failure of the node",
+		func(ctx SpecContext) {
+			node := newNode(ctx)
+			Expect(full.report(ctx, node.Name, nodeFailure(node.Name))).To(Succeed())
+
+			incident := getIncident(ctx, served, node.Name)
+			patch := client.MergeFrom(incident.DeepCopy())
+			incident.Spec.ResponsePaused = true
+			Expect(served.Patch(ctx, incident, patch)).To(Succeed())
+
+			Expect(full.report(ctx, node.Name, withReason(nodeFailure(node.Name), "GpuXidError"))).To(Succeed())
+
+			paused := getIncident(ctx, served, node.Name)
+			Expect(paused.Spec.ResponsePaused).To(BeTrue())
+			Expect(entryOf(paused, v1alpha1.IncidentTypeNodeFailed).Impact).To(ConsistOf(
+				And(HaveField("Reason", reporterAgent+"/DeviceFellOffBus"), HaveField("Resolved", false)),
+				And(HaveField("Reason", reporterAgent+"/GpuXidError"), HaveField("Resolved", false))))
+		})
+
+	It("replies Unavailable and writes no Incident when MongoDB refuses the write, and writes the Incident when the "+
+		"agent sends the call again", func(ctx SpecContext) {
 		node := newNode(ctx)
-		failure := nodeFailure(node.Name)
-		Expect(full.report(ctx, node.Name, failure)).To(Succeed())
+		failObjects(ctx, database, "insert")
 
-		written := getIncident(ctx, served, node.Name)
-		before := reportsOf(ctx, served, node.Name, failure)
+		Expect(full.report(ctx, node.Name, nodeFailure(node.Name))).To(haveCode(codes.Unavailable))
+		Expect(apierrors.IsNotFound(served.Get(ctx, client.ObjectKey{Name: node.Name}, &v1alpha1.Incident{}))).
+			To(BeTrue())
 
-		Expect(full.report(ctx, node.Name, failure)).To(Succeed())
-
-		Expect(getIncident(ctx, served, node.Name).ResourceVersion).To(Equal(written.ResourceVersion))
-		Expect(reportsOf(ctx, served, node.Name, failure)).To(HaveLen(len(before) + 1))
+		Expect(replicaSet.FailCommandOff(ctx)).To(Succeed())
+		Expect(full.report(ctx, node.Name, nodeFailure(node.Name))).To(Succeed())
+		Expect(entryOf(getIncident(ctx, served, node.Name), v1alpha1.IncidentTypeNodeFailed).Impact).To(ConsistOf(
+			HaveField("Reason", reporterAgent+"/DeviceFellOffBus")))
 	})
+})
 
-	It("adds the readiness of the gRPC server and of the storage to /readyz", func(ctx SpecContext) {
-		Eventually(ctx, func() string {
-			_, body := tryGet(ctx, admin, "/readyz?verbose", "")
+// A whole apiserver in the MongoDB mode that stops while a call waits for MongoDB.
+var _ = Describe("The shutdown of the apiserver in the MongoDB mode", func() {
+	It("lets a call in flight end with OK, and writes its Incident before the apiserver stops",
+		func(ctx SpecContext) {
+			database := replicaSet.NewDatabase()
+			full := startFullServer(ctx, apiservertesting.Options{MongoDB: replicaSet}, "--mongodb-database="+database)
 
-			return string(body)
-		}).Should(And(ContainSubstring("[+]grpc ok"), ContainSubstring("[+]storage-incidents ok")))
+			admin, err := full.server.AdminConfig(ctx, env, "apiserver-shutdown-admin")
+			Expect(err).NotTo(HaveOccurred())
 
-		code, _ := get(ctx, admin, "/readyz", "")
-		Expect(code).To(Equal(http.StatusOK))
-	})
+			node := newNode(ctx)
+			failure := nodeFailure(node.Name)
+
+			Expect(replicaSet.FailCommand(ctx, 1, []string{"insert"}, bson.D{{Key: "blockConnection", Value: true},
+				{Key: "blockTimeMS", Value: 2000}, {Key: "namespace", Value: database + ".incidents_objects"}})).
+				To(Succeed())
+			DeferCleanup(replicaSet.FailCommandOff)
+
+			reply := make(chan error, 1)
+
+			go func() { reply <- full.report(ctx, node.Name, failure) }()
+
+			Eventually(ctx, func() []v1alpha1.IncidentReport {
+				return reportsOf(ctx, incidentsClient(admin), node.Name, failure)
+			}).ShouldNot(BeEmpty())
+
+			Expect(full.server.Stop()).To(Succeed())
+
+			var replied error
+			Eventually(reply).Should(Receive(&replied))
+			Expect(replied).NotTo(HaveOccurred())
+
+			restarted, err := apiservertesting.StartTestServer(ctx, serverKubeconfig, certDir,
+				apiservertesting.Options{MongoDB: replicaSet}, "--mongodb-database="+database)
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(restarted.Stop)
+
+			config, err := restarted.AdminConfig(ctx, env, "apiserver-after-shutdown-admin")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(entryOf(getIncident(ctx, incidentsClient(config), node.Name), v1alpha1.IncidentTypeNodeFailed).
+				Impact).To(ConsistOf(HaveField("Reason", reporterAgent+"/DeviceFellOffBus")))
+		})
 })

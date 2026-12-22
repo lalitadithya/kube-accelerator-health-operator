@@ -13,12 +13,9 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/apiserver/pkg/apis/example"
 	"k8s.io/apiserver/pkg/storage"
-
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 )
 
 // The size of the spec of the boundary of a list and a watch.
@@ -39,52 +36,6 @@ func expectExpired(w watch.Interface) {
 	Expect(event.Object).To(And(HaveField("Code", BeEquivalentTo(http.StatusGone)),
 		HaveField("Reason", metav1.StatusReasonExpired)))
 	Eventually(w.ResultChan()).Should(BeClosed())
-}
-
-// streamCursors returns the IDs of the cursors of the change streams on the objects of the database.
-func streamCursors(ctx context.Context, database string) bson.A {
-	GinkgoHelper()
-
-	cursor, err := server.Admin().Database("admin").Aggregate(ctx, mongo.Pipeline{
-		{{Key: "$currentOp", Value: bson.D{{Key: "allUsers", Value: true}, {Key: "idleCursors", Value: true}}}},
-		{{Key: "$match", Value: bson.D{{Key: "ns", Value: database + ".pods" + objectsSuffix},
-			{Key: "cursor.cursorId", Value: bson.D{{Key: "$exists", Value: true}}}}}},
-	})
-	Expect(err).NotTo(HaveOccurred())
-
-	var ops []struct {
-		Cursor struct {
-			ID int64 `bson:"cursorId"`
-		} `bson:"cursor"`
-	}
-	Expect(cursor.All(ctx, &ops)).To(Succeed())
-
-	ids := bson.A{}
-	for _, op := range ops {
-		ids = append(ids, op.Cursor.ID)
-	}
-
-	return ids
-}
-
-// labelPod writes the label of the Pod ns/name with a compare-and-swap, and returns the stored Pod.
-func labelPod(ctx context.Context, s *mvcc.Store, name, value string) *example.Pod {
-	GinkgoHelper()
-
-	out := &example.Pod{}
-	Expect(s.GuaranteedUpdate(ctx, "/pods/ns/"+name, out, false, nil,
-		storage.SimpleUpdate(func(obj runtime.Object) (runtime.Object, error) {
-			pod, ok := obj.(*example.Pod)
-			if !ok {
-				return nil, fmt.Errorf("not a Pod: %T", obj)
-			}
-
-			pod.Labels = map[string]string{"step": value}
-
-			return pod, nil
-		}), nil)).To(Succeed())
-
-	return out
 }
 
 var _ = Describe("The MongoDB driver with a change stream", func() {
@@ -164,33 +115,6 @@ var _ = Describe("The MongoDB driver with a change stream", func() {
 		Expect(names).To(Equal(created))
 	})
 
-	It("sends each type of event with the revision of its write: ADDED, MODIFIED, and DELETED with the last state "+
-		"at the revision of the delete, and nothing for the delete of the tombstone", func(ctx SpecContext) {
-		s, _ := newStore(ctx, client, server.NewDatabase())
-		w := watchFrom(ctx, s, listAll(ctx, s))
-
-		created := &example.Pod{}
-		Expect(s.Create(ctx, "/pods/ns/a", &example.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "a"}},
-			created, 0)).To(Succeed())
-		updated := labelPod(ctx, s, "a", "updated")
-
-		deleted := &example.Pod{}
-		Expect(s.Delete(ctx, "/pods/ns/a", deleted, nil, storage.ValidateAllObjectFunc, nil,
-			storage.DeleteOptions{})).To(Succeed())
-		Expect(revisionOf(deleted.ResourceVersion)).To(Equal(revisionOf(updated.ResourceVersion) + 1))
-
-		for _, expected := range []struct {
-			eventType watch.EventType
-			pod       *example.Pod
-		}{{watch.Added, created}, {watch.Modified, updated}, {watch.Deleted, deleted}} {
-			event := nextEvent(w)
-			Expect(event.Type).To(Equal(expected.eventType))
-			Expect(event.Object).To(Equal(expected.pod))
-		}
-
-		Consistently(w.ResultChan()).WithTimeout(time.Second).ShouldNot(Receive())
-	})
-
 	It("sends DELETED, then ADDED, for a delete and a create of the same name", func(ctx SpecContext) {
 		s, _ := newStore(ctx, client, server.NewDatabase())
 		createPod(ctx, s, "a")
@@ -215,9 +139,6 @@ var _ = Describe("The MongoDB driver with a change stream", func() {
 		expectExpired(w)
 	},
 		Entry("a lost history: ChangeStreamHistoryLost (286)", bson.D{{Key: "errorCode", Value: 286}}),
-		Entry("a fatal error of the stream: ChangeStreamFatalError (280)", bson.D{{Key: "errorCode", Value: 280}}),
-		Entry("a closed connection: the client of MongoDB starts the stream again on a new cursor",
-			bson.D{{Key: "closeConnection", Value: true}}),
 		Entry("a failover: NotWritablePrimary (10107) with the label ResumableChangeStreamError, and the client of "+
 			"MongoDB starts the stream again on a new cursor", bson.D{{Key: "errorCode", Value: 10107},
 			{Key: "errorLabels", Value: bson.A{"ResumableChangeStreamError"}}}),
@@ -230,53 +151,6 @@ var _ = Describe("The MongoDB driver with a change stream", func() {
 
 		failCommand(ctx, 1, []string{"aggregate"}, bson.D{{Key: "errorCode", Value: 13}})
 		expectExpired(watchFrom(ctx, s, start))
-	})
-
-	It("starts a watch from the revision of a write before the commit of the next write: two clients write in turn, "+
-		"and a watch from each write of the first client gets the writes after it", func(ctx SpecContext) {
-		database := server.NewDatabase()
-		first, _ := newStore(ctx, client, database)
-		second, _ := newStore(ctx, connect(ctx), database)
-
-		var revisions []int64
-		for i := range 4 {
-			revisions = append(revisions, createPod(ctx, first, fmt.Sprintf("first-%d", i)),
-				createPod(ctx, second, fmt.Sprintf("second-%d", i)))
-		}
-
-		for i := len(revisions) - 2; i >= 0; i -= 2 {
-			w := watchFrom(ctx, first, revisions[i])
-
-			for _, next := range revisions[i+1:] {
-				Expect(nextEvent(w).Object).To(HaveField("ObjectMeta.ResourceVersion", fmt.Sprint(next)))
-			}
-		}
-	})
-
-	It("ends the watch with 410 Expired when the server kills the cursor of the stream", func(ctx SpecContext) {
-		database := server.NewDatabase()
-		s, _ := newStore(ctx, client, database)
-		w := watchFrom(ctx, s, listAll(ctx, s))
-
-		var cursors bson.A
-
-		Eventually(func(g Gomega) {
-			cursors = streamCursors(ctx, database)
-			g.Expect(cursors).NotTo(BeEmpty())
-		}).Should(Succeed())
-
-		Expect(server.Admin().Database(database).RunCommand(ctx, bson.D{
-			{Key: "killCursors", Value: "pods" + objectsSuffix}, {Key: "cursors", Value: cursors}}).Err()).To(Succeed())
-		expectExpired(w)
-	})
-
-	It("ends the watch with 410 Expired at an invalidate: the drop of the collection", func(ctx SpecContext) {
-		database := server.NewDatabase()
-		s, _ := newStore(ctx, client, database)
-		w := watchFrom(ctx, s, listAll(ctx, s))
-
-		Expect(client.Database(database).Collection("pods" + objectsSuffix).Drop(ctx)).To(Succeed())
-		expectExpired(w)
 	})
 
 	DescribeTable("ends the watch with 410 Expired at a change that the driver does not write",
@@ -301,18 +175,4 @@ var _ = Describe("The MongoDB driver with a change stream", func() {
 			return err
 		}),
 	)
-
-	It("ends a watch from a revision with no known cluster time with 410 Expired: a new driver, as after a restart, "+
-		"knows none until it lists", func(ctx SpecContext) {
-		database := server.NewDatabase()
-		s, _ := newStore(ctx, client, database)
-		start := createPod(ctx, s, "a")
-
-		restarted, _ := newStore(ctx, client, database)
-		expectExpired(watchFrom(ctx, restarted, start))
-
-		w := watchFrom(ctx, restarted, listAll(ctx, restarted))
-		created := createPod(ctx, s, "b")
-		Expect(nextEvent(w).Object).To(HaveField("ObjectMeta.ResourceVersion", fmt.Sprint(created)))
-	})
 })

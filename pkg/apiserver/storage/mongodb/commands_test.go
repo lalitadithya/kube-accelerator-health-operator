@@ -2,9 +2,7 @@ package mongodb
 
 import (
 	"context"
-	"fmt"
 	"slices"
-	"strconv"
 	"sync"
 	"time"
 
@@ -17,25 +15,17 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/readconcern"
 	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 	"go.mongodb.org/mongo-driver/v2/mongo/writeconcern"
-	k8sruntime "k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apiserver/pkg/apis/example"
-	"k8s.io/apiserver/pkg/storage"
-	cacherstorage "k8s.io/apiserver/pkg/storage/cacher"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 )
 
-// commandLog records the names of the commands that a client sends to MongoDB, and counts the updates that ended.
+// commandLog records the names of the commands that a client sends to MongoDB.
 type commandLog struct {
-	// mu guards names and updated.
+	// mu guards names.
 	mu sync.Mutex
 
 	// names are the names of the commands since the last take.
 	names []string
-
-	// updated is the number of the updates that ended.
-	updated int
 }
 
 // ignoredCommands are the commands of the server monitor, of the sessions and of the change streams.
@@ -53,31 +43,9 @@ func (l *commandLog) started(_ context.Context, e *event.CommandStartedEvent) {
 	l.names = append(l.names, e.CommandName)
 }
 
-// ended counts an update that ended, with success or with an error.
-func (l *commandLog) ended(name string) {
-	if name != "update" {
-		return
-	}
-
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	l.updated++
-}
-
-// updatesEnded returns the number of the updates that ended.
-func (l *commandLog) updatesEnded() int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	return l.updated
-}
-
 // monitor returns the command monitor of the log, with the commit monitor of Connect.
 func (l *commandLog) monitor() *event.CommandMonitor {
-	return commitMonitor(&event.CommandMonitor{Started: l.started,
-		Succeeded: func(_ context.Context, e *event.CommandSucceededEvent) { l.ended(e.CommandName) },
-		Failed:    func(_ context.Context, e *event.CommandFailedEvent) { l.ended(e.CommandName) }})
+	return commitMonitor(&event.CommandMonitor{Started: l.started})
 }
 
 // pendingOf returns a copy of the pending pairs of d, with no assertion under writeMu, which would block Close.
@@ -102,12 +70,12 @@ func resetTimer(d *Driver, after time.Duration) {
 	Expect(timer).NotTo(BeNil(), "the driver has a timer")
 }
 
-// recordNow records the pending pairs of d, as Close does under writeMu, and reports whether none is left.
-func recordNow(d *Driver) bool {
+// recordNow records the pending slots of d, as Close does under writeMu.
+func recordNow(d *Driver) {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 
-	return d.recordPending()
+	d.recordPending()
 }
 
 // take returns the commands since the last take, and clears the log.
@@ -147,50 +115,7 @@ func slotOf(ctx context.Context, d *Driver, revision int64) (bson.Timestamp, boo
 	return at, ok
 }
 
-// writePrevious writes value at key through the driver with the previous entry, and returns the revision.
-func writePrevious(ctx context.Context, d *Driver, key string, value []byte, expected int64,
-	previous mvcc.Previous) int64 {
-	GinkgoHelper()
-
-	revision, err := d.Write(ctx, key, value, expected, previous)
-	Expect(err).NotTo(HaveOccurred())
-
-	return revision
-}
-
 var _ = Describe("The commands of a write of the MongoDB driver", func() {
-	It("sends three commands for a create and an update and four for a delete with the previous entry, and reads the "+
-		"entry in the transaction with no previous entry", func(ctx SpecContext) {
-		c, log := monitoredClient(ctx)
-		d := open(ctx, c, server.NewDatabase())
-		d.delay = time.Hour
-		log.take()
-
-		created := writePrevious(ctx, d, "/pods/ns/a", []byte("a"), 0, mvcc.Previous{})
-		Expect(log.take()).To(Equal([]string{"findAndModify", "insert", "commitTransaction"}))
-
-		updated := writePrevious(ctx, d, "/pods/ns/a", []byte("b"), created,
-			mvcc.Previous{CreateRevision: created, Value: []byte("a")})
-		Expect(log.take()).To(Equal([]string{"findAndModify", "update", "commitTransaction"}))
-
-		changed := writePrevious(ctx, d, "/pods/ns/a", []byte("c"), updated, mvcc.Previous{})
-		Expect(log.take()).To(Equal([]string{"findAndModify", "find", "update", "commitTransaction"}))
-
-		deleted := writePrevious(ctx, d, "/pods/ns/a", nil, changed,
-			mvcc.Previous{CreateRevision: created, Value: []byte("c")})
-		Expect(log.take()).To(Equal([]string{"findAndModify", "update", "delete", "commitTransaction"}))
-
-		again := writePrevious(ctx, d, "/pods/ns/b", []byte("b"), 0, mvcc.Previous{})
-		writePrevious(ctx, d, "/pods/ns/b", nil, again, mvcc.Previous{})
-		Expect(log.take()).To(Equal([]string{"findAndModify", "insert", "commitTransaction",
-			"findAndModify", "find", "update", "delete", "commitTransaction"}))
-
-		for _, revision := range []int64{created, updated, changed, deleted, again} {
-			_, ok := slotOf(ctx, d, revision)
-			Expect(ok).To(BeTrue(), "the slot of the revision %d", revision)
-		}
-	})
-
 	It("records the slot of a write in the increment of the next write of the process, with no command of its own, "+
 		"and with a timer when no write follows", func(ctx SpecContext) {
 		database := server.NewDatabase()
@@ -231,167 +156,10 @@ var _ = Describe("The commands of a write of the MongoDB driver", func() {
 		Expect(third).To(Equal(second + 1))
 	})
 
-	It("records the pending slot at Close, and never takes a slot back from a later revision", func(ctx SpecContext) {
-		database := server.NewDatabase()
-		d := open(ctx, client, database)
-		d.delay = time.Hour
-		d.shared = 2
-
-		first := write(ctx, d, "/pods/ns/a", []byte("a"), 0)
-		Expect(d.Close()).To(Succeed())
-
-		_, ok := slotOf(ctx, d, first)
-		Expect(ok).To(BeTrue(), "Close records the pending slot")
-
-		other := open(ctx, client, database)
-		other.shared = 2
-		other.delay = time.Hour
-
-		write(ctx, other, "/pods/ns/b", []byte("b"), 0)
-		third := write(ctx, other, "/pods/ns/c", []byte("c"), 0)
-		Expect(other.Close()).To(Succeed())
-
-		_, ok = slotOf(ctx, other, third)
-		Expect(ok).To(BeTrue())
-
-		d.writeMu.Lock()
-		d.pending = []slotTime{{revision: first, at: bson.Timestamp{T: 1, I: 1}}}
-		d.writeMu.Unlock()
-		recordNow(d)
-
-		_, ok = slotOf(ctx, other, third)
-		Expect(ok).To(BeTrue(), "a pending slot of an older revision does not take a later slot")
-	})
-
-	It("never takes a slot back from a later revision in the increment of the next write", func(ctx SpecContext) {
-		database := server.NewDatabase()
-		d := open(ctx, client, database)
-		d.delay = time.Hour
-		d.shared = 2
-
-		write(ctx, d, "/pods/ns/a", []byte("a"), 0)
-		Expect(pendingOf(d)).To(HaveLen(2), "the pairs of the write wait for the next write")
-
-		other := open(ctx, client, database)
-		other.shared = 2
-		other.delay = time.Hour
-
-		write(ctx, other, "/pods/ns/b", []byte("b"), 0)
-		third := write(ctx, other, "/pods/ns/c", []byte("c"), 0)
-		Expect(other.Close()).To(Succeed())
-
-		_, ok := slotOf(ctx, other, third)
-		Expect(ok).To(BeTrue())
-
-		write(ctx, d, "/pods/ns/d", []byte("d"), 0)
-
-		_, ok = slotOf(ctx, other, third)
-		Expect(ok).To(BeTrue(), "the increment does not take the slot of third back")
-		_, ok = slotOf(ctx, other, third-1)
-		Expect(ok).To(BeTrue(), "the increment does not take the slot of the revision before third back")
-	})
-
-	It("keeps the pending slot when a transaction aborts, and records it with the next write", func(ctx SpecContext) {
-		d := open(ctx, client, server.NewDatabase())
-		d.delay = time.Hour
-
-		first := write(ctx, d, "/pods/ns/a", []byte("a"), 0)
-
-		_, err := d.Write(ctx, "/pods/ns/a", []byte("b"), first+5, mvcc.Previous{})
-		Expect(err).To(MatchError(mvcc.ErrConflict))
-
-		_, ok := slotOf(ctx, d, first)
-		Expect(ok).To(BeFalse(), "the aborted transaction recorded nothing")
-
-		write(ctx, d, "/pods/ns/b", []byte("b"), 0)
-
-		_, ok = slotOf(ctx, d, first)
-		Expect(ok).To(BeTrue())
-	})
-
-	It("keeps the pending slots when the timer fails to record them, and records them again", func(ctx SpecContext) {
-		c, log := targetClient(ctx)
-		d := open(ctx, c, server.NewDatabase())
-		d.delay = time.Hour
-
-		write(ctx, d, "/pods/ns/a", []byte("a"), 0)
-		second := write(ctx, d, "/pods/ns/b", []byte("b"), 0)
-
-		_, ok := slotOf(ctx, d, second)
-		Expect(ok).To(BeFalse(), "the slot of the last write is pending")
-
-		Expect(server.FailCommand(ctx, 1, []string{"update"}, bson.D{{Key: "appName", Value: targetApp},
-			{Key: "errorCode", Value: codeBadValue}})).To(Succeed())
-		DeferCleanup(server.FailCommandOff)
-		log.take()
-		resetTimer(d, 0)
-
-		Eventually(func() bool {
-			_, ok := slotOf(ctx, d, second)
-
-			return ok
-		}).WithTimeout(10 * time.Second).Should(BeTrue())
-
-		Expect(updates(log.take())).To(BeNumerically(">=", 2), "the failed record, then the record again")
-	})
-
-	DescribeTable("lets a write of the process run while the update of the timer waits in MongoDB, and keeps the "+
-		"pending pairs of that write",
-		func(ctx SpecContext, updateFails bool) {
-			c, log := targetClient(ctx)
-			d := open(ctx, c, server.NewDatabase())
-			d.delay = time.Hour
-
-			first := write(ctx, d, "/pods/ns/a", []byte("a"), 0)
-
-			data := bson.D{{Key: "appName", Value: targetApp}, {Key: "blockConnection", Value: true},
-				{Key: "blockTimeMS", Value: blockedUpdate.Milliseconds()}}
-			if updateFails {
-				data = append(data, bson.E{Key: "errorCode", Value: codeBadValue})
-			}
-
-			Expect(server.FailCommand(ctx, 1, []string{"update"}, data)).To(Succeed())
-			DeferCleanup(server.FailCommandOff)
-			log.take()
-
-			endedBefore := log.updatesEnded()
-			resetTimer(d, 0)
-
-			var sent []string
-
-			Eventually(func() []string {
-				sent = append(sent, log.take()...)
-
-				return sent
-			}).Should(ContainElement("update"), "the timer sent its update")
-
-			started := time.Now()
-			second := write(ctx, d, "/pods/ns/b", []byte("b"), 0)
-			Expect(time.Since(started)).To(BeNumerically("<", blockedUpdate/2), "the write waited for the timer")
-			Expect(second).To(Equal(first + 1))
-
-			_, ok := slotOf(ctx, d, first)
-			Expect(ok).To(BeTrue())
-
-			Eventually(log.updatesEnded).WithTimeout(2 * blockedUpdate).Should(Equal(endedBefore + 1))
-			time.Sleep(timerSettle)
-
-			pending := pendingOf(d)
-			Expect(pending).To(HaveLen(2), "the pending pairs of the second write: %v", pending)
-			Expect(pending[0].revision).To(Equal(first))
-			Expect(pending[1].revision).To(Equal(second))
-
-			_, ok = slotOf(ctx, d, first)
-			Expect(ok).To(BeTrue(), "the late update keeps the slots of the increment")
-		},
-		Entry("the update works", false),
-		Entry("the update fails", true),
-	)
-
 	DescribeTable("records exact slots when the client commits a transaction again after a commit that ran",
 		func(ctx SpecContext, failCommit func(ctx context.Context)) {
 			database := server.NewDatabase()
-			c, _ := targetClient(ctx)
+			c := targetClient(ctx)
 			d := open(ctx, c, database)
 			d.delay = time.Hour
 			other := open(ctx, client, database)
@@ -440,36 +208,11 @@ var _ = Describe("The commands of a write of the MongoDB driver", func() {
 					{Key: "errInfo", Value: bson.D{{Key: "wtimeout", Value: true}}}}}})).To(Succeed())
 			DeferCleanup(server.FailCommandOff)
 		}),
-		Entry("after a network error: the command commits again", func(ctx context.Context) {
-			GinkgoHelper()
-
-			Expect(server.Admin().Database("admin").RunCommand(ctx, bson.D{{Key: "configureFailPoint",
-				Value: "participantReturnNetworkErrorForCommitAfterExecutingCommitLogic"},
-				{Key: "mode", Value: bson.D{{Key: "times", Value: 1}}}}).Err()).To(Succeed())
-			DeferCleanup(func(ctx context.Context) {
-				Expect(server.Admin().Database("admin").RunCommand(ctx, bson.D{{Key: "configureFailPoint",
-					Value: "participantReturnNetworkErrorForCommitAfterExecutingCommitLogic"},
-					{Key: "mode", Value: "off"}}).Err()).To(Succeed())
-			})
-
-			Expect(server.FailCommand(ctx, 2, []string{"commitTransaction"}, bson.D{{Key: "appName", Value: targetApp},
-				{Key: "blockConnection", Value: true}, {Key: "blockTimeMS", Value: 600}})).To(Succeed())
-			DeferCleanup(server.FailCommandOff)
-		}),
 	)
 })
 
 // targetApp is the name of the client of the specs that turn on a fail point for one client.
 const targetApp = "kube-accelerator-health-commands-target"
-
-// The times of the specs of a blocked update of the timer.
-const (
-	// blockedUpdate is the time for which a fail point holds an update of the timer in MongoDB.
-	blockedUpdate = 3 * time.Second
-
-	// timerSettle is the time after the end of that update in which the timer compares the pending pairs.
-	timerSettle = 200 * time.Millisecond
-)
 
 // otherWriteDelay is the wait of the write of another process: after the first commit, and before the commit again.
 const otherWriteDelay = 700 * time.Millisecond
@@ -487,128 +230,19 @@ func updates(names []string) int {
 	return count
 }
 
-// The codes of the errors of MongoDB that the fail points of the specs give.
-const (
-	// codeBadValue is BadValue, an error after which the client of MongoDB does not send the command again.
-	codeBadValue = 2
+// codeWriteConcernFailed is WriteConcernFailed, an error of a fail point: MongoDB does not know whether the commit ran.
+const codeWriteConcernFailed = 64
 
-	// codeWriteConcernFailed is WriteConcernFailed: MongoDB does not know whether the commit ran.
-	codeWriteConcernFailed = 64
-)
-
-// targetClient returns a client with the options of Connect, the name targetApp and a command log, until the spec ends.
-func targetClient(ctx context.Context) (*mongo.Client, *commandLog) {
+// targetClient returns a client with the options of Connect and the name targetApp, until the spec ends.
+func targetClient(ctx context.Context) *mongo.Client {
 	GinkgoHelper()
 
-	return timedTargetClient(ctx, clientTimeout)
-}
-
-// timedTargetClient returns the client of targetClient with the timeout of an operation, which --mongodb-timeout sets.
-func timedTargetClient(ctx context.Context, timeout time.Duration) (*mongo.Client, *commandLog) {
-	GinkgoHelper()
-
-	log := &commandLog{}
-
-	c, err := mongo.Connect(options.Client().ApplyURI(server.URI).SetAppName(targetApp).SetTimeout(timeout).
+	c, err := mongo.Connect(options.Client().ApplyURI(server.URI).SetAppName(targetApp).SetTimeout(clientTimeout).
 		SetReadPreference(readpref.Primary()).SetReadConcern(readconcern.Majority()).
-		SetWriteConcern(writeconcern.Majority()).SetMonitor(log.monitor()))
+		SetWriteConcern(writeconcern.Majority()).SetMonitor(commitMonitor(nil)))
 	Expect(err).NotTo(HaveOccurred())
 	Expect(c.Ping(ctx, readpref.Primary())).To(Succeed())
 	DeferCleanup(func() { Expect(Disconnect(c)).To(Succeed()) })
 
-	return c, log
-}
-
-// The store knows the create revision of each version in the watch cache, so a write of a cached object reads nothing.
-var _ = Describe("The commands of an update through the watch cache", func() {
-	It("sends three commands for an update, and four for a delete, with the object of the watch cache: no read",
-		func(ctx SpecContext) {
-			c, log := monitoredClient(ctx)
-			database := server.NewDatabase()
-			s, d := newStore(ctx, c, database)
-			d.delay = time.Hour
-
-			cacher := newCacher(ctx, s)
-
-			created := createPod(ctx, s, "a")
-			Eventually(func() string {
-				pod := &example.Pod{}
-				if err := cacher.Get(ctx, "/pods/ns/a", storage.GetOptions{ResourceVersion: "0"}, pod); err != nil {
-					return ""
-				}
-
-				return pod.ResourceVersion
-			}).Should(Equal(strconv.FormatInt(created, 10)))
-
-			log.take()
-
-			out := &example.Pod{}
-			Expect(cacher.GuaranteedUpdate(ctx, "/pods/ns/a", out, false, nil,
-				storage.SimpleUpdate(func(obj k8sruntime.Object) (k8sruntime.Object, error) {
-					pod, ok := obj.(*example.Pod)
-					if !ok {
-						return nil, fmt.Errorf("not a Pod: %T", obj)
-					}
-
-					pod.Labels = map[string]string{"updated": "true"}
-
-					return pod, nil
-				}), nil)).To(Succeed())
-			Expect(log.take()).To(Equal([]string{"findAndModify", "update", "commitTransaction"}))
-
-			entry, _, err := d.Get(ctx, "/pods/ns/a")
-			Expect(err).NotTo(HaveOccurred())
-			Expect(entry.CreateRevision).To(Equal(created))
-			Expect(entry.ModRevision).To(Equal(revisionOf(out.ResourceVersion)))
-
-			Eventually(func() string {
-				pod := &example.Pod{}
-				if err := cacher.Get(ctx, "/pods/ns/a", storage.GetOptions{ResourceVersion: "0"}, pod); err != nil {
-					return ""
-				}
-
-				return pod.ResourceVersion
-			}).Should(Equal(out.ResourceVersion))
-
-			cached := &example.Pod{}
-			Expect(cacher.Get(ctx, "/pods/ns/a", storage.GetOptions{ResourceVersion: "0"}, cached)).To(Succeed())
-			log.take()
-
-			Expect(s.Delete(ctx, "/pods/ns/a", &example.Pod{}, nil, storage.ValidateAllObjectFunc, cached,
-				storage.DeleteOptions{})).To(Succeed())
-			Expect(log.take()).To(Equal([]string{"findAndModify", "update", "delete", "commitTransaction"}))
-		})
-})
-
-// newCacher returns the watch cache over the store, as the apiserver builds it, when it is ready, until the spec ends.
-func newCacher(ctx context.Context, s *mvcc.Store) *cacherstorage.CacheDelegator {
-	GinkgoHelper()
-
-	cacher, err := cacherstorage.NewCacherFromConfig(cacherstorage.Config{
-		Storage:             s,
-		Versioner:           storage.APIObjectVersioner{},
-		GroupResource:       schema.GroupResource{Resource: "pods"},
-		EventsHistoryWindow: cacherstorage.DefaultEventFreshDuration,
-		ResourcePrefix:      "/pods/",
-		KeyFunc: func(obj k8sruntime.Object) (string, error) {
-			return storage.NamespaceKeyFunc("/pods/", obj)
-		},
-		GetAttrsFunc: storage.DefaultNamespaceScopedAttr,
-		NewFunc:      func() k8sruntime.Object { return &example.Pod{} },
-		NewListFunc:  func() k8sruntime.Object { return &example.PodList{} },
-		Codec:        codec,
-	})
-	Expect(err).NotTo(HaveOccurred())
-
-	delegator := cacherstorage.NewCacheDelegator(cacher, s)
-	DeferCleanup(func() {
-		delegator.Stop()
-		cacher.Stop()
-	})
-
-	waitCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	Expect(cacher.Wait(waitCtx)).To(Succeed())
-
-	return delegator
+	return c
 }

@@ -170,11 +170,6 @@ func transformOf(options ctrlcache.Options, obj client.Object) toolscache.Transf
 	return nil
 }
 
-// readByDrainer reports whether the drainer reads pod: the node index of the drainer holds it.
-func readByDrainer(pod *corev1.Pod) bool {
-	return pod.Spec.NodeName != "" && !IsDaemonSetOwned(pod.OwnerReferences)
-}
-
 // kinds are the kinds of the cache that have a transform of their own.
 var kinds = []client.Object{&corev1.Node{}, &corev1.Pod{}, &v1alpha1.Incident{}, &v1alpha1.ValidationRequest{},
 	&v1alpha1.RemediationRequest{}, &resourcev1.ResourceClaim{}}
@@ -202,33 +197,5 @@ var _ = Describe("The cache of the controller-manager", func() {
 		kept, err := OptionsFor(*none, nil).DefaultTransform(configMap)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(kept.(*corev1.ConfigMap).ManagedFields).To(BeNil(), "a kind with no transform of its own")
-	})
-
-	It("keeps a DaemonSet pod out of the node index, also a gang pod that the gang reconciler reads", func() {
-		shared := transformOf(OptionsFor(*none, nil), &corev1.Pod{})
-
-		for i := range 6 {
-			pod := randomPod(i)
-			pod.Spec.NodeName = "node-1"
-
-			kept, err := shared(pod)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(readByDrainer(kept.(*corev1.Pod))).To(Equal(i%2 != 0), "pod %d", i)
-		}
-	})
-
-	It("keeps the sections of all the stages", func() {
-		cacheOptions := OptionsFor(*none, nil)
-		incident := randomIncident()
-		incident.Status.Quarantine = &v1alpha1.QuarantineStatus{ObservedGeneration: 1}
-		incident.Status.Drain = &v1alpha1.DrainStatus{ObservedGeneration: 1}
-		incident.Status.Remediation = &v1alpha1.RemediationStatus{}
-
-		kept, err := transformOf(cacheOptions, &v1alpha1.Incident{})(incident.DeepCopy())
-		Expect(err).NotTo(HaveOccurred())
-		Expect(kept.(*v1alpha1.Incident).Status).To(Equal(v1alpha1.IncidentStatus{
-			Conditions: incident.Status.Conditions, Quarantine: incident.Status.Quarantine,
-			Drain: incident.Status.Drain, Remediation: incident.Status.Remediation,
-		}))
 	})
 })

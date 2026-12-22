@@ -15,12 +15,14 @@ import (
 // plan makes the DrainPlan of the selected entry of spec from its rule and the Node: nil with none, off with no rule.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.decideFault
 // NVSentinel: commons/pkg/drain/drain.go: PartialDrainEntity
-func (r *Reconciler) plan(ctx context.Context, name string,
+func (r *Reconciler) plan(ctx context.Context,
 	spec *v1alpha1.IncidentSpec) (plan *v1alpha1.DrainPlan, enabled bool, err error) {
 	failure := stage.SelectedEntry(spec)
 	if failure == nil {
 		return nil, true, nil
 	}
+
+	name := v1alpha1.NodeName(spec)
 
 	node := &corev1.Node{}
 	if err = r.client.Get(ctx, client.ObjectKey{Name: name}, node); err != nil {
@@ -29,19 +31,15 @@ func (r *Reconciler) plan(ctx context.Context, name string,
 
 	section, err := r.evaluator.PlanSection(ctx, failure, node)
 	if err != nil {
-		return nil, false, fmt.Errorf("failed to plan the drain of node %s: %w", name, err)
+		return nil, false, fmt.Errorf("failed to find the drain section of the failure: %w", err)
 	}
 
 	if section == nil {
 		return nil, false, nil
 	}
 
-	devices, err := stage.DrainScope(failure)
-	if err != nil {
-		return nil, false, fmt.Errorf("failed to plan the drain of node %s: %w", name, err)
-	}
-
-	plan = &v1alpha1.DrainPlan{Type: failure.Type, Devices: devices, Policies: section.DeepCopy().Policies}
+	plan = &v1alpha1.DrainPlan{Type: failure.Type, Devices: stage.DrainScope(failure),
+		Policies: section.DeepCopy().Policies}
 
 	klog.FromContext(ctx).V(2).Info("Planned the drain", "node", name, "failure", failure.Type, "devices",
 		plan.Devices)

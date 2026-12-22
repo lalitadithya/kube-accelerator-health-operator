@@ -25,19 +25,16 @@ type PodOptions struct {
 	// Finalizers are the finalizers of each pod, which keep a deleted pod `Terminating`.
 	Finalizers []string
 
-	// Annotations are the annotations of each pod.
-	Annotations map[string]string
-
 	// Mutate changes each pod before its creation.
 	Mutate func(*corev1.Pod)
 }
 
 // CreateNamespace creates a namespace named prefix-<5 random characters> for the spec, and returns its name.
 // NVSentinel: tests/helpers/kube.go: CreateNamespace
-func (f *Framework) CreateNamespace(ctx context.Context, prefix string, labels map[string]string) string {
+func (f *Framework) CreateNamespace(ctx context.Context, prefix string) string {
 	ginkgo.GinkgoHelper()
 
-	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: prefix + "-", Labels: labels}}
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: prefix + "-"}}
 	gomega.Expect(f.Client.Create(ctx, namespace)).To(gomega.Succeed())
 
 	ginkgo.DeferCleanup(func(ctx context.Context) {
@@ -52,23 +49,27 @@ func (f *Framework) CreateNamespace(ctx context.Context, prefix string, labels m
 func (f *Framework) DeleteNamespace(ctx context.Context, name string) error {
 	pods := &corev1.PodList{}
 	if err := f.Client.List(ctx, pods, client.InNamespace(name)); err != nil {
-		return fmt.Errorf("list the pods of the namespace %s: %w", name, err)
+		return fmt.Errorf("failed to list the pods of the namespace %s: %w", name, err)
 	}
 
 	for i := range pods.Items {
 		if len(pods.Items[i].Finalizers) > 0 {
 			if err := f.RemovePodFinalizers(ctx, name, pods.Items[i].Name); err != nil {
-				return err
+				return fmt.Errorf("failed to delete the namespace %s: %w", name, err)
 			}
 		}
 	}
 
 	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
 	if err := client.IgnoreNotFound(f.Client.Delete(ctx, namespace)); err != nil {
-		return fmt.Errorf("delete the namespace %s: %w", name, err)
+		return fmt.Errorf("failed to delete the namespace %s: %w", name, err)
 	}
 
-	return f.WaitForGone(ctx, namespace)
+	if err := f.WaitForGone(ctx, namespace); err != nil {
+		return fmt.Errorf("failed to delete the namespace %s: %w", name, err)
+	}
+
+	return nil
 }
 
 // CreatePods creates count pods of [PauseImage] on the node in the namespace, and returns their names.
@@ -84,7 +85,6 @@ func (f *Framework) CreatePods(ctx context.Context, namespace, node string, coun
 				GenerateName: "e2e-",
 				Namespace:    namespace,
 				Labels:       opts.Labels,
-				Annotations:  opts.Annotations,
 				Finalizers:   opts.Finalizers,
 			},
 			Spec: corev1.PodSpec{
@@ -166,7 +166,7 @@ func (f *Framework) ConsistentlyPodsExist(ctx context.Context, namespace string,
 func (f *Framework) GetPod(ctx context.Context, namespace, name string) (*corev1.Pod, error) {
 	pod := &corev1.Pod{}
 	if err := f.Client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, pod); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to read the pod %s/%s: %w", namespace, name, err)
 	}
 
 	return pod, nil
@@ -178,7 +178,7 @@ func (f *Framework) DeletePods(ctx context.Context, namespace string, names []st
 	for _, name := range names {
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
 		if err := client.IgnoreNotFound(f.Client.Delete(ctx, pod)); err != nil {
-			return fmt.Errorf("delete the pod %s/%s: %w", namespace, name, err)
+			return fmt.Errorf("failed to delete the pod %s/%s: %w", namespace, name, err)
 		}
 	}
 
@@ -191,7 +191,7 @@ func (f *Framework) RemovePodFinalizers(ctx context.Context, namespace, name str
 
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
 	if err := client.IgnoreNotFound(f.Client.Patch(ctx, pod, patch)); err != nil {
-		return fmt.Errorf("remove the finalizers of the pod %s/%s: %w", namespace, name, err)
+		return fmt.Errorf("failed to remove the finalizers of the pod %s/%s: %w", namespace, name, err)
 	}
 
 	return nil

@@ -53,7 +53,7 @@ type EvaluationError struct {
 // Error returns the message of Err, with the name of the rule set.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: EvaluationError.Error
 func (e *EvaluationError) Error() string {
-	return fmt.Sprintf("rule set %q: %v", e.RuleSet, e.Err)
+	return fmt.Sprintf("failed to evaluate rule set %q: %v", e.RuleSet, e.Err)
 }
 
 // Unwrap returns Err, for errors.Is and errors.As.
@@ -102,9 +102,7 @@ func Compile[T Entry](ruleSets []T) (*Evaluator[T], error) {
 	var errs []error
 
 	for _, entry := range ruleSets {
-		common := entry.Common()
-
-		compiled, err := compileRuleSet(entry, common)
+		compiled, err := compileRuleSet(entry)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -127,17 +125,18 @@ func Compile[T Entry](ruleSets []T) (*Evaluator[T], error) {
 
 // compileRuleSet compiles the match lists of one rule set, and finds what the rule set reads of a failure.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: compileRuleSet
-func compileRuleSet[T Entry](entry T, common RuleSet) (compiledRuleSet[T], error) {
+func compileRuleSet[T Entry](entry T) (compiledRuleSet[T], error) {
+	common := entry.Common()
 	compiled := compiledRuleSet[T]{entry: entry, name: common.Name}
 
 	var err error
 
 	if compiled.all, err = compileRules("all", common.Match.All); err != nil {
-		return compiled, fmt.Errorf("rule set %q: %w", common.Name, err)
+		return compiled, fmt.Errorf("failed to compile rule set %q: %w", common.Name, err)
 	}
 
 	if compiled.any, err = compileRules("any", common.Match.Any); err != nil {
-		return compiled, fmt.Errorf("rule set %q: %w", common.Name, err)
+		return compiled, fmt.Errorf("failed to compile rule set %q: %w", common.Name, err)
 	}
 
 	if len(compiled.all) > 0 {
@@ -189,7 +188,7 @@ func compileRules(list string, rules []v1alpha1.Rule) ([]compiledRule, error) {
 		}
 
 		if err != nil {
-			return nil, fmt.Errorf("%s.expression: %w: %w", out.path, ErrRuleExpression, err)
+			return nil, fmt.Errorf("failed to compile %s.expression: %w: %w", out.path, ErrRuleExpression, err)
 		}
 
 		compiled = append(compiled, out)
@@ -198,22 +197,10 @@ func compileRules(list string, rules []v1alpha1.Rule) ([]compiledRule, error) {
 	return compiled, nil
 }
 
-// Names returns the rule set names in evaluation order.
-// NVSentinel: commons/pkg/ruleset/evaluate.go: Evaluator.Names
-func (e *Evaluator[T]) Names() []string {
-	names := make([]string, len(e.ruleSets))
-
-	for i, ruleSet := range e.ruleSets {
-		names[i] = ruleSet.name
-	}
-
-	return names
-}
-
-// First returns the first rule set that keep accepts and that matches one of inputs, with the index of that input.
+// First returns the first rule set that keep accepts and that matches input.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: Evaluator.Evaluate
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.evaluateRulesets
-func (e *Evaluator[T]) First(inputs []Input, keep func(T) bool) (winner T, index int, matched bool, err error) {
+func (e *Evaluator[T]) First(input Input, keep func(T) bool) (winner T, matched bool, err error) {
 	var errs []error
 
 	for _, ruleSet := range e.ruleSets {
@@ -221,30 +208,28 @@ func (e *Evaluator[T]) First(inputs []Input, keep func(T) bool) (winner T, index
 			continue
 		}
 
-		for i, input := range inputs {
-			isMatch, matchErr := ruleSet.matches(input)
-			if matchErr != nil {
-				evaluationErrors.WithLabelValues(ruleSet.name).Inc()
-				errs = append(errs, &EvaluationError{RuleSet: ruleSet.name, Err: matchErr})
+		isMatch, matchErr := ruleSet.matches(input)
+		if matchErr != nil {
+			evaluationErrors.WithLabelValues(ruleSet.name).Inc()
+			errs = append(errs, &EvaluationError{RuleSet: ruleSet.name, Err: matchErr})
 
-				continue
-			}
+			continue
+		}
 
-			if isMatch {
-				return ruleSet.entry, i, true, errors.Join(errs...)
-			}
+		if isMatch {
+			return ruleSet.entry, true, errors.Join(errs...)
 		}
 	}
 
-	return winner, 0, false, errors.Join(errs...)
+	return winner, false, errors.Join(errs...)
 }
 
 // Matching returns each rule set that keep accepts and that matches input, and each rule set that fails for input.
-func (e *Evaluator[T]) Matching(input Input, keep func(T) bool) (matched, failed []T, err error) {
+func (e *Evaluator[T]) Matching(input Input, keep func(T, celrule.Reading) bool) (matched, failed []T, err error) {
 	var errs []error
 
 	for _, ruleSet := range e.ruleSets {
-		if keep != nil && !keep(ruleSet.entry) {
+		if keep != nil && !keep(ruleSet.entry, ruleSet.reading) {
 			continue
 		}
 
@@ -263,17 +248,6 @@ func (e *Evaluator[T]) Matching(input Input, keep func(T) bool) (matched, failed
 	return matched, failed, errors.Join(errs...)
 }
 
-// Reading returns what the rule set named name reads of a failure, or celrule.ReadsAggregate for an unknown name.
-func (e *Evaluator[T]) Reading(name string) celrule.Reading {
-	for _, ruleSet := range e.ruleSets {
-		if ruleSet.name == name {
-			return ruleSet.reading
-		}
-	}
-
-	return celrule.ReadsAggregate
-}
-
 // Entries returns the rule sets in the order of evaluation.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: Evaluator.Names
 func (e *Evaluator[T]) Entries() []T {
@@ -286,30 +260,29 @@ func (e *Evaluator[T]) Entries() []T {
 	return entries
 }
 
-// matches evaluates the match list of the rule set: all when it has rules, else any.
+// matches gives the result of && in CEL for the all list when it has rules, else of || for the any list.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: compiledRuleSet.matches
+// NVSentinel: commons/pkg/ruleset/evaluate.go: evaluateAll
+// NVSentinel: commons/pkg/ruleset/evaluate.go: evaluateAny
+// NVSentinel: commons/pkg/ruleset/evaluate.go: compiledRule.evaluate
 func (r compiledRuleSet[T]) matches(input Input) (bool, error) {
-	if len(r.all) > 0 {
-		return evaluateAll(r.all, input)
+	rules, all := r.all, true
+	if len(rules) == 0 {
+		rules, all = r.any, false
 	}
 
-	return evaluateAny(r.any, input)
-}
-
-// evaluateAll gives the result of && in CEL: a rule that does not match decides, also when another rule fails.
-// NVSentinel: commons/pkg/ruleset/evaluate.go: evaluateAll
-func evaluateAll(rules []compiledRule, input Input) (bool, error) {
 	var firstErr error
 
 	for _, rule := range rules {
 		isMatch, err := rule.evaluate(input)
 		if err != nil {
-			firstErr = cmp.Or(firstErr, err)
+			firstErr = cmp.Or(firstErr, fmt.Errorf("failed to evaluate %s: %w", rule.path, err))
+
 			continue
 		}
 
-		if !isMatch {
-			return false, nil
+		if isMatch != all {
+			return isMatch, nil
 		}
 	}
 
@@ -317,43 +290,12 @@ func evaluateAll(rules []compiledRule, input Input) (bool, error) {
 		return false, firstErr
 	}
 
-	return true, nil
+	return all, nil
 }
 
-// evaluateAny gives the result of || in CEL: a rule that matches decides, also when another rule fails.
-// NVSentinel: commons/pkg/ruleset/evaluate.go: evaluateAny
-func evaluateAny(rules []compiledRule, input Input) (bool, error) {
-	var firstErr error
-
-	for _, rule := range rules {
-		isMatch, err := rule.evaluate(input)
-		if err != nil {
-			firstErr = cmp.Or(firstErr, err)
-			continue
-		}
-
-		if isMatch {
-			return true, nil
-		}
-	}
-
-	return false, firstErr
-}
-
-// evaluate names the rule in the error, so the error shows which rule of the rule set failed.
-// NVSentinel: commons/pkg/ruleset/evaluate.go: compiledRule.evaluate
-func (r compiledRule) evaluate(input Input) (bool, error) {
-	isMatch, err := r.evaluateInput(input)
-	if err != nil {
-		return false, fmt.Errorf("%s: %w", r.path, err)
-	}
-
-	return isMatch, nil
-}
-
-// evaluateInput evaluates the rule against the failure or the Node of input.
+// evaluate evaluates the rule against the failure or the Node of input.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: compiledRule.evaluateInput
-func (r compiledRule) evaluateInput(input Input) (bool, error) {
+func (r compiledRule) evaluate(input Input) (bool, error) {
 	if r.incident != nil {
 		if input.Entry == nil {
 			return false, fmt.Errorf("%w: an %s rule needs the failure", ErrMissingInput, v1alpha1.RuleKindIncident)

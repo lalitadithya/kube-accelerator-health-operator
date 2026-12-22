@@ -2,6 +2,7 @@ package gang
 
 import (
 	"context"
+	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/klog/v2"
@@ -31,11 +32,15 @@ func NewReconciler(c client.Client) *Reconciler {
 // SetupWithManager registers the controller with mgr, for the gang pods that get an IP or a new IP.
 // NVSentinel: preflight/pkg/controller/gang_controller.go: GangController.SetupWithManager
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	if err := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		For(&corev1.Pod{}).
 		WithEventFilter(podIPChangedPredicate()).
-		Complete(r)
+		Complete(r); err != nil {
+		return fmt.Errorf("failed to build the controller: %w", err)
+	}
+
+	return nil
 }
 
 // podIPChangedPredicate returns a predicate that selects the gang pods whose IP changes.
@@ -82,11 +87,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	if err := r.client.Get(ctx, req.NamespacedName, pod); err != nil {
 		logger.V(4).Info("No Pod", "error", err)
 
-		return reconcile.Result{}, client.IgnoreNotFound(err)
+		return reconcile.Result{}, client.IgnoreNotFound(fmt.Errorf("failed to read the Pod: %w", err))
 	}
 
-	logger.V(2).Info("Reconciling gang Pod", "node", pod.Spec.NodeName, "podIP", pod.Status.PodIP,
-		"schedulingGroup", pod.Spec.SchedulingGroup)
+	logger.V(2).Info("Reconciling gang Pod", "node", pod.Spec.NodeName, "podIP", pod.Status.PodIP)
 
 	return reconcile.Result{}, nil
 }

@@ -5,7 +5,6 @@ package quarantine
 import (
 	"context"
 	"fmt"
-	"math/rand/v2"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -49,7 +48,7 @@ func useBreakerState(ctx context.Context, configMap string, state breaker.State)
 
 // setBreakerState writes the state and the cursor RESUME to the ConfigMap of a breaker, which it creates when absent.
 func setBreakerState(ctx context.Context, configMap string, state breaker.State) error {
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		cm := &corev1.ConfigMap{}
 
 		err := f.Client.Get(ctx, types.NamespacedName{Namespace: framework.Namespace, Name: configMap}, cm)
@@ -73,13 +72,18 @@ func setBreakerState(ctx context.Context, configMap string, state breaker.State)
 
 		return f.Client.Update(ctx, cm)
 	})
+	if err != nil {
+		return fmt.Errorf("failed to write the state %s to the ConfigMap %s: %w", state, configMap, err)
+	}
+
+	return nil
 }
 
 // breakerState returns the state in the ConfigMap of a breaker, as GetCircuitBreakerState of NVSentinel.
 func breakerState(ctx context.Context, configMap string) (string, error) {
 	cm := &corev1.ConfigMap{}
 	if err := f.Client.Get(ctx, types.NamespacedName{Namespace: framework.Namespace, Name: configMap}, cm); err != nil {
-		return "", err
+		return "", fmt.Errorf("failed to read the ConfigMap %s: %w", configMap, err)
 	}
 
 	return cm.Data["status"], nil
@@ -122,18 +126,6 @@ func expectNotQuarantined(ctx context.Context, g Gomega, node string) {
 	g.Expect(n.Spec.Taints).NotTo(ContainElement(HaveField("Key", basicMatchTaint.Key)))
 }
 
-// randomString returns a random string of the given length, as generateRandomString of NVSentinel.
-func randomString(length int) string {
-	const charset = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ._-"
-
-	b := make([]byte, length)
-	for i := range b {
-		b[i] = charset[rand.IntN(len(charset))]
-	}
-
-	return string(b)
-}
-
 // cordoned returns the nodes that have a cordon.
 func cordoned(ctx context.Context, nodes []string) ([]string, error) {
 	var found []string
@@ -141,7 +133,7 @@ func cordoned(ctx context.Context, nodes []string) ([]string, error) {
 	for _, name := range nodes {
 		node, err := f.GetNode(ctx, name)
 		if err != nil {
-			return nil, fmt.Errorf("read the node %s: %w", name, err)
+			return nil, fmt.Errorf("failed to check the cordon of the node %s: %w", name, err)
 		}
 
 		if node.Spec.Unschedulable {

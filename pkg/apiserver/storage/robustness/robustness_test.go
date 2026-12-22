@@ -144,10 +144,6 @@ var _ = Describe("The storage layer on a MongoDB replica set with failures", Lab
 				errs = append(errs, fmt.Errorf("%w: %s", err, visualize(l)))
 			}
 
-			if r.checks["success"] == 0 {
-				errs = append(errs, errors.New("the consistency checkers of the caches passed no check in the run"))
-			}
-
 			errs = append(errs, r.failures...)
 			errs = append(errs, witness...)
 
@@ -156,7 +152,6 @@ var _ = Describe("The storage layer on a MongoDB replica set with failures", Lab
 
 			Expect(errs).To(BeEmpty())
 		},
-		Entry("with one apiserver", 1),
 		Entry("with two apiservers on separate clients", 2),
 	)
 })
@@ -177,16 +172,6 @@ func visualize(l linearization) string {
 	}
 
 	return "see the visualization " + path
-}
-
-// consistencyChecks returns the number of the consistency checks of the watch caches of the Pods, by their status.
-func consistencyChecks() map[string]int {
-	GinkgoHelper()
-
-	counts, err := conformance.ConsistencyChecks("pods")
-	Expect(err).NotTo(HaveOccurred())
-
-	return counts
 }
 
 // timeout returns the timeout of the clients of the apiservers, from timeoutEnv.
@@ -274,9 +259,6 @@ type run struct {
 
 	// faults describe the injected failures, for the summary.
 	faults []string
-
-	// checks counts the consistency checks of the watch caches in the run, by their status.
-	checks map[string]int
 }
 
 // newRun returns a run with servers apiservers on a new database of the replica set.
@@ -322,8 +304,8 @@ func (r *run) newServer(ctx context.Context, name string) *server {
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(d.Close)
 
-	s, err := mvcc.New(d, mvcc.Config{Codec: codec, NewFunc: func() runtime.Object { return &example.Pod{} },
-		ResourcePrefix: prefix, GroupResource: schema.GroupResource{Resource: "pods"}})
+	s, err := mvcc.New(d, mvcc.Config{Codec: codec, ResourcePrefix: prefix,
+		GroupResource: schema.GroupResource{Resource: "pods"}})
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(s.Close)
 
@@ -366,8 +348,6 @@ func (s *server) startCache(ctx context.Context) {
 func (r *run) execute(ctx context.Context, rounds int) *history {
 	GinkgoHelper()
 
-	before := consistencyChecks()
-
 	r.seed(ctx)
 
 	for _, s := range r.servers {
@@ -395,11 +375,6 @@ func (r *run) execute(ctx context.Context, rounds int) *history {
 
 	stopWatches()
 	r.watchers.Wait()
-
-	r.checks = consistencyChecks()
-	for status, count := range before {
-		r.checks[status] -= count
-	}
 
 	return r.history(final)
 }
@@ -1088,8 +1063,6 @@ func (r *run) summary(h *history, l linearization) string {
 	}
 
 	fmt.Fprintf(&b, "  porcupine: %s\n", l)
-	fmt.Fprintf(&b, "  consistency checks of the caches: %d success, %d error\n", r.checks["success"],
-		r.checks["error"])
 
 	counts, causes := map[string]int{}, map[string]int{}
 

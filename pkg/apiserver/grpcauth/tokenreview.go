@@ -38,17 +38,13 @@ const DefaultTokenReviewRetryWindow = 8 * time.Second
 // NVSentinel: commons/pkg/grpcauth/tokenreview.go: DefaultTokenReviewBackoff
 var DefaultTokenReviewBackoff = wait.Backoff{Duration: 500 * time.Millisecond, Factor: 2, Jitter: 0.1, Steps: 8}
 
-// The keys of the extra fields of a TokenReview for the token of a pod: the node fields exist since Kubernetes 1.32.
-// NVSentinel: commons/pkg/grpcauth/tokenreview.go: extraPodNameKey
+// The keys of the extra fields of a TokenReview for the token of a pod: the node field exists since Kubernetes 1.32.
+// NVSentinel: commons/pkg/grpcauth/tokenreview.go: extraPodUIDKey
 const (
-	// extraPodNameKey is the key of the name of the pod.
-	extraPodNameKey = "authentication.kubernetes.io/pod-name"
 	// extraPodUIDKey is the key of the UID of the pod.
 	extraPodUIDKey = "authentication.kubernetes.io/pod-uid"
 	// extraNodeNameKey is the key of the name of the node of the pod.
 	extraNodeNameKey = "authentication.kubernetes.io/node-name"
-	// extraNodeUIDKey is the key of the UID of the node of the pod.
-	extraNodeUIDKey = "authentication.kubernetes.io/node-uid"
 )
 
 // Identity is the authenticated caller, as the TokenReview tells it.
@@ -56,26 +52,10 @@ const (
 type Identity struct {
 	// Username is the name of the user, such as system:serviceaccount:<namespace>:<name>.
 	Username string
-	// UID is the UID of the user: for a service account, the UID of the ServiceAccount.
-	UID string
-	// Groups are the groups of the user.
-	Groups []string
-	// PodName is the name of the pod of the token.
-	PodName string
 	// PodUID is the UID of the pod of the token.
 	PodUID string
 	// NodeName is the name of the node of the pod, when the pod had a node at the time of the token.
 	NodeName string
-	// NodeUID is the UID of the node of the pod, when the pod had a node at the time of the token.
-	NodeUID string
-}
-
-// Clone returns a copy of the identity that shares no memory with it.
-func (i *Identity) Clone() *Identity {
-	clone := *i
-	clone.Groups = slices.Clone(i.Groups)
-
-	return &clone
 }
 
 // Validator authenticates tokens with the TokenReview API. Concurrent use is safe.
@@ -111,31 +91,9 @@ func WithCacheSize(size int) ValidatorOption {
 	}
 }
 
-// WithRetry sets the retry window and the backoff of a TokenReview.
-func WithRetry(window time.Duration, backoff wait.Backoff) ValidatorOption {
-	return func(v *Validator) {
-		v.retryWindow, v.backoff = window, backoff
-	}
-}
-
-// WithClock sets the clock of the cache.
-func WithClock(c clock.PassiveClock) ValidatorOption {
-	return func(v *Validator) {
-		v.clock = c
-	}
-}
-
 // NewValidator returns a Validator for the tokens of the audience, which must not be empty.
 // NVSentinel: commons/pkg/grpcauth/tokenreview.go: NewValidator
-func NewValidator(client kubernetes.Interface, audience string, opts ...ValidatorOption) (*Validator, error) {
-	if client == nil {
-		return nil, errors.New("a client of the kube-apiserver is necessary")
-	}
-
-	if audience == "" {
-		return nil, errors.New("an audience is necessary")
-	}
-
+func NewValidator(client kubernetes.Interface, audience string, opts ...ValidatorOption) *Validator {
 	v := &Validator{
 		client:      client,
 		audience:    audience,
@@ -149,13 +107,9 @@ func NewValidator(client kubernetes.Interface, audience string, opts ...Validato
 		opt(v)
 	}
 
-	if v.cacheSize <= 0 {
-		return nil, fmt.Errorf("the size of the cache must be positive, got %d", v.cacheSize)
-	}
-
 	v.cache = newVerdictCache(v.cacheSize, v.clock)
 
-	return v, nil
+	return v
 }
 
 // Authenticate returns the identity of the caller of the token, from the cache or from a TokenReview.
@@ -177,9 +131,8 @@ func (v *Validator) Authenticate(ctx context.Context, token string) (*Identity, 
 		v.cache.put(token, identity)
 	}
 
-	klog.FromContext(ctx).V(4).Info("Request authenticated", "user", identity.Username, "userUID", identity.UID,
-		"pod", identity.PodName, "podUID", identity.PodUID, "node", identity.NodeName, "nodeUID", identity.NodeUID,
-		"cachedVerdict", cached)
+	klog.FromContext(ctx).V(4).Info("Request authenticated", "user", identity.Username, "podUID", identity.PodUID,
+		"node", identity.NodeName, "cachedVerdict", cached)
 
 	return identity, nil
 }
@@ -193,7 +146,7 @@ func (v *Validator) authenticateUncached(ctx context.Context, token string) (*Id
 
 	result, err := CreateTokenReview(ctx, v.client, review, v.retryWindow, v.backoff)
 	if err != nil {
-		return nil, refuse(validatorReason(err), err)
+		return nil, err
 	}
 
 	logger := klog.FromContext(ctx)
@@ -201,59 +154,37 @@ func (v *Validator) authenticateUncached(ctx context.Context, token string) (*Id
 	if !result.Status.Authenticated {
 		logger.V(2).Info("Token not authenticated", "error", result.Status.Error)
 
-		return nil, refuse(reasonInvalid, status.Errorf(codes.Unauthenticated, "token not authenticated: %s",
-			result.Status.Error))
+		return nil, status.Errorf(codes.Unauthenticated, "token not authenticated: %s", result.Status.Error)
 	}
 
 	if !slices.Contains(result.Status.Audiences, v.audience) {
 		logger.V(2).Info("Token audience mismatch", "user", result.Status.User.Username,
 			"tokenAudiences", result.Status.Audiences, "audience", v.audience)
 
-		return nil, refuse(reasonAudienceMismatch, status.Errorf(codes.Unauthenticated, "the token audiences %v "+
-			"do not include the audience %q", result.Status.Audiences, v.audience))
+		return nil, status.Errorf(codes.Unauthenticated, "the token audiences %v do not include the audience %q",
+			result.Status.Audiences, v.audience)
 	}
 
-	identity := &Identity{
-		Username: result.Status.User.Username,
-		UID:      result.Status.User.UID,
-		Groups:   slices.Clone(result.Status.User.Groups),
-	}
+	identity := &Identity{Username: result.Status.User.Username}
 
 	for _, field := range []struct {
 		key string
 		dst *string
 	}{
-		{extraPodNameKey, &identity.PodName},
 		{extraPodUIDKey, &identity.PodUID},
 		{extraNodeNameKey, &identity.NodeName},
-		{extraNodeUIDKey, &identity.NodeUID},
 	} {
 		value, err := exactlyOneExtraValue(result.Status.User.Extra, field.key)
 		if err != nil {
 			logger.Error(err, "Rejecting an ambiguous TokenReview", "user", result.Status.User.Username)
 
-			return nil, refuse(reasonReviewAmbiguous, status.Errorf(codes.Unauthenticated, "the token review is "+
-				"ambiguous: %v", err))
+			return nil, status.Errorf(codes.Unauthenticated, "the token review is ambiguous: %v", err)
 		}
 
 		*field.dst = value
 	}
 
 	return identity, nil
-}
-
-// validatorReason returns the reason of a refusal after a failed TokenReview, from the gRPC code of the error.
-func validatorReason(err error) string {
-	code := status.Code(err)
-	if code == codes.DeadlineExceeded || code == codes.Canceled {
-		return reasonValidatorTimeout
-	}
-
-	if code == codes.Unavailable {
-		return reasonValidatorUnavailable
-	}
-
-	return reasonValidatorError
 }
 
 // CreateTokenReview sends a TokenReview, and tries again in the window after an error that can go away.
@@ -283,10 +214,6 @@ func CreateTokenReview(callerCtx context.Context, client kubernetes.Interface, r
 
 	if err == nil && waitErr != nil {
 		err = waitErr
-	}
-
-	if err == nil && result == nil {
-		err = errors.New("the token review ended with no result")
 	}
 
 	if err != nil {
@@ -357,24 +284,6 @@ func withAuthUnavailableDetail(st *status.Status) error {
 	}
 
 	return detailed.Err()
-}
-
-// IsAuthBackendUnavailable reports whether err is an outage of the authentication, and not of the server.
-// NVSentinel: commons/pkg/grpcauth/tokenreview.go: IsAuthBackendUnavailable
-func IsAuthBackendUnavailable(err error) bool {
-	st, ok := status.FromError(err)
-	if !ok || st.Code() != codes.Unavailable {
-		return false
-	}
-
-	for _, detail := range st.Details() {
-		info, ok := detail.(*errdetails.ErrorInfo)
-		if ok && info.GetReason() == AuthBackendUnavailableReason && info.GetDomain() == authErrorDomain {
-			return true
-		}
-	}
-
-	return false
 }
 
 // tokenReviewError returns the gRPC error of a failed TokenReview: Unavailable, Internal, or the end of the request.

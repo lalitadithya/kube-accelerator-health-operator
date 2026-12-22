@@ -7,7 +7,6 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -42,13 +41,11 @@ const fieldManager = "remediation"
 type Client struct {
 	// client is the client of the manager, which reads from the cache.
 	client client.Client
-	// scheme gives the kind of the Incident for the owner reference of a request.
-	scheme *runtime.Scheme
 }
 
 // NewClient returns a Client that reads the cache and writes with c.
-func NewClient(c client.Client, scheme *runtime.Scheme) *Client {
-	return &Client{client: c, scheme: scheme}
+func NewClient(c client.Client) *Client {
+	return &Client{client: c}
 }
 
 // Get returns the ValidationRequest named name that incident controls, from the cache, or nil when there is none.
@@ -86,14 +83,14 @@ func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, name s
 		},
 	}
 
-	if err := controllerutil.SetControllerReference(incident, request, c.scheme,
+	if err := controllerutil.SetControllerReference(incident, request, c.client.Scheme(),
 		controllerutil.WithBlockOwnerDeletion(false)); err != nil {
 		return nil, fmt.Errorf("failed to set the owner of ValidationRequest %s: %w", name, err)
 	}
 
 	created, err := kubeclient.ApplyControlled(ctx, c.client, c.client, incident, request, fieldManager)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to apply the ValidationRequest %s: %w", name, err)
 	}
 
 	klog.FromContext(ctx).V(2).Info("Applied the ValidationRequest", "node", v1alpha1.NodeName(&incident.Spec),
@@ -104,23 +101,21 @@ func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, name s
 
 // StateOf returns the state of request, with a message for a request that did not succeed.
 // NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRStatusChecker.checkCondition
-func StateOf(request *v1alpha1.ValidationRequest) (State, string, error) {
+func StateOf(request *v1alpha1.ValidationRequest) (State, string) {
 	switch request.Status.Phase {
 	case v1alpha1.ValidationPhaseSucceeded:
 		if skipped := request.Status.Skipped; skipped != nil && len(skipped.Nodes) > 0 {
 			return StateFailed, fmt.Sprintf("The ValidationRequest %s did not test its node: it no longer exists",
-				request.Name), nil
+				request.Name)
 		}
 
-		return StateSucceeded, "", nil
+		return StateSucceeded, ""
 	case v1alpha1.ValidationPhaseFailed:
-		return StateFailed, failureMessage(request), nil
-	case "", v1alpha1.ValidationPhasePending, v1alpha1.ValidationPhaseRunning:
-		return StateInProgress, "", nil
-	default:
-		return "", "", fmt.Errorf("the ValidationRequest %s has the phase %q, which the stage does not know",
-			request.Name, request.Status.Phase)
+		return StateFailed, failureMessage(request)
+	case v1alpha1.ValidationPhasePending, v1alpha1.ValidationPhaseRunning:
 	}
+
+	return StateInProgress, ""
 }
 
 // failureMessage describes a ValidationRequest that failed, with the results of the tests that did not pass.

@@ -2,7 +2,6 @@ package grpcserver
 
 import (
 	"context"
-	"errors"
 	"net"
 	"slices"
 	"time"
@@ -14,18 +13,15 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
-// defaultStopTimeout is the longest wait for the requests in flight at the shutdown.
+// stopTimeout is the longest wait for the requests in flight at the shutdown.
 // NVSentinel: platform-connectors/pkg/central/role.go: stopTimeout
-const defaultStopTimeout = 20 * time.Second
+const stopTimeout = 20 * time.Second
 
 // Config is the configuration of a Server.
 // NVSentinel: platform-connectors/pkg/bootstrap/run.go: Spec
 type Config struct {
-	// SecureServing holds the listener and the options of its connections. New returns an error when it is nil.
+	// SecureServing holds the listener and the options of its connections.
 	SecureServing *SecureServingInfo
-
-	// StopTimeout is the longest wait for the requests in flight at shutdown.
-	StopTimeout time.Duration
 
 	// UnaryInterceptors run in order before the handler of each request, after the metrics and the log of the calls.
 	UnaryInterceptors []grpc.UnaryServerInterceptor
@@ -47,13 +43,6 @@ type SecureServingInfo struct {
 	Background []func(ctx context.Context) error
 }
 
-// NewConfig returns a Config with the default values.
-func NewConfig() *Config {
-	return &Config{
-		StopTimeout: defaultStopTimeout,
-	}
-}
-
 // completedConfig holds the Config after Complete.
 type completedConfig struct {
 	*Config
@@ -65,21 +54,13 @@ type CompletedConfig struct {
 	*completedConfig
 }
 
-// Complete sets the default of each field that has no value.
+// Complete returns the Config as a CompletedConfig, which New needs.
 func (c *Config) Complete() CompletedConfig {
-	if c.StopTimeout <= 0 {
-		c.StopTimeout = defaultStopTimeout
-	}
-
 	return CompletedConfig{&completedConfig{c}}
 }
 
 // New returns a Server for the configuration. The services register on it before it runs.
-func (c completedConfig) New() (*Server, error) {
-	if c.SecureServing == nil || c.SecureServing.Listener == nil {
-		return nil, errors.New("grpcserver: SecureServing.Listener is required")
-	}
-
+func (c completedConfig) New() *Server {
 	RegisterMetrics()
 
 	interceptors := append([]grpc.UnaryServerInterceptor{serverMetrics.UnaryServerInterceptor(), logCalls},
@@ -97,6 +78,5 @@ func (c completedConfig) New() (*Server, error) {
 		grpcServer:    grpc.NewServer(options...),
 		secureServing: c.SecureServing,
 		background:    slices.Clone(c.SecureServing.Background),
-		stopTimeout:   c.StopTimeout,
-	}, nil
+	}
 }

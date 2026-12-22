@@ -17,8 +17,9 @@ import (
 // plan recommends the QuarantinePlan of spec: Quarantine for the selected entry, else Unquarantine for the failures.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.planPass
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.evaluateSessionActions
-func (r *Reconciler) plan(ctx context.Context, name string,
+func (r *Reconciler) plan(ctx context.Context,
 	spec *v1alpha1.IncidentSpec) (plan *v1alpha1.QuarantinePlan, enabled bool, err error) {
+	name := v1alpha1.NodeName(spec)
 	plan = &v1alpha1.QuarantinePlan{Operation: v1alpha1.QuarantineOperationUnquarantine}
 
 	selected := stage.SelectedEntry(spec)
@@ -39,10 +40,9 @@ func (r *Reconciler) plan(ctx context.Context, name string,
 	}
 
 	for _, failure := range failures {
-		rule, err := pipelinepolicy.Decide(r.policies, pipelinepolicy.Quarantine, []*v1alpha1.IncidentEntry{failure},
-			node)
+		rule, err := pipelinepolicy.Decide(r.policies, pipelinepolicy.Quarantine, failure, node)
 		if err != nil {
-			return nil, false, fmt.Errorf("failed to plan the quarantine of node %s: %w", name, err)
+			return nil, false, fmt.Errorf("failed to find the rule of the failure %s: %w", failure.Type, err)
 		}
 
 		if rule.Section != nil && rule.Section.Enabled {

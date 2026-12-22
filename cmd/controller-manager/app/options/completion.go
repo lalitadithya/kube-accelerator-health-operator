@@ -1,7 +1,7 @@
 package options
 
 import (
-	"context"
+	"fmt"
 	"os"
 	"strings"
 
@@ -28,11 +28,7 @@ type CompletedOptions struct {
 }
 
 // Complete sets the defaults that depend on the flags and on the pod, and reads the file of --tracing-config-file.
-func (o *Options) Complete(_ context.Context) (CompletedOptions, error) {
-	if o == nil {
-		return CompletedOptions{completedOptions: &completedOptions{}}, nil
-	}
-
+func (o *Options) Complete() (CompletedOptions, error) {
 	if o.LeaderElection.ResourceName == "" {
 		o.LeaderElection.ResourceName = LeaseName
 	}
@@ -43,7 +39,7 @@ func (o *Options) Complete(_ context.Context) (CompletedOptions, error) {
 
 	tracingConfig, err := tracing.ReadConfiguration(o.TracingConfigFile)
 	if err != nil {
-		return CompletedOptions{}, err
+		return CompletedOptions{}, fmt.Errorf("failed to load --tracing-config-file: %w", err)
 	}
 
 	return CompletedOptions{

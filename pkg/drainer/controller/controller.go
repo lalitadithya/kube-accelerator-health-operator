@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -13,8 +14,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
@@ -50,21 +53,26 @@ type Reconciler struct {
 	podLabelKeys []string
 }
 
-// NewReconciler returns a Reconciler with the manager client c, the clientset, kinds, evaluator and pod label keys.
+// NewReconciler returns a Reconciler with the manager client c, the clientset, kinds, evaluator and the policies.
 // NVSentinel: node-drainer/pkg/reconciler/reconciler.go: NewReconciler
 func NewReconciler(c client.Client, clientset kubernetes.Interface, kinds devices.Kinds,
-	evaluator *evaluator.NodeDrainEvaluator, podLabelKeys []string) *Reconciler {
-	return &Reconciler{client: c, clientset: clientset, kinds: kinds, evaluator: evaluator, podLabelKeys: podLabelKeys}
+	evaluator *evaluator.NodeDrainEvaluator, policies *pipelinepolicy.Policies) *Reconciler {
+	return &Reconciler{client: c, clientset: clientset, kinds: kinds, evaluator: evaluator,
+		podLabelKeys: healthcache.PodLabelKeys(policies)}
 }
 
 // SetupWithManager registers the controller with mgr: it watches the Incidents and the pods.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.RunNodeStore
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	if err := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		For(&v1alpha1.Incident{}).
 		Watches(&v1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.incidentOfPod)).
-		Complete(stage.Traced[v1alpha1.Incident](Name, mgr.GetCache(), r))
+		Complete(stage.Traced[v1alpha1.Incident](Name, mgr.GetCache(), r)); err != nil {
+		return fmt.Errorf("failed to build the controller: %w", err)
+	}
+
+	return nil
 }
 
 // Reconcile runs a pass on the cached Incident: the preconditions, a plan for a changed generation, apply, one write.
@@ -72,7 +80,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	incident := &v1alpha1.Incident{}
 	if err := r.client.Get(ctx, req.NamespacedName, incident); err != nil {
-		return reconcile.Result{}, client.IgnoreNotFound(err)
+		return reconcile.Result{}, client.IgnoreNotFound(fmt.Errorf("failed to read the Incident: %w", err))
 	}
 
 	if !checkPreconditions(ctx, incident) {
@@ -80,12 +88,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 
 	oldPlan, observedGeneration := storedPlan(incident)
-	newPlan, generationChanged := oldPlan, observedGeneration != incident.Generation
+	newPlan := oldPlan
 
-	if generationChanged {
-		plan, enabled, err := r.plan(ctx, v1alpha1.NodeName(&incident.Spec), &incident.Spec)
-		if err != nil || !enabled {
-			return reconcile.Result{}, err
+	if observedGeneration != incident.Generation {
+		plan, enabled, err := r.plan(ctx, &incident.Spec)
+		if err != nil {
+			return reconcile.Result{}, fmt.Errorf("failed to plan the drain: %w", err)
+		}
+
+		if !enabled {
+			return reconcile.Result{}, nil
 		}
 
 		newPlan = plan
@@ -95,18 +107,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, nil
 	}
 
-	condition, previous, requeueAfter, err := r.apply(ctx, incident, oldPlan, newPlan)
-
-	plan, generation := newPlan, incident.Generation
-	if previous {
-		plan, generation, generationChanged = oldPlan, observedGeneration, false
+	condition, requeueAfter, applyErr := r.apply(ctx, incident, newPlan)
+	if applyErr != nil {
+		applyErr = fmt.Errorf("failed to apply the drain plan: %w", applyErr)
 	}
 
-	if writeErr := r.persist(ctx, incident, plan, generation, condition, generationChanged); writeErr != nil {
-		return reconcile.Result{}, errors.Join(writeErr, err)
+	if err := r.persist(ctx, incident, newPlan, condition); err != nil {
+		return reconcile.Result{}, errors.Join(fmt.Errorf("failed to persist the drain: %w", err), applyErr)
 	}
 
-	return reconcile.Result{RequeueAfter: requeueAfter}, err
+	return reconcile.Result{RequeueAfter: requeueAfter}, applyErr
 }
 
 // storedPlan returns the plan in the drain section of incident and the generation of the section, or nil and zero.
@@ -128,18 +138,21 @@ func drainedCondition(incident *v1alpha1.Incident, reason, message string) metav
 	return v1alpha1.StageCondition(incident, conditionType, status, reason, message)
 }
 
-// persist writes plan, the condition and generation, when the generation or the condition changed.
+// persist writes plan and the condition at the generation of incident, when the generation or the condition changed.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.RecordDrain
 func (r *Reconciler) persist(ctx context.Context, incident *v1alpha1.Incident, plan *v1alpha1.DrainPlan,
-	generation int64, condition metav1.Condition, generationChanged bool) error {
-	condition.ObservedGeneration = generation
-	if !generationChanged && !stage.ConditionChanged(incident, condition) {
+	condition metav1.Condition) error {
+	_, observedGeneration := storedPlan(incident)
+
+	condition.ObservedGeneration = incident.Generation
+	if observedGeneration == incident.Generation && !stage.ConditionChanged(incident, condition) {
 		return nil
 	}
 
-	_, err := stage.Record(ctx, r.client, incident, Name,
-		&v1alpha1.IncidentStatus{Drain: &v1alpha1.DrainStatus{Plan: plan, ObservedGeneration: generation}},
-		condition)
+	if _, err := stage.Record(ctx, r.client, incident, Name, &v1alpha1.IncidentStatus{
+		Drain: &v1alpha1.DrainStatus{Plan: plan, ObservedGeneration: incident.Generation}}, condition); err != nil {
+		return fmt.Errorf("failed to apply the drain section: %w", err)
+	}
 
-	return err
+	return nil
 }

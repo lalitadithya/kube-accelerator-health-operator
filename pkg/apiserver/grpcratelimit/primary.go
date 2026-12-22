@@ -85,8 +85,8 @@ func tierOf(req any) tier {
 	return current
 }
 
-// NewPrimaryInterceptor returns an interceptor of the method that applies the primary limits with the clock c.
-func NewPrimaryInterceptor(method string, limits PrimaryLimits, c clock.PassiveClock) grpc.UnaryServerInterceptor {
+// NewPrimaryInterceptor returns an interceptor that applies the primary limits with the clock c.
+func NewPrimaryInterceptor(limits PrimaryLimits, c clock.PassiveClock) grpc.UnaryServerInterceptor {
 	if c == nil {
 		c = clock.RealClock{}
 	}
@@ -102,20 +102,11 @@ func NewPrimaryInterceptor(method string, limits PrimaryLimits, c clock.PassiveC
 			perMinute: limits.InfoPerMinute, burst: limits.InfoBurst},
 	}
 
-	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		if info.FullMethod != method {
-			return handler(ctx, req)
-		}
-
-		caller := grpcauth.CallerFromContext(ctx)
-		if caller == nil || caller.Node == "" {
-			return nil, status.Error(codes.Unauthenticated, "the request has no authorized caller with a node")
-		}
-
+	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		tierName := tierOf(req)
 
 		t := tiers[tierName]
-		if _, node, wait, ok := t.buckets.reserve(c.Now(), []string{caller.Node}); !ok {
+		if _, node, wait, ok := t.buckets.reserve(c.Now(), []string{grpcauth.CallerFromContext(ctx).Node}); !ok {
 			refusals.WithLabelValues(limitPrimary, string(tierName)).Inc()
 
 			return nil, status.Errorf(codes.ResourceExhausted, "the node %s has no %s left: the primary limit is %g "+

@@ -86,12 +86,8 @@ func Setup(ctx context.Context, c ctrlcache.Cache, kinds devices.Kinds) error {
 	return nil
 }
 
-// TestObjectOptions returns the options of the cache of the test resources in namespace, or in all if it is empty.
+// TestObjectOptions returns the options of the cache of the test resources in namespace.
 func TestObjectOptions(namespace string) ctrlcache.Options {
-	options := ctrlcache.Options{DefaultTransform: ctrlcache.TransformStripManagedFields()}
-	if namespace != "" {
-		options.DefaultNamespaces = map[string]ctrlcache.Config{namespace: {}}
-	}
-
-	return options
+	return ctrlcache.Options{DefaultTransform: ctrlcache.TransformStripManagedFields(),
+		DefaultNamespaces: map[string]ctrlcache.Config{namespace: {}}}
 }

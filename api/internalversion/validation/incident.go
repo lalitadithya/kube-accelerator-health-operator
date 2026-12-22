@@ -74,7 +74,7 @@ func validateIngest(spec, old *v1alpha1.IncidentSpec, path *field.Path) field.Er
 	}
 
 	allErrs := validateEntries(spec.Incidents, path.Child("incidents"))
-	allErrs = append(allErrs, validateNodeMeta(spec.NodeMeta, previous.NodeMeta, old == nil, path.Child("nodeMeta"))...)
+	allErrs = append(allErrs, validateNodeMeta(spec.NodeMeta, previous.NodeMeta, path.Child("nodeMeta"))...)
 
 	if spec.ResponsePaused != previous.ResponsePaused {
 		allErrs = append(allErrs, field.Forbidden(path.Child("responsePaused"), "only a user changes it"))
@@ -126,17 +126,15 @@ func impactOf(spec *v1alpha1.IncidentSpec, entryType v1alpha1.IncidentType, key 
 	return nil
 }
 
-// validateNodeMeta checks the Node of the spec: required on a create, a valid name and a UID, and no change once set.
-func validateNodeMeta(nodeMeta, old *v1alpha1.NodeMeta, create bool, path *field.Path) field.ErrorList {
+// validateNodeMeta checks the Node of the spec: no change of the old Node, else required with a valid name and a UID.
+func validateNodeMeta(nodeMeta, old *v1alpha1.NodeMeta, path *field.Path) field.ErrorList {
 	switch {
 	case old != nil && !equality.Semantic.DeepEqual(nodeMeta, old):
 		return field.ErrorList{field.Forbidden(path, "nodeMeta is immutable once set")}
 	case old != nil:
 		return nil
-	case nodeMeta == nil && create:
-		return field.ErrorList{field.Required(path, "the name and the UID of the Node")}
 	case nodeMeta == nil:
-		return nil
+		return field.ErrorList{field.Required(path, "the name and the UID of the Node")}
 	}
 
 	allErrs := field.ErrorList{}
@@ -187,8 +185,8 @@ func validateEntries(entries []v1alpha1.IncidentEntry, path *field.Path) field.E
 // validateEntry checks one entry: its type, its selector, its impacts, and one impact for each entity and reason.
 func validateEntry(entry *v1alpha1.IncidentEntry, path *field.Path) field.ErrorList {
 	allErrs := oneOf(string(entry.Type), incidentTypes, path.Child("type"))
+	allErrs = append(allErrs, validateSelector(entry.Selector, entry.Type, path.Child("selector"))...)
 	device := slices.Contains(deviceTypes, entry.Type)
-	allErrs = append(allErrs, validateSelector(entry.Selector, entry.Type, device, path.Child("selector"))...)
 
 	for j := range entry.Impact {
 		impact := &entry.Impact[j]
@@ -206,8 +204,10 @@ func validateEntry(entry *v1alpha1.IncidentEntry, path *field.Path) field.ErrorL
 }
 
 // validateSelector checks the selector of an entry: none for a device failure, else the node or the node group.
-func validateSelector(selector *v1alpha1.EntitySelector, entryType v1alpha1.IncidentType, device bool,
+func validateSelector(selector *v1alpha1.EntitySelector, entryType v1alpha1.IncidentType,
 	path *field.Path) field.ErrorList {
+	device := slices.Contains(deviceTypes, entryType)
+
 	switch {
 	case device && selector != nil:
 		return field.ErrorList{field.Forbidden(path, "a device failure has no selector")}

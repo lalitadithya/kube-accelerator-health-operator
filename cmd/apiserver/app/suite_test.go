@@ -39,8 +39,6 @@ const (
 	viewerUser = "apiserver-viewer"
 	// writerUser has a binding to the ClusterRole of the writers of the chart.
 	writerUser = "apiserver-writer"
-	// nobodyUser has no binding.
-	nobodyUser = "apiserver-nobody"
 	// groupVersionPath is the API group and the version of the apiserver, as a path of the API.
 	groupVersionPath = "/apis/api.accelerator-health.node.x-k8s.io/v1alpha1"
 )
@@ -49,8 +47,8 @@ var (
 	// env is the API server that the apiserver delegates to.
 	env *testenv.Environment
 
-	// admin, viewer and nobody are the client configurations of the apiserver with reports, for the users of the specs.
-	admin, viewer, nobody *rest.Config
+	// admin is the client configuration of the apiserver with reports, for a user in the group system:masters.
+	admin *rest.Config
 
 	// anonymous is the client configuration of the apiserver with reports, with no credentials.
 	anonymous *rest.Config
@@ -160,8 +158,6 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	anonymous = &rest.Config{Host: readServer.URL, Timeout: 10 * time.Second,
 		TLSClientConfig: rest.TLSClientConfig{CAData: readServer.CA}}
 	admin = userConfig(readServer, adminUser, "system:masters")
-	viewer = userConfig(readServer, viewerUser)
-	nobody = userConfig(readServer, nobodyUser)
 	reader = userConfig(writeServer, viewerUser)
 
 	readerBinding(ctx, rbacv1.Subject{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: viewerUser})

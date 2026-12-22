@@ -28,9 +28,6 @@ type Config struct {
 	// Codec encodes the objects for the driver.
 	Codec runtime.Codec
 
-	// NewFunc returns an empty object of the resource.
-	NewFunc func() runtime.Object
-
 	// ResourcePrefix is the start of each key of the resource, such as /incidents.
 	ResourcePrefix string
 
@@ -52,17 +49,11 @@ type Store struct {
 	// decoder decodes the values of the driver, with their resourceVersion.
 	decoder etcd3.Decoder
 
-	// newFunc returns an empty object of the resource.
-	newFunc func() runtime.Object
-
 	// resourcePrefix is the start of each key of the resource.
 	resourcePrefix string
 
 	// groupResource names the resource in the logs, the errors and the metrics.
 	groupResource schema.GroupResource
-
-	// backend names the backend of the driver in the list metrics, such as mongodb.
-	backend string
 
 	// versions gives the create revisions of the suggestions of the watch cache to the writes of the driver.
 	versions versions
@@ -100,10 +91,8 @@ func New(driver Driver, config Config) (*Store, error) {
 		codec:          config.Codec,
 		versioner:      versioner,
 		decoder:        etcd3.NewDefaultDecoder(config.Codec, versioner),
-		newFunc:        config.NewFunc,
 		resourcePrefix: config.ResourcePrefix,
 		groupResource:  config.GroupResource,
-		backend:        backendOf(driver),
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 
@@ -172,18 +161,14 @@ func (s *Store) Create(ctx context.Context, key string, obj, out runtime.Object,
 
 	preparedKey, err := storage.PrepareKey(s.resourcePrefix, key, false)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to prepare the key: %w", err)
 	}
 
 	if version, err := s.versioner.ObjectResourceVersion(obj); err == nil && version != 0 {
 		return storage.ErrResourceVersionSetOnCreate
 	}
 
-	if err := s.versioner.PrepareObjectForStorage(obj); err != nil {
-		return fmt.Errorf("PrepareObjectForStorage failed: %w", err)
-	}
-
-	data, err := runtime.Encode(s.codec, obj)
+	data, err := s.encode(obj)
 	if err != nil {
 		return err
 	}
@@ -203,7 +188,11 @@ func (s *Store) Create(ctx context.Context, key string, obj, out runtime.Object,
 		return nil
 	}
 
-	return s.decoder.Decode(data, out, revision)
+	if err := s.decoder.Decode(data, out, revision); err != nil {
+		return fmt.Errorf("failed to decode the created object: %w", err)
+	}
+
+	return nil
 }
 
 // Delete implements storage.Interface. A delete with ExpectTransformOrDecodeError never deletes.
@@ -212,22 +201,16 @@ func (s *Store) Delete(ctx context.Context, key string, out runtime.Object, prec
 	validateDeletion storage.ValidateObjectFunc, cachedExistingObject runtime.Object, opts storage.DeleteOptions) error {
 	preparedKey, err := storage.PrepareKey(s.resourcePrefix, key, false)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to prepare the key: %w", err)
 	}
 
 	v, err := conversion.EnforcePtr(out)
 	if err != nil {
-		return fmt.Errorf("unable to convert output object to pointer: %w", err)
+		return fmt.Errorf("failed to get the pointer of the output object: %w", err)
 	}
 
 	if opts.ExpectTransformOrDecodeError {
 		return s.refuseUnsafeDelete(ctx, preparedKey, v)
-	}
-
-	if cachedExistingObject != nil {
-		if rv, err := s.versioner.ObjectResourceVersion(cachedExistingObject); err == nil && rv == 0 {
-			cachedExistingObject = nil
-		}
 	}
 
 	a, err := s.newAttempt(ctx, preparedKey, v, false, cachedExistingObject)
@@ -245,7 +228,7 @@ func (s *Store) refuseUnsafeDelete(ctx context.Context, key string, v reflect.Va
 
 	switch {
 	case storage.IsCorruptObject(err):
-		return noUnsafeDelete(s.groupResource, key, s.driver.Locate(key), err)
+		return s.noUnsafeDelete(key, err)
 	case err != nil:
 		return err
 	}
@@ -255,14 +238,15 @@ func (s *Store) refuseUnsafeDelete(ctx context.Context, key string, v reflect.Va
 }
 
 // noUnsafeDelete returns 405 for an unsafe delete of the corrupt object of key, with the fix and the place of key.
-func noUnsafeDelete(resource schema.GroupResource, key, place string, err error) error {
+func (s *Store) noUnsafeDelete(key string, err error) error {
 	return &apierrors.StatusError{ErrStatus: metav1.Status{
 		Status: metav1.StatusFailure,
 		Code:   http.StatusMethodNotAllowed,
 		Reason: metav1.StatusReasonMethodNotAllowed,
 		Message: fmt.Sprintf("this storage of %s has no unsafe delete of a corrupt object: repair or remove the "+
-			"document of the key %q (%s), then delete again (%v)", resource.String(), key, place, errors.Unwrap(err)),
-		Details: &metav1.StatusDetails{Group: resource.Group, Kind: resource.Resource},
+			"document of the key %q (%s), then delete again (%v)", s.groupResource.String(), key,
+			s.driver.Locate(key), errors.Unwrap(err)),
+		Details: &metav1.StatusDetails{Group: s.groupResource.Group, Kind: s.groupResource.Resource},
 	}}
 }
 
@@ -299,12 +283,16 @@ func (s *Store) conditionalDelete(ctx context.Context, key string, out runtime.O
 		}
 
 		if err != nil {
-			return err
+			return fmt.Errorf("failed to delete %s: %w", key, err)
 		}
 
 		s.versions.forget(key, revision)
 
-		return s.decoder.Decode(a.state.data, out, revision)
+		if err := s.decoder.Decode(a.state.data, out, revision); err != nil {
+			return fmt.Errorf("failed to decode the deleted object: %w", err)
+		}
+
+		return nil
 	}
 }
 
@@ -314,12 +302,12 @@ func (s *Store) GuaranteedUpdate(ctx context.Context, key string, destination ru
 	preconditions *storage.Preconditions, tryUpdate storage.UpdateFunc, cachedExistingObject runtime.Object) error {
 	preparedKey, err := storage.PrepareKey(s.resourcePrefix, key, false)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to prepare the key: %w", err)
 	}
 
 	v, err := conversion.EnforcePtr(destination)
 	if err != nil {
-		return fmt.Errorf("unable to convert output object to pointer: %w", err)
+		return fmt.Errorf("failed to get the pointer of the output object: %w", err)
 	}
 
 	a, err := s.newAttempt(ctx, preparedKey, v, ignoreNotFound, cachedExistingObject)
@@ -336,10 +324,14 @@ func (s *Store) GuaranteedUpdate(ctx context.Context, key string, destination ru
 		case err != nil:
 			return err
 		case data == nil:
-			return s.decoder.Decode(a.state.data, destination, a.state.rev)
-		default:
-			return s.decoder.Decode(data, destination, revision)
+			revision, data = a.state.rev, a.state.data
 		}
+
+		if err := s.decoder.Decode(data, destination, revision); err != nil {
+			return fmt.Errorf("failed to decode the object: %w", err)
+		}
+
+		return nil
 	}
 }
 
@@ -399,7 +391,7 @@ func (s *Store) update(key string, a *attempt, preconditions *storage.Preconditi
 
 	data, err := runtime.Encode(s.codec, updated)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to encode the updated object: %w", err)
 	}
 
 	if !bytes.Equal(data, a.state.data) {
@@ -434,7 +426,7 @@ func (s *Store) newAttempt(ctx context.Context, key string, v reflect.Value, ign
 	var err error
 
 	if a.state, err = s.stateFromObject(cachedExistingObject); err != nil {
-		return a, err
+		return a, fmt.Errorf("failed to read the state of the cached object: %w", err)
 	}
 
 	a.state.created = s.versions.createRevision(key, a.state.rev)
@@ -493,7 +485,7 @@ func (s *Store) currentState(ctx context.Context, key string, v reflect.Value, i
 	return func() (*objState, error) {
 		entry, revision, err := s.driver.Get(ctx, key)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("failed to read %s: %w", key, err)
 		}
 
 		s.remember(key, entry, revision)
@@ -516,13 +508,8 @@ func (s *Store) remember(key string, entry *Entry, revision int64) {
 // getState returns the state of an entry, or the zero object for no entry with ignoreNotFound.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: store.getState
 func (s *Store) getState(entry *Entry, key string, v reflect.Value, ignoreNotFound bool) (*objState, error) {
-	state := &objState{meta: &storage.ResponseMeta{}}
-
-	if u, ok := v.Addr().Interface().(runtime.Unstructured); ok {
-		state.obj = u.NewEmptyInstance()
-	} else if state.obj, ok = reflect.New(v.Type()).Interface().(runtime.Object); !ok {
-		return nil, fmt.Errorf("%s is not an object", v.Type())
-	}
+	obj, _ := reflect.New(v.Type()).Interface().(runtime.Object)
+	state := &objState{obj: obj, meta: &storage.ResponseMeta{}}
 
 	if entry == nil {
 		if !ignoreNotFound {
@@ -530,7 +517,7 @@ func (s *Store) getState(entry *Entry, key string, v reflect.Value, ignoreNotFou
 		}
 
 		if err := runtime.SetZeroValue(state.obj); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("failed to set the zero value of the object: %w", err)
 		}
 
 		return state, nil
@@ -539,20 +526,20 @@ func (s *Store) getState(entry *Entry, key string, v reflect.Value, ignoreNotFou
 	state.rev, state.created, state.data = entry.ModRevision, entry.CreateRevision, entry.Value
 	state.meta.ResourceVersion = resourceVersion(state.rev)
 
-	if err := s.decodeStored(key, state.data, state.obj, state.rev); err != nil {
+	if err := s.decodeStored(entry, state.obj); err != nil {
 		return nil, err
 	}
 
 	return state, nil
 }
 
-// decodeStored decodes the stored value of key into out with rev, or returns the corrupt-object error of key.
+// decodeStored decodes the value of the entry into out, or returns the corrupt-object error of its key.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/corrupt_obj_deleter.go: corruptObjectDeleter.Get
-func (s *Store) decodeStored(key string, value []byte, out runtime.Object, rev int64) error {
-	if err := s.decoder.Decode(value, out, rev); err != nil {
+func (s *Store) decodeStored(entry *Entry, out runtime.Object) error {
+	if err := s.decoder.Decode(entry.Value, out, entry.ModRevision); err != nil {
 		etcd3metrics.RecordDecodeError(s.groupResource)
 
-		return storage.NewCorruptObjError(key, err)
+		return storage.NewCorruptObjError(entry.Key, err)
 	}
 
 	return nil
@@ -563,16 +550,12 @@ func (s *Store) decodeStored(key string, value []byte, out runtime.Object, rev i
 func (s *Store) stateFromObject(obj runtime.Object) (*objState, error) {
 	rv, err := s.versioner.ObjectResourceVersion(obj)
 	if err != nil {
-		return nil, fmt.Errorf("couldn't get resource version: %w", err)
+		return nil, fmt.Errorf("failed to read the resourceVersion of the object: %w", err)
 	}
 
 	state := &objState{obj: obj, meta: &storage.ResponseMeta{ResourceVersion: rv}, rev: revisionOf(rv)}
 
-	if err := s.versioner.PrepareObjectForStorage(obj); err != nil {
-		return nil, fmt.Errorf("PrepareObjectForStorage failed: %w", err)
-	}
-
-	if state.data, err = runtime.Encode(s.codec, obj); err != nil {
+	if state.data, err = s.encode(obj); err != nil {
 		return nil, err
 	}
 
@@ -581,6 +564,20 @@ func (s *Store) stateFromObject(obj runtime.Object) (*objState, error) {
 	}
 
 	return state, nil
+}
+
+// encode prepares the object for the storage, and returns its bytes for the driver.
+func (s *Store) encode(obj runtime.Object) ([]byte, error) {
+	if err := s.versioner.PrepareObjectForStorage(obj); err != nil {
+		return nil, fmt.Errorf("failed to prepare the object for the storage: %w", err)
+	}
+
+	data, err := runtime.Encode(s.codec, obj)
+	if err != nil {
+		return nil, fmt.Errorf("failed to encode the object: %w", err)
+	}
+
+	return data, nil
 }
 
 // updateState calls the update function of the caller with the state. A TTL is an internal error.
@@ -596,7 +593,7 @@ func (s *Store) updateState(st *objState, userUpdate storage.UpdateFunc) (runtim
 	}
 
 	if err := s.versioner.PrepareObjectForStorage(ret); err != nil {
-		return nil, fmt.Errorf("PrepareObjectForStorage failed: %w", err)
+		return nil, fmt.Errorf("failed to prepare the object for the storage: %w", err)
 	}
 
 	return ret, nil
@@ -607,12 +604,12 @@ func (s *Store) updateState(st *objState, userUpdate storage.UpdateFunc) (runtim
 func (s *Store) Get(ctx context.Context, key string, opts storage.GetOptions, out runtime.Object) error {
 	preparedKey, err := storage.PrepareKey(s.resourcePrefix, key, false)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to prepare the key: %w", err)
 	}
 
 	entry, revision, err := s.driver.Get(ctx, preparedKey)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to read %s: %w", preparedKey, err)
 	}
 
 	s.remember(preparedKey, entry, revision)
@@ -622,14 +619,18 @@ func (s *Store) Get(ctx context.Context, key string, opts storage.GetOptions, ou
 	}
 
 	if entry == nil {
-		if opts.IgnoreNotFound {
-			return runtime.SetZeroValue(out)
+		if !opts.IgnoreNotFound {
+			return storage.NewKeyNotFoundError(preparedKey, 0)
 		}
 
-		return storage.NewKeyNotFoundError(preparedKey, 0)
+		if err := runtime.SetZeroValue(out); err != nil {
+			return fmt.Errorf("failed to set the zero value of the object: %w", err)
+		}
+
+		return nil
 	}
 
-	return s.decodeStored(preparedKey, entry.Value, out, entry.ModRevision)
+	return s.decodeStored(entry, out)
 }
 
 // Stats implements storage.Interface. It counts the objects, with no estimate of their size.
@@ -637,12 +638,12 @@ func (s *Store) Get(ctx context.Context, key string, opts storage.GetOptions, ou
 func (s *Store) Stats(ctx context.Context) (storage.Stats, error) {
 	prefix, err := storage.PrepareKey(s.resourcePrefix, s.resourcePrefix, true)
 	if err != nil {
-		return storage.Stats{}, err
+		return storage.Stats{}, fmt.Errorf("failed to prepare the prefix: %w", err)
 	}
 
 	response, err := s.driver.Range(ctx, RangeRequest{Start: prefix, End: prefixEnd(prefix), Limit: 1, Count: true})
 	if err != nil {
-		return storage.Stats{}, err
+		return storage.Stats{}, fmt.Errorf("failed to count the objects: %w", err)
 	}
 
 	return storage.Stats{ObjectCount: response.Count}, nil
@@ -673,7 +674,7 @@ func (s *Store) IsWatchListSemanticsUnSupported() bool {
 func (s *Store) GetCurrentResourceVersion(ctx context.Context) (uint64, error) {
 	current, err := s.driver.Revision(ctx)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("failed to read the current revision: %w", err)
 	}
 
 	if current <= 0 {

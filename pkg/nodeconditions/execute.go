@@ -51,12 +51,7 @@ func (r *Reconciler) execute(ctx context.Context, d decision) error {
 		return fmt.Errorf("failed to apply the conditions to the Node %s: %w", d.node, err)
 	}
 
-	keysAndValues := []any{"node", d.node}
-	for _, condition := range d.wanted {
-		keysAndValues = append(keysAndValues, string(condition.Type), condition.Status)
-	}
-
-	klog.FromContext(ctx).V(2).Info("Applied the conditions", keysAndValues...)
+	klog.FromContext(ctx).V(2).Info("Applied the conditions", "node", d.node, "conditions", len(d.wanted))
 
 	return nil
 }

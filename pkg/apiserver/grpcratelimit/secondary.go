@@ -30,11 +30,11 @@ func (l SecondaryLimits) limit() rate.Limit {
 	return rate.Limit(float64(l.Changes) / l.Window.Seconds())
 }
 
-// ImpactsOf returns the keys of the impacts of a request, in order and with no repeat, or the gRPC error of the reply.
-type ImpactsOf func(ctx context.Context, req any) ([]string, error)
+// ImpactsOf returns the keys of the impacts of a request, in order and with no repeat.
+type ImpactsOf func(ctx context.Context, req any) []string
 
-// NewSecondaryInterceptor returns an interceptor of the method that applies the secondary limits with the clock c.
-func NewSecondaryInterceptor(method string, impactsOf ImpactsOf, limits SecondaryLimits,
+// NewSecondaryInterceptor returns an interceptor that applies the secondary limits with the clock c.
+func NewSecondaryInterceptor(impactsOf ImpactsOf, limits SecondaryLimits,
 	c clock.PassiveClock) grpc.UnaryServerInterceptor {
 	if c == nil {
 		c = clock.RealClock{}
@@ -44,16 +44,8 @@ func NewSecondaryInterceptor(method string, impactsOf ImpactsOf, limits Secondar
 
 	impacts := newBuckets(limits.limit(), limits.Changes, bucketCount.WithLabelValues(limitSecondary, ""))
 
-	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		if info.FullMethod != method {
-			return handler(ctx, req)
-		}
-
-		keys, err := impactsOf(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-
+	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		keys := impactsOf(ctx, req)
 		now := c.Now()
 
 		taken, key, wait, ok := impacts.reserve(now, keys)
@@ -98,7 +90,7 @@ func ReservationsFromContext(ctx context.Context) *Reservations {
 
 // Commit keeps the tokens of the impacts: their state changed. A key with no reservation does nothing.
 func (r *Reservations) Commit(keys ...string) {
-	if r == nil || r.settled {
+	if r == nil {
 		return
 	}
 

@@ -7,7 +7,6 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	toolscache "k8s.io/client-go/tools/cache"
 )
 
 var _ = Describe("The transform of the ResourceClaims, which the drains read", func() {
@@ -112,48 +111,5 @@ var _ = Describe("The transform of the ResourceClaims, which the drains read", f
 		Expect(cached.Spec.Devices.Requests).To(Equal([]resourcev1.DeviceRequest{{
 			Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: "gpu.nvidia.com"},
 		}}))
-	})
-})
-
-var _ = Describe("The ResourceClaim transform", func() {
-	DescribeTable("keeps the fields that the controllers read",
-		func(field func(*resourcev1.ResourceClaim) any) {
-			claim := &resourcev1.ResourceClaim{
-				ObjectMeta: metav1.ObjectMeta{Name: "gpu-claim", Namespace: "workload", UID: "claim-uid",
-					ResourceVersion: "7"},
-				Spec: resourcev1.ResourceClaimSpec{Devices: resourcev1.DeviceClaim{Requests: []resourcev1.DeviceRequest{
-					{Name: "gpu", Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: "gpu.nvidia.com"}},
-				}}},
-				Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{
-					Devices: resourcev1.DeviceAllocationResult{Results: []resourcev1.DeviceRequestAllocationResult{
-						{Request: "gpu", Driver: "gpu.nvidia.com", Pool: "node-a", Device: "gpu-0"},
-					}},
-				}},
-			}
-
-			cached, err := resourceClaimTransform(claim.DeepCopy())
-			Expect(err).NotTo(HaveOccurred())
-			Expect(field(cached.(*resourcev1.ResourceClaim))).To(Equal(field(claim)))
-		},
-		Entry("the identity, needed by drainer", func(c *resourcev1.ResourceClaim) any {
-			return []any{c.Name, c.Namespace, c.UID, c.ResourceVersion}
-		}),
-		Entry("the DeviceClass of each request, needed by drainer", func(c *resourcev1.ResourceClaim) any {
-			return c.Spec.Devices.Requests[0].Exactly.DeviceClassName
-		}),
-		Entry("the request and the driver of each result, needed by drainer", func(c *resourcev1.ResourceClaim) any {
-			result := c.Status.Allocation.Devices.Results[0]
-
-			return []any{result.Request, result.Driver}
-		}),
-	)
-
-	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestInformerTransformsPassThroughUnknownObjects
-	It("passes through an object that is not a ResourceClaim", func() {
-		tombstone := toolscache.DeletedFinalStateUnknown{Key: "workload/claim"}
-
-		transformed, err := resourceClaimTransform(tombstone)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(transformed).To(Equal(tombstone))
 	})
 })

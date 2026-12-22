@@ -34,14 +34,6 @@ func (o *TTLControllerOptions) AddFlags(fs *pflag.FlagSet) {
 		"Set the time with no activity after which the TTL controller deletes an Incident that is not paused.")
 }
 
-// ApplyTo fills cfg with the options.
-// Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions.ApplyTo
-func (o *TTLControllerOptions) ApplyTo(cfg *config.TTLControllerConfiguration) error {
-	*cfg = *o.TTLControllerConfiguration
-
-	return nil
-}
-
 // Validate checks the options and returns each error that it finds.
 // Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions.Validate
 func (o *TTLControllerOptions) Validate() []error {

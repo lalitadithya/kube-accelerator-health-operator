@@ -1,6 +1,7 @@
 package mvcc
 
 import (
+	"fmt"
 	"sync"
 
 	"k8s.io/apimachinery/pkg/runtime"
@@ -22,7 +23,7 @@ func WithWatchCache(decorator generic.StorageDecorator) generic.StorageDecorator
 		s, destroy, err := decorator(config, resourcePrefix, keyFunc, newFunc, newListFunc, getAttrsFunc, triggerFuncs,
 			indexers)
 		if err != nil {
-			return s, destroy, err
+			return s, destroy, fmt.Errorf("failed to create the storage under the watch cache: %w", err)
 		}
 
 		cacher, err := cacherstorage.NewCacherFromConfig(cacherstorage.Config{
@@ -42,7 +43,7 @@ func WithWatchCache(decorator generic.StorageDecorator) generic.StorageDecorator
 		if err != nil {
 			destroy()
 
-			return nil, func() {}, err
+			return nil, func() {}, fmt.Errorf("failed to create the watch cache of %s: %w", config.GroupResource, err)
 		}
 
 		delegator := cacherstorage.NewCacheDelegator(cacher, s)

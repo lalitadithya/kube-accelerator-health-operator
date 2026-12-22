@@ -3,7 +3,6 @@ package celrule
 // NVSentinel: commons/pkg/celrule/celrule.go
 
 import (
-	"errors"
 	"fmt"
 
 	"cel.dev/cel-go/cel"
@@ -27,29 +26,6 @@ const (
 	ResultVar = "status"
 )
 
-// EvaluationError reports that the expression failed for the input: the same input gives the same error again.
-// NVSentinel: commons/pkg/celrule/celrule.go: EvaluationError
-type EvaluationError struct {
-	// err is the cause of the error.
-	err error
-}
-
-// Error returns the message of the cause.
-// NVSentinel: commons/pkg/celrule/celrule.go: EvaluationError.Error
-func (e *EvaluationError) Error() string { return e.err.Error() }
-
-// Unwrap returns the cause, for errors.Is and errors.As.
-// NVSentinel: commons/pkg/celrule/celrule.go: EvaluationError.Unwrap
-func (e *EvaluationError) Unwrap() error { return e.err }
-
-// IsEvaluationError reports whether err is, or wraps, an EvaluationError.
-// NVSentinel: commons/pkg/celrule/celrule.go: IsEvaluationError
-func IsEvaluationError(err error) bool {
-	var evalErr *EvaluationError
-
-	return errors.As(err, &evalErr)
-}
-
 // IncidentRule is a compiled Incident rule.
 // NVSentinel: commons/pkg/celrule/celrule.go: HealthEventRule
 type IncidentRule struct {
@@ -62,8 +38,6 @@ type IncidentRule struct {
 // NodeRule is a compiled Node rule.
 // NVSentinel: commons/pkg/celrule/celrule.go: NodeRule
 type NodeRule struct {
-	// expression is the source of the rule.
-	expression string
 	// program is the compiled rule.
 	program cel.Program
 }
@@ -71,11 +45,11 @@ type NodeRule struct {
 // NewIncidentRule compiles an Incident rule.
 // NVSentinel: commons/pkg/celrule/celrule.go: NewHealthEventRule
 func NewIncidentRule(expression string) (*IncidentRule, error) {
-	klog.V(4).InfoS("Creating IncidentRuleEvaluator", "expression", expression)
+	klog.V(4).InfoS("Compile an Incident rule", "expression", expression)
 
 	program, err := compile(IncidentVar, expression)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to create the Incident rule: %w", err)
 	}
 
 	return &IncidentRule{
@@ -87,49 +61,47 @@ func NewIncidentRule(expression string) (*IncidentRule, error) {
 // Evaluate evaluates the rule against entry, one failure of an Incident, as the rule view of the failure.
 // NVSentinel: commons/pkg/celrule/celrule.go: HealthEventRule.Evaluate
 func (ir *IncidentRule) Evaluate(entry *v1alpha1.IncidentEntry) (bool, error) {
-	obj, err := RoundTrip(ruleView(entry))
+	matched, err := evaluate(ir.program, map[string]any{IncidentVar: failureView(entry)})
 	if err != nil {
-		return false, &EvaluationError{err: fmt.Errorf("error roundtripping incident: %w", err)}
+		return false, fmt.Errorf("failed to evaluate the Incident rule: %w", err)
 	}
 
-	return evaluate(ir.program, map[string]any{
-		IncidentVar: obj,
-	})
+	return matched, nil
 }
 
 // NewNodeRule compiles a Node rule.
 // NVSentinel: commons/pkg/celrule/celrule.go: NewNodeRule
 func NewNodeRule(expression string) (*NodeRule, error) {
-	klog.V(4).InfoS("Creating NodeRuleEvaluator", "expression", expression)
+	klog.V(4).InfoS("Compile a Node rule", "expression", expression)
 
 	program, err := compile(NodeVar, expression)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to create the Node rule: %w", err)
 	}
 
-	return &NodeRule{
-		expression: expression,
-		program:    program,
-	}, nil
+	return &NodeRule{program: program}, nil
 }
 
 // Evaluate evaluates the rule against the metadata and the spec of node.
 // NVSentinel: commons/pkg/celrule/celrule.go: NodeRule.Evaluate
 func (nm *NodeRule) Evaluate(node *corev1.Node) (bool, error) {
-	klog.V(5).InfoS("Evaluating NodeRuleEvaluator for node", "node", node.Name)
+	klog.V(5).InfoS("Evaluate a Node rule", "node", node.Name)
 
-	nodeInfo, err := NodeToUnstructured(node)
+	nodeInfo, err := nodeToUnstructured(node)
 	if err != nil {
-		return false, fmt.Errorf("failed to get node metadata: %w", err)
+		return false, fmt.Errorf("failed to evaluate the Node rule: %w", err)
 	}
 
-	return evaluate(nm.program, nodeInfo)
+	matched, err := evaluate(nm.program, nodeInfo)
+	if err != nil {
+		return false, fmt.Errorf("failed to evaluate the Node rule: %w", err)
+	}
+
+	return matched, nil
 }
 
 // ResultRule is the passIf expression of a ValidationTest.
 type ResultRule struct {
-	// expression is the source of the passIf expression.
-	expression string
 	// program is the compiled expression.
 	program cel.Program
 }
@@ -137,30 +109,32 @@ type ResultRule struct {
 // NewResultRule compiles the passIf expression of a ValidationTest, and fails when it cannot return a boolean.
 func NewResultRule(expression string) (*ResultRule, error) {
 	if err := CheckBooleanExpression(ResultVar, expression); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to create the passIf rule: %w", err)
 	}
 
 	program, err := compile(ResultVar, expression)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to create the passIf rule: %w", err)
 	}
 
-	return &ResultRule{
-		expression: expression,
-		program:    program,
-	}, nil
+	return &ResultRule{program: program}, nil
 }
 
 // Evaluate evaluates the expression against result: a map with the keys errorCode, metrics and message.
 func (rr *ResultRule) Evaluate(result map[string]any) (bool, error) {
-	return evaluate(rr.program, map[string]any{
+	passed, err := evaluate(rr.program, map[string]any{
 		ResultVar: result,
 	})
+	if err != nil {
+		return false, fmt.Errorf("failed to evaluate the passIf expression: %w", err)
+	}
+
+	return passed, nil
 }
 
-// NodeToUnstructured converts a Node to the CEL activation of a Node rule.
+// nodeToUnstructured converts a Node to the CEL activation of a Node rule.
 // NVSentinel: commons/pkg/celrule/celrule.go: NodeToUnstructured
-func NodeToUnstructured(node *corev1.Node) (map[string]any, error) {
+func nodeToUnstructured(node *corev1.Node) (map[string]any, error) {
 	unstructuredObj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(node)
 	if err != nil {
 		return nil, fmt.Errorf("failed to convert node %s to unstructured: %w", node.Name, err)
@@ -176,17 +150,12 @@ func NodeToUnstructured(node *corev1.Node) (map[string]any, error) {
 // NodeFieldPaths returns the paths of the node that a Node rule reads, and false when no set of paths describes them.
 // NVSentinel: commons/pkg/celrule/celrule.go: NodeFieldPaths
 func NodeFieldPaths(expression string) (fieldPaths [][]string, isComplete bool, err error) {
-	env, err := newEnv(NodeVar)
+	_, checkedAst, err := typeCheck(NodeVar, expression)
 	if err != nil {
-		return nil, false, err
+		return nil, false, fmt.Errorf("failed to find the field paths: %w", err)
 	}
 
-	ast, issues := env.Parse(expression)
-	if issues != nil && issues.Err() != nil {
-		return nil, false, fmt.Errorf("failed to parse expression: %w", issues.Err())
-	}
-
-	fieldPaths, isComplete = celfields.FieldPaths(ast, NodeVar)
+	fieldPaths, isComplete = celfields.FieldPaths(checkedAst, NodeVar)
 
 	return fieldPaths, isComplete, nil
 }
@@ -196,7 +165,7 @@ func NodeFieldPaths(expression string) (fieldPaths [][]string, isComplete bool, 
 func CheckBooleanExpression(variable, expression string) error {
 	_, checkedAst, err := typeCheck(variable, expression)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to check the result type: %w", err)
 	}
 
 	outputType := checkedAst.OutputType()
@@ -207,42 +176,32 @@ func CheckBooleanExpression(variable, expression string) error {
 	return fmt.Errorf("expression must return a boolean, got %s", outputType)
 }
 
-// newEnv returns the CEL environment of a rule that reads variable, with the string extensions.
-// NVSentinel: commons/pkg/celrule/celrule.go: newEnv
-func newEnv(variable string) (*cel.Env, error) {
-	env, err := cel.NewEnv(
-		cel.Variable(variable, cel.AnyType),
-		ext.Strings(),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create CEL environment: %w", err)
-	}
-
-	return env, nil
-}
-
 // compile parses and checks expression for variable, and returns its program.
 // NVSentinel: commons/pkg/celrule/celrule.go: compile
 func compile(variable, expression string) (cel.Program, error) {
 	env, checkedAst, err := typeCheck(variable, expression)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to compile the expression: %w", err)
 	}
 
 	program, err := env.Program(checkedAst)
 	if err != nil {
-		return nil, fmt.Errorf("failed to compile expression: %w", err)
+		return nil, fmt.Errorf("failed to compile the expression: %w", err)
 	}
 
 	return program, nil
 }
 
-// typeCheck parses and checks expression in the environment of variable.
+// typeCheck parses and checks expression in the environment of variable, with the string extensions.
 // NVSentinel: commons/pkg/celrule/celrule.go: typeCheck
+// NVSentinel: commons/pkg/celrule/celrule.go: newEnv
 func typeCheck(variable, expression string) (*cel.Env, *cel.Ast, error) {
-	env, err := newEnv(variable)
+	env, err := cel.NewEnv(
+		cel.Variable(variable, cel.AnyType),
+		ext.Strings(),
+	)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("failed to create CEL environment: %w", err)
 	}
 
 	ast, issues := env.Parse(expression)
@@ -275,12 +234,12 @@ func allowsBooleanResult(outputType *cel.Type) bool {
 func evaluate(program cel.Program, activation map[string]any) (bool, error) {
 	out, _, err := program.Eval(activation)
 	if err != nil {
-		return false, &EvaluationError{err: fmt.Errorf("failed to evaluate expression: %w", err)}
+		return false, fmt.Errorf("failed to run the expression: %w", err)
 	}
 
 	result, ok := out.Value().(bool)
 	if !ok {
-		return false, &EvaluationError{err: fmt.Errorf("expression did not return a boolean: %v", out)}
+		return false, fmt.Errorf("expression did not return a boolean: %v", out)
 	}
 
 	return result, nil

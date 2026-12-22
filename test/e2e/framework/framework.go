@@ -72,27 +72,15 @@ const (
 	mongoDBFlag = "--mongodb-uri-file="
 )
 
+// EnvironmentHint tells how to start the environment of the tests, for the message of a failed setup.
+const EnvironmentHint = "start the environment with \"make e2e-env\" (Tilt with E2E=1), or set " + ContextEnv +
+	" and " + IncidentsEnv + "; for the MongoDB mode, deploy the chart with the value apiserver.mongodb.enabled"
+
 // ControllerManager is the Deployment of the controller-manager in the chart, and the name of its lease.
 const ControllerManager = "controller-manager"
 
-// The controllers of the controller-manager, as --controllers names them.
-const (
-	// Quarantine is the quarantine controller.
-	Quarantine = "quarantine"
-	// Drainer is the drain controller.
-	Drainer = "drainer"
-	// Remediation is the remediation controller, which also validates the remediated entities.
-	Remediation = "remediation"
-	// Lifecycle is the lifecycle controller.
-	Lifecycle = "lifecycle"
-	// TTL is the TTL controller of the Incidents.
-	TTL = "ttl"
-	// NodeConditions is the node condition controller.
-	NodeConditions = "nodeconditions"
-)
-
-// Controllers are the controllers that read the policies when they start.
-var Controllers = []string{Quarantine, Drainer, Remediation, Lifecycle}
+// Lifecycle is the lifecycle controller.
+const Lifecycle = "lifecycle"
 
 // ServiceAccountOf returns the ServiceAccount of the controller name, which the chart creates.
 func ServiceAccountOf(name string) string {
@@ -129,31 +117,31 @@ func New(ctx context.Context) (*Framework, error) {
 
 	raw, err := loader.RawConfig()
 	if err != nil {
-		return nil, fmt.Errorf("read the kubeconfig: %w", err)
+		return nil, fmt.Errorf("failed to read the kubeconfig: %w", err)
 	}
 
 	if _, ok := raw.Contexts[name]; !ok {
-		return nil, fmt.Errorf("the kubeconfig has no context %s: run \"make e2e-env\", or set %s", name, ContextEnv)
+		return nil, fmt.Errorf("the kubeconfig has no context %s", name)
 	}
 
 	config, err := loader.ClientConfig()
 	if err != nil {
-		return nil, fmt.Errorf("load the context %s: %w", name, err)
+		return nil, fmt.Errorf("failed to load the context %s: %w", name, err)
 	}
 
 	clientset, err := kubernetes.NewForConfig(config)
 	if err != nil {
-		return nil, fmt.Errorf("create the clientset: %w", err)
+		return nil, fmt.Errorf("failed to create the clientset: %w", err)
 	}
 
 	fromAPIServer, err := incidentsFromAPIServer(ctx, clientset)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to find the storage of the Incidents: %w", err)
 	}
 
 	c, err := client.New(config, client.Options{Scheme: kubeclient.NewScheme(fromAPIServer)})
 	if err != nil {
-		return nil, fmt.Errorf("create the client: %w", err)
+		return nil, fmt.Errorf("failed to create the client: %w", err)
 	}
 
 	return &Framework{
@@ -179,9 +167,7 @@ func incidentsFromAPIServer(ctx context.Context, clientset kubernetes.Interface)
 
 	apiserver, err := clientset.AppsV1().Deployments(Namespace).Get(ctx, APIServer, getOptions)
 	if err != nil {
-		return false, fmt.Errorf("read the Deployment %s/%s, to find where the Incidents are: %w; start the "+
-			"environment with \"make e2e-env\", or set %s to crd or mongodb", Namespace, APIServer, err,
-			IncidentsEnv)
+		return false, fmt.Errorf("failed to read the Deployment %s/%s: %w", Namespace, APIServer, err)
 	}
 
 	return slices.ContainsFunc(apiserver.Spec.Template.Spec.Containers[0].Args, func(arg string) bool {
@@ -194,12 +180,12 @@ func Setup(ctx context.Context) *Framework {
 	ginkgo.GinkgoHelper()
 
 	f, err := New(ctx)
-	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	gomega.Expect(err).NotTo(gomega.HaveOccurred(), EnvironmentHint)
 	ginkgo.DeferCleanup(f.Incidents.Close)
 
-	gomega.Expect(f.Check(ctx)).To(gomega.Succeed())
+	gomega.Expect(f.Check(ctx)).To(gomega.Succeed(), EnvironmentHint)
 
-	foreign, err := f.Policies(ctx, false)
+	foreign, err := f.otherPolicies(ctx)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	gomega.Expect(foreign).To(gomega.BeEmpty(), "The cluster has policies that are not of the tests. Delete them, "+
 		"for example the policies of the demo: kubectl delete -f examples/")
@@ -213,10 +199,9 @@ func Setup(ctx context.Context) *Framework {
 		gomega.Expect(err).NotTo(gomega.HaveOccurred(), "%s is not a number", KWOKNodesEnv)
 	}
 
-	_, err = f.EnsureKWOKNodes(ctx, count)
-	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	gomega.Expect(f.EnsureKWOKNodes(ctx, count)).To(gomega.Succeed())
 
-	gomega.Expect(f.RestartControllers(ctx, append(slices.Clone(Controllers), APIServer)...)).To(gomega.Succeed())
+	gomega.Expect(f.RestartControllers(ctx, ControllerManager, APIServer)).To(gomega.Succeed())
 
 	return f
 }
@@ -225,7 +210,7 @@ func Setup(ctx context.Context) *Framework {
 func (f *Framework) deleteBreakerStates(ctx context.Context) error {
 	configMaps, err := f.Clientset.CoreV1().ConfigMaps(Namespace).List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return fmt.Errorf("list the ConfigMaps of the circuit breakers: %w", err)
+		return fmt.Errorf("failed to list the ConfigMaps of the circuit breakers: %w", err)
 	}
 
 	for _, configMap := range configMaps.Items {
@@ -235,40 +220,46 @@ func (f *Framework) deleteBreakerStates(ctx context.Context) error {
 
 		err := f.Clientset.CoreV1().ConfigMaps(Namespace).Delete(ctx, configMap.Name, metav1.DeleteOptions{})
 		if client.IgnoreNotFound(err) != nil {
-			return fmt.Errorf("delete the ConfigMap %s: %w", configMap.Name, err)
+			return fmt.Errorf("failed to delete the ConfigMap %s: %w", configMap.Name, err)
 		}
 	}
 
 	return nil
 }
 
-// Check returns an error when the cluster lacks the apiserver, the controller-manager of the mode, KWOK or APIService.
+// Check returns an error when it finds no APIServer, ControllerManager of the mode, KWOK, ReporterPod or APIService.
 func (f *Framework) Check(ctx context.Context) error {
-	for _, name := range []string{APIServer, ControllerManager} {
-		deployment, err := f.Clientset.AppsV1().Deployments(Namespace).Get(ctx, name, getOptions)
-		if err != nil {
-			return fmt.Errorf("the Deployment %s/%s of the chart: %w: start the environment with \"make e2e-env\"",
-				Namespace, name, err)
-		}
+	deployments := f.Clientset.AppsV1().Deployments(Namespace)
 
-		if name != ControllerManager {
-			continue
-		}
+	if _, err := deployments.Get(ctx, APIServer, getOptions); err != nil {
+		return fmt.Errorf("failed to read the Deployment %s/%s: %w", Namespace, APIServer, err)
+	}
 
-		if uses := slices.Contains(deployment.Spec.Template.Spec.Containers[0].Args, incidentsFlag); uses !=
-			f.IncidentsFromAPIServer {
-			return fmt.Errorf("the tests use the Incidents of the apiserver: %t, but %s has %s: %t. Deploy the "+
-				"chart with the value apiserver.mongodb.enabled, or set %s",
-				f.IncidentsFromAPIServer, name, incidentsFlag, uses, IncidentsEnv)
-		}
+	manager, err := deployments.Get(ctx, ControllerManager, getOptions)
+	if err != nil {
+		return fmt.Errorf("failed to read the Deployment %s/%s: %w", Namespace, ControllerManager, err)
+	}
+
+	if uses := slices.Contains(manager.Spec.Template.Spec.Containers[0].Args, incidentsFlag); uses !=
+		f.IncidentsFromAPIServer {
+		return fmt.Errorf("the tests use the Incidents of the apiserver: %t, but the Deployment %s has %s: %t",
+			f.IncidentsFromAPIServer, ControllerManager, incidentsFlag, uses)
 	}
 
 	if _, err := f.Clientset.AppsV1().Deployments(kwokNamespace).Get(ctx, kwokController, getOptions); err != nil {
-		return fmt.Errorf("the KWOK controller: %w: start Tilt with E2E=1, or run \"make e2e-env\"", err)
+		return fmt.Errorf("failed to read the Deployment %s/%s of KWOK: %w", kwokNamespace, kwokController, err)
 	}
 
-	if f.IncidentsFromAPIServer {
-		return f.WaitForAPIService(ctx)
+	if _, err := f.Clientset.CoreV1().Pods(Namespace).Get(ctx, ReporterPod, getOptions); err != nil {
+		return fmt.Errorf("failed to read the pod %s/%s of the reports: %w", Namespace, ReporterPod, err)
+	}
+
+	if !f.IncidentsFromAPIServer {
+		return nil
+	}
+
+	if err := f.WaitForAPIService(ctx); err != nil {
+		return fmt.Errorf("failed to check the APIService: %w", err)
 	}
 
 	return nil
@@ -276,7 +267,7 @@ func (f *Framework) Check(ctx context.Context) error {
 
 // WaitForAPIService waits until the condition Available of the APIService of the apiserver is True.
 func (f *Framework) WaitForAPIService(ctx context.Context) error {
-	return f.poll(ctx, Timeout, func() (bool, error) {
+	return poll(ctx, func(ctx context.Context) (bool, error) {
 		apiService := &unstructured.Unstructured{}
 		apiService.SetGroupVersionKind(schema.GroupVersionKind{Group: "apiregistration.k8s.io", Version: "v1",
 			Kind: "APIService"})
@@ -297,5 +288,5 @@ func (f *Framework) WaitForAPIService(ctx context.Context) error {
 		}
 
 		return false, nil
-	}, "the APIService %s is not Available", APIService)
+	}, "wait until the APIService %s is Available", APIService)
 }

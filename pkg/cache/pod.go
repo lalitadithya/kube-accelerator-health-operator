@@ -83,7 +83,6 @@ func podTransform(podLabelKeys []string) toolscache.TransformFunc {
 		if volumes := gangVolume(pod.Spec.Volumes); len(volumes) > 0 {
 			kept.Spec.NodeName = pod.Spec.NodeName
 			kept.Spec.Volumes = volumes
-			kept.Spec.SchedulingGroup = pod.Spec.SchedulingGroup
 			kept.Status.PodIP = pod.Status.PodIP
 
 			if IsDaemonSetOwned(pod.OwnerReferences) {
@@ -114,6 +113,7 @@ func podLabels(labels map[string]string, keys []string) map[string]string {
 }
 
 // deviceAnnotation returns only the annotation of the devices of the pod, or nil when the pod has none.
+// NVSentinel: node-drainer/pkg/informers/informers.go: drainEligiblePodCacheObject
 func deviceAnnotation(annotations map[string]string) map[string]string {
 	if podDevices, exists := annotations[devices.PodDeviceAnnotationName]; exists {
 		return map[string]string{devices.PodDeviceAnnotationName: podDevices}
@@ -123,6 +123,7 @@ func deviceAnnotation(annotations map[string]string) map[string]string {
 }
 
 // ownerKinds returns the kind and the controller flag of each owner, in references of their own.
+// NVSentinel: node-drainer/pkg/informers/informers.go: drainEligiblePodCacheObject
 func ownerKinds(owners []metav1.OwnerReference) []metav1.OwnerReference {
 	kept := make([]metav1.OwnerReference, len(owners))
 	for idx, owner := range owners {

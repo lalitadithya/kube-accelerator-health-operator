@@ -156,8 +156,8 @@ spec:
                           from 1% to 100%
                         rule: 'type(self) == int ? self >= 1 : self.matches(''^(100|[1-9][0-9]?)%$'')'
                     name:
-                      description: Name identifies the breaker in the status, the
-                        events and the metrics.
+                      description: Name identifies the breaker in the name of its
+                        ConfigMap, in the logs and in the metric labels.
                       maxLength: 63
                       pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                       type: string
@@ -291,9 +291,9 @@ spec:
                                 type: object
                                 x-kubernetes-map-type: atomic
                               timeout:
-                                description: Timeout is the time from the start of
-                                  the drain until DeleteAfterTimeout deletes the pods
-                                  that are left.
+                                description: Timeout is the time from the creation
+                                  of the Incident until DeleteAfterTimeout deletes
+                                  the pods that are left.
                                 type: string
                             required:
                             - mode

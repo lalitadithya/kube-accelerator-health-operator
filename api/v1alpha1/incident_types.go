@@ -72,8 +72,6 @@ const (
 	ReasonUnquarantined = "Unquarantined"
 	// ReasonFailed is the reason of a stage that failed.
 	ReasonFailed = "Failed"
-	// ReasonSkipped is the reason of a stage that is on, when the failures were resolved before its work started.
-	ReasonSkipped = "Skipped"
 	// ReasonStopped is the reason of a stage whose plan of the generation is empty, after the plan of an older one.
 	ReasonStopped = "Stopped"
 )

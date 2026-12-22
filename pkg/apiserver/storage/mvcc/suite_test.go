@@ -98,8 +98,7 @@ func newStoreOver(driver mvcc.Driver) *mvcc.Store {
 }
 
 // config is the configuration of the stores of the example Pods.
-var config = mvcc.Config{Codec: codec, NewFunc: func() runtime.Object { return &example.Pod{} },
-	ResourcePrefix: "/pods/", GroupResource: schema.GroupResource{Resource: "pods"}}
+var config = mvcc.Config{Codec: codec, ResourcePrefix: "/pods/", GroupResource: schema.GroupResource{Resource: "pods"}}
 
 // create creates the Pods ns/<prefix>-<i> for i in [0, n), and returns the resourceVersion of the last one.
 func create(ctx context.Context, s storage.Interface, prefix string, n int) string {

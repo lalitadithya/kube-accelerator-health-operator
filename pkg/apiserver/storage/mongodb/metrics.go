@@ -21,7 +21,7 @@ const (
 	// subsystemStorage is the subsystem of the metrics that any storage driver can have.
 	subsystemStorage = "storage"
 
-	// subsystemMongoDB is the subsystem of the metrics of MongoDB only, and the name of the backend.
+	// subsystemMongoDB is the subsystem of the metrics of MongoDB only.
 	subsystemMongoDB = "mongodb"
 
 	// labelResource is the label of the resource.
@@ -116,6 +116,7 @@ var (
 
 	// watchEnds counts the change streams that ended with an error, by reason.
 	// NVSentinel: store-client/pkg/datastore/providers/mongodb/watcher/watch_store.go: resumeTokenRecoveries
+	// NVSentinel: store-client/pkg/datastore/providers/mongodb/watcher/watch_store.go: changeStreamReopens
 	watchEnds = metrics.NewCounterVec(&metrics.CounterOpts{
 		Namespace: metricsNamespace,
 		Subsystem: subsystemStorage,
@@ -172,6 +173,17 @@ var (
 		StabilityLevel: metrics.ALPHA,
 	}, []string{labelReason})
 
+	// watchProofTime is the time of the last proof that a change stream of a resource was caught up.
+	// NVSentinel: store-client/pkg/client/lagreporter.go: lagCollector
+	watchProofTime = metrics.NewGaugeVec(&metrics.GaugeOpts{
+		Namespace: metricsNamespace,
+		Subsystem: subsystemStorage,
+		Name:      "watch_proof_time_seconds",
+		Help: "The Unix time of the last proof that a change stream of the resource was caught up: an empty read of " +
+			"the stream, or the commit time of its last event. 0 before the first proof of a watch.",
+		StabilityLevel: metrics.ALPHA,
+	}, []string{labelResource})
+
 	// registerMetrics adds the metrics to the registry once.
 	registerMetrics sync.Once
 )
@@ -180,20 +192,33 @@ var (
 func RegisterMetrics() {
 	registerMetrics.Do(func() {
 		legacyregistry.MustRegister(writeLockWait, transactionRetries, revision, slotRecordFailures, tooOld,
-			watchEnds, commandDuration, commandFailures, poolCheckedOut, poolCheckoutDuration, poolCheckoutFailures)
-		legacyregistry.CustomMustRegister(watchLags)
+			watchEnds, commandDuration, commandFailures, poolCheckedOut, poolCheckoutDuration, poolCheckoutFailures,
+			watchProofTime)
 	})
 }
 
-// metricsMonitor returns the command monitor of the metrics of the commands.
-func metricsMonitor() *event.CommandMonitor {
+// metricsMonitor returns the command monitor of the metrics of the commands. It then calls next, when next is not nil.
+func metricsMonitor(next *event.CommandMonitor) *event.CommandMonitor {
+	if next == nil {
+		next = &event.CommandMonitor{}
+	}
+
 	return &event.CommandMonitor{
-		Succeeded: func(_ context.Context, e *event.CommandSucceededEvent) {
+		Started: next.Started,
+		Succeeded: func(ctx context.Context, e *event.CommandSucceededEvent) {
 			commandDuration.WithLabelValues(e.CommandName).Observe(e.Duration.Seconds())
+
+			if next.Succeeded != nil {
+				next.Succeeded(ctx, e)
+			}
 		},
-		Failed: func(_ context.Context, e *event.CommandFailedEvent) {
+		Failed: func(ctx context.Context, e *event.CommandFailedEvent) {
 			commandDuration.WithLabelValues(e.CommandName).Observe(e.Duration.Seconds())
 			commandFailures.WithLabelValues(e.CommandName, errorCode(e.Failure)).Inc()
+
+			if next.Failed != nil {
+				next.Failed(ctx, e)
+			}
 		},
 	}
 }
@@ -227,83 +252,4 @@ func poolMonitor() *event.PoolMonitor {
 // observeLockWait records the wait for the write lock from start.
 func (d *Driver) observeLockWait(start time.Time) {
 	writeLockWait.WithLabelValues(d.resource).Observe(time.Since(start).Seconds())
-}
-
-// The descriptions of the lag of the change streams.
-var (
-	// watchLagDesc describes the lag of the change streams of a resource.
-	watchLagDesc = metrics.NewDesc("accelerator_health_storage_watch_lag_seconds",
-		"The seconds since the last proof that a change stream of the resource was caught up: an empty read of the "+
-			"stream, or the commit time of its last event.", []string{labelResource}, nil, metrics.ALPHA, "")
-
-	// watchLagKnownDesc describes whether a change stream of a resource proved its lag at least once.
-	watchLagKnownDesc = metrics.NewDesc("accelerator_health_storage_watch_lag_known",
-		"1 when a change stream of the resource proved that it was caught up at least once, else 0.",
-		[]string{labelResource}, nil, metrics.ALPHA, "")
-)
-
-// watchLags is the lag of the change streams of each resource of the process.
-var watchLags = &lagCollector{proofs: map[string]time.Time{}}
-
-// lagCollector gives the lag of the change streams of each resource when the registry gathers the metrics.
-// NVSentinel: store-client/pkg/client/lagreporter.go: lagReporter
-type lagCollector struct {
-	metrics.BaseStableCollector
-
-	// mu guards proofs.
-	mu sync.Mutex
-
-	// proofs holds the time of the last proof of each resource, or the zero time before the first proof.
-	proofs map[string]time.Time
-}
-
-var _ metrics.StableCollector = &lagCollector{}
-
-// DescribeWithStability implements metrics.StableCollector.
-func (c *lagCollector) DescribeWithStability(ch chan<- *metrics.Desc) {
-	ch <- watchLagDesc
-
-	ch <- watchLagKnownDesc
-}
-
-// CollectWithStability implements metrics.StableCollector.
-func (c *lagCollector) CollectWithStability(ch chan<- metrics.Metric) {
-	now := time.Now()
-
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	for resource, proof := range c.proofs {
-		if proof.IsZero() {
-			ch <- metrics.NewLazyConstMetric(watchLagKnownDesc, metrics.GaugeValue, 0, resource)
-
-			continue
-		}
-
-		lag := now.Sub(proof).Seconds()
-
-		ch <- metrics.NewLazyConstMetric(watchLagKnownDesc, metrics.GaugeValue, 1, resource)
-
-		ch <- metrics.NewLazyConstMetric(watchLagDesc, metrics.GaugeValue, lag, resource)
-	}
-}
-
-// start records a resource whose change stream starts, with no proof yet when it has none.
-func (c *lagCollector) start(resource string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	if _, ok := c.proofs[resource]; !ok {
-		c.proofs[resource] = time.Time{}
-	}
-}
-
-// prove records that a change stream of the resource was caught up at t. An earlier proof changes nothing.
-func (c *lagCollector) prove(resource string, t time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	if t.After(c.proofs[resource]) {
-		c.proofs[resource] = t
-	}
 }

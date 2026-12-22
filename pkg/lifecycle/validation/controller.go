@@ -10,7 +10,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -40,8 +39,8 @@ type decision struct {
 	err error
 	// cleanup are the test resources of the finished attempts that the cache still has: step 4 deletes them.
 	cleanup []testObject
-	// starts are the attempts that step 4 starts: one test resource for each.
-	starts []attemptStart
+	// starts are the indexes in the status of the test groups whose next attempt step 4 starts.
+	starts []int
 }
 
 // testObject is a test resource: the test of its kind, and its name.
@@ -52,14 +51,6 @@ type testObject struct {
 	name string
 }
 
-// attemptStart is an attempt that step 4 starts: the index of its test group in the status, and its test resource.
-type attemptStart struct {
-	// group is the index of the test group in the status.
-	group int
-	// object is the test resource of the attempt.
-	object testObject
-}
-
 // Reconciler reconciles the ValidationRequests.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler
 type Reconciler struct {
@@ -68,8 +59,6 @@ type Reconciler struct {
 	APIReader client.Reader
 	// TestObjects is the cache of the test resources in Namespace.
 	TestObjects cache.Cache
-	// Scheme is the scheme of the owner references of the test resources.
-	Scheme *runtime.Scheme
 	// Tests are the ValidationTests that the controller read when it started.
 	Tests *Tests
 	// Namespace is the namespace of the test resources.
@@ -83,13 +72,12 @@ type Reconciler struct {
 
 // NewReconciler returns a Reconciler that runs tests in namespace, and reads their test resources from testObjects.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: NewValidationRequestReconciler
-func NewReconciler(cl client.Client, apiReader client.Reader, testObjects cache.Cache, scheme *runtime.Scheme,
-	tests *Tests, namespace string) *Reconciler {
+func NewReconciler(cl client.Client, apiReader client.Reader, testObjects cache.Cache, tests *Tests,
+	namespace string) *Reconciler {
 	return &Reconciler{
 		Client:      cl,
 		APIReader:   apiReader,
 		TestObjects: testObjects,
-		Scheme:      scheme,
 		Tests:       tests,
 		Namespace:   namespace,
 		claims:      map[string]types.UID{},
@@ -118,7 +106,11 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) err
 				&v1alpha1.ValidationRequest{}, handler.OnlyControllerOwner())))
 	}
 
-	return controllerManager.Complete(stage.Traced[v1alpha1.ValidationRequest](Name, mgr.GetCache(), r))
+	if err := controllerManager.Complete(stage.Traced[v1alpha1.ValidationRequest](Name, mgr.GetCache(), r)); err != nil {
+		return fmt.Errorf("failed to build the controller: %w", err)
+	}
+
+	return nil
 }
 
 // nodeToValidationRequest queues the unfinished requests that name the deleted node.
@@ -181,54 +173,45 @@ func (r *Reconciler) waitingRequests(ctx context.Context, obj client.Object) []r
 // Reconcile runs one pass on the ValidationRequest of req, in the five steps of package stage.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.Reconcile
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
-	validationRequest, err := r.get(ctx, req.Name)
-	if err != nil || validationRequest == nil {
-		return reconcile.Result{}, err
+	validationRequest := &v1alpha1.ValidationRequest{}
+	if err := r.Get(ctx, req.NamespacedName, validationRequest); err != nil {
+		return reconcile.Result{}, client.IgnoreNotFound(fmt.Errorf("failed to read the ValidationRequest: %w", err))
 	}
 
 	proceed, err := r.checkPreconditions(ctx, validationRequest)
-	if err != nil || !proceed {
-		return reconcile.Result{}, err
+	if err != nil {
+		return reconcile.Result{}, fmt.Errorf("failed to check the preconditions: %w", err)
+	}
+
+	if !proceed {
+		return reconcile.Result{}, nil
 	}
 
 	decision, err := r.decide(ctx, validationRequest)
 	if err != nil {
-		return reconcile.Result{}, err
+		return reconcile.Result{}, fmt.Errorf("failed to decide the status: %w", err)
 	}
 
 	if !equality.Semantic.DeepEqual(decision.request.Status, validationRequest.Status) {
-		return reconcile.Result{}, r.persistDecision(ctx, validationRequest, decision)
+		if err := r.persistDecision(ctx, validationRequest, decision); err != nil {
+			return reconcile.Result{}, fmt.Errorf("failed to persist the decision: %w", err)
+		}
+
+		return reconcile.Result{}, nil
 	}
 
-	status, requeueAfter, err := r.execute(ctx, validationRequest, decision)
+	status, requeueAfter, err := r.execute(ctx, decision)
 	if err != nil {
-		return reconcile.Result{}, err
+		return reconcile.Result{}, fmt.Errorf("failed to execute the decision: %w", err)
 	}
 
 	if !equality.Semantic.DeepEqual(status, &validationRequest.Status) {
 		if err := r.persistCondition(ctx, validationRequest, status); err != nil {
-			return reconcile.Result{}, err
+			return reconcile.Result{}, fmt.Errorf("failed to persist the status: %w", err)
 		}
 	}
 
 	return reconcile.Result{RequeueAfter: requeueAfter}, nil
-}
-
-// get reads the ValidationRequest named name from the cache, or returns nil for a request that is gone.
-// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.Reconcile
-func (r *Reconciler) get(ctx context.Context, name string) (*v1alpha1.ValidationRequest, error) {
-	validationRequest := &v1alpha1.ValidationRequest{}
-
-	err := r.Get(ctx, client.ObjectKey{Name: name}, validationRequest)
-	if apierrors.IsNotFound(err) {
-		return nil, nil
-	}
-
-	if err != nil {
-		return nil, fmt.Errorf("get ValidationRequest %q: %w", name, err)
-	}
-
-	return validationRequest, nil
 }
 
 // persistDecision is step 3: it applies the decided status.
@@ -262,7 +245,7 @@ func (r *Reconciler) applyStatus(ctx context.Context, validationRequest *v1alpha
 	}
 
 	if err != nil {
-		return fmt.Errorf("apply the status of ValidationRequest %q: %w", validationRequest.Name, err)
+		return fmt.Errorf("failed to apply the status of ValidationRequest %q: %w", validationRequest.Name, err)
 	}
 
 	countPhase(&validationRequest.Status, status)

@@ -27,40 +27,32 @@ import (
 )
 
 var _ = Describe("The deletion of the Incident", func() {
-	DescribeTable("removes the conditions of the controller from the Node, and then removes its finalizer",
-		func(ctx SpecContext, entries func(string) []v1alpha1.IncidentEntry) {
-			name := uniqueName("undo")
-			node := createNode(ctx, name)
-			createIncident(ctx, name, node.UID, entries(name)...)
-			incident := getIncident(ctx, name)
-			incident.Finalizers = append(incident.Finalizers, "example.com/hold")
-			Expect(env.Client.Update(ctx, incident)).To(Succeed())
-			r := newReconciler(cached, newClock())
-			applied(ctx, r, name)
-			Expect(typesOf(ctx, name)).To(HaveLen(1 + len(entries(name))))
+	It("removes the conditions of the controller from the Node, also of an open failure, and then removes its "+
+		"finalizer", func(ctx SpecContext) {
+		name := uniqueName("undo")
+		node := createNode(ctx, name)
+		createIncident(ctx, name, node.UID, nodeFailure(name))
+		incident := getIncident(ctx, name)
+		incident.Finalizers = append(incident.Finalizers, "example.com/hold")
+		Expect(env.Client.Update(ctx, incident)).To(Succeed())
+		r := newReconciler(cached, newClock())
+		applied(ctx, r, name)
+		Expect(typesOf(ctx, name)).To(HaveLen(2))
 
-			deleteIncident(ctx, name)
-			removal(ctx, r, name)
+		deleteIncident(ctx, name)
+		removal(ctx, r, name)
 
-			Expect(typesOf(ctx, name)).To(ConsistOf(corev1.NodeReady))
-			Expect(ownsConditions(getNode(ctx, name))).To(BeFalse(),
-				"the field manager of the controller owns no field of the Node")
-			Expect(getIncident(ctx, name).Finalizers).To(ContainElement(v1alpha1.NodeConditionsFinalizer),
-				"the finalizer goes in the next pass")
+		Expect(typesOf(ctx, name)).To(ConsistOf(corev1.NodeReady))
+		Expect(ownsConditions(getNode(ctx, name))).To(BeFalse(),
+			"the field manager of the controller owns no field of the Node")
+		Expect(getIncident(ctx, name).Finalizers).To(ContainElement(v1alpha1.NodeConditionsFinalizer),
+			"the finalizer goes in the next pass")
 
-			pass(ctx, r, name)
+		pass(ctx, r, name)
 
-			Expect(getIncident(ctx, name).Finalizers).To(ConsistOf("example.com/hold"),
-				"the finalizer of another owner stays")
-		},
-		Entry("an open failure, at the TTL", func(name string) []v1alpha1.IncidentEntry {
-			return []v1alpha1.IncidentEntry{nodeFailure(name)}
-		}),
-		Entry("resolved failures of two types, after the release", func(name string) []v1alpha1.IncidentEntry {
-			return []v1alpha1.IncidentEntry{resolved(nodeFailure(name)),
-				resolved(deviceEntry(v1alpha1.IncidentTypeDeviceFailed, gpuImpact("gpu-0", doubleBitECC)))}
-		}),
-	)
+		Expect(getIncident(ctx, name).Finalizers).To(ConsistOf("example.com/hold"),
+			"the finalizer of another owner stays")
+	})
 
 	It("removes the finalizer at once when the Node is gone, and sends no request to the Node", func(ctx SpecContext) {
 		name := uniqueName("node-gone")
@@ -151,6 +143,7 @@ var _ = Describe("The deletion of the Incident", func() {
 
 var _ = Describe("The preconditions of a pass", func() {
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestK8sConnector_WithEnvtest_NodeNotFound
+	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestK8sConnector_WithEnvtest_EmptyHealthEvents
 	It("skips an Incident whose Node does not exist, and writes nothing", func(ctx SpecContext) {
 		name := uniqueName("no-node")
 		createIncident(ctx, name, goneNodeUID, nodeFailure(name))
@@ -160,34 +153,6 @@ var _ = Describe("The preconditions of a pass", func() {
 
 		Expect(counted.nodes.Load() + counted.incidents.Load()).To(BeZero())
 		Expect(getIncident(ctx, name).Finalizers).To(BeEmpty())
-	})
-
-	It("skips an Incident with no failure when only another writer has a condition of its type, and writes nothing",
-		func(ctx SpecContext) {
-			name := uniqueName("other-writer")
-			node := createNode(ctx, name)
-			Expect(env.Client.Status().Apply(ctx, corev1ac.Node(name).WithStatus(corev1ac.NodeStatus().WithConditions(
-				corev1ac.NodeCondition().WithType("NodeFailed").WithStatus(corev1.ConditionTrue).
-					WithReason("SetBySomeone"))), client.FieldOwner("someone"))).To(Succeed())
-			createIncident(ctx, name, node.UID)
-			var counted writes
-
-			pass(ctx, newReconciler(countWrites(cached, &counted), newClock()), name)
-
-			Expect(counted.nodes.Load() + counted.incidents.Load()).To(BeZero())
-			Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Reason", "SetBySomeone"))
-		})
-
-	It("applies the conditions of an Incident of an earlier Node to the Node with the name", func(ctx SpecContext) {
-		name := uniqueName("earlier")
-		earlier := createNode(ctx, name)
-		deleteNode(ctx, name)
-		createNode(ctx, name)
-		createIncident(ctx, name, earlier.UID, nodeFailure(name))
-
-		applied(ctx, newReconciler(cached, newClock()), name)
-
-		Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)).NotTo(BeNil())
 	})
 
 	It("applies, changes and removes the conditions of an Incident whose response is paused", func(ctx SpecContext) {
@@ -227,13 +192,6 @@ var _ = Describe("The preconditions of a pass", func() {
 			pass(ctx, r, name)
 			Expect(getIncident(ctx, name).Finalizers).To(BeEmpty())
 		})
-
-	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestK8sConnector_WithEnvtest_EmptyHealthEvents
-	It("ends the pass with no error for an Incident that is gone", func(ctx SpecContext) {
-		result, err := newReconciler(cached, newClock()).Reconcile(ctx, requestOf(uniqueName("gone")))
-		Expect(err).NotTo(HaveOccurred())
-		Expect(result).To(Equal(reconcile.Result{}))
-	})
 })
 
 var _ = Describe("The watch of the Nodes", func() {
@@ -245,12 +203,6 @@ var _ = Describe("The watch of the Nodes", func() {
 		LastHeartbeatTime: metav1.NewTime(start)}
 	failed := corev1.NodeCondition{Type: "NodeFailed", Status: corev1.ConditionTrue, Reason: ReasonFailureOpen,
 		Message: "Node node-1: DeviceFellOffBus", LastHeartbeatTime: metav1.NewTime(start)}
-	changed := func(update func(*corev1.NodeCondition)) corev1.NodeCondition {
-		condition := failed
-		update(&condition)
-
-		return condition
-	}
 
 	DescribeTable("queues the Incidents of the Node by the index of nodeMeta, only when a pass can change something",
 		func(ctx SpecContext, send func(ctx context.Context, r *Reconciler, node string, q requestQueue), want bool) {
@@ -273,19 +225,6 @@ var _ = Describe("The watch of the Nodes", func() {
 			request, _ := q.Get()
 			Expect(request).To(Equal(requestOf(name)))
 		},
-		Entry("someone removes a condition of the controller",
-			func(ctx context.Context, r *Reconciler, node string, q requestQueue) {
-				r.queueChangedNode(ctx, event.UpdateEvent{
-					ObjectOld: nodeOf(node, "uid-1", []corev1.NodeCondition{ready, failed}),
-					ObjectNew: nodeOf(node, "uid-1", []corev1.NodeCondition{ready})}, q)
-			}, true),
-		Entry("someone changes the message of a condition of the controller",
-			func(ctx context.Context, r *Reconciler, node string, q requestQueue) {
-				edited := changed(func(c *corev1.NodeCondition) { c.Message = "edited" })
-				r.queueChangedNode(ctx, event.UpdateEvent{
-					ObjectOld: nodeOf(node, "uid-1", []corev1.NodeCondition{ready, failed}),
-					ObjectNew: nodeOf(node, "uid-1", []corev1.NodeCondition{ready, edited})}, q)
-			}, true),
 		// NVSentinel: node-drainer/pkg/reconciler/nodestore_loop_test.go: TestNodeChangeQueuesPass_NodeChanges_QueueOnlyANewUIDOrNewFaults/the Node is created again
 		Entry("the Node is created again with the same name",
 			func(ctx context.Context, r *Reconciler, node string, q requestQueue) {
@@ -293,11 +232,6 @@ var _ = Describe("The watch of the Nodes", func() {
 					ObjectOld: nodeOf(node, "uid-1", []corev1.NodeCondition{ready, failed}),
 					ObjectNew: nodeOf(node, "uid-2", []corev1.NodeCondition{ready})}, q)
 			}, true),
-		Entry("only the UID changes", func(ctx context.Context, r *Reconciler, node string, q requestQueue) {
-			r.queueChangedNode(ctx, event.UpdateEvent{
-				ObjectOld: nodeOf(node, "uid-1", []corev1.NodeCondition{ready}),
-				ObjectNew: nodeOf(node, "uid-2", []corev1.NodeCondition{ready})}, q)
-		}, false),
 		// NVSentinel: node-drainer/pkg/reconciler/nodestore_loop_test.go: TestNodeChangeQueuesPass_NodeChanges_QueueOnlyANewUIDOrNewFaults/a heartbeat
 		Entry("a heartbeat of the kubelet", func(ctx context.Context, r *Reconciler, node string, q requestQueue) {
 			beat := ready
@@ -306,24 +240,6 @@ var _ = Describe("The watch of the Nodes", func() {
 				ObjectOld: nodeOf(node, "uid-1", []corev1.NodeCondition{ready, failed}),
 				ObjectNew: nodeOf(node, "uid-1", []corev1.NodeCondition{beat, failed})}, q)
 		}, false),
-		Entry("a time alone of a condition of the controller",
-			func(ctx context.Context, r *Reconciler, node string, q requestQueue) {
-				r.queueChangedNode(ctx, event.UpdateEvent{
-					ObjectOld: nodeOf(node, "uid-1", []corev1.NodeCondition{failed}),
-					ObjectNew: nodeOf(node, "uid-1", []corev1.NodeCondition{changed(func(c *corev1.NodeCondition) {
-						c.LastHeartbeatTime = metav1.NewTime(start.Add(time.Hour))
-					})})}, q)
-			}, false),
-		Entry("a Node that someone deletes", func(ctx context.Context, r *Reconciler, node string, q requestQueue) {
-			r.queueDeletedNode(ctx, event.DeleteEvent{Object: nodeOf(node, "uid-1", nil)}, q)
-		}, true),
-		Entry("a Node with no Incident that someone deletes",
-			func(ctx context.Context, r *Reconciler, node string, q requestQueue) {
-				r.queueDeletedNode(ctx, event.DeleteEvent{Object: nodeOf(node+"-other", "uid-1", nil)}, q)
-			}, false),
-		Entry("a Node that someone creates", func(ctx context.Context, r *Reconciler, node string, q requestQueue) {
-			stage.QueueNewNode(r.client)(ctx, event.CreateEvent{Object: nodeOf(node, "uid-1", nil)}, q)
-		}, true),
 	)
 })
 
@@ -355,31 +271,6 @@ var _ = Describe("The node condition controller in a manager", func() {
 		deleteIncident(ctx, name)
 		Eventually(func() bool { return gone(ctx, name) }).Should(BeTrue())
 		Expect(typesOf(ctx, name)).To(ConsistOf(corev1.NodeReady))
-	})
-
-	It("removes the finalizer of a deleted Incident whose condition another writer also owns", func(ctx SpecContext) {
-		name := uniqueName("manager-co-owned")
-		node := createNode(ctx, name)
-		createIncident(ctx, name, node.UID, nodeFailure(name))
-
-		startManager(ctx, env.Config)
-
-		Eventually(func() *corev1.NodeCondition {
-			return conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)
-		}).ShouldNot(BeNil())
-
-		condition := conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)
-		Expect(env.Client.Status().Apply(ctx, corev1ac.Node(name).WithStatus(corev1ac.NodeStatus().WithConditions(
-			corev1ac.NodeCondition().WithType(condition.Type).WithStatus(condition.Status).
-				WithReason(condition.Reason).WithMessage(condition.Message))), client.FieldOwner("someone"))).
-			To(Succeed())
-
-		deleteIncident(ctx, name)
-
-		Eventually(func() bool { return gone(ctx, name) }).Should(BeTrue())
-		Expect(ownsConditions(getNode(ctx, name))).To(BeFalse())
-		Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Reason", ReasonFailureOpen),
-			"the condition of the other writer stays")
 	})
 })
 

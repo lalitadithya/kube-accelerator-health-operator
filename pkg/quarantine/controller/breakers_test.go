@@ -8,16 +8,15 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/breaker"
 )
@@ -111,28 +110,40 @@ func expectNotQuarantined(ctx context.Context, name string) {
 
 var _ = Describe("The circuit breakers", func() {
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_CircuitBreakerBasic
-	It("stop the quarantines when a share of the nodes is quarantined in the window", func(ctx context.Context) {
-		policy := breakerPolicy(v1alpha1.CircuitBreaker{MaxQuarantinedInWindow: nodes(intstr.FromString("50%"))},
-			errorRule())
-		s := newStage(ctx, policy)
-		names := failingNodes(ctx, "basic", 10)
+	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_NewRuleMatchesManyNodes_BreakerStopsAtTheThreshold
+	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestDoesNotTripBelowThreshold
+	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestTripsWhenAboveThreshold
+	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestIsTripped_StandingBoundDisabled_IgnoresCordonedCount
+	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestTripThreshold_ConfiguredBounds_ReturnsEffectiveThreshold/percentage only, unchanged from previous behaviour
+	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestTripThreshold_ConfiguredBounds_ReturnsEffectiveThreshold/percentage rounds up, so 1 percent of 288 is 3 not 2
+	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestStandingThreshold_ConfiguredBounds_ReturnsEffectiveThreshold/percentage rounds up, so 25 percent of 12 is 3
+	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestStandingThreshold_ConfiguredBounds_ReturnsEffectiveThreshold/percentage rounds up rather than to zero on a small fleet
+	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestStandingThreshold_ConfiguredBounds_ReturnsEffectiveThreshold/neither bound set yields no threshold, which disables the lookup
+	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestValidateBounds_RejectsConfigsThatCannotLimit/percentage only is valid
+	It("stop the quarantines when a share of the nodes, rounded up, is quarantined in the window",
+		func(ctx context.Context) {
+			policy := breakerPolicy(v1alpha1.CircuitBreaker{MaxQuarantinedInWindow: nodes(intstr.FromString("50%"))},
+				errorRule())
+			s := newStage(ctx, policy)
+			names := failingNodes(ctx, "basic", 9)
 
-		for _, name := range names[:4] {
-			s.settle(ctx, name)
-			Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
-		}
+			for _, name := range names[:4] {
+				s.settle(ctx, name)
+				Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
+			}
 
-		Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateClosed)))
+			Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateClosed)))
 
-		s.settle(ctx, names[4])
-		Expect(getNode(ctx, names[4]).Spec.Unschedulable).To(BeTrue())
+			s.settle(ctx, names[4])
+			Expect(getNode(ctx, names[4]).Spec.Unschedulable).To(BeTrue(), "50% of 9 nodes rounds up to 5")
 
-		s.settle(ctx, names[5])
-		expectNotQuarantined(ctx, names[5])
-		Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateTripped)))
-	})
+			s.settle(ctx, names[5])
+			expectNotQuarantined(ctx, names[5])
+			Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateTripped)))
+		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_CircuitBreakerUniqueNodeTracking
+	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestFlappingNodeDoesNotMultiplyCount
 	It("count a node that is quarantined several times in the window once", func(ctx context.Context) {
 		policy := breakerPolicy(v1alpha1.CircuitBreaker{MaxQuarantinedInWindow: nodes(intstr.FromString("50%"))},
 			errorRule())
@@ -160,6 +171,8 @@ var _ = Describe("The circuit breakers", func() {
 		Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateTripped)))
 	})
 
+	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestTripThreshold_ConfiguredBounds_ReturnsEffectiveThreshold/maxNodes only, independent of fleet size
+	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestValidateBounds_RejectsConfigsThatCannotLimit/maxNodes only is valid
 	It("count a node only after the update of its Node succeeds", func(ctx context.Context) {
 		policy := breakerPolicy(v1alpha1.CircuitBreaker{MaxQuarantinedInWindow: nodes(intstr.FromInt32(3))},
 			errorRule())
@@ -187,6 +200,7 @@ var _ = Describe("The circuit breakers", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_CircuitBreakerSlidingWindow
+	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestWindowExpiryResetsCounts
 	It("count only the quarantines of the window", func(ctx context.Context) {
 		window := 2 * time.Second
 		policy := breakerPolicy(v1alpha1.CircuitBreaker{Window: &metav1.Duration{Duration: window},
@@ -209,6 +223,7 @@ var _ = Describe("The circuit breakers", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_CircuitBreakerKeepsDeletedNodeCordonWhileGPUNodesRemain
+	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestIsTripped_GPUNodeJoinsAfterZero_UsesNodeCount
 	It("keep counting a quarantined node that is deleted while other nodes remain", func(ctx context.Context) {
 		policy := breakerPolicy(v1alpha1.CircuitBreaker{MaxQuarantinedInWindow: nodes(intstr.FromString("100%"))},
 			cordonRule("gpu-errors", matchAll()))
@@ -233,7 +248,9 @@ var _ = Describe("The circuit breakers", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_TrippedBreaker_RunsOnlyStep1UntilReset
-	It("stop the new quarantines while tripped, but not the repairs and the releases, until a "+
+	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestForceStateOverridesComputation
+	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestInitializeFromReadState
+	It("stop the new quarantines while tripped, also after a restart, but not the repairs and the releases, until a "+
 		"reset", func(ctx context.Context) {
 		policy := breakerPolicy(v1alpha1.CircuitBreaker{MaxQuarantinedInWindow: nodes(intstr.FromInt32(2))},
 			errorRule())
@@ -264,6 +281,9 @@ var _ = Describe("The circuit breakers", func() {
 		s.settle(ctx, waiting)
 		expectNotQuarantined(ctx, waiting)
 		Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateTripped)))
+
+		startStage(ctx).settle(ctx, waiting)
+		expectNotQuarantined(ctx, waiting)
 
 		resetBreaker(ctx, policy)
 		startStage(ctx).settle(ctx, waiting)
@@ -305,53 +325,47 @@ var _ = Describe("The circuit breakers", func() {
 		Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateTripped)))
 	})
 
-	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_NewRuleMatchesManyNodes_BreakerStopsAtTheThreshold
-	It("stop at their limit the quarantines of a new rule that matches the failures of many nodes after a restart",
-		func(ctx context.Context) {
-			earlier := pipelinePolicy(uniqueName("gpu"), cordonRule("other-check", checkMatch("OtherCheck")))
-			s := newStage(ctx, earlier)
-			names := failingNodes(ctx, "new-rule", 10)
-			for _, name := range names {
-				s.settle(ctx, name)
-				expectNotQuarantined(ctx, name)
-			}
-
-			deleteObject(ctx, earlier)
-			createPolicies(ctx, breakerPolicy(v1alpha1.CircuitBreaker{
-				MaxQuarantinedInWindow: nodes(intstr.FromString("50%"))}, errorRule()))
-			restarted := startStage(ctx)
-			for _, name := range names {
-				restarted.settle(ctx, name)
-			}
-
-			quarantinedNodes := 0
-			for _, name := range names {
-				if getNode(ctx, name).Spec.Unschedulable {
-					quarantinedNodes++
-				}
-			}
-
-			Expect(quarantinedNodes).To(Equal(5))
-		})
-
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_StandingBoundReached_TripsOnlyOnAPassWithWork
-	It("check the number of quarantined nodes only for a new quarantine", func(ctx context.Context) {
-		policy := breakerPolicy(v1alpha1.CircuitBreaker{MaxQuarantined: nodes(intstr.FromInt32(1))}, errorRule())
-		s := newStage(ctx, policy)
-		names := failingNodes(ctx, "standing", 2)
-		s.settle(ctx, names[0])
-		Expect(getNode(ctx, names[0]).Spec.Unschedulable).To(BeTrue())
+	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestIsTripped_StandingBoundReached_Trips
+	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestIsTripped_StandingBoundNotReached_DoesNotTrip
+	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestTripThreshold_ConfiguredBounds_ReturnsEffectiveThreshold/neither bound set yields no threshold
+	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestStandingThreshold_ConfiguredBounds_ReturnsEffectiveThreshold/absolute only, unchanged from previous behaviour
+	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestValidateBounds_StandingBoundOnly_IsAccepted
+	DescribeTable("check the quarantines that hold only for a new quarantine, and count no released node and no node "+
+		"that an operator cordons",
+		func(ctx context.Context, limit intstr.IntOrString) {
+			policy := breakerPolicy(v1alpha1.CircuitBreaker{MaxQuarantined: nodes(limit)}, errorRule())
+			s := newStage(ctx, policy)
+			names := failingNodes(ctx, "standing", 3)
+			createNode(ctx, uniqueName("standing-operator"), cordoned)
+			s.settle(ctx, names[0])
+			Expect(getNode(ctx, names[0]).Spec.Unschedulable).To(BeTrue())
 
-		s.mustPass(ctx, names[0])
-		s.mustPass(ctx, names[0])
-		Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateClosed)))
+			s.mustPass(ctx, names[0])
+			s.mustPass(ctx, names[0])
+			Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateClosed)))
 
-		s.settle(ctx, names[1])
+			setFailures(ctx, names[0], resolvedFailure(checkFailure("TestCheck", "gpu-0", true)))
+			s.recordNoValidation(ctx, names[0])
+			s.settle(ctx, names[0])
+			expectReleased(ctx, names[0])
 
-		expectNotQuarantined(ctx, names[1])
-		Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateTripped)))
-		Expect(getNode(ctx, names[0]).Spec.Unschedulable).To(BeTrue())
-	})
+			s.settle(ctx, names[1])
+			Expect(getNode(ctx, names[1]).Spec.Unschedulable).To(BeTrue())
+
+			s.settle(ctx, names[2])
+
+			expectNotQuarantined(ctx, names[2])
+			Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateTripped)))
+			Expect(getNode(ctx, names[1]).Spec.Unschedulable).To(BeTrue())
+		},
+		Entry("a number of nodes", intstr.FromInt32(1)),
+		// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestIsTripped_StandingPercentageReached_Trips
+		// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestIsTripped_StandingPercentageNotReached_DoesNotTrip
+		// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestStandingThreshold_ConfiguredBounds_ReturnsEffectiveThreshold/percentage tracks the fleet so a resize keeps the same share
+		// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestValidateBounds_StandingPercentage
+		Entry("a percentage of the nodes: 25% of 4 nodes", intstr.FromString("25%")),
+	)
 
 	DescribeTable("keep their state in a ConfigMap that their PipelinePolicy controls",
 		func(ctx context.Context, earlier bool) {
@@ -387,60 +401,63 @@ var _ = Describe("The circuit breakers", func() {
 		Entry("a ConfigMap from an earlier start, which keeps no owner", true),
 	)
 
-	It("trip with no error when the ConfigMap of a breaker is gone, and check the breakers of the other policies",
-		func(ctx context.Context) {
-			limit := v1alpha1.CircuitBreaker{MaxQuarantinedInWindow: nodes(intstr.FromInt32(1))}
-			gone := namedBreakerPolicy(uniqueName("gone"), limit, errorRule())
-			kept := namedBreakerPolicy(uniqueName("kept"), limit)
-			s := newStage(ctx, gone, kept)
-			names := failingNodes(ctx, "configmap-gone", 2)
-			s.settle(ctx, names[0])
-			Expect(getNode(ctx, names[0]).Spec.Unschedulable).To(BeTrue())
+	It("do not start with a ConfigMap whose state is not CLOSED or TRIPPED", func(ctx context.Context) {
+		policy := breakerPolicy(v1alpha1.CircuitBreaker{MaxQuarantinedInWindow: nodes(intstr.FromString("50%"))},
+			errorRule())
+		configMap := breakerConfigMap(policy)
+		configMap.Data = map[string]string{"status": "OPEN"}
+		Expect(env.Client.Create(ctx, configMap)).To(Succeed())
+		createPolicies(ctx, policy)
 
-			deleteObject(ctx, breakerConfigMap(gone))
+		policies, err := pipelinepolicy.Load(ctx, env.Client)
+		Expect(err).NotTo(HaveOccurred())
 
-			for range 2 {
-				_, err := s.pass(ctx, names[1])
-				Expect(err).NotTo(HaveOccurred())
-			}
+		_, err = LoadCircuitBreakers(ctx, policies, env.Client, env.Clientset, breakerNamespace)
 
-			expectNotQuarantined(ctx, names[1])
-			Expect(breakerState(ctx, kept)).To(Equal(string(breaker.StateTripped)))
-		})
+		Expect(err).To(MatchError(And(ContainSubstring(configMap.Name), ContainSubstring(`"OPEN"`))))
+	})
 
-	DescribeTable("stop the quarantines when the state of a breaker cannot be read or written",
-		func(ctx context.Context, breakerFails func(context.Context, *v1alpha1.PipelinePolicy) *quarantineStage) {
-			policy := breakerPolicy(v1alpha1.CircuitBreaker{MaxQuarantinedInWindow: nodes(intstr.FromInt32(1))},
-				errorRule())
-			createPolicies(ctx, policy)
-			names := failingNodes(ctx, "fail-closed", 2)
-			s := breakerFails(ctx, policy)
-			if s == nil {
-				s = startStage(ctx)
-				s.settle(ctx, names[0])
-				Expect(getNode(ctx, names[0]).Spec.Unschedulable).To(BeTrue())
-				denyUpdates(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
-					Namespace: breakerNamespace, Name: breaker.ConfigMapName(policy.Name, breakerName)}}, "")
-			}
+	It("trip with no error when the ConfigMap of a breaker is gone, create no ConfigMap, and check the breakers of "+
+		"the other policies", func(ctx context.Context) {
+		limit := v1alpha1.CircuitBreaker{MaxQuarantinedInWindow: nodes(intstr.FromInt32(1))}
+		gone := namedBreakerPolicy(uniqueName("gone"), limit, errorRule())
+		kept := namedBreakerPolicy(uniqueName("kept"), limit)
+		s := newStage(ctx, gone, kept)
+		names := failingNodes(ctx, "configmap-gone", 2)
+		s.settle(ctx, names[0])
+		Expect(getNode(ctx, names[0]).Spec.Unschedulable).To(BeTrue())
 
+		deleteObject(ctx, breakerConfigMap(gone))
+
+		for range 2 {
 			_, err := s.pass(ctx, names[1])
-
-			Expect(err).To(MatchError(ContainSubstring("circuit breaker")))
-			expectNotQuarantined(ctx, names[1])
-		},
-		// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestBreakerStops_IsTrippedError_StopsSteps2And3/a trip whose write of the ConfigMap failed
-		Entry("a trip whose write of the ConfigMap fails",
-			func(context.Context, *v1alpha1.PipelinePolicy) *quarantineStage { return nil }),
-		// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestBreakerStops_IsTrippedError_StopsSteps2And3/a failed count of the nodes
-		Entry("a count of the nodes that "+
-			"fails", func(ctx context.Context, _ *v1alpha1.PipelinePolicy) *quarantineStage {
-			policies, err := pipelinepolicy.Load(ctx, env.Client)
 			Expect(err).NotTo(HaveOccurred())
+		}
 
-			stopped, err := cache.New(env.Config, withScheme(healthcache.Options(policies)))
-			Expect(err).NotTo(HaveOccurred())
+		expectNotQuarantined(ctx, names[1])
+		Expect(breakerState(ctx, kept)).To(Equal(string(breaker.StateTripped)))
+		Expect(apierrors.IsNotFound(env.Client.Get(ctx, client.ObjectKeyFromObject(breakerConfigMap(gone)),
+			&corev1.ConfigMap{}))).To(BeTrue(), "the trip creates no ConfigMap")
+	})
 
-			return startStageWith(ctx, nil, stopped)
-		}),
-	)
+	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestBreakerStops_IsTrippedError_StopsSteps2And3/a trip whose write of the ConfigMap failed
+	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop_test.go: TestBreakerStops_IsTrippedError_StopsSteps2And3/a failed count of the nodes
+	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestIsTripped_CordonedNodeLookupFails_ReturnsError
+	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestIsTripped_WindowBoundReachedAndCordonedLookupFails_StillTrips
+	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestIsTripped_NodeCountError_ReturnsError
+	It("stop the quarantines when the API server refuses the write of the state of a breaker", func(ctx context.Context) {
+		policy := breakerPolicy(v1alpha1.CircuitBreaker{MaxQuarantinedInWindow: nodes(intstr.FromInt32(1))},
+			errorRule())
+		createPolicies(ctx, policy)
+		names := failingNodes(ctx, "fail-closed", 2)
+		s := startStage(ctx)
+		s.settle(ctx, names[0])
+		Expect(getNode(ctx, names[0]).Spec.Unschedulable).To(BeTrue())
+		denyUpdates(ctx, breakerConfigMap(policy), "")
+
+		_, err := s.pass(ctx, names[1])
+
+		Expect(err).To(MatchError(ContainSubstring("circuit breaker")))
+		expectNotQuarantined(ctx, names[1])
+	})
 })

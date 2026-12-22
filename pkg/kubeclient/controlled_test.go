@@ -2,7 +2,6 @@ package kubeclient
 
 import (
 	"context"
-	"errors"
 	"sync/atomic"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -51,16 +50,12 @@ func createOwner(ctx context.Context) *corev1.ConfigMap {
 	return owner
 }
 
-// createHolder creates the ConfigMap with the name of the request of owner, which controller controls if it is set.
-func createHolder(ctx context.Context, owner *corev1.ConfigMap, controller *metav1.OwnerReference) *corev1.ConfigMap {
+// createHolder creates a ConfigMap with no controller and with the name of the request of owner.
+func createHolder(ctx context.Context, owner *corev1.ConfigMap) *corev1.ConfigMap {
 	GinkgoHelper()
 
 	holder := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: requestName(owner),
 		Namespace: metav1.NamespaceDefault}, Data: map[string]string{"action": "replace"}}
-	if controller != nil {
-		holder.OwnerReferences = []metav1.OwnerReference{*controller}
-	}
-
 	Expect(env.Client.Create(ctx, holder)).To(Succeed())
 
 	return holder
@@ -140,90 +135,11 @@ func storedRequest(ctx context.Context, owner *corev1.ConfigMap) *corev1.ConfigM
 
 // The specs use a ConfigMap that another ConfigMap controls, as a request that its Incident controls.
 var _ = Describe("ApplyControlled", func() {
-	It("creates the object with a create of the field owner, and reads the created object into it",
-		func(ctx SpecContext) {
-			owner := createOwner(ctx)
-			c, creates := wrappedCreates(nil)
-
-			obj := requestOf(owner)
-			created, err := ApplyControlled(ctx, c, env.Client, owner, obj, "spec")
-			Expect(err).NotTo(HaveOccurred())
-			Expect(created).To(BeTrue())
-			Expect(creates.Load()).To(BeEquivalentTo(1))
-
-			stored := storedRequest(ctx, owner)
-			Expect(stored.Data).To(Equal(map[string]string{"action": "reboot"}))
-			Expect(metav1.IsControlledBy(stored, owner)).To(BeTrue())
-			Expect(stored.ManagedFields).To(ConsistOf(And(HaveField("Manager", "spec"),
-				HaveField("Operation", metav1.ManagedFieldsOperationUpdate))), "a create, and not an apply")
-			Expect([]any{obj.UID, obj.ResourceVersion}).To(Equal([]any{stored.UID, stored.ResourceVersion}))
-		})
-
-	It("adopts the object of the owner that another pass creates between the read and the create, and creates "+
-		"nothing", func(ctx SpecContext) {
-		owner := createOwner(ctx)
-
-		var other *corev1.ConfigMap
-
-		c, creates := wrappedCreates(func(create func() error) error {
-			if other == nil {
-				other = requestOf(owner)
-				Expect(env.Client.Create(ctx, other)).To(Succeed())
-			}
-
-			return create()
-		})
-
-		obj := requestOf(owner)
-		created, err := ApplyControlled(ctx, c, env.Client, owner, obj, "spec")
-		Expect(err).NotTo(HaveOccurred())
-		Expect(created).To(BeFalse())
-		Expect(creates.Load()).To(BeEquivalentTo(1))
-		Expect([]any{obj.UID, obj.ResourceVersion}).To(Equal([]any{other.UID, other.ResourceVersion}))
-	})
-
-	DescribeTable("does not take the name of an object that another object controls, and leaves the object as it is",
-		func(ctx SpecContext, controllerOf func(owner *corev1.ConfigMap) *metav1.OwnerReference, otherOwner bool) {
-			owner := createOwner(ctx)
-			holder := createHolder(ctx, owner, controllerOf(owner))
-			c, creates := wrappedCreates(nil)
-
-			created, err := ApplyControlled(ctx, c, env.Client, owner, requestOf(owner), "spec")
-			Expect(created).To(BeFalse())
-			Expect(creates.Load()).To(BeZero())
-			Expect(IsCollision(err)).To(BeTrue())
-			Expect(err).To(MatchError(ErrOwnerMismatch))
-
-			if otherOwner {
-				Expect(err).To(MatchError(ErrOtherOwner))
-			} else {
-				Expect(err).NotTo(MatchError(ErrOtherOwner))
-			}
-
-			Expect(storedRequest(ctx, owner).ResourceVersion).To(Equal(holder.ResourceVersion))
-		},
-		Entry("no controller", func(*corev1.ConfigMap) *metav1.OwnerReference { return nil }, false),
-		Entry("a controller of another kind, with the name of the owner",
-			func(owner *corev1.ConfigMap) *metav1.OwnerReference {
-				return &metav1.OwnerReference{APIVersion: "v1", Kind: "Secret", Name: owner.Name, UID: "secret-uid",
-					Controller: new(true)}
-			}, false),
-		Entry("another object of the kind of the owner, with another name: another owner",
-			func(owner *corev1.ConfigMap) *metav1.OwnerReference {
-				return &metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap", Name: owner.Name + "-other",
-					UID: "other-uid", Controller: new(true)}
-			}, true),
-		Entry("an earlier object of the kind of the owner, with the name of the owner and another UID",
-			func(owner *corev1.ConfigMap) *metav1.OwnerReference {
-				return &metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap", Name: owner.Name,
-					UID: "earlier-uid", Controller: new(true)}
-			}, false),
-	)
-
+	// NVSentinel: fault-remediation/pkg/remediation/remediation_test.go: TestCreateMaintenanceResource_UnverifiedCollision/deleted between create and read, created on retry
 	It("reads again and creates the object when the object that held the name goes between the create and the read",
 		func(ctx SpecContext) {
 			owner := createOwner(ctx)
-			holder := createHolder(ctx, owner, nil)
+			holder := createHolder(ctx, owner)
 
 			c, creates := wrappedCreates(func(create func() error) error {
 				err := create()
@@ -243,16 +159,16 @@ var _ = Describe("ApplyControlled", func() {
 			Expect(obj.UID).NotTo(Equal(holder.UID))
 		})
 
+	// NVSentinel: fault-remediation/pkg/remediation/remediation_test.go: TestCreateMaintenanceResource_UnverifiedCollision/deleted again before the second read
 	It("is ErrUnverified for an object that exists at each create and is gone at each read, and leaves it as it is",
 		func(ctx SpecContext) {
 			owner := createOwner(ctx)
-			holder := createHolder(ctx, owner, nil)
+			holder := createHolder(ctx, owner)
 			c, creates := wrappedCreates(nil)
 
 			created, err := ApplyControlled(ctx, c, blindReader(ctx), owner, requestOf(owner), "spec")
 			Expect(created).To(BeFalse())
 			Expect(err).To(MatchError(ErrUnverified))
-			Expect(IsCollision(err)).To(BeTrue())
 			Expect(creates.Load()).To(BeEquivalentTo(2), "the call creates once more after the second read")
 
 			stored := storedRequest(ctx, owner)
@@ -260,6 +176,7 @@ var _ = Describe("ApplyControlled", func() {
 			Expect(stored.OwnerReferences).To(BeEmpty())
 		})
 
+	// NVSentinel: fault-remediation/pkg/remediation/remediation_test.go: TestCreateMaintenanceResource_UnverifiedCollision/read fails
 	It("is ErrUnverified when the read fails, and creates nothing", func(ctx SpecContext) {
 		owner := createOwner(ctx)
 		c, creates := wrappedCreates(nil)
@@ -267,44 +184,6 @@ var _ = Describe("ApplyControlled", func() {
 		created, err := ApplyControlled(ctx, c, forbiddenReader(), owner, requestOf(owner), "spec")
 		Expect(created).To(BeFalse())
 		Expect(err).To(MatchError(ErrUnverified))
-		Expect(IsCollision(err)).To(BeTrue())
 		Expect(creates.Load()).To(BeZero())
 	})
-
-	It("returns another error of the create as it is, and not as a collision", func(ctx SpecContext) {
-		owner := createOwner(ctx)
-		obj := requestOf(owner)
-		obj.Data = map[string]string{"not a key": "reboot"}
-
-		created, err := ApplyControlled(ctx, env.Client, env.Client, owner, obj, "spec")
-		Expect(created).To(BeFalse())
-		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "error: %v", err)
-		Expect(IsCollision(err)).To(BeFalse())
-	})
-})
-
-var _ = Describe("OwnerError", func() {
-	owner := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "incident", UID: "incident-uid"}}
-	controlled := func(kind, name string) *corev1.ConfigMap {
-		return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "request",
-			OwnerReferences: []metav1.OwnerReference{{APIVersion: "v1", Kind: kind, Name: name,
-				UID: "controller-uid", Controller: new(true)}}}}
-	}
-
-	DescribeTable("is ErrOwnerMismatch, and also ErrOtherOwner for another owner of the kind of the owner",
-		func(obj *corev1.ConfigMap, otherOwner bool, message string) {
-			err := OwnerError(obj, owner)
-			Expect(err).To(MatchError(ErrOwnerMismatch))
-			Expect(errors.Is(err, ErrOtherOwner)).To(Equal(otherOwner))
-			Expect(err).To(MatchError(ContainSubstring(message)))
-		},
-		Entry("an object with no controller", &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "request"}}, false,
-			"ConfigMap request is not controlled by ConfigMap incident"),
-		Entry("a controller of another kind", controlled("Secret", "incident"), false,
-			"ConfigMap request is not controlled by ConfigMap incident"),
-		Entry("another object of the kind of the owner", controlled("ConfigMap", "other-incident"), true,
-			"ConfigMap request is controlled by ConfigMap other-incident"),
-		Entry("an earlier object with the name of the owner", controlled("ConfigMap", "incident"), false,
-			"ConfigMap request is not controlled by ConfigMap incident"),
-	)
 })

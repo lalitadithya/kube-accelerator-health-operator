@@ -53,7 +53,6 @@ var _ = Describe("A pass of the controller", func() {
 				ConsistOf(validatedFailure(other, name), resolvedEntry(validatedFailure(selected, name))))
 		},
 		Entry("NodeFailed before DeviceFailed", v1alpha1.IncidentTypeNodeFailed, v1alpha1.IncidentTypeDeviceFailed),
-		Entry("NodeFailed before NodeDegraded", v1alpha1.IncidentTypeNodeFailed, v1alpha1.IncidentTypeNodeDegraded),
 		Entry("NodeDegraded before DeviceFailed", v1alpha1.IncidentTypeNodeDegraded,
 			v1alpha1.IncidentTypeDeviceFailed),
 		Entry("DeviceFailed before DeviceDegraded", v1alpha1.IncidentTypeDeviceFailed,

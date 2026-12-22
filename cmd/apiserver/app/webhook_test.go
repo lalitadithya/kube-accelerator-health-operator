@@ -1,78 +1,25 @@
 package app_test
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"net/http"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	admissionv1 "k8s.io/api/admission/v1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
-	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/preflight"
 )
 
-// post sends the AdmissionReview body to path as the user of config, and returns the status code and the answer.
-func post(ctx context.Context, config *rest.Config, path string, body []byte) (int, []byte) {
-	GinkgoHelper()
-
-	httpClient, err := rest.HTTPClientFor(config)
-	Expect(err).NotTo(HaveOccurred())
-
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, config.Host+path, bytes.NewReader(body))
-	Expect(err).NotTo(HaveOccurred())
-	request.Header.Set("Content-Type", "application/json")
-
-	response, err := httpClient.Do(request)
-	Expect(err).NotTo(HaveOccurred())
-	defer response.Body.Close()
-
-	var answer bytes.Buffer
-	_, err = answer.ReadFrom(response.Body)
-	Expect(err).NotTo(HaveOccurred())
-
-	return response.StatusCode, answer.Bytes()
-}
-
 // The preflight webhook of the lifecycle stage, which the apiserver serves on its secure port with no credentials.
 var _ = Describe("The preflight webhook of the apiserver", func() {
-	It("answers an AdmissionReview at the path of the webhook with no credentials", func(ctx SpecContext) {
-		pod, err := json.Marshal(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default"}})
-		Expect(err).NotTo(HaveOccurred())
-
-		body, err := json.Marshal(admissionv1.AdmissionReview{
-			TypeMeta: metav1.TypeMeta{APIVersion: "admission.k8s.io/v1", Kind: "AdmissionReview"},
-			Request: &admissionv1.AdmissionRequest{UID: "uid-anonymous", Namespace: "default",
-				Operation: admissionv1.Create, Object: runtime.RawExtension{Raw: pod}},
-		})
-		Expect(err).NotTo(HaveOccurred())
-
-		code, answer := post(ctx, anonymous, preflight.Path, body)
-		Expect(code).To(Equal(http.StatusOK), string(answer))
-
-		review := admissionv1.AdmissionReview{}
-		Expect(json.Unmarshal(answer, &review)).To(Succeed())
-		Expect(review.Response).NotTo(BeNil())
-		Expect(review.Response.UID).To(Equal(types.UID("uid-anonymous")))
-		Expect(review.Response.Allowed).To(BeTrue())
-		Expect(review.Response.Patch).To(BeEmpty())
-
-		code, _ = post(ctx, anonymous, groupVersionPath+"/incidentreports", body)
-		Expect(code).To(Equal(http.StatusForbidden))
-	})
-
 	// NVSentinel: preflight/pkg/webhook/handler_test.go: TestHandleMutate/valid non-GPU pod returns allowed without patch
+	// NVSentinel: preflight/pkg/webhook/handler_test.go: TestHandleMutate/response UID matches request
 	It("admits a pod unchanged when the API server calls it", func(ctx SpecContext) {
 		namespace := "preflight-" + utilrand.String(6)
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}

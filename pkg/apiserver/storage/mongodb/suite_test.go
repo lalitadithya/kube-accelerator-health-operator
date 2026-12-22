@@ -97,22 +97,12 @@ var _ = Describe("The MongoDB driver", func() {
 	})
 })
 
-var _ = Describe("The MongoDB driver under the watch cache", func() {
-	conformance.Describe(conformance.Options{
-		Suite:     func() *testing.T { return suite },
-		Name:      "cacher",
-		NewDriver: openDriver,
-		Cacher:    true,
-	})
-})
-
 var _ = Describe("The MongoDB driver under the watch cache of the apiserver", func() {
 	conformance.Describe(conformance.Options{
-		Suite:         func() *testing.T { return suite },
-		Name:          "cacher-apiserver",
-		NewDriver:     openDriver,
-		Cacher:        true,
-		StoreFeatures: true,
+		Suite:     func() *testing.T { return suite },
+		Name:      "cacher-apiserver",
+		NewDriver: openDriver,
+		Cacher:    true,
 	})
 })
 
@@ -140,8 +130,8 @@ func newStore(ctx context.Context, c *mongo.Client, database string) (*mvcc.Stor
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(d.Close)
 
-	s, err := mvcc.New(d, mvcc.Config{Codec: codec, NewFunc: func() runtime.Object { return &example.Pod{} },
-		ResourcePrefix: "/pods/", GroupResource: schema.GroupResource{Resource: "pods"}})
+	s, err := mvcc.New(d, mvcc.Config{Codec: codec, ResourcePrefix: "/pods/",
+		GroupResource: schema.GroupResource{Resource: "pods"}})
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(s.Close)
 

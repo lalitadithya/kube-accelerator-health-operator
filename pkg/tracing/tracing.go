@@ -62,7 +62,7 @@ func ReadConfiguration(path string) (*tracingapi.TracingConfiguration, error) {
 
 	if errs := tracingapi.ValidateTracingConfiguration(&config.TracingConfiguration, nil,
 		field.NewPath("tracing")); len(errs) > 0 {
-		return nil, fmt.Errorf("the tracing configuration %s is not valid: %w", path, errs.ToAggregate())
+		return nil, fmt.Errorf("failed to validate the tracing configuration %s: %w", path, errs.ToAggregate())
 	}
 
 	return &config.TracingConfiguration, nil
@@ -105,12 +105,11 @@ func (s rootSampler) Description() string {
 	return fmt.Sprintf("RootSampler{always=%v,rate=%s}", sets.List(s.always), s.rate.Description())
 }
 
-// NewProvider returns a tracer provider of the process service that exports its spans to the collector of config.
+// NewExporter returns the exporter of the spans to the collector of config, or nil with no config.
 // Kubernetes: staging/src/k8s.io/component-base/tracing/utils.go: NewProvider
-func NewProvider(ctx context.Context, config *tracingapi.TracingConfiguration, service string,
-	sampler sdktrace.Sampler) (componenttracing.TracerProvider, error) {
+func NewExporter(ctx context.Context, config *tracingapi.TracingConfiguration) (sdktrace.SpanExporter, error) {
 	if config == nil {
-		return componenttracing.NewNoopTracerProvider(), nil
+		return nil, nil
 	}
 
 	options := []otlptracegrpc.Option{otlptracegrpc.WithInsecure()}
@@ -121,6 +120,37 @@ func NewProvider(ctx context.Context, config *tracingapi.TracingConfiguration, s
 	exporter, err := otlptracegrpc.New(ctx, options...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the exporter of the spans: %w", err)
+	}
+
+	return exporter, nil
+}
+
+// Shared returns the exporter for a second tracer provider, whose Shutdown leaves the exporter open.
+func Shared(exporter sdktrace.SpanExporter) sdktrace.SpanExporter {
+	if exporter == nil {
+		return nil
+	}
+
+	return sharedExporter{exporter}
+}
+
+// sharedExporter is the exporter of a tracer provider that shares it with the provider that shuts it down.
+type sharedExporter struct {
+	// SpanExporter exports the spans.
+	sdktrace.SpanExporter
+}
+
+// Shutdown implements sdktrace.SpanExporter: it leaves the exporter open for the provider that shuts it down.
+func (sharedExporter) Shutdown(context.Context) error {
+	return nil
+}
+
+// NewProvider returns a tracer provider of the process service on the exporter, or a no-op one with no exporter.
+// Kubernetes: staging/src/k8s.io/component-base/tracing/utils.go: NewProvider
+func NewProvider(ctx context.Context, exporter sdktrace.SpanExporter, service string,
+	sampler sdktrace.Sampler) (componenttracing.TracerProvider, error) {
+	if exporter == nil {
+		return componenttracing.NewNoopTracerProvider(), nil
 	}
 
 	res, err := resource.New(ctx, resource.WithFromEnv(),

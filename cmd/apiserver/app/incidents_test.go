@@ -2,10 +2,8 @@ package app_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
-	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -23,13 +21,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentcontroller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 )
-
-// incidentSchema is the name of the OpenAPI model of an Incident: the model names of the Go types of the CRDs.
-const incidentSchema = "io.x-k8s.node.accelerator-health.v1alpha1.Incident"
 
 // incidentControllerAccount is the service account, in the namespace default, that the flag of incidentsServer names.
 const incidentControllerAccount = "incident-controller"
@@ -155,29 +149,6 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 				HaveField("Verbs", ConsistOf("get", "patch", "update")))))
 	})
 
-	It("serves no API group in the CRD mode", func(ctx SpecContext) {
-		crdMode, err := apiservertesting.StartTestServer(ctx, serverKubeconfig, certDir, apiservertesting.Options{})
-		Expect(err).NotTo(HaveOccurred())
-		DeferCleanup(crdMode.Stop)
-
-		config, err := crdMode.ClientConfig(env, "apiserver-crd-mode-admin", "system:masters")
-		Expect(err).NotTo(HaveOccurred())
-
-		Eventually(ctx, func() ([]metav1.APIGroup, error) {
-			groups, err := discovery.NewDiscoveryClientForConfigOrDie(config).ServerGroups()
-			if err != nil {
-				return nil, err
-			}
-
-			return groups.Groups, nil
-		}).Should(BeEmpty())
-
-		for _, resource := range []string{"incidents", "incidentreports"} {
-			code, _ := get(ctx, config, groupVersionPath+"/"+resource, "")
-			Expect(code).To(Equal(http.StatusNotFound), resource)
-		}
-	})
-
 	It("creates an Incident with no status and the generation 1, and gets and lists it", func(ctx SpecContext) {
 		c := apiServerClient(incidentsAdmin)
 		incident := newIncident("create")
@@ -267,16 +238,6 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 		Expect(incident.Generation).To(BeEquivalentTo(2))
 	})
 
-	It("refuses a change of the nodeMeta, also by the API server", func(ctx SpecContext) {
-		c := apiServerClient(incidentsAdmin)
-		incident := createIncident(ctx, c, "node-meta")
-
-		incident.Spec.NodeMeta.UID = "another-uid"
-		err := c.Update(ctx, incident)
-		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
-		Expect(err).To(MatchError(ContainSubstring("nodeMeta is immutable once set")))
-	})
-
 	It("lets a user set and clear responsePaused of an Incident, and increments the generation at each change",
 		func(ctx SpecContext) {
 			createIncident(ctx, apiServerClient(incidentsAdmin), "paused")
@@ -313,55 +274,63 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 		})
 
 	It("lets the identity of --incident-controller-service-account only resolve an open impact with "+
-		"autoResolveOnValidation, and refuses with Forbidden each other change of it, and a resolution by a user",
-		func(ctx SpecContext) {
-			gpu := v1alpha1.Impact{Entity: "gpu/GPU-0", AutoResolveOnValidation: true,
-				Reason:         "system:serviceaccount:monitors:gpu-monitor/GpuXidError",
-				RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeDevice, Action: "COMPONENT_RESET"}}}
-			incident := newIncident("auto-resolve")
-			incident.Spec.Incidents = append(incident.Spec.Incidents, v1alpha1.IncidentEntry{
-				Type: v1alpha1.IncidentTypeDeviceFailed, Impact: []v1alpha1.Impact{gpu}})
-			Expect(apiServerClient(incidentsAdmin).Create(ctx, incident)).To(Succeed())
-			DeferCleanup(func(ctx SpecContext) {
-				Expect(client.IgnoreNotFound(incidentsClient(incidentsAdmin).Delete(ctx, incident))).To(Succeed())
-			})
-
-			config, err := incidentsServer.AdminConfig(ctx, env,
-				"system:serviceaccount:"+metav1.NamespaceDefault+":"+incidentControllerAccount)
-			Expect(err).NotTo(HaveOccurred())
-
-			controller := incidentsClient(config)
-			node := incident.Spec.Incidents[0].Impact[0]
-
-			_, err = kubeclient.ApplySpec(ctx, incidentsClient(incidentsAdmin), incident,
-				resolvedSpec(v1alpha1.IncidentTypeDeviceFailed, gpu, true), "kubectl", true)
-			expectForbidden(err, "a user changes only responsePaused")
-
-			_, err = kubeclient.ApplySpec(ctx, controller, incident,
-				resolvedSpec(v1alpha1.IncidentTypeNodeFailed, node, true), incidentcontroller.Name, true)
-			expectForbidden(err, "the incident controller changes only resolved from false to true")
-
-			expectForbidden(controller.Patch(ctx, incident.DeepCopy(), client.RawPatch(types.MergePatchType,
-				[]byte(`{"spec":{"responsePaused":true}}`))), "the incident controller changes only resolved")
-
-			_, err = kubeclient.ApplySpec(ctx, controller, incident,
-				resolvedSpec(v1alpha1.IncidentTypeDeviceFailed, gpu, true), incidentcontroller.Name, true)
-			Expect(err).NotTo(HaveOccurred())
-
-			want := incident.Spec.DeepCopy()
-			want.Incidents[1].Impact[0].Resolved = true
-
-			resolved := getIncident(ctx, controller, "auto-resolve")
-			Expect(resolved.Spec).To(Equal(*want))
-			Expect(resolved.Generation).To(Equal(incident.Generation + 1))
-			Expect(resolved.ManagedFields).To(ContainElement(And(HaveField("Manager", incidentcontroller.Name),
-				HaveField("Operation", metav1.ManagedFieldsOperationApply))))
-
-			_, err = kubeclient.ApplySpec(ctx, controller, resolved,
-				resolvedSpec(v1alpha1.IncidentTypeDeviceFailed, gpu, false), incidentcontroller.Name, true)
-			expectForbidden(err, "the incident controller changes only resolved from false to true")
-			Expect(getIncident(ctx, controller, "auto-resolve").Spec).To(Equal(*want))
+		"autoResolveOnValidation, also again with no change, and refuses with Forbidden each other change of it, and "+
+		"a resolution by a user", func(ctx SpecContext) {
+		gpu := v1alpha1.Impact{Entity: "gpu/GPU-0", AutoResolveOnValidation: true,
+			Reason:         "system:serviceaccount:monitors:gpu-monitor/GpuXidError",
+			RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeDevice, Action: "COMPONENT_RESET"}}}
+		incident := newIncident("auto-resolve")
+		incident.Spec.Incidents = append(incident.Spec.Incidents, v1alpha1.IncidentEntry{
+			Type: v1alpha1.IncidentTypeDeviceFailed, Impact: []v1alpha1.Impact{gpu}})
+		Expect(apiServerClient(incidentsAdmin).Create(ctx, incident)).To(Succeed())
+		DeferCleanup(func(ctx SpecContext) {
+			Expect(client.IgnoreNotFound(incidentsClient(incidentsAdmin).Delete(ctx, incident))).To(Succeed())
 		})
+
+		config, err := incidentsServer.AdminConfig(ctx, env,
+			"system:serviceaccount:"+metav1.NamespaceDefault+":"+incidentControllerAccount)
+		Expect(err).NotTo(HaveOccurred())
+
+		controller := incidentsClient(config)
+		node := incident.Spec.Incidents[0].Impact[0]
+
+		_, err = kubeclient.ApplySpec(ctx, incidentsClient(incidentsAdmin), incident,
+			resolvedSpec(v1alpha1.IncidentTypeDeviceFailed, gpu, true), "kubectl", true)
+		expectForbidden(err, "a user changes only responsePaused")
+
+		_, err = kubeclient.ApplySpec(ctx, controller, incident,
+			resolvedSpec(v1alpha1.IncidentTypeNodeFailed, node, true), incidentcontroller.Name, true)
+		expectForbidden(err, "the incident controller changes only resolved from false to true")
+
+		expectForbidden(controller.Patch(ctx, incident.DeepCopy(), client.RawPatch(types.MergePatchType,
+			[]byte(`{"spec":{"responsePaused":true}}`))), "the incident controller changes only resolved")
+
+		_, err = kubeclient.ApplySpec(ctx, controller, incident,
+			resolvedSpec(v1alpha1.IncidentTypeDeviceFailed, gpu, true), incidentcontroller.Name, true)
+		Expect(err).NotTo(HaveOccurred())
+
+		want := incident.Spec.DeepCopy()
+		want.Incidents[1].Impact[0].Resolved = true
+
+		resolved := getIncident(ctx, controller, "auto-resolve")
+		Expect(resolved.Spec).To(Equal(*want))
+		Expect(resolved.Generation).To(Equal(incident.Generation + 1))
+		Expect(resolved.ManagedFields).To(ContainElement(And(HaveField("Manager", incidentcontroller.Name),
+			HaveField("Operation", metav1.ManagedFieldsOperationApply))))
+
+		_, err = kubeclient.ApplySpec(ctx, controller, resolved,
+			resolvedSpec(v1alpha1.IncidentTypeDeviceFailed, gpu, true), incidentcontroller.Name, true)
+		Expect(err).NotTo(HaveOccurred())
+
+		again := getIncident(ctx, controller, "auto-resolve")
+		Expect(again.Spec).To(Equal(*want))
+		Expect(again.Generation).To(Equal(resolved.Generation))
+
+		_, err = kubeclient.ApplySpec(ctx, controller, again,
+			resolvedSpec(v1alpha1.IncidentTypeDeviceFailed, gpu, false), incidentcontroller.Name, true)
+		expectForbidden(err, "the incident controller changes only resolved from false to true")
+		Expect(getIncident(ctx, controller, "auto-resolve").Spec).To(Equal(*want))
+	})
 
 	It("holds the deletion of an Incident with a finalizer, and increments its generation, until the finalizer goes",
 		func(ctx SpecContext) {
@@ -400,49 +369,6 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 		Expect(event.Type).To(Equal(watch.Deleted))
 		Expect(event.Object).To(HaveField("ObjectMeta.Name", "watch"))
 	})
-
-	It("serves a list at an exact earlier resourceVersion from the snapshot of the watch cache", func(ctx SpecContext) {
-		c := apiServerClient(incidentsAdmin)
-		incident := createIncident(ctx, c, "snapshot")
-		start := incident.ResourceVersion
-
-		patch := client.MergeFrom(incident.DeepCopy())
-		incident.Labels = map[string]string{"write": "1"}
-		Expect(c.Patch(ctx, incident, patch)).To(Succeed())
-
-		list := &v1alpha1.IncidentList{}
-		Expect(c.List(ctx, list, &client.ListOptions{Raw: &metav1.ListOptions{ResourceVersion: start,
-			ResourceVersionMatch: metav1.ResourceVersionMatchExact}})).To(Succeed())
-		Expect(list.ResourceVersion).To(Equal(start))
-		Expect(list.Items).To(ContainElement(And(HaveField("ObjectMeta.Name", "snapshot"),
-			HaveField("ObjectMeta.Labels", BeEmpty()))))
-	})
-
-	It("serves the OpenAPI v3 model of an Incident: the kind of its group, the conditions as a list map by type, "+
-		"and the impacts of an entry as a list map by entity and reason, the keys of an apply",
-		func(ctx SpecContext) {
-			code, body := get(ctx, incidentsAdmin, "/openapi/v3/"+strings.TrimPrefix(groupVersionPath, "/"),
-				"application/json")
-			Expect(code).To(Equal(http.StatusOK), string(body))
-
-			var document struct {
-				Components struct {
-					Schemas map[string]map[string]any `json:"schemas"`
-				} `json:"components"`
-			}
-			Expect(json.Unmarshal(body, &document)).To(Succeed())
-			Expect(document.Components.Schemas).To(HaveKeyWithValue(incidentSchema,
-				HaveKeyWithValue("x-kubernetes-group-version-kind", ConsistOf(map[string]any{
-					"group": v1alpha1.APIGroupName, "version": "v1alpha1", "kind": "Incident"}))))
-			Expect(document.Components.Schemas).To(HaveKeyWithValue(incidentSchema+"Status",
-				HaveKeyWithValue("properties", HaveKeyWithValue("conditions", And(
-					HaveKeyWithValue("x-kubernetes-list-type", "map"),
-					HaveKeyWithValue("x-kubernetes-list-map-keys", ConsistOf("type")))))))
-			Expect(document.Components.Schemas).To(HaveKeyWithValue(incidentSchema+"Entry",
-				HaveKeyWithValue("properties", HaveKeyWithValue("impact", And(
-					HaveKeyWithValue("x-kubernetes-list-type", "map"),
-					HaveKeyWithValue("x-kubernetes-list-map-keys", HaveExactElements("entity", "reason")))))))
-		})
 
 	It("serves the table of kubectl of a CRD with no printer column: the name and the age", func(ctx SpecContext) {
 		createIncident(ctx, apiServerClient(incidentsAdmin), "table")

@@ -12,7 +12,7 @@ import (
 	"k8s.io/apiserver/pkg/apis/example"
 	examplev1 "k8s.io/apiserver/pkg/apis/example/v1"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/conformance"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 )
 
 // TestRobustness runs the robustness tests of the storage layer, and the specs of the checks of a history.
@@ -39,5 +39,5 @@ func init() {
 
 // The watch cache serves the consistent reads and the streamed lists, as in the apiserver.
 var _ = BeforeSuite(func() {
-	DeferCleanup(conformance.UseStoreFeatures())
+	DeferCleanup(mvcc.UseStoreFeatures())
 })

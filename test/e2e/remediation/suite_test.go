@@ -22,5 +22,5 @@ func TestRemediation(t *testing.T) {
 
 var _ = BeforeSuite(func(ctx SpecContext) {
 	f = framework.Setup(ctx)
-	f.UsePolicies(ctx, pipelineControllers, pipelinePolicies()...)
+	f.UsePolicies(ctx, pipelinePolicies()...)
 })

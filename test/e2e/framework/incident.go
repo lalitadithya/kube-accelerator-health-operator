@@ -135,17 +135,17 @@ func Step(scope incidentv1.ScopeType, action string) *incidentv1.RemediationStep
 func (f *Framework) Reports(ctx context.Context, b *IncidentBuilder) ([]v1alpha1.IncidentReport, error) {
 	spec, err := convert.IncidentReportSpec(b.node, ReporterAgent, b.incident)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to convert the incident to a report: %w", err)
 	}
 
 	want, err := specJSON(&spec)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to read the report of the incident: %w", err)
 	}
 
 	list := &v1alpha1.IncidentReportList{}
 	if err := f.Client.List(ctx, list); err != nil {
-		return nil, fmt.Errorf("list the IncidentReports: %w", err)
+		return nil, fmt.Errorf("failed to list the IncidentReports: %w", err)
 	}
 
 	var reports []v1alpha1.IncidentReport
@@ -153,7 +153,7 @@ func (f *Framework) Reports(ctx context.Context, b *IncidentBuilder) ([]v1alpha1
 	for i := range list.Items {
 		got, err := specJSON(&list.Items[i].Spec)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("failed to read the IncidentReport %s: %w", list.Items[i].Name, err)
 		}
 
 		if reflect.DeepEqual(got, want) {
@@ -168,12 +168,12 @@ func (f *Framework) Reports(ctx context.Context, b *IncidentBuilder) ([]v1alpha1
 func specJSON(spec *v1alpha1.IncidentReportSpec) (any, error) {
 	data, err := json.Marshal(spec)
 	if err != nil {
-		return nil, fmt.Errorf("encode the spec of a report: %w", err)
+		return nil, fmt.Errorf("failed to encode the spec: %w", err)
 	}
 
 	var value any
 	if err := json.Unmarshal(data, &value); err != nil {
-		return nil, fmt.Errorf("decode the spec of a report: %w", err)
+		return nil, fmt.Errorf("failed to decode the spec: %w", err)
 	}
 
 	return value, nil
@@ -187,22 +187,25 @@ func (f *Framework) Report(ctx context.Context, incidents ...*IncidentBuilder) {
 	gomega.Expect(f.TryReport(ctx, incidents...)).To(gomega.Succeed())
 }
 
-// TryReport sends the incidents to the incident gRPC API, one call for each node, and returns the first error.
+// TryReport sends the incidents as ReporterServiceAccount, one call for each node, and returns the first error.
 func (f *Framework) TryReport(ctx context.Context, incidents ...*IncidentBuilder) error {
-	for _, node := range callNodes(incidents) {
-		if err := f.Incidents.Report(ctx, node, callOf(node, incidents)...); err != nil {
-			return err
-		}
+	token, err := f.Incidents.reporterToken(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to get the token of the reporter: %w", err)
+	}
+
+	if err := f.TryReportAs(ctx, token, incidents...); err != nil {
+		return fmt.Errorf("failed to report as %s: %w", ReporterAgent, err)
 	}
 
 	return nil
 }
 
-// TryReportAs sends the incidents with the token, or with no token for an empty token, one call for each node.
+// TryReportAs sends the incidents with the token, one call for each node, and returns the first error.
 func (f *Framework) TryReportAs(ctx context.Context, token string, incidents ...*IncidentBuilder) error {
 	for _, node := range callNodes(incidents) {
 		if err := f.Incidents.ReportAs(ctx, token, node, callOf(node, incidents)...); err != nil {
-			return err
+			return fmt.Errorf("failed to report the incidents of the node %s: %w", node, err)
 		}
 	}
 
@@ -244,17 +247,14 @@ func (f *Framework) ResolveNode(ctx context.Context, node string) error {
 	}
 
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to resolve the failures of the node %s: %w", node, err)
 	}
 
-	var call []*incidentv1.Incident
+	var call []*IncidentBuilder
 
 	for _, entry := range incident.Spec.Incidents {
 		for _, impact := range entry.Impact {
-			agent, reason, ok := v1alpha1.SplitReason(impact.Reason)
-			if ok && agent == ReporterAgent && !impact.AutoResolveOnValidation {
-				call = addResolved(call, node, reason, resolvedImpact(node, impact))
-			}
+			call = addResolved(call, node, impact)
 		}
 	}
 
@@ -262,23 +262,33 @@ func (f *Framework) ResolveNode(ctx context.Context, node string) error {
 		return nil
 	}
 
-	return f.Incidents.Report(ctx, node, call...)
+	if err := f.TryReport(ctx, call...); err != nil {
+		return fmt.Errorf("failed to resolve the failures of the node %s: %w", node, err)
+	}
+
+	return nil
 }
 
-// addResolved adds the impact to the RESOLVED incident of the reason in call, once, and returns call.
-func addResolved(call []*incidentv1.Incident, node, reason string, impact *incidentv1.Impact) []*incidentv1.Incident {
-	i := slices.IndexFunc(call, func(incident *incidentv1.Incident) bool { return incident.GetReason() == reason })
+// addResolved adds an impact of the reporter that validation does not resolve to the RESOLVED incident of its reason.
+func addResolved(call []*IncidentBuilder, node string, impact v1alpha1.Impact) []*IncidentBuilder {
+	agent, reason, ok := v1alpha1.SplitReason(impact.Reason)
+	if !ok || agent != ReporterAgent || impact.AutoResolveOnValidation {
+		return call
+	}
+
+	i := slices.IndexFunc(call, func(b *IncidentBuilder) bool { return b.incident.GetReason() == reason })
 	if i < 0 {
-		resolved := NewIncident(node).WithReason(reason).Resolved().incident
-		resolved.Impact = nil
+		resolved := NewIncident(node).WithReason(reason).Resolved()
+		resolved.incident.Impact = nil
 		call = append(call, resolved)
 		i = len(call) - 1
 	}
 
-	if !slices.ContainsFunc(call[i].GetImpact(), func(other *incidentv1.Impact) bool {
-		return proto.Equal(other, impact)
+	end := resolvedImpact(node, impact)
+	if !slices.ContainsFunc(call[i].incident.GetImpact(), func(other *incidentv1.Impact) bool {
+		return proto.Equal(other, end)
 	}) {
-		call[i].Impact = append(call[i].Impact, impact)
+		call[i].incident.Impact = append(call[i].incident.Impact, end)
 	}
 
 	return call
@@ -299,7 +309,7 @@ func resolvedImpact(node string, impact v1alpha1.Impact) *incidentv1.Impact {
 func (f *Framework) GetIncident(ctx context.Context, node string) (*v1alpha1.Incident, error) {
 	incident := &v1alpha1.Incident{}
 	if err := f.Client.Get(ctx, types.NamespacedName{Name: node}, incident); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to read the Incident %s: %w", node, err)
 	}
 
 	return incident, nil

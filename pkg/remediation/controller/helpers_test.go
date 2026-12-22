@@ -36,6 +36,8 @@ const (
 	reboot = "REBOOT"
 	// reset is the action that resets a device.
 	reset = "COMPONENT_RESET"
+	// contactSupport is the action that asks the support to repair the node.
+	contactSupport = "CONTACT_SUPPORT"
 )
 
 // agent is the reporter that owns the impacts of the specs: the username of its service account.
@@ -131,8 +133,8 @@ func cachedClient() client.Client {
 func newRemediation(policies *pipelinepolicy.Policies, clk clock.PassiveClock, priority ...string) *Reconciler {
 	c := cachedClient()
 
-	return NewReconciler(c, policies, remediationrequests.NewClient(c, env.Scheme),
-		validationrequests.NewClient(c, env.Scheme), coolDown, priority, clk)
+	return NewReconciler(c, policies, remediationrequests.NewClient(c), validationrequests.NewClient(c), coolDown,
+		priority, clk)
 }
 
 // startManager runs the remediation controller with policies in a manager until the end of the spec.
@@ -144,8 +146,8 @@ func startManager(ctx context.Context, policies *pipelinepolicy.Policies) {
 	Expect(err).NotTo(HaveOccurred())
 	Expect(healthcache.Setup(ctx, mgr.GetCache(), nil)).To(Succeed())
 
-	r := NewReconciler(mgr.GetClient(), policies, remediationrequests.NewClient(mgr.GetClient(), mgr.GetScheme()),
-		validationrequests.NewClient(mgr.GetClient(), mgr.GetScheme()), coolDown, nil, clock.RealClock{})
+	r := NewReconciler(mgr.GetClient(), policies, remediationrequests.NewClient(mgr.GetClient()),
+		validationrequests.NewClient(mgr.GetClient()), coolDown, nil, clock.RealClock{})
 	Expect(r.SetupWithManager(mgr)).To(Succeed())
 
 	managerCtx, cancel := context.WithCancel(context.Background())
@@ -326,6 +328,34 @@ func drainedNode(ctx context.Context, entries func(node string) []v1alpha1.Incid
 // rebootFailure is the failure of a node whose recovery ladder starts with a reboot of the node.
 func rebootFailure(node string) []v1alpha1.IncidentEntry {
 	return []v1alpha1.IncidentEntry{nodeFailure(node, reboot)}
+}
+
+// laterSupportFailure is rebootFailure with a later impact on the node whose recovery is a call to the support.
+func laterSupportFailure(node string) []v1alpha1.IncidentEntry {
+	failure := nodeFailure(node, reboot)
+	support := failure.Impact[0]
+	support.Reason = agent + "/Xid80"
+	support.RecoveryLadder = []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: contactSupport}}
+	failure.Impact = append(failure.Impact, support)
+
+	return []v1alpha1.IncidentEntry{failure}
+}
+
+// gpuEntries returns entries for each node, for a table whose failures name GPUs only.
+func gpuEntries(entries ...v1alpha1.IncidentEntry) func(node string) []v1alpha1.IncidentEntry {
+	return func(string) []v1alpha1.IncidentEntry { return entries }
+}
+
+// resets returns the request of the reset of the first GPU of ids, and the requests of the resets of all of ids.
+func resets(ids ...string) func(node string) (string, []string) {
+	return func(node string) (string, []string) {
+		names := make([]string, 0, len(ids))
+		for _, id := range ids {
+			names = append(names, remediationrequests.RequestName(node, gpu(id), reset))
+		}
+
+		return names[0], names
+	}
 }
 
 // markDeleted deletes the Incident named name while a finalizer keeps it until the spec ends.

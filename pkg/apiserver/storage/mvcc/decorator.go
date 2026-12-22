@@ -18,7 +18,7 @@ import (
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go: newETCD3Storage
 func NewDecorator(open func() (Driver, error)) generic.StorageDecorator {
 	return func(config *storagebackend.ConfigForResource, resourcePrefix string, _ func(runtime.Object) (string, error),
-		newFunc, _ func() runtime.Object, _ storage.AttrFunc, _ storage.IndexerFuncs, _ *cache.Indexers) (
+		_, _ func() runtime.Object, _ storage.AttrFunc, _ storage.IndexerFuncs, _ *cache.Indexers) (
 		storage.Interface, factory.DestroyFunc, error) {
 		if config.Transformer != nil {
 			return nil, nil, fmt.Errorf("the storage of %s has a value transformer, but it keeps the values as the "+
@@ -27,15 +27,16 @@ func NewDecorator(open func() (Driver, error)) generic.StorageDecorator {
 
 		opened, err := open()
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, fmt.Errorf("failed to open the driver of %s: %w", config.GroupResource, err)
 		}
 
 		driver := instrument(opened, config.GroupResource)
 
-		store, err := New(driver, Config{Codec: config.Codec, NewFunc: newFunc, ResourcePrefix: resourcePrefix,
+		store, err := New(driver, Config{Codec: config.Codec, ResourcePrefix: resourcePrefix,
 			GroupResource: config.GroupResource})
 		if err != nil {
-			return nil, nil, errors.Join(err, driver.Close())
+			return nil, nil, errors.Join(fmt.Errorf("failed to create the store of %s: %w", config.GroupResource, err),
+				driver.Close())
 		}
 
 		var once sync.Once

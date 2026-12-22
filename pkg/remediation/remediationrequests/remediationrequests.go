@@ -7,8 +7,8 @@ import (
 	"fmt"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -43,17 +43,15 @@ const fieldManager = "remediation"
 type Client struct {
 	// client is the client of the manager, which reads from the cache.
 	client client.Client
-	// scheme gives the kind of the Incident for the owner reference of a request.
-	scheme *runtime.Scheme
 }
 
 // NewClient returns a Client that reads the cache and writes with c.
-func NewClient(c client.Client, scheme *runtime.Scheme) *Client {
-	return &Client{client: c, scheme: scheme}
+func NewClient(c client.Client) *Client {
+	return &Client{client: c}
 }
 
 // Get returns the RemediationRequest named name that incident controls, from the cache, or nil when there is none.
-// NVSentinel: fault-remediation/pkg/remediation/remediation.go: FaultRemediationClient.checkExistingMaintenanceCR
+// NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRStatusChecker.GetCRState
 func (c *Client) Get(ctx context.Context, incident *v1alpha1.Incident, name string) (*v1alpha1.RemediationRequest,
 	error) {
 	request := &v1alpha1.RemediationRequest{}
@@ -76,42 +74,32 @@ func (c *Client) Get(ctx context.Context, incident *v1alpha1.Incident, name stri
 
 // State reads the state of request from its conditions Succeeded and Accepted, with the condition that gives it.
 // NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRStatusChecker.checkCondition
+// NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRStatusChecker.findConditionStatus
 func State(request *v1alpha1.RemediationRequest) (CRState, *metav1.Condition) {
-	conditionStatus, condition := findConditionStatus(request.Status.Conditions, v1alpha1.ConditionSucceeded)
-
-	switch conditionStatus {
-	case "True":
-		return CRStateSucceeded, condition
-	case "False":
-		return CRStateFailed, condition
+	succeeded := meta.FindStatusCondition(request.Status.Conditions, v1alpha1.ConditionSucceeded)
+	if succeeded != nil && succeeded.Status == metav1.ConditionTrue {
+		return CRStateSucceeded, succeeded
 	}
 
-	if accepted, condition := findConditionStatus(request.Status.Conditions, v1alpha1.ConditionAccepted); accepted ==
-		"False" {
-		return CRStateRefused, condition
+	if succeeded != nil && succeeded.Status == metav1.ConditionFalse {
+		return CRStateFailed, succeeded
+	}
+
+	if accepted := meta.FindStatusCondition(request.Status.Conditions, v1alpha1.ConditionAccepted); accepted != nil &&
+		accepted.Status == metav1.ConditionFalse {
+		return CRStateRefused, accepted
 	}
 
 	return CRStateInProgress, nil
 }
 
-// findConditionStatus returns the status and the condition of type completeConditionType, or "" when there is none.
-// NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRStatusChecker.findConditionStatus
-func findConditionStatus(conditions []metav1.Condition, completeConditionType string) (string, *metav1.Condition) {
-	for i := range conditions {
-		condition := &conditions[i]
-		if condition.Type == completeConditionType {
-			return string(condition.Status), condition
-		}
-	}
-
-	return "", nil
-}
-
-// Create applies the RemediationRequest named name of action on target with parameters, which incident controls.
+// Create applies the RemediationRequest of action on target with parameters, which incident controls.
 // NVSentinel: fault-remediation/pkg/remediation/remediation.go: FaultRemediationClient.createMaintenanceCR
 // NVSentinel: fault-remediation/pkg/remediation/remediation.go: FaultRemediationClient.createOrReuseMaintenanceCR
-func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, name string, target v1alpha1.EntitySelector,
+// NVSentinel: fault-remediation/pkg/remediation/remediation.go: checkExistingMaintenanceCR
+func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, target v1alpha1.EntitySelector,
 	action string, parameters map[string]string) (*v1alpha1.RemediationRequest, error) {
+	name := RequestName(v1alpha1.NodeName(&incident.Spec), target, action)
 	request := &v1alpha1.RemediationRequest{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec: v1alpha1.RemediationRequestSpec{
@@ -121,14 +109,14 @@ func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, name s
 		},
 	}
 
-	if err := controllerutil.SetControllerReference(incident, request, c.scheme,
+	if err := controllerutil.SetControllerReference(incident, request, c.client.Scheme(),
 		controllerutil.WithBlockOwnerDeletion(false)); err != nil {
 		return nil, fmt.Errorf("failed to set the owner of RemediationRequest %s: %w", name, err)
 	}
 
 	created, err := kubeclient.ApplyControlled(ctx, c.client, c.client, incident, request, fieldManager)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to apply the RemediationRequest %s: %w", name, err)
 	}
 
 	if !created && (request.Spec.ImpactSelector != target || request.Spec.RecoveryAction != action) {

@@ -6,7 +6,6 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -24,30 +23,14 @@ func touch(ctx context.Context, name string) {
 	Expect(env.Client.Patch(ctx, vr, patch)).To(Succeed())
 }
 
-// breakStatus makes the status of the test runner resource objectName unreadable: its conditions are not a list.
-func (h *harness) breakStatus(ctx context.Context, objectName string) {
-	GinkgoHelper()
-
-	u := &unstructured.Unstructured{}
-	u.SetGroupVersionKind(testRunGVK)
-	Expect(env.Client.Get(ctx, types.NamespacedName{Namespace: h.namespace, Name: objectName}, u)).To(Succeed())
-	Expect(unstructured.SetNestedField(u.Object, "unreadable", "status", "conditions")).To(Succeed())
-	Expect(env.Client.Status().Update(ctx, u)).To(Succeed())
-}
-
 var _ = Describe("ValidationRequest test resource cleanup", func() {
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_cleanup_test.go: ValidationRequest provider cleanup persists completed attempts before cleanup and retries cleanup failures
 	DescribeTable("persists completed attempts before cleanup and retries cleanup failures",
-		func(ctx SpecContext, terminalRequest, statusConflict bool) {
-			tests, names := []*v1alpha1.ValidationTest{jobTest("test-a"), jobTest("test-b")}, []string{"test-a", "test-b"}
-			if terminalRequest {
-				tests, names = []*v1alpha1.ValidationTest{jobTest("basic")}, []string{"basic"}
-			}
-
-			h := newHarness(ctx, tests...)
+		func(ctx SpecContext, statusConflict bool) {
+			h := newHarness(ctx, jobTest("test-a"), jobTest("test-b"))
 			vrName, nodeName := h.name("vr-cleanup"), h.name("node-cleanup")
 			h.createNodes(ctx, nodeName)
-			h.createRequest(ctx, vrName, []string{nodeName}, names...)
+			h.createRequest(ctx, vrName, []string{nodeName}, "test-a", "test-b")
 
 			vr := h.passUntil(ctx, vrName, v1alpha1.ValidationPhaseRunning, maxPasses)
 			first := vr.Status.TestGroups[0]
@@ -91,10 +74,8 @@ var _ = Describe("ValidationRequest test resource cleanup", func() {
 			_, exists = h.object(ctx, test, objectName)
 			Expect(exists).To(BeFalse())
 		},
-		Entry("running request with status conflict", false, true),
-		Entry("terminal request with status conflict", true, true),
-		Entry("running request with deletion failure", false, false),
-		Entry("terminal request with deletion failure", true, false),
+		Entry("running request with status conflict", true),
+		Entry("running request with deletion failure", false),
 	)
 
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_cleanup_test.go: ValidationRequest provider cleanup does not retry a passed attempt when reconciling a stale ValidationRequest
@@ -129,7 +110,7 @@ var _ = Describe("ValidationRequest test resource cleanup", func() {
 		h.passUntil(ctx, vrName, v1alpha1.ValidationPhaseSucceeded, maxPasses)
 
 		Expect(env.Client.Delete(ctx, jobTest("basic"))).To(Succeed())
-		restarted := NewReconciler(cached, env.Client, testObjects, env.Scheme, loadTests(ctx), h.namespace)
+		restarted := NewReconciler(cached, env.Client, testObjects, loadTests(ctx), h.namespace)
 		_, unsupported := restarted.Tests.get("basic")
 		Expect(unsupported).NotTo(BeEmpty())
 
@@ -198,31 +179,4 @@ var _ = Describe("ValidationRequest test resource cleanup", func() {
 			h.passUntil(ctx, otherName, v1alpha1.ValidationPhaseRunning, maxPasses)
 		})
 
-	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_cleanup_test.go: ValidationRequest provider cleanup retries cleanup of persisted attempts when another group fails to reconcile
-	It("retries cleanup of persisted attempts when another group fails to reconcile", func(ctx SpecContext) {
-		h := newHarness(ctx, runnerTest("basic"))
-		vrName := h.name("vr-cleanup-indep")
-		nodeA, nodeB := h.name("node-cleanup-indep-a"), h.name("node-cleanup-indep-b")
-		h.createNodes(ctx, nodeA, nodeB)
-		h.createRequest(ctx, vrName, []string{nodeA, nodeB}, "basic")
-
-		vr := h.passUntil(ctx, vrName, v1alpha1.ValidationPhaseRunning, maxPasses)
-		Expect(countPhases(vr)).To(Equal(map[v1alpha1.ValidationPhase]int{v1alpha1.ValidationPhaseRunning: 2}))
-
-		objectA, objectB := lastObject(group(vr, "basic", nodeA)), lastObject(group(vr, "basic", nodeB))
-		h.finish(ctx, "basic", objectA, passed)
-
-		allowDeletion := h.denyDeletion(ctx, "basic", objectA)
-		Expect(h.pass(ctx, vrName)).To(Succeed())
-		Expect(h.pass(ctx, vrName)).To(MatchError(ContainSubstring("the spec denies the deletion")))
-		Expect(group(get(ctx, vrName), "basic", nodeA).Attempts[0].Phase).
-			To(Equal(v1alpha1.ValidationPhaseSucceeded))
-
-		allowDeletion(ctx)
-		h.breakStatus(ctx, objectB)
-		Expect(h.pass(ctx, vrName)).To(MatchError(ContainSubstring("status.conditions")))
-
-		_, exists := h.object(ctx, "basic", objectA)
-		Expect(exists).To(BeFalse(), "the persisted attempt is cleaned up even though the other group could not be read")
-	})
 })

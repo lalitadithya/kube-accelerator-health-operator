@@ -39,16 +39,13 @@ func (c *verdictCache) get(token string) (*Identity, bool) {
 		return nil, false
 	}
 
-	identity, ok := value.(*Identity)
-	if !ok {
-		return nil, false
-	}
+	identity, _ := value.(Identity)
 
-	return identity.Clone(), true
+	return &identity, true
 }
 
 // put keeps a copy of the identity of the token for cacheTTL.
 // NVSentinel: commons/pkg/grpcauth/cache.go: verdictCache.put
 func (c *verdictCache) put(token string, identity *Identity) {
-	c.entries.Add(sha256.Sum256([]byte(token)), identity.Clone(), cacheTTL)
+	c.entries.Add(sha256.Sum256([]byte(token)), *identity, cacheTTL)
 }

@@ -4,52 +4,53 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// ruleEntry is a failure as an Incident rule reads it: the fields of the failure under their JSON names.
-type ruleEntry struct {
-	// Type is the type of the failure.
-	Type v1alpha1.IncidentType `json:"type"`
-	// Selector is the node or the node group of a node or a node-group failure.
-	Selector *v1alpha1.EntitySelector `json:"selector"`
-	// Impact are the impacts of the failure.
-	Impact []ruleImpact `json:"impact"`
-}
-
-// ruleImpact is an impact as an Incident rule reads it: the entity as kind and match, the agent apart from the reason.
-type ruleImpact struct {
-	// Entity is the device of a device failure, or nil for another failure.
-	Entity *v1alpha1.EntitySelector `json:"entity"`
-	// Reason is the PascalCase reason, with no agent.
-	Reason string `json:"reason"`
-	// Agent is the agent of the reason.
-	Agent string `json:"agent"`
-	// RecoveryLadder is the recovery steps that the agent suggests now.
-	RecoveryLadder []v1alpha1.RecoveryStep `json:"recoveryLadder"`
-	// Resolved is true after the end of the fault.
-	Resolved bool `json:"resolved"`
-	// AutoResolveOnValidation is true for a fault that the passed validation resolves.
-	AutoResolveOnValidation bool `json:"autoResolveOnValidation"`
-	// ValidationTests are the names of the ValidationTests that the agent asks for.
-	ValidationTests []string `json:"validationTests"`
-}
-
-// ruleView returns the failure of entry as a rule reads it, with an empty list for an entry with no impacts.
-func ruleView(entry *v1alpha1.IncidentEntry) *ruleEntry {
-	view := &ruleEntry{Type: entry.Type, Selector: entry.Selector, Impact: []ruleImpact{}}
+// failureView returns the failure of entry as a rule reads it: each field under its JSON name, also a zero value.
+// NVSentinel: commons/pkg/celrule/roundtrip.go: RoundTrip
+func failureView(entry *v1alpha1.IncidentEntry) map[string]any {
+	impacts := make([]any, 0, len(entry.Impact))
 
 	for _, impact := range entry.Impact {
-		item := ruleImpact{Reason: impact.Reason, RecoveryLadder: impact.RecoveryLadder, Resolved: impact.Resolved,
-			AutoResolveOnValidation: impact.AutoResolveOnValidation, ValidationTests: impact.ValidationTests}
+		item := map[string]any{"entity": nil, "reason": impact.Reason, "agent": "", "resolved": impact.Resolved,
+			"autoResolveOnValidation": impact.AutoResolveOnValidation,
+			"recoveryLadder": listView(impact.RecoveryLadder, func(step v1alpha1.RecoveryStep) any {
+				return map[string]any{"scope": string(step.Scope), "action": step.Action}
+			}),
+			"validationTests": listView(impact.ValidationTests, func(test string) any { return test }),
+		}
 
 		if device, ok := v1alpha1.SelectorOf(impact.Entity); ok {
-			item.Entity = &device
+			item["entity"] = selectorView(&device)
 		}
 
 		if agent, reason, ok := v1alpha1.SplitReason(impact.Reason); ok {
-			item.Agent, item.Reason = agent, reason
+			item["agent"], item["reason"] = agent, reason
 		}
 
-		view.Impact = append(view.Impact, item)
+		impacts = append(impacts, item)
 	}
 
-	return view
+	return map[string]any{"type": string(entry.Type), "selector": selectorView(entry.Selector), "impact": impacts}
+}
+
+// selectorView returns the kind and the match of selector, or nil for no selector.
+func selectorView(selector *v1alpha1.EntitySelector) any {
+	if selector == nil {
+		return nil
+	}
+
+	return map[string]any{"kind": selector.Kind, "match": selector.Match}
+}
+
+// listView returns the view of each item, or nil for a nil list.
+func listView[T any](items []T, view func(T) any) any {
+	if items == nil {
+		return nil
+	}
+
+	views := make([]any, 0, len(items))
+	for _, item := range items {
+		views = append(views, view(item))
+	}
+
+	return views
 }

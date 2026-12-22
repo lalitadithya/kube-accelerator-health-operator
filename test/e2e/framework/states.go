@@ -2,9 +2,7 @@ package framework
 
 import (
 	"context"
-	"fmt"
 	"slices"
-	"strings"
 	"sync"
 
 	"github.com/onsi/ginkgo/v2"
@@ -77,8 +75,6 @@ type StateRecorder struct {
 	deleted []*v1alpha1.Incident
 	// waited is the number of the versions of deleted that WaitForDeletion returned.
 	waited int
-	// stop stops the watch.
-	stop context.CancelFunc
 }
 
 // RecordStates starts a [StateRecorder] for the Incident of the node, and stops it after the spec.
@@ -108,7 +104,7 @@ func (f *Framework) RecordStates(ctx context.Context, node string) *StateRecorde
 	w, err := watchtools.NewRetryWatcherWithContext(watchCtx, list.ResourceVersion, lw)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
-	r := &StateRecorder{stop: stop}
+	r := &StateRecorder{}
 
 	for i := range list.Items {
 		r.add(&list.Items[i])
@@ -139,11 +135,6 @@ func (r *StateRecorder) States() []string {
 	defer r.mu.Unlock()
 
 	return slices.Clone(r.states)
-}
-
-// Stop stops the watch.
-func (r *StateRecorder) Stop() {
-	r.stop()
 }
 
 // Last returns the last version of the Incident that the watch delivered, or nil before the first version.
@@ -198,22 +189,4 @@ func (r *StateRecorder) markDeleted(incident *v1alpha1.Incident) {
 
 	r.last = incident.DeepCopy()
 	r.deleted = append(r.deleted, incident.DeepCopy())
-}
-
-// InOrder returns an error when the expected states are not in the observed states in the same order.
-func InOrder(observed []string, expected ...string) error {
-	next := 0
-
-	for _, state := range observed {
-		if next < len(expected) && state == expected[next] {
-			next++
-		}
-	}
-
-	if next < len(expected) {
-		return fmt.Errorf("the states %s are not in order in the observed states %s",
-			strings.Join(expected[next:], ", "), strings.Join(observed, ", "))
-	}
-
-	return nil
 }

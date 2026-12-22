@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/onsi/ginkgo/v2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
@@ -88,26 +89,12 @@ type IncidentClient struct {
 	expires time.Time
 }
 
-// Report sends the incidents of the node in one call as ReporterServiceAccount, again after Unavailable.
+// ReportAs sends the incidents of the node with the token in one call, again on a new connection after Unavailable.
 // NVSentinel: tests/helpers/platform_connector_deployment.go: SendBatchToPlatformConnector
-func (r *IncidentClient) Report(ctx context.Context, node string, incidents ...*incidentv1.Incident) error {
-	token, err := r.reporterToken(ctx)
-	if err != nil {
-		return err
-	}
-
-	return r.ReportAs(ctx, token, node, incidents...)
-}
-
-// ReportAs sends the incidents of the node with the token, or none, and again on a new connection after Unavailable.
 func (r *IncidentClient) ReportAs(ctx context.Context, token, node string, incidents ...*incidentv1.Incident) error {
 	batch := &incidentv1.Incidents{Version: 1, Incidents: incidents}
 	ctx = metadata.AppendToOutgoingContext(ctx, incidentv1.NodeMetadataKey, node)
-
-	var opts []grpc.CallOption
-	if token != "" {
-		opts = append(opts, grpc.PerRPCCredentials(bearer(token)))
-	}
+	auth := grpc.PerRPCCredentials(bearer(token))
 
 	var err error
 
@@ -118,40 +105,34 @@ func (r *IncidentClient) ReportAs(ctx context.Context, token, node string, incid
 
 		c, err = r.connect(ctx)
 		if err != nil {
-			return err
+			return fmt.Errorf("failed to connect to the apiserver: %w", err)
 		}
 
-		_, err = c.Report(ctx, batch, opts...)
+		_, err = c.Report(ctx, batch, auth)
+		if err == nil {
+			return nil
+		}
+
 		if status.Code(err) != codes.Unavailable {
-			return err
+			return fmt.Errorf("failed to call Report: %w", err)
 		}
 
 		r.Close()
 
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return fmt.Errorf("failed to wait for the next try: %w", ctx.Err())
 		case <-time.After(wait):
 		}
 
 		wait *= 2
 	}
 
-	return fmt.Errorf("report the incidents to the apiserver: %w", err)
+	return fmt.Errorf("failed to call Report %d times: %w", reportTries, err)
 }
 
-// PodToken returns a token of the service account of the pod for TokenAudience, bound to the pod.
-func (r *IncidentClient) PodToken(ctx context.Context, pod *corev1.Pod) (string, error) {
-	request, err := r.podToken(ctx, pod)
-	if err != nil {
-		return "", err
-	}
-
-	return request.Status.Token, nil
-}
-
-// podToken requests a token of the service account of the pod for TokenAudience, bound to the pod, for tokenLifetime.
-func (r *IncidentClient) podToken(ctx context.Context, pod *corev1.Pod) (*authenticationv1.TokenRequest, error) {
+// PodToken returns a token of the service account of the pod for TokenAudience, bound to the pod, and its expiry.
+func (r *IncidentClient) PodToken(ctx context.Context, pod *corev1.Pod) (string, time.Time, error) {
 	seconds := int64(tokenLifetime.Seconds())
 
 	request, err := r.clientset.CoreV1().ServiceAccounts(pod.Namespace).CreateToken(ctx, pod.Spec.ServiceAccountName,
@@ -159,10 +140,11 @@ func (r *IncidentClient) podToken(ctx context.Context, pod *corev1.Pod) (*authen
 			ExpirationSeconds: &seconds, BoundObjectRef: &authenticationv1.BoundObjectReference{Kind: "Pod",
 				APIVersion: "v1", Name: pod.Name, UID: pod.UID}}}, metav1.CreateOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("request a token of the pod %s/%s: %w", pod.Namespace, pod.Name, err)
+		return "", time.Time{}, fmt.Errorf("failed to request a token of the pod %s/%s: %w", pod.Namespace, pod.Name,
+			err)
 	}
 
-	return request, nil
+	return request.Status.Token, request.Status.ExpirationTimestamp.Time, nil
 }
 
 // reporterToken returns a token of ReporterServiceAccount bound to ReporterPod, and gets a new one before the expiry.
@@ -176,8 +158,7 @@ func (r *IncidentClient) reporterToken(ctx context.Context) (string, error) {
 
 	pod, err := r.clientset.CoreV1().Pods(Namespace).Get(ctx, ReporterPod, getOptions)
 	if err != nil {
-		return "", fmt.Errorf("read the pod %s/%s of the reports: start the environment with E2E=1, which creates "+
-			"it: %w", Namespace, ReporterPod, err)
+		return "", fmt.Errorf("failed to read the pod %s/%s of the reports: %w", Namespace, ReporterPod, err)
 	}
 
 	if pod.Spec.NodeName == "" {
@@ -185,12 +166,13 @@ func (r *IncidentClient) reporterToken(ctx context.Context) (string, error) {
 			ReporterPod)
 	}
 
-	request, err := r.podToken(ctx, pod)
+	token, expires, err := r.PodToken(ctx, pod)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("failed to get the token of the pod %s/%s of the reports: %w", Namespace, ReporterPod,
+			err)
 	}
 
-	r.token, r.expires = request.Status.Token, request.Status.ExpirationTimestamp.Time
+	r.token, r.expires = token, expires
 
 	return r.token, nil
 }
@@ -212,7 +194,7 @@ func (bearer) RequireTransportSecurity() bool {
 func (r *IncidentClient) transportCredentials(ctx context.Context) (credentials.TransportCredentials, error) {
 	configMap, err := r.clientset.CoreV1().ConfigMaps(Namespace).Get(ctx, caConfigMap, getOptions)
 	if err != nil {
-		return nil, fmt.Errorf("read the CA bundle of the apiserver in the ConfigMap %s/%s: %w", Namespace,
+		return nil, fmt.Errorf("failed to read the CA bundle of the apiserver in the ConfigMap %s/%s: %w", Namespace,
 			caConfigMap, err)
 	}
 
@@ -255,20 +237,20 @@ func (r *IncidentClient) connect(ctx context.Context) (incidentv1.IncidentServic
 
 	transport, err := r.transportCredentials(ctx)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to read the TLS credentials: %w", err)
 	}
 
 	pod, port, err := r.readyPod(ctx)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to find a ready pod of the apiserver: %w", err)
 	}
 
 	stop := make(chan struct{})
 
-	local, err := forward(r.config, r.clientset, pod, port, stop)
+	local, err := r.forward(pod, port, stop)
 	if err != nil {
 		close(stop)
-		return nil, err
+		return nil, fmt.Errorf("failed to forward a port to the pod %s: %w", pod, err)
 	}
 
 	address := fmt.Sprintf("127.0.0.1:%d", local)
@@ -276,7 +258,7 @@ func (r *IncidentClient) connect(ctx context.Context) (incidentv1.IncidentServic
 	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(transport))
 	if err != nil {
 		close(stop)
-		return nil, fmt.Errorf("create the client of the incident gRPC API: %w", err)
+		return nil, fmt.Errorf("failed to create the client of the incident gRPC API: %w", err)
 	}
 
 	r.stop, r.conn, r.client = stop, conn, incidentv1.NewIncidentServiceV1Client(conn)
@@ -290,7 +272,7 @@ func (r *IncidentClient) connect(ctx context.Context) (incidentv1.IncidentServic
 func (r *IncidentClient) readyPod(ctx context.Context) (string, int32, error) {
 	pods, err := r.clientset.CoreV1().Pods(Namespace).List(ctx, metav1.ListOptions{LabelSelector: apiserverSelector})
 	if err != nil {
-		return "", 0, fmt.Errorf("list the pods of the apiserver: %w", err)
+		return "", 0, fmt.Errorf("failed to list the pods: %w", err)
 	}
 
 	for i := range pods.Items {
@@ -308,26 +290,25 @@ func (r *IncidentClient) readyPod(ctx context.Context) (string, int32, error) {
 		}
 	}
 
-	return "", 0, errors.New("no pod of the apiserver is ready")
+	return "", 0, errors.New("no pod is ready")
 }
 
 // forward starts a port forward to port of the pod in Namespace until stop closes, and returns the local port.
 // NVSentinel: tests/helpers/kube.go: PortForwardPod
-func forward(config *rest.Config, clientset kubernetes.Interface, pod string, port int32, stop chan struct{}) (uint16,
-	error) {
-	url := clientset.CoreV1().RESTClient().Post().Resource("pods").Namespace(Namespace).Name(pod).
+func (r *IncidentClient) forward(pod string, port int32, stop chan struct{}) (uint16, error) {
+	url := r.clientset.CoreV1().RESTClient().Post().Resource("pods").Namespace(Namespace).Name(pod).
 		SubResource("portforward").URL()
 
-	transport, upgrader, err := spdy.RoundTripperFor(config)
+	transport, upgrader, err := spdy.RoundTripperFor(r.config)
 	if err != nil {
-		return 0, fmt.Errorf("create the SPDY transport: %w", err)
+		return 0, fmt.Errorf("failed to create the SPDY transport: %w", err)
 	}
 
 	dialer := spdy.NewDialer(upgrader, &http.Client{Transport: transport}, http.MethodPost, url)
 
-	websocket, err := portforward.NewSPDYOverWebsocketDialer(url, config)
+	websocket, err := portforward.NewSPDYOverWebsocketDialer(url, r.config)
 	if err != nil {
-		return 0, fmt.Errorf("create the WebSocket dialer: %w", err)
+		return 0, fmt.Errorf("failed to create the WebSocket dialer: %w", err)
 	}
 
 	dialer = portforward.NewFallbackDialer(websocket, dialer, func(err error) bool {
@@ -340,7 +321,7 @@ func forward(config *rest.Config, clientset kubernetes.Interface, pod string, po
 	forwarder, err := portforward.NewOnAddresses(dialer, []string{"127.0.0.1"}, []string{fmt.Sprintf("0:%d", port)},
 		stop, ready, io.Discard, errOut)
 	if err != nil {
-		return 0, fmt.Errorf("create the port forward to the pod %s: %w", pod, err)
+		return 0, fmt.Errorf("failed to create the forwarder: %w", err)
 	}
 
 	failed := make(chan error, 1)
@@ -350,12 +331,18 @@ func forward(config *rest.Config, clientset kubernetes.Interface, pod string, po
 	select {
 	case <-ready:
 	case err := <-failed:
-		return 0, fmt.Errorf("forward a port to the pod %s: %w: %s", pod, err, errOut.String())
+		ginkgo.GinkgoWriter.Printf("The port forward to the pod %s wrote: %s\n", pod, errOut.String())
+
+		return 0, fmt.Errorf("failed to start the forwarder: %w", err)
 	}
 
 	ports, err := forwarder.GetPorts()
-	if err != nil || len(ports) == 0 {
-		return 0, fmt.Errorf("read the port of the port forward to the pod %s: %w", pod, err)
+	if err != nil {
+		return 0, fmt.Errorf("failed to read the local port of the forwarder: %w", err)
+	}
+
+	if len(ports) == 0 {
+		return 0, errors.New("the forwarder has no local port")
 	}
 
 	return ports[0].Local, nil

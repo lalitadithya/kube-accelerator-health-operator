@@ -25,16 +25,16 @@ const (
 
 var (
 	// stageTransitions counts the changes of the condition of a stage, by stage, condition, status and reason.
-	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: nodesQuarantined
-	// NVSentinel: node-drainer/pkg/metrics/metrics.go: eventsProcessed
+	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: TotalNodesQuarantined
+	// NVSentinel: node-drainer/pkg/metrics/metrics.go: EventsProcessed
 	stageTransitions = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "accelerator_health_stage_transitions_total",
 		Help: "The changes of the condition of a stage in the Incidents, by stage, condition, status and reason.",
 	}, []string{labelStage, labelCondition, labelStatus, labelReason})
 
 	// stageDuration is the time from the start of a stage to its end, by stage and reason: Succeeded or Failed.
-	// NVSentinel: node-drainer/pkg/metrics/metrics.go: podEvictionDuration
-	// NVSentinel: janitor/pkg/metrics/metrics.go: actionMTTR
+	// NVSentinel: node-drainer/pkg/metrics/metrics.go: PodEvictionDuration
+	// NVSentinel: janitor/pkg/metrics/metrics.go: actionMTTRHistogram
 	stageDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name: "accelerator_health_stage_duration_seconds",
 		Help: "The time from the start of a stage to its end, by stage and reason: Succeeded or Failed. Only the " +
@@ -43,8 +43,8 @@ var (
 	}, []string{labelStage, labelReason})
 
 	// stageStartDelay is the time from the event that allows a stage to its start, by stage.
-	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: nodeQuarantineDuration
-	// NVSentinel: fault-remediation/pkg/metrics/metrics.go: crGenerateDuration
+	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: NodeQuarantineDuration
+	// NVSentinel: fault-remediation/pkg/metrics/metrics.go: CRGenerationDuration
 	stageStartDelay = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name: "accelerator_health_stage_start_delay_seconds",
 		Help: "The time from the event that allows a stage to its start: from the failure to the quarantine, from " +
@@ -53,7 +53,7 @@ var (
 	}, []string{labelStage})
 
 	// recoveryDuration is the time from the creation of an Incident to the release of its node.
-	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: nodeRemediationDuration
+	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: NodeRemediationDurationSeconds
 	recoveryDuration = prometheus.NewHistogram(prometheus.HistogramOpts{
 		Name:    "accelerator_health_incident_recovery_duration_seconds",
 		Help:    "The time from the creation of an Incident to the release of its node by the quarantine stage.",

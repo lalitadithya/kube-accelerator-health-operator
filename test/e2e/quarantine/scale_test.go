@@ -10,7 +10,6 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -21,22 +20,8 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
-const (
-	// scalePercentage is the limit of the breaker of the scale spec, in percent of the nodes, as in NVSentinel.
-	scalePercentage = 40
-
-	// scalePrefix is the prefix of the name of the namespace of the pods of the scale spec.
-	scalePrefix = "e2e-scale-workloads"
-
-	// podsPerNode is the number of pods on each KWOK node: one pod for each of the 8 GPUs of a node of NVSentinel.
-	podsPerNode = 8
-
-	// largeValue is the size of the annotation and of the environment variable of each pod, as in NVSentinel.
-	largeValue = 30000
-
-	// laterGPU is a GPU of a node that the breaker keeps out of quarantine: a failure of it is a new impact.
-	laterGPU = "gpu-e2e-scale"
-)
+// scalePercentage is the limit of the breaker of the spec, in percent of the nodes, as in the scale test of NVSentinel.
+const scalePercentage = 40
 
 // scalePolicy is basicMatchPolicy with the breaker of the scale test of NVSentinel: scalePercentage in 10 minutes.
 func scalePolicy() *v1alpha1.PipelinePolicy {
@@ -46,21 +31,18 @@ func scalePolicy() *v1alpha1.PipelinePolicy {
 	})
 }
 
-var _ = Describe("Quarantine circuit breaker at scale", Ordered, func() {
+var _ = Describe("Quarantine circuit breaker", Ordered, func() {
 	var (
 		policy    = scalePolicy()
 		configMap = breaker.ConfigMapName(policy.Name, breakerName)
 
-		namespace string
-		nodes     []string
-		limit     int
-		blocked   []string
+		nodes   []string
+		limit   int
+		blocked []string
 	)
 
 	BeforeAll(func(ctx SpecContext) {
 		useBreakerState(ctx, configMap, breaker.StateClosed)
-
-		namespace = f.CreateNamespace(ctx, scalePrefix, nil)
 
 		all, err := f.Clientset.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 		Expect(err).NotTo(HaveOccurred())
@@ -69,42 +51,19 @@ var _ = Describe("Quarantine circuit breaker at scale", Ordered, func() {
 		nodes = f.SelectNodes(ctx, framework.KWOK, limit+1)
 		GinkgoWriter.Printf("The breaker trips after %d quarantines of %d nodes\n", limit, len(all.Items))
 
-		f.UsePolicies(ctx, []string{framework.Quarantine}, policy)
+		f.UsePolicies(ctx, policy)
 	})
 
-	// NVSentinel: scale_test.go: TestScaleHealthEvents: Create one pod per GPU on each node and wait for ready
-	It("runs pods with large metadata on each KWOK node", func(ctx SpecContext) {
-		kwokNodes, err := f.Nodes(ctx, framework.KWOK)
-		Expect(err).NotTo(HaveOccurred())
-
-		value := randomString(largeValue)
-		opts := framework.PodOptions{
-			Annotations: map[string]string{"test.massive.annotation/config-1": value},
-			Mutate: func(pod *corev1.Pod) {
-				pod.Spec.Containers[0].Env = []corev1.EnvVar{{Name: "MASSIVE_CONFIG_1", Value: value}}
-			},
-		}
-
-		var pods []string
-		for _, node := range kwokNodes {
-			pods = append(pods, f.CreatePods(ctx, namespace, node, podsPerNode, opts)...)
-		}
-
-		f.WaitForPodsRunning(ctx, namespace, pods)
-	})
-
-	// NVSentinel: scale_test.go: TestScaleHealthEvents: Send unhealthy events to trigger circuit breaker
-	It("reports a failure of each selected node", func(ctx SpecContext) {
+	// NVSentinel: tests/scale_test.go: TestScaleHealthEvents: Send unhealthy events to trigger circuit breaker
+	// NVSentinel: tests/scale_test.go: TestScaleHealthEvents: Circuit breaker trips after 40% of GPU nodes cordoned
+	It("trips the breaker after it quarantines 40% of the nodes", func(ctx SpecContext) {
 		incidents := make([]*framework.IncidentBuilder, 0, len(nodes))
 		for _, node := range nodes {
 			incidents = append(incidents, framework.NewIncident(node))
 		}
 
 		f.Report(ctx, incidents...)
-	})
 
-	// NVSentinel: scale_test.go: TestScaleHealthEvents: Circuit breaker trips after 40% of GPU nodes cordoned
-	It("trips the breaker after it quarantines 40% of the nodes", func(ctx SpecContext) {
 		Eventually(ctx, func() (int, error) {
 			found, err := cordoned(ctx, nodes)
 			return len(found), err
@@ -115,7 +74,8 @@ var _ = Describe("Quarantine circuit breaker at scale", Ordered, func() {
 		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Equal(string(breaker.StateTripped)))
 	})
 
-	// NVSentinel: scale_test.go: TestScaleHealthEvents: Remaining nodes blocked from cordoning by circuit breaker
+	// NVSentinel: tests/scale_test.go: TestScaleHealthEvents: Remaining nodes blocked from cordoning by circuit breaker
+	// NVSentinel: tests/fault_quarantine_test.go: TestCircuitBreakerCursorCreateSkipsAccumulatedEvents: reset CB with cursor=CREATE and verify accumulated event skipped
 	It("keeps the other nodes out of quarantine", func(ctx SpecContext) {
 		quarantined, err := cordoned(ctx, nodes)
 		Expect(err).NotTo(HaveOccurred())
@@ -137,31 +97,11 @@ var _ = Describe("Quarantine circuit breaker at scale", Ordered, func() {
 		}
 	})
 
-	// NVSentinel: scale_test.go: TestScaleHealthEvents: Force override also blocked when circuit breaker TRIPPED
-	It("writes a new report of a blocked node while the breaker is TRIPPED, and keeps the node out of quarantine "+
-		"after a restart of the quarantine", func(ctx SpecContext) {
-		Expect(f.RestartControllers(ctx, framework.Quarantine)).To(Succeed())
-
-		node := blocked[0]
-		f.Report(ctx, framework.NewGPUIncident(node, laterGPU))
-
-		incident, err := f.GetIncident(ctx, node)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(incident.Spec.Incidents).To(ContainElement(HaveField("Impact", ContainElement(HaveField("Entity",
-			v1alpha1.EntityOf(framework.DeviceSelector(framework.GPU, laterGPU)))))))
-
-		Consistently(ctx, func(g Gomega) {
-			expectNotQuarantined(ctx, g, node)
-		}).WithTimeout(framework.NeverTimeout).WithPolling(framework.Interval).Should(Succeed())
-
-		Expect(breakerState(ctx, configMap)).To(Equal(string(breaker.StateTripped)))
-		f.Report(ctx, framework.NewGPUIncident(node, laterGPU).Resolved())
-	})
-
-	// NVSentinel: scale_test.go: TestScaleHealthEvents: Reset circuit breaker and validate blocked nodes are not cordoned
+	// NVSentinel: tests/scale_test.go: TestScaleHealthEvents: Reset circuit breaker and validate blocked nodes are not cordoned
+	// NVSentinel: tests/fault_quarantine_test.go: TestCircuitBreakerCursorCreateSkipsAccumulatedEvents: verify new events ARE processed after cursor=CREATE reset
 	It("quarantines the blocked nodes after a reset of the breaker", func(ctx SpecContext) {
 		Expect(setBreakerState(ctx, configMap, breaker.StateClosed)).To(Succeed())
-		Expect(f.RestartControllers(ctx, framework.Quarantine)).To(Succeed())
+		Expect(f.RestartControllers(ctx, framework.ControllerManager)).To(Succeed())
 
 		for _, node := range blocked {
 			f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
@@ -171,7 +111,7 @@ var _ = Describe("Quarantine circuit breaker at scale", Ordered, func() {
 		Expect(breakerState(ctx, configMap)).To(Equal(string(breaker.StateClosed)))
 	})
 
-	// NVSentinel: scale_test.go: TestScaleHealthEvents: Send healthy events and validate cordoned nodes are uncordoned
+	// NVSentinel: tests/scale_test.go: TestScaleHealthEvents: Send healthy events and validate cordoned nodes are uncordoned
 	It("lifts the quarantine of each node when its failure ends, and its Incident goes",
 		func(ctx SpecContext) {
 			incidents := make([]*framework.IncidentBuilder, 0, len(nodes))

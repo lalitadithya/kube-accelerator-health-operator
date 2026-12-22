@@ -37,11 +37,9 @@ func (e *NodeDrainEvaluator) PlanSection(ctx context.Context, failure *v1alpha1.
 	node *v1.Node) (*v1alpha1.DrainSection, error) {
 	logger := klog.FromContext(ctx)
 
-	winner, err := pipelinepolicy.Decide(e.policies, pipelinepolicy.Drain, []*v1alpha1.IncidentEntry{failure}, node)
+	winner, err := pipelinepolicy.Decide(e.policies, pipelinepolicy.Drain, failure, node)
 	if err != nil {
-		logger.Error(err, "Rule evaluation failed", "node", node.Name)
-
-		return nil, fmt.Errorf("evaluate the rules for node %s: %w", node.Name, err)
+		return nil, fmt.Errorf("failed to evaluate the drain rules: %w", err)
 	}
 
 	switch {
@@ -61,16 +59,17 @@ func (e *NodeDrainEvaluator) PlanSection(ctx context.Context, failure *v1alpha1.
 // EvaluateRecordedDrain returns the step of the first mode with pods left, or ActionUpdateStatus, and can delete pods.
 // NVSentinel: node-drainer/pkg/evaluator/nodestore.go: NodeDrainEvaluator.EvaluateRecordedDrain
 // NVSentinel: node-drainer/pkg/evaluator/pod_policies.go: NodeDrainEvaluator.evaluatePodPolicyActions
+// NVSentinel: node-drainer/pkg/informers/informers.go: Informers.CheckIfObservedPodsAreEvictedInImmediateMode
 func (e *NodeDrainEvaluator) EvaluateRecordedDrain(ctx context.Context, nodeName string, podPolicies *PodPolicyMatcher,
 	devices []v1alpha1.EntitySelector) (*DrainActionResult, error) {
-	allNamespaces, err := podutil.GetNamespacesMatchingPattern(ctx, e.reader, "*", nodeName)
+	allNamespaces, err := podutil.Namespaces(ctx, e.reader, nodeName)
 	if err != nil {
-		return nil, fmt.Errorf("find namespaces for pod drain policies: %w", err)
+		return nil, fmt.Errorf("failed to find the namespaces of the pods of the node: %w", err)
 	}
 
 	podsByMode, err := e.listPodsByMode(ctx, allNamespaces, nodeName, podPolicies, devices)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to group the pods of the node by mode: %w", err)
 	}
 
 	now := time.Now()
@@ -82,45 +81,21 @@ func (e *NodeDrainEvaluator) EvaluateRecordedDrain(ctx context.Context, nodeName
 			continue
 		}
 
-		filter := podModeFilter(podPolicies, &candidate.mode)
-		if deleted, err := e.deleteOverdueEvictions(ctx, nodeName, candidate.mode, pods, now); deleted {
-			return waitAfterDeletion(deadline, err)
+		if candidate.mode.mode == v1alpha1.DrainModeEvict && podutil.EvictionOverdue(pods, candidate.mode.timeout, now) {
+			klog.FromContext(ctx).V(2).Info("Pods on node exceeded timeout, attempting force deletion", "node", nodeName)
+
+			if err := podutil.ForceDeletePods(ctx, e.clientset, pods); err != nil {
+				return nil, fmt.Errorf("failed to force-delete the pods of a step of the mode Evict: %w", err)
+			}
+
+			return &DrainActionResult{Action: ActionWait, NextDeadline: deadline}, nil
 		}
 
-		return &DrainActionResult{
-			Action: candidate.action, Namespaces: allNamespaces, Timeout: candidate.mode.timeout, PodFilter: filter,
-			Devices: devices, NextDeadline: deadline, Pods: podNames(pods),
-		}, nil
+		return &DrainActionResult{Action: candidate.action, Timeout: candidate.mode.timeout, NextDeadline: deadline,
+			Pods: pods}, nil
 	}
 
 	return &DrainActionResult{Action: ActionUpdateStatus}, nil
-}
-
-// deleteOverdueEvictions force-deletes the pods of the mode Evict when one is overdue; true: the pass waits, no read.
-// NVSentinel: node-drainer/pkg/evaluator/pod_policies.go: NodeDrainEvaluator.evaluatePodPolicyActions
-// NVSentinel: node-drainer/pkg/informers/informers.go: Informers.CheckIfObservedPodsAreEvictedInImmediateMode
-func (e *NodeDrainEvaluator) deleteOverdueEvictions(ctx context.Context, nodeName string, mode podMode,
-	pods []*v1.Pod, now time.Time) (bool, error) {
-	if mode.mode != v1alpha1.DrainModeEvict || !podutil.EvictionOverdue(pods, mode.timeout, now) {
-		return false, nil
-	}
-
-	klog.FromContext(ctx).V(2).Info("Pods on node exceeded timeout, attempting force deletion", "node", nodeName)
-
-	if err := podutil.ForceDeletePods(ctx, e.clientset, pods); err != nil {
-		return true, fmt.Errorf("failed to force-delete the pods of the mode Evict on node %s: %w", nodeName, err)
-	}
-
-	return true, nil
-}
-
-// waitAfterDeletion returns a wait after a forced deletion, because the deletion is the one action of the pass.
-func waitAfterDeletion(deadline time.Time, err error) (*DrainActionResult, error) {
-	if err != nil {
-		return nil, err
-	}
-
-	return &DrainActionResult{Action: ActionWait, NextDeadline: deadline}, nil
 }
 
 // nextDeadline returns the first time after now when a pod of podsByMode crosses a time limit, or the zero time.
@@ -178,9 +153,9 @@ func (e *NodeDrainEvaluator) listPodsByMode(ctx context.Context, namespaces []st
 
 	for _, namespace := range namespaces {
 		pods, err := podutil.FindEvictablePodsInNamespaceAndNode(ctx, e.reader, e.kinds, namespace, nodeName,
-			devices, podModeFilter(podPolicies, nil))
+			devices, podPolicyFilter(podPolicies))
 		if err != nil {
-			return nil, fmt.Errorf("list pods for drain policies in namespace %q: %w", namespace, err)
+			return nil, fmt.Errorf("failed to list the pods of namespace %s: %w", namespace, err)
 		}
 
 		for _, pod := range pods {
@@ -196,24 +171,12 @@ func (e *NodeDrainEvaluator) listPodsByMode(ctx context.Context, namespaces []st
 	return podsByMode, nil
 }
 
-// podModeFilter selects the pods of mode. A nil mode selects the whole drain scope.
+// podPolicyFilter selects the pods of the drain scope: the pods that a pod policy selects.
 // NVSentinel: node-drainer/pkg/evaluator/pod_policies.go: NodeDrainEvaluator.podModeFilter
-func podModeFilter(podPolicies *PodPolicyMatcher, mode *podMode) podutil.PodFilter {
+func podPolicyFilter(podPolicies *PodPolicyMatcher) podutil.PodFilter {
 	return func(pod *v1.Pod) bool {
-		selected, matches := podPolicies.Match(pod)
+		_, matches := podPolicies.Match(pod)
 
-		return matches && (mode == nil || selected == *mode)
+		return matches
 	}
-}
-
-// podNames returns the names of pods as namespace/name, in their order.
-func podNames(pods []*v1.Pod) []string {
-	names := make([]string, 0, len(pods))
-	for _, pod := range pods {
-		names = append(names, pod.Namespace+"/"+pod.Name)
-	}
-
-	slices.Sort(names)
-
-	return names
 }

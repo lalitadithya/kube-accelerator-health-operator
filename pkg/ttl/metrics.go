@@ -1,44 +1,62 @@
 package ttl
 
 import (
-	"context"
-
 	"github.com/prometheus/client_golang/prometheus"
-	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// deletions counts the Incidents that the controller deleted, by rule: node_gone, node_replaced, released or expired.
-// NVSentinel: janitor/pkg/metrics/metrics.go: ttlDeletions
-var deletions = prometheus.NewCounterVec(prometheus.CounterOpts{
-	Name: "accelerator_health_ttl_incident_deletions_total",
-	Help: "The Incidents that the TTL controller deleted, by rule: node_gone, node_replaced, released or expired.",
-}, []string{"rule"})
+// labelNode is the label of the node of an Incident.
+const labelNode = "node"
 
-// ruleLabels are the labels of the rules in the metric deletions.
-var ruleLabels = map[rule]string{nodeGone: "node_gone", nodeReplaced: "node_replaced", released: "released",
-	expired: "expired"}
+var (
+	// deletions counts the Incidents that the controller deleted.
+	// NVSentinel: janitor/pkg/metrics/metrics.go: ttlDeletionsTotal
+	deletions = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "accelerator_health_ttl_incident_deletions_total",
+		Help: "The Incidents that the TTL controller deleted.",
+	})
 
-// init registers the metric deletions.
+	// drainStart is the start of the drain of each node whose drain runs.
+	// NVSentinel: node-drainer/pkg/metrics/metrics.go: NodeDrainAwaitingCompletionEventTimestamp
+	drainStart = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "accelerator_health_incident_drain_start_time_seconds",
+		Help: "The Unix time of the last transition of the Drained condition of the node, while its drain runs.",
+	}, []string{labelNode})
+
+	// openFailureStart is the creation of the Incident of each node with an open failure.
+	// NVSentinel: janitor/pkg/ttl/nodehealth.go: oldestOpenFaultDesc
+	openFailureStart = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "accelerator_health_incident_open_failure_start_time_seconds",
+		Help: "The Unix time of the creation of the Incident of the node, while the Incident has an open failure.",
+	}, []string{labelNode})
+)
+
+// init registers the metrics of the controller.
 func init() {
-	metrics.Registry.MustRegister(deletions)
+	metrics.Registry.MustRegister(deletions, drainStart, openFailureStart)
 }
 
-// serveStateMetrics serves the collector of the state of the Incidents of the cache while the replica leads.
-func serveStateMetrics(mgr ctrl.Manager) error {
-	collector := stage.NewIncidentCollector(mgr.GetCache())
+// setGauges sets the gauges of the node of the Incident: a drain that runs and an open failure; else it deletes them.
+func setGauges(incident *v1alpha1.Incident) {
+	drained := meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionDrained)
+	if drained != nil && drained.Reason == v1alpha1.ReasonInProgress {
+		drainStart.WithLabelValues(incident.Name).Set(float64(drained.LastTransitionTime.Unix()))
+	} else {
+		drainStart.DeleteLabelValues(incident.Name)
+	}
 
-	return mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
-		if err := metrics.Registry.Register(collector); err != nil {
-			return err
-		}
+	if v1alpha1.IncidentResolved(&incident.Spec) {
+		openFailureStart.DeleteLabelValues(incident.Name)
+	} else {
+		openFailureStart.WithLabelValues(incident.Name).Set(float64(incident.CreationTimestamp.Unix()))
+	}
+}
 
-		<-ctx.Done()
-		metrics.Registry.Unregister(collector)
-
-		return nil
-	}))
+// deleteGauges deletes the gauges of the node of an Incident that is gone.
+func deleteGauges(node string) {
+	drainStart.DeleteLabelValues(node)
+	openFailureStart.DeleteLabelValues(node)
 }

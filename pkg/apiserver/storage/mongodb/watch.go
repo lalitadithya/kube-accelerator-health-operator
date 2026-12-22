@@ -12,6 +12,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/component-base/metrics"
 	"k8s.io/klog/v2"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
@@ -23,6 +24,7 @@ const closeTimeout = 10 * time.Second
 // The errors of a change stream that the driver finds itself. Each one ends the watch, and the watch cache lists again.
 var (
 	// errClosedCursor tells that the server closed the cursor of the change stream.
+	// NVSentinel: store-client/pkg/datastore/providers/mongodb/watcher/watch_store.go: errChangeStreamClosed
 	errClosedCursor = errors.New("the server closed the cursor of the change stream")
 
 	// errNewCursor tells that the client started the change stream again on a new cursor, as after a failover.
@@ -62,7 +64,7 @@ type change struct {
 // Watch implements mvcc.Driver with a change stream on <resource>_objects, from a known cluster time of the driver.
 func (d *Driver) Watch(ctx context.Context, after int64) iter.Seq2[mvcc.Event, error] {
 	return func(yield func(mvcc.Event, error) bool) {
-		watchLags.start(d.resource)
+		proof := watchProofTime.WithLabelValues(d.resource)
 
 		start, ok := d.times.at(after)
 		if !ok {
@@ -85,7 +87,7 @@ func (d *Driver) Watch(ctx context.Context, after int64) iter.Seq2[mvcc.Event, e
 		}
 		defer closeStream(ctx, stream)
 
-		s := &changeStream{stream: stream, cursor: stream.ID(), after: after, resource: d.resource}
+		s := &changeStream{stream: stream, cursor: stream.ID(), after: after, proof: proof}
 
 		for {
 			e, at, err := s.next(ctx)
@@ -95,13 +97,13 @@ func (d *Driver) Watch(ctx context.Context, after int64) iter.Seq2[mvcc.Event, e
 				return
 			case err != nil:
 				watchEnds.WithLabelValues(d.resource, endReason(err)).Inc()
-				yield(mvcc.Event{}, err)
+				yield(mvcc.Event{}, fmt.Errorf("failed to read the next event: %w", err))
 
 				return
 			}
 
 			d.times.add(eventTimes, e.Revision, at)
-			watchLags.prove(d.resource, time.Unix(int64(at.T), 0))
+			proof.Set(float64(at.T))
 
 			if !yield(e, nil) {
 				return
@@ -134,8 +136,8 @@ type changeStream struct {
 	// tombstone is the ID of the document of the last tombstone, until the delete that follows it.
 	tombstone string
 
-	// resource is the resource of the stream, in the metric of its lag.
-	resource string
+	// proof is the gauge of the time of the last proof that the stream was caught up.
+	proof metrics.GaugeMetric
 }
 
 // endReason returns the reason of the end of a change stream with err, for the metric watchEnds.
@@ -155,10 +157,10 @@ func (s *changeStream) next(ctx context.Context) (mvcc.Event, bson.Timestamp, er
 	for {
 		if !s.stream.TryNext(ctx) {
 			if err := s.ended(ctx); err != nil {
-				return mvcc.Event{}, bson.Timestamp{}, err
+				return mvcc.Event{}, bson.Timestamp{}, fmt.Errorf("failed to wait for a change: %w", err)
 			}
 
-			watchLags.prove(s.resource, time.Now())
+			s.proof.SetToCurrentTime()
 
 			continue
 		}
@@ -173,19 +175,24 @@ func (s *changeStream) next(ctx context.Context) (mvcc.Event, bson.Timestamp, er
 		}
 
 		e, skip, err := s.event(&c)
-		if err != nil || !skip {
-			return e, c.ClusterTime, err
+		if err != nil {
+			return mvcc.Event{}, bson.Timestamp{}, fmt.Errorf("failed to read the event of a change: %w", err)
+		}
+
+		if !skip {
+			return e, c.ClusterTime, nil
 		}
 	}
 }
 
 // ended returns the error of a TryNext that found no event, or nil when the stream goes on.
+// NVSentinel: store-client/pkg/datastore/providers/mongodb/watcher/watch_store.go: classifyStreamStep
 func (s *changeStream) ended(ctx context.Context) error {
 	switch {
 	case ctx.Err() != nil:
-		return ctx.Err()
+		return fmt.Errorf("failed to wait for the change stream: %w", ctx.Err())
 	case s.stream.Err() != nil:
-		return fmt.Errorf("the change stream failed: %w", s.stream.Err())
+		return fmt.Errorf("failed to read the change stream: %w", s.stream.Err())
 	case s.stream.ID() == 0:
 		return errClosedCursor
 	case s.stream.ID() != s.cursor:
@@ -199,7 +206,12 @@ func (s *changeStream) ended(ctx context.Context) error {
 func (s *changeStream) event(c *change) (mvcc.Event, bool, error) {
 	switch c.OperationType {
 	case operationInsert, operationReplace:
-		return s.write(c)
+		e, skip, err := s.write(c)
+		if err != nil {
+			return mvcc.Event{}, false, fmt.Errorf("failed to read the write of a document: %w", err)
+		}
+
+		return e, skip, nil
 	case operationDelete:
 		if s.tombstone == "" || c.DocumentKey.ID != s.tombstone {
 			return mvcc.Event{}, false, fmt.Errorf("the change stream has a delete of the document %q with no "+
@@ -223,7 +235,7 @@ func (s *changeStream) write(c *change) (mvcc.Event, bool, error) {
 
 	key, err := decodeKey(doc.Key)
 	if err != nil {
-		return mvcc.Event{}, false, err
+		return mvcc.Event{}, false, fmt.Errorf("failed to read the key of the document: %w", err)
 	}
 
 	eventType := watch.Added

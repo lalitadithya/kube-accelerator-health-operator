@@ -3,7 +3,11 @@ package validation
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -11,6 +15,7 @@ import (
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	schedulingv1 "k8s.io/api/scheduling/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -23,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/apimachinery/pkg/util/wait"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -101,11 +107,6 @@ func withRetries(retries int32) testOption {
 // withTimeout sets the timeout of an attempt.
 func withTimeout(timeout time.Duration) testOption {
 	return func(spec *v1alpha1.ValidationTestSpec) { spec.Timeout = &metav1.Duration{Duration: timeout} }
-}
-
-// withBatching makes a test support batches of nodes.
-func withBatching() testOption {
-	return func(spec *v1alpha1.ValidationTestSpec) { spec.SupportsBatchingNodes = true }
 }
 
 // withBatchMinimum sets the batch minimum of a test that supports batches, and the policy for a batch below it.
@@ -235,7 +236,7 @@ func newHarness(ctx context.Context, tests ...*v1alpha1.ValidationTest) *harness
 	}
 
 	h.tests = loadTests(ctx)
-	h.r = NewReconciler(cached, env.Client, testObjects, env.Scheme, h.tests, h.namespace)
+	h.r = NewReconciler(cached, env.Client, testObjects, h.tests, h.namespace)
 
 	return h
 }
@@ -268,6 +269,61 @@ func (h *harness) createNodes(ctx context.Context, names ...string) {
 	}
 }
 
+// createPriorityClass creates the PriorityClass name of the test pods, and deletes it at the end of the spec.
+func createPriorityClass(ctx context.Context, name string) string {
+	GinkgoHelper()
+
+	class := &schedulingv1.PriorityClass{ObjectMeta: metav1.ObjectMeta{Name: name}, Value: 1000}
+	Expect(env.Client.Create(ctx, class)).To(Succeed())
+	DeferCleanup(func(ctx context.Context) {
+		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, class))).To(Succeed())
+	})
+
+	return name
+}
+
+// exampleTest reads the ValidationTest name of examples/validationtest.yaml.
+func exampleTest(name string) *v1alpha1.ValidationTest {
+	GinkgoHelper()
+
+	f, err := os.Open(filepath.Join("..", "..", "..", "examples", "validationtest.yaml"))
+	Expect(err).NotTo(HaveOccurred())
+
+	defer func() { Expect(f.Close()).To(Succeed()) }()
+
+	decoder := utilyaml.NewYAMLOrJSONDecoder(f, 4096)
+
+	for {
+		vt := &v1alpha1.ValidationTest{}
+
+		err := decoder.Decode(vt)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+
+		Expect(err).NotTo(HaveOccurred())
+
+		if vt.Name == name {
+			return vt
+		}
+	}
+
+	Fail("examples/validationtest.yaml has no ValidationTest " + name)
+
+	return nil
+}
+
+// toleratesTaint reports whether one of tolerations tolerates taint.
+func toleratesTaint(tolerations []corev1.Toleration, taint corev1.Taint) bool {
+	for i := range tolerations {
+		if tolerations[i].ToleratesTaint(GinkgoLogr, &taint, false) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // deleteNode deletes the Node name.
 func deleteNode(ctx context.Context, name string) {
 	GinkgoHelper()
@@ -280,9 +336,17 @@ func deleteNode(ctx context.Context, name string) {
 func (h *harness) createRequest(ctx context.Context, name string, nodes []string, tests ...string) {
 	GinkgoHelper()
 
+	h.createRequestWith(ctx, name, nodes, "", tests...)
+}
+
+// createRequestWith creates the ValidationRequest name, which runs tests on nodes with the priority class.
+func (h *harness) createRequestWith(ctx context.Context, name string, nodes []string, priorityClassName string,
+	tests ...string) {
+	GinkgoHelper()
+
 	vr := &v1alpha1.ValidationRequest{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1alpha1.ValidationRequestSpec{Tests: tests},
+		Spec:       v1alpha1.ValidationRequestSpec{Tests: tests, PriorityClassName: priorityClassName},
 	}
 
 	for _, node := range nodes {
@@ -373,7 +437,7 @@ func (h *harness) passOn(ctx context.Context, vr *v1alpha1.ValidationRequest) (r
 		return reconcile.Result{}, h.r.persistDecision(ctx, vr, decision)
 	}
 
-	status, requeueAfter, err := h.r.execute(ctx, vr, decision)
+	status, requeueAfter, err := h.r.execute(ctx, decision)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
@@ -943,7 +1007,7 @@ func (h *harness) startController(ctx context.Context) {
 	Expect(err).NotTo(HaveOccurred())
 	Expect(mgr.Add(managerTestObjects)).To(Succeed())
 
-	r := NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), managerTestObjects, mgr.GetScheme(), h.tests, h.namespace)
+	r := NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), managerTestObjects, h.tests, h.namespace)
 	Expect(r.SetupWithManager(ctx, mgr)).To(Succeed())
 
 	runCtx, cancel := context.WithCancel(context.Background())

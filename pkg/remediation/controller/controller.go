@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -81,12 +82,16 @@ func NewReconciler(c client.Client, policies *pipelinepolicy.Policies,
 // SetupWithManager registers the controller with mgr: it watches the Incidents and their requests.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.WatchNodeStore
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	if err := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		For(&v1alpha1.Incident{}).
 		Watches(&v1alpha1.RemediationRequest{}, handler.EnqueueRequestsFromMapFunc(incidentOfRequest)).
 		Watches(&v1alpha1.ValidationRequest{}, handler.EnqueueRequestsFromMapFunc(incidentOfRequest)).
-		Complete(stage.Traced[v1alpha1.Incident](Name, mgr.GetCache(), r))
+		Complete(stage.Traced[v1alpha1.Incident](Name, mgr.GetCache(), r)); err != nil {
+		return fmt.Errorf("failed to build the controller: %w", err)
+	}
+
+	return nil
 }
 
 // Reconcile runs a pass on the cached Incident: the preconditions, a plan for a changed generation, apply, one write.
@@ -94,7 +99,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	incident := &v1alpha1.Incident{}
 	if err := r.client.Get(ctx, req.NamespacedName, incident); err != nil {
-		return reconcile.Result{}, client.IgnoreNotFound(err)
+		return reconcile.Result{}, client.IgnoreNotFound(fmt.Errorf("failed to read the Incident: %w", err))
 	}
 
 	goOn, newWork := checkPreconditions(ctx, incident)
@@ -105,40 +110,30 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	oldPlan, observedGeneration := storedPlan(incident)
 	generationChanged := observedGeneration != incident.Generation
 
-	newPlan, enabled, err := r.planFor(ctx, &incident.Spec, oldPlan, generationChanged, newWork)
-	if err != nil || !enabled {
-		return reconcile.Result{}, err
+	newPlan, enabled, err := r.plan(ctx, &incident.Spec, oldPlan, generationChanged, newWork)
+	if err != nil {
+		return reconcile.Result{}, fmt.Errorf("failed to plan the remediation: %w", err)
 	}
 
-	if newPlan == nil && oldPlan == nil {
+	if !enabled || (newPlan == nil && oldPlan == nil) {
 		return reconcile.Result{}, nil
 	}
 
-	condition, previous, requeueAfter, err := r.apply(ctx, incident, oldPlan, newPlan)
+	condition, previous, requeueAfter, err := r.apply(ctx, incident, newPlan)
 	if err != nil {
-		return reconcile.Result{}, err
+		return reconcile.Result{}, fmt.Errorf("failed to apply the remediation plan: %w", err)
 	}
 
+	plan, generation := newPlan, incident.Generation
 	if previous {
-		return reconcile.Result{RequeueAfter: requeueAfter},
-			r.persist(ctx, incident, oldPlan, observedGeneration, condition, false)
+		plan, generation, generationChanged = oldPlan, observedGeneration, false
 	}
 
-	return reconcile.Result{RequeueAfter: requeueAfter},
-		r.persist(ctx, incident, newPlan, incident.Generation, condition, generationChanged)
-}
-
-// planFor returns the plan of apply: none with no new work, a new plan for a new generation, else the stored plan.
-func (r *Reconciler) planFor(ctx context.Context, spec *v1alpha1.IncidentSpec, oldPlan *v1alpha1.RemediationPlan,
-	generationChanged, newWork bool) (*v1alpha1.RemediationPlan, bool, error) {
-	switch {
-	case !newWork:
-		return nil, true, nil
-	case !generationChanged:
-		return oldPlan, true, nil
-	default:
-		return r.plan(ctx, v1alpha1.NodeName(spec), spec)
+	if err := r.persist(ctx, incident, plan, generation, condition, generationChanged); err != nil {
+		return reconcile.Result{}, fmt.Errorf("failed to persist the remediation: %w", err)
 	}
+
+	return reconcile.Result{RequeueAfter: requeueAfter}, nil
 }
 
 // storedPlan returns the plan in the remediation section of incident and the generation of the section, or nil and 0.
@@ -169,8 +164,10 @@ func (r *Reconciler) persist(ctx context.Context, incident *v1alpha1.Incident, p
 		return nil
 	}
 
-	_, err := stage.Record(ctx, r.client, incident, Name, &v1alpha1.IncidentStatus{
-		Remediation: &v1alpha1.RemediationStatus{Plan: plan, ObservedGeneration: generation}}, condition)
+	if _, err := stage.Record(ctx, r.client, incident, Name, &v1alpha1.IncidentStatus{
+		Remediation: &v1alpha1.RemediationStatus{Plan: plan, ObservedGeneration: generation}}, condition); err != nil {
+		return fmt.Errorf("failed to apply the remediation section: %w", err)
+	}
 
-	return err
+	return nil
 }

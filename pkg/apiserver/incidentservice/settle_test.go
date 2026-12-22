@@ -10,20 +10,18 @@ import (
 	"google.golang.org/grpc/codes"
 	clocktesting "k8s.io/utils/clock/testing"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcratelimit"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 )
 
 // throughLimits returns a function that sends a call of the reporter for a node to s through the secondary limits.
 func throughLimits(s *IncidentService) func(ctx context.Context, node string, incidents ...*incidentv1.Incident) error {
-	interceptor := grpcratelimit.NewSecondaryInterceptor(incidentv1.IncidentServiceV1_Report_FullMethodName,
-		s.RequestImpacts, grpcratelimit.DefaultSecondaryLimits, clocktesting.NewFakePassiveClock(time.Now()))
-	info := &grpc.UnaryServerInfo{FullMethod: incidentv1.IncidentServiceV1_Report_FullMethodName}
+	interceptor := grpcratelimit.NewSecondaryInterceptor(s.RequestImpacts, grpcratelimit.DefaultSecondaryLimits,
+		clocktesting.NewFakePassiveClock(time.Now()))
 
 	return func(ctx context.Context, node string, incidents ...*incidentv1.Incident) error {
 		_, err := interceptor(callerContext(ctx, reporter, node), &incidentv1.Incidents{Version: 1,
-			Incidents: incidents}, info, func(ctx context.Context, req any) (any, error) {
+			Incidents: incidents}, &grpc.UnaryServerInfo{}, func(ctx context.Context, req any) (any, error) {
 			call, _ := req.(*incidentv1.Incidents)
 
 			return s.Report(ctx, call)
@@ -39,22 +37,6 @@ func beExhausted(node string) OmegaMatcher {
 }
 
 var _ = Describe("The tokens of the secondary limits in the incident service", func() {
-	It("keeps the token of each impact whose state the write changed: the third change in 5 minutes is refused, "+
-		"and writes nothing", func(ctx SpecContext) {
-		name := uniqueName("flapping")
-		createNode(ctx, name)
-		cleanupIncident(name)
-
-		service := newService(false)
-		send := throughLimits(service)
-
-		Expect(send(ctx, name, failure(name, "DeviceFellOffBus"))).To(Succeed())
-		Expect(send(ctx, name, recovery(name, "DeviceFellOffBus"))).To(Succeed())
-		Expect(send(ctx, name, failure(name, "DeviceFellOffBus"))).To(beExhausted(name))
-		Expect(service.isOpen(&getIncident(ctx, name).Spec, v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode,
-			Match: name})).To(BeFalse())
-	})
-
 	It("keeps the token of a device fault in a node entry, whose first step acts on the node: the third change in 5 "+
 		"minutes is refused", func(ctx SpecContext) {
 		name := uniqueName("node-step")

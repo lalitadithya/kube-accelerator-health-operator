@@ -63,18 +63,15 @@ func (ir *IncidentRule) Reading() Reading {
 func (ir *IncidentRule) EvaluateType(entry *v1alpha1.IncidentEntry) (bool, error) {
 	env, checked, err := typeCheck(IncidentVar, ir.expression)
 	if err != nil {
-		return false, &EvaluationError{err: err}
+		return false, fmt.Errorf("failed to check the Incident rule: %w", err)
 	}
 
 	program, err := env.Program(checked, cel.EvalOptions(cel.OptPartialEval))
 	if err != nil {
-		return false, &EvaluationError{err: fmt.Errorf("failed to compile expression: %w", err)}
+		return false, fmt.Errorf("failed to compile the Incident rule: %w", err)
 	}
 
-	failure, err := RoundTrip(ruleView(&v1alpha1.IncidentEntry{Type: entry.Type, Selector: entry.Selector}))
-	if err != nil {
-		return false, &EvaluationError{err: fmt.Errorf("error roundtripping incident: %w", err)}
-	}
+	failure := failureView(&v1alpha1.IncidentEntry{Type: entry.Type, Selector: entry.Selector})
 
 	unknowns := []*cel.AttributePatternType{cel.AttributePattern(IncidentVar).QualString("impact")}
 	if entry.Selector == nil {
@@ -83,12 +80,12 @@ func (ir *IncidentRule) EvaluateType(entry *v1alpha1.IncidentEntry) (bool, error
 
 	activation, err := cel.PartialVars(map[string]any{IncidentVar: failure}, unknowns...)
 	if err != nil {
-		return false, &EvaluationError{err: fmt.Errorf("failed to create the activation: %w", err)}
+		return false, fmt.Errorf("failed to create the activation: %w", err)
 	}
 
 	out, _, err := program.Eval(activation)
 	if err != nil {
-		return false, &EvaluationError{err: fmt.Errorf("failed to evaluate expression: %w", err)}
+		return false, fmt.Errorf("failed to run the expression: %w", err)
 	}
 
 	if types.IsUnknown(out) {
@@ -97,7 +94,7 @@ func (ir *IncidentRule) EvaluateType(entry *v1alpha1.IncidentEntry) (bool, error
 
 	result, ok := out.Value().(bool)
 	if !ok {
-		return false, &EvaluationError{err: fmt.Errorf("expression did not return a boolean: %v", out)}
+		return false, fmt.Errorf("expression did not return a boolean: %v", out)
 	}
 
 	return result, nil

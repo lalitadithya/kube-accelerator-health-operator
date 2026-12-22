@@ -64,24 +64,24 @@ func newControllerClients(builder clientbuilder.ControllerClientBuilder, name st
 	mapper meta.RESTMapper) (*controllerClients, error) {
 	cfg, err := builder.Config(ServiceAccountName(name))
 	if err != nil {
-		return nil, fmt.Errorf("failed to create the client of the %s controller: %w", name, err)
+		return nil, fmt.Errorf("failed to get the client configuration: %w", err)
 	}
 
 	withRateLimit(cfg, limits).Wrap(componenttracing.WrapperFor(tracerProvider))
 
 	httpClient, err := rest.HTTPClientFor(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create the HTTP client of the %s controller: %w", name, err)
+		return nil, fmt.Errorf("failed to create the HTTP client: %w", err)
 	}
 
 	reader, err := client.New(cfg, client.Options{HTTPClient: httpClient, Scheme: scheme, Mapper: mapper})
 	if err != nil {
-		return nil, fmt.Errorf("failed to create the client of the %s controller: %w", name, err)
+		return nil, fmt.Errorf("failed to create the client: %w", err)
 	}
 
 	clientset, err := kubernetes.NewForConfigAndClient(cfg, httpClient)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create the clientset of the %s controller: %w", name, err)
+		return nil, fmt.Errorf("failed to create the clientset: %w", err)
 	}
 
 	return &controllerClients{config: cfg, httpClient: httpClient, reader: reader, clientset: clientset}, nil
@@ -107,7 +107,7 @@ func newControllerManager(mgr ctrl.Manager, clients *controllerClients, fieldMan
 	c, err := client.New(clients.config, client.Options{HTTPClient: clients.httpClient, Scheme: mgr.GetScheme(),
 		Mapper: mgr.GetRESTMapper(), Cache: &client.CacheOptions{Reader: mgr.GetCache()}})
 	if err != nil {
-		return nil, fmt.Errorf("failed to create the client of the %s controller: %w", fieldManager, err)
+		return nil, fmt.Errorf("failed to create the client: %w", err)
 	}
 
 	return &controllerManager{Manager: mgr, clients: clients, client: client.WithFieldOwner(c, fieldManager),

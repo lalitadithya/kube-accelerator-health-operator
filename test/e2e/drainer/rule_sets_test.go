@@ -17,7 +17,7 @@ const drainStopLabel = framework.TestLabelPrefix + "drain-stop"
 // stopRuleName is the name of the rule that stops the drain, as e2e-drain-stop in nd-stop-rule-set.yaml of NVSentinel.
 const stopRuleName = "drain-stop"
 
-// NVSentinel: node_drainer_rule_sets_test.go: TestNodeDrainerStopRuleSet
+// NVSentinel: tests/node_drainer_rule_sets_test.go: TestNodeDrainerStopRuleSet
 var _ = Describe("A stop rule set", Ordered, func() {
 	const prefix = "e2e-drain-stop"
 
@@ -27,9 +27,9 @@ var _ = Describe("A stop rule set", Ordered, func() {
 	)
 
 	BeforeAll(func(ctx SpecContext) {
-		namespace = f.CreateNamespace(ctx, prefix, nil)
+		namespace = f.CreateNamespace(ctx, prefix)
 
-		f.UsePolicies(ctx, policyControllers, drainerPolicy(
+		f.UsePolicies(ctx, drainerPolicy(
 			withRemediation(quarantineRule(&v1alpha1.QuarantineLabel{Key: drainStopLabel, Value: "true"})),
 			v1alpha1.PipelineRule{Name: stopRuleName, Priority: 100, Match: nodeLabelMatch(drainStopLabel, "true"),
 				Drain: &v1alpha1.DrainSection{Enabled: false}},
@@ -42,7 +42,7 @@ var _ = Describe("A stop rule set", Ordered, func() {
 		f.WaitForPodsRunning(ctx, namespace, pods)
 	})
 
-	// NVSentinel: node_drainer_rule_sets_test.go: TestNodeDrainerStopRuleSet: a node that fault-quarantine labels is drain-stopped and keeps its pods
+	// NVSentinel: tests/node_drainer_rule_sets_test.go: TestNodeDrainerStopRuleSet: a node that fault-quarantine labels is drain-stopped and keeps its pods
 	It("stops the drain of a node that the quarantine labels, and the node keeps its pods", func(ctx SpecContext) {
 		n, err := f.GetNode(ctx, node)
 		Expect(err).NotTo(HaveOccurred())

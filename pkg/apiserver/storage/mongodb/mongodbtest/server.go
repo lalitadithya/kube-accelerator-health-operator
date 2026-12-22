@@ -86,52 +86,55 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	s := &Server{prefix: "test-" + string(uuid.NewUUID())[:8] + "-"}
 
 	if opts.URI != "" {
-		return s, s.connect(ctx, opts.URI)
+		if err := s.connect(ctx, opts.URI); err != nil {
+			return nil, fmt.Errorf("failed to connect to the replica set of %s: %w", URIEnv, err)
+		}
+
+		return s, nil
 	}
 
 	if _, err := exec.LookPath(dockerCLI); err != nil {
-		return nil, fmt.Errorf("the tests need a MongoDB replica set: set %s to its connection string, or install "+
-			"docker to run the image %s: %w", URIEnv, Image, err)
+		return nil, fmt.Errorf("failed to find docker to run the image %s (or set %s to the connection string of a "+
+			"replica set): %w", Image, URIEnv, err)
 	}
 
 	s.container = "kube-accelerator-health-operator-mongodb-" + string(uuid.NewUUID())[:8]
 
-	if err := s.run(ctx, Image); err != nil {
-		return nil, errors.Join(err, s.Stop())
+	if err := s.run(ctx); err != nil {
+		return nil, errors.Join(fmt.Errorf("failed to start the container %s: %w", s.container, err), s.Stop())
 	}
 
 	return s, nil
 }
 
-// run starts the container, initiates its replica set, and waits until its member is a writable primary.
-func (s *Server) run(ctx context.Context, image string) error {
-	if _, err := s.command(ctx, "run", "-d", "--rm", "--name", s.container, "--label", Label,
-		"--tmpfs", "/data/db", "--ulimit", "nofile="+openFiles+":"+openFiles, "-p", "127.0.0.1::27017", image,
+// run starts the container of Image, initiates its replica set, and waits until its member is a writable primary.
+func (s *Server) run(ctx context.Context) error {
+	if _, err := docker(ctx, "run", "-d", "--rm", "--name", s.container, "--label", Label,
+		"--tmpfs", "/data/db", "--ulimit", "nofile="+openFiles+":"+openFiles, "-p", "127.0.0.1::27017", Image,
 		"--replSet", replicaSet, "--bind_ip_all", "--setParameter", "enableTestCommands=1",
 		"--setParameter", "periodicNoopIntervalSecs=1"); err != nil {
-		return err
+		return fmt.Errorf("failed to run the image %s: %w", Image, err)
 	}
 
-	addresses, err := s.command(ctx, "port", s.container, "27017/tcp")
+	addresses, err := docker(ctx, "port", s.container, "27017/tcp")
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to read the port of the container: %w", err)
 	}
 
 	address, _, _ := strings.Cut(strings.TrimSpace(addresses), "\n")
 	if _, _, err := net.SplitHostPort(address); err != nil {
-		return fmt.Errorf("the port of the container %s is %q: %w", s.container, addresses, err)
+		return fmt.Errorf("failed to parse the port %q of the container: %w", addresses, err)
 	}
 
 	if err := s.connect(ctx, "mongodb://"+address+"/?directConnection=true"); err != nil {
-		return err
+		return fmt.Errorf("failed to connect to the container: %w", err)
 	}
 
-	return s.initiate(ctx)
-}
+	if err := s.initiate(ctx); err != nil {
+		return fmt.Errorf("failed to prepare the replica set: %w", err)
+	}
 
-// command runs the docker CLI with args, and returns its output.
-func (s *Server) command(ctx context.Context, args ...string) (string, error) {
-	return docker(ctx, args...)
+	return nil
 }
 
 // docker runs the docker CLI with args, and returns its output.
@@ -142,7 +145,8 @@ func docker(ctx context.Context, args ...string) (string, error) {
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("docker %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
+		return "", fmt.Errorf("failed to run docker %s (stderr %q): %w", args[0], strings.TrimSpace(stderr.String()),
+			err)
 	}
 
 	return stdout.String(), nil
@@ -153,7 +157,7 @@ func (s *Server) connect(ctx context.Context, uri string) error {
 	var err error
 
 	if s.admin, err = mongo.Connect(options.Client().ApplyURI(uri)); err != nil {
-		return err
+		return fmt.Errorf("failed to create the admin client: %w", err)
 	}
 
 	s.URI = uri
@@ -162,7 +166,7 @@ func (s *Server) connect(ctx context.Context, uri string) error {
 	defer cancel()
 
 	if err := poll(ctx, func() bool { return s.admin.Ping(ctx, readpref.Nearest()) == nil }); err != nil {
-		return fmt.Errorf("MongoDB does not answer: %w", err)
+		return fmt.Errorf("failed to wait for an answer of MongoDB: %w", err)
 	}
 
 	return nil
@@ -192,7 +196,7 @@ func (s *Server) initiate(ctx context.Context) error {
 
 		return err == nil && hello.IsWritablePrimary
 	}); err != nil {
-		return fmt.Errorf("the member did not become a writable primary: %w", err)
+		return fmt.Errorf("failed to wait for a writable primary: %w", err)
 	}
 
 	return nil
@@ -206,7 +210,7 @@ func poll(ctx context.Context, done func() bool) error {
 	for !done() {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return fmt.Errorf("failed to wait for the condition: %w", ctx.Err())
 		case <-ticker.C:
 		}
 	}
@@ -221,18 +225,25 @@ func (s *Server) Stop() error {
 
 	var errs []error
 
-	if s.admin != nil {
-		if s.container == "" {
-			errs = append(errs, s.dropDatabases(ctx))
+	if s.admin != nil && s.container == "" {
+		if err := s.dropDatabases(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("failed to drop the databases of the tests: %w", err))
 		}
+	}
 
-		errs = append(errs, s.admin.Disconnect(ctx))
+	if s.admin != nil {
+		if err := s.admin.Disconnect(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("failed to disconnect the admin client: %w", err))
+		}
 	}
 
 	if s.container != "" {
-		if _, err := s.command(ctx, "stop", s.container); err != nil {
-			_, rmErr := s.command(ctx, "rm", "--force", s.container)
-			errs = append(errs, errors.Join(err, rmErr))
+		if _, err := docker(ctx, "stop", s.container); err != nil {
+			errs = append(errs, fmt.Errorf("failed to stop the container %s: %w", s.container, err))
+
+			if _, err := docker(ctx, "rm", "--force", s.container); err != nil {
+				errs = append(errs, fmt.Errorf("failed to remove the container %s: %w", s.container, err))
+			}
 		}
 	}
 
@@ -244,12 +255,15 @@ func (s *Server) dropDatabases(ctx context.Context) error {
 	names, err := s.admin.ListDatabaseNames(ctx, bson.D{{Key: "name", Value: bson.D{
 		{Key: "$regex", Value: "^" + regexp.QuoteMeta(s.prefix)}}}})
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to list the databases: %w", err)
 	}
 
 	var errs []error
+
 	for _, name := range names {
-		errs = append(errs, s.admin.Database(name).Drop(ctx))
+		if err := s.admin.Database(name).Drop(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("failed to drop the database %s: %w", name, err))
+		}
 	}
 
 	return errors.Join(errs...)
@@ -277,13 +291,23 @@ func (s *Server) FailCommand(ctx context.Context, count int, commands []string, 
 		mode = bson.D{{Key: "times", Value: count}}
 	}
 
-	return s.admin.Database("admin").RunCommand(ctx, bson.D{{Key: "configureFailPoint", Value: "failCommand"},
+	err := s.admin.Database("admin").RunCommand(ctx, bson.D{{Key: "configureFailPoint", Value: "failCommand"},
 		{Key: "mode", Value: mode},
 		{Key: "data", Value: append(bson.D{{Key: "failCommands", Value: commands}}, data...)}}).Err()
+	if err != nil {
+		return fmt.Errorf("failed to turn on the fail point failCommand: %w", err)
+	}
+
+	return nil
 }
 
 // FailCommandOff turns off the fail point failCommand.
 func (s *Server) FailCommandOff(ctx context.Context) error {
-	return s.admin.Database("admin").RunCommand(ctx, bson.D{{Key: "configureFailPoint", Value: "failCommand"},
+	err := s.admin.Database("admin").RunCommand(ctx, bson.D{{Key: "configureFailPoint", Value: "failCommand"},
 		{Key: "mode", Value: "off"}}).Err()
+	if err != nil {
+		return fmt.Errorf("failed to turn off the fail point failCommand: %w", err)
+	}
+
+	return nil
 }

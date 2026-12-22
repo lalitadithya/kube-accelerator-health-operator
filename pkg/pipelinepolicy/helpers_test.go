@@ -82,16 +82,6 @@ func withRemediation(r v1alpha1.PipelineRule, enabled bool) v1alpha1.PipelineRul
 	return r
 }
 
-// withRevalidation gives the rule a revalidation section with tests, or with no test when tests is empty.
-func withRevalidation(r v1alpha1.PipelineRule, tests ...string) v1alpha1.PipelineRule {
-	r.Revalidation = &v1alpha1.RevalidationSection{Enabled: len(tests) > 0}
-	for _, test := range tests {
-		r.Revalidation.Tests = append(r.Revalidation.Tests, v1alpha1.ValidationTestReference{Name: test})
-	}
-
-	return r
-}
-
 // failure returns an open failure of type t with one impact: a device failure names a GPU, else it selects node-a.
 func failure(t v1alpha1.IncidentType) *v1alpha1.IncidentEntry {
 	impact := v1alpha1.Impact{Reason: "system:serviceaccount:monitors:gpu-health-monitor/GpuXidError"}

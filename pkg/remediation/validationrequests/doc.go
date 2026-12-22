@@ -6,6 +6,6 @@
 // queues the Incident. The owner reference does not block the deletion of the Incident.
 //
 // The phase of a request gives its state. A request with no phase is in progress: the lifecycle stage did not read it
-// yet. A request that skipped its node tested nothing, so its state is Failed. A phase that the stage does not know is
-// an error. The reads come from the cache. A request with the name that another object controls is an error.
+// yet. A request that skipped its node tested nothing, so its state is Failed. The reads come from the cache. A request
+// with the name that another object controls is an error.
 package validationrequests

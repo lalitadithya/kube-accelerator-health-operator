@@ -11,7 +11,7 @@
 //
 // The checks fail closed, and the log never has the token. A cache keeps each accepted verdict for 2 minutes. A
 // TokenReview tries again for up to 8 seconds after an error that can go away. Then the reply is Unavailable with the
-// reason AUTH_BACKEND_UNAVAILABLE, which marks an outage of the authentication.
+// reason AUTH_BACKEND_UNAVAILABLE: an outage of the authentication.
 //
-// The metrics count the refusals by reason, because a gRPC code mixes reasons.
+// Each interceptor counts its refusals by the gRPC code of the reply, and the message gives the reason.
 package grpcauth

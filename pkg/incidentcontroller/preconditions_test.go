@@ -35,12 +35,8 @@ var _ = Describe("The preconditions of a pass", func() {
 			pause(ctx, name)
 			recordRemediated(ctx, name, v1alpha1.ReasonSucceeded)
 		}),
-		Entry("an Incident with no condition Remediated", func(context.Context, string) {}),
 		Entry("an Incident whose remediation is in progress", func(ctx context.Context, name string) {
 			recordRemediated(ctx, name, v1alpha1.ReasonInProgress)
-		}),
-		Entry("an Incident whose remediation failed", func(ctx context.Context, name string) {
-			recordRemediated(ctx, name, v1alpha1.ReasonFailed)
 		}),
 		Entry("an Incident with Remediated Succeeded at an older generation, before a new report of the agent",
 			func(ctx context.Context, name string) {

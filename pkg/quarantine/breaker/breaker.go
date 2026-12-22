@@ -5,24 +5,29 @@ package breaker
 import (
 	"context"
 	"fmt"
-	"maps"
-	"math"
-	"slices"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/klog/v2"
 )
 
 // NewSlidingWindowBreaker creates the ConfigMap of cfg when it does not exist, and returns a breaker in its state.
 // NVSentinel: fault-quarantine/pkg/breaker/breaker.go: NewSlidingWindowBreaker
 func NewSlidingWindowBreaker(ctx context.Context, cfg Config) (*SlidingWindowBreaker, error) {
-	if err := cfg.validateBounds(); err != nil {
-		return nil, fmt.Errorf("validate circuit breaker bounds: %w", err)
+	err := cfg.K8sClient.EnsureCircuitBreakerConfigMap(ctx, cfg.ConfigMapName, cfg.ConfigMapNamespace, cfg.Owner)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get or create the ConfigMap: %w", err)
 	}
 
-	if cfg.Window <= 0 {
-		return nil, fmt.Errorf("circuit breaker window must be a positive duration, got %s", cfg.Window)
+	state, err := cfg.K8sClient.ReadCircuitBreakerState(ctx, cfg.ConfigMapName, cfg.ConfigMapNamespace)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the state: %w", err)
+	}
+
+	if state != StateClosed && state != StateTripped {
+		return nil, fmt.Errorf("the ConfigMap %s has the state %q: set it to %s or %s", cfg.ConfigMapName, state,
+			StateClosed, StateTripped)
 	}
 
 	numBuckets := int((cfg.Window + time.Second - 1) / time.Second)
@@ -31,7 +36,7 @@ func NewSlidingWindowBreaker(ctx context.Context, cfg Config) (*SlidingWindowBre
 		bucketSize:   time.Second,
 		buckets:      make([]int, numBuckets),
 		startTime:    time.Now(),
-		state:        StateClosed,
+		state:        state,
 		nodeToIndex:  make(map[string]int),
 		indexToNodes: make(map[int]map[string]bool),
 	}
@@ -40,21 +45,7 @@ func NewSlidingWindowBreaker(ctx context.Context, cfg Config) (*SlidingWindowBre
 		b.indexToNodes[i] = make(map[string]bool)
 	}
 
-	err := cfg.K8sClient.EnsureCircuitBreakerConfigMap(ctx, cfg.ConfigMapName, cfg.ConfigMapNamespace, StateClosed,
-		cfg.Owner)
-	if err != nil {
-		klog.FromContext(ctx).Error(err, "Error ensuring circuit breaker config map")
-		return nil, fmt.Errorf("error ensuring circuit breaker config map: %w", err)
-	}
-
-	state, err := cfg.K8sClient.ReadCircuitBreakerState(ctx, cfg.ConfigMapName, cfg.ConfigMapNamespace)
-	if err == nil {
-		if state == StateClosed || state == StateTripped {
-			b.state = state
-		}
-	}
-
-	b.recordState(b.state)
+	b.recordState(state)
 
 	return b, nil
 }
@@ -147,89 +138,50 @@ func (b *SlidingWindowBreaker) sumBuckets() int {
 	return sum
 }
 
-// Bound names the limit that gives the threshold of a breaker, for the logs.
-// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: Bound
-type Bound string
-
-// The bounds that can give the threshold of a breaker.
-// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: boundNone
-const (
-	// boundNone means that no bound is set.
-	boundNone Bound = ""
-	// boundPercentage is the window bound TripPercentage.
-	boundPercentage Bound = "percentage"
-	// boundMaxNodes is the window bound TripMaxNodes.
-	boundMaxNodes Bound = "maxNodes"
-	// boundFleetSize means that a bound was above the number of nodes, and the threshold is that number.
-	boundFleetSize Bound = "fleetSize"
-	// boundMaxCordonedNodes means that the nodes in quarantine tripped the breaker, not the cordons in Window.
-	boundMaxCordonedNodes Bound = "maxCordonedNodes"
-	// boundMaxCordonedPercentage is the percentage form of boundMaxCordonedNodes.
-	boundMaxCordonedPercentage Bound = "maxCordonedPercentage"
-	// boundNoGPUNodes means that the cluster has no node, and a node with a cordon in the window still exists.
-	boundNoGPUNodes Bound = "noGPUNodes"
-)
-
-// resolveThreshold returns the lower threshold of a percentage and an absolute bound, and the bound that gives it.
+// nodesOf returns the number of nodes of limit for totalNodes, with a percentage rounded up, or 0 for no limit.
 // NVSentinel: fault-quarantine/pkg/breaker/breaker.go: resolveThreshold
-func resolveThreshold(
-	totalNodes int, percentage float64, percentageBound Bound, maxNodes int, maxNodesBound Bound,
-) (int, Bound) {
-	threshold, bound := 0, boundNone
-
-	if percentage > 0 {
-		scaled := math.Ceil(float64(totalNodes) * percentage / 100)
-		if scaled > float64(totalNodes) {
-			threshold, bound = totalNodes, boundFleetSize
-		} else {
-			threshold, bound = int(scaled), percentageBound
-		}
+func nodesOf(limit *intstr.IntOrString, totalNodes int) (int, error) {
+	if limit == nil {
+		return 0, nil
 	}
 
-	if maxNodes > 0 && (threshold == 0 || maxNodes < threshold) {
-		threshold = maxNodes
-		bound = maxNodesBound
-	}
-
-	return threshold, bound
-}
-
-// tripThreshold returns the number of cordons in the window that trips the breaker, and the bound that gives it.
-// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.tripThreshold
-func (b *SlidingWindowBreaker) tripThreshold(totalNodes int) (int, Bound) {
-	threshold, bound := resolveThreshold(totalNodes, b.cfg.TripPercentage, boundPercentage,
-		b.cfg.TripMaxNodes, boundMaxNodes)
-
-	if threshold > totalNodes {
-		threshold = totalNodes
-		bound = boundFleetSize
-	}
-
-	return threshold, bound
-}
-
-// standingThreshold returns the number of nodes in quarantine that trips the breaker, and the bound that gives it.
-// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.standingThreshold
-func (b *SlidingWindowBreaker) standingThreshold(totalNodes int) (int, Bound) {
-	return resolveThreshold(totalNodes, b.cfg.TripMaxCordonedPercentage, boundMaxCordonedPercentage,
-		b.cfg.TripMaxCordonedNodes, boundMaxCordonedNodes)
-}
-
-// standingBoundReached reports whether the nodes in quarantine reach threshold, and returns their number or -1.
-// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.standingBoundReached
-func (b *SlidingWindowBreaker) standingBoundReached(
-	ctx context.Context, threshold int, bound Bound,
-) (int, bool, error) {
-	if bound == boundNone {
-		return -1, false, nil
-	}
-
-	cordonedNodes, err := b.cfg.K8sClient.GetCordonedNodes(ctx)
+	nodes, err := intstr.GetScaledValueFromIntOrPercent(limit, totalNodes, true)
 	if err != nil {
-		return -1, false, fmt.Errorf("failed to get cordoned node count: %w", err)
+		return 0, fmt.Errorf("failed to scale the limit %s: %w", limit, err)
 	}
 
-	return cordonedNodes, cordonedNodes >= threshold, nil
+	return nodes, nil
+}
+
+// tripThreshold returns the number of cordons in the window that trips the breaker, at most the number of nodes.
+// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.tripThreshold
+func (b *SlidingWindowBreaker) tripThreshold(totalNodes int) (int, error) {
+	limit, err := nodesOf(b.cfg.MaxQuarantinedInWindow, totalNodes)
+	if err != nil {
+		return 0, fmt.Errorf("failed to read maxQuarantinedInWindow: %w", err)
+	}
+
+	return min(limit, totalNodes), nil
+}
+
+// standingBoundReached returns the bound maxQuarantined in nodes, the nodes in quarantine (-1: no bound), and a trip.
+// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.standingThreshold
+// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.standingBoundReached
+func (b *SlidingWindowBreaker) standingBoundReached(ctx context.Context,
+	totalNodes int) (threshold, cordonedNodes int, reached bool, err error) {
+	if threshold, err = nodesOf(b.cfg.MaxQuarantined, totalNodes); err != nil {
+		return 0, -1, false, fmt.Errorf("failed to read maxQuarantined: %w", err)
+	}
+
+	if threshold == 0 {
+		return 0, -1, false, nil
+	}
+
+	if cordonedNodes, err = b.cfg.K8sClient.GetCordonedNodes(ctx); err != nil {
+		return threshold, -1, false, fmt.Errorf("failed to count the nodes in quarantine: %w", err)
+	}
+
+	return threshold, cordonedNodes, cordonedNodes >= threshold, nil
 }
 
 // IsTripped reports whether the breaker is TRIPPED or a bound trips it now; a trip writes TRIPPED to the ConfigMap.
@@ -245,17 +197,39 @@ func (b *SlidingWindowBreaker) IsTripped(ctx context.Context) (bool, error) {
 
 	b.mu.RUnlock()
 
+	reached, err := b.boundReached(ctx)
+	if err != nil {
+		return false, fmt.Errorf("failed to check the bounds: %w", err)
+	}
+
+	if !reached {
+		return false, nil
+	}
+
+	if err := b.trip(ctx); err != nil {
+		return true, fmt.Errorf("failed to trip: %w", err)
+	}
+
+	return true, nil
+}
+
+// boundReached counts the nodes and the cordons, records the check, and reports whether a bound trips the breaker.
+// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.getTotalNodes
+func (b *SlidingWindowBreaker) boundReached(ctx context.Context) (bool, error) {
 	start := time.Now()
 
-	totalNodes, err := b.getTotalNodes(ctx)
+	totalNodes, err := b.cfg.K8sClient.GetTotalNodes(ctx)
 	if err != nil {
-		klog.FromContext(ctx).Error(err, "Failed to get total nodes")
-
-		return false, fmt.Errorf("failed to get total nodes: %w", err)
+		return false, fmt.Errorf("failed to count the nodes: %w", err)
 	}
 
 	if totalNodes == 0 {
-		return b.isTrippedByRecentCordons(ctx)
+		return false, nil
+	}
+
+	threshold, err := b.tripThreshold(totalNodes)
+	if err != nil {
+		return false, fmt.Errorf("failed to find the window threshold: %w", err)
 	}
 
 	now := time.Now()
@@ -264,142 +238,68 @@ func (b *SlidingWindowBreaker) IsTripped(ctx context.Context) (bool, error) {
 
 	b.slideWindow(now)
 	recentCordonedNodes := b.sumBuckets()
-	threshold, bindingBound := b.tripThreshold(totalNodes)
-	shouldTrip := bindingBound != boundNone && recentCordonedNodes >= threshold
 
 	b.mu.Unlock()
 
-	cordonedNodes := -1
+	reached, cordonedNodes := threshold > 0 && recentCordonedNodes >= threshold, -1
 
-	if !shouldTrip {
-		standingLimit, standingBound := b.standingThreshold(totalNodes)
+	if !reached {
+		var standing int
 
-		var reached bool
-
-		cordonedNodes, reached, err = b.standingBoundReached(ctx, standingLimit, standingBound)
+		standing, cordonedNodes, reached, err = b.standingBoundReached(ctx, totalNodes)
 		if err != nil {
-			klog.FromContext(ctx).Error(err, "Failed to get cordoned node count")
-
-			return false, err
+			return false, fmt.Errorf("failed to check the standing bound: %w", err)
 		}
 
 		if reached {
-			threshold, bindingBound = standingLimit, standingBound
-			shouldTrip = true
+			threshold = standing
 		}
 	}
 
-	b.recordCheck(recentCordonedNodes, threshold, bindingBound, start)
+	b.recordCheck(recentCordonedNodes, threshold, start)
 
 	klog.FromContext(ctx).V(4).Info("Recent cordoned nodes status",
 		"configMap", b.cfg.ConfigMapName,
 		"recentCordonedNodes", recentCordonedNodes,
 		"cordonedNodes", cordonedNodes,
 		"totalNodes", totalNodes,
-		"tripPercentage", b.cfg.TripPercentage,
-		"tripMaxNodes", b.cfg.TripMaxNodes,
-		"tripMaxCordonedNodes", b.cfg.TripMaxCordonedNodes,
-		"tripMaxCordonedPercentage", b.cfg.TripMaxCordonedPercentage,
-		"threshold", threshold,
-		"bindingBound", bindingBound)
+		"maxQuarantinedInWindow", b.cfg.MaxQuarantinedInWindow,
+		"maxQuarantined", b.cfg.MaxQuarantined,
+		"threshold", threshold)
 
-	if shouldTrip {
+	if reached {
 		klog.FromContext(ctx).Info("Circuit breaker tripped", "configMap", b.cfg.ConfigMapName,
-			"threshold", threshold, "bindingBound", bindingBound, "recentCordonedNodes", recentCordonedNodes,
+			"threshold", threshold, "recentCordonedNodes", recentCordonedNodes,
 			"cordonedNodes", cordonedNodes, "totalNodes", totalNodes)
-
-		err := b.forceState(ctx, StateTripped)
-		if err != nil {
-			klog.FromContext(ctx).Error(err, "Error forcing circuit breaker state to TRIPPED")
-			return true, fmt.Errorf("error forcing circuit breaker state to TRIPPED: %w", err)
-		}
-
-		return true, nil
 	}
 
-	return false, nil
+	return reached, nil
 }
 
-// forceState sets the state of the breaker, and writes it to the ConfigMap; a ConfigMap that is gone is no error.
+// trip sets the state of the breaker to TRIPPED, and writes it to the ConfigMap; a ConfigMap that is gone is no error.
 // NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.ForceState
-func (b *SlidingWindowBreaker) forceState(ctx context.Context, s State) error {
+func (b *SlidingWindowBreaker) trip(ctx context.Context) error {
 	b.mu.Lock()
-	b.state = s
+	b.state = StateTripped
 	b.mu.Unlock()
 
-	b.recordState(s)
+	b.recordState(StateTripped)
 
 	err := b.cfg.K8sClient.WriteCircuitBreakerState(
-		ctx, b.cfg.ConfigMapName, b.cfg.ConfigMapNamespace, s, b.cfg.Owner)
+		ctx, b.cfg.ConfigMapName, b.cfg.ConfigMapNamespace, StateTripped, b.cfg.Owner)
 	if apierrors.IsNotFound(err) {
 		klog.FromContext(ctx).Info("The ConfigMap of the circuit breaker is gone: the breaker keeps the state until "+
-			"the controller restarts", "configMap", b.cfg.ConfigMapName, "state", s)
+			"the controller restarts", "configMap", b.cfg.ConfigMapName, "state", StateTripped)
 
 		return nil
 	}
 
 	if err != nil {
-		klog.FromContext(ctx).Error(err, "Error writing circuit breaker state")
-		return fmt.Errorf("error writing circuit breaker state: %w", err)
+		return fmt.Errorf("failed to write the state %s: %w", StateTripped, err)
 	}
 
-	klog.FromContext(ctx).Info("ForceState changed", "configMap", b.cfg.ConfigMapName, "state", s)
+	klog.FromContext(ctx).Info("Wrote the state of the circuit breaker", "configMap", b.cfg.ConfigMapName,
+		"state", StateTripped)
 
 	return nil
-}
-
-// GetCursorMode returns the cursor of the ConfigMap of the breaker.
-// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.GetCursorMode
-func (b *SlidingWindowBreaker) GetCursorMode(ctx context.Context) (CursorMode, error) {
-	return b.cfg.K8sClient.ReadCursorMode(ctx, b.cfg.ConfigMapName, b.cfg.ConfigMapNamespace)
-}
-
-// getTotalNodes returns the number of nodes of the cluster, from the node cache.
-// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.getTotalNodes
-func (b *SlidingWindowBreaker) getTotalNodes(ctx context.Context) (int, error) {
-	totalNodes, err := b.cfg.K8sClient.GetTotalNodes(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("GetTotalNodes failed: %w", err)
-	}
-
-	return totalNodes, nil
-}
-
-// isTrippedByRecentCordons trips the breaker in a cluster with no node when a node with a cordon in the window exists.
-// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.isTrippedByRecentCordons
-func (b *SlidingWindowBreaker) isTrippedByRecentCordons(ctx context.Context) (bool, error) {
-	b.mu.Lock()
-	b.slideWindow(time.Now())
-	recentCordonedNodes := slices.Collect(maps.Keys(b.nodeToIndex))
-	b.mu.Unlock()
-
-	presentNode := ""
-
-	for _, name := range recentCordonedNodes {
-		exists, err := b.cfg.K8sClient.NodeExists(ctx, name)
-		if err != nil {
-			klog.FromContext(ctx).Error(err, "Failed to check whether a cordoned node exists", "node", name)
-
-			return false, fmt.Errorf("failed to check whether node %s exists: %w", name, err)
-		}
-
-		if exists {
-			presentNode = name
-
-			break
-		}
-	}
-
-	if presentNode == "" {
-		return false, nil
-	}
-
-	klog.FromContext(ctx).Error(nil, "Circuit breaker: nodes were cordoned but no nodes are counted; tripping",
-		"recentCordonedNodes", len(recentCordonedNodes), "node", presentNode, "bound", boundNoGPUNodes)
-
-	if err := b.forceState(ctx, StateTripped); err != nil {
-		return true, fmt.Errorf("error forcing circuit breaker state to TRIPPED: %w", err)
-	}
-
-	return true, nil
 }

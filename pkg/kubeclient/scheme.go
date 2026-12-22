@@ -17,7 +17,7 @@ func NewScheme(fromAPIServer bool) *runtime.Scheme {
 
 	scheme := runtime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
-	utilruntime.Must(v1alpha1.AddToSchemeWithServedIn(scheme, served))
+	v1alpha1.AddToSchemeWithServedIn(scheme, served)
 
 	return scheme
 }

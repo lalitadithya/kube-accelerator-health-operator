@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/mongo"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
 	"k8s.io/apiserver/pkg/registry/generic"
 	genericapiserver "k8s.io/apiserver/pkg/server"
@@ -108,43 +109,46 @@ func (c *Config) Complete() CompletedConfig {
 }
 
 // NewConfig returns the configuration of the apiserver, with its clients and its listeners, but runs nothing.
-func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, error) {
-	apiServer, err := NewAPIServerConfig(ctx, opts)
+func NewConfig(ctx context.Context, opts options.CompletedOptions) (_ *Config, err error) {
+	exporter, err := tracing.NewExporter(ctx, opts.Tracing)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to create the exporter of the spans: %w", err)
 	}
 
-	c := &Config{Options: opts, APIServer: apiServer, GRPC: grpcserver.NewConfig()}
+	apiServer, err := NewAPIServerConfig(ctx, opts, exporter)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create the configuration of the API server: %w", err)
+	}
 
-	if err := c.newClient(opts); err != nil {
-		disconnect(apiServer)
+	defer func() {
+		if err != nil {
+			apiServer.ExtraConfig.Disconnect()
+		}
+	}()
 
-		return nil, err
+	c := &Config{Options: opts, APIServer: apiServer, GRPC: &grpcserver.Config{}}
+
+	if err = c.newClient(); err != nil {
+		return nil, fmt.Errorf("failed to create the clients: %w", err)
 	}
 
 	registerSharedMetrics()
 
 	if c.Policies, err = pipelinepolicy.Load(ctx, c.Client); err != nil {
-		disconnect(apiServer)
-
-		return nil, err
+		return nil, fmt.Errorf("failed to load the PipelinePolicies: %w", err)
 	}
 
 	secure := opts.RecommendedOptions.SecureServing
 	opts.GRPC.CertFile, opts.GRPC.KeyFile = secure.ServerCert.CertKey.CertFile, secure.ServerCert.CertKey.KeyFile
 	opts.GRPC.CipherSuites, opts.GRPC.MinTLSVersion = secure.CipherSuites, secure.MinTLSVersion
 
-	if err := opts.GRPC.ApplyTo(ctx, &c.GRPC.SecureServing); err != nil {
-		disconnect(apiServer)
-
-		return nil, err
+	if err = opts.GRPC.ApplyTo(ctx, &c.GRPC.SecureServing); err != nil {
+		return nil, fmt.Errorf("failed to apply the serving options of the gRPC API: %w", err)
 	}
 
-	if c.Tracer, err = tracing.NewProvider(ctx, opts.Tracing, serviceName,
+	if c.Tracer, err = tracing.NewProvider(ctx, exporter, serviceName,
 		tracing.RootSampler(opts.Tracing, incidentservice.WriteSpanName)); err != nil {
-		disconnect(apiServer)
-
-		return nil, err
+		return nil, fmt.Errorf("failed to create the tracer provider of the incident service: %w", err)
 	}
 
 	c.GRPC.TracerProvider = c.Tracer
@@ -157,21 +161,21 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (*Config, err
 const tokenReviewTimeout = 10 * time.Second
 
 // newClient creates the clients of the kube-apiserver, with the scheme of the custom resources of the CRD mode.
-func (c *Config) newClient(opts options.CompletedOptions) error {
-	restConfig, err := restConfig(opts.Kubeconfig)
+func (c *Config) newClient() error {
+	restConfig, err := restConfig(c.Options.Kubeconfig)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to load the client configuration: %w", err)
 	}
 
 	restConfig.Wrap(componenttracing.WrapperFor(c.APIServer.GenericConfig.TracerProvider))
 
-	if c.TokenReviews, err = newTokenReviewClient(restConfig, opts); err != nil {
-		return err
+	if c.TokenReviews, err = newTokenReviewClient(restConfig, c.Options); err != nil {
+		return fmt.Errorf("failed to create the client of the TokenReviews: %w", err)
 	}
 
-	restConfig.QPS = opts.KubeAPIQPS
-	restConfig.Burst = opts.KubeAPIBurst
-	restConfig.RateLimiter = flowcontrol.NewTokenBucketRateLimiter(opts.KubeAPIQPS, opts.KubeAPIBurst)
+	restConfig.QPS = c.Options.KubeAPIQPS
+	restConfig.Burst = c.Options.KubeAPIBurst
+	restConfig.RateLimiter = flowcontrol.NewTokenBucketRateLimiter(c.Options.KubeAPIQPS, c.Options.KubeAPIBurst)
 
 	c.Client, err = client.New(restConfig, client.Options{Scheme: kubeclient.NewScheme(false)})
 	if err != nil {
@@ -191,23 +195,17 @@ func newTokenReviewClient(base *rest.Config, opts options.CompletedOptions) (kub
 
 	clientset, err := kubernetes.NewForConfig(reviews)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create the client of the TokenReviews: %w", err)
+		return nil, fmt.Errorf("failed to create the clientset: %w", err)
 	}
 
 	return clientset, nil
 }
 
-// disconnect closes the connections that the storages of config share, after an error of NewConfig.
-func disconnect(config *server.Config) {
-	if config.ExtraConfig.Disconnect != nil {
-		config.ExtraConfig.Disconnect()
-	}
-}
-
-// NewAPIServerConfig returns the configuration of the generic API server: its certificate, listener and storages.
+// NewAPIServerConfig returns the configuration of the generic API server, whose tracer provider shares the exporter.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/cmd/server/start.go: WardleServerOptions.Config
 // metrics-server: cmd/metrics-server/app/options/options.go: Options.ApiserverConfig
-func NewAPIServerConfig(ctx context.Context, opts options.CompletedOptions) (*server.Config, error) {
+func NewAPIServerConfig(ctx context.Context, opts options.CompletedOptions,
+	exporter sdktrace.SpanExporter) (*server.Config, error) {
 	recommended := opts.RecommendedOptions
 
 	if err := recommended.SecureServing.MaybeDefaultWithSelfSignedCerts("localhost", nil,
@@ -218,7 +216,7 @@ func NewAPIServerConfig(ctx context.Context, opts options.CompletedOptions) (*se
 	config := genericapiserver.NewRecommendedConfig(server.Codecs)
 
 	if err := opts.GenericServerRunOptions.ApplyTo(&config.Config); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to apply the generic server run options: %w", err)
 	}
 
 	namer := server.NewDefinitionNamer()
@@ -228,29 +226,29 @@ func NewAPIServerConfig(ctx context.Context, opts options.CompletedOptions) (*se
 	config.OpenAPIV3Config.Info.Title = openAPITitle
 
 	if err := recommended.ApplyTo(config); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to apply the recommended options: %w", err)
 	}
 
 	var err error
-	if config.TracerProvider, err = tracing.NewProvider(ctx, opts.Tracing, serviceName,
+	if config.TracerProvider, err = tracing.NewProvider(ctx, tracing.Shared(exporter), serviceName,
 		tracing.ChildSampler()); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to create the tracer provider of the API server: %w", err)
 	}
 
 	config.LoopbackClientConfig.Wrap(componenttracing.WrapperFor(config.TracerProvider))
 
-	extra := server.ExtraConfig{Clock: clock.RealClock{}}
+	extra := server.ExtraConfig{Clock: clock.RealClock{}, Disconnect: func() {}}
 
 	if opts.IncidentControllerServiceAccount != "" {
 		if extra.IncidentController, err = grpcauth.ServiceAccountUsername(
 			opts.IncidentControllerServiceAccount); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("failed to get the username of the incident controller: %w", err)
 		}
 	}
 
 	if opts.MongoDB() {
 		if extra.Storage, extra.Disconnect, err = mongoDBStorage(ctx, opts, config.TracerProvider); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("failed to create the storages on MongoDB: %w", err)
 		}
 	}
 
@@ -262,7 +260,7 @@ func mongoDBStorage(ctx context.Context, opts options.CompletedOptions, tracerPr
 	generic.StorageDecorator, func(), error) {
 	client, err := connectMongoDB(ctx, opts, tracerProvider)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("failed to create the client of MongoDB: %w", err)
 	}
 
 	disconnect := func() {
@@ -300,7 +298,7 @@ func restConfig(kubeconfig string) (*rest.Config, error) {
 	if kubeconfig == "" {
 		config, err := rest.InClusterConfig()
 		if err != nil {
-			return nil, fmt.Errorf("failed to load the in-cluster configuration; set --kubeconfig outside a cluster: %w", err)
+			return nil, fmt.Errorf("failed to load the in-cluster configuration: %w", err)
 		}
 
 		return config, nil

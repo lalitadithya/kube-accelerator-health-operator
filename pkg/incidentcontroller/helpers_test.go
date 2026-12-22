@@ -32,8 +32,6 @@ import (
 const (
 	// gpuMonitor is the agent of the faults of the GPUs.
 	gpuMonitor = "system:serviceaccount:monitors:gpu-monitor"
-	// eccMonitor is the agent of the ECC faults of the GPUs.
-	eccMonitor = "system:serviceaccount:monitors:ecc-monitor"
 	// nodeMonitor is the agent of the faults of the node.
 	nodeMonitor = "system:serviceaccount:monitors:node-monitor"
 )
@@ -42,8 +40,6 @@ const (
 const (
 	// xidError is an XID error of a GPU.
 	xidError = gpuMonitor + "/GpuXidError"
-	// eccError is a double-bit ECC error of a GPU.
-	eccError = eccMonitor + "/GpuDoubleBitEccError"
 	// kernelPanic is a kernel panic of the node.
 	kernelPanic = nodeMonitor + "/KernelPanic"
 	// thermal is a node at its thermal limit.

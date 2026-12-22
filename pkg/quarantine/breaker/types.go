@@ -3,27 +3,20 @@ package breaker
 // NVSentinel: fault-quarantine/pkg/breaker/types.go
 
 import (
-	"errors"
-	"fmt"
-	"math"
 	"sync"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
-// CursorMode is the cursor of a breaker in its ConfigMap: how fault-quarantine goes on after a reset.
+// CursorMode is the cursor of a breaker in its ConfigMap, from fault-quarantine. The stage supports only RESUME.
 // NVSentinel: fault-quarantine/pkg/breaker/types.go: CursorMode
 type CursorMode string
 
-// The cursor modes of a breaker.
+// CursorModeResume is the cursor that the stage writes, and the only cursor with which the stage starts.
 // NVSentinel: fault-quarantine/pkg/breaker/types.go: CursorModeResume
-const (
-	// CursorModeResume makes fault-quarantine go on from where it stopped after a reset.
-	CursorModeResume CursorMode = "RESUME"
-	// CursorModeCreate makes fault-quarantine read the events again after a reset.
-	CursorModeCreate CursorMode = "CREATE"
-)
+const CursorModeResume CursorMode = "RESUME"
 
 // State is the state of a circuit breaker.
 // NVSentinel: fault-quarantine/pkg/breaker/types.go: State
@@ -49,20 +42,14 @@ const (
 // Config is the configuration of a circuit breaker: its window, its bounds and its ConfigMap.
 // NVSentinel: fault-quarantine/pkg/breaker/types.go: Config
 type Config struct {
-	// Window is the time in which the breaker counts the cordons. It must be positive.
+	// Window is the time in which the breaker counts the cordons: from 1s to 24h, as the CRD allows.
 	Window time.Duration
 
-	// TripPercentage is a window bound in percent of the nodes: 50 is 50%. Zero disables it.
-	TripPercentage float64
+	// MaxQuarantinedInWindow is the bound of the cordons in Window: a number or a percentage of the nodes, or nil.
+	MaxQuarantinedInWindow *intstr.IntOrString
 
-	// TripMaxNodes is a window bound in nodes. Zero disables it.
-	TripMaxNodes int
-
-	// TripMaxCordonedNodes is a cordoned bound in nodes. Zero disables it.
-	TripMaxCordonedNodes int
-
-	// TripMaxCordonedPercentage is a cordoned bound in percent of the nodes. Zero disables it.
-	TripMaxCordonedPercentage float64
+	// MaxQuarantined is the bound of the nodes in quarantine: a number or a percentage of the nodes, or nil.
+	MaxQuarantined *intstr.IntOrString
 
 	// K8sClient counts the nodes and the quarantines, and keeps the state in the ConfigMap.
 	K8sClient *Client
@@ -78,49 +65,6 @@ type Config struct {
 
 	// Owner is the owner of a ConfigMap that the breaker creates, or nil for no owner.
 	Owner *metav1.OwnerReference
-}
-
-// validatePercentageBound rejects a percentage that is NaN, infinite or negative.
-// NVSentinel: fault-quarantine/pkg/breaker/types.go: validatePercentageBound
-func validatePercentageBound(name string, percentage float64) error {
-	if math.IsNaN(percentage) || math.IsInf(percentage, 0) {
-		return fmt.Errorf("circuit breaker %s must be a finite number, got %v", name, percentage)
-	}
-
-	if percentage < 0 {
-		return fmt.Errorf("circuit breaker %s must not be negative, got %v", name, percentage)
-	}
-
-	return nil
-}
-
-// validateBounds rejects a configuration with a bad percentage, a negative bound or no bound.
-// NVSentinel: fault-quarantine/pkg/breaker/types.go: Config.validateBounds
-func (c Config) validateBounds() error {
-	if err := validatePercentageBound("percentage", c.TripPercentage); err != nil {
-		return err
-	}
-
-	if err := validatePercentageBound("maxCordonedPercentage", c.TripMaxCordonedPercentage); err != nil {
-		return err
-	}
-
-	if c.TripMaxNodes < 0 {
-		return fmt.Errorf("circuit breaker maxNodes must not be negative, got %d", c.TripMaxNodes)
-	}
-
-	if c.TripMaxCordonedNodes < 0 {
-		return fmt.Errorf("circuit breaker maxCordonedNodes must not be negative, got %d", c.TripMaxCordonedNodes)
-	}
-
-	if c.TripPercentage == 0 && c.TripMaxNodes == 0 &&
-		c.TripMaxCordonedNodes == 0 && c.TripMaxCordonedPercentage == 0 {
-		return errors.New(
-			"circuit breaker requires percentage, maxNodes, maxCordonedNodes or maxCordonedPercentage " +
-				"to be set to a positive value")
-	}
-
-	return nil
 }
 
 // SlidingWindowBreaker is a circuit breaker of a PipelinePolicy that counts each cordoned node once in its window.
@@ -143,6 +87,6 @@ type SlidingWindowBreaker struct {
 	// indexToNodes gives the nodes of each bucket.
 	indexToNodes map[int]map[string]bool
 
-	// state is CLOSED or TRIPPED. IsTripped and forceState set it.
+	// state is CLOSED or TRIPPED. NewSlidingWindowBreaker and trip set it.
 	state State
 }

@@ -9,8 +9,4 @@
 // A membership test such as 'k' in node.metadata.labels reads only the key k, because a map pruned to k gives the
 // same answer. The rules guard each optional label with such a test. Without this case, each guard keeps all the
 // labels of a node in the cache.
-//
-// LookupTargets finds each GVK that an expression reads through a lookup() call with a literal apiVersion and kind. It
-// also gives the paths that the expression reads of those objects. A call with a computed GVK reads the API, so it
-// gives no target.
 package celfields

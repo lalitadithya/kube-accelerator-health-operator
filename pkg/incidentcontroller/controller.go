@@ -28,8 +28,8 @@ type Reconciler struct {
 type plan struct {
 	// entryType is the type of the selected entry.
 	entryType v1alpha1.IncidentType
-	// impacts are the impacts to resolve, in the order of the entry.
-	impacts []v1alpha1.Impact
+	// open is the number of the impacts to resolve.
+	open int
 }
 
 // NewReconciler returns a Reconciler that reads the cache and applies with c.
@@ -39,24 +39,33 @@ func NewReconciler(c client.Client) *Reconciler {
 
 // SetupWithManager registers the controller with mgr, with a watch of the Incidents.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	err := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		For(&v1alpha1.Incident{}).
 		Complete(stage.Traced[v1alpha1.Incident](Name, mgr.GetCache(), r))
+	if err != nil {
+		return fmt.Errorf("failed to build the controller: %w", err)
+	}
+
+	return nil
 }
 
 // Reconcile runs one pass on the Incident of req: the preconditions, the plan, and the apply of the plan.
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	incident := &v1alpha1.Incident{}
 	if err := r.client.Get(ctx, req.NamespacedName, incident); err != nil {
-		return reconcile.Result{}, client.IgnoreNotFound(err)
+		return reconcile.Result{}, client.IgnoreNotFound(fmt.Errorf("failed to read the Incident: %w", err))
 	}
 
 	if !checkPreconditions(ctx, incident) {
 		return reconcile.Result{}, nil
 	}
 
-	return reconcile.Result{}, r.apply(ctx, incident, planOf(incident))
+	if err := r.apply(ctx, incident, planOf(incident)); err != nil {
+		return reconcile.Result{}, fmt.Errorf("failed to apply the plan: %w", err)
+	}
+
+	return reconcile.Result{}, nil
 }
 
 // checkPreconditions reports whether the pass goes on: the Incident is not deleted or paused, and is remediated.
@@ -89,7 +98,7 @@ func planOf(incident *v1alpha1.Incident) plan {
 
 	for _, impact := range entry.Impact {
 		if !impact.Resolved && impact.AutoResolveOnValidation {
-			p.impacts = append(p.impacts, impact)
+			p.open++
 		}
 	}
 
@@ -100,7 +109,7 @@ func planOf(incident *v1alpha1.Incident) plan {
 func (r *Reconciler) apply(ctx context.Context, incident *v1alpha1.Incident, p plan) error {
 	logger := klog.FromContext(ctx).WithValues("node", v1alpha1.NodeName(&incident.Spec))
 
-	if len(p.impacts) == 0 {
+	if p.open == 0 {
 		logger.V(4).Info("No impact to resolve", "failure", p.entryType)
 
 		return nil
@@ -114,8 +123,7 @@ func (r *Reconciler) apply(ctx context.Context, incident *v1alpha1.Incident, p p
 			v1alpha1.NodeName(&incident.Spec), err)
 	}
 
-	logger.V(2).Info("Resolved the impacts that the validation ended", "failure", p.entryType, "impacts",
-		len(p.impacts))
+	logger.V(2).Info("Resolved the impacts that the validation ended", "failure", p.entryType, "impacts", p.open)
 
 	return nil
 }

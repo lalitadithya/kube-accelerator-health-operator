@@ -2,7 +2,6 @@ package validation
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -107,7 +106,7 @@ func LoadTests(ctx context.Context, reader client.Reader, mapper meta.RESTMapper
 	if len(tests.tests) == 0 {
 		logger.Info("No ValidationTest: the lifecycle controller fails every test of a ValidationRequest")
 	} else {
-		logger.Info("Read the ValidationTests", "tests", tests.names())
+		logger.Info("Read the ValidationTests", "tests", len(tests.tests))
 	}
 
 	return tests, nil
@@ -120,7 +119,7 @@ func newTest(validationTest *v1alpha1.ValidationTest, mapper meta.RESTMapper) (*
 	if t.spec.PassIf != "" {
 		passIf, err := celrule.NewResultRule(t.spec.PassIf)
 		if err != nil {
-			return nil, fmt.Errorf("passIf: %w", err)
+			return nil, fmt.Errorf("failed to compile passIf: %w", err)
 		}
 
 		t.passIf = passIf
@@ -133,12 +132,8 @@ func newTest(validationTest *v1alpha1.ValidationTest, mapper meta.RESTMapper) (*
 		return t, nil
 	}
 
-	if t.spec.Template == nil {
-		return nil, errors.New("the test has no template and no plugin")
-	}
-
 	if err := t.readTemplate(mapper); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to read the template: %w", err)
 	}
 
 	return t, nil
@@ -148,7 +143,7 @@ func newTest(validationTest *v1alpha1.ValidationTest, mapper meta.RESTMapper) (*
 func (t *test) readTemplate(mapper meta.RESTMapper) error {
 	t.template = &unstructured.Unstructured{}
 	if err := t.template.UnmarshalJSON(t.spec.Template.Raw); err != nil {
-		return fmt.Errorf("template: %w", err)
+		return fmt.Errorf("failed to decode the template: %w", err)
 	}
 
 	t.gvk = t.template.GroupVersionKind()
@@ -158,18 +153,20 @@ func (t *test) readTemplate(mapper meta.RESTMapper) error {
 		t.kind = kindJob
 
 		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(t.template.Object, &batchv1.Job{}); err != nil {
-			return fmt.Errorf("template: %w", err)
+			return fmt.Errorf("failed to decode the Job: %w", err)
 		}
 	case podGVK:
 		t.kind = kindPod
 
 		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(t.template.Object, &corev1.Pod{}); err != nil {
-			return fmt.Errorf("template: %w", err)
+			return fmt.Errorf("failed to decode the Pod: %w", err)
 		}
 	default:
 		t.kind = kindRunner
 
-		return t.readRunner(mapper)
+		if err := t.readRunner(mapper); err != nil {
+			return fmt.Errorf("failed to check the resource of the test runner: %w", err)
+		}
 	}
 
 	return nil
@@ -198,7 +195,7 @@ func (t *test) readRunner(mapper meta.RESTMapper) error {
 	t.nodesPath = strings.Split(t.spec.NodesPath, ".")
 
 	if err := unstructured.SetNestedStringSlice(t.template.DeepCopy().Object, nil, t.nodesPath...); err != nil {
-		return fmt.Errorf("nodesPath %s: %w", t.spec.NodesPath, err)
+		return fmt.Errorf("failed to set the nodesPath %s: %w", t.spec.NodesPath, err)
 	}
 
 	return nil

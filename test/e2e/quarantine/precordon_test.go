@@ -18,7 +18,7 @@ var _ = Describe("Quarantine of a node that is already cordoned", Ordered, func(
 	var node string
 
 	BeforeAll(func(ctx SpecContext) {
-		f.UsePolicies(ctx, []string{framework.Quarantine}, basicMatchPolicy())
+		f.UsePolicies(ctx, basicMatchPolicy())
 
 		node = f.SelectNode(ctx, framework.KWOK)
 
@@ -28,7 +28,7 @@ var _ = Describe("Quarantine of a node that is already cordoned", Ordered, func(
 		})).To(Succeed())
 	})
 
-	// NVSentinel: fault_quarantine_test.go: TestPreCordonedNodeHandling: FQ adds its taints to pre-cordoned node
+	// NVSentinel: tests/fault_quarantine_test.go: TestPreCordonedNodeHandling: FQ adds its taints to pre-cordoned node
 	It("adds its taint to the node, and keeps the cordon and the taint of someone else", func(ctx SpecContext) {
 		f.Report(ctx, framework.NewIncident(node))
 
@@ -41,7 +41,7 @@ var _ = Describe("Quarantine of a node that is already cordoned", Ordered, func(
 		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
 	})
 
-	// NVSentinel: fault_quarantine_test.go: TestPreCordonedNodeHandling: FQ clears its taints on healthy event
+	// NVSentinel: tests/fault_quarantine_test.go: TestPreCordonedNodeHandling: FQ clears its taints on healthy event
 	It("removes its taint and the cordon at the lift after the failure ends, also a cordon that was on the node "+
 		"before",
 		func(ctx SpecContext) {

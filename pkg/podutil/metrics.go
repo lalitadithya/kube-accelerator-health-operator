@@ -20,18 +20,18 @@ const (
 
 var (
 	// evictions counts the eviction requests of the drain, by result.
-	// NVSentinel: node-drainer/pkg/metrics/metrics.go: processingErrors
+	// NVSentinel: node-drainer/pkg/metrics/metrics.go: ProcessingErrors
 	evictions = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "accelerator_health_drainer_pod_evictions_total",
 		Help: "The eviction requests of the drain, by result: evicted, pdb_blocked, not_found or error.",
 	}, []string{"result"})
 
 	// forceDeletions counts the pods that the drain force-deleted, by namespace.
-	// NVSentinel: node-drainer/pkg/metrics/metrics.go: forceDeletePodsAfterTimeout
+	// NVSentinel: node-drainer/pkg/metrics/metrics.go: NodeDrainTimeoutReached
 	forceDeletions = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "accelerator_health_drainer_pod_force_deletions_total",
 		Help: "The pods that the drain force-deleted, by namespace: the pods of the mode DeleteAfterTimeout after " +
-			"its timeout, and the overdue pods of the mode Evict.",
+			"its timeout, and the pods of a step of the mode Evict when one of them is overdue.",
 	}, []string{"namespace"})
 )
 

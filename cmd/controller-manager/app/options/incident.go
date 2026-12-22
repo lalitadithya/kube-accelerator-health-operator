@@ -26,14 +26,6 @@ func (o *IncidentControllerOptions) AddFlags(fs *pflag.FlagSet) {
 	addControllerFlags(fs, Incident, &o.Client, &o.ConcurrentReconciles)
 }
 
-// ApplyTo fills cfg with the options.
-// Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions.ApplyTo
-func (o *IncidentControllerOptions) ApplyTo(cfg *config.IncidentControllerConfiguration) error {
-	*cfg = *o.IncidentControllerConfiguration
-
-	return nil
-}
-
 // Validate checks the options and returns each error that it finds.
 // Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions.Validate
 func (o *IncidentControllerOptions) Validate() []error {

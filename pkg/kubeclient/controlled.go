@@ -33,12 +33,6 @@ var ErrOtherOwner = errors.New("another object of the kind of the owner controls
 // createAttempts is the number of creates of ApplyControlled: the object can go between a create and a read.
 const createAttempts = 2
 
-// IsCollision reports whether err says that another object holds, or can hold, the name, so the call created nothing.
-// NVSentinel: fault-remediation/pkg/remediation/remediation.go: IsMaintenanceCRCollision
-func IsCollision(err error) bool {
-	return errors.Is(err, ErrOwnerMismatch) || errors.Is(err, ErrUnverified)
-}
-
 // Object is a client.Object that copies itself into another object of its type, as the generated DeepCopyInto does.
 type Object[T any] interface {
 	client.Object
@@ -68,12 +62,16 @@ func ApplyControlled[T Object[T]](ctx context.Context, c client.Client, live cli
 		}
 
 		if !apierrors.IsNotFound(err) {
-			return false, fmt.Errorf("%w: reading %s %s: %w", ErrUnverified, kind, obj.GetName(), err)
+			return false, fmt.Errorf("%w: failed to read %s %s: %w", ErrUnverified, kind, obj.GetName(), err)
 		}
 
 		created, err := create(ctx, c, obj, fieldOwner)
+		if err == nil {
+			return created, nil
+		}
+
 		if !apierrors.IsAlreadyExists(err) {
-			return created, err
+			return created, fmt.Errorf("failed to apply %s %s: %w", kind, obj.GetName(), err)
 		}
 
 		klog.FromContext(ctx).V(4).Info("The object exists, but the read did not find it", "kind", kind, "name",
@@ -98,7 +96,7 @@ func OwnerError(obj, owner client.Object) error {
 		ownerKind, owner.GetName())
 }
 
-// create creates obj as fieldOwner, with the trace context of the pass, and reads the created object into obj.
+// create creates obj as fieldOwner, with no creation time and status and with the trace context, and reads the reply.
 func create(ctx context.Context, c client.Client, obj client.Object, fieldOwner string) (bool, error) {
 	kind := kindOf(obj)
 
@@ -107,36 +105,14 @@ func create(ctx context.Context, c client.Client, obj client.Object, fieldOwner 
 		tracing.SetAnnotation(ctx, obj)
 	}
 
-	content, err := applyConfiguration(c, obj)
-	if err != nil {
-		return false, err
-	}
-
-	if err := c.Create(ctx, content, client.FieldOwner(fieldOwner)); err != nil {
-		return false, fmt.Errorf("failed to create %s %s: %w", kind, obj.GetName(), err)
-	}
-
-	klog.FromContext(ctx).V(4).Info("Created the object", "kind", kind, "name", obj.GetName())
-	span.AddEvent("object.created", trace.WithAttributes(attribute.String("k8s.object.kind", kind),
-		attribute.String("k8s.object.name", obj.GetName())))
-
-	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(content.Object, obj); err != nil {
-		return true, fmt.Errorf("failed to read the %s %s that the create made: %w", kind, obj.GetName(), err)
-	}
-
-	return true, nil
-}
-
-// applyConfiguration returns obj as the unstructured object of a create, with no creation time and no status.
-func applyConfiguration(c client.Client, obj client.Object) (*unstructured.Unstructured, error) {
 	gvk, err := apiutil.GVKForObject(obj, c.Scheme())
 	if err != nil {
-		return nil, fmt.Errorf("failed to find the kind of %s: %w", obj.GetName(), err)
+		return false, fmt.Errorf("failed to find the kind of the object: %w", err)
 	}
 
 	content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
 	if err != nil {
-		return nil, fmt.Errorf("failed to convert %s %s: %w", gvk.Kind, obj.GetName(), err)
+		return false, fmt.Errorf("failed to convert the object: %w", err)
 	}
 
 	apply := &unstructured.Unstructured{Object: content}
@@ -144,7 +120,19 @@ func applyConfiguration(c client.Client, obj client.Object) (*unstructured.Unstr
 	unstructured.RemoveNestedField(apply.Object, "metadata", "creationTimestamp")
 	unstructured.RemoveNestedField(apply.Object, "status")
 
-	return apply, nil
+	if err := c.Create(ctx, apply, client.FieldOwner(fieldOwner)); err != nil {
+		return false, fmt.Errorf("failed to create the object: %w", err)
+	}
+
+	klog.FromContext(ctx).V(4).Info("Created the object", "kind", kind, "name", obj.GetName())
+	span.AddEvent("object.created", trace.WithAttributes(attribute.String("k8s.object.kind", kind),
+		attribute.String("k8s.object.name", obj.GetName())))
+
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(apply.Object, obj); err != nil {
+		return true, fmt.Errorf("failed to read the created object: %w", err)
+	}
+
+	return true, nil
 }
 
 // GetCachedOrLive reads the object of key into obj from cache, else from live, and reports whether the object exists.

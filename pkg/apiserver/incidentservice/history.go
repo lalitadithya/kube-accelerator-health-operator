@@ -10,7 +10,7 @@ import (
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 )
 
-// startHistory starts the history of a call before any check, and returns the channel that its end closes.
+// startHistory starts the history of a call before the write, and returns the channel that its end closes.
 func (s *IncidentService) startHistory(ctx context.Context, node, agent string,
 	incidents []*incidentv1.Incident) <-chan struct{} {
 	done := make(chan struct{})
@@ -40,7 +40,6 @@ func (s *IncidentService) createReports(ctx context.Context, node, agent string,
 		if err != nil {
 			left--
 
-			lostReports.WithLabelValues(lostFailed).Inc()
 			logger.V(2).Info("Failed to convert an incident to an IncidentReport", "incident", incident.GetReason(),
 				"err", err)
 

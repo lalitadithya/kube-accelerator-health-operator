@@ -28,14 +28,6 @@ func (o *LifecycleControllerOptions) AddFlags(fs *pflag.FlagSet) {
 		"Set the namespace of the validation test resources; in a pod, the default is the namespace of the pod.")
 }
 
-// ApplyTo fills cfg with the options.
-// Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions.ApplyTo
-func (o *LifecycleControllerOptions) ApplyTo(cfg *config.LifecycleControllerConfiguration) error {
-	*cfg = *o.LifecycleControllerConfiguration
-
-	return nil
-}
-
 // Validate checks the options and returns each error that it finds.
 // Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions.Validate
 func (o *LifecycleControllerOptions) Validate() []error {

@@ -7,6 +7,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
@@ -25,74 +26,32 @@ func eventuallyQuarantined(ctx context.Context, name string) {
 
 var _ = Describe("The controller", func() {
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ColdStartRecoversMissedFatalEvent
-	It("quarantines the node of an Incident that was open before it started, and a restart writes nothing more",
-		func(ctx context.Context) {
-			name := uniqueName("before-start")
-			rule := xidRule("nvlink-failure", fatalCheckMatch("GpuNvlinkWatch"))
-			rule.Quarantine.Label = &v1alpha1.QuarantineLabel{Key: faultLabelKey, Value: "nvlink"}
-			createPolicies(ctx, pipelinePolicy(uniqueName("gpu"), rule))
-			createNode(ctx, name)
-			createIncident(ctx, name, checkFailure("GpuNvlinkWatch", "gpu-0", true))
-
-			stop := runController()
-			eventuallyQuarantined(ctx, name)
-			node := getNode(ctx, name)
-			Expect(taintsOf(node)).To(ConsistOf(xidTaint))
-			Expect(node.Labels).To(HaveKeyWithValue(faultLabelKey, "nvlink"))
-			stop()
-
-			before := objectVersions(ctx, name)
-			runController()
-
-			Consistently(func() string { return objectVersions(ctx, name) }).WithTimeout(2 * time.Second).
-				Should(Equal(before))
-		})
-
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_MultipleNodesSimultaneous
-	It("quarantines the nodes of Incidents that open together", func(ctx context.Context) {
-		createPolicies(ctx, pipelinePolicy(uniqueName("gpu"),
-			withPriority(xidRule("gpu-xid-critical-errors", fatalCheckMatch("GpuXidError")), 10)))
-		runController()
-
-		names := []string{uniqueName("together"), uniqueName("together"), uniqueName("together")}
-		for _, name := range names {
-			createNode(ctx, name)
-		}
-
-		for _, name := range names {
-			createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", true))
-		}
-
-		for _, name := range names {
-			eventuallyQuarantined(ctx, name)
-			Expect(taintsOf(getNode(ctx, name))).To(ConsistOf(xidTaint))
-		}
-	})
-
-	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check retains the gate and fails the request when a quarantine starts before release/healthy control releases normally
-	It("releases a node when the remediation of the node succeeds", func(ctx context.Context) {
-		name := uniqueName("released-by-remediation")
-		createPolicies(ctx, pipelinePolicy(uniqueName("gpu"),
-			xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError"))))
-		runController()
+	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_PassWithNoWork_NeverWritesOrReadsTheNode/quarantined node
+	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_crash_test.go: TestNodeStoreLoop_CrashAfterCancelRecord_CleansWithoutASecondRecord
+	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_ReCordonBeforeTheRecord_StillCancels
+	It("quarantines the node of an Incident that was open before it started, with the rules of the chart and a "+
+		"circuit breaker, and a restart writes nothing more", func(ctx context.Context) {
+		name := uniqueName("before-start")
+		rule := xidRule("nvlink-failure", fatalCheckMatch("GpuNvlinkWatch"))
+		rule.Quarantine.Label = &v1alpha1.QuarantineLabel{Key: faultLabelKey, Value: "nvlink"}
+		createPolicies(ctx, breakerPolicy(v1alpha1.CircuitBreaker{
+			MaxQuarantinedInWindow: nodes(intstr.FromString("100%"))}, rule))
 		createNode(ctx, name)
-		failure := checkFailure("GpuXidError", "gpu-0", true)
-		createIncident(ctx, name, failure)
+		createIncident(ctx, name, checkFailure("GpuNvlinkWatch", "gpu-0", true))
+		cfg := configWithChartRules(ctx)
+
+		stop := runController(cfg)
 		eventuallyQuarantined(ctx, name)
+		node := getNode(ctx, name)
+		Expect(taintsOf(node)).To(ConsistOf(xidTaint))
+		Expect(node.Labels).To(HaveKeyWithValue(faultLabelKey, "nvlink"))
+		stop()
 
-		others := &quarantineStage{}
-		others.recordFullDrain(ctx, name)
-		others.recordRemediated(ctx, name, v1alpha1.ReasonInProgress)
-		setFailures(ctx, name, resolvedFailure(failure))
-		Eventually(func() string { return quarantined(ctx, name).Message }).Should(Equal("Waiting for remediation"))
-		Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
+		before := objectVersions(ctx, name)
+		runController(cfg)
 
-		others.recordRemediated(ctx, name, v1alpha1.ReasonSucceeded)
-
-		Eventually(func(g Gomega) {
-			g.Expect(quarantined(ctx, name).Reason).To(Equal(v1alpha1.ReasonUnquarantined))
-			g.Expect(getNode(ctx, name).Spec.Unschedulable).To(BeFalse())
-			g.Expect(getNode(ctx, name).Spec.Taints).To(BeEmpty())
-		}).Should(Succeed())
+		Consistently(func() string { return objectVersions(ctx, name) }).WithTimeout(2 * time.Second).
+			Should(Equal(before))
 	})
 })

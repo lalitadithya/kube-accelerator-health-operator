@@ -105,7 +105,7 @@ func main() {
 func transportCredentials(caFile string) (credentials.TransportCredentials, error) {
 	bundle, err := os.ReadFile(caFile)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to read the CA bundle %s: %w", caFile, err)
 	}
 
 	roots := x509.NewCertPool()
@@ -175,7 +175,7 @@ func (r *reporter) report(ctx context.Context, obj any) {
 	if len(incident.GetImpact()) == 0 {
 		incident.Impact = []*incidentv1.Impact{{
 			Scope:         incidentv1.ScopeType_NODE,
-			ComponentKind: "node",
+			ComponentKind: incidentv1.ComponentKindNode,
 			Identifier:    &incidentv1.Impact_Name{Name: r.node},
 		}}
 	}

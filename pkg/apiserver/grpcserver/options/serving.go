@@ -3,7 +3,6 @@ package options
 import (
 	"context"
 	"crypto/tls"
-	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -65,10 +64,6 @@ func NewSecureServingOptions() *SecureServingOptions {
 
 // AddFlags adds the flags of the gRPC listener to fs.
 func (s *SecureServingOptions) AddFlags(fs *pflag.FlagSet) {
-	if s == nil {
-		return
-	}
-
 	fs.IPVar(&s.BindAddress, "grpc-bind-address", s.BindAddress,
 		"Set the IP address that the incident gRPC API listens on.")
 	fs.IntVar(&s.BindPort, "grpc-port", s.BindPort, "Set the port of the incident gRPC API.")
@@ -84,10 +79,6 @@ func (s *SecureServingOptions) AddFlags(fs *pflag.FlagSet) {
 
 // Validate checks the options and returns every error that it finds.
 func (s *SecureServingOptions) Validate() []error {
-	if s == nil {
-		return nil
-	}
-
 	var errs []error
 
 	if s.Listener == nil && (s.BindPort < 1 || s.BindPort > 65535) {
@@ -132,19 +123,9 @@ func (s *SecureServingOptions) validateConnections() []error {
 }
 
 // ApplyTo binds the listener, unless Listener is set, and fills in config with the connection options and the TLS.
-// NVSentinel: platform-connectors/pkg/central/role.go: New
 // NVSentinel: platform-connectors/pkg/central/role.go: role.Server
 // NVSentinel: platform-connectors/pkg/central/role.go: role.serverOptions
 func (s *SecureServingOptions) ApplyTo(ctx context.Context, config **grpcserver.SecureServingInfo) error {
-	if s == nil {
-		return nil
-	}
-
-	if s.CertFile == "" || s.KeyFile == "" {
-		return errors.New("the gRPC API needs the files of the certificate and of the key of the secure port: set " +
-			"--tls-cert-file and --tls-private-key-file, or --cert-dir")
-	}
-
 	info := &grpcserver.SecureServingInfo{
 		ServerOptions: []grpc.ServerOption{
 			grpc.KeepaliveParams(keepalive.ServerParameters{
@@ -157,7 +138,7 @@ func (s *SecureServingOptions) ApplyTo(ctx context.Context, config **grpcserver.
 	}
 
 	if err := s.applyTLS(info); err != nil {
-		return err
+		return fmt.Errorf("failed to configure the TLS of the gRPC API: %w", err)
 	}
 
 	info.Listener = s.Listener
@@ -185,12 +166,12 @@ func (s *SecureServingOptions) ApplyTo(ctx context.Context, config **grpcserver.
 func (s *SecureServingOptions) applyTLS(info *grpcserver.SecureServingInfo) error {
 	cipherSuites, err := cliflag.TLSCipherSuites(s.CipherSuites)
 	if err != nil {
-		return fmt.Errorf("--tls-cipher-suites: %w", err)
+		return fmt.Errorf("failed to parse --tls-cipher-suites: %w", err)
 	}
 
 	minTLSVersion, err := cliflag.TLSVersion(s.MinTLSVersion)
 	if err != nil {
-		return fmt.Errorf("--tls-min-version: %w", err)
+		return fmt.Errorf("failed to parse --tls-min-version: %w", err)
 	}
 
 	cw, err := certwatcher.New(s.CertFile, s.KeyFile)
@@ -206,7 +187,7 @@ func (s *SecureServingOptions) applyTLS(info *grpcserver.SecureServingInfo) erro
 
 	info.Background = append(info.Background, func(ctx context.Context) error {
 		if err := cw.Start(ctx); err != nil && ctx.Err() == nil {
-			return fmt.Errorf("certificate watcher: %w", err)
+			return fmt.Errorf("failed to watch the certificate files: %w", err)
 		}
 
 		return nil

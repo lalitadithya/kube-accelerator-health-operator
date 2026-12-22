@@ -27,14 +27,6 @@ func (o *NodeConditionsControllerOptions) AddFlags(fs *pflag.FlagSet) {
 	addControllerFlags(fs, NodeConditions, &o.Client, &o.ConcurrentReconciles)
 }
 
-// ApplyTo fills cfg with the options.
-// Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions.ApplyTo
-func (o *NodeConditionsControllerOptions) ApplyTo(cfg *config.NodeConditionsControllerConfiguration) error {
-	*cfg = *o.NodeConditionsControllerConfiguration
-
-	return nil
-}
-
 // Validate checks the options and returns each error that it finds.
 // Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions.Validate
 func (o *NodeConditionsControllerOptions) Validate() []error {

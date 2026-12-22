@@ -29,7 +29,7 @@ func NewREST(typer runtime.ObjectTyper, optsGetter generic.RESTOptionsGetter, in
 		{Name: "Age", Type: "date", JSONPath: ".metadata.creationTimestamp"},
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("failed to create the table convertor: %w", err)
 	}
 
 	strategy := strategy{ObjectTyper: typer, NameGenerator: names.SimpleNameGenerator,

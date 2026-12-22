@@ -30,9 +30,9 @@ func nodeTransform(keys nodecache.Keys) toolscache.TransformFunc {
 			return nil, fmt.Errorf("expected a Node, got %T", obj)
 		}
 
-		// needed by each controller: the identity; needed by lifecycle: the creation time
+		// needed by each controller: the identity
 		kept := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: node.Name, UID: node.UID,
-			ResourceVersion: node.ResourceVersion, CreationTimestamp: node.CreationTimestamp}}
+			ResourceVersion: node.ResourceVersion}}
 
 		// needed by the Node rules of quarantine, drainer and remediation: the metadata that a rule can read
 		if keys.HasNodeRule() {
@@ -41,9 +41,9 @@ func nodeTransform(keys nodecache.Keys) toolscache.TransformFunc {
 		}
 
 		// needed by the Node rules of quarantine, drainer and remediation, and by quarantine for the label of its rule
-		kept.Labels = keptEntries(node.Labels, keys.PruneLabels(), keys.RetainLabels(node.Labels, nil), keys)
-		kept.Annotations = keptEntries(node.Annotations, keys.PruneAnnotations(),
-			keys.RetainAnnotations(node.Annotations, nil), keys)
+		kept.Labels = keptEntries(node.Labels, keys.PruneLabels(), keys.RetainLabels(node.Labels), keys.HasNodeRule())
+		kept.Annotations = keptEntries(node.Annotations, keys.PruneAnnotations(), keys.RetainAnnotations(node.Annotations),
+			keys.HasNodeRule())
 
 		// needed by quarantine (the cordon and the taints), lifecycle (the cordon) and the Node rules
 		kept.Spec = *node.Spec.DeepCopy()
@@ -59,14 +59,14 @@ func nodeTransform(keys nodecache.Keys) toolscache.TransformFunc {
 	}
 }
 
-// keptEntries returns all of in when prune is false, else retained, or nil for an empty retained with no Node rule.
+// keptEntries returns a copy of in when prune is false, else retained, or nil for an empty retained with no Node rule.
 // NVSentinel: node-drainer/pkg/informers/informers.go: withoutEmpty
-func keptEntries(in map[string]string, prune bool, retained map[string]string, keys nodecache.Keys) map[string]string {
+func keptEntries(in map[string]string, prune bool, retained map[string]string, hasNodeRule bool) map[string]string {
 	if !prune {
 		return maps.Clone(in)
 	}
 
-	if len(retained) > 0 || keys.HasNodeRule() {
+	if len(retained) > 0 || hasNodeRule {
 		return retained
 	}
 

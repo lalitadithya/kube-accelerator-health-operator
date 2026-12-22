@@ -71,22 +71,3 @@ type IncidentControllerConfiguration struct {
 	// ConcurrentReconciles is the number of passes that the controller runs at the same time.
 	ConcurrentReconciles int
 }
-
-// ControllerManagerConfiguration is the configuration of each controller of the controller-manager.
-// Kubernetes: pkg/controller/apis/config/types.go: KubeControllerManagerConfiguration
-type ControllerManagerConfiguration struct {
-	// Quarantine is the configuration of the quarantine controller.
-	Quarantine QuarantineControllerConfiguration
-	// Drainer is the configuration of the drainer.
-	Drainer DrainerControllerConfiguration
-	// Remediation is the configuration of the remediation controller.
-	Remediation RemediationControllerConfiguration
-	// Lifecycle is the configuration of the lifecycle controller.
-	Lifecycle LifecycleControllerConfiguration
-	// TTL is the configuration of the TTL controller.
-	TTL TTLControllerConfiguration
-	// NodeConditions is the configuration of the node condition controller.
-	NodeConditions NodeConditionsControllerConfiguration
-	// Incident is the configuration of the incident controller.
-	Incident IncidentControllerConfiguration
-}

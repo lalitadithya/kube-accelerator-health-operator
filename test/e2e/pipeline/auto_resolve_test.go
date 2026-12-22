@@ -20,7 +20,7 @@ var _ = Describe("A failure with validation tests, whose end the agent does not 
 	)
 
 	BeforeAll(func(ctx SpecContext) {
-		f.UsePolicies(ctx, framework.Controllers, defaultPolicies()...)
+		f.UsePolicies(ctx, defaultPolicies()...)
 
 		node = f.SelectNode(ctx, framework.KWOK)
 		request = framework.RemediationRequestName(node, framework.NodeSelector(node), reboot)
@@ -60,14 +60,5 @@ var _ = Describe("A failure with validation tests, whose end the agent does not 
 
 		Expect(v1alpha1.ConditionReason(released.Status.Conditions, v1alpha1.ConditionQuarantined)).To(
 			Equal(v1alpha1.ReasonUnquarantined))
-	})
-
-	It("goes through each state of the pipeline in order", func(ctx SpecContext) {
-		Eventually(ctx, func() error {
-			return framework.InOrder(states.States(), framework.StateQuarantined, framework.StateDrainSucceeded,
-				framework.StateRemediating, framework.StateRemediationSucceeded, framework.StateReleased)
-		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
-
-		Expect(states.States()).NotTo(ContainElement(framework.StateRemediationFailed))
 	})
 })

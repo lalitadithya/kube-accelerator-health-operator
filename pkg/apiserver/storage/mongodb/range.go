@@ -35,7 +35,7 @@ func (d *Driver) Range(ctx context.Context, request mvcc.RangeRequest) (*mvcc.Ra
 	if err != nil {
 		d.countTooOld(err)
 
-		return nil, snapshotTooOld(err)
+		return nil, fmt.Errorf("failed to read the range: %w", snapshotTooOld(err))
 	}
 
 	d.times.add(listTimes, response.Revision, at)
@@ -59,8 +59,11 @@ func (d *Driver) rangeAt(ctx context.Context, request mvcc.RangeRequest, recorde
 
 		return err
 	})
+	if err != nil {
+		return nil, nil, bson.Timestamp{}, fmt.Errorf("failed to read the snapshot: %w", err)
+	}
 
-	return response, shared, at, err
+	return response, shared, at, nil
 }
 
 // readRange reads the counter and the entries of a range in the snapshot of ctx, or returns a slot time.
@@ -68,25 +71,29 @@ func (d *Driver) readRange(ctx context.Context, request mvcc.RangeRequest, recor
 	*bson.Timestamp, error) {
 	current, err := readCounter(ctx, d.meta)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("failed to read the current revision: %w", err)
 	}
 
 	revision, shared, err := d.readRevision(ctx, request.Revision, current, recorded)
-	if err != nil || shared != nil {
-		return nil, shared, err
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to find the revision of the read: %w", err)
+	}
+
+	if shared != nil {
+		return nil, shared, nil
 	}
 
 	filter := bson.D{{Key: fieldID, Value: idRange(request)}}
 
 	entries, err := d.find(ctx, filter, pageLimit(request.Limit))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("failed to find the entries: %w", err)
 	}
 
 	var count int64
 	if request.Count {
 		if count, err = d.objects.CountDocuments(ctx, filter); err != nil {
-			return nil, nil, err
+			return nil, nil, fmt.Errorf("failed to count the entries: %w", err)
 		}
 	}
 
@@ -115,15 +122,18 @@ func (d *Driver) readRevision(ctx context.Context, requested, current int64, rec
 
 		switch {
 		case err != nil:
-			return 0, nil, err
+			return 0, nil, fmt.Errorf("failed to read the slot of an older revision: %w", err)
 		case ok:
 			return 0, &at, nil
 		}
 	}
 
-	revision, err := mvcc.ReadRevision(requested, current, current)
+	revision, err := mvcc.ReadRevision(requested, current)
+	if err != nil {
+		return 0, nil, fmt.Errorf("failed to check the revision %d: %w", requested, err)
+	}
 
-	return revision, nil, err
+	return revision, nil, nil
 }
 
 // countTooOld counts a read that is too old, by reason: the snapshot window of MongoDB, or no slot of the revision.
@@ -171,12 +181,12 @@ func (d *Driver) find(ctx context.Context, filter bson.D, limit int64) ([]mvcc.E
 
 	cursor, err := d.objects.Find(ctx, filter, opts)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to find the documents: %w", err)
 	}
 
 	var objects []object
 	if err := cursor.All(ctx, &objects); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to decode the documents: %w", err)
 	}
 
 	entries := make([]mvcc.Entry, 0, len(objects))
@@ -184,7 +194,7 @@ func (d *Driver) find(ctx context.Context, filter bson.D, limit int64) ([]mvcc.E
 	for i := range objects {
 		e, err := objects[i].entry()
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("failed to read the document %d of the range: %w", i, err)
 		}
 
 		entries = append(entries, *e)

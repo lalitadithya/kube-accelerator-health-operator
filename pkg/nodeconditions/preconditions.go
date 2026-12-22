@@ -23,12 +23,16 @@ func (r *Reconciler) checkPreconditions(ctx context.Context, incident *v1alpha1.
 	err error) {
 	finalizer = controllerutil.ContainsFinalizer(incident, v1alpha1.NodeConditionsFinalizer)
 	if incident.DeletionTimestamp != nil {
-		return r.checkDeleted(ctx, incident, finalizer)
+		if proceed, finalizer, err = r.checkDeleted(ctx, incident); err != nil {
+			return false, finalizer, fmt.Errorf("failed to check the deleted Incident: %w", err)
+		}
+
+		return proceed, finalizer, nil
 	}
 
 	node, err := r.cachedNode(ctx, v1alpha1.NodeName(&incident.Spec))
 	if err != nil {
-		return false, finalizer, err
+		return false, finalizer, fmt.Errorf("failed to find the Node: %w", err)
 	}
 
 	if node == nil {
@@ -41,7 +45,7 @@ func (r *Reconciler) checkPreconditions(ctx context.Context, incident *v1alpha1.
 	wanted := len(incident.Spec.Incidents) > 0
 	if !wanted {
 		if wanted, err = r.ownsLiveConditions(ctx, v1alpha1.NodeName(&incident.Spec)); err != nil {
-			return false, finalizer, err
+			return false, finalizer, fmt.Errorf("failed to check the live Node: %w", err)
 		}
 	}
 
@@ -57,11 +61,12 @@ func (r *Reconciler) checkPreconditions(ctx context.Context, incident *v1alpha1.
 }
 
 // checkDeleted is step 1 for a deleted Incident: the pass goes on while the live Node has conditions of the controller.
-func (r *Reconciler) checkDeleted(ctx context.Context, incident *v1alpha1.Incident, finalizer bool) (bool, bool,
-	error) {
+func (r *Reconciler) checkDeleted(ctx context.Context, incident *v1alpha1.Incident) (bool, bool, error) {
+	finalizer := controllerutil.ContainsFinalizer(incident, v1alpha1.NodeConditionsFinalizer)
+
 	owned, err := r.ownsLiveConditions(ctx, v1alpha1.NodeName(&incident.Spec))
 	if err != nil {
-		return false, finalizer, err
+		return false, finalizer, fmt.Errorf("failed to check the live Node: %w", err)
 	}
 
 	return owned, owned && finalizer, nil
@@ -70,11 +75,11 @@ func (r *Reconciler) checkDeleted(ctx context.Context, incident *v1alpha1.Incide
 // ownsLiveConditions reports whether the controller owns fields of the status of the Node, from the API server.
 func (r *Reconciler) ownsLiveConditions(ctx context.Context, name string) (bool, error) {
 	live, err := r.liveNode(ctx, name)
-	if err != nil || live == nil {
-		return false, err
+	if err != nil {
+		return false, fmt.Errorf("failed to read the managed fields: %w", err)
 	}
 
-	return ownsConditions(live), nil
+	return live != nil && ownsConditions(live), nil
 }
 
 // cachedNode returns the Node with the given name from the cache, or nil when the cache does not have it.

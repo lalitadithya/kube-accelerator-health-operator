@@ -16,6 +16,7 @@ import (
 
 // decide is step 2: it decides the status of a copy of validationRequest, and plans the actions of step 4.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.Reconcile
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.reconcileInit
 func (r *Reconciler) decide(ctx context.Context, validationRequest *v1alpha1.ValidationRequest) (decision, error) {
 	decided := decision{request: validationRequest.DeepCopy()}
 
@@ -23,7 +24,14 @@ func (r *Reconciler) decide(ctx context.Context, validationRequest *v1alpha1.Val
 
 	switch validationRequest.Status.Phase {
 	case "":
-		err = r.reconcileInit(ctx, decided.request)
+		now := metav1.Now()
+		decided.request.Status.Phase = v1alpha1.ValidationPhasePending
+		decided.request.Status.StartTime = &now
+
+		klog.FromContext(ctx).Info("ValidationRequest started", "trigger", validationRequest.Spec.Trigger,
+			"targets", validationRequest.Spec.Targets, "tests", validationRequest.Spec.Tests)
+
+		err = r.reconcilePending(ctx, decided.request, true)
 	case v1alpha1.ValidationPhasePending:
 		err = r.reconcilePending(ctx, decided.request, false)
 	case v1alpha1.ValidationPhaseRunning:
@@ -34,7 +42,7 @@ func (r *Reconciler) decide(ctx context.Context, validationRequest *v1alpha1.Val
 	}
 
 	if err != nil {
-		return decision{}, err
+		return decision{}, fmt.Errorf("failed to build the test groups: %w", err)
 	}
 
 	if !equality.Semantic.DeepEqual(decided.request.Status, validationRequest.Status) {
@@ -42,7 +50,7 @@ func (r *Reconciler) decide(ctx context.Context, validationRequest *v1alpha1.Val
 	}
 
 	if err := r.planActions(ctx, &decided); err != nil {
-		return decision{}, err
+		return decision{}, fmt.Errorf("failed to plan the actions: %w", err)
 	}
 
 	return decided, nil
@@ -66,7 +74,7 @@ func (r *Reconciler) planActions(ctx context.Context, d *decision) error {
 	}
 
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to find the finished test resources: %w", err)
 	}
 
 	failed := slices.ContainsFunc(validationRequest.Status.TestGroups, func(g v1alpha1.TestGroupStatus) bool {
@@ -76,21 +84,11 @@ func (r *Reconciler) planActions(ctx context.Context, d *decision) error {
 		return nil
 	}
 
-	return r.planStarts(ctx, d)
-}
+	if err := r.planStarts(ctx, d); err != nil {
+		return fmt.Errorf("failed to plan the new attempts: %w", err)
+	}
 
-// reconcileInit starts a new request, and runs its Pending phase too, so that its first record has its test groups.
-// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.reconcileInit
-func (r *Reconciler) reconcileInit(ctx context.Context, validationRequest *v1alpha1.ValidationRequest) error {
-	now := metav1.Now()
-	validationRequest.Status.Phase = v1alpha1.ValidationPhasePending
-	validationRequest.Status.StartTime = &now
-
-	klog.FromContext(ctx).Info("ValidationRequest started", "trigger", validationRequest.Spec.Trigger,
-		"nodes", validationRequest.TargetNodeNames(), "nodeGroups", nodeGroupTargets(validationRequest),
-		"tests", validationRequest.Spec.Tests)
-
-	return r.reconcilePending(ctx, validationRequest, true)
+	return nil
 }
 
 // reconcilePending builds the test groups of a pending request, or ends a request that has nothing to run.
@@ -99,12 +97,17 @@ func (r *Reconciler) reconcilePending(ctx context.Context, validationRequest *v1
 	initializing bool) error {
 	existingNodes, deletedNodes, err := r.classifyPendingNodes(ctx, validationRequest)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to read the target nodes: %w", err)
 	}
 
 	if initializing {
-		if held, err := r.nodesHeld(ctx, validationRequest, existingNodes); held || err != nil {
-			return err
+		held, err := r.nodesHeld(ctx, validationRequest, existingNodes)
+		if err != nil {
+			return fmt.Errorf("failed to check the claims of the target nodes: %w", err)
+		}
+
+		if held {
+			return nil
 		}
 	}
 
@@ -147,7 +150,7 @@ func (r *Reconciler) reconcilePending(ctx context.Context, validationRequest *v1
 func (r *Reconciler) reconcileRunning(ctx context.Context, validationRequest *v1alpha1.ValidationRequest) error {
 	hasFailedTestGroups, hasRunningTestGroups, hasPendingTestGroups, err := r.reconcileTestGroups(ctx, validationRequest)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to update the running test groups: %w", err)
 	}
 
 	if !hasRunningTestGroups && (!hasPendingTestGroups || hasFailedTestGroups) {
@@ -197,7 +200,7 @@ func (r *Reconciler) reconcileTestGroups(ctx context.Context,
 		currentTestGroup := &validationRequest.Status.TestGroups[i]
 		if currentTestGroup.Phase == v1alpha1.ValidationPhaseRunning {
 			if err := r.reconcileRunningTestGroup(ctx, validationRequest, currentTestGroup); err != nil {
-				return false, false, false, err
+				return false, false, false, fmt.Errorf("failed to update test group %s: %w", currentTestGroup.Name, err)
 			}
 		}
 
@@ -223,9 +226,11 @@ func (r *Reconciler) reconcileRunningTestGroup(ctx context.Context,
 
 	testConfigForGroup, unsupported := r.testOf(currentTestGroup)
 	if testConfigForGroup == nil || unsupported != "" {
-		return r.finalizeTestGroupAttempt(ctx, validationRequest, currentTestGroup, testGroupAttempt,
-			v1alpha1.ValidationPhaseFailed, v1alpha1.ValidationPhaseFailed, v1alpha1.ValidationFailureTestFailed, nil,
+		finalizeTestGroupAttempt(ctx, validationRequest, currentTestGroup, v1alpha1.ValidationPhaseFailed,
+			v1alpha1.ValidationPhaseFailed, v1alpha1.ValidationFailureTestFailed, nil,
 			testReport{outcome: v1alpha1.ValidationOutcomeUnknown, message: unsupported})
+
+		return nil
 	}
 
 	timeout := testConfigForGroup.timeout()
@@ -236,13 +241,13 @@ func (r *Reconciler) reconcileRunningTestGroup(ctx context.Context,
 
 	deletedNodes, err := r.fetchDeletedNodes(ctx, currentTestGroup)
 	if err != nil {
-		return fmt.Errorf("checking group nodes: %w", err)
+		return fmt.Errorf("failed to find the deleted nodes: %w", err)
 	}
 
 	testGroupObjectSucceeded, testGroupObjectFailed, report, err := r.checkAttemptObjectStatus(ctx,
 		validationRequest, testConfigForGroup, testGroupAttempt.ObjectName)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to check the attempt: %w", err)
 	}
 
 	var failedNodes []string
@@ -275,8 +280,10 @@ func (r *Reconciler) reconcileRunningTestGroup(ctx context.Context,
 		return nil
 	}
 
-	return r.finalizeTestGroupAttempt(ctx, validationRequest, currentTestGroup, testGroupAttempt, newGroupPhase,
-		attemptPhase, attemptFailureReason, failedNodes, report)
+	finalizeTestGroupAttempt(ctx, validationRequest, currentTestGroup, newGroupPhase, attemptPhase,
+		attemptFailureReason, failedNodes, report)
+
+	return nil
 }
 
 // attemptTimedOut reports whether attempt has run for timeout or longer. A timeout of 0 means no limit.
@@ -292,24 +299,24 @@ func (r *Reconciler) checkAttemptObjectStatus(ctx context.Context,
 	objectName string) (bool, bool, testReport, error) {
 	succeeded, failed, report, err := r.checkTestGroupObjectStatus(ctx, testCfg, objectName)
 	if err != nil {
-		return false, false, testReport{}, fmt.Errorf("checking test resource: %w", err)
+		return false, false, testReport{}, fmt.Errorf("failed to read the test resource %s: %w", objectName, err)
 	}
 
 	if failed {
 		if err := r.checkValidationRequestIsCurrent(ctx, validationRequest); err != nil {
-			return false, false, testReport{}, err
+			return false, false, testReport{}, fmt.Errorf("failed to check that the request is current: %w", err)
 		}
 	}
 
 	return succeeded, failed, report, nil
 }
 
-// finalizeTestGroupAttempt ends the attempt, and records the result of a passed attempt or of a failed test group.
+// finalizeTestGroupAttempt ends the last attempt, and records the result of a passed attempt or of a failed test group.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.finalizeTestGroupAttempt
-func (r *Reconciler) finalizeTestGroupAttempt(ctx context.Context, validationRequest *v1alpha1.ValidationRequest,
-	currentTestGroup *v1alpha1.TestGroupStatus, testGroupAttempt *v1alpha1.AttemptStatus,
-	newGroupPhase, attemptPhase v1alpha1.ValidationPhase, attemptFailureReason v1alpha1.ValidationFailureReason,
-	failedNodes []string, report testReport) error {
+func finalizeTestGroupAttempt(ctx context.Context, validationRequest *v1alpha1.ValidationRequest,
+	currentTestGroup *v1alpha1.TestGroupStatus, newGroupPhase, attemptPhase v1alpha1.ValidationPhase,
+	attemptFailureReason v1alpha1.ValidationFailureReason, failedNodes []string, report testReport) {
+	testGroupAttempt := &currentTestGroup.Attempts[len(currentTestGroup.Attempts)-1]
 	currentTestGroup.Phase = newGroupPhase
 	testGroupAttempt.Phase = attemptPhase
 	testGroupAttempt.FailureReason = attemptFailureReason
@@ -324,8 +331,6 @@ func (r *Reconciler) finalizeTestGroupAttempt(ctx context.Context, validationReq
 	klog.FromContext(ctx).Info("TestGroup attempt finished", "testGroup", currentTestGroup.Name,
 		"target", currentTestGroup.Target, "phase", attemptPhase, "failureReason", attemptFailureReason,
 		"failedNodes", failedNodes, "outcome", report.outcome, "groupPhase", newGroupPhase)
-
-	return nil
 }
 
 // checkValidationRequestIsCurrent returns an error when the API server has a newer version of the cached request.
@@ -334,7 +339,7 @@ func (r *Reconciler) checkValidationRequestIsCurrent(ctx context.Context,
 	validationRequest *v1alpha1.ValidationRequest) error {
 	var live v1alpha1.ValidationRequest
 	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(validationRequest), &live); err != nil {
-		return fmt.Errorf("get ValidationRequest %q: %w", validationRequest.Name, err)
+		return fmt.Errorf("failed to read the ValidationRequest from the API server: %w", err)
 	}
 
 	if live.ResourceVersion != validationRequest.ResourceVersion {
@@ -385,7 +390,7 @@ func (r *Reconciler) finishedObjects(ctx context.Context,
 
 		deleted, err := r.checkTestGroupObjectDeleted(ctx, testCfg, objectName)
 		if err != nil {
-			return objects, err
+			return objects, fmt.Errorf("failed to check the test resource %s: %w", objectName, err)
 		}
 
 		if !deleted {
@@ -433,32 +438,33 @@ func (r *Reconciler) planStarts(ctx context.Context, d *decision) error {
 	}
 
 	for _, pendingGroupIndex := range pendingTestGroups {
-		object, err := r.planStart(ctx, validationRequest, &validationRequest.Status.TestGroups[pendingGroupIndex],
-			runningTestGroupNodes)
+		group := &validationRequest.Status.TestGroups[pendingGroupIndex]
+
+		starts, err := r.planStart(ctx, validationRequest, group, runningTestGroupNodes)
 		if err != nil {
-			return err
+			return fmt.Errorf("failed to plan the start of test group %s: %w", group.Name, err)
 		}
 
-		if object != nil {
-			d.starts = append(d.starts, attemptStart{group: pendingGroupIndex, object: *object})
+		if starts {
+			d.starts = append(d.starts, pendingGroupIndex)
 		}
 	}
 
 	return nil
 }
 
-// planStart plans an attempt of a pending test group, and returns its test resource, or nil when it does not start.
+// planStart reports whether a pending test group starts its next attempt: its nodes are free and its test can run.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.startPendingTestGroup
 func (r *Reconciler) planStart(ctx context.Context, validationRequest *v1alpha1.ValidationRequest,
-	currentPendingTestGroup *v1alpha1.TestGroupStatus, runningTestGroupNodes map[string]bool) (*testObject, error) {
-	if anyNodeIn(currentPendingTestGroup.Nodes, runningTestGroupNodes) {
-		return nil, nil
+	currentPendingTestGroup *v1alpha1.TestGroupStatus, runningTestGroupNodes map[string]bool) (bool, error) {
+	if slices.ContainsFunc(currentPendingTestGroup.Nodes, func(n string) bool { return runningTestGroupNodes[n] }) {
+		return false, nil
 	}
 
 	isBlocked, blockedByPendingDeletion, err := r.checkPendingTestGroupBlocked(ctx, validationRequest,
 		currentPendingTestGroup)
 	if err != nil {
-		return nil, err
+		return false, fmt.Errorf("failed to check whether the test group can start: %w", err)
 	}
 
 	if isBlocked {
@@ -468,7 +474,7 @@ func (r *Reconciler) planStart(ctx context.Context, validationRequest *v1alpha1.
 			}
 		}
 
-		return nil, nil
+		return false, nil
 	}
 
 	testCfg, unsupported := r.testOf(currentPendingTestGroup)
@@ -477,27 +483,14 @@ func (r *Reconciler) planStart(ctx context.Context, validationRequest *v1alpha1.
 		recordResults(validationRequest, currentPendingTestGroup,
 			testReport{outcome: v1alpha1.ValidationOutcomeUnknown, message: unsupported})
 
-		return nil, nil
+		return false, nil
 	}
 
 	for _, n := range currentPendingTestGroup.Nodes {
 		runningTestGroupNodes[n] = true
 	}
 
-	return &testObject{test: testCfg, name: attemptObjectName(validationRequest.Name, currentPendingTestGroup.Name,
-		len(currentPendingTestGroup.Attempts)+1)}, nil
-}
-
-// anyNodeIn reports whether one of nodes is in set.
-// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.startPendingTestGroup
-func anyNodeIn(nodes []string, set map[string]bool) bool {
-	for _, n := range nodes {
-		if set[n] {
-			return true
-		}
-	}
-
-	return false
+	return true, nil
 }
 
 // checkPendingTestGroupBlocked reports whether a pending test group cannot start, and whether it holds its node.
@@ -507,7 +500,7 @@ func (r *Reconciler) checkPendingTestGroupBlocked(ctx context.Context,
 	currentPendingTestGroup *v1alpha1.TestGroupStatus) (blocked, blockedByPendingDeletion bool, err error) {
 	deletedNodes, err := r.fetchDeletedNodes(ctx, currentPendingTestGroup)
 	if err != nil {
-		return false, false, fmt.Errorf("checking group nodes for %q: %w", currentPendingTestGroup.Name, err)
+		return false, false, fmt.Errorf("failed to find the deleted nodes: %w", err)
 	}
 
 	if len(deletedNodes) > 0 {
@@ -533,8 +526,7 @@ func (r *Reconciler) checkPendingTestGroupBlocked(ctx context.Context,
 
 		deleted, err := r.checkTestGroupObjectDeleted(ctx, testCfg, previousAttempt.ObjectName)
 		if err != nil {
-			return false, false, fmt.Errorf("checking previous attempt %q is deleted: %w", previousAttempt.ObjectName,
-				err)
+			return false, false, fmt.Errorf("failed to check the test resource of the last attempt: %w", err)
 		}
 
 		blockedByPendingDeletion = !deleted

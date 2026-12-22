@@ -109,7 +109,7 @@ func StartReplicaSet(ctx context.Context) (*ReplicaSet, error) {
 		}
 	}
 
-	return nil, errors.Join(errs...)
+	return nil, fmt.Errorf("failed to start the replica set in %d attempts: %w", len(errs), errors.Join(errs...))
 }
 
 // startReplicaSet is one attempt of StartReplicaSet.
@@ -120,7 +120,7 @@ func startReplicaSet(ctx context.Context) (*ReplicaSet, error) {
 	for i := range replicaSetMembers {
 		port, err := freePort(ctx)
 		if err != nil {
-			return nil, errors.Join(err, r.Stop())
+			return nil, errors.Join(fmt.Errorf("failed to find a port for the member %d: %w", i, err), r.Stop())
 		}
 
 		member := replicaSetMember{container: fmt.Sprintf("kube-accelerator-health-operator-mongodb-%s-m%d", id, i),
@@ -132,12 +132,12 @@ func startReplicaSet(ctx context.Context) (*ReplicaSet, error) {
 			"--replSet", r.name, "--port", strconv.Itoa(port), "--bind_ip", "127.0.0.1",
 			"--setParameter", "enableTestCommands=1", "--setParameter", "periodicNoopIntervalSecs=1",
 			"--setParameter", "transactionLifetimeLimitSeconds="+transactionLifetime); err != nil {
-			return nil, errors.Join(err, r.Stop())
+			return nil, errors.Join(fmt.Errorf("failed to run the container of the member %d: %w", i, err), r.Stop())
 		}
 	}
 
 	if err := r.initiate(ctx); err != nil {
-		return nil, errors.Join(err, r.Stop())
+		return nil, errors.Join(fmt.Errorf("failed to prepare the replica set %s: %w", r.name, err), r.Stop())
 	}
 
 	return r, nil
@@ -147,12 +147,16 @@ func startReplicaSet(ctx context.Context) (*ReplicaSet, error) {
 func freePort(ctx context.Context) (int, error) {
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("failed to listen on a free port: %w", err)
 	}
 
 	port := listener.Addr().(*net.TCPAddr).Port
 
-	return port, listener.Close()
+	if err := listener.Close(); err != nil {
+		return 0, fmt.Errorf("failed to close the listener on the port %d: %w", port, err)
+	}
+
+	return port, nil
 }
 
 // initiate initiates the replica set on its first member, connects the admin client, and waits until it is healthy.
@@ -164,17 +168,17 @@ func (r *ReplicaSet) initiate(ctx context.Context) error {
 		client, err := mongo.Connect(options.Client().ApplyURI("mongodb://" + member.address() +
 			"/?directConnection=true").SetTimeout(stateTimeout))
 		if err != nil {
-			return err
+			return fmt.Errorf("failed to create the client of the member %d: %w", i, err)
 		}
 
 		r.direct = append(r.direct, client)
 
 		if err := poll(ctx, func() bool { return client.Ping(ctx, readpref.Nearest()) == nil }); err != nil {
-			return fmt.Errorf("the member %d does not answer: %w", i, err)
+			return fmt.Errorf("failed to wait for an answer of the member %d: %w", i, err)
 		}
 
 		if err := r.checkOwner(ctx, client); err != nil {
-			return fmt.Errorf("the member %d at %s: %w", i, member.address(), err)
+			return fmt.Errorf("failed to check the owner of the member %d at %s: %w", i, member.address(), err)
 		}
 	}
 
@@ -202,12 +206,16 @@ func (r *ReplicaSet) initiate(ctx context.Context) error {
 
 	admin, err := mongo.Connect(options.Client().ApplyURI(r.URI))
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to create the admin client: %w", err)
 	}
 
 	r.admin = admin
 
-	return r.WaitHealthy(ctx)
+	if err := r.WaitHealthy(ctx); err != nil {
+		return fmt.Errorf("failed to wait for the health of the replica set: %w", err)
+	}
+
+	return nil
 }
 
 // checkOwner returns errPortTaken when the command line of the mongod of client does not have the name of r.
@@ -218,7 +226,7 @@ func (r *ReplicaSet) checkOwner(ctx context.Context, client *mongo.Client) error
 
 	err := client.Database("admin").RunCommand(ctx, bson.D{{Key: "getCmdLineOpts", Value: 1}}).Decode(&opts)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to read the command line of the mongod: %w", err)
 	}
 
 	if !slices.Contains(opts.Argv, r.name) {
@@ -236,7 +244,7 @@ func (r *ReplicaSet) WaitHealthy(ctx context.Context) error {
 		return slices.Equal(slices.Sorted(slices.Values(states)), []string{statePrimary, stateSecondary,
 			stateSecondary})
 	}); err != nil {
-		return fmt.Errorf("the replica set has no primary with two secondaries: %w", err)
+		return fmt.Errorf("failed to wait for a primary and two secondaries: %w", err)
 	}
 
 	return nil
@@ -305,14 +313,14 @@ func (r *ReplicaSet) StepDown(ctx context.Context, seconds int) error {
 		}
 	}
 
-	return err
+	return fmt.Errorf("failed to step down the primary in %d attempts: %w", stepDownAttempts, err)
 }
 
 // stepDown asks the primary once to step down, and waits at most electionWait for another primary.
 func (r *ReplicaSet) stepDown(ctx context.Context, seconds int) error {
 	primary, err := r.Primary(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to find the primary: %w", err)
 	}
 
 	commandCtx, cancel := context.WithTimeout(ctx, catchUpSeconds*time.Second+stepDownGrace)
@@ -333,7 +341,7 @@ func (r *ReplicaSet) stepDown(ctx context.Context, seconds int) error {
 
 		return err == nil && next != primary
 	}); err != nil {
-		return fmt.Errorf("no other member is the primary after the step-down: %w", err)
+		return fmt.Errorf("failed to wait for another primary after the step-down: %w", err)
 	}
 
 	return nil
@@ -344,7 +352,7 @@ func (r *ReplicaSet) AbandonTransaction(ctx context.Context, database, collectio
 	time.Duration, error) {
 	client, err := mongo.Connect(options.Client().ApplyURI(r.URI))
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("failed to create the client of the transaction: %w", err)
 	}
 
 	startCtx, cancel := context.WithTimeout(ctx, startTimeout)
@@ -353,11 +361,12 @@ func (r *ReplicaSet) AbandonTransaction(ctx context.Context, database, collectio
 	if err := poll(startCtx, func() bool {
 		return holdDocument(ctx, client, database, collection, filter, update)
 	}); err != nil {
-		return 0, errors.Join(fmt.Errorf("no transaction could update the document: %w", err), client.Disconnect(ctx))
+		return 0, errors.Join(fmt.Errorf("failed to hold the document in a transaction: %w", err),
+			client.Disconnect(ctx))
 	}
 
 	if err := client.Disconnect(ctx); err != nil {
-		return 0, err
+		return 0, fmt.Errorf("failed to disconnect the client of the transaction: %w", err)
 	}
 
 	held := time.Now()
@@ -366,7 +375,7 @@ func (r *ReplicaSet) AbandonTransaction(ctx context.Context, database, collectio
 	defer cancelWait()
 
 	if err := poll(waitCtx, func() bool { return r.canUpdate(ctx, database, collection, filter, update) }); err != nil {
-		return 0, fmt.Errorf("the abandoned transaction still holds the document: %w", err)
+		return 0, fmt.Errorf("failed to wait for the abort of the abandoned transaction: %w", err)
 	}
 
 	return time.Since(held), nil
@@ -418,55 +427,56 @@ func (r *ReplicaSet) canUpdate(ctx context.Context, database, collection string,
 
 // Restart kills the container of member i, and starts it again with its data, as after a crash.
 func (r *ReplicaSet) Restart(ctx context.Context, i int) error {
-	_, err := docker(ctx, "restart", "--time", "0", r.members[i].container)
+	if _, err := docker(ctx, "restart", "--time", "0", r.members[i].container); err != nil {
+		return fmt.Errorf("failed to restart the container of the member %d: %w", i, err)
+	}
 
-	return err
+	return nil
 }
 
 // Pause freezes the processes of member i: it answers no heartbeat and no command until Unpause.
 func (r *ReplicaSet) Pause(ctx context.Context, i int) error {
-	_, err := docker(ctx, "pause", r.members[i].container)
+	if _, err := docker(ctx, "pause", r.members[i].container); err != nil {
+		return fmt.Errorf("failed to pause the container of the member %d: %w", i, err)
+	}
 
-	return err
+	return nil
 }
 
 // Unpause lets the processes of member i run again.
 func (r *ReplicaSet) Unpause(ctx context.Context, i int) error {
-	_, err := docker(ctx, "unpause", r.members[i].container)
+	if _, err := docker(ctx, "unpause", r.members[i].container); err != nil {
+		return fmt.Errorf("failed to unpause the container of the member %d: %w", i, err)
+	}
 
-	return err
+	return nil
 }
 
 // KillChangeStreams kills the cursors of the change streams of database on each member, and returns their number.
 func (r *ReplicaSet) KillChangeStreams(ctx context.Context, database string) (int, error) {
-	killed := 0
+	killed, cursors := 0, 0
 
-	var (
-		errs []error
-		seen []bson.Raw
-	)
+	var errs []error
 
 	for i, client := range r.direct {
-		n, ops, err := killChangeStreams(ctx, client, database)
-		seen = append(seen, ops...)
-
+		n, found, err := killChangeStreams(ctx, client, database)
 		killed += n
+		cursors += found
 
 		if err != nil {
-			errs = append(errs, fmt.Errorf("member %d: %w", i, err))
+			errs = append(errs, fmt.Errorf("failed to kill the change streams on the member %d: %w", i, err))
 		}
 	}
 
 	if killed == 0 {
-		errs = append(errs, fmt.Errorf("no cursor of a change stream on %s in %d cursors: %v", database, len(seen),
-			seen))
+		errs = append(errs, fmt.Errorf("no cursor of a change stream on %s in %d cursors", database, cursors))
 	}
 
 	return killed, errors.Join(errs...)
 }
 
-// killChangeStreams kills the change stream cursors of database on the member of client, and returns all its cursors.
-func killChangeStreams(ctx context.Context, client *mongo.Client, database string) (int, []bson.Raw, error) {
+// killChangeStreams kills the change stream cursors of database on a member, and returns the killed and all cursors.
+func killChangeStreams(ctx context.Context, client *mongo.Client, database string) (int, int, error) {
 	cursor, err := client.Database("admin").Aggregate(ctx, mongo.Pipeline{
 		bson.D{{Key: "$currentOp", Value: bson.D{{Key: "allUsers", Value: true}, {Key: "idleCursors", Value: true}}}},
 		bson.D{{Key: "$match", Value: bson.D{
@@ -475,12 +485,12 @@ func killChangeStreams(ctx context.Context, client *mongo.Client, database strin
 		}}},
 	})
 	if err != nil {
-		return 0, nil, err
+		return 0, 0, fmt.Errorf("failed to list the cursors: %w", err)
 	}
 
 	var ops []bson.Raw
 	if err := cursor.All(ctx, &ops); err != nil {
-		return 0, nil, err
+		return 0, 0, fmt.Errorf("failed to decode the cursors: %w", err)
 	}
 
 	killed := 0
@@ -490,7 +500,7 @@ func killChangeStreams(ctx context.Context, client *mongo.Client, database strin
 	for _, raw := range ops {
 		var op currentOp
 		if err := bson.Unmarshal(raw, &op); err != nil {
-			errs = append(errs, err)
+			errs = append(errs, fmt.Errorf("failed to decode a cursor: %w", err))
 
 			continue
 		}
@@ -510,7 +520,7 @@ func killChangeStreams(ctx context.Context, client *mongo.Client, database strin
 		killed++
 	}
 
-	return killed, ops, errors.Join(errs...)
+	return killed, len(ops), errors.Join(errs...)
 }
 
 // currentOp is an operation or an idle cursor of $currentOp.
@@ -547,11 +557,6 @@ func (r *ReplicaSet) NewDatabase() string {
 	return r.prefix + strconv.FormatInt(r.databases.Add(1), 10)
 }
 
-// Admin returns the client of the replica set, for the commands of the tests.
-func (r *ReplicaSet) Admin() *mongo.Client {
-	return r.admin
-}
-
 // Stop removes the containers of the members, with their volumes, and disconnects the clients.
 func (r *ReplicaSet) Stop() error {
 	ctx, cancel := context.WithTimeout(context.Background(), stopTimeout)
@@ -560,16 +565,20 @@ func (r *ReplicaSet) Stop() error {
 	var errs []error
 
 	if r.admin != nil {
-		errs = append(errs, r.admin.Disconnect(ctx))
+		if err := r.admin.Disconnect(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("failed to disconnect the admin client: %w", err))
+		}
 	}
 
-	for _, client := range r.direct {
-		errs = append(errs, client.Disconnect(ctx))
+	for i, client := range r.direct {
+		if err := client.Disconnect(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("failed to disconnect the client of the member %d: %w", i, err))
+		}
 	}
 
 	for _, member := range r.members {
 		if _, err := docker(ctx, "rm", "--force", "--volumes", member.container); err != nil {
-			errs = append(errs, err)
+			errs = append(errs, fmt.Errorf("failed to remove the container %s: %w", member.container, err))
 		}
 	}
 

@@ -29,14 +29,6 @@ func (o *DrainerControllerOptions) AddFlags(fs *pflag.FlagSet) {
 		"Set the JSON file of the device kinds of the pod device mapper.")
 }
 
-// ApplyTo fills cfg with the options.
-// Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions.ApplyTo
-func (o *DrainerControllerOptions) ApplyTo(cfg *config.DrainerControllerConfiguration) error {
-	*cfg = *o.DrainerControllerConfiguration
-
-	return nil
-}
-
 // Validate checks the options and returns each error that it finds.
 // Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions.Validate
 func (o *DrainerControllerOptions) Validate() []error {

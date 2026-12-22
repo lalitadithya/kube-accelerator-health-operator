@@ -4,14 +4,11 @@ package remediation
 
 import (
 	"context"
-	"fmt"
-	"slices"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
@@ -26,9 +23,6 @@ const workloadPrefix = "e2e-remediation-"
 
 // basicMatchTaint is the taint of the quarantine, as the taint of `basic-matching-configmap.yaml` of NVSentinel.
 var basicMatchTaint = corev1.Taint{Key: "AggregatedNodeHealth", Value: "False", Effect: corev1.TaintEffectNoSchedule}
-
-// pipelineControllers are the controllers that read the policies of the suite.
-var pipelineControllers = []string{framework.Quarantine, framework.Drainer, framework.Remediation}
 
 // pipelinePolicies returns the policy of the suite, with one rule for each stage.
 func pipelinePolicies() []client.Object {
@@ -62,26 +56,6 @@ func pipelinePolicies() []client.Object {
 			},
 		}},
 	}}
-}
-
-// stopLabel is the node label of the stop rule of [stopPolicy], as e2e.nvsentinel.nvidia.com/remediation-stop.
-const stopLabel = framework.TestLabelPrefix + "remediation-stop"
-
-// stopPolicy returns `fr-stop-rule-set.toml` of NVSentinel: it turns off the remediation of a node with [stopLabel].
-func stopPolicy() *v1alpha1.PipelinePolicy {
-	return &v1alpha1.PipelinePolicy{
-		ObjectMeta: metav1.ObjectMeta{Name: policyName + "-stop"},
-		Spec: v1alpha1.PipelinePolicySpec{Rules: []v1alpha1.PipelineRule{{
-			Name:     "remediation-stop",
-			Priority: 100,
-			Match: v1alpha1.Match{All: []v1alpha1.Rule{{
-				Kind: v1alpha1.RuleKindNode,
-				Expression: fmt.Sprintf("%q in node.metadata.labels && node.metadata.labels[%q] == 'true'",
-					stopLabel, stopLabel),
-			}}},
-			Remediation: &v1alpha1.RemediationSection{Enabled: false},
-		}}},
-	}
 }
 
 // waitForQuarantine waits until the node has the cordon and the taint, and the condition Quarantined is Succeeded.
@@ -141,60 +115,4 @@ func planOf(failure v1alpha1.IncidentType, entity v1alpha1.EntitySelector,
 		Type:    failure,
 		Targets: []v1alpha1.RemediationTarget{{Entity: entity, Ladder: ladder}},
 	}}
-}
-
-// rebootStep is the recovery step of the default action: a reboot of the node.
-var rebootStep = v1alpha1.RecoveryStep{Scope: v1alpha1.ScopeNode, Action: framework.DefaultAction}
-
-// openNodeImpact matches an open impact of a node failure with the reason of the reporter: it names no device.
-func openNodeImpact(reason string) OmegaMatcher {
-	return And(HaveField("Entity", BeEmpty()), HaveField("Reason", framework.ReporterAgent+"/"+reason),
-		HaveField("Resolved", false))
-}
-
-// requestUIDs returns the UIDs of the RemediationRequests that the Incident of the node controls.
-func requestUIDs(ctx context.Context, node string) ([]types.UID, error) {
-	requests, err := f.RemediationRequestsOfIncident(ctx, node)
-	if err != nil {
-		return nil, err
-	}
-
-	uids := make([]types.UID, 0, len(requests))
-	for _, request := range requests {
-		uids = append(uids, request.UID)
-	}
-
-	return uids, nil
-}
-
-// waitForNewRemediationRequest waits for a RemediationRequest of the Incident with a UID not in old, and returns it.
-func waitForNewRemediationRequest(ctx context.Context, node string, old ...types.UID) *v1alpha1.RemediationRequest {
-	GinkgoHelper()
-
-	var found *v1alpha1.RemediationRequest
-
-	Eventually(ctx, func(g Gomega) {
-		requests, err := f.RemediationRequestsOfIncident(ctx, node)
-		g.Expect(err).NotTo(HaveOccurred())
-
-		i := slices.IndexFunc(requests, func(request v1alpha1.RemediationRequest) bool {
-			return !slices.Contains(old, request.UID)
-		})
-		g.Expect(i).NotTo(Equal(-1), "the Incident %s controls no new RemediationRequest", node)
-
-		found = &requests[i]
-	}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
-
-	return found
-}
-
-// consistentlyRemediationRequests checks that the Incident of the node controls only the requests with the uids.
-func consistentlyRemediationRequests(ctx context.Context, node string, uids ...types.UID) {
-	GinkgoHelper()
-
-	Consistently(ctx, func(g Gomega) {
-		got, err := requestUIDs(ctx, node)
-		g.Expect(err).NotTo(HaveOccurred())
-		g.Expect(got).To(ConsistOf(uids))
-	}).WithTimeout(framework.NeverTimeout).WithPolling(framework.Interval).Should(Succeed())
 }

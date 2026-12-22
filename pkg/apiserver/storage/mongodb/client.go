@@ -3,6 +3,7 @@ package mongodb
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -44,22 +45,22 @@ func Connect(ctx context.Context, uri string, timeout time.Duration, opts ...Con
 		opt(o)
 	}
 
-	monitors := []*event.CommandMonitor{metricsMonitor()}
+	var tracing *event.CommandMonitor
 	if o.tracerProvider != nil {
-		monitors = append(monitors, otelmongo.NewMonitor(otelmongo.WithTracerProvider(o.tracerProvider),
-			otelmongo.WithMeterProvider(metricnoop.NewMeterProvider())))
+		tracing = otelmongo.NewMonitor(otelmongo.WithTracerProvider(o.tracerProvider),
+			otelmongo.WithMeterProvider(metricnoop.NewMeterProvider()))
 	}
 
 	client, err := mongo.Connect(options.Client().ApplyURI(uri).SetAppName(appName).SetTimeout(timeout).
 		SetReadPreference(readpref.Primary()).SetReadConcern(readconcern.Majority()).
-		SetWriteConcern(writeconcern.Majority()).SetMonitor(commitMonitor(joinMonitors(monitors...))).
+		SetWriteConcern(writeconcern.Majority()).SetMonitor(commitMonitor(metricsMonitor(tracing))).
 		SetPoolMonitor(poolMonitor()))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to create the client: %w", err)
 	}
 
 	if err := client.Ping(ctx, readpref.Primary()); err != nil {
-		return nil, errors.Join(err, Disconnect(client))
+		return nil, errors.Join(fmt.Errorf("failed to ping the primary: %w", err), Disconnect(client))
 	}
 
 	return client, nil
@@ -151,32 +152,9 @@ func Disconnect(client *mongo.Client) error {
 	ctx, cancel := context.WithTimeout(context.Background(), disconnectTimeout)
 	defer cancel()
 
-	return client.Disconnect(ctx)
-}
-
-// joinMonitors returns a command monitor that calls each of monitors, in order.
-func joinMonitors(monitors ...*event.CommandMonitor) *event.CommandMonitor {
-	return &event.CommandMonitor{
-		Started: func(ctx context.Context, e *event.CommandStartedEvent) {
-			for _, monitor := range monitors {
-				if monitor.Started != nil {
-					monitor.Started(ctx, e)
-				}
-			}
-		},
-		Succeeded: func(ctx context.Context, e *event.CommandSucceededEvent) {
-			for _, monitor := range monitors {
-				if monitor.Succeeded != nil {
-					monitor.Succeeded(ctx, e)
-				}
-			}
-		},
-		Failed: func(ctx context.Context, e *event.CommandFailedEvent) {
-			for _, monitor := range monitors {
-				if monitor.Failed != nil {
-					monitor.Failed(ctx, e)
-				}
-			}
-		},
+	if err := client.Disconnect(ctx); err != nil {
+		return fmt.Errorf("failed to disconnect the client: %w", err)
 	}
+
+	return nil
 }

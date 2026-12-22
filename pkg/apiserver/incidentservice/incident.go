@@ -73,7 +73,6 @@ func (s *IncidentService) processIncidents(ctx context.Context, node, agent stri
 
 	liveIncident := &v1alpha1.Incident{}
 	err := s.client.Get(ctx, client.ObjectKey{Name: node}, liveIncident)
-	exists := err == nil
 
 	switch {
 	case apierrors.IsNotFound(err):
@@ -96,11 +95,11 @@ func (s *IncidentService) processIncidents(ctx context.Context, node, agent stri
 		liveIncident.Spec.Incidents[i] = entry
 	}
 
-	if err := s.checkWrite(original, liveIncident); err != nil {
-		return err
+	if err := s.writeChanges(ctx, agent, original, liveIncident, incidents); err != nil {
+		return fmt.Errorf("failed to write the changes of the call: %w", err)
 	}
 
-	return s.writeChanges(ctx, agent, original, liveIncident, exists, incidents)
+	return nil
 }
 
 // shouldSkip reports whether the service skips an incident, and logs the skip: an INFO, or a dry run.
@@ -301,9 +300,13 @@ func (s *IncidentService) openIn(incident *v1alpha1.Incident, entryType v1alpha1
 	})
 }
 
-// writeChanges writes the managers whose impacts the merge changed, counts the write, and keeps its rate-limit tokens.
+// writeChanges checks the merged Incident, and then writes each manager whose impacts the merge changed.
 func (s *IncidentService) writeChanges(ctx context.Context, agent string, original, merged *v1alpha1.Incident,
-	exists bool, incidents []*incidentv1.Incident) error {
+	incidents []*incidentv1.Incident) error {
+	if err := s.checkWrite(original, merged); err != nil {
+		return fmt.Errorf("failed to check the merged Incident: %w", err)
+	}
+
 	applies := s.changedManagers(agent, original, merged)
 	if len(applies) == 0 {
 		incidentWrites.WithLabelValues(writeUnchanged).Inc()
@@ -311,25 +314,36 @@ func (s *IncidentService) writeChanges(ctx context.Context, agent string, origin
 		return nil
 	}
 
-	target, err := s.createIncident(ctx, merged, exists)
+	created := original.ResourceVersion == ""
+	target := merged.DeepCopy()
+
+	if created {
+		empty, err := s.createIncident(ctx, merged.Name)
+		if err != nil {
+			return fmt.Errorf("failed to create the Incident: %w", err)
+		}
+
+		target = empty
+	} else if err := s.checkNode(ctx, merged); err != nil {
+		return fmt.Errorf("failed to check the Node of the Incident: %w", err)
+	}
+
+	ctx, span := s.startWrite(ctx, target, created)
+	err := s.applyManagers(ctx, target, agent, applies)
+	s.endWrite(span, target, err)
+
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to apply the changes: %w", err)
 	}
 
-	err = s.traced(ctx, target, !exists, func(ctx context.Context) error {
-		return s.applyManagers(ctx, target, agent, applies)
-	})
-	if err != nil {
-		return err
+	result := writeUpdated
+	if created {
+		result = writeCreated
 	}
 
-	if exists {
-		incidentWrites.WithLabelValues(writeUpdated).Inc()
-	} else {
-		incidentWrites.WithLabelValues(writeCreated).Inc()
-	}
+	incidentWrites.WithLabelValues(result).Inc()
 
-	changed := s.changedImpacts(&original.Spec, &merged.Spec, original.Name, agent, incidents)
+	changed := s.changedImpacts(&original.Spec, &merged.Spec, agent, incidents)
 	grpcratelimit.ReservationsFromContext(ctx).Commit(changed...)
 	impactChanges.Add(float64(len(changed)))
 	klog.FromContext(ctx).V(2).Info("Applied the call to the Incident", "applies", len(applies))
@@ -386,19 +400,14 @@ func (s *IncidentService) sameImpacts(live, desired []v1alpha1.Impact) bool {
 	})
 }
 
-// createIncident creates the empty Incident when the read found none, else checks its Node; it returns the target.
-func (s *IncidentService) createIncident(ctx context.Context, incident *v1alpha1.Incident,
-	exists bool) (*v1alpha1.Incident, error) {
-	if exists {
-		return incident.DeepCopy(), s.checkNode(ctx, incident.Name, incident)
-	}
-
-	uid, err := s.nodeUID(ctx, incident.Name)
+// createIncident creates the empty Incident of the node, with the UID of its Node, and returns it.
+func (s *IncidentService) createIncident(ctx context.Context, node string) (*v1alpha1.Incident, error) {
+	uid, err := s.nodeUID(ctx, node)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to get the UID of the Node: %w", err)
 	}
 
-	created := s.emptyIncident(incident.Name)
+	created := s.emptyIncident(node)
 	created.Spec.NodeMeta.UID = uid
 
 	if errs := validation.ValidateIncidentSpec(&created.Spec, nil, validation.APIServer); len(errs) > 0 {
@@ -407,11 +416,11 @@ func (s *IncidentService) createIncident(ctx context.Context, incident *v1alpha1
 
 	err = s.client.Create(ctx, created)
 	if apierrors.IsAlreadyExists(err) {
-		return nil, fmt.Errorf("%w: %w", errLostRace, err)
+		return nil, fmt.Errorf("failed to send the create: %w: %w", errLostRace, err)
 	}
 
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to send the create: %w", err)
 	}
 
 	klog.FromContext(ctx).V(2).Info("Created the empty Incident", "incident", created.Name)
@@ -422,14 +431,14 @@ func (s *IncidentService) createIncident(ctx context.Context, incident *v1alpha1
 // checkNode returns ErrEarlierNode when the Node of the Incident has another UID, or ErrRefused with no nodeMeta.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer.go: Writer.checkNode
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer.go: ownerError
-func (s *IncidentService) checkNode(ctx context.Context, node string, incident *v1alpha1.Incident) error {
+func (s *IncidentService) checkNode(ctx context.Context, incident *v1alpha1.Incident) error {
 	if incident.Spec.NodeMeta == nil {
 		return fmt.Errorf("%w: the Incident has no nodeMeta, which the API server sets at the create", ErrRefused)
 	}
 
-	uid, err := s.nodeUID(ctx, node)
+	uid, err := s.nodeUID(ctx, incident.Name)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to get the UID of the Node: %w", err)
 	}
 
 	if incident.Spec.NodeMeta.UID != uid {
@@ -467,11 +476,11 @@ func (s *IncidentService) applyManagers(ctx context.Context, incident *v1alpha1.
 		reply, err := kubeclient.ApplySpec(ctx, s.client, incident,
 			&v1alpha1.IncidentSpec{Incidents: []v1alpha1.IncidentEntry{entry}}, manager, true)
 		if apierrors.IsConflict(err) {
-			return fmt.Errorf("%w: %w", errLostRace, err)
+			return fmt.Errorf("failed to send the apply of the field manager %s: %w: %w", manager, errLostRace, err)
 		}
 
 		if err != nil {
-			return err
+			return fmt.Errorf("failed to send the apply of the field manager %s: %w", manager, err)
 		}
 
 		incident.ResourceVersion, incident.Generation = reply.GetResourceVersion(), reply.GetGeneration()
@@ -480,17 +489,10 @@ func (s *IncidentService) applyManagers(ctx context.Context, incident *v1alpha1.
 	return nil
 }
 
-// emptyIncident returns the empty Incident of the node in memory, with no UID of the Node: the create reads it.
+// emptyIncident returns the empty Incident of the node in memory: its nodeMeta with no UID, and four empty entries.
 func (s *IncidentService) emptyIncident(node string) *v1alpha1.Incident {
-	incident := &v1alpha1.Incident{Spec: s.emptySpec(node, "")}
+	incident := &v1alpha1.Incident{Spec: v1alpha1.IncidentSpec{NodeMeta: &v1alpha1.NodeMeta{Name: node}}}
 	incident.Name = node
-
-	return incident
-}
-
-// emptySpec returns the spec of the empty Incident of the node: its nodeMeta, and the four entries with no impact.
-func (s *IncidentService) emptySpec(node string, uid types.UID) v1alpha1.IncidentSpec {
-	spec := v1alpha1.IncidentSpec{NodeMeta: &v1alpha1.NodeMeta{Name: node, UID: uid}}
 
 	for _, entryType := range entryTypes {
 		entry := v1alpha1.IncidentEntry{Type: entryType}
@@ -498,10 +500,10 @@ func (s *IncidentService) emptySpec(node string, uid types.UID) v1alpha1.Inciden
 			entry.Selector = &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node}
 		}
 
-		spec.Incidents = append(spec.Incidents, entry)
+		incident.Spec.Incidents = append(incident.Spec.Incidents, entry)
 	}
 
-	return spec
+	return incident
 }
 
 // deviceEntry reports whether an entry of the type is a device failure, whose impacts name their devices.

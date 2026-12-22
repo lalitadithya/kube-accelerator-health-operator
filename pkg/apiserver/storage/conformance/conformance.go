@@ -64,17 +64,14 @@ type Options struct {
 	// Suite returns the *testing.T of the suite, which runs the test of each spec as a subtest.
 	Suite func() *testing.T
 
-	// Name is the name of the subtests of the driver, such as cacher, in a suite with more than one kind of driver.
+	// Name is the name of the subtests, such as cacher-apiserver.
 	Name string
 
 	// NewDriver returns a new, empty driver for one spec. It closes the driver at the end of the test.
 	NewDriver func(t T) mvcc.Driver
 
-	// Cacher runs only the conformance tests through the watch cache, as the tests of the cacher do.
+	// Cacher runs only the conformance tests through the watch cache, with the feature checker of the apiserver.
 	Cacher bool
-
-	// StoreFeatures adds the feature checker of the apiserver to Cacher, so that the tests of streamed lists run too.
-	StoreFeatures bool
 }
 
 // Describe adds the specs of a driver to the container of the caller.
@@ -97,9 +94,6 @@ type T interface {
 	// Cleanup runs fn at the end of the test.
 	Cleanup(fn func())
 
-	// TempDir returns a new temporary folder of the test.
-	TempDir() string
-
 	// Fatalf logs the message, and stops the test.
 	Fatalf(format string, args ...any)
 }
@@ -114,20 +108,14 @@ type env struct {
 
 	// codec is the codec of the store, with its counter.
 	codec *countingCodec
-
-	// options are the options of the specs of the driver.
-	options Options
 }
 
 // newEnv returns the env of a test, and closes it at the end of the test.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store_test.go: testSetup
 func newEnv(t T, options Options) *env {
-	e := &env{driver: &countingDriver{Driver: options.NewDriver(t)}, codec: &countingCodec{Codec: codec},
-		options: options}
+	e := &env{driver: &countingDriver{Driver: options.NewDriver(t)}, codec: &countingCodec{Codec: codec}}
 
-	store, err := mvcc.New(e.driver, mvcc.Config{Codec: e.codec,
-		NewFunc: func() runtime.Object { return &example.Pod{} }, ResourcePrefix: resourcePrefix,
-		GroupResource: pods})
+	store, err := mvcc.New(e.driver, mvcc.Config{Codec: e.codec, ResourcePrefix: resourcePrefix, GroupResource: pods})
 	if err != nil {
 		t.Fatalf("failed to create the store: %v", err)
 	}

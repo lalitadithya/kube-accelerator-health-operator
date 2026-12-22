@@ -10,7 +10,6 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/conversion"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apiserver/pkg/storage"
@@ -21,6 +20,9 @@ import (
 // maxLimit is the largest page that GetList reads from the driver when a selector drops objects.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: maxLimit
 const maxLimit = 10000
+
+// listStorage is the storage label of the list metrics. MongoDB is the only driver.
+const listStorage = "mongodb"
 
 // The messages of the error Expired, as etcd3 words them.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/errors.go
@@ -66,17 +68,21 @@ type listing struct {
 func (s *Store) GetList(ctx context.Context, key string, opts storage.ListOptions, listObj runtime.Object) error {
 	keyPrefix, err := storage.PrepareKey(s.resourcePrefix, key, opts.Recursive)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to prepare the key: %w", err)
 	}
 
 	listPtr, err := meta.GetItemsPtr(listObj)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to get the items of the list: %w", err)
 	}
 
 	v, err := conversion.EnforcePtr(listPtr)
-	if err != nil || v.Kind() != reflect.Slice {
-		return fmt.Errorf("need ptr to slice: %w", err)
+	if err != nil {
+		return fmt.Errorf("failed to get the pointer of the items: %w", err)
+	}
+
+	if v.Kind() != reflect.Slice {
+		return fmt.Errorf("the items of the list are a %s, not a slice", v.Kind())
 	}
 
 	withRev, continueKey, err := storage.ValidateListOptions(keyPrefix, s.versioner, opts)
@@ -85,14 +91,14 @@ func (s *Store) GetList(ctx context.Context, key string, opts storage.ListOption
 	}
 
 	l := s.newListing(keyPrefix, withRev, continueKey, opts)
-	l.items, l.newItem = v, newItemFunc(listObj, v)
+	l.items, l.newItem = v, newItemFunc(v)
 	request := listRequest(keyPrefix, continueKey, withRev, opts)
 	start := request.Start
 
 	startTime := time.Now()
 	defer func() {
 		etcd3metrics.RecordListLatency(s.groupResource, false, startTime)
-		storagemetrics.RecordStorageListMetrics(s.groupResource, s.backend, "", l.fetched, l.evaluated, v.Len())
+		storagemetrics.RecordStorageListMetrics(s.groupResource, listStorage, "", l.fetched, l.evaluated, v.Len())
 	}()
 
 	lastKey, hasMore, count, err := s.readPages(ctx, l, &request, opts.ResourceVersion)
@@ -105,14 +111,19 @@ func (s *Store) GetList(ctx context.Context, key string, opts storage.ListOption
 	continueValue, remainingItemCount, err := storage.PrepareContinueToken(lastKey, keyPrefix, request.Revision, count,
 		hasMore, opts)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to prepare the continue token: %w", err)
 	}
 
 	if v.IsNil() {
 		v.Set(reflect.MakeSlice(v.Type(), 0, 0))
 	}
 
-	return s.versioner.UpdateList(listObj, resourceVersion(request.Revision), continueValue, remainingItemCount)
+	err = s.versioner.UpdateList(listObj, resourceVersion(request.Revision), continueValue, remainingItemCount)
+	if err != nil {
+		return fmt.Errorf("failed to set the resourceVersion of the list: %w", err)
+	}
+
+	return nil
 }
 
 // newListing returns the state of a list with no items.
@@ -192,7 +203,7 @@ func (s *Store) readPage(ctx context.Context, l *listing, request *RangeRequest,
 	string, bool, error) {
 	response, err := s.driver.Range(ctx, *request)
 	if err != nil {
-		return nil, "", false, err
+		return nil, "", false, fmt.Errorf("failed to read a page of the list: %w", err)
 	}
 
 	if request.Revision == 0 {
@@ -287,17 +298,9 @@ func (s *Store) listError(ctx context.Context, err error, revision int64, paging
 	}
 }
 
-// newItemFunc returns a function that returns a new item of a list, with the version of an unstructured list.
+// newItemFunc returns a function that returns a new item of the list of items v.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: getNewItemFunc
-func newItemFunc(listObj runtime.Object, v reflect.Value) func() runtime.Object {
-	if unstructuredList, ok := listObj.(*unstructured.UnstructuredList); ok {
-		if apiVersion := unstructuredList.GetAPIVersion(); apiVersion != "" {
-			return func() runtime.Object {
-				return &unstructured.Unstructured{Object: map[string]any{"apiVersion": apiVersion}}
-			}
-		}
-	}
-
+func newItemFunc(v reflect.Value) func() runtime.Object {
 	elem := v.Type().Elem()
 
 	return func() runtime.Object {

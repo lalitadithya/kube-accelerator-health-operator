@@ -52,7 +52,7 @@ func DeviceSelector(kind, id string) v1alpha1.EntitySelector {
 
 // CreateGPUPods creates count pods on the real node, each with a claim of one GPU, and returns their names.
 // NVSentinel: tests/helpers/kube.go: NewGPUPodSpec
-func (f *Framework) CreateGPUPods(ctx context.Context, namespace, node string, count int, opts PodOptions) []string {
+func (f *Framework) CreateGPUPods(ctx context.Context, namespace, node string, count int) []string {
 	ginkgo.GinkgoHelper()
 
 	template := &resourcev1.ResourceClaimTemplate{
@@ -69,19 +69,12 @@ func (f *Framework) CreateGPUPods(ctx context.Context, namespace, node string, c
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	}
 
-	mutate := opts.Mutate
-	opts.Mutate = func(pod *corev1.Pod) {
+	return f.CreatePods(ctx, namespace, node, count, PodOptions{Mutate: func(pod *corev1.Pod) {
 		pod.Spec.NodeName = ""
 		pod.Spec.NodeSelector = map[string]string{corev1.LabelHostname: node}
 		pod.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: gpuClaim, ResourceClaimTemplateName: ptr.To(gpuClaim)}}
 		pod.Spec.Containers[0].Resources.Claims = []corev1.ResourceClaim{{Name: gpuClaim}}
-
-		if mutate != nil {
-			mutate(pod)
-		}
-	}
-
-	return f.CreatePods(ctx, namespace, node, count, opts)
+	}})
 }
 
 // PodGPU waits until the pod device mapper writes the GPU of the pod in its annotation, and returns its UUID.

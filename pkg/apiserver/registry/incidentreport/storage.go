@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metainternalversion "k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -35,7 +34,6 @@ type REST struct {
 
 var (
 	_ rest.Storage              = &REST{}
-	_ rest.StorageWithReadiness = &REST{}
 	_ rest.Scoper               = &REST{}
 	_ rest.KindProvider         = &REST{}
 	_ rest.SingularNameProvider = &REST{}
@@ -79,11 +77,6 @@ func (r *REST) Destroy() {
 	r.store.Destroy()
 }
 
-// ReadinessCheck implements rest.StorageWithReadiness: the readiness of the storage.Interface of the reports.
-func (r *REST) ReadinessCheck() error {
-	return r.store.ReadinessCheck()
-}
-
 // NamespaceScoped implements rest.Scoper.
 func (r *REST) NamespaceScoped() bool {
 	return false
@@ -108,11 +101,7 @@ func (r *REST) ShortNames() []string {
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/registry/generic/registry/store.go: Store.create
 func (r *REST) Create(ctx context.Context, obj runtime.Object, createValidation rest.ValidateObjectFunc,
 	options *metav1.CreateOptions) (runtime.Object, error) {
-	report, ok := obj.(*v1alpha1.IncidentReport)
-	if !ok {
-		return nil, apierrors.NewBadRequest(fmt.Sprintf("not an IncidentReport: %T", obj))
-	}
-
+	report := obj.(*v1alpha1.IncidentReport)
 	if report.Name == "" {
 		report.Name = string(uuid.NewUUID())
 	}

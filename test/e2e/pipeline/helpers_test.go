@@ -107,7 +107,7 @@ func nodeImpact(reason string, resolved bool) OmegaMatcher {
 func remediationRequestsOfNode(ctx context.Context, node string) ([]string, error) {
 	requests, err := f.RemediationRequestsOfIncident(ctx, node)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to find the RemediationRequests of the node %s: %w", node, err)
 	}
 
 	names := make([]string, 0, len(requests)+1)
@@ -123,23 +123,13 @@ func remediationRequestsOfNode(ctx context.Context, node string) ([]string, erro
 	}
 
 	if client.IgnoreNotFound(err) != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to read the RemediationRequest %s: %w", name, err)
 	}
 
 	return names, nil
 }
 
-// consistentlyNoRemediationRequest checks for timeout that the node has no request, as WaitForNoCR of NVSentinel.
-func consistentlyNoRemediationRequest(ctx context.Context, node string, timeout time.Duration) {
-	GinkgoHelper()
-
-	Consistently(ctx, func() ([]string, error) {
-		return remediationRequestsOfNode(ctx, node)
-	}).WithTimeout(timeout).WithPolling(framework.Interval).Should(BeEmpty(),
-		"the node %s must have no RemediationRequest", node)
-}
-
-// drainStart returns the start of the drain of the node, the creation of the Incident. The timeouts count from it.
+// drainStart returns the creation of the Incident of the node, which has a drain: the timeouts count from it.
 func drainStart(ctx context.Context, node string) time.Time {
 	GinkgoHelper()
 
@@ -149,7 +139,7 @@ func drainStart(ctx context.Context, node string) time.Time {
 	return incident.CreationTimestamp.Time
 }
 
-// pastTimeout returns a time after the DeleteAfterTimeout timeout and drainerMargin of a drain that started at start.
+// pastTimeout returns a time after the DeleteAfterTimeout timeout and drainerMargin from the creation of the Incident.
 func pastTimeout(start time.Time) time.Time {
 	return start.Add(deleteAfterTimeout + drainerMargin + 5*time.Second)
 }

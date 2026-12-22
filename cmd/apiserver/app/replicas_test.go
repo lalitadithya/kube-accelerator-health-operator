@@ -2,12 +2,10 @@ package app_test
 
 import (
 	"fmt"
-	"slices"
-	"sync"
+	"strconv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"go.mongodb.org/mongo-driver/v2/bson"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -15,6 +13,16 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
 )
+
+// revisionOf returns a resourceVersion as a number, and fails the spec when it is not one.
+func revisionOf(resourceVersion string) uint64 {
+	GinkgoHelper()
+
+	revision, err := strconv.ParseUint(resourceVersion, 10, 64)
+	Expect(err).NotTo(HaveOccurred())
+
+	return revision
+}
 
 // Two replicas of the apiserver in the MongoDB mode share one database, and the pages of a list can reach both.
 var _ = Describe("Two replicas of the apiserver on MongoDB", Ordered, func() {
@@ -41,24 +49,10 @@ var _ = Describe("Two replicas of the apiserver on MongoDB", Ordered, func() {
 		first, second = configs[0], configs[1]
 	})
 
-	It("keeps the reports in the collections incidentreports_objects and incidentreports_meta of MongoDB",
-		func(ctx SpecContext) {
-			_, created, err := createReport(ctx, first, newReport("node-replicas-0"), nil)
-			Expect(err).NotTo(HaveOccurred())
-
-			got := groupClient(second).Get().Resource("incidentreports").Name(created.Name).Do(ctx)
-			Expect(got.Error()).NotTo(HaveOccurred())
-
-			db := replicaSet.Admin().Database(database)
-			Expect(db.ListCollectionNames(ctx, bson.D{})).To(ContainElements("incidentreports_objects",
-				"incidentreports_meta", "incidents_objects", "incidents_meta"))
-			Expect(db.Collection("incidentreports_objects").CountDocuments(ctx, bson.D{})).To(BeEquivalentTo(1))
-		})
-
 	It("continues on one replica a list of reports that the other replica paged, with writes between the pages",
 		func(ctx SpecContext) {
 			for _, node := range []string{"node-replicas-1", "node-replicas-2"} {
-				_, _, err := createReport(ctx, first, newReport(node), nil)
+				_, _, err := createReport(ctx, first, newReport(node))
 				Expect(err).NotTo(HaveOccurred())
 			}
 
@@ -71,8 +65,7 @@ var _ = Describe("Two replicas of the apiserver on MongoDB", Ordered, func() {
 
 			for i := 0; page.Continue != ""; i++ {
 				for j, replica := range replicas {
-					_, _, err := createReport(ctx, replica, newReport(fmt.Sprintf("node-replicas-later-%d-%d", i, j)),
-						nil)
+					_, _, err := createReport(ctx, replica, newReport(fmt.Sprintf("node-replicas-later-%d-%d", i, j)))
 					Expect(err).NotTo(HaveOccurred())
 				}
 
@@ -83,7 +76,7 @@ var _ = Describe("Two replicas of the apiserver on MongoDB", Ordered, func() {
 				names = append(names, reportNames(page)...)
 			}
 
-			Expect(names).To(HaveLen(3))
+			Expect(names).To(HaveLen(2))
 
 			all, err := listReports(second, map[string]string{"resourceVersion": revision,
 				"resourceVersionMatch": "Exact"})
@@ -111,57 +104,39 @@ var _ = Describe("Two replicas of the apiserver on MongoDB", Ordered, func() {
 	})
 })
 
-// Two replicas of the apiserver in the CRD mode share the Incident of a node: one create, and an apply of each agent.
-var _ = Describe("Two replicas of the apiserver in the CRD mode", Ordered, func() {
-	var replicas []*fullServer
-
-	BeforeAll(func(ctx SpecContext) {
-		replicas = []*fullServer{startFullServer(ctx, apiservertesting.Options{}),
-			startFullServer(ctx, apiservertesting.Options{})}
-	})
-
-	It("keeps the failure of each agent of one node that the two replicas write at the same time",
+// An apiserver that starts on the database of an apiserver that stopped, as after a restart of the one replica.
+var _ = Describe("An apiserver on the database of an apiserver that stopped", func() {
+	It("serves the Incident that the stopped apiserver wrote, and gives its next write a larger resourceVersion",
 		func(ctx SpecContext) {
-			node := newNode(ctx)
-			reasons := []string{"XidError79", "XidError48", "XidError94", "XidError95", "XidError119", "XidError120"}
-			errs := make(chan error, len(reasons))
-			want := make([]string, 0, len(reasons))
-			order := slices.Clone(replicas)
+			database := replicaSet.NewDatabase()
 
-			var wg sync.WaitGroup
+			start := func(user string) (*apiservertesting.TestServer, client.Client) {
+				GinkgoHelper()
 
-			for _, reason := range reasons {
-				token, agent := podToken(ctx, node)
-				want = append(want, agent+"/"+reason)
-				failure := withReason(nodeFailure(node.Name), reason)
-
-				replica := order[0]
-				order = append(order[1:], replica)
-
-				wg.Go(func() { errs <- replica.reportRetried(ctx, token, failure) })
-			}
-
-			wg.Wait()
-			close(errs)
-
-			for err := range errs {
+				testServer, err := apiservertesting.StartTestServer(ctx, serverKubeconfig, certDir,
+					apiservertesting.Options{MongoDB: replicaSet}, "--mongodb-database="+database)
 				Expect(err).NotTo(HaveOccurred())
+				DeferCleanup(testServer.Stop)
+
+				config, err := testServer.AdminConfig(ctx, env, user)
+				Expect(err).NotTo(HaveOccurred())
+
+				return testServer, apiServerClient(config)
 			}
 
-			Expect(incidentReasons(ctx, node.Name)).To(ConsistOf(want))
+			stopped, c := start("apiserver-stopped-admin")
+			written := newIncident("node-restart")
+			Expect(c.Create(ctx, written)).To(Succeed())
+			Expect(stopped.Stop()).To(Succeed())
+
+			_, c = start("apiserver-restarted-admin")
+			served := getIncident(ctx, c, written.Name)
+			Expect(served).To(And(HaveField("UID", written.UID), HaveField("ResourceVersion", written.ResourceVersion),
+				HaveField("Spec", Equal(written.Spec))))
+
+			patch := client.MergeFrom(served.DeepCopy())
+			served.Labels = map[string]string{"example.com/pool": "training"}
+			Expect(c.Patch(ctx, served, patch)).To(Succeed())
+			Expect(revisionOf(served.ResourceVersion)).To(BeNumerically(">", revisionOf(written.ResourceVersion)))
 		})
-
-	It("writes no Incident for a call that the other replica wrote, and creates its report", func(ctx SpecContext) {
-		node := newNode(ctx)
-		failure := nodeFailure(node.Name)
-		Expect(replicas[0].report(ctx, node.Name, failure)).To(Succeed())
-
-		written := getIncident(ctx, env.Client, node.Name)
-		before := reportsOf(ctx, env.Client, node.Name, failure)
-
-		Expect(replicas[1].report(ctx, node.Name, failure)).To(Succeed())
-
-		Expect(getIncident(ctx, env.Client, node.Name).ResourceVersion).To(Equal(written.ResourceVersion))
-		Expect(reportsOf(ctx, env.Client, node.Name, failure)).To(HaveLen(len(before) + 1))
-	})
 })

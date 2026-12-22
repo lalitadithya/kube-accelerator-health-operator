@@ -70,7 +70,7 @@ func Load(path string) (Kinds, error) {
 	}
 
 	if err := kinds.Validate(); err != nil {
-		return nil, fmt.Errorf("the device kinds in %s are not correct: %w", path, err)
+		return nil, fmt.Errorf("failed to validate the device kinds in %s: %w", path, err)
 	}
 
 	return kinds, nil
@@ -81,7 +81,7 @@ func Load(path string) (Kinds, error) {
 func (t Kinds) Validate() error {
 	var errs []error
 
-	for _, name := range t.sortedNames() {
+	for _, name := range t.Names() {
 		if !kindName.MatchString(name) {
 			errs = append(errs, fmt.Errorf("the device kind %q must have lowercase letters only, as the component "+
 				"kind of an incident, such as gpu", name))
@@ -97,7 +97,7 @@ func (t Kinds) Validate() error {
 
 		for i, device := range kind.Devices {
 			if err := device.validate(); err != nil {
-				errs = append(errs, fmt.Errorf("device kind %s, devices[%d]: %w", name, i, err))
+				errs = append(errs, fmt.Errorf("failed to validate device kind %s, devices[%d]: %w", name, i, err))
 			}
 		}
 
@@ -118,7 +118,7 @@ func (t Kinds) validateUniqueDeviceNames() []error {
 	nameOwner := map[string]string{}
 	deviceClassOwner := map[string]string{}
 
-	for _, name := range t.sortedNames() {
+	for _, name := range t.Names() {
 		kind := t[name]
 		errs = append(errs, claimNames(nameOwner, name, kind.AnnotationKeys(), "device name")...)
 		errs = append(errs, claimNames(deviceClassOwner, name, kind.DeviceClasses(), "DeviceClass")...)
@@ -134,7 +134,7 @@ func (t Kinds) validateReplicaSeparators() []error {
 
 	separatorByName := map[string]string{}
 
-	for _, name := range t.sortedNames() {
+	for _, name := range t.Names() {
 		for _, device := range t[name].Devices {
 			for _, resourceName := range device.ResourceNames {
 				separator, ok := separatorByName[resourceName]
@@ -203,13 +203,8 @@ func claimNames(owner map[string]string, kind string, names []string, what strin
 }
 
 // Names returns the sorted names of the kinds.
-func (t Kinds) Names() []string {
-	return t.sortedNames()
-}
-
-// sortedNames returns the sorted names of the kinds.
 // NVSentinel: data-models/pkg/model/partial_remediation.go: PartialRemediationEntityTypes.sortedNames
-func (t Kinds) sortedNames() []string {
+func (t Kinds) Names() []string {
 	names := make([]string, 0, len(t))
 	for name := range t {
 		names = append(names, name)

@@ -7,7 +7,7 @@
 // data. A passIf expression reads status: the result of a test.
 //
 // The variables have the type any, so the type check accepts a dyn result. The evaluation rejects a result that is not
-// a boolean. An EvaluationError means that the same input gives the same error again.
+// a boolean.
 //
 // The incident service drops an incident that no rule can select. Thus it must know whether a rule can need more than
 // one incident of a failure. [IncidentRule.Reading] tells it from the form of the rule: an unknown form can need more.

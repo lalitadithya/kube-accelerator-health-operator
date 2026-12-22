@@ -6,20 +6,14 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
 )
 
 // RequestImpacts returns the keys of the impacts of a call that the validation accepted, in order and with no repeat.
-func (s *IncidentService) RequestImpacts(ctx context.Context, req any) ([]string, error) {
-	call, ok := req.(*incidentv1.Incidents)
-	if !ok {
-		return nil, nil
-	}
-
-	node, _, err := s.callerOf(ctx)
-	if err != nil {
-		return nil, err
-	}
+func (s *IncidentService) RequestImpacts(ctx context.Context, req any) []string {
+	call, _ := req.(*incidentv1.Incidents)
+	node := grpcauth.CallerFromContext(ctx).Node
 
 	var keys []string
 
@@ -35,7 +29,7 @@ func (s *IncidentService) RequestImpacts(ctx context.Context, req any) ([]string
 		}
 	}
 
-	return keys, nil
+	return keys
 }
 
 // impactKey returns the key of an impact of a node: the node, and the kind and the name or ID of the entity.
@@ -44,8 +38,10 @@ func (s *IncidentService) impactKey(node string, selector v1alpha1.EntitySelecto
 }
 
 // changedImpacts returns the keys of the impacts of the incidents of the call whose fault opened or ended.
-func (s *IncidentService) changedImpacts(before, after *v1alpha1.IncidentSpec, node, agent string,
+func (s *IncidentService) changedImpacts(before, after *v1alpha1.IncidentSpec, agent string,
 	incidents []*incidentv1.Incident) []string {
+	node := v1alpha1.NodeName(before)
+
 	var keys []string
 
 	for _, incident := range incidents {

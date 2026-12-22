@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
-	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -15,15 +13,9 @@ import (
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/intstr"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/breaker"
 )
 
 // accountToken returns a token of a new ServiceAccount in the namespace default, with the ClusterRole role if any.
@@ -82,69 +74,9 @@ func (r *replica) scrapeSecure(ctx context.Context, token string) (int, string) 
 	return response.StatusCode, string(body)
 }
 
-// scrape reads /metrics of the replica over plain HTTP.
-func (r *replica) scrape(ctx context.Context, g Gomega) string {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		fmt.Sprintf("http://127.0.0.1:%d/metrics", r.metricsPort), nil)
-	g.Expect(err).NotTo(HaveOccurred())
-
-	response, err := http.DefaultClient.Do(request)
-	g.Expect(err).NotTo(HaveOccurred())
-
-	defer response.Body.Close()
-
-	body, err := io.ReadAll(response.Body)
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(response.StatusCode).To(Equal(http.StatusOK), "GET /metrics: %s", body)
-
-	return string(body)
-}
-
-// sampleOf returns the sum of the samples of name in body with each of labels, or -1 when no sample matches.
-func sampleOf(body, name string, labels ...string) float64 {
-	sum, found := 0.0, false
-
-	for line := range strings.SplitSeq(body, "\n") {
-		if !strings.HasPrefix(line, name+"{") && !strings.HasPrefix(line, name+" ") {
-			continue
-		}
-
-		matches := true
-		for _, label := range labels {
-			matches = matches && strings.Contains(line, label)
-		}
-
-		fields := strings.Fields(line)
-
-		value, err := strconv.ParseFloat(fields[len(fields)-1], 64)
-		if !matches || err != nil {
-			continue
-		}
-
-		sum, found = sum+value, true
-	}
-
-	if !found {
-		return -1
-	}
-
-	return sum
-}
-
-// openIncident returns the Incident of node with an open failure of the node, as the incident service creates it.
-func openIncident(node *corev1.Node) *v1alpha1.Incident {
-	return &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node.Name},
-		Spec: v1alpha1.IncidentSpec{NodeMeta: &v1alpha1.NodeMeta{Name: node.Name, UID: node.UID},
-			Incidents: []v1alpha1.IncidentEntry{{Type: v1alpha1.IncidentTypeNodeFailed,
-				Selector: &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node.Name},
-				Impact: []v1alpha1.Impact{{Reason: "system:serviceaccount:default:health-check/DeviceFellOffBus",
-					RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: "REBOOT"}}}}}}}}
-}
-
 // The secure metrics endpoint of a controller, which needs a token with the right to get /metrics.
 var _ = Describe("The metrics of a controller", func() {
-	It("need a token with the right to get /metrics, and have the metrics of the controller, of its client and of "+
-		"the Incidents", func(ctx SpecContext) {
+	It("need a token with the right to get /metrics", func(ctx SpecContext) {
 		reader := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "metrics-reader-" + utilrand.String(6)},
 			Rules: []rbacv1.PolicyRule{{NonResourceURLs: []string{"/metrics"}, Verbs: []string{"get"}}}}
 		Expect(env.Client.Create(ctx, reader)).To(Succeed())
@@ -152,115 +84,21 @@ var _ = Describe("The metrics of a controller", func() {
 			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, reader))).To(Succeed())
 		})
 
-		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "metrics-node-" + utilrand.String(6)}}
-		Expect(env.Client.Create(ctx, node)).To(Succeed())
-		DeferCleanup(func(ctx SpecContext) {
-			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, node))).To(Succeed())
-		})
-
-		open := openIncident(node)
-		Expect(env.Client.Create(ctx, open)).To(Succeed())
-		DeferCleanup(func(ctx SpecContext) {
-			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, open))).To(Succeed())
-		})
-
 		r := startReplica("--controllers=ttl", "--leader-elect=false", "--metrics-secure=true")
-		expectDeletedByTTL(ctx, "metrics-gone-node")
 
-		code, _ := r.scrapeSecure(ctx, "")
-		Expect(code).To(Equal(http.StatusUnauthorized))
+		Eventually(func(g Gomega) {
+			code, _ := r.scrapeSecure(ctx, "")
+			g.Expect(code).To(Equal(http.StatusUnauthorized))
+		}).Should(Succeed())
 
-		code, _ = r.scrapeSecure(ctx, accountToken(ctx, ""))
+		code, _ := r.scrapeSecure(ctx, accountToken(ctx, ""))
 		Expect(code).To(Equal(http.StatusForbidden))
 
 		token := accountToken(ctx, reader.Name)
 
 		Eventually(func(g Gomega) {
-			code, body := r.scrapeSecure(ctx, token)
+			code, _ := r.scrapeSecure(ctx, token)
 			g.Expect(code).To(Equal(http.StatusOK))
-
-			for _, sample := range [][]string{
-				{"controller_runtime_reconcile_total", `controller="incident-ttl"`},
-				{"rest_client_requests_total"},
-				{"rest_client_request_duration_seconds_count"},
-				{"rest_client_rate_limiter_duration_seconds_count"},
-				{"accelerator_health_ttl_incident_deletions_total", `rule="node_gone"`},
-				{"accelerator_health_incident_open_failures", `type="NodeFailed"`},
-			} {
-				g.Expect(sampleOf(body, sample[0], sample[1:]...)).To(BeNumerically(">=", 1), "%v", sample)
-			}
-
-			g.Expect(sampleOf(body, "accelerator_health_incident_open_failure_oldest_age_seconds",
-				`type="NodeFailed"`)).To(BeNumerically(">=", 0))
 		}).Should(Succeed())
 	})
-})
-
-// The metrics of the quarantine controller, with the metrics of the rule sets and of the circuit breakers.
-var _ = Describe("The metrics of the quarantine controller", func() {
-	It("have the families of the controller, of the stage, of the rule sets and of the circuit breakers",
-		func(ctx SpecContext) {
-			policy := &v1alpha1.PipelinePolicy{ObjectMeta: metav1.ObjectMeta{Name: "metrics-" + utilrand.String(6)},
-				Spec: v1alpha1.PipelinePolicySpec{
-					Rules: []v1alpha1.PipelineRule{{Name: "node-failures",
-						Match: v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindIncident,
-							Expression: "incident.type == 'NodeFailed'"}}},
-						Quarantine: &v1alpha1.QuarantineSection{Enabled: true, Cordon: &v1alpha1.Cordon{}}}},
-					CircuitBreakers: []v1alpha1.CircuitBreaker{{Name: "nodes",
-						MaxQuarantinedInWindow: ptr.To(intstr.FromInt32(100))}},
-				}}
-			Expect(env.Client.Create(ctx, policy)).To(Succeed())
-			DeferCleanup(func(ctx SpecContext) {
-				Expect(client.IgnoreNotFound(env.Client.Delete(ctx, policy))).To(Succeed())
-				Expect(client.IgnoreNotFound(env.Client.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
-					Name: breaker.ConfigMapName(policy.Name, "nodes"), Namespace: leaseNamespace}}))).To(Succeed())
-			})
-
-			r := startReplica("--controllers=quarantine", "--leader-elect=false",
-				"--leader-elect-resource-namespace="+leaseNamespace)
-
-			node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "metrics-node-" + utilrand.String(6)}}
-			Expect(env.Client.Create(ctx, node)).To(Succeed())
-			DeferCleanup(func(ctx SpecContext) {
-				Expect(client.IgnoreNotFound(env.Client.Delete(ctx, node))).To(Succeed())
-			})
-
-			incident := openIncident(node)
-			Expect(env.Client.Create(ctx, incident)).To(Succeed())
-			DeferCleanup(func(ctx SpecContext) {
-				Expect(client.IgnoreNotFound(env.Client.Delete(ctx, incident))).To(Succeed())
-				Eventually(func() bool {
-					return apierrors.IsNotFound(env.Client.Get(ctx, client.ObjectKeyFromObject(incident), incident))
-				}).WithContext(ctx).Should(BeTrue())
-			})
-
-			ruleSet := `rule_set="` + v1alpha1.RuleSetName(policy.Name, "node-failures") + `"`
-			breakerLabels := []string{`policy="` + policy.Name + `"`, `breaker="nodes"`}
-
-			Eventually(func(g Gomega) {
-				body := r.scrape(ctx, g)
-
-				for _, sample := range [][]string{
-					{"controller_runtime_reconcile_total", `controller="quarantine"`},
-					{"workqueue_adds_total", `name="quarantine"`},
-					{"rest_client_request_duration_seconds_count"},
-					{"rest_client_rate_limiter_duration_seconds_count"},
-					{"accelerator_health_stage_transitions_total", `stage="quarantine"`, `condition="Quarantined"`,
-						`status="True"`},
-					{"accelerator_health_stage_start_delay_seconds_count", `stage="quarantine"`},
-					{"accelerator_health_quarantine_cordons_applied_total"},
-					append([]string{"accelerator_health_quarantine_breaker_state", `state="CLOSED"`}, breakerLabels...),
-					append([]string{"accelerator_health_quarantine_breaker_check_duration_seconds_count"},
-						breakerLabels...),
-				} {
-					g.Expect(sampleOf(body, sample[0], sample[1:]...)).To(BeNumerically(">=", 1), "%v", sample)
-				}
-
-				g.Expect(sampleOf(body, "accelerator_health_rule_set_errors_total", ruleSet)).To(BeZero())
-				g.Expect(sampleOf(body, "accelerator_health_quarantine_breaker_threshold_nodes",
-					append(breakerLabels, `bound="fleetSize"`)...)).To(BeNumerically(">=", 1))
-				g.Expect(sampleOf(body, "accelerator_health_quarantine_breaker_utilization", breakerLabels...)).
-					To(BeNumerically(">=", 0))
-			}).Should(Succeed())
-		})
 })

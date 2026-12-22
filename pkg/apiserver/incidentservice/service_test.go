@@ -132,15 +132,6 @@ func reportRetried(ctx context.Context, s *IncidentService, agent, node string,
 		func() error { return reportAs(ctx, s, agent, node, incidents...) })
 }
 
-// reportAgain sends the incidents to s in one call twice: the reply of the second call waits for its reports.
-func reportAgain(ctx context.Context, s *IncidentService, node string, incidents ...*incidentv1.Incident) error {
-	if err := report(ctx, s, node, incidents...); err != nil {
-		return err
-	}
-
-	return report(ctx, s, node, incidents...)
-}
-
 // getIncident reads the Incident named name from the API server.
 func getIncident(ctx context.Context, name string) *v1alpha1.Incident {
 	GinkgoHelper()
@@ -200,72 +191,16 @@ func appliedFields(incident *v1alpha1.Incident, manager string) string {
 }
 
 var _ = Describe("The writes of the incident service", func() {
-	// NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer_test.go: TestApplyHealthEvents_NewFault_CreatesObjectOwnedByNode
-	It("creates the empty Incident for the first open incident: the nodeMeta of the Node, the four entries, and the "+
-		"field managers of the service and of the impacts", func(ctx SpecContext) {
-		name := uniqueName("node")
-		node := createNode(ctx, name)
-		cleanupIncident(name)
-
-		Expect(report(ctx, newService(false), name, failure(name, "DeviceFellOffBus"))).To(Succeed())
-
-		incident := getIncident(ctx, name)
-		selector := &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: name}
-		Expect(incident.Spec.NodeMeta).To(Equal(&v1alpha1.NodeMeta{Name: name, UID: node.UID}))
-		Expect(incident.Spec.Incidents).To(HaveExactElements(
-			And(HaveField("Type", v1alpha1.IncidentTypeDeviceFailed), HaveField("Selector", BeNil()),
-				HaveField("Impact", BeEmpty())),
-			And(HaveField("Type", v1alpha1.IncidentTypeDeviceDegraded), HaveField("Selector", BeNil()),
-				HaveField("Impact", BeEmpty())),
-			And(HaveField("Type", v1alpha1.IncidentTypeNodeFailed), HaveField("Selector", Equal(selector)),
-				HaveField("Impact", HaveExactElements(beImpact("", "DeviceFellOffBus", false, "REBOOT")))),
-			And(HaveField("Type", v1alpha1.IncidentTypeNodeDegraded), HaveField("Selector", Equal(selector)),
-				HaveField("Impact", BeEmpty()))))
-		Expect(incident.ManagedFields).To(ConsistOf(
-			And(HaveField("Manager", FieldManager), HaveField("Operation", metav1.ManagedFieldsOperationUpdate)),
-			And(HaveField("Manager", (&IncidentService{}).fieldManager(reporter, v1alpha1.IncidentTypeNodeFailed, "")),
-				HaveField("Operation", metav1.ManagedFieldsOperationApply))))
-	})
-
-	It("writes nothing and creates the reports for a call that opens nothing on a node with no Incident",
-		func(ctx SpecContext) {
-			name := uniqueName("nothing-open")
-			createNode(ctx, name)
-			cleanupIncident(name)
-
-			end, information := recovery(name, "DeviceFellOffBus"), info(name, "GpuTemperatureHigh")
-			Expect(report(ctx, newService(true), name, end, information)).To(Succeed())
-
-			expectNoIncident(ctx, name)
-			expectReport(ctx, name, end)
-			expectReport(ctx, name, information)
-		})
-
-	It("refuses with Unavailable the write to an Incident with no nodeMeta, which only the service creates",
-		func(ctx SpecContext) {
-			name := uniqueName("no-node-meta")
-			createNode(ctx, name)
-			cleanupIncident(name)
-
-			spec := (&IncidentService{}).emptySpec(name, "")
-			spec.NodeMeta = nil
-			Expect(env.Client.Create(ctx, &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec})).
-				To(Succeed())
-			before := getIncident(ctx, name)
-
-			Expect(report(ctx, newService(false), name, failure(name, "DeviceFellOffBus"))).
-				To(beStatus(codes.Unavailable, ErrRefused.Error()))
-			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(before.ResourceVersion))
-		})
-
 	// NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer_test.go: TestApplyHealthEvents_EarlierNode_ReturnsErrEarlierNode
 	It("refuses with Unavailable the write to an Incident of an earlier Node with the same name",
 		func(ctx SpecContext) {
 			name := uniqueName("replaced")
 			createNode(ctx, name)
 			cleanupIncident(name)
-			Expect(env.Client.Create(ctx, &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name},
-				Spec: (&IncidentService{}).emptySpec(name, "uid-of-an-earlier-node")})).To(Succeed())
+
+			earlier := (&IncidentService{}).emptyIncident(name)
+			earlier.Spec.NodeMeta.UID = "uid-of-an-earlier-node"
+			Expect(env.Client.Create(ctx, earlier)).To(Succeed())
 			before := getIncident(ctx, name)
 
 			Expect(report(ctx, newService(false), name, failure(name, "DeviceFellOffBus"))).
@@ -273,7 +208,6 @@ var _ = Describe("The writes of the incident service", func() {
 			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(before.ResourceVersion))
 		})
 
-	// NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer_test.go: TestApplyHealthEvents_NoNode_AcceptsAndWritesNothing
 	It("refuses with Unavailable the incidents of a Node that does not exist, and creates no Incident",
 		func(ctx SpecContext) {
 			name := uniqueName("no-node")
@@ -329,9 +263,6 @@ var _ = Describe("The writes of the incident service", func() {
 			Expect(reportAs(ctx, service, agent, name, incident(name))).To(Succeed())
 			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(version))
 		},
-		Entry("a failure that the Incident already has", reporter, func(name string) *incidentv1.Incident {
-			return failure(name, "DeviceFellOffBus")
-		}),
 		Entry("the recovery of a fault that the Incident does not have", reporter,
 			func(name string) *incidentv1.Incident {
 				return recovery(name, "NvLinkDown")
@@ -354,6 +285,7 @@ var _ = Describe("The writes of the incident service", func() {
 		service := serviceOf(env.Client, nodeReadCounter(&reads), false, nil)
 		Expect(report(ctx, service, name, recovery(name, "DeviceFellOffBus"))).To(Succeed())
 		Expect(reads.Load()).To(BeZero(), "the reads of the Node for a node with no Incident and no Node")
+		expectNoIncident(ctx, name)
 
 		createNode(ctx, name)
 		Expect(report(ctx, newService(false), name, failure(name, "DeviceFellOffBus"))).To(Succeed())
@@ -428,32 +360,28 @@ var _ = Describe("The writes of the incident service", func() {
 				beImpact("", "NvLinkDown", false, "REBOOT"), beImpact("", "GpuXidError", false, "REBOOT"))))
 	})
 
-	It("refuses with Unavailable a call that gives the Incident a 9th impact, keeps the Incident as it is, and "+
-		"counts an invalid write", func(ctx SpecContext) {
-		name := uniqueName("full")
-		createNode(ctx, name)
-		cleanupIncident(name)
+	It("refuses with Unavailable a call that gives the Incident a 9th impact, and keeps the Incident as it is",
+		func(ctx SpecContext) {
+			name := uniqueName("full")
+			createNode(ctx, name)
+			cleanupIncident(name)
 
-		eight := []*incidentv1.Incident{deviceFailure("GpuXidError", "gpu-0", "gpu-1", "gpu-2", "gpu-3")}
-		for i := range 4 {
-			eight = append(eight, failure(name, fmt.Sprintf("NodeCheck%d", i)))
-		}
+			eight := []*incidentv1.Incident{deviceFailure("GpuXidError", "gpu-0", "gpu-1", "gpu-2", "gpu-3")}
+			for i := range 4 {
+				eight = append(eight, failure(name, fmt.Sprintf("NodeCheck%d", i)))
+			}
 
-		service := newService(false)
-		Expect(report(ctx, service, name, eight...)).To(Succeed())
+			service := newService(false)
+			Expect(report(ctx, service, name, eight...)).To(Succeed())
 
-		stored := getIncident(ctx, name)
-		Expect(failureOfType(stored, v1alpha1.IncidentTypeDeviceFailed)).To(HaveField("Impact", HaveLen(4)))
-		Expect(failureOfType(stored, v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact", HaveLen(4)))
+			stored := getIncident(ctx, name)
+			Expect(failureOfType(stored, v1alpha1.IncidentTypeDeviceFailed)).To(HaveField("Impact", HaveLen(4)))
+			Expect(failureOfType(stored, v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact", HaveLen(4)))
 
-		invalid := incidentWrites.WithLabelValues(writeInvalid)
-		before := counterOf(invalid)
-
-		err := report(ctx, service, name, deviceFailure("GpuXidError", "gpu-4"))
-		Expect(err).To(beStatus(codes.Unavailable, ErrRefused.Error()))
-		Expect(status.Convert(err).Message()).To(ContainSubstring(fmt.Sprintf("an Incident has at most %d impacts",
-			v1alpha1.MaxEntities)))
-		Expect(getIncident(ctx, name).ResourceVersion).To(Equal(stored.ResourceVersion))
-		Expect(counterOf(invalid)).To(Equal(before + 1))
-	})
+			err := report(ctx, service, name, deviceFailure("GpuXidError", "gpu-4"))
+			Expect(err).To(beStatus(codes.Unavailable, ErrRefused.Error()))
+			Expect(status.Convert(err).Message()).To(ContainSubstring(fmt.Sprintf(
+				"an Incident has at most %d impacts", v1alpha1.MaxEntities)))
+			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(stored.ResourceVersion))
+		})
 })

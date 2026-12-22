@@ -78,12 +78,12 @@ func (s CompletedOptions) validateAuth() []error {
 	}
 
 	if _, err := grpcauth.PrivilegedUsernames(s.PrivilegedServiceAccounts); err != nil {
-		errs = append(errs, fmt.Errorf("--grpc-privileged-service-accounts: %w", err))
+		errs = append(errs, fmt.Errorf("failed to parse --grpc-privileged-service-accounts: %w", err))
 	}
 
 	if s.IncidentControllerServiceAccount != "" {
 		if _, err := grpcauth.ServiceAccountUsername(s.IncidentControllerServiceAccount); err != nil {
-			errs = append(errs, fmt.Errorf("--incident-controller-service-account: %w", err))
+			errs = append(errs, fmt.Errorf("failed to parse --incident-controller-service-account: %w", err))
 		}
 	}
 

@@ -1,16 +1,18 @@
 package cache
 
 import (
+	"fmt"
+
 	resourcev1 "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// resourceClaimTransform keeps of a ResourceClaim the fields that any controller reads, and passes other objects.
+// resourceClaimTransform keeps of a ResourceClaim the fields that any controller reads.
 // NVSentinel: node-drainer/pkg/informers/informers.go: resourceClaimTransform
 func resourceClaimTransform(obj any) (any, error) {
 	claim, ok := obj.(*resourcev1.ResourceClaim)
 	if !ok {
-		return obj, nil
+		return nil, fmt.Errorf("expected a ResourceClaim, got %T", obj)
 	}
 
 	// needed by drainer: the identity, the DeviceClasses of the requests, and the request and driver of each result

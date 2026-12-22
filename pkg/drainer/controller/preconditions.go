@@ -10,8 +10,8 @@ import (
 )
 
 // checkPreconditions reports whether the pass goes on: no delete, no pause, Quarantined Succeeded at the generation.
-// NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.startPass
-// NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.endOldSession
+// NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.drainNode
+// NVSentinel: store-client/pkg/datastore/nodestore.go: QuarantineStatus.ActiveFor
 func checkPreconditions(ctx context.Context, incident *v1alpha1.Incident) bool {
 	node := v1alpha1.NodeName(&incident.Spec)
 

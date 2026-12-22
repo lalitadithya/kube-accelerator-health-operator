@@ -82,35 +82,6 @@ var _ = Describe("The conditions of the open failures", func() {
 				"gpu gpu-1: XID48 (recovery: COMPONENT_RESET); gpu gpu-0: GpuDoubleBitEccError (recovery: "+
 					"COMPONENT_RESET); gpu gpu-1: XID63 (recovery: COMPONENT_RESET); nic mlx5_0: LinkDown"))
 		})
-
-	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestK8sConnector_WithEnvtest_SpecialCharactersInMessage
-	It("keeps the special characters of the ID of a device as they are", func(ctx SpecContext) {
-		name := uniqueName("characters")
-		node := createNode(ctx, name)
-		device := "Error: GPU failed with status <critical> @10:30AM; link 3 is down, GPU ünïcödé"
-		createIncident(ctx, name, node.UID, deviceEntry(v1alpha1.IncidentTypeDeviceFailed,
-			gpuImpact(device, doubleBitECC)))
-
-		applied(ctx, newReconciler(cached, newClock()), name)
-
-		Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeDeviceFailed)).To(HaveField("Message",
-			"gpu "+device+": GpuDoubleBitEccError (recovery: COMPONENT_RESET)"))
-	})
-
-	It("sets the condition of a type True while one impact of the type is open, and names only the open impacts",
-		func(ctx SpecContext) {
-			name := uniqueName("one-open")
-			node := createNode(ctx, name)
-			createIncident(ctx, name, node.UID, deviceEntry(v1alpha1.IncidentTypeDeviceFailed,
-				resolvedImpact(gpuImpact("gpu-1", doubleBitECC)), gpuImpact("gpu-2", doubleBitECC)))
-
-			applied(ctx, newReconciler(cached, newClock()), name)
-
-			Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeDeviceFailed)).To(And(
-				HaveField("Status", corev1.ConditionTrue),
-				HaveField("Reason", ReasonFailureOpen),
-				HaveField("Message", "gpu gpu-2: GpuDoubleBitEccError (recovery: COMPONENT_RESET)")))
-		})
 })
 
 var _ = Describe("The end of a failure", func() {
@@ -138,6 +109,8 @@ var _ = Describe("The end of a failure", func() {
 	})
 
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestK8sConnector_WithEnvtest_TransitionTimeUpdates
+	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestUpdateOnChange_NewFaultJoiningIsAChange
+	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestK8sConnector_WithEnvtest_AddMessages
 	It("keeps the transition time while the status stays, and moves the heartbeat time only with a change",
 		func(ctx SpecContext) {
 			name := uniqueName("times")

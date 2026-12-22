@@ -219,7 +219,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_CircuitBr
 				Properties: map[string]spec.Schema{
 					"name": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Name identifies the breaker in the status, the events and the metrics.",
+							Description: "Name identifies the breaker in the name of its ConfigMap, in the logs and in the metric labels.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -2058,7 +2058,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PodPolicy
 					},
 					"timeout": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Timeout is the time from the start of the drain until DeleteAfterTimeout deletes the pods that are left.",
+							Description: "Timeout is the time from the creation of the Incident until DeleteAfterTimeout deletes the pods that are left.",
 							Ref:         ref(v1.Duration{}.OpenAPIModelName()),
 						},
 					},

@@ -11,6 +11,7 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
@@ -57,7 +58,7 @@ func (r *Reconciler) targetsOf(ctx context.Context, incident *v1alpha1.Incident,
 			case errors.Is(err, kubeclient.ErrOtherOwner):
 				t.problem = "Cannot remediate " + t.entity.Kind + " " + t.entity.Match + ": " + err.Error()
 			case err != nil:
-				return nil, err
+				return nil, fmt.Errorf("failed to find the request of %s %s: %w", t.entity.Kind, t.entity.Match, err)
 			}
 
 			t.request = request
@@ -72,11 +73,11 @@ func (r *Reconciler) targetsOf(ctx context.Context, incident *v1alpha1.Incident,
 }
 
 // newTarget returns the target of planned on node: the first step of its ladder, its request name, or its problem.
-// NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.qualifyingFault
+// NVSentinel: fault-remediation/pkg/common/equivalence_groups.go: GetGroupConfigForEvent
 func newTarget(node string, planned *v1alpha1.RemediationTarget) target {
 	t := target{planned: []v1alpha1.EntitySelector{planned.Entity}}
 
-	if len(planned.Ladder) == 0 || planned.Ladder[0].Action == "" {
+	if len(planned.Ladder) == 0 {
 		t.problem = fmt.Sprintf("%s %s has no first recovery action", planned.Entity.Kind, planned.Entity.Match)
 
 		return t
@@ -87,7 +88,7 @@ func newTarget(node string, planned *v1alpha1.RemediationTarget) target {
 		return t
 	}
 
-	t.name = RequestName(node, t.entity, t.action)
+	t.name = remediationrequests.RequestName(node, t.entity, t.action)
 	if errs := validation.IsDNS1123Subdomain(t.name); len(errs) > 0 {
 		t.problem = fmt.Sprintf("The action %s of %s %s gives no valid request name: %s", t.action, t.entity.Kind,
 			t.entity.Match, strings.Join(errs, ", "))
@@ -97,6 +98,7 @@ func newTarget(node string, planned *v1alpha1.RemediationTarget) target {
 }
 
 // actedEntity returns the entity that step acts on for the planned entity of node, or why the step cannot run.
+// NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: targetOf
 func actedEntity(node string, planned v1alpha1.EntitySelector,
 	step v1alpha1.RecoveryStep) (v1alpha1.EntitySelector, string) {
 	onNode := v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node}
@@ -109,7 +111,7 @@ func actedEntity(node string, planned v1alpha1.EntitySelector,
 			planned.Match, node)
 	case step.Scope == v1alpha1.ScopeDevice:
 		return planned, ""
-	case step.Scope == v1alpha1.ScopeNode || step.Scope == "":
+	case step.Scope == v1alpha1.ScopeNode:
 		return onNode, ""
 	default:
 		return v1alpha1.EntitySelector{}, fmt.Sprintf("The first recovery step of %s %s has the scope %s: only the "+

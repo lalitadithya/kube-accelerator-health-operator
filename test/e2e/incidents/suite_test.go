@@ -38,5 +38,5 @@ func allIncidentsPolicy() *v1alpha1.PipelinePolicy {
 var _ = BeforeSuite(func(ctx SpecContext) {
 	f = framework.Setup(ctx)
 
-	f.UsePolicies(ctx, nil, allIncidentsPolicy())
+	f.UsePolicies(ctx, allIncidentsPolicy())
 })

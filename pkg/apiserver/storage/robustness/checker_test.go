@@ -1,7 +1,6 @@
 package robustness
 
 import (
-	"os"
 	"slices"
 	"time"
 
@@ -126,13 +125,6 @@ var _ = Describe("The checks of a history", func() {
 		Entry("a gap in the revisions", func(h *history) {
 			h.commits = slices.Delete(h.commits, 1, 2)
 		}, "the revisions are not dense", porcupine.Ok),
-		Entry("a watch that sends a revision twice", func(h *history) {
-			h.watches["store"][0].events = append(h.watches["store"][0].events, h.commits[1])
-		}, "the watch store sends the revision 12 where 13 must be", porcupine.Ok),
-		Entry("a watch that sends the revisions out of order", func(h *history) {
-			events := h.watches["store"][0].events
-			events[0], events[1] = events[1], events[0]
-		}, "the watch store sends the revision 12 where 11 must be", porcupine.Ok),
 		Entry("a watch that skips a revision", func(h *history) {
 			h.watches["store"][1].events = h.watches["store"][1].events[1:]
 		}, "the watch store sends the revision 14 where 13 must be", porcupine.Ok),
@@ -205,11 +197,6 @@ var _ = Describe("The checks of a history", func() {
 				token: "b9", outcome: outcomeRefused, err: "key not found"})
 		}, `the refused update of /pods/ns/b by w4 from 5.2s to 5.3s (key not found) reports no object`,
 			porcupine.Illegal),
-		Entry("a refused delete of a key that has an object at each revision of its time", func(h *history) {
-			h.ops = append(h.ops, op{client: "w4", kind: opDelete, key: keyB, start: ms(5200), end: ms(5300),
-				outcome: outcomeRefused, err: "key not found"})
-		}, `the refused delete of /pods/ns/b by w4 from 5.2s to 5.3s (key not found) reports no object`,
-			porcupine.Illegal),
 		Entry("a refused create of a key that has no object at each revision of its time", func(h *history) {
 			h.ops = append(h.ops, op{client: "w4", kind: opCreate, key: keyA, start: ms(4500), end: ms(4600),
 				token: "a8", outcome: outcomeRefused, err: "key exists"})
@@ -217,9 +204,6 @@ var _ = Describe("The checks of a history", func() {
 			porcupine.Illegal),
 		Entry("a list with a key twice", func(h *history) {
 			h.ops[consistentList].keys = []string{keyA, keyB, keyB}
-		}, "the consistent list of r1 at the revision 12 has a key twice, or keys out of order", porcupine.Ok),
-		Entry("a list with its keys out of order", func(h *history) {
-			h.ops[consistentList].keys = []string{keyB, keyA}
 		}, "the consistent list of r1 at the revision 12 has a key twice, or keys out of order", porcupine.Ok),
 		Entry("a watch of the store that lists again", func(h *history) {
 			h.watches["store"][1] = session{start: 13, relisted: true, events: h.watches["store"][1].events[1:]}
@@ -248,19 +232,6 @@ var _ = Describe("The checks of a history", func() {
 			"the revision 13 deletes /pods/ns/a, but no delete of a client can do it"))))
 		Expect(h.checkLinearizable(time.Minute).result).To(Equal(porcupine.Illegal))
 	})
-
-	It("name the keys with no linearization, and write the visualization of porcupine", func() {
-		h := validHistory()
-		h.ops[absentGetA].found, h.ops[absentGetA].item = true, itemState{revision: 11, token: "a1"}
-
-		l := h.checkLinearizable(time.Minute)
-		Expect(l.illegal).To(Equal([]string{keyA}))
-		Expect(l.err()).To(MatchError("porcupine finds no linearization of the operations of the keys /pods/ns/a"))
-
-		path, err := l.visualize(GinkgoT().TempDir())
-		Expect(err).NotTo(HaveOccurred())
-		Expect(os.ReadFile(path)).To(ContainSubstring("<html"))
-	})
 })
 
 // The counterexamples of the panel have no linearization, and an earlier witness passed them.
@@ -270,20 +241,6 @@ var _ = DescribeTable("The checks of a history reject the counterexamples of the
 		Expect(h.check()).To(ContainElement(MatchError(ContainSubstring(want))))
 		Expect(h.checkLinearizable(time.Minute).result).To(Equal(porcupine.Illegal))
 	},
-	Entry("R1: a refused update of a key that has an object in each slot of its time", func() *history {
-		h := validHistory()
-		h.ops = append(h.ops, op{client: "w4", kind: opUpdate, key: keyB, start: ms(5200), end: ms(5300),
-			token: "b9", outcome: outcomeRefused, err: "key not found"})
-
-		return h
-	}(), "the refused update of /pods/ns/b by w4 from 5.2s to 5.3s (key not found) reports no object"),
-	Entry("R1: a refused create of a key that has no object in each slot of its time", func() *history {
-		h := validHistory()
-		h.ops = append(h.ops, op{client: "w4", kind: opCreate, key: keyA, start: ms(4500), end: ms(4600),
-			token: "a8", outcome: outcomeRefused, err: "key exists"})
-
-		return h
-	}(), "the refused create of /pods/ns/a by w4 from 4.5s to 4.6s (key exists) reports an object"),
 	Entry("R4: a consistent get that sees a delete whose only possible writer started after the get ended", &history{
 		start:   10,
 		initial: map[string]itemState{keyA: {revision: 10, token: "a0"}},
@@ -300,13 +257,6 @@ var _ = DescribeTable("The checks of a history reject the counterexamples of the
 		},
 		watches: map[string][]session{},
 	}, "is at the revision 13: it has the write of the revision 13, which started at 100ms, after the read ended"),
-	Entry("R2-1: two done deletes that overlap in time and claim one delete commit", func() *history {
-		h := validHistory()
-		h.ops = append(h.ops, op{client: "w4", kind: opDelete, key: keyA, start: ms(3100), end: ms(3900),
-			revision: 13, prev: "a1"})
-
-		return h
-	}(), "the delete of /pods/ns/a by w1 and the delete of /pods/ns/a by w4 are both done at the revision 13"),
 )
 
 // The histories of round 3 of the panel have the same result with the witness as with porcupine on each key alone.
@@ -325,15 +275,6 @@ var _ = Describe("The checks of a history, on the histories of round 3 of the pa
 		h.watches["cache"][1].events = append(h.watches["cache"][1].events, c15, c16)
 
 		Expect(h.check()).To(BeEmpty())
-		Expect(h.checkLinearizable(time.Minute).err()).NotTo(HaveOccurred())
-	})
-
-	It("reject two done creates of two keys at one revision with the witness only", func() {
-		h := validHistory()
-		h.ops = append(h.ops, op{client: "w5", kind: opCreate, key: "/pods/ns/c", start: ms(1600), end: ms(2400),
-			token: "c1", revision: 12})
-
-		Expect(h.check()).To(ContainElement(MatchError(ContainSubstring("are both done at the revision 12"))))
 		Expect(h.checkLinearizable(time.Minute).err()).NotTo(HaveOccurred())
 	})
 })

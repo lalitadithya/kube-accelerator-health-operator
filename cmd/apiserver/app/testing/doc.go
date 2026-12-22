@@ -1,5 +1,5 @@
-// Package `testing` starts the apiserver in process for the tests of the apiserver and of its clients, as
-// cmd/kube-apiserver/app/testing starts kube-apiserver.
+// Package `testing` starts the apiserver in process for the tests of the apiserver, as cmd/kube-apiserver/app/testing
+// starts kube-apiserver.
 //
 // A test server delegates its authentication and its authorization to the API server of envtest, with the rights that
 // the chart gives to the apiserver. envtest has no aggregator, so the clients send their requests to the test server

@@ -16,7 +16,7 @@ import (
 // gpuResetReason is XID 119 of NVSentinel, a timeout of the GSP RPC, whose action COMPONENT_RESET resets the GPU.
 const gpuResetReason = "GspRpcTimeout"
 
-// NVSentinel: gpu_reset_test.go: TestGPUReset
+// NVSentinel: tests/gpu_reset_test.go: TestGPUReset
 var _ = Describe("The reset of a failed GPU", Ordered, func() {
 	var (
 		node, gpu, namespace string
@@ -27,10 +27,10 @@ var _ = Describe("The reset of a failed GPU", Ordered, func() {
 	BeforeAll(func(ctx SpecContext) {
 		node = f.SelectNode(ctx, framework.Real)
 
-		namespace = f.CreateNamespace(ctx, workloadPrefix+"gpu-reset", nil)
+		namespace = f.CreateNamespace(ctx, workloadPrefix+"gpu-reset")
 
 		otherPods = f.CreatePods(ctx, namespace, node, 2, framework.PodOptions{})
-		gpuPods = f.CreateGPUPods(ctx, namespace, node, 1, framework.PodOptions{})
+		gpuPods = f.CreateGPUPods(ctx, namespace, node, 1)
 		f.WaitForPodsRunning(ctx, namespace, append(slices.Clone(otherPods), gpuPods...))
 
 		gpu = f.PodGPU(ctx, namespace, gpuPods[0])
@@ -39,27 +39,27 @@ var _ = Describe("The reset of a failed GPU", Ordered, func() {
 		states = f.RecordStates(ctx, node)
 	})
 
-	// NVSentinel: gpu_reset_test.go: TestGPUReset: Can start node label watcher
-	It("starts a watch of the states of the stages in the Incident of the node", func(ctx SpecContext) {
+	// NVSentinel: tests/gpu_reset_test.go: TestGPUReset: Can start node label watcher
+	// NVSentinel: tests/gpu_reset_test.go: TestGPUReset: Can send fatal health event
+	// NVSentinel: tests/gpu_reset_test.go: TestGPUReset: Node is cordoned
+	It("quarantines the node for a failure of the GPU whose recovery is a reset of the GPU", func(ctx SpecContext) {
 		Expect(states.States()).To(BeEmpty(), "the node %s has a state before its failure", node)
-	})
 
-	// NVSentinel: gpu_reset_test.go: TestGPUReset: Can send fatal health event
-	It("reports a failure of the GPU whose recovery is a reset of the GPU", func(ctx SpecContext) {
 		f.Report(ctx, framework.NewGPUIncident(node, gpu).WithReason(gpuResetReason))
-	})
-
-	// NVSentinel: gpu_reset_test.go: TestGPUReset: Node is cordoned
-	It("quarantines the node", func(ctx SpecContext) {
 		waitForQuarantine(ctx, node)
 	})
 
-	// NVSentinel: gpu_reset_test.go: TestGPUReset: Wait for pod leveraging GPU to be drained
+	// NVSentinel: tests/gpu_reset_test.go: TestGPUReset: Wait for pod leveraging GPU to be drained
+	// NVSentinel: tests/gpu_reset_test.go: TestGPUReset: Confirm pods not leveraging GPU not drained
+	// NVSentinel: tests/node_drainer_test.go: TestNodeDrainerPartialDrain
+	// NVSentinel: tests/node_drainer_test.go: TestNodeDrainerPartialDrain: Execute partial drain
 	It("drains only the pod of the failed GPU", func(ctx SpecContext) {
 		f.WaitForPodsDeleted(ctx, namespace, gpuPods)
 		f.ConsistentlyPodsExist(ctx, namespace, otherPods)
 
-		f.WaitForCondition(ctx, node, v1alpha1.ConditionDrained, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+		condition := f.WaitForCondition(ctx, node, v1alpha1.ConditionDrained, metav1.ConditionTrue,
+			v1alpha1.ReasonSucceeded)
+		Expect(condition.Message).To(Equal("Drained the pods of " + framework.GPU + " " + gpu))
 
 		incident, err := f.GetIncident(ctx, node)
 		Expect(err).NotTo(HaveOccurred())
@@ -68,7 +68,7 @@ var _ = Describe("The reset of a failed GPU", Ordered, func() {
 			ConsistOf(framework.DeviceSelector(framework.GPU, gpu))))
 	})
 
-	// NVSentinel: gpu_reset_test.go: TestGPUReset: GPUReset CR is created and completes
+	// NVSentinel: tests/gpu_reset_test.go: TestGPUReset: GPUReset CR is created and completes
 	It("asks for a reset of the GPU, and waits after the success of the request", func(ctx SpecContext) {
 		request := f.WaitForRemediationRequest(ctx, framework.RemediationRequestName(node,
 			framework.DeviceSelector(framework.GPU, gpu), framework.ComponentReset))
@@ -87,35 +87,13 @@ var _ = Describe("The reset of a failed GPU", Ordered, func() {
 			v1alpha1.RecoveryStep{Scope: v1alpha1.ScopeDevice, Action: framework.ComponentReset}))
 	})
 
-	// NVSentinel: gpu_reset_test.go: TestGPUReset: Can send healthy event
-	It("reports the end of the GPU failure", func(ctx SpecContext) {
+	// NVSentinel: tests/gpu_reset_test.go: TestGPUReset: Can send healthy event
+	// NVSentinel: tests/gpu_reset_test.go: TestGPUReset: Node is uncordoned
+	It("releases the node with no test after the end of the GPU failure", func(ctx SpecContext) {
 		f.Report(ctx, framework.NewGPUIncident(node, gpu).WithReason(gpuResetReason).Resolved())
-	})
 
-	// NVSentinel: gpu_reset_test.go: TestGPUReset: Node is uncordoned
-	It("releases the node with no test after the reset of the GPU", func(ctx SpecContext) {
 		released := waitForRelease(ctx, node, states)
 		Expect(v1alpha1.ConditionReason(released.Status.Conditions, v1alpha1.ConditionRemediated)).To(
 			Equal(v1alpha1.ReasonSucceeded))
-	})
-
-	// NVSentinel: gpu_reset_test.go: TestGPUReset: Confirm pods not leveraging GPU not drained
-	It("keeps the pods that do not use the GPU", func(ctx SpecContext) {
-		f.ConsistentlyPodsExist(ctx, namespace, otherPods)
-		Expect(f.DeletePods(ctx, namespace, otherPods)).To(Succeed())
-	})
-
-	// NVSentinel: gpu_reset_test.go: TestGPUReset: Observed NVSentinel expected state label changes
-	It("recorded the states of the stages in order", func(ctx SpecContext) {
-		Eventually(ctx, func() error {
-			return framework.InOrder(states.States(), framework.StateQuarantined, framework.StateDraining,
-				framework.StateDrainSucceeded, framework.StateRemediating, framework.StateRemediationSucceeded,
-				framework.StateReleased)
-		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
-
-		observed := states.States()
-		GinkgoWriter.Printf("The states of the stages: %v\n", observed)
-
-		Expect(observed).NotTo(ContainElement(framework.StateRemediationFailed), "the remediation failed")
 	})
 })

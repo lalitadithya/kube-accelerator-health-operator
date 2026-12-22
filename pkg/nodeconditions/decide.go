@@ -2,6 +2,7 @@ package nodeconditions
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -53,8 +54,12 @@ type decision struct {
 // NVSentinel: platform-connectors/pkg/connectors/kubernetes/process_node_events.go: buildConditionEventsMap
 func (r *Reconciler) decide(ctx context.Context, incident *v1alpha1.Incident) (decision, error) {
 	node, err := r.cachedNode(ctx, v1alpha1.NodeName(&incident.Spec))
-	if err != nil || node == nil {
-		return decision{}, err
+	if err != nil {
+		return decision{}, fmt.Errorf("failed to find the Node: %w", err)
+	}
+
+	if node == nil {
+		return decision{}, nil
 	}
 
 	current := ownConditions(node.Status.Conditions)

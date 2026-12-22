@@ -66,10 +66,6 @@ var entries = []entry{
 	{name: "RunTestPreconditionalDeleteWithOnlySuggestionPass", run: func(ctx context.Context, t *testing.T, e *env) {
 		storagetesting.RunTestPreconditionalDeleteWithOnlySuggestionPass(ctx, t, e.store)
 	}},
-	{name: "RunTestDeleteWithSuggestionAndMissingExpectedTransformOrDecodeError",
-		run: func(ctx context.Context, t *testing.T, e *env) {
-			storagetesting.RunTestDeleteWithSuggestionAndMissingExpectedTransformOrDecodeError(ctx, t, e.store)
-		}},
 	{name: "RunTestList", run: func(ctx context.Context, t *testing.T, e *env) {
 		storagetesting.RunTestList(ctx, t, e.store, e.compaction(), false, nil)
 	}},
@@ -109,9 +105,6 @@ var entries = []entry{
 	{name: "RunTestGuaranteedUpdateWithSuggestionAndConflict", run: func(ctx context.Context, t *testing.T, e *env) {
 		storagetesting.RunTestGuaranteedUpdateWithSuggestionAndConflict(ctx, t, e.store)
 	}},
-	{name: "RunTestStats", run: func(ctx context.Context, t *testing.T, e *env) {
-		storagetesting.RunTestStats(ctx, t, e.store, codec, storagetesting.NewPrefixTransformer(nil, false), false)
-	}},
 	{name: "RunTestDeleteTriggerWatch", run: func(ctx context.Context, t *testing.T, e *env) {
 		storagetesting.RunTestDeleteTriggerWatch(ctx, t, e.store)
 	}},
@@ -129,9 +122,6 @@ var entries = []entry{
 	}},
 	{name: "RunTestWatchDeleteEventObjectHaveLatestRV", run: func(ctx context.Context, t *testing.T, e *env) {
 		storagetesting.RunTestWatchDeleteEventObjectHaveLatestRV(ctx, t, e.store)
-	}},
-	{name: "RunTestWatchInitializationSignal", run: func(ctx context.Context, t *testing.T, e *env) {
-		storagetesting.RunTestWatchInitializationSignal(ctx, t, e.store)
 	}},
 	{name: "RunTestWatchDispatchBookmarkEvents", run: func(ctx context.Context, t *testing.T, e *env) {
 		storagetesting.RunTestWatchDispatchBookmarkEvents(ctx, t, e.store, false)

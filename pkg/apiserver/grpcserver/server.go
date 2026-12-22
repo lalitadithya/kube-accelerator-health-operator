@@ -23,8 +23,6 @@ type Server struct {
 	secureServing *SecureServingInfo
 	// background holds the tasks of SecureServing.
 	background []func(ctx context.Context) error
-	// stopTimeout is the longest wait for the requests in flight at the shutdown.
-	stopTimeout time.Duration
 
 	// serving is true from the start of Serve to the start of the shutdown.
 	serving atomic.Bool
@@ -77,7 +75,7 @@ func (s preparedServer) Run(ctx context.Context) error {
 		defer s.serving.Store(false)
 
 		if err := s.grpcServer.Serve(s.secureServing.Listener); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
-			return fmt.Errorf("gRPC server: %w", err)
+			return fmt.Errorf("failed to serve the gRPC API: %w", err)
 		}
 
 		return nil
@@ -94,7 +92,11 @@ func (s preparedServer) Run(ctx context.Context) error {
 		return nil
 	})
 
-	return g.Wait()
+	if err := g.Wait(); err != nil {
+		return fmt.Errorf("failed to run the gRPC server: %w", err)
+	}
+
+	return nil
 }
 
 // shutdown stops new connections, gives the requests in flight the stop timeout, and then closes all the connections.
@@ -109,8 +111,8 @@ func (s preparedServer) shutdown(ctx context.Context) {
 
 	select {
 	case <-done:
-	case <-time.After(s.stopTimeout):
-		klog.FromContext(ctx).Info("GracefulStop timed out, forcing Stop", "timeout", s.stopTimeout)
+	case <-time.After(stopTimeout):
+		klog.FromContext(ctx).Info("GracefulStop timed out, forcing Stop", "timeout", stopTimeout)
 		s.grpcServer.Stop()
 	}
 }

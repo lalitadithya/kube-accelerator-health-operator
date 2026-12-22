@@ -9,7 +9,6 @@ import (
 )
 
 // checkPreconditions reports whether the pass goes on: the Incident is not deleted, and its response is not paused.
-// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.startPass
 func checkPreconditions(ctx context.Context, incident *v1alpha1.Incident) bool {
 	switch {
 	case incident.DeletionTimestamp != nil:

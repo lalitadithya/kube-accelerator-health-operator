@@ -57,27 +57,31 @@ Incidents and the IncidentReports from MongoDB as an aggregated API server.`,
 			fs := cmd.Flags()
 
 			if err := s.GenericServerRunOptions.ComponentGlobalsRegistry.Set(); err != nil {
-				return err
+				return fmt.Errorf("failed to set the versions and the feature gates: %w", err)
 			}
 
 			logfields.Set("module", Module, "version", productversion.Get())
 
 			if err := logsapi.ValidateAndApply(s.Logs, utilfeature.DefaultFeatureGate); err != nil {
-				return err
+				return fmt.Errorf("failed to apply the log options: %w", err)
 			}
 
 			cliflag.PrintFlags(fs)
 
-			completedOptions, err := s.Complete(ctx)
+			completedOptions, err := s.Complete()
 			if err != nil {
-				return err
+				return fmt.Errorf("failed to complete the options: %w", err)
 			}
 
 			if errs := completedOptions.Validate(); len(errs) != 0 {
 				return utilerrors.NewAggregate(errs)
 			}
 
-			return Run(ctx, completedOptions)
+			if err := Run(ctx, completedOptions); err != nil {
+				return fmt.Errorf("failed to run the apiserver: %w", err)
+			}
+
+			return nil
 		},
 		Args: func(cmd *cobra.Command, args []string) error {
 			for _, arg := range args {
@@ -108,8 +112,8 @@ Incidents and the IncidentReports from MongoDB as an aggregated API server.`,
 
 // Run runs the apiserver until ctx ends or a part of it fails, and returns nil after a clean shutdown.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/cmd/server/start.go: WardleServerOptions.RunWardleServer
+// NVSentinel: fault-quarantine/main.go: main
 func Run(ctx context.Context, opts options.CompletedOptions) error {
-	// NVSentinel: fault-quarantine/main.go: run
 	build := version.Get()
 	klog.InfoS("Starting "+Module, append(logfields.Unlogged(), "commit", build.GitCommit, "date", build.BuildDate,
 		"goVersion", build.GoVersion)...)
@@ -121,29 +125,33 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 
 	config, err := NewConfig(ctx, opts)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to create the configuration: %w", err)
 	}
 
 	s, err := CreateServer(config.Complete())
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to create the server: %w", err)
 	}
 
 	prepared, err := s.PrepareRun()
 	if err != nil {
 		s.GenericAPIServer.Destroy()
 
-		return err
+		return fmt.Errorf("failed to prepare the server: %w", err)
 	}
 
-	return prepared.Run(ctx)
+	if err := prepared.Run(ctx); err != nil {
+		return fmt.Errorf("failed to serve the APIs: %w", err)
+	}
+
+	return nil
 }
 
 // CreateServer creates the generic API server, and then the gRPC server with the incident service.
 func CreateServer(config CompletedConfig) (*server.Server, error) {
 	s, err := config.APIServer.New()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to create the aggregated API server: %w", err)
 	}
 
 	s.GenericAPIServer.RegisterDestroyFunc(func() {
@@ -155,7 +163,7 @@ func CreateServer(config CompletedConfig) (*server.Server, error) {
 	if err := addIncidentService(config, s); err != nil {
 		s.GenericAPIServer.Destroy()
 
-		return nil, err
+		return nil, fmt.Errorf("failed to add the incident service: %w", err)
 	}
 
 	return s, nil
@@ -175,31 +183,25 @@ func addIncidentService(config CompletedConfig, s *server.Server) error {
 		}
 	}
 
-	validator, err := grpcauth.NewValidator(config.TokenReviews, config.Options.TokenAudience,
+	validator := grpcauth.NewValidator(config.TokenReviews, config.Options.TokenAudience,
 		grpcauth.WithCacheSize(config.Options.TokenCacheSize))
-	if err != nil {
-		return fmt.Errorf("failed to create the token validator of the gRPC API: %w", err)
-	}
 
 	privileged, err := grpcauth.PrivilegedUsernames(config.Options.PrivilegedServiceAccounts)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to parse the privileged service accounts: %w", err)
 	}
 
 	service, err := incidentservice.NewIncidentService(resources, config.Client, config.Options.HistoryEnabled,
 		config.Policies, incidentservice.WithTracerProvider(config.Tracer))
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to create the incident service: %w", err)
 	}
 
 	config.GRPC.UnaryInterceptors = append(config.GRPC.UnaryInterceptors,
 		grpcauth.NewUnaryServerInterceptor(validator, privileged))
 	config.GRPC.UnaryInterceptors = append(config.GRPC.UnaryInterceptors, interceptors(config.Options, service)...)
 
-	if s.GRPC, err = config.GRPC.New(); err != nil {
-		return err
-	}
-
+	s.GRPC = config.GRPC.New()
 	incidentv1.RegisterIncidentServiceV1Server(s.GRPC, service)
 
 	return nil
@@ -208,17 +210,14 @@ func addIncidentService(config CompletedConfig, s *server.Server) error {
 // interceptors returns the interceptors of the reports after the authentication: authorization, validation, limits.
 func interceptors(opts options.CompletedOptions,
 	service *incidentservice.IncidentService) []grpc.UnaryServerInterceptor {
-	report := incidentv1.IncidentServiceV1_Report_FullMethodName
-	chain := []grpc.UnaryServerInterceptor{grpcauth.NewAuthorizationInterceptor(report),
-		grpcvalidation.NewInterceptor(report)}
+	chain := []grpc.UnaryServerInterceptor{grpcauth.NewAuthorizationInterceptor(), grpcvalidation.NewInterceptor()}
 
 	if opts.PrimaryLimits.Enabled {
-		chain = append(chain, grpcratelimit.NewPrimaryInterceptor(report, opts.PrimaryLimits, nil))
+		chain = append(chain, grpcratelimit.NewPrimaryInterceptor(opts.PrimaryLimits, nil))
 	}
 
 	if opts.SecondaryLimits.Enabled {
-		chain = append(chain, grpcratelimit.NewSecondaryInterceptor(report, service.RequestImpacts,
-			opts.SecondaryLimits, nil))
+		chain = append(chain, grpcratelimit.NewSecondaryInterceptor(service.RequestImpacts, opts.SecondaryLimits, nil))
 	}
 
 	klog.InfoS("The rate limits of the incident gRPC API", "primary", opts.PrimaryLimits.Enabled,

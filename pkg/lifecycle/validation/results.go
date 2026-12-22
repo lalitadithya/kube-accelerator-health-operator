@@ -69,7 +69,7 @@ func recordResults(validationRequest *v1alpha1.ValidationRequest, group *v1alpha
 func (r *Reconciler) jobReport(ctx context.Context, u *unstructured.Unstructured) (bool, testReport, error) {
 	job := &batchv1.Job{}
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, job); err != nil {
-		return false, testReport{}, fmt.Errorf("read Job %q: %w", u.GetName(), err)
+		return false, testReport{}, fmt.Errorf("failed to decode the Job %s: %w", u.GetName(), err)
 	}
 
 	finished, condition := jobFinished(job)
@@ -80,7 +80,7 @@ func (r *Reconciler) jobReport(ctx context.Context, u *unstructured.Unstructured
 	pods := &corev1.PodList{}
 	if err := r.APIReader.List(ctx, pods, client.InNamespace(job.Namespace),
 		client.MatchingLabels{batchv1.ControllerUidLabel: string(job.UID)}); err != nil {
-		return false, testReport{}, fmt.Errorf("list the pods of Job %q: %w", job.Name, err)
+		return false, testReport{}, fmt.Errorf("failed to list the pods of the Job %s: %w", job.Name, err)
 	}
 
 	slices.SortFunc(pods.Items, func(a, b corev1.Pod) int {
@@ -117,7 +117,7 @@ func jobFinished(job *batchv1.Job) (bool, batchv1.JobCondition) {
 func podObjectReport(u *unstructured.Unstructured) (bool, testReport, error) {
 	pod := &corev1.Pod{}
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, pod); err != nil {
-		return false, testReport{}, fmt.Errorf("read Pod %q: %w", u.GetName(), err)
+		return false, testReport{}, fmt.Errorf("failed to decode the Pod %s: %w", u.GetName(), err)
 	}
 
 	if pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {

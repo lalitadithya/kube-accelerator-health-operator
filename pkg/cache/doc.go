@@ -2,8 +2,8 @@
 //
 // The cache has one transform for each kind: Incident, Node, Pod, ValidationRequest, RemediationRequest and
 // ResourceClaim. Each transform keeps the fields that any controller reads, also when the controller does not run. A
-// comment on each kept field names the controllers that read it. The specs have one table for each kind, so a field
-// that a transform drops fails a spec.
+// comment on each kept field names the controllers that read it. The specs check the exact object that a transform
+// keeps, and that no kind keeps its managed fields.
 //
 // The Node rules of the PipelinePolicies give one set of Node keys, and the pod policies give the pod label keys.
 // Thus the manager reads the PipelinePolicies once, when it starts, and gives them to the controllers. Each controller

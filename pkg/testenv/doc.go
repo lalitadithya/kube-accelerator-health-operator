@@ -1,4 +1,4 @@
-// Package testenv starts the Kubernetes API server of envtest for the tests of the controllers, with the CRDs of the
+// Package testenv starts the Kubernetes API server of envtest for the specs that need one, with the CRDs of the
 // chart.
 //
 // The tests use only this API server, never a fake client. envtest runs no other component of a cluster. No scheduler
@@ -11,6 +11,5 @@
 //
 // ManagerOptions skips the check of unique controller names, so several tests of a package can each run a manager
 // with the same controllers. The specs of the apiserver use the users of AddUser: the apiserver authenticates and
-// authorizes its clients with this API server. The specs of the cache of each controller check what the transform
-// keeps of FullIncident.
+// authorizes its clients with this API server.
 package testenv

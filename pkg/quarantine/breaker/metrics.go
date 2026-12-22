@@ -16,7 +16,7 @@ const (
 
 var (
 	// breakerState is 1 for the state of each breaker, and 0 for its other state.
-	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: breakerState
+	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: FaultQuarantineBreakerState
 	breakerState = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "accelerator_health_quarantine_breaker_state",
 		Help: "1 for the state of a circuit breaker of the quarantine stage, and 0 for its other state, by policy, " +
@@ -24,21 +24,21 @@ var (
 	}, []string{labelPolicy, labelBreaker, "state"})
 
 	// breakerUtilization is the share of the threshold that the cordons of the window use, at the last check.
-	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: breakerUtilization
+	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: FaultQuarantineBreakerUtilization
 	breakerUtilization = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "accelerator_health_quarantine_breaker_utilization",
 		Help: "The cordons of the window of a circuit breaker divided by its threshold, at the last check.",
 	}, []string{labelPolicy, labelBreaker})
 
-	// breakerThreshold is the threshold of a breaker in nodes, with the bound that gives it, at the last check.
-	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: breakerThresholdNodes
+	// breakerThreshold is the threshold of a breaker in nodes, at the last check.
+	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: FaultQuarantineBreakerThresholdNodes
 	breakerThreshold = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "accelerator_health_quarantine_breaker_threshold_nodes",
-		Help: "The threshold of a circuit breaker in nodes, with the bound that gives it, at the last check.",
-	}, []string{labelPolicy, labelBreaker, "bound"})
+		Help: "The threshold of a circuit breaker in nodes, at the last check.",
+	}, []string{labelPolicy, labelBreaker})
 
 	// breakerCheckDuration is the duration of a check of a breaker that is not TRIPPED.
-	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: getTotalNodesDuration
+	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: FaultQuarantineGetTotalNodesDuration
 	breakerCheckDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name: "accelerator_health_quarantine_breaker_check_duration_seconds",
 		Help: "The duration of a check of a circuit breaker that is not TRIPPED: the count of the nodes and of " +
@@ -52,20 +52,19 @@ func Metrics() []prometheus.Collector {
 	return []prometheus.Collector{breakerState, breakerUtilization, breakerThreshold, breakerCheckDuration}
 }
 
-// recordState sets the state gauge of the breaker.
+// recordState sets the state gauge of the breaker: 1 for the state s, and 0 for the other state.
 func (b *SlidingWindowBreaker) recordState(s State) {
-	for _, state := range []State{StateClosed, StateTripped} {
-		value := 0.0
-		if state == s {
-			value = 1
-		}
-
-		breakerState.WithLabelValues(b.cfg.Policy, b.cfg.Breaker, string(state)).Set(value)
+	other := StateTripped
+	if s == StateTripped {
+		other = StateClosed
 	}
+
+	breakerState.WithLabelValues(b.cfg.Policy, b.cfg.Breaker, string(s)).Set(1)
+	breakerState.WithLabelValues(b.cfg.Policy, b.cfg.Breaker, string(other)).Set(0)
 }
 
 // recordCheck sets the utilization and the threshold gauges of a check, and observes its duration from start.
-func (b *SlidingWindowBreaker) recordCheck(recentCordonedNodes, threshold int, bound Bound, start time.Time) {
+func (b *SlidingWindowBreaker) recordCheck(recentCordonedNodes, threshold int, start time.Time) {
 	labels := prometheus.Labels{labelPolicy: b.cfg.Policy, labelBreaker: b.cfg.Breaker}
 
 	breakerCheckDuration.With(labels).Observe(time.Since(start).Seconds())
@@ -74,6 +73,5 @@ func (b *SlidingWindowBreaker) recordCheck(recentCordonedNodes, threshold int, b
 		breakerUtilization.With(labels).Set(float64(recentCordonedNodes) / float64(threshold))
 	}
 
-	breakerThreshold.DeletePartialMatch(labels)
-	breakerThreshold.WithLabelValues(b.cfg.Policy, b.cfg.Breaker, string(bound)).Set(float64(threshold))
+	breakerThreshold.With(labels).Set(float64(threshold))
 }

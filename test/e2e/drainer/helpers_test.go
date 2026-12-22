@@ -28,9 +28,6 @@ const (
 	drainRuleName = "drain"
 )
 
-// policyControllers are the controllers that read the policies of the specs.
-var policyControllers = []string{framework.Quarantine, framework.Drainer, framework.Remediation}
-
 // failedExpression matches each failure of a node or of a device.
 const failedExpression = "incident.type in ['NodeFailed', 'DeviceFailed']"
 
@@ -63,14 +60,6 @@ func withRemediation(rule v1alpha1.PipelineRule) v1alpha1.PipelineRule {
 	rule.Remediation = &v1alpha1.RemediationSection{Enabled: true}
 
 	return rule
-}
-
-// remediationPolicy returns a second PipelinePolicy, next to drainerPolicy, that only remediates each failure.
-func remediationPolicy() *v1alpha1.PipelinePolicy {
-	policy := drainerPolicy(withRemediation(failedRule()))
-	policy.Name = policyName + "-remediation"
-
-	return policy
 }
 
 // drainRule returns the rule of a node with drainLabel. Its pod policies decide how the pods leave the node.

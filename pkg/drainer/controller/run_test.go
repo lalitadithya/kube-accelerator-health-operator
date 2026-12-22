@@ -1,26 +1,24 @@
 package controller
 
 import (
-	"fmt"
+	"context"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
-
-// withGrace sets the termination grace period of the pod.
-func withGrace(seconds int64) podOption {
-	return func(pod *corev1.Pod) { pod.Spec.TerminationGracePeriodSeconds = new(seconds) }
-}
 
 // mixedPolicies returns a rule with the pod policies of the pod policy scenarios of NVSentinel, for namespace.
 func mixedPolicies(namespace string, timeout time.Duration) v1alpha1.PipelineRule {
@@ -39,11 +37,99 @@ func mixedPolicies(namespace string, timeout time.Duration) v1alpha1.PipelineRul
 	)
 }
 
+// createClaim creates the ResourceClaim name with one request of deviceClass, which the scheduler allocated to driver.
+func createClaim(ctx context.Context, namespace, name, request, deviceClass, driver string) {
+	claim := &resourcev1.ResourceClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		Spec: resourcev1.ResourceClaimSpec{Devices: resourcev1.DeviceClaim{Requests: []resourcev1.DeviceRequest{{
+			Name: request, Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: deviceClass},
+		}}}},
+	}
+	Expect(env.Client.Create(ctx, claim)).To(Succeed())
+
+	claim.Status.Allocation = &resourcev1.AllocationResult{Devices: resourcev1.DeviceAllocationResult{
+		Results: []resourcev1.DeviceRequestAllocationResult{{
+			Request: request, Driver: driver, Pool: "node-0", Device: "device-0",
+		}},
+	}}
+	Expect(env.Client.Status().Update(ctx, claim)).To(Succeed())
+}
+
+// draPod is a pod of a row of the table of the drains of a GPU that pods use through DRA.
+type draPod struct {
+	// annotation is the device annotation of the pod device mapper, or "" for none.
+	annotation string
+	// claim is the claim of the pod spec, or a claim with no name for none.
+	claim corev1.PodResourceClaim
+	// boundClaim is the ResourceClaim that the scheduler generated for claim, or "" for none.
+	boundClaim string
+	// limitByDRA is the ResourceClaim through which a DRA driver serves the GPU limit of the pod, or "" for none.
+	limitByDRA string
+}
+
+// gpuTemplateClaim is a claim of a pod spec from a template, for which the scheduler generates a ResourceClaim.
+var gpuTemplateClaim = corev1.PodResourceClaim{Name: "gpu", ResourceClaimTemplateName: new("gpu-template")}
+
+// createDRAPod creates the pod name of the node with p, and the status of its claims, as the scheduler writes it.
+func createDRAPod(ctx context.Context, namespace, name, nodeName string, p draPod) {
+	createPod(ctx, namespace, name, nodeName, func(pod *corev1.Pod) {
+		if p.annotation != "" {
+			pod.Annotations = map[string]string{devices.PodDeviceAnnotationName: p.annotation}
+		}
+
+		if p.limitByDRA != "" {
+			pod.Spec.Containers[0].Resources.Limits = corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}
+		}
+
+		if p.claim.Name != "" {
+			pod.Spec.ResourceClaims = []corev1.PodResourceClaim{p.claim}
+		}
+	})
+
+	if p.boundClaim == "" && p.limitByDRA == "" {
+		return
+	}
+
+	pod := &corev1.Pod{}
+	Expect(env.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, pod)).To(Succeed())
+
+	if p.boundClaim != "" {
+		pod.Status.ResourceClaimStatuses = []corev1.PodResourceClaimStatus{{Name: p.claim.Name,
+			ResourceClaimName: new(p.boundClaim)}}
+	}
+
+	if p.limitByDRA != "" {
+		pod.Status.ExtendedResourceClaimStatus = &corev1.PodExtendedResourceClaimStatus{
+			RequestMappings: []corev1.ContainerExtendedResourceRequest{{
+				ContainerName: "worker", ResourceName: "nvidia.com/gpu", RequestName: "container-0-request-0",
+			}},
+			ResourceClaimName: p.limitByDRA,
+		}
+	}
+
+	Expect(env.Client.Status().Update(ctx, pod)).To(Succeed())
+}
+
+// getPod reads the pod from the API server.
+func getPod(ctx context.Context, namespace, name string) *corev1.Pod {
+	GinkgoHelper()
+
+	pod := &corev1.Pod{}
+	Expect(env.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, pod)).To(Succeed())
+
+	return pod
+}
+
 var _ = Describe("A drain that runs", func() {
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreDrain_HeldFaults_DrainAndRecordSucceeded/a fault of the whole node drains the node and records Succeeded
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_loop_test.go: TestUpdateLane_Records_PutADrainThatRunsInTheSecondLane/an own-mode Running record of the session
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_loop_test.go: TestUpdateLane_Records_PutADrainThatRunsInTheSecondLane/a Succeeded record
 	// NVSentinel: node-drainer/pkg/queue/queue_test.go: TestPriorityQueue_DrainingNodesStayLowPriorityUntilCleared
+	// NVSentinel: node-drainer/pkg/evaluator/nodestore_test.go: TestEvaluateRecordedDrain_RecordedMethods_GiveTheNextStepOfTheRecord/a built-in drain with no pod left succeeds
+	// NVSentinel: node-drainer/pkg/evaluator/pod_policies_test.go: TestEvaluatePodPolicyActions_MixedModes_ListsEachNamespaceOnce/empty completes
+	// NVSentinel: node-drainer/pkg/evaluator/pod_policies_test.go: TestEvaluatePodPolicyActions_CacheChangesBeforeCompletion_WaitsThenDrains/new match after snapshot
+	// NVSentinel: node-drainer/pkg/config/pod_policies_test.go: TestLoadTomlConfigFromString_InvalidPodPolicies_ReturnsValidationError/missing selector
+	// NVSentinel: commons/pkg/drain/drain_test.go: TestPartialDrainEntity_UsesScopedActions/action that is not scoped drains the full node
 	It("evicts the pods of the node, waits for a change of its pods, records Succeeded, and moves a pod that comes "+
 		"later", func(ctx SpecContext) {
 		evictPolicy(ctx)
@@ -80,6 +166,16 @@ var _ = Describe("A drain that runs", func() {
 	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreDrain_HeldFaults_DrainAndRecordSucceeded/a GPU fault evicts only the pods of its GPU and a second fault of the GPU joins
+	// NVSentinel: node-drainer/pkg/evaluator/custom_drain_test.go: TestEvaluateEventWithDatabase_NewDecision_RecordsPartialDrainScope/built-in partial drain
+	// NVSentinel: node-drainer/pkg/evaluator/evaluator_integration_test.go: TestEvaluator_IsNodeAlreadyDrained/Partial drain in completed for matching entity, returning already drained for current partial drain
+	// NVSentinel: node-drainer/pkg/reconciler/nodestore_loop_test.go: TestJoinTarget_Records_PreferTheScopeThenTheWholeNode/a Succeeded record of the scope with no open fault
+	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_DecisionWriteRefused_RunningDrainsStillEnd
+	// NVSentinel: fault-remediation/pkg/reconciler/drain_scope_test.go: TestDrainCoversAction/partial drain covers the action on the same entity
+	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_DRAClaims_DetectsGPURequests/CPU-only pod is neither drained nor blocks the drain
+	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_ConfiguredEntityType_UsesItsDevices/pod using the entity through a device plugin is drained
+	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_ConfiguredEntityType_UsesItsDevices/pod using another device of the entity type keeps running
+	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_ConfiguredEntityType_UsesItsDevices/CPU-only pod is neither drained nor blocks the drain
+	// NVSentinel: tests/node_drainer_test.go: TestNodeDrainerPartialDrain: Skip partial drain if pods using unhealthy GPU are already drained
 	It("evicts only the pods of a failed GPU, and a second failure of the GPU joins it", func(ctx SpecContext) {
 		evictPolicy(ctx)
 		node := createNode(ctx, nil)
@@ -153,6 +249,7 @@ var _ = Describe("A drain that runs", func() {
 	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_loop_test.go: TestJoinTarget_Records_PreferTheScopeThenTheWholeNode/a whole-node fault and a scoped record
+	// NVSentinel: commons/pkg/drain/drain_test.go: TestIsNodeDrained_UsesRecordedScope/no record and partial drain on does not cover a full drain
 	It("widens a partial drain to the whole node for a failure of the node, in the pass that plans it",
 		func(ctx SpecContext) {
 			evictPolicy(ctx)
@@ -196,62 +293,9 @@ var _ = Describe("A drain that runs", func() {
 			}
 		})
 
-	// NVSentinel: node-drainer/pkg/evaluator/custom_drain_test.go: TestEvaluateEventWithDatabase_RecordedDecision_KeepsRecordedScope/partial drain stays partial after partialDrainEnabled turns off
-	It("stops with Failed when the pod device mapper no longer records the kind of its devices", func() {
-		r := &Reconciler{kinds: devices.Kinds{}}
-		incident := &v1alpha1.Incident{
-			ObjectMeta: metav1.ObjectMeta{Name: "node-a", Generation: 2},
-			Spec: v1alpha1.IncidentSpec{NodeMeta: &v1alpha1.NodeMeta{Name: "node-a", UID: "node-a-uid"},
-				Incidents: []v1alpha1.IncidentEntry{gpuFailure("GPU-0")}},
-		}
-		plan := evictPlan(v1alpha1.IncidentTypeDeviceFailed, gpu("GPU-0"))
-
-		condition, previous, requeueAfter, err := r.apply(GinkgoT().Context(), incident, plan, plan)
-		Expect(err).To(MatchError(ContainSubstring(
-			"the pod device mapper records no device of the kind gpu, so a partial drain of node node-a")))
-		Expect(previous).To(BeFalse(), "the drainer always takes the new plan")
-		Expect(requeueAfter).To(BeZero())
-		Expect(condition).To(And(HaveField("Reason", v1alpha1.ReasonFailed),
-			HaveField("Message", HavePrefix(
-				"Cannot drain: the pod device mapper records no device of the kind gpu"))))
-	})
-
-	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_DecisionWriteRefused_RunningDrainsStillEnd
-	It("ends when the API server refuses its widening for a new failure", func(ctx SpecContext) {
-		evictPolicy(ctx)
-		node := createNode(ctx, nil)
-		namespace := createNamespace(ctx)
-		createPod(ctx, namespace, "gpu-1", node.Name, onGPU("GPU-1"))
-		createPod(ctx, namespace, "gpu-2", node.Name, onGPU("GPU-2"))
-		createIncident(ctx, node.Name, gpuFailure("GPU-1"))
-		quarantine(ctx, node)
-		r := newDrainer(ctx, gpuKinds())
-
-		recorded := startDrain(ctx, r, node.Name)
-		Expect(recorded.Devices).To(Equal([]v1alpha1.EntitySelector{gpu("GPU-1")}))
-		Expect(evicted(ctx, namespace, "gpu-1")).To(BeTrue())
-
-		widened := getIncident(ctx, node.Name)
-		for i := 2; i <= v1alpha1.MaxEntities+1; i++ {
-			widened.Spec.Incidents[0].Impact = append(widened.Spec.Incidents[0].Impact,
-				gpuImpact(fmt.Sprintf("GPU-%d", i)))
-		}
-
-		err := env.Client.Update(ctx, widened)
-		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "the API server refuses more than %d impacts, error: %v",
-			v1alpha1.MaxEntities, err)
-
-		endPod(ctx, namespace, "gpu-1")
-
-		Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
-		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
-			"Drained the pods of gpu GPU-1"), "the drain of GPU-1 has no pod left, so it must end")
-		Expect(drainPlan(ctx, node.Name)).To(Equal(recorded), "the refused failure does not widen the drain")
-		Expect(evicted(ctx, namespace, "gpu-2")).To(BeFalse(),
-			"the drainer must not drain GPU-2 while the API server refuses its record")
-	})
-
 	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_ProcessEvent/Partial drain for AllowCompletion mode waits only for pods leveraging given GPU UUID
+	// NVSentinel: node-drainer/pkg/evaluator/pod_policies_test.go: TestEvaluatePodPolicyActions_MixedModes_ListsEachNamespaceOnce/completion
+	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_AllowCompletion_NeverEndsWhileThePodRuns
 	It("with the mode WaitForCompletion waits only for the pods of the failed GPU", func(ctx SpecContext) {
 		createPolicy(ctx, drainRule(v1alpha1.PodPolicy{Mode: v1alpha1.DrainModeWaitForCompletion}))
 		node := createNode(ctx, nil)
@@ -301,7 +345,31 @@ var _ = Describe("A drain that runs", func() {
 		Expect(evicted(ctx, namespace, "pod-1")).To(BeFalse(), "a pod that failed holds no device")
 	})
 
+	DescribeTable("of the whole node ends without a pod that cannot leave, and deletes no pod",
+		func(ctx SpecContext, stuck func(ctx context.Context, pod *corev1.Pod)) {
+			evictPolicy(ctx)
+			node := createNode(ctx, nil)
+			namespace := createNamespace(ctx)
+			stuck(ctx, createPod(ctx, namespace, "app", node.Name, withGrace(1)))
+			createIncident(ctx, node.Name, nodeFailure(node.Name))
+			quarantine(ctx, node)
+			r := newDrainer(ctx, nil)
+
+			Expect(mustPass(ctx, r, node.Name)).To(Equal(reconcile.Result{}))
+			Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
+				"Drained the node"))
+			Expect(gone(ctx, namespace, "app")).To(BeFalse(), "the drain deletes no pod")
+		},
+		Entry("a pod that is not ready for more than 5 minutes", func(ctx context.Context, pod *corev1.Pod) {
+			setPodStatus(ctx, pod, corev1.PodRunning, corev1.ConditionFalse, time.Now().Add(-10*time.Minute))
+		}),
+		Entry("a pod that stays after its deletion and its grace period", func(ctx context.Context, pod *corev1.Pod) {
+			waitPast(deletePod(ctx, pod.Namespace, pod.Name, 1), 2)
+		}),
+	)
+
 	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_ProcessEvent/Partial drain for DeleteAfterTimeout mode only evicts for pods leveraging given GPU UUID
+	// NVSentinel: node-drainer/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreDrain_OldFault_GetsTheFullTimeout/a record that started 61 minutes ago force-deletes the pod
 	It("with the mode DeleteAfterTimeout deletes only the pods of the failed GPU after the "+
 		"timeout", func(ctx SpecContext) {
 		createPolicy(ctx, drainRule(timeoutPolicy(nil, time.Minute)))
@@ -326,6 +394,9 @@ var _ = Describe("A drain that runs", func() {
 	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_ProcessEvent/Partial drain failure if GPU pod is missing device annotation
+	// NVSentinel: node-drainer/pkg/evaluator/pod_policies_test.go: TestEvaluatePodPolicyActions_CacheReadFails_DoesNotReportSuccess
+	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_DRAClaims_DetectsGPURequests/unannotated pod with GPU limit fails partial drain and is GPU-only drained
+	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_ConfiguredEntityType_UsesItsDevices/unannotated pod with a device-plugin limit fails the drain
 	It("of a GPU fails, and moves no pod, while a pod with a GPU has no device annotation", func(ctx SpecContext) {
 		evictPolicy(ctx)
 		node := createNode(ctx, nil)
@@ -349,7 +420,83 @@ var _ = Describe("A drain that runs", func() {
 		Expect(evicted(ctx, namespace, "running-pod-1")).To(BeFalse())
 	})
 
+	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_DRAClaims_DetectsGPURequests
+	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_ConfiguredEntityType_UsesItsDevices
+	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_DRAOnlyEntityType_ChecksGeneratedClaims
+	DescribeTable("of a GPU checks the device annotation of each DRA pod: it moves the pods of the GPU, and no pod, "+
+		"also after the timeout, while a check fails",
+		func(ctx SpecContext, p draPod, moves bool, wantErr string) {
+			createPolicy(ctx, drainRule(timeoutPolicy(nil, time.Minute)))
+			node := createNode(ctx, nil)
+			namespace := createNamespace(ctx)
+			createClaim(ctx, namespace, "gpu-generated", "device", "gpu.nvidia.com", "gpu.nvidia.com")
+			createClaim(ctx, namespace, "nic-claim", "device", "nic.example.com", "nic.example.com")
+			createClaim(ctx, namespace, "extended-gpu", "container-0-request-0", "gpu.nvidia.com", "gpu.nvidia.com")
+			createClaim(ctx, namespace, "extended-other", "container-0-request-0", "gpu.nvidia.com",
+				"other.example.com")
+			createDRAPod(ctx, namespace, "app", node.Name, p)
+			createIncident(ctx, node.Name, gpuFailure("GPU-1"))
+			quarantine(ctx, node)
+			r := newAgedDrainer(ctx, gpuKinds(), 2*time.Minute)
+
+			_, err := pass(ctx, r, node.Name)
+			if wantErr != "" {
+				Expect(err).To(MatchError(ContainSubstring(wantErr)))
+				Expect(gone(ctx, namespace, "app")).To(BeFalse(), "a drain that cannot check a pod deletes no pod, "+
+					"also after its timeout")
+				Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
+					"Draining the pods of gpu GPU-1"))
+
+				return
+			}
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(gone(ctx, namespace, "app")).To(Equal(moves))
+
+			mustPass(ctx, r, node.Name)
+			Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
+				"Drained the pods of gpu GPU-1"))
+		},
+		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_DRAClaims_DetectsGPURequests/annotated pod with an entry for every DRA driver is drained without reading its claim
+		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_ConfiguredEntityType_UsesItsDevices/pod using the entity through DRA is drained
+		Entry("a pod whose generated claim has a GPU of the driver, with the entry of the driver in its annotation",
+			draPod{annotation: `{"devices":{"gpu.nvidia.com":["GPU-1"]}}`, claim: gpuTemplateClaim,
+				boundClaim: "gpu-generated"}, true, ""),
+		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_DRAClaims_DetectsGPURequests/unannotated pod with GPU claim fails partial drain
+		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_DRAClaims_DetectsGPURequests/unannotated pod with generated GPU claim fails partial drain without reading the template
+		Entry("the same pod with no device annotation", draPod{claim: gpuTemplateClaim, boundClaim: "gpu-generated"},
+			false, "is requesting devices but is missing device annotation"),
+		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_DRAClaims_DetectsGPURequests/annotated pod whose allocated GPU claim has no annotation entry fails partial drain
+		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_ConfiguredEntityType_UsesItsDevices/pod whose DeviceClass has no annotation entry fails the drain
+		Entry("a pod whose allocated claim has no entry of its driver in the annotation",
+			draPod{annotation: `{"devices":{"nvidia.com/gpu":["GPU-0"]}}`, claim: gpuTemplateClaim,
+				boundClaim: "gpu-generated"}, false,
+			"is requesting a device of DRA driver gpu.nvidia.com but its device annotation has no entry for it"),
+		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_DRAClaims_DetectsGPURequests/unannotated pod with non-GPU claim is not a GPU pod
+		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_DRAClaims_DetectsGPURequests/annotated pod with a non-GPU claim is kept when it uses the entity
+		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_DRAOnlyEntityType_ChecksGeneratedClaims/pod whose generated claim uses a driver outside the entity type does not block the drain
+		Entry("a pod with a claim of a NIC, which does not stop the drain",
+			draPod{claim: corev1.PodResourceClaim{Name: "nic", ResourceClaimName: new("nic-claim")}}, false, ""),
+		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_DRAClaims_DetectsGPURequests/annotated pod whose GPU limit a DRA driver serves is drained through the driver entry
+		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_DRAOnlyEntityType_ChecksGeneratedClaims/pod with an entry for the driver is drained
+		Entry("a pod whose GPU limit a DRA driver serves, with the entry of the driver",
+			draPod{annotation: `{"devices":{"gpu.nvidia.com":["GPU-1"]}}`, limitByDRA: "extended-gpu"}, true, ""),
+		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_DRAClaims_DetectsGPURequests/annotated pod whose GPU limit a DRA driver serves fails partial drain without a driver entry
+		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_DRAOnlyEntityType_ChecksGeneratedClaims/pod without an entry for the driver fails partial drain
+		Entry("the same pod with no entry of the driver",
+			draPod{annotation: `{"devices":{"example.com/other":["X-1"]}}`, limitByDRA: "extended-gpu"}, false,
+			"is requesting resource nvidia.com/gpu through DRA driver gpu.nvidia.com but its device annotation has "+
+				"no entry for it"),
+		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_DRAClaims_DetectsGPURequests/annotated pod whose GPU limit an unlisted DRA driver serves fails partial drain
+		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_DRAClaims_DetectsGPURequests/annotated pod whose GPU limit an unlisted DRA driver serves fails partial drain with that driver entry
+		Entry("a pod whose GPU limit a driver serves that the kind does not list: the error tells to add the driver",
+			draPod{annotation: `{"devices":{"gpu.nvidia.com":["GPU-1"]}}`, limitByDRA: "extended-other"}, false,
+			"is served by DRA driver other.example.com, which the device kind does not list; add the driver to "+
+				"podDeviceMapper.partialRemediationEntityTypes"),
+	)
+
 	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_ProcessEvent/DaemonSet pods are ignored during eviction
+	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestExcludedPodTransformDetectsDaemonSetOwners
 	It("leaves the pods of DaemonSets, and does not wait for them", func(ctx SpecContext) {
 		evictPolicy(ctx)
 		node := createNode(ctx, nil)
@@ -371,141 +518,163 @@ var _ = Describe("A drain that runs", func() {
 		Expect(evicted(ctx, namespace, "daemonset-pod")).To(BeFalse())
 	})
 
-	Context("with the mode DeleteAfterTimeout", func() {
-		// NVSentinel: node-drainer/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreDrain_OldFault_GetsTheFullTimeout/a fault reported 2 hours ago waits the timeout from the start of its record
-		It("gives an old failure the whole timeout from the start of the drain", func(ctx SpecContext) {
-			createPolicy(ctx, drainRule(timeoutPolicy(nil, time.Hour)))
-			node := createNode(ctx, nil)
-			namespace := createNamespace(ctx)
-			createPod(ctx, namespace, "batch", node.Name)
-			incident := createIncident(ctx, node.Name, nodeFailure(node.Name))
-			_, err := stage.Record(ctx, env.Client, incident, quarantineStage,
-				&v1alpha1.IncidentStatus{Quarantine: cordonSection.DeepCopy()}, metav1.Condition{
-					Type: v1alpha1.ConditionQuarantined, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonSucceeded,
-					Message: "set by the spec", LastTransitionTime: metav1.NewTime(time.Now().Add(-2 * time.Hour)),
-				})
-			Expect(err).NotTo(HaveOccurred())
-			r := newDrainer(ctx, nil)
-
-			startDrain(ctx, r, node.Name)
-
-			for range 2 {
-				Expect(mustPass(ctx, r, node.Name)).To(deadlineResult(time.Hour))
-			}
-
-			Expect(evicted(ctx, namespace, "batch")).To(BeFalse(), "the pod gets the whole timeout")
-		})
-
-		// NVSentinel: node-drainer/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreDrain_OldFault_GetsTheFullTimeout/a record that started 61 minutes ago force-deletes the pod
-		It("deletes the pods when the Incident is older than the timeout", func(ctx SpecContext) {
-			createPolicy(ctx, drainRule(timeoutPolicy(nil, time.Hour)))
-			node := createNode(ctx, nil)
-			namespace := createNamespace(ctx)
-			createPod(ctx, namespace, "batch", node.Name)
-			createIncident(ctx, node.Name, nodeFailure(node.Name))
-			quarantine(ctx, node)
-
-			seedDrain(ctx, node.Name, timeoutPlan(time.Hour), metav1.ConditionFalse, v1alpha1.ReasonInProgress)
-			r := newAgedDrainer(ctx, nil, 61*time.Minute)
-
-			mustPass(ctx, r, node.Name)
-			Expect(gone(ctx, namespace, "batch")).To(BeTrue())
-
-			mustPass(ctx, r, node.Name)
-			Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded, ""))
-		})
-
-		// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_DeleteAfterTimeoutThenAllowCompletion
-		It("waits for the pods of WaitForCompletion after it deleted its own pods", func(ctx SpecContext) {
-			namespace := createNamespace(ctx)
-			createPolicy(ctx, mixedPolicies(namespace, time.Minute))
-			node := createNode(ctx, nil)
-			createPod(ctx, namespace, "bounded", node.Name, withLabels(map[string]string{"role": "bounded"}))
-			protected := createPod(ctx, namespace, "protected", node.Name,
-				withLabels(map[string]string{"protected": "yes"}))
-			createIncident(ctx, node.Name, nodeFailure(node.Name))
-			quarantine(ctx, node)
-			seedDrain(ctx, node.Name, &v1alpha1.DrainPlan{Type: v1alpha1.IncidentTypeNodeFailed,
-				Policies: mixedPolicies(namespace, time.Minute).Drain.Policies},
-				metav1.ConditionFalse, v1alpha1.ReasonInProgress)
-			r := newAgedDrainer(ctx, nil, 2*time.Minute)
-
-			mustPass(ctx, r, node.Name)
-			Expect(gone(ctx, namespace, "bounded")).To(BeTrue())
-			Expect(evicted(ctx, namespace, "protected")).To(BeFalse())
-
-			Expect(mustPass(ctx, r, node.Name)).To(Equal(waitResult))
-			Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress, ""))
-
-			completePod(ctx, protected)
-
-			mustPass(ctx, r, node.Name)
-			Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded, ""))
-		})
-	})
-
-	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_AllowCompletion_NeverEndsWhileThePodRuns
-	It("with the mode WaitForCompletion evicts nothing and does not end while the pod runs", func(ctx SpecContext) {
-		createPolicy(ctx, drainRule(v1alpha1.PodPolicy{Mode: v1alpha1.DrainModeWaitForCompletion}))
+	It("with the mode DeleteAfterTimeout counts the timeout from the creation of the Incident, and not from an "+
+		"earlier start of the quarantine", func(ctx SpecContext) {
+		createPolicy(ctx, drainRule(timeoutPolicy(nil, time.Hour)))
 		node := createNode(ctx, nil)
 		namespace := createNamespace(ctx)
-		job := createPod(ctx, namespace, "job", node.Name)
-		runPod(ctx, job)
-		createIncident(ctx, node.Name, nodeFailure(node.Name))
-		quarantine(ctx, node)
+		createPod(ctx, namespace, "batch", node.Name)
+		incident := createIncident(ctx, node.Name, nodeFailure(node.Name))
+		_, err := stage.Record(ctx, env.Client, incident, quarantineStage,
+			&v1alpha1.IncidentStatus{Quarantine: cordonSection.DeepCopy()}, metav1.Condition{
+				Type: v1alpha1.ConditionQuarantined, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonSucceeded,
+				Message: "set by the spec", LastTransitionTime: metav1.NewTime(time.Now().Add(-2 * time.Hour)),
+			})
+		Expect(err).NotTo(HaveOccurred())
 		r := newDrainer(ctx, nil)
 
 		startDrain(ctx, r, node.Name)
 
-		for range 3 {
-			Expect(mustPass(ctx, r, node.Name)).To(Equal(waitResult))
+		for range 2 {
+			Expect(mustPass(ctx, r, node.Name)).To(deadlineResult(time.Hour))
 		}
 
-		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress, ""))
-		Expect(evicted(ctx, namespace, "job")).To(BeFalse())
-
-		endPod(ctx, namespace, "job")
-
-		mustPass(ctx, r, node.Name)
-		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded, ""))
+		Expect(evicted(ctx, namespace, "batch")).To(BeFalse(), "the pod gets the whole timeout")
 	})
 
-	// NVSentinel: node-drainer/pkg/reconciler/nodestore_crash_test.go: TestNodeStoreDrain_CrashAfterTheRecord_ActsOnceAfterRestart/built-in drain: the evictions fail until the restart
-	It("records the drain before it acts, and a restarted drainer acts on the record", func(ctx SpecContext) {
+	It("with two timeouts of DeleteAfterTimeout deletes the pods of the shorter timeout first", func(ctx SpecContext) {
+		createPolicy(ctx, drainRule(timeoutPolicy(labelled("timeout", "long"), 5*time.Minute),
+			timeoutPolicy(nil, time.Minute)))
+		node := createNode(ctx, nil)
+		namespace := createNamespace(ctx)
+		createPod(ctx, namespace, "short", node.Name)
+		createPod(ctx, namespace, "long", node.Name, withLabels(map[string]string{"timeout": "long"}))
+		createIncident(ctx, node.Name, nodeFailure(node.Name))
+		quarantine(ctx, node)
+		r := newAgedDrainer(ctx, nil, 2*time.Minute)
+
+		Expect(mustPass(ctx, r, node.Name)).To(Equal(waitResult))
+		Expect(gone(ctx, namespace, "short")).To(BeTrue(), "the shorter timeout is over")
+		Expect(gone(ctx, namespace, "long")).To(BeFalse())
+
+		Expect(mustPass(ctx, r, node.Name)).To(deadlineResult(3*time.Minute),
+			"the next pass waits for the longer timeout")
+		Expect(gone(ctx, namespace, "long")).To(BeFalse())
+	})
+
+	It("with the mode Evict deletes an evicted pod that stays only after its grace period", func(ctx SpecContext) {
 		evictPolicy(ctx)
 		node := createNode(ctx, nil)
 		namespace := createNamespace(ctx)
-		pod := createPod(ctx, namespace, "app", node.Name, withLabels(map[string]string{"app": "app"}))
-		runPod(ctx, pod)
-		unblock := blockEvictions(ctx, namespace, "app", "app")
-		createIncident(ctx, node.Name, nodeFailure(node.Name))
+		createPod(ctx, namespace, "app", node.Name, onGPU("GPU-0"), withGrace(3))
+		createIncident(ctx, node.Name, gpuFailure("GPU-0"))
 		quarantine(ctx, node)
-		r := newDrainer(ctx, nil)
+		r := newDrainer(ctx, gpuKinds())
 
-		recorded := startDrain(ctx, r, node.Name)
-		Expect(recorded).NotTo(BeNil(), "the record exists before the first action")
+		startDrain(ctx, r, node.Name)
+		Expect(evicted(ctx, namespace, "app")).To(BeTrue())
 
-		expectRefusedEviction(ctx, r, node.Name)
-		Expect(evicted(ctx, namespace, "app")).To(BeFalse())
+		Expect(mustPass(ctx, r, node.Name)).To(HaveField("RequeueAfter",
+			And(BeNumerically(">", 0), BeNumerically("<=", 6*time.Second))),
+			"the pass waits until the end of the grace period")
+		Expect(gone(ctx, namespace, "app")).To(BeFalse(), "the pod has the time of its grace period")
 
-		unblock()
+		waitPast(getPod(ctx, namespace, "app"), 4)
 
-		restarted := newDrainer(ctx, nil)
-
-		Expect(mustPass(ctx, restarted, node.Name)).To(Equal(waitResult))
-		Expect(evicted(ctx, namespace, "app")).To(BeTrue(), "the restarted drainer acts on the stored record")
-		Expect(drainPlan(ctx, node.Name)).To(Equal(recorded), "the restarted drainer starts no second drain")
-
-		endPod(ctx, namespace, "app")
-
-		mustPass(ctx, restarted, node.Name)
-		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded, ""))
-		Expect(drainPlan(ctx, node.Name)).To(Equal(recorded))
+		mustPass(ctx, r, node.Name)
+		Expect(gone(ctx, namespace, "app")).To(BeTrue(), "after its grace period, the drain deletes the pod")
 	})
+
+	DescribeTable("refuses the action on a pod that changes after the read of the pass, and leaves the pod as it is",
+		func(ctx SpecContext, overdue bool) {
+			evictPolicy(ctx)
+			node := createNode(ctx, nil)
+			namespace := createNamespace(ctx)
+			runPod(ctx, createPod(ctx, namespace, "app", node.Name, onGPU("GPU-0"), withGrace(1)))
+
+			if overdue {
+				waitPast(deletePod(ctx, namespace, "app", 1), 2)
+			}
+
+			createIncident(ctx, node.Name, gpuFailure("GPU-0"))
+			quarantine(ctx, node)
+
+			var change func(ctx context.Context)
+
+			r := buildDrainer(ctx, gpuKinds(), &interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch,
+				list client.ObjectList, opts ...client.ListOption) error {
+				if err := c.List(ctx, list, opts...); err != nil {
+					return err
+				}
+
+				if _, ok := list.(*corev1.PodList); !ok || change == nil ||
+					(&client.ListOptions{}).ApplyOptions(opts).Namespace != namespace {
+					return nil
+				}
+
+				act := change
+				change = nil
+				act(ctx)
+
+				return nil
+			}})
+
+			observed := getPod(ctx, namespace, "app")
+			change = func(ctx context.Context) {
+				changed := getPod(ctx, namespace, "app")
+				changed.Labels = map[string]string{"changed": "yes"}
+				Expect(env.Client.Update(ctx, changed)).To(Succeed())
+			}
+
+			_, err := pass(ctx, r, node.Name)
+			Expect(change).To(BeNil(), "the pod changes between the read and the action")
+			Expect(apierrors.IsConflict(err)).To(BeTrue(), "the API server refuses the action, error: %v", err)
+			Expect(getPod(ctx, namespace, "app")).To(And(HaveField("UID", observed.UID),
+				HaveField("Labels", HaveKeyWithValue("changed", "yes")),
+				HaveField("DeletionTimestamp", Equal(observed.DeletionTimestamp))))
+
+			change = func(ctx context.Context) {
+				endPod(ctx, namespace, "app")
+				replacement := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: namespace},
+					Spec: corev1.PodSpec{NodeName: node.Name,
+						Containers: []corev1.Container{{Name: "worker", Image: "busybox"}}}}
+				onGPU("GPU-0")(replacement)
+				Expect(env.Client.Create(ctx, replacement)).To(Succeed())
+			}
+
+			_, err = pass(ctx, r, node.Name)
+			Expect(change).To(BeNil(), "a new pod with the name replaces the pod between the read and the action")
+			Expect(apierrors.IsConflict(err)).To(BeTrue(), "the API server refuses the action, error: %v", err)
+			Expect(getPod(ctx, namespace, "app")).To(And(HaveField("UID", Not(Equal(observed.UID))),
+				HaveField("DeletionTimestamp", BeNil())))
+		},
+		// NVSentinel: node-drainer/pkg/informers/pod_policies_test.go: TestSendEvictionRequestForPodAndForceDeletePods_StaleObservation_RejectsActions/evict
+		Entry("an eviction", false),
+		// NVSentinel: node-drainer/pkg/informers/pod_policies_test.go: TestSendEvictionRequestForPodAndForceDeletePods_StaleObservation_RejectsActions/delete
+		// NVSentinel: node-drainer/pkg/informers/pod_policies_test.go: TestCheckIfObservedPodsAreEvictedInImmediateMode_RelabelledPods_RejectsStaleDeletion/completion
+		// NVSentinel: node-drainer/pkg/informers/pod_policies_test.go: TestCheckIfObservedPodsAreEvictedInImmediateMode_RelabelledPods_RejectsStaleDeletion/unmatched
+		Entry("a forced deletion", true),
+	)
 })
 
 var _ = Describe("The pod policies of a drain", func() {
 	// NVSentinel: node-drainer/pkg/reconciler/pod_policies_integration_test.go: TestProcessEventGeneric_PodPoliciesMixedModesAndRestart_PreservesDrainModes
+	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_DeleteAfterTimeoutThenAllowCompletion
+	// NVSentinel: node-drainer/pkg/reconciler/nodestore_crash_test.go: TestNodeStoreDrain_CrashAfterTheRecord_ActsOnceAfterRestart/built-in drain: the evictions fail until the restart
+	// NVSentinel: node-drainer/pkg/evaluator/pod_policies_test.go: TestEvaluatePodPolicyActions_MixedModes_ListsEachNamespaceOnce
+	// NVSentinel: node-drainer/pkg/evaluator/pod_policies_test.go: TestEvaluatePodPolicyActions_MixedModes_ListsEachNamespaceOnce/immediate first
+	// NVSentinel: node-drainer/pkg/evaluator/pod_policies_test.go: TestEvaluatePodPolicyActions_MixedModes_ListsEachNamespaceOnce/timeout before completion
+	// NVSentinel: node-drainer/pkg/evaluator/pod_policies_test.go: TestEvaluatePodPolicyActions_MixedModes_ListsEachNamespaceOnce/first policy wins
+	// NVSentinel: node-drainer/pkg/evaluator/pod_policies_test.go: TestEvaluatePodPolicyActions_MixedModes_ListsEachNamespaceOnce/unmatched does not block completion
+	// NVSentinel: node-drainer/pkg/config/pod_policies_test.go: TestPodPolicyMatcherMatch_OverlappingPolicies_SelectsFirstMatchingMode
+	// NVSentinel: node-drainer/pkg/config/pod_policies_test.go: TestPodPolicyMatcherMatch_OverlappingPolicies_SelectsFirstMatchingMode/first match wins over immediate
+	// NVSentinel: node-drainer/pkg/config/pod_policies_test.go: TestPodPolicyMatcherMatch_OverlappingPolicies_SelectsFirstMatchingMode/namespace restriction
+	// NVSentinel: node-drainer/pkg/config/pod_policies_test.go: TestPodPolicyMatcherMatch_OverlappingPolicies_SelectsFirstMatchingMode/unmatched stays outside scope
+	// NVSentinel: node-drainer/pkg/config/pod_policies_test.go: TestPodPolicyMatcherMatch_OverlappingPolicies_SelectsFirstMatchingMode/unlabelled stays outside scope
+	// NVSentinel: node-drainer/pkg/config/pod_policies_test.go: TestPodPolicyMatcherMatch_OwnerKinds_SelectsByControllerKind/namespace restriction
+	// NVSentinel: node-drainer/pkg/config/pod_policies_test.go: TestPodPolicyMatcherMatch_OwnerKinds_SelectsByControllerKind
+	// NVSentinel: node-drainer/pkg/config/pod_policies_test.go: TestPodPolicyMatcherLabelKeys_NamespaceOnlyConfig_ReturnsNoKeys
+	// NVSentinel: node-drainer/pkg/informers/pod_policies_test.go: TestExcludedPodTransform_PodPolicyLabels_PreservesOnlyRequiredKeys
 	It("move each pod in the mode of its pod policy, across a restart, and leave the pods they do not select",
 		func(ctx SpecContext) {
 			workloads, unmanaged := createNamespace(ctx), createNamespace(ctx)
@@ -560,7 +729,10 @@ var _ = Describe("The pod policies of a drain", func() {
 			running(unmanaged, "outside-policy-namespace")
 		})
 
-	It("delete the overdue pods of the mode Evict in a pass of their own, and run the next mode in the next pass",
+	// NVSentinel: node-drainer/pkg/reconciler/pod_policies_integration_test.go: TestProcessEventGeneric_PodPoliciesPartialTerminationTimeout_DeletesOnlySelectedGPU
+	// NVSentinel: node-drainer/pkg/evaluator/pod_policies_test.go: TestEvaluatePodPolicyActions_CacheChangesBeforeCompletion_WaitsThenDrains/mode changes during immediate deletion
+	It("delete the pods of the mode Evict in a pass of their own when one of them is overdue, and run the next mode "+
+		"in the next pass",
 		func(ctx SpecContext) {
 			namespace := createNamespace(ctx)
 			createPolicy(ctx, mixedPolicies(namespace, time.Minute))
@@ -571,12 +743,7 @@ var _ = Describe("The pod policies of a drain", func() {
 			createPod(ctx, namespace, "bounded", node.Name, onGPU("GPU-0"),
 				withLabels(map[string]string{"role": "bounded"}))
 
-			Expect(env.Clientset.CoreV1().Pods(namespace).Delete(ctx, "immediate",
-				metav1.DeleteOptions{GracePeriodSeconds: new(int64(1))})).To(Succeed())
-
-			terminating := &corev1.Pod{}
-			Expect(env.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: "immediate"}, terminating)).
-				To(Succeed())
+			terminating := deletePod(ctx, namespace, "immediate", 1)
 
 			createIncident(ctx, node.Name, gpuFailure("GPU-0"))
 			quarantine(ctx, node)
@@ -586,8 +753,7 @@ var _ = Describe("The pod policies of a drain", func() {
 				v1alpha1.ReasonInProgress)
 			r := newAgedDrainer(ctx, gpuKinds(), 2*time.Minute)
 
-			deadline := terminating.DeletionTimestamp.Add(2 * time.Second)
-			Eventually(func() bool { return time.Now().After(deadline) }).Should(BeTrue())
+			waitPast(terminating, 2)
 
 			mustPass(ctx, r, node.Name)
 			Expect(gone(ctx, namespace, "immediate")).To(BeTrue())
@@ -601,30 +767,49 @@ var _ = Describe("The pod policies of a drain", func() {
 		})
 
 	// NVSentinel: node-drainer/pkg/reconciler/pod_policies_integration_test.go: TestProcessEventGeneric_PodPoliciesOwnerKinds_EvictsOnlySelectedOwners
-	It("with owner kinds move only the pods of the selected controllers", func(ctx SpecContext) {
+	// NVSentinel: node-drainer/pkg/config/pod_policies_test.go: TestPodPolicyMatcherMatch_OwnerKinds_SelectsByControllerKind
+	// NVSentinel: node-drainer/pkg/config/pod_policies_test.go: TestPodPolicyMatcherMatch_OwnerKinds_SelectsByControllerKind/selector and owner kind match
+	// NVSentinel: node-drainer/pkg/config/pod_policies_test.go: TestPodPolicyMatcherMatch_OwnerKinds_SelectsByControllerKind/owner kind alone matches
+	// NVSentinel: node-drainer/pkg/config/pod_policies_test.go: TestPodPolicyMatcherMatch_OwnerKinds_SelectsByControllerKind/any listed kind matches
+	// NVSentinel: node-drainer/pkg/config/pod_policies_test.go: TestPodPolicyMatcherMatch_OwnerKinds_SelectsByControllerKind/selector does not widen owner kinds
+	// NVSentinel: node-drainer/pkg/config/pod_policies_test.go: TestPodPolicyMatcherMatch_OwnerKinds_SelectsByControllerKind/kind is case sensitive
+	// NVSentinel: node-drainer/pkg/config/pod_policies_test.go: TestPodPolicyMatcherMatch_OwnerKinds_SelectsByControllerKind/bare pod stays outside scope
+	// NVSentinel: node-drainer/pkg/informers/pod_policies_test.go: TestExcludedPodTransform_OwnerReferences_PreservesControllerFlag
+	It("with owner kinds and a selector move only the pods that the selector selects and whose controller has a "+
+		"listed kind", func(ctx SpecContext) {
 		namespace := createNamespace(ctx)
 		createPolicy(ctx, drainRule(v1alpha1.PodPolicy{Namespaces: []string{namespace},
-			OwnerKinds: []string{"StatefulSet"}, Mode: v1alpha1.DrainModeEvict}))
+			PodSelector: labelled("drain", "yes"), OwnerKinds: []string{"StatefulSet", "Job"},
+			Mode: v1alpha1.DrainModeEvict}))
 		node := createNode(ctx, nil)
-		createPod(ctx, namespace, "stateful", node.Name, ownedBy("apps/v1", "StatefulSet"))
-		createPod(ctx, namespace, "replicated", node.Name, ownedBy("apps/v1", "ReplicaSet"))
-		createPod(ctx, namespace, "bare", node.Name)
+		selected := withLabels(map[string]string{"drain": "yes"})
+		createPod(ctx, namespace, "stateful", node.Name, ownedBy("apps/v1", "StatefulSet"), selected)
+		createPod(ctx, namespace, "job", node.Name, ownedBy("batch/v1", "Job"), selected)
+		createPod(ctx, namespace, "replicated", node.Name, ownedBy("apps/v1", "ReplicaSet"), selected)
+		createPod(ctx, namespace, "unselected", node.Name, ownedBy("apps/v1", "StatefulSet"))
+		createPod(ctx, namespace, "bare", node.Name, selected)
 		createIncident(ctx, node.Name, nodeFailure(node.Name))
 		quarantine(ctx, node)
 		r := newDrainer(ctx, nil)
 
+		stays := func() {
+			for _, name := range []string{"replicated", "unselected", "bare"} {
+				Expect(evicted(ctx, namespace, name)).To(BeFalse(), "pod %s must not move", name)
+			}
+		}
+
 		startDrain(ctx, r, node.Name)
 		mustPass(ctx, r, node.Name)
 		Expect(evicted(ctx, namespace, "stateful")).To(BeTrue())
-		Expect(evicted(ctx, namespace, "replicated")).To(BeFalse())
-		Expect(evicted(ctx, namespace, "bare")).To(BeFalse())
+		Expect(evicted(ctx, namespace, "job")).To(BeTrue(), "each listed kind selects")
+		stays()
 
 		endPod(ctx, namespace, "stateful")
+		endPod(ctx, namespace, "job")
 
 		mustPass(ctx, r, node.Name)
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded, ""))
-		Expect(evicted(ctx, namespace, "replicated")).To(BeFalse())
-		Expect(evicted(ctx, namespace, "bare")).To(BeFalse())
+		stays()
 	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/pod_policies_integration_test.go: TestProcessEventGeneric_PodPoliciesRelabel_ObservesNewModeAndPreservesUnmatchedPods
@@ -643,9 +828,7 @@ var _ = Describe("The pod policies of a drain", func() {
 			Expect(mustPass(ctx, r, node.Name)).To(Equal(waitResult), "the drain waits for the selected pod")
 			Expect(evicted(ctx, namespace, "selected")).To(BeFalse())
 
-			selected := &corev1.Pod{}
-			Expect(env.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: "selected"}, selected)).
-				To(Succeed())
+			selected := getPod(ctx, namespace, "selected")
 			selected.Labels = map[string]string{"role": "worker"}
 			Expect(env.Client.Update(ctx, selected)).To(Succeed())
 
@@ -659,49 +842,35 @@ var _ = Describe("The pod policies of a drain", func() {
 			Expect(evicted(ctx, namespace, "unmatched")).To(BeFalse())
 		})
 
-	// NVSentinel: node-drainer/pkg/reconciler/pod_policies_integration_test.go: TestProcessEventGeneric_PodPoliciesPartialTerminationTimeout_DeletesOnlySelectedGPU
-	It("of a partial drain delete a pod of the failed GPU that did not end in its grace period, and only it",
-		func(ctx SpecContext) {
-			namespace := createNamespace(ctx)
-			createPolicy(ctx, mixedPolicies(namespace, 5*time.Minute))
-			node := createNode(ctx, nil)
+	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestExcludedPodTransformUsesRuntimeNamespaceRegexSemantics
+	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestExcludedPodTransformUsesRuntimeNamespaceRegexSemantics/kube-system
+	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestExcludedPodTransformUsesRuntimeNamespaceRegexSemantics/kube-public
+	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestExcludedPodTransformUsesRuntimeNamespaceRegexSemantics/nvsentinel
+	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestExcludedPodTransformUsesRuntimeNamespaceRegexSemantics/user-kube-system
+	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestExcludedPodTransformUsesRuntimeNamespaceRegexSemantics/workload
+	It("with the mode Skip leave the pods of the namespaces that their globs match, and move the pods of the other "+
+		"namespaces", func(ctx SpecContext) {
+		prefix := uniqueName("system")
+		skipped := createNamedNamespace(ctx, prefix+"-agents")
+		near := createNamedNamespace(ctx, "user-"+prefix+"-agents")
+		createPolicy(ctx, drainRule(v1alpha1.PodPolicy{Namespaces: []string{prefix + "-*"},
+			Mode: v1alpha1.DrainModeSkip}, v1alpha1.PodPolicy{Mode: v1alpha1.DrainModeEvict}))
+		node := createNode(ctx, nil)
+		createPod(ctx, skipped, "agent", node.Name)
+		createPod(ctx, near, "app", node.Name)
+		createIncident(ctx, node.Name, nodeFailure(node.Name))
+		quarantine(ctx, node)
+		r := newDrainer(ctx, nil)
 
-			pods := map[string]*corev1.Pod{
-				"immediate": createPod(ctx, namespace, "immediate", node.Name, onGPU("GPU-0"), withGrace(1),
-					withLabels(map[string]string{"role": "worker"})),
-				"protected": createPod(ctx, namespace, "protected", node.Name, onGPU("GPU-0"),
-					withLabels(map[string]string{"protected": "yes"})),
-				"unmatched": createPod(ctx, namespace, "unmatched", node.Name, onGPU("GPU-0")),
-				"healthy-gpu": createPod(ctx, namespace, "healthy-gpu", node.Name, onGPU("GPU-1"),
-					withLabels(map[string]string{"role": "worker"})),
-			}
+		startDrain(ctx, r, node.Name)
+		Expect(evicted(ctx, near, "app")).To(BeTrue(), "a glob matches the whole name of a namespace")
+		Expect(evicted(ctx, skipped, "agent")).To(BeFalse())
 
-			for _, pod := range pods {
-				runPod(ctx, pod)
-			}
+		endPod(ctx, near, "app")
 
-			Expect(env.Clientset.CoreV1().Pods(namespace).Delete(ctx, "immediate",
-				metav1.DeleteOptions{GracePeriodSeconds: new(int64(1))})).To(Succeed())
-
-			terminating := &corev1.Pod{}
-			Expect(env.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: "immediate"}, terminating)).
-				To(Succeed())
-			Expect(terminating.DeletionTimestamp).NotTo(BeNil())
-
-			createIncident(ctx, node.Name, gpuFailure("GPU-0"))
-			quarantine(ctx, node)
-			r := newDrainer(ctx, gpuKinds())
-
-			startDrain(ctx, r, node.Name)
-
-			deadline := terminating.DeletionTimestamp.Add(2 * time.Second)
-			Eventually(func() bool { return time.Now().After(deadline) }).Should(BeTrue())
-
-			Expect(mustPass(ctx, r, node.Name)).To(Equal(waitResult), "the drain waits for the protected pod")
-			Expect(gone(ctx, namespace, "immediate")).To(BeTrue())
-
-			for _, name := range []string{"protected", "unmatched", "healthy-gpu"} {
-				Expect(evicted(ctx, namespace, name)).To(BeFalse(), "pod %s must not move", name)
-			}
-		})
+		mustPass(ctx, r, node.Name)
+		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
+			"Drained the node"))
+		Expect(evicted(ctx, skipped, "agent")).To(BeFalse(), "a pod of the mode Skip does not hold up the end")
+	})
 })

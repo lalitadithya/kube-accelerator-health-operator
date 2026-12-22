@@ -1,14 +1,12 @@
 package testenv
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apiruntime "k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/kubernetes"
@@ -17,7 +15,6 @@ import (
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -43,12 +40,14 @@ type Environment struct {
 	env *envtest.Environment
 }
 
-// Start starts an API server and etcd, and installs the CRDs of the chart.
+// Start starts an API server and etcd, and installs the CRDs of the chart of the repository: two directories above.
 func Start() (*Environment, error) {
-	root, err := repositoryRoot()
-	if err != nil {
-		return nil, err
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		return nil, errors.New("failed to find the source file of package testenv")
 	}
+
+	root := filepath.Join(filepath.Dir(file), "..", "..")
 
 	scheme := apiruntime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
@@ -70,27 +69,36 @@ func Start() (*Environment, error) {
 		return nil, fmt.Errorf("failed to start the API server of envtest (run the tests with \"make test\"): %w", err)
 	}
 
-	c, err := client.NewWithWatch(cfg, client.Options{Scheme: scheme})
-	if err != nil {
-		return nil, errors.Join(fmt.Errorf("failed to create the client: %w", err), env.Stop())
+	e := &Environment{Config: cfg, Scheme: scheme, env: env}
+
+	if e.Client, err = client.NewWithWatch(cfg, client.Options{Scheme: scheme}); err != nil {
+		return nil, errors.Join(fmt.Errorf("failed to create the client: %w", err), e.Stop())
 	}
 
-	clientset, err := kubernetes.NewForConfig(cfg)
-	if err != nil {
-		return nil, errors.Join(fmt.Errorf("failed to create the clientset: %w", err), env.Stop())
+	if e.Clientset, err = kubernetes.NewForConfig(cfg); err != nil {
+		return nil, errors.Join(fmt.Errorf("failed to create the clientset: %w", err), e.Stop())
 	}
 
-	return &Environment{Config: cfg, Scheme: scheme, Client: c, Clientset: clientset, env: env}, nil
+	return e, nil
 }
 
 // Stop stops the API server and etcd.
 func (e *Environment) Stop() error {
-	return e.env.Stop()
+	if err := e.env.Stop(); err != nil {
+		return fmt.Errorf("failed to stop the API server: %w", err)
+	}
+
+	return nil
 }
 
 // AddUser adds a user in the groups with its own client certificate, and returns the user, which RBAC authorizes.
 func (e *Environment) AddUser(name string, groups ...string) (*envtest.AuthenticatedUser, error) {
-	return e.env.AddUser(envtest.User{Name: name, Groups: groups}, e.Config)
+	user, err := e.env.AddUser(envtest.User{Name: name, Groups: groups}, e.Config)
+	if err != nil {
+		return nil, fmt.Errorf("failed to add user %s: %w", name, err)
+	}
+
+	return user, nil
 }
 
 // ManagerOptions returns the options of a manager of the controllers under test.
@@ -101,49 +109,6 @@ func (e *Environment) ManagerOptions() ctrl.Options {
 		HealthProbeBindAddress: "0",
 		Controller:             config.Controller{SkipNameValidation: ptr.To(true)},
 	}
-}
-
-// ForegroundDeletingClient returns a client that removes the finalizer of a foreground deletion after the delete.
-// NVSentinel: lifecycle-manager/internal/controller/suite_test.go: BeforeSuite
-func (e *Environment) ForegroundDeletingClient() client.WithWatch {
-	return interceptor.NewClient(e.Client, interceptor.Funcs{
-		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
-			if err := c.Delete(ctx, obj, opts...); err != nil {
-				return err
-			}
-
-			deleteOpts := &client.DeleteOptions{}
-			deleteOpts.ApplyOptions(opts)
-
-			if deleteOpts.PropagationPolicy == nil ||
-				*deleteOpts.PropagationPolicy != metav1.DeletePropagationForeground {
-				return nil
-			}
-
-			current, ok := obj.DeepCopyObject().(client.Object)
-			if !ok {
-				return fmt.Errorf("%T is not a client.Object", obj)
-			}
-
-			if err := c.Get(ctx, client.ObjectKeyFromObject(obj), current); err != nil {
-				return client.IgnoreNotFound(err)
-			}
-
-			current.SetFinalizers(nil)
-
-			return client.IgnoreNotFound(c.Update(ctx, current))
-		},
-	})
-}
-
-// repositoryRoot returns the root of the repository: two directories above this file.
-func repositoryRoot() (string, error) {
-	_, file, _, ok := runtime.Caller(0)
-	if !ok {
-		return "", errors.New("failed to find the source file of package testenv")
-	}
-
-	return filepath.Join(filepath.Dir(file), "..", ".."), nil
 }
 
 // defaultAssetsDirectory returns the directory where setup-envtest installs the binaries of DefaultKubernetesVersion.

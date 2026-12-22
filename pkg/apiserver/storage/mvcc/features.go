@@ -1,8 +1,6 @@
-package server
+package mvcc
 
 import (
-	"sync"
-
 	"k8s.io/apiserver/pkg/storage"
 	etcdfeature "k8s.io/apiserver/pkg/storage/feature"
 )
@@ -17,9 +15,12 @@ func (f storeFeatures) Supports(feature storage.Feature) bool {
 	return feature == storage.RequestWatchProgress || f.FeatureSupportChecker.Supports(feature)
 }
 
-// useStoreFeatures makes the feature checker of k8s.io/apiserver report RequestWatchProgress, once in the process.
+// UseStoreFeatures makes the feature checker of k8s.io/apiserver report RequestWatchProgress, and returns the restore.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go: Cacher.Watch
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/cacher/delegator/interface.go: ConsistentReadSupported
-var useStoreFeatures = sync.OnceFunc(func() {
-	etcdfeature.DefaultFeatureSupportChecker = storeFeatures{etcdfeature.DefaultFeatureSupportChecker}
-})
+func UseStoreFeatures() (restore func()) {
+	checker := etcdfeature.DefaultFeatureSupportChecker
+	etcdfeature.DefaultFeatureSupportChecker = storeFeatures{checker}
+
+	return func() { etcdfeature.DefaultFeatureSupportChecker = checker }
+}

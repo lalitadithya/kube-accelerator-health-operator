@@ -3,10 +3,6 @@ package nodecache
 // NVSentinel: commons/pkg/nodecache/keys.go
 
 import (
-	"fmt"
-	"maps"
-	"slices"
-
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/celrule"
 )
 
@@ -19,11 +15,6 @@ const (
 	labelsSegment = "labels"
 	// annotationsSegment is the path segment of the annotations in the metadata.
 	annotationsSegment = "annotations"
-	// statusSegment is the path segment of the status of a Node.
-	statusSegment = "status"
-
-	// allRetained is the list of the keys of a set that keeps every key.
-	allRetained = "<all>"
 )
 
 // Keys is the set of label and annotation keys that a cached node keeps.
@@ -39,25 +30,6 @@ type Keys struct {
 	pruneAnnotations bool
 	// hasNodeRule tells that the caller added a Node expression.
 	hasNodeRule bool
-	// effects are the effects of the added Node expressions, in order.
-	effects []RuleEffect
-}
-
-// RuleEffect is what one Node expression asks the cache to keep.
-// NVSentinel: commons/pkg/nodecache/keys.go: RuleEffect
-type RuleEffect struct {
-	// Expression is the CEL expression of the rule.
-	Expression string
-	// ParseError is the error of an expression that does not parse.
-	ParseError error
-	// Incomplete tells that the expression reads the Node in a way that names no complete list of fields.
-	Incomplete bool
-	// KeepAllLabels tells that the expression reads the labels with no fixed key, so the cache keeps every label.
-	KeepAllLabels bool
-	// KeepAllAnnotations tells that the expression reads the annotations with no fixed key.
-	KeepAllAnnotations bool
-	// ReadsStatus tells that the expression reads the status, which the cache drops.
-	ReadsStatus bool
 }
 
 // NewPruningKeys returns a set that keeps no labels and no annotations until the caller adds them.
@@ -91,38 +63,24 @@ func (k *Keys) AddAnnotation(key string) {
 	k.annotations[key] = struct{}{}
 }
 
-// AddNodeExpression records the node fields that expression reads, also for an expression that does not parse.
+// AddNodeExpression records the node fields that expression reads, or all of metadata when no list of paths names them.
 // NVSentinel: commons/pkg/nodecache/keys.go: Keys.AddNodeExpression
-func (k *Keys) AddNodeExpression(expression string) RuleEffect {
+// NVSentinel: commons/pkg/nodecache/keys.go: Keys.addPath
+func (k *Keys) AddNodeExpression(expression string) {
 	k.hasNodeRule = true
 
-	effect := RuleEffect{Expression: expression}
-
 	paths, isComplete, err := celrule.NodeFieldPaths(expression)
-	if err != nil {
-		effect.ParseError = err
-		k.keepWholeMetadata(&effect)
-		k.effects = append(k.effects, effect)
+	if err != nil || !isComplete {
+		k.keepWholeMetadata()
 
-		return effect
-	}
-
-	if !isComplete {
-		effect.Incomplete = true
-		effect.ReadsStatus = true
-		k.keepWholeMetadata(&effect)
-		k.effects = append(k.effects, effect)
-
-		return effect
+		return
 	}
 
 	for _, path := range paths {
-		k.addPath(path, &effect)
+		if path[0] == metadataSegment {
+			k.addMetadataPath(path)
+		}
 	}
-
-	k.effects = append(k.effects, effect)
-
-	return effect
 }
 
 // PruneLabels reports whether the cache drops the labels that the set does not name.
@@ -143,12 +101,6 @@ func (k Keys) HasNodeRule() bool {
 	return k.hasNodeRule
 }
 
-// Effects returns what each added Node expression asked the cache to keep.
-// NVSentinel: commons/pkg/nodecache/keys.go: Keys.Effects
-func (k Keys) Effects() []RuleEffect {
-	return slices.Clone(k.effects)
-}
-
 // KeepsLabel reports whether the set keeps the label key: it keeps all the labels, or it names the key.
 func (k Keys) KeepsLabel(key string) bool {
 	if !k.pruneLabels {
@@ -160,54 +112,36 @@ func (k Keys) KeepsLabel(key string) bool {
 	return kept
 }
 
-// RetainLabels returns the entries of in that the set keeps or extra names, or in itself when the set keeps all.
+// RetainLabels returns the entries of in that the set keeps, or in itself when the set keeps all.
 // NVSentinel: commons/pkg/nodecache/keys.go: Keys.RetainLabels
-func (k Keys) RetainLabels(in map[string]string, extra []string) map[string]string {
+func (k Keys) RetainLabels(in map[string]string) map[string]string {
 	if !k.pruneLabels {
 		return in
 	}
 
-	return retain(in, k.labels, extra)
+	return retain(in, k.labels)
 }
 
-// RetainAnnotations returns the entries of in that the set keeps or extra names, or in itself when the set keeps all.
+// RetainAnnotations returns the entries of in that the set keeps, or in itself when the set keeps all.
 // NVSentinel: commons/pkg/nodecache/keys.go: Keys.RetainAnnotations
-func (k Keys) RetainAnnotations(in map[string]string, extra []string) map[string]string {
+func (k Keys) RetainAnnotations(in map[string]string) map[string]string {
 	if !k.pruneAnnotations {
 		return in
 	}
 
-	return retain(in, k.annotations, extra)
+	return retain(in, k.annotations)
 }
 
-// RetainedLabelNames returns the label keys that the set keeps for a startup log, or "<all>" for every label.
-// NVSentinel: commons/pkg/nodecache/keys.go: Keys.RetainedLabelNames
-func (k Keys) RetainedLabelNames() string {
-	return retainedNames(k.labels, k.pruneLabels)
-}
-
-// RetainedAnnotationNames returns the annotation keys that the set keeps for a startup log, or "<all>" for all.
-// NVSentinel: commons/pkg/nodecache/keys.go: Keys.RetainedAnnotationNames
-func (k Keys) RetainedAnnotationNames() string {
-	return retainedNames(k.annotations, k.pruneAnnotations)
-}
-
-// retain returns the entries of in that keys or extra name, and nil for a nil in.
+// retain returns the entries of in that keys name, and nil for a nil in.
 // NVSentinel: commons/pkg/nodecache/keys.go: retain
-func retain(in map[string]string, keys map[string]struct{}, extra []string) map[string]string {
+func retain(in map[string]string, keys map[string]struct{}) map[string]string {
 	if in == nil {
 		return nil
 	}
 
-	out := make(map[string]string, len(keys)+len(extra))
+	out := make(map[string]string, len(keys))
 
 	for key := range keys {
-		if value, present := in[key]; present {
-			out[key] = value
-		}
-	}
-
-	for _, key := range extra {
 		if value, present := in[key]; present {
 			out[key] = value
 		}
@@ -216,46 +150,27 @@ func retain(in map[string]string, keys map[string]struct{}, extra []string) map[
 	return out
 }
 
-// addPath records one field path of an expression.
-// NVSentinel: commons/pkg/nodecache/keys.go: Keys.addPath
-func (k *Keys) addPath(path []string, effect *RuleEffect) {
-	if len(path) == 0 {
-		effect.ReadsStatus = true
-		k.keepWholeMetadata(effect)
-
-		return
-	}
-
-	switch path[0] {
-	case statusSegment:
-		effect.ReadsStatus = true
-	case metadataSegment:
-		k.addMetadataPath(path, effect)
-	}
-}
-
 // addMetadataPath records a path that starts at metadata.
 // NVSentinel: commons/pkg/nodecache/keys.go: Keys.addMetadataPath
-func (k *Keys) addMetadataPath(path []string, effect *RuleEffect) {
+func (k *Keys) addMetadataPath(path []string) {
 	if len(path) == 1 {
-		k.keepWholeMetadata(effect)
+		k.keepWholeMetadata()
 
 		return
 	}
 
 	switch path[1] {
 	case labelsSegment:
-		addMapKey(path, &effect.KeepAllLabels, &k.pruneLabels, k.AddLabel)
+		addMapKey(path, &k.pruneLabels, k.AddLabel)
 	case annotationsSegment:
-		addMapKey(path, &effect.KeepAllAnnotations, &k.pruneAnnotations, k.AddAnnotation)
+		addMapKey(path, &k.pruneAnnotations, k.AddAnnotation)
 	}
 }
 
 // addMapKey records a path into one map: the whole map, or one key of it.
 // NVSentinel: commons/pkg/nodecache/keys.go: addMapKey
-func addMapKey(path []string, keepAll, prune *bool, addKey func(string)) {
+func addMapKey(path []string, prune *bool, addKey func(string)) {
 	if len(path) == 2 {
-		*keepAll = true
 		*prune = false
 
 		return
@@ -266,20 +181,7 @@ func addMapKey(path []string, keepAll, prune *bool, addKey func(string)) {
 
 // keepWholeMetadata keeps every label and every annotation.
 // NVSentinel: commons/pkg/nodecache/keys.go: Keys.keepWholeMetadata
-func (k *Keys) keepWholeMetadata(effect *RuleEffect) {
-	effect.KeepAllLabels = true
-	effect.KeepAllAnnotations = true
-
+func (k *Keys) keepWholeMetadata() {
 	k.pruneLabels = false
 	k.pruneAnnotations = false
-}
-
-// retainedNames returns the sorted keys, or allRetained when the set does not prune.
-// NVSentinel: commons/pkg/nodecache/keys.go: retainedNames
-func retainedNames(keys map[string]struct{}, prune bool) string {
-	if !prune {
-		return allRetained
-	}
-
-	return fmt.Sprint(slices.Sorted(maps.Keys(keys)))
 }

@@ -30,22 +30,15 @@ var (
 		"incident that needs no remediation as INFO, or turn the remediation off in the policy")
 )
 
-// NewInterceptor returns the interceptor of the method that checks each incident of a call; other methods pass.
+// NewInterceptor returns the interceptor that checks each incident of a call.
 // NVSentinel: platform-connectors/pkg/server/platform_connector_server.go: ApplyEventDefaultsAndValidate
-func NewInterceptor(method string) grpc.UnaryServerInterceptor {
+func NewInterceptor() grpc.UnaryServerInterceptor {
 	RegisterMetrics()
 
-	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		call, ok := req.(*incidentv1.Incidents)
-		if info.FullMethod != method || !ok {
-			return handler(ctx, req)
-		}
+	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		call, _ := req.(*incidentv1.Incidents)
 
 		caller := grpcauth.CallerFromContext(ctx)
-		if caller == nil || caller.Node == "" {
-			return nil, status.Error(codes.Unauthenticated, "the request has no authorized caller with a node")
-		}
-
 		if err := checkCall(caller.Node, caller.Username, call.GetIncidents()); err != nil {
 			refusals.WithLabelValues(status.Code(err).String()).Inc()
 			klog.FromContext(ctx).V(2).Info("Refused an invalid call", "node", caller.Node, "err", err)
@@ -93,11 +86,11 @@ func checkIncident(node, agent string, incident *incidentv1.Incident) error {
 	}
 
 	if _, err := convert.IncidentReport(node, agent, incident); err != nil {
-		return err
+		return fmt.Errorf("failed to check the IncidentReport of the incident: %w", err)
 	}
 
 	if err := checkLadder(incident); err != nil {
-		return err
+		return fmt.Errorf("failed to check the remediation ladder: %w", err)
 	}
 
 	if len(incident.GetImpact()) == 0 {
@@ -106,7 +99,8 @@ func checkIncident(node, agent string, incident *incidentv1.Incident) error {
 
 	for _, impact := range incident.GetImpact() {
 		if err := checkImpact(node, impact); err != nil {
-			return fmt.Errorf("the impact %s %s: %w", impact.GetComponentKind(), convert.Identifier(impact), err)
+			return fmt.Errorf("failed to check the impact %s %s: %w", impact.GetComponentKind(), convert.Identifier(impact),
+				err)
 		}
 	}
 

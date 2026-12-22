@@ -3,6 +3,7 @@ package memlimit
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"math"
 	"os"
@@ -95,7 +96,7 @@ func Limit(root string) (int64, error) {
 	}
 
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("failed to read the memory limit of the cgroup: %w", err)
 	}
 
 	value := strings.TrimSpace(string(data))
@@ -105,7 +106,7 @@ func Limit(root string) (int64, error) {
 
 	limit, err := strconv.ParseInt(value, 10, 64)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("failed to parse the memory limit %q: %w", value, err)
 	}
 
 	if limit >= v1Unlimited {

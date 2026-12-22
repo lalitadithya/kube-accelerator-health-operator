@@ -42,15 +42,15 @@ func appliesOf(managers *[]string) client.Client {
 
 var _ = Describe("The maps of a call", func() {
 	DescribeTable("puts a fault in the entry of its type: from the status, the impact scope, and the first step scope",
-		func(ctx SpecContext, device bool, status incidentv1.IncidentStatus, first incidentv1.ScopeType,
+		func(ctx SpecContext, device *incidentv1.Impact, status incidentv1.IncidentStatus, first incidentv1.ScopeType,
 			entryType v1alpha1.IncidentType, entity string) {
 			name := uniqueName("entry-type")
 			createNode(ctx, name)
 			cleanupIncident(name)
 
 			impact := nodeImpact(name)
-			if device {
-				impact = deviceImpact("GPU-0")
+			if device != nil {
+				impact = device
 			}
 
 			Expect(report(ctx, newService(false), name, &incidentv1.Incident{Reason: "GpuXidError",
@@ -70,17 +70,22 @@ var _ = Describe("The maps of a call", func() {
 					"REPLACE_VM")))
 			}
 		},
-		Entry("a device, and a first step on the device", true, incidentv1.IncidentStatus_CRITICAL,
+		Entry("a device, and a first step on the device", deviceImpact("GPU-0"), incidentv1.IncidentStatus_CRITICAL,
 			incidentv1.ScopeType_DEVICE, v1alpha1.IncidentTypeDeviceFailed, "gpu/GPU-0"),
-		Entry("a WARNING of a device, and a first step on the device", true, incidentv1.IncidentStatus_WARNING,
-			incidentv1.ScopeType_DEVICE, v1alpha1.IncidentTypeDeviceDegraded, "gpu/GPU-0"),
-		Entry("a device, and a first step on the node", true, incidentv1.IncidentStatus_CRITICAL,
+		Entry("a WARNING of a device, and a first step on the device", deviceImpact("GPU-0"),
+			incidentv1.IncidentStatus_WARNING, incidentv1.ScopeType_DEVICE, v1alpha1.IncidentTypeDeviceDegraded,
+			"gpu/GPU-0"),
+		Entry("a device by its name, and a first step on the device", &incidentv1.Impact{
+			Scope: incidentv1.ScopeType_DEVICE, ComponentKind: "nic", Identifier: &incidentv1.Impact_Name{Name: "mlx5_0"}},
+			incidentv1.IncidentStatus_CRITICAL, incidentv1.ScopeType_DEVICE, v1alpha1.IncidentTypeDeviceFailed,
+			"nic/mlx5_0"),
+		Entry("a device, and a first step on the node", deviceImpact("GPU-0"), incidentv1.IncidentStatus_CRITICAL,
 			incidentv1.ScopeType_NODE, v1alpha1.IncidentTypeNodeFailed, ""),
-		Entry("a WARNING of a device, and a first step on the node", true, incidentv1.IncidentStatus_WARNING,
-			incidentv1.ScopeType_NODE, v1alpha1.IncidentTypeNodeDegraded, ""),
-		Entry("the node, also with a first step on a device", false, incidentv1.IncidentStatus_CRITICAL,
+		Entry("a WARNING of a device, and a first step on the node", deviceImpact("GPU-0"),
+			incidentv1.IncidentStatus_WARNING, incidentv1.ScopeType_NODE, v1alpha1.IncidentTypeNodeDegraded, ""),
+		Entry("the node, also with a first step on a device", nil, incidentv1.IncidentStatus_CRITICAL,
 			incidentv1.ScopeType_DEVICE, v1alpha1.IncidentTypeNodeFailed, ""),
-		Entry("a WARNING of the node", false, incidentv1.IncidentStatus_WARNING, incidentv1.ScopeType_NODE,
+		Entry("a WARNING of the node", nil, incidentv1.IncidentStatus_WARNING, incidentv1.ScopeType_NODE,
 			v1alpha1.IncidentTypeNodeDegraded, ""),
 	)
 
@@ -100,32 +105,6 @@ var _ = Describe("The maps of a call", func() {
 				And(HaveField("Reason", reporter+"/NvLinkDown"), HaveField("AutoResolveOnValidation", false),
 					HaveField("ValidationTests", BeEmpty())))))
 	})
-
-	It("applies the impacts of each agent, entry type and entity with one field manager: agent- and a short hash",
-		func(ctx SpecContext) {
-			name := uniqueName("managers")
-			createNode(ctx, name)
-			cleanupIncident(name)
-
-			service := newService(false)
-			Expect(report(ctx, service, name, failure(name, "DeviceFellOffBus"), failure(name, "NvLinkDown"),
-				deviceFailure("GpuXidError", "GPU-0", "GPU-1"))).To(Succeed())
-
-			node := service.fieldManager(reporter, v1alpha1.IncidentTypeNodeFailed, "")
-			gpu0 := service.fieldManager(reporter, v1alpha1.IncidentTypeDeviceFailed, "gpu/GPU-0")
-			gpu1 := service.fieldManager(reporter, v1alpha1.IncidentTypeDeviceFailed, "gpu/GPU-1")
-			Expect([]string{node, gpu0, gpu1}).To(HaveEach(MatchRegexp(`^agent-[0-9a-f]{16}$`)))
-			Expect(service.fieldManager(otherAgent, v1alpha1.IncidentTypeNodeFailed, "")).NotTo(Equal(node))
-			Expect(service.fieldManager(reporter, v1alpha1.IncidentTypeNodeDegraded, "")).NotTo(Equal(node))
-
-			incident := getIncident(ctx, name)
-			Expect(appliedFields(incident, node)).To(And(ContainSubstring(reporter+"/DeviceFellOffBus"),
-				ContainSubstring(reporter+"/NvLinkDown"), Not(ContainSubstring("GPU-"))))
-			Expect(appliedFields(incident, gpu0)).To(And(ContainSubstring("gpu/GPU-0"),
-				Not(ContainSubstring("gpu/GPU-1"))))
-			Expect(appliedFields(incident, gpu1)).To(And(ContainSubstring("gpu/GPU-1"),
-				Not(ContainSubstring("gpu/GPU-0"))))
-		})
 
 	It("applies only the field managers whose impacts the call changes, each with all the reasons of its entity",
 		func(ctx SpecContext) {

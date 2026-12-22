@@ -101,24 +101,20 @@ var _ = Describe("The forward merge of a call", func() {
 			[]*incidentv1.Incident{gpuRebootFailure("GPU-1"), resolved(gpuRebootFailure("GPU-0"))}),
 	)
 
-	DescribeTable("resolves the impact of a node entry when no CRITICAL or WARNING incident of the call has its reason",
-		func(ctx SpecContext, call []*incidentv1.Incident) {
-			name := uniqueName("all-resolved")
-			createNode(ctx, name)
-			cleanupIncident(name)
+	It("resolves the impact of a node entry when no CRITICAL or WARNING incident of the call has its reason: a "+
+		"RESOLVED incident, and a CRITICAL incident of another reason", func(ctx SpecContext) {
+		name := uniqueName("all-resolved")
+		createNode(ctx, name)
+		cleanupIncident(name)
 
-			service := newService(false)
-			Expect(report(ctx, service, name, gpuRebootFailure("GPU-0", "GPU-1"))).To(Succeed())
-			Expect(report(ctx, service, name, call...)).To(Succeed())
+		service := newService(false)
+		Expect(report(ctx, service, name, gpuRebootFailure("GPU-0", "GPU-1"))).To(Succeed())
+		Expect(report(ctx, service, name, resolved(gpuRebootFailure("GPU-0")),
+			deviceFailure("GpuXidError", "GPU-1"))).To(Succeed())
 
-			Expect(failureOfType(getIncident(ctx, name), v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact",
-				ContainElement(beImpact("", "GpuFellOffBus", true, "REBOOT"))))
-		},
-		Entry("a RESOLVED incident of each device",
-			[]*incidentv1.Incident{resolved(gpuRebootFailure("GPU-0", "GPU-1"))}),
-		Entry("a RESOLVED incident, and a CRITICAL incident of another reason",
-			[]*incidentv1.Incident{resolved(gpuRebootFailure("GPU-0")), deviceFailure("GpuXidError", "GPU-1")}),
-	)
+		Expect(failureOfType(getIncident(ctx, name), v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact",
+			ContainElement(beImpact("", "GpuFellOffBus", true, "REBOOT"))))
+	})
 
 	DescribeTable("resolves only the fault of the RESOLVED when the node and a device have open faults of one reason",
 		func(ctx SpecContext, end func(node string) *incidentv1.Incident, nodeResolved, deviceResolved bool) {

@@ -7,10 +7,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
 )
 
 var _ = Describe("The remediation controller", func() {
 	// NVSentinel: fault-remediation/pkg/reconciler/reconciler_e2e_test.go: TestFullReconcilerWithMockedMongoDB_E2E/CompleteFlow_WithEventLoop
+	// NVSentinel: tests/cold_start_test.go: TestFaultRemediationColdStart
+	// NVSentinel: tests/cold_start_test.go: TestFaultRemediationColdStart: FR processes missed event via cold-start query
 	It("remediates a drained node, waits for its failure to resolve, and records the end with the stored plan",
 		func(ctx SpecContext) {
 			policies := loadPolicies(ctx, remediateRule("all", matchAll()))
@@ -18,7 +21,7 @@ var _ = Describe("The remediation controller", func() {
 
 			startManager(ctx, policies)
 
-			request := RequestName(name, nodeSelector(name), reboot)
+			request := remediationrequests.RequestName(name, nodeSelector(name), reboot)
 			Eventually(ctx, func(g Gomega) {
 				g.Expect(remediationRequest(ctx, request)).NotTo(BeNil())
 				g.Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress,

@@ -4,17 +4,24 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
+	"fmt"
+	"net"
 	"net/url"
+	"os"
+	"path/filepath"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/anypb"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
+	certutil "k8s.io/client-go/util/cert"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
@@ -90,6 +97,15 @@ func expectNoIncident(ctx context.Context, node string) {
 	Expect(apierrors.IsNotFound(env.Client.Get(ctx, client.ObjectKey{Name: node}, &v1alpha1.Incident{}))).To(BeTrue())
 }
 
+// expectNoReports checks that the API server of envtest has no IncidentReport of the node.
+func expectNoReports(ctx context.Context, node string) {
+	GinkgoHelper()
+
+	list := &v1alpha1.IncidentReportList{}
+	Expect(env.Client.List(ctx, list)).To(Succeed())
+	Expect(list.Items).NotTo(ContainElement(HaveField("Spec.Node", node)))
+}
+
 // incidentReasons returns the reasons <agent>/<Reason> of the open impacts of the Incident of the node in envtest.
 func incidentReasons(ctx context.Context, node string) []string {
 	GinkgoHelper()
@@ -115,6 +131,18 @@ func withReason(failure *incidentv1.Incident, reason string) *incidentv1.Inciden
 	failure.Reason = reason
 
 	return failure
+}
+
+// gpuFailure is a critical failure of the GPU with the ID and the reason, which a reset of the GPU remediates.
+func gpuFailure(reason, id string) *incidentv1.Incident {
+	return &incidentv1.Incident{
+		Impact: []*incidentv1.Impact{{Scope: incidentv1.ScopeType_DEVICE, ComponentKind: "gpu",
+			Identifier: &incidentv1.Impact_Id{Id: id}}},
+		Reason: reason,
+		Status: incidentv1.IncidentStatus_CRITICAL,
+		RemediationLadder: []*incidentv1.RemediationStep{
+			{Scope: incidentv1.ScopeType_DEVICE, SuggestedAction: "COMPONENT_RESET"}},
+	}
 }
 
 // The gRPC API of a whole apiserver in the CRD mode, with no rate limits. Each spec reports for new nodes.
@@ -180,65 +208,100 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 	})
 
 	It("refuses a critical or warning incident with no action with InvalidArgument, and accepts it as INFO or "+
-		"RESOLVED", func(ctx SpecContext) {
-		node := newNode(ctx)
-		noAction := nodeFailure(node.Name)
-		noAction.RemediationLadder = nil
+		"RESOLVED, also in a call with two open incidents of one reason on two GPUs and a dry run",
+		func(ctx SpecContext) {
+			node := newNode(ctx)
+			noAction := nodeFailure(node.Name)
+			noAction.RemediationLadder = nil
 
-		err := full.report(ctx, node.Name, noAction)
-		Expect(err).To(haveCode(codes.InvalidArgument))
-		Expect(status.Convert(err).Message()).To(ContainSubstring("report an incident that needs no remediation as " +
-			"INFO, or turn the remediation off in the policy"))
+			err := full.report(ctx, node.Name, noAction)
+			Expect(err).To(haveCode(codes.InvalidArgument))
+			Expect(status.Convert(err).Message()).To(ContainSubstring("report an incident that needs no remediation " +
+				"as INFO, or turn the remediation off in the policy"))
 
-		noAction.Status = incidentv1.IncidentStatus_WARNING
-		noAction.RemediationLadder = []*incidentv1.RemediationStep{{Scope: incidentv1.ScopeType_NODE}}
-		Expect(full.report(ctx, node.Name, noAction)).To(haveCode(codes.InvalidArgument))
-		expectNoIncident(ctx, node.Name)
+			noAction.Status = incidentv1.IncidentStatus_WARNING
+			noAction.RemediationLadder = []*incidentv1.RemediationStep{{Scope: incidentv1.ScopeType_NODE}}
+			Expect(full.report(ctx, node.Name, noAction)).To(haveCode(codes.InvalidArgument))
+			expectNoIncident(ctx, node.Name)
 
-		noAction.RemediationLadder = nil
-		for _, accepted := range []incidentv1.IncidentStatus{incidentv1.IncidentStatus_INFO,
-			incidentv1.IncidentStatus_RESOLVED} {
-			noAction.Status = accepted
+			noAction.RemediationLadder = nil
+			noAction.Status = incidentv1.IncidentStatus_INFO
 			Expect(full.report(ctx, node.Name, noAction)).To(Succeed())
-		}
-	})
 
-	It("keeps the impact of a failure after its resolution, with resolved true", func(ctx SpecContext) {
-		node := newNode(ctx)
-		Expect(full.report(ctx, node.Name, nodeFailure(node.Name))).To(Succeed())
+			degraded := gpuFailure("GpuXidError", "GPU-1")
+			degraded.Status = incidentv1.IncidentStatus_WARNING
+			dryRun := gpuFailure("GpuEccError", "GPU-2")
+			dryRun.DryRun = true
+			noAction.Status = incidentv1.IncidentStatus_RESOLVED
+			Expect(full.report(ctx, node.Name, noAction, gpuFailure("GpuXidError", "GPU-0"), degraded, dryRun)).
+				To(Succeed())
+		})
 
-		open := entryOf(getIncident(ctx, env.Client, node.Name), v1alpha1.IncidentTypeNodeFailed)
+	DescribeTable("refuses a call with one bad incident with the code of the refusal and the reason of the bad "+
+		"incident, and writes no Incident and no IncidentReport of the call",
+		func(ctx SpecContext, bad func(node string) *incidentv1.Incident, code codes.Code, message string) {
+			node := newNode(ctx)
+			incident := bad(node.Name)
 
-		recovered := nodeFailure(node.Name)
-		recovered.Status = incidentv1.IncidentStatus_RESOLVED
-		Expect(full.report(ctx, node.Name, recovered)).To(Succeed())
+			err := full.report(ctx, node.Name, nodeFailure(node.Name), incident)
+			Expect(err).To(haveCode(code))
+			Expect(status.Convert(err).Message()).To(And(HavePrefix(fmt.Sprintf("incident %q: ", incident.GetReason())),
+				ContainSubstring(message)))
+			expectNoIncident(ctx, node.Name)
+			expectNoReports(ctx, node.Name)
+		},
+		Entry("a reason that is not PascalCase", func(string) *incidentv1.Incident {
+			return gpuFailure("gpuXidError", "GPU-1")
+		}, codes.InvalidArgument, "spec.reason"),
+		Entry("a measurement of a type that the apiserver does not know", func(string) *incidentv1.Incident {
+			incident := gpuFailure("GpuXidError", "GPU-1")
+			incident.Measurements = map[string]*anypb.Any{"temperature": {
+				TypeUrl: "type.googleapis.com/example.GpuTemperature", Value: []byte{0x08, 0x57}}}
 
-		want := open.Impact[0]
-		want.Resolved = true
+			return incident
+		}, codes.InvalidArgument, `measurement "temperature"`),
+		Entry("no impact", func(string) *incidentv1.Incident {
+			incident := gpuFailure("GpuXidError", "GPU-1")
+			incident.Impact = nil
 
-		resolved := getIncident(ctx, env.Client, node.Name)
-		Expect(entryOf(resolved, v1alpha1.IncidentTypeNodeFailed)).To(And(HaveField("Selector", open.Selector),
-			HaveField("Impact", HaveExactElements(want))))
-		Expect(incidentReasons(ctx, node.Name)).To(BeEmpty())
+			return incident
+		}, codes.InvalidArgument, "the incident has no impact"),
+		Entry("a NODE impact of another kind", func(node string) *incidentv1.Incident {
+			incident := withReason(nodeFailure(node), "NicLinkDown")
+			incident.Impact[0].ComponentKind = "host"
 
-		Expect(full.report(ctx, node.Name, recovered)).To(Succeed())
-		Expect(getIncident(ctx, env.Client, node.Name).ResourceVersion).To(Equal(resolved.ResourceVersion),
-			"a resolved failure does not change")
-	})
+			return incident
+		}, codes.InvalidArgument, `has the component kind node, not "host"`),
+		Entry("a DEVICE impact with no ID and no name", func(string) *incidentv1.Incident {
+			incident := gpuFailure("GpuXidError", "GPU-1")
+			incident.Impact[0].Identifier = nil
 
-	It("has no rate limit when the limits are off: a node sends more than 2 requests in a minute, and an impact "+
-		"changes its state more than 2 times in 5 minutes", func(ctx SpecContext) {
-		node := newNode(ctx)
-		failure := nodeFailure(node.Name)
-		recovered := nodeFailure(node.Name)
-		recovered.Status = incidentv1.IncidentStatus_RESOLVED
+			return incident
+		}, codes.InvalidArgument, "the impact of the gpu names no device"),
+		Entry("an entity twice in an incident", func(string) *incidentv1.Incident {
+			incident := gpuFailure("GpuXidError", "GPU-1")
+			incident.Impact = append(incident.Impact, gpuFailure("GpuXidError", "GPU-1").Impact...)
 
-		for _, incident := range []*incidentv1.Incident{failure, recovered, failure, recovered, failure} {
-			Expect(full.report(ctx, node.Name, incident)).To(Succeed())
-		}
+			return incident
+		}, codes.InvalidArgument, "names gpu GPU-1 twice: name each entity once for a reason"),
+		Entry("one reason twice with one status", func(string) *incidentv1.Incident {
+			return gpuFailure("DeviceFellOffBus", "GPU-1")
+		}, codes.InvalidArgument, "has a second incident with the status CRITICAL"),
+		Entry("a node group as the scope of an impact, which is not implemented", func(string) *incidentv1.Incident {
+			incident := gpuFailure("RackPowerLost", "GPU-1")
+			incident.Impact = []*incidentv1.Impact{{Scope: incidentv1.ScopeType_NODE_GROUP, ComponentKind: "rack",
+				Identifier: &incidentv1.Impact_Label{Label: "rack=rack-10"}}}
 
-		Expect(incidentReasons(ctx, node.Name)).To(ConsistOf(reporterAgent + "/DeviceFellOffBus"))
-	})
+			return incident
+		}, codes.Unimplemented, "node groups are not implemented"),
+		Entry("a dry run with no impact: the checks also apply to an incident that the service does not process",
+			func(string) *incidentv1.Incident {
+				incident := gpuFailure("GpuXidError", "GPU-1")
+				incident.DryRun, incident.Impact = true, nil
+
+				return incident
+			}, codes.InvalidArgument, "the incident has no impact"),
+	)
 })
 
 // A whole apiserver with only the primary limit of the design: 2 requests a minute for each node.
@@ -261,30 +324,46 @@ var _ = Describe("The primary rate limits of the incident gRPC API of the apiser
 				reporterAgent+"/GpuXidError"))
 		})
 
-	It("refuses the fifth INFO request of a node in a minute, and keeps the requests of the main tier of the node",
-		func(ctx SpecContext) {
-			node := newNode(ctx)
-			info := nodeFailure(node.Name)
-			info.Status = incidentv1.IncidentStatus_INFO
+	It("counts the requests of each node that the privileged reporter names on their own: after two requests for "+
+		"each of two nodes, a third request for one of them gets ResourceExhausted", func(ctx SpecContext) {
+		busy, idle := newNode(ctx), newNode(ctx)
 
-			for range 4 {
-				Expect(full.report(ctx, node.Name, info)).To(Succeed())
-			}
+		for _, node := range []*corev1.Node{busy, busy, idle, idle} {
+			Expect(full.report(ctx, node.Name, nodeFailure(node.Name))).To(Succeed(), node.Name)
+		}
 
-			Expect(full.report(ctx, node.Name, info)).To(haveCode(codes.ResourceExhausted))
-			Expect(full.report(ctx, node.Name, nodeFailure(node.Name))).To(Succeed())
-			Expect(incidentReasons(ctx, node.Name)).To(ConsistOf(reporterAgent + "/DeviceFellOffBus"))
-		})
+		Expect(full.report(ctx, busy.Name, nodeFailure(busy.Name))).To(haveCode(codes.ResourceExhausted))
+	})
 
-	It("uses no request of a node for a request that fails the authentication or the authorization",
+	It("refuses the fifth INFO request of a node in a minute, and keeps the requests of the main tier of the node, "+
+		"also for a call with an INFO and a CRITICAL incident", func(ctx SpecContext) {
+		node := newNode(ctx)
+		info := nodeFailure(node.Name)
+		info.Status = incidentv1.IncidentStatus_INFO
+
+		for range 4 {
+			Expect(full.report(ctx, node.Name, info)).To(Succeed())
+		}
+
+		Expect(full.report(ctx, node.Name, info)).To(haveCode(codes.ResourceExhausted))
+		Expect(full.report(ctx, node.Name, withReason(info, "GpuTemperatureHigh"), nodeFailure(node.Name))).
+			To(Succeed())
+		Expect(full.report(ctx, node.Name, nodeFailure(node.Name))).To(Succeed())
+		Expect(incidentReasons(ctx, node.Name)).To(ConsistOf(reporterAgent + "/DeviceFellOffBus"))
+	})
+
+	It("uses no request of a node for a request that fails the authentication, the authorization or the validation",
 		func(ctx SpecContext) {
 			own, other := newNode(ctx), newNode(ctx)
 			token, _ := podToken(ctx, own)
+			noAction := nodeFailure(own.Name)
+			noAction.RemediationLadder = nil
 
 			for range 3 {
 				Expect(full.reportAs(ctx, "", own.Name, nodeFailure(own.Name))).To(haveCode(codes.Unauthenticated))
 				Expect(full.reportAs(ctx, token, other.Name, nodeFailure(other.Name))).
 					To(haveCode(codes.PermissionDenied))
+				Expect(full.reportAs(ctx, token, "", noAction)).To(haveCode(codes.InvalidArgument))
 			}
 
 			Expect(full.reportAs(ctx, token, "", nodeFailure(own.Name))).To(Succeed())
@@ -315,5 +394,72 @@ var _ = Describe("The secondary rate limits of the incident gRPC API of the apis
 
 		Expect(full.report(ctx, node.Name, failure)).To(haveCode(codes.ResourceExhausted))
 		Expect(incidentReasons(ctx, node.Name)).To(BeEmpty())
+	})
+
+	It("takes no state change from the other impacts of a refused call, and none for an INFO or a dry run",
+		func(ctx SpecContext) {
+			node := newNode(ctx)
+			failure := nodeFailure(node.Name)
+			recovered := nodeFailure(node.Name)
+			recovered.Status = incidentv1.IncidentStatus_RESOLVED
+
+			gpu := gpuFailure("GpuFellOffBus", "GPU-0")
+			gpu.RemediationLadder = []*incidentv1.RemediationStep{
+				{Scope: incidentv1.ScopeType_NODE, SuggestedAction: "REBOOT"}}
+			gpuRecovered := gpuFailure("GpuFellOffBus", "GPU-0")
+			gpuRecovered.Status, gpuRecovered.RemediationLadder = incidentv1.IncidentStatus_RESOLVED, nil
+
+			Expect(full.report(ctx, node.Name, failure)).To(Succeed())
+			Expect(full.report(ctx, node.Name, recovered)).To(Succeed())
+			Expect(full.report(ctx, node.Name, failure, gpu)).To(haveCode(codes.ResourceExhausted))
+
+			info := nodeFailure(node.Name)
+			info.Status = incidentv1.IncidentStatus_INFO
+			dryRun := nodeFailure(node.Name)
+			dryRun.DryRun = true
+
+			for _, incident := range []*incidentv1.Incident{info, dryRun, gpu, gpuRecovered} {
+				Expect(full.report(ctx, node.Name, incident)).To(Succeed())
+			}
+
+			Expect(incidentReasons(ctx, node.Name)).To(BeEmpty())
+		})
+})
+
+// A whole apiserver with a folder of its own for its certificate, so that the spec can change the files.
+var _ = Describe("The certificate of the apiserver", Ordered, func() {
+	var (
+		full *fullServer
+		dir  string
+	)
+
+	BeforeAll(func(ctx SpecContext) {
+		dir = GinkgoT().TempDir()
+		full = startFullServerIn(ctx, dir, apiservertesting.Options{})
+	})
+
+	It("serves a new certificate on its gRPC port, as on its secure port, after a change of its files, and a call "+
+		"with the new CA succeeds", func(ctx SpecContext) {
+		certificate, key, err := certutil.GenerateSelfSignedCertKey("localhost",
+			[]net.IP{net.IPv4(127, 0, 0, 1)}, nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(os.WriteFile(filepath.Join(dir, "apiserver.key"), key, 0o600)).To(Succeed())
+		Expect(os.WriteFile(filepath.Join(dir, "apiserver.crt"), certificate, 0o600)).To(Succeed())
+
+		leaf, _ := pem.Decode(certificate)
+		Expect(leaf).NotTo(BeNil())
+
+		secure, err := url.Parse(full.server.URL)
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(servedCertificate(ctx, full.server.GRPCAddress, certificate).Raw).To(Equal(leaf.Bytes))
+		Expect(servedCertificate(ctx, secure.Host, certificate).Raw).To(Equal(leaf.Bytes))
+
+		rotated := &fullServer{server: full.server, incidents: incidentsClientOf(full.server.GRPCAddress, certificate),
+			reporter: full.reporter}
+		node := newNode(ctx)
+		Expect(rotated.report(ctx, node.Name, nodeFailure(node.Name))).To(Succeed())
+		Expect(incidentReasons(ctx, node.Name)).To(ConsistOf(reporterAgent + "/DeviceFellOffBus"))
 	})
 })

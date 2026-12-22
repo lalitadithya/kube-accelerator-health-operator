@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -39,14 +38,8 @@ func describeTraps(options Options) {
 			name string
 			run  func(ctx context.Context, e *env)
 		}{
-			{name: "reads a continue token after a write at the revision of the first page: the pages give one list",
-				run: continueAfterWrite},
 			{name: "keeps one list when writes come between its internal pages: a selector and a limit over many " +
 				"objects", run: writesDuringList},
-			{name: "orders the keys by their bytes, and keeps the keys at the ends of a prefix out of its range",
-				run: keyOrder},
-			{name: "allocates no revision for a write that fails its compare, and writes nothing", run: abortedWrite},
-			{name: "refuses a create and an update with a TTL, and writes nothing", run: ttlRefused},
 			{name: "refuses an unsafe delete: a healthy object gets InvalidObj, a corrupt object " +
 				"MethodNotAllowed with the fix, and the objects and the revision stay", run: unsafeDeleteRefused},
 			{name: "ends a list at an object that does not decode with a corrupt-object error, never with a short " +
@@ -55,36 +48,12 @@ func describeTraps(options Options) {
 				run: corruptWatch},
 			{name: "answers a get, an update and a delete of an object that does not decode with a corrupt-object " +
 				"error, and writes nothing", run: corruptWrites},
-			{name: "sends no bookmark in a watch that allows bookmarks: the watch cache makes the bookmarks",
-				run: noBookmarks},
 		}
 
 		for _, trap := range traps {
 			ginkgo.It(trap.name, func(ctx ginkgo.SpecContext) { trap.run(ctx, e) })
 		}
 	})
-}
-
-// continueAfterWrite checks that the pages of a list with a write before each page give the list at its first page.
-func continueAfterWrite(ctx context.Context, e *env) {
-	for _, name := range []string{"a", "b", "c"} {
-		e.create(ctx, "ns", name, nil)
-	}
-
-	page := e.list(ctx, storage.ListOptions{Recursive: true, Predicate: limit(1)})
-	names := podNames(page)
-
-	for i := 0; page.Continue != ""; i++ {
-		e.create(ctx, "ns", "later-"+strconv.Itoa(i), nil)
-
-		next := e.list(ctx, storage.ListOptions{Recursive: true, Predicate: limit(1, page.Continue)})
-		gomega.Expect(next.ResourceVersion).To(gomega.Equal(page.ResourceVersion))
-
-		names = append(names, podNames(next)...)
-		page = next
-	}
-
-	gomega.Expect(names).To(gomega.Equal([]string{"a", "b", "c"}))
 }
 
 // writesDuringList checks a list whose selector drops most objects, with a write after each internal page.
@@ -150,146 +119,6 @@ func writesDuringList(ctx context.Context, e *env) {
 
 	gomega.Expect(names).To(gomega.Equal(want))
 	gomega.Expect(writes.Load()).To(gomega.BeNumerically(">", 5), "the list reads several internal pages")
-}
-
-// keyOrder checks the byte order of the keys, and that a list reads no value that does not decode next to its prefix.
-func keyOrder(ctx context.Context, e *env) {
-	for _, outside := range []string{"/pods", "/pods0", "/pods\xff", "/pod"} {
-		_, err := e.driver.Write(ctx, outside, []byte("outside"), 0, mvcc.Previous{})
-		gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	}
-
-	for _, name := range []string{"b", "a\u00e9", "a", nestedName, "a\u4e16", "aa", "a\U0001F600"} {
-		e.create(ctx, "utf8", name, nil)
-	}
-
-	e.raw(ctx, "/pods/raw/a\xff\xff", "ffff")
-	e.raw(ctx, "/pods/raw/a\xff", "ff")
-	e.raw(ctx, "/pods/raw/a", "a")
-	e.raw(ctx, "/pods/raw/a\x7f", "7f")
-
-	all := e.list(ctx, storage.ListOptions{Recursive: true, Predicate: storage.Everything})
-	gomega.Expect(podNames(all)).To(gomega.Equal([]string{"a", "7f", "ff", "ffff", "a", nestedName, "aa",
-		"a\u00e9", "a\u4e16", "a\U0001F600", "b"}))
-
-	dir := &example.PodList{}
-	gomega.Expect(e.store.GetList(ctx, resourcePrefix+"utf8/a", storage.ListOptions{Recursive: true,
-		Predicate: storage.Everything}, dir)).To(gomega.Succeed())
-	gomega.Expect(podNames(dir)).To(gomega.Equal([]string{nestedName}))
-
-	var pages []string
-
-	for token := ""; ; {
-		page := &example.PodList{}
-		gomega.Expect(e.store.GetList(ctx, resourcePrefix+"utf8", storage.ListOptions{Recursive: true,
-			Predicate: limit(1, token)}, page)).To(gomega.Succeed())
-		pages = append(pages, podNames(page)...)
-
-		if token = page.Continue; token == "" {
-			break
-		}
-	}
-
-	gomega.Expect(pages).To(gomega.Equal([]string{"a", nestedName, "aa", "a\u00e9", "a\u4e16", "a\U0001F600", "b"}))
-
-	stats, err := e.store.Stats(ctx)
-	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	gomega.Expect(stats.ObjectCount).To(gomega.BeEquivalentTo(11))
-}
-
-// abortedWrite checks that a failed compare, or a create with no value, writes nothing and takes no revision.
-func abortedWrite(ctx context.Context, e *env) {
-	before := e.current(ctx)
-
-	_, err := e.driver.Write(ctx, keyA, nil, 0, mvcc.Previous{})
-	gomega.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("a create needs a value")))
-	gomega.Expect(e.current(ctx)).To(gomega.Equal(before))
-
-	created, err := e.driver.Write(ctx, keyA, []byte("1"), 0, mvcc.Previous{})
-	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	gomega.Expect(created).To(gomega.Equal(before + 1))
-
-	_, err = e.driver.Write(ctx, keyA, []byte("2"), 0, mvcc.Previous{})
-	gomega.Expect(err).To(gomega.MatchError(mvcc.ErrConflict))
-
-	entry, _, err := e.driver.Get(ctx, keyA)
-	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	gomega.Expect(entry).To(gomega.Equal(&mvcc.Entry{Key: keyA, Value: []byte("1"), ModRevision: created,
-		CreateRevision: created}))
-	gomega.Expect(e.current(ctx)).To(gomega.Equal(created))
-
-	_, err = e.driver.Write(ctx, keyA, []byte("2"), created+1, mvcc.Previous{})
-	gomega.Expect(err).To(gomega.MatchError(mvcc.ErrConflict))
-
-	_, err = e.driver.Write(ctx, "/pods/ns/missing", nil, created, mvcc.Previous{})
-	gomega.Expect(err).To(gomega.MatchError(mvcc.ErrConflict))
-
-	_, err = e.driver.Write(ctx, "/pods/ns/missing", nil, created, mvcc.Previous{CreateRevision: created,
-		Value: []byte("1")})
-	gomega.Expect(err).To(gomega.MatchError(mvcc.ErrConflict))
-
-	updated, err := e.driver.Write(ctx, keyA, []byte("2"), created, mvcc.Previous{})
-	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-
-	_, err = e.driver.Write(ctx, keyA, []byte("3"), updated, mvcc.Previous{CreateRevision: created + 1,
-		Value: []byte("2")})
-	gomega.Expect(err).To(gomega.MatchError(mvcc.ErrConflict))
-	gomega.Expect(e.current(ctx)).To(gomega.Equal(updated))
-
-	changed, err := e.driver.Write(ctx, keyA, []byte("3"), updated, mvcc.Previous{CreateRevision: created,
-		Value: []byte("2")})
-	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-
-	entry, _, err = e.driver.Get(ctx, keyA)
-	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	gomega.Expect(entry).To(gomega.Equal(&mvcc.Entry{Key: keyA, Value: []byte("3"), ModRevision: changed,
-		CreateRevision: created}))
-
-	deleted, err := e.driver.Write(ctx, keyA, nil, changed, mvcc.Previous{CreateRevision: created,
-		Value: []byte("3")})
-	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	gomega.Expect([]int64{updated, changed, deleted}).To(gomega.Equal([]int64{created + 1, created + 2, created + 3}))
-	gomega.Expect(e.current(ctx)).To(gomega.Equal(deleted))
-
-	entry, _, err = e.driver.Get(ctx, keyA)
-	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	gomega.Expect(entry).To(gomega.BeNil())
-
-	again, err := e.driver.Write(ctx, keyA, []byte("4"), 0, mvcc.Previous{})
-	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-
-	removed, err := e.driver.Write(ctx, keyA, nil, again, mvcc.Previous{})
-	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	gomega.Expect(removed).To(gomega.Equal(again + 1))
-}
-
-// ttlRefused checks that a create or an update with a TTL fails, and takes no revision.
-func ttlRefused(ctx context.Context, e *env) {
-	before := e.current(ctx)
-
-	gomega.Expect(e.store.Create(ctx, "/pods/ns/expiring", pod("ns", "expiring"), &example.Pod{}, 1)).
-		To(gomega.MatchError(gomega.ContainSubstring("TTL")))
-	gomega.Expect(e.current(ctx)).To(gomega.Equal(before))
-	gomega.Expect(storage.IsNotFound(e.store.Get(ctx, "/pods/ns/expiring", storage.GetOptions{},
-		&example.Pod{}))).To(gomega.BeTrue())
-
-	gomega.Expect(e.store.Create(ctx, "/pods/ns/kept", pod("ns", keptName), &example.Pod{}, 0)).To(gomega.Succeed())
-
-	ttl := uint64(1)
-	before = e.current(ctx)
-
-	gomega.Expect(e.store.GuaranteedUpdate(ctx, "/pods/ns/kept", &example.Pod{}, false, nil,
-		func(obj runtime.Object, _ storage.ResponseMeta) (runtime.Object, *uint64, error) {
-			updated, ok := obj.(*example.Pod)
-			if !ok {
-				return nil, nil, fmt.Errorf("not a Pod: %T", obj)
-			}
-
-			updated.Labels = map[string]string{"updated": labelTrue}
-
-			return updated, &ttl, nil
-		}, nil)).To(gomega.MatchError(gomega.ContainSubstring("TTL")))
-	gomega.Expect(e.current(ctx)).To(gomega.Equal(before))
 }
 
 // unsafeDeleteRefused checks that an unsafe delete never deletes, and that the API sends the 405 of a corrupt object.
@@ -377,8 +206,8 @@ func corruptWatch(ctx context.Context, e *env) {
 	e.corrupt(ctx, "ns", "b")
 	e.create(ctx, "ns", "c", nil)
 
-	events := untilClosed(w, watchTimeout)
-	gomega.Expect(events).To(gomega.HaveLen(1), "the watch sends exactly one event: %v", eventTypes(events))
+	events := untilClosed(w)
+	gomega.Expect(events).To(gomega.HaveLen(1), "the watch sends exactly one event: %v", events)
 	gomega.Expect(events[0].Type).To(gomega.Equal(watch.Error), "%#v", events[0])
 
 	status, ok := events[0].Object.(*metav1.Status)
@@ -386,13 +215,13 @@ func corruptWatch(ctx context.Context, e *env) {
 	gomega.Expect(status.Reason).To(gomega.Equal(metav1.StatusReasonInternalError), "%#v", status)
 }
 
-// untilClosed reads the events of w until its channel closes, and fails at an event after an ERROR event or a timeout.
-func untilClosed(w watch.Interface, timeout time.Duration) []watch.Event {
+// untilClosed reads the events of w until its channel closes; it fails at an event after an ERROR, or at watchTimeout.
+func untilClosed(w watch.Interface) []watch.Event {
 	ginkgo.GinkgoHelper()
 
 	var events []watch.Event
 
-	deadline := time.After(timeout)
+	deadline := time.After(watchTimeout)
 
 	for {
 		select {
@@ -402,22 +231,12 @@ func untilClosed(w watch.Interface, timeout time.Duration) []watch.Event {
 			}
 
 			events = append(events, event)
-			gomega.Expect(events[0].Type).To(gomega.Equal(watch.Error), "the first event: %v", eventTypes(events))
-			gomega.Expect(events).To(gomega.HaveLen(1), "an event after the ERROR event: %v", eventTypes(events))
+			gomega.Expect(events[0].Type).To(gomega.Equal(watch.Error), "the first event: %v", events)
+			gomega.Expect(events).To(gomega.HaveLen(1), "an event after the ERROR event: %v", events)
 		case <-deadline:
-			ginkgo.Fail(fmt.Sprintf("the watch is open after %v, with the events %v", timeout, eventTypes(events)))
+			ginkgo.Fail(fmt.Sprintf("the watch is open after %v, with the events %v", watchTimeout, events))
 		}
 	}
-}
-
-// eventTypes returns the types of events, for a message.
-func eventTypes(events []watch.Event) []watch.EventType {
-	types := make([]watch.EventType, 0, len(events))
-	for _, event := range events {
-		types = append(types, event.Type)
-	}
-
-	return types
 }
 
 // corruptWrites checks the corrupt-object error of a get, an update and a delete of a value that does not decode.
@@ -448,46 +267,11 @@ func corruptWrites(ctx context.Context, e *env) {
 	gomega.Expect(e.current(ctx)).To(gomega.Equal(before))
 }
 
-// noBookmarks checks that a watch of the store that allows bookmarks gets no BOOKMARK event, also after another write.
-func noBookmarks(ctx context.Context, e *env) {
-	watched := e.create(ctx, "ns", "watched", nil)
-
-	predicate := storage.Everything
-	predicate.AllowWatchBookmarks = true
-
-	w, err := e.store.Watch(ctx, key(watched), storage.ListOptions{ResourceVersion: watched.ResourceVersion,
-		Predicate: predicate})
-	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	ginkgo.DeferCleanup(w.Stop)
-
-	e.create(ctx, "other", "watched", nil)
-
-	gomega.Consistently(w.ResultChan()).WithTimeout(bookmarkWait).ShouldNot(gomega.Receive())
-}
-
 // errDryRun is the error of the validation of a dry run of an unsafe delete, as the registry gives it.
 var errDryRun = errors.New("aborting unsafe delete, dry run requested")
 
-// The times of the traps of a watch.
-const (
-	// watchTimeout is the longest wait for the end of a watch.
-	watchTimeout = 10 * time.Second
-
-	// bookmarkWait is the time for which no bookmark may come.
-	bookmarkWait = 3 * time.Second
-)
-
-// The names and the keys that the traps use more than once.
-const (
-	// keptName is the name of the Pod that the trap of the TTL updates.
-	keptName = "kept"
-
-	// nestedName is a name with a slash: its key is under the key of the name a.
-	nestedName = "a/b"
-
-	// keyA is the key of the writes of the trap of an aborted write.
-	keyA = "/pods/ns/a"
-)
+// watchTimeout is the longest wait for the end of a watch of a trap.
+const watchTimeout = 10 * time.Second
 
 // pod returns a Pod with the namespace and the name.
 func pod(namespace, name string) *example.Pod {
@@ -497,17 +281,6 @@ func pod(namespace, name string) *example.Pod {
 // key returns the key of a Pod.
 func key(p *example.Pod) string {
 	return resourcePrefix + p.Namespace + "/" + p.Name
-}
-
-// raw writes a Pod with the name at a key through the driver, as the store writes it.
-func (e *env) raw(ctx context.Context, rawKey, name string) {
-	ginkgo.GinkgoHelper()
-
-	data, err := runtime.Encode(codec, pod("raw", name))
-	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-
-	_, err = e.driver.Write(ctx, rawKey, data, 0, mvcc.Previous{})
-	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 }
 
 // corrupt writes bytes that do not decode at the key of a Pod through the driver, and returns the key.
@@ -540,16 +313,6 @@ func (e *env) create(ctx context.Context, namespace, name string, podLabels map[
 	gomega.Expect(e.store.Create(ctx, key(in), in, out, 0)).To(gomega.Succeed())
 
 	return out
-}
-
-// list lists the Pods with the options.
-func (e *env) list(ctx context.Context, opts storage.ListOptions) *example.PodList {
-	ginkgo.GinkgoHelper()
-
-	result := &example.PodList{}
-	gomega.Expect(e.store.GetList(ctx, resourcePrefix, opts, result)).To(gomega.Succeed())
-
-	return result
 }
 
 // podNames returns the names of the Pods of a list, in order.

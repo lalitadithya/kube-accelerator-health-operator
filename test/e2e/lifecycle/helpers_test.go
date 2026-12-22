@@ -13,6 +13,7 @@ import (
 	authorizationv1 "k8s.io/api/authorization/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -40,9 +41,6 @@ const testImage = "busybox:1.36"
 // runnerGVK is the kind of the stand-in test runner, in the shape of the Certification of NVCRE.
 var runnerGVK = schema.GroupVersionKind{Group: "e2e.accelerator-health.node.x-k8s.io", Version: "v1alpha1",
 	Kind: "Certification"}
-
-// runnerResource is the plural name of the stand-in test runner.
-const runnerResource = "certifications"
 
 // The conditions of the stand-in test runner, as the conditions of a Certification of NVCRE.
 const (
@@ -117,9 +115,11 @@ func runnerTest() *v1alpha1.ValidationTest {
 }
 
 // installCRD creates the CRD of a namespaced kind with no schema, and waits until the API server serves the kind.
-func installCRD(ctx context.Context, gvk schema.GroupVersionKind, plural string) {
+func installCRD(ctx context.Context, gvk schema.GroupVersionKind) {
 	GinkgoHelper()
 
+	resource, _ := meta.UnsafeGuessKindToResource(gvk)
+	plural := resource.Resource
 	anything := apiextensionsv1.JSONSchemaProps{Type: "object", XPreserveUnknownFields: ptr.To(true)}
 	crd := toUnstructured(&apiextensionsv1.CustomResourceDefinition{
 		TypeMeta: metav1.TypeMeta{APIVersion: apiextensionsv1.SchemeGroupVersion.String(),
@@ -165,9 +165,11 @@ func installCRD(ctx context.Context, gvk schema.GroupVersionKind, plural string)
 }
 
 // allowLifecycle gives the lifecycle controller the rights on the kind in its namespace, as a test runner does.
-func allowLifecycle(ctx context.Context, gvk schema.GroupVersionKind, plural string) {
+func allowLifecycle(ctx context.Context, gvk schema.GroupVersionKind) {
 	GinkgoHelper()
 
+	resource, _ := meta.UnsafeGuessKindToResource(gvk)
+	plural := resource.Resource
 	verbs := []string{"get", "list", "watch", "create", "patch", "delete"}
 	role := &rbacv1.ClusterRole{
 		ObjectMeta: metav1.ObjectMeta{Name: "e2e-lifecycle-" + plural, Labels: map[string]string{
@@ -237,7 +239,7 @@ func createValidationRequest(ctx context.Context, nodes []string, tests ...strin
 func getValidationRequest(ctx context.Context, name string) (*v1alpha1.ValidationRequest, error) {
 	request := &v1alpha1.ValidationRequest{}
 	if err := f.Client.Get(ctx, types.NamespacedName{Name: name}, request); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to read the ValidationRequest %s: %w", name, err)
 	}
 
 	return request, nil
@@ -285,7 +287,7 @@ func runnerResources(ctx context.Context, request string) ([]unstructured.Unstru
 	list.SetGroupVersionKind(runnerGVK.GroupVersion().WithKind(runnerGVK.Kind + "List"))
 
 	if err := f.Client.List(ctx, list, client.InNamespace(framework.Namespace)); err != nil {
-		return nil, fmt.Errorf("list the %s resources: %w", runnerGVK.Kind, err)
+		return nil, fmt.Errorf("failed to list the %s resources: %w", runnerGVK.Kind, err)
 	}
 
 	var found []unstructured.Unstructured
@@ -307,7 +309,7 @@ func completeRunnerResource(ctx context.Context, name string) error {
 
 	key := types.NamespacedName{Namespace: framework.Namespace, Name: name}
 	if err := f.Client.Get(ctx, key, resource); err != nil {
-		return fmt.Errorf("read the %s %s: %w", runnerGVK.Kind, name, err)
+		return fmt.Errorf("failed to read the %s %s: %w", runnerGVK.Kind, name, err)
 	}
 
 	base := resource.DeepCopy()
@@ -328,11 +330,11 @@ func completeRunnerResource(ctx context.Context, name string) error {
 	}
 
 	if err := unstructured.SetNestedSlice(resource.Object, conditions, "status", "conditions"); err != nil {
-		return fmt.Errorf("set the conditions of the %s %s: %w", runnerGVK.Kind, name, err)
+		return fmt.Errorf("failed to set the conditions of the %s %s: %w", runnerGVK.Kind, name, err)
 	}
 
 	if err := f.Client.Status().Patch(ctx, resource, client.MergeFrom(base)); err != nil {
-		return fmt.Errorf("write the status of the %s %s: %w", runnerGVK.Kind, name, err)
+		return fmt.Errorf("failed to write the status of the %s %s: %w", runnerGVK.Kind, name, err)
 	}
 
 	return nil

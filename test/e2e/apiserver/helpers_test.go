@@ -4,13 +4,12 @@ package apiserver
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
@@ -27,21 +26,12 @@ const (
 	// apiserverDeployment is the Deployment of the apiserver in the chart.
 	apiserverDeployment = "apiserver"
 
-	// apiServiceName is the name of the APIService of the apiserver: its version and its group.
-	apiServiceName = "v1alpha1.api.accelerator-health.node.x-k8s.io"
-
-	// tableMediaType is the media type of the table of kubectl get.
-	tableMediaType = "application/json;as=Table;g=meta.k8s.io;v=v1"
-
 	// runLabel is the label of the reports of a run of the suite. Its value is the run.
 	runLabel = framework.TestLabelPrefix + "run"
 )
 
 // getOptions are the options of the reads of the specs.
 var getOptions = metav1.GetOptions{}
-
-// apiServiceGVK is the kind of an APIService, which the specs read as unstructured: the scheme lacks its type.
-var apiServiceGVK = schema.GroupVersionKind{Group: "apiregistration.k8s.io", Version: "v1", Kind: "APIService"}
 
 // reportsGroupVersion returns the group and the version of the IncidentReports of the mode.
 func reportsGroupVersion() schema.GroupVersion {
@@ -50,11 +40,6 @@ func reportsGroupVersion() schema.GroupVersion {
 	}
 
 	return v1alpha1.GroupVersion
-}
-
-// reportsPath returns the path of the IncidentReports of the mode.
-func reportsPath() string {
-	return "/apis/" + reportsGroupVersion().String() + "/incidentreports"
 }
 
 // reportsClient writes and reads the IncidentReports of the mode through the kube-apiserver.
@@ -90,8 +75,11 @@ func newReportsClient(config *rest.Config) *reportsClient {
 func (c *reportsClient) list(ctx context.Context, opts ...client.ListOption) (*v1alpha1.IncidentReportList,
 	error) {
 	list := &v1alpha1.IncidentReportList{}
+	if err := c.List(ctx, list, opts...); err != nil {
+		return nil, fmt.Errorf("failed to list the IncidentReports: %w", err)
+	}
 
-	return list, c.List(ctx, list, opts...)
+	return list, nil
 }
 
 // create creates report, with a new UUID name when it has none, and returns the status code and the report or error.
@@ -108,12 +96,15 @@ func (c *reportsClient) create(ctx context.Context, report *v1alpha1.IncidentRep
 	result.StatusCode(&code)
 
 	created := &v1alpha1.IncidentReport{}
+	if err := result.Into(created); err != nil {
+		return code, nil, fmt.Errorf("failed to create the IncidentReport %s: %w", named.Name, err)
+	}
 
-	return code, created, result.Into(created)
+	return code, created, nil
 }
 
-// newReport returns a report of an XID error of two GPUs for the run, with the run in a measurement and in a label.
-func newReport(run string, xid int) *v1alpha1.IncidentReport {
+// newReport returns a report of the XID error 79 of two GPUs for the run, with the run in a measurement and in a label.
+func newReport(run string) *v1alpha1.IncidentReport {
 	return &v1alpha1.IncidentReport{
 		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{runLabel: run}},
 		Spec: v1alpha1.IncidentReportSpec{
@@ -128,8 +119,7 @@ func newReport(run string, xid int) *v1alpha1.IncidentReport {
 				{Scope: v1alpha1.ScopeDevice, Action: "COMPONENT_RESET"},
 				{Scope: v1alpha1.ScopeNode, Action: "REBOOT"}},
 			Measurements: map[string]runtime.RawExtension{
-				"xid": {Raw: fmt.Appendf(nil, `{"@type":"type.googleapis.com/google.protobuf.Int64Value","value":"%d"}`,
-					xid)},
+				"xid": {Raw: []byte(`{"@type":"type.googleapis.com/google.protobuf.Int64Value","value":"79"}`)},
 				"run": {Raw: fmt.Appendf(nil, `{"@type":"type.googleapis.com/google.protobuf.StringValue","value":"%s"}`,
 					run)},
 			},
@@ -138,50 +128,19 @@ func newReport(run string, xid int) *v1alpha1.IncidentReport {
 	}
 }
 
-// apiServiceCondition returns the condition of the type of the APIService of the apiserver, or nil when it has none.
-func apiServiceCondition(ctx context.Context, conditionType string) (map[string]any, error) {
-	apiService := &unstructured.Unstructured{}
-	apiService.SetGroupVersionKind(apiServiceGVK)
-
-	if err := f.Client.Get(ctx, client.ObjectKey{Name: apiServiceName}, apiService); err != nil {
-		return nil, err
-	}
-
-	conditions, _, err := unstructured.NestedSlice(apiService.Object, "status", "conditions")
-	if err != nil {
-		return nil, err
-	}
-
-	for _, condition := range conditions {
-		if fields, ok := condition.(map[string]any); ok && fields["type"] == conditionType {
-			return fields, nil
-		}
-	}
-
-	return nil, nil
-}
-
-// getRaw sends a GET of path to the kube-apiserver with the Accept header and the label selector, and returns the body.
-func getRaw(ctx context.Context, path, accept, labelSelector string) ([]byte, error) {
-	request := f.Clientset.Discovery().RESTClient().Get().AbsPath(path).SetHeader("Accept", accept)
-	if labelSelector != "" {
-		request = request.Param("labelSelector", labelSelector)
-	}
-
-	return request.DoRaw(ctx)
-}
-
-// table returns the table of kubectl get for path, through the kube-apiserver, with the label selector.
-func table(ctx context.Context, path, labelSelector string) *metav1.Table {
+// bind binds the ClusterRole to the user until the end of the spec.
+func bind(ctx context.Context, user, clusterRole string) {
 	GinkgoHelper()
 
-	body, err := getRaw(ctx, path, tableMediaType, labelSelector)
-	Expect(err).NotTo(HaveOccurred())
-
-	result := &metav1.Table{}
-	Expect(json.Unmarshal(body, result)).To(Succeed(), string(body))
-
-	return result
+	binding := &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: user},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: clusterRole},
+		Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: user}},
+	}
+	Expect(client.IgnoreAlreadyExists(f.Client.Create(ctx, binding))).To(Succeed())
+	DeferCleanup(func(ctx SpecContext) {
+		Expect(client.IgnoreNotFound(f.Client.Delete(ctx, binding))).To(Succeed())
+	})
 }
 
 // impersonated returns the configuration of the framework, with the impersonation of the user.

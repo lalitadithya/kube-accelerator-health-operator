@@ -13,17 +13,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	remediationcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/controller"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
 )
 
 // RemediationRequestName returns the name of the RemediationRequest of action on entity of node.
 func RemediationRequestName(node string, entity v1alpha1.EntitySelector, action string) string {
-	return remediationcontroller.RequestName(node, entity, action)
-}
-
-// ValidationRequestName returns the name of the ValidationRequest after action on entity of node.
-func ValidationRequestName(node string, entity v1alpha1.EntitySelector, action string) string {
-	return remediationcontroller.RequestName(node, entity, action)
+	return remediationrequests.RequestName(node, entity, action)
 }
 
 // WaitForRemediationRequest waits until the RemediationRequest exists, and returns it.
@@ -46,10 +41,15 @@ func (f *Framework) CompleteRemediationRequest(ctx context.Context, name string,
 		result = metav1.ConditionFalse
 	}
 
-	return f.SetRemediationRequestConditions(ctx, name,
+	err := f.SetRemediationRequestConditions(ctx, name,
 		metav1.Condition{Type: v1alpha1.ConditionAccepted, Status: metav1.ConditionTrue, Reason: "Accepted",
 			Message: "The e2e test accepted the request"},
 		metav1.Condition{Type: v1alpha1.ConditionSucceeded, Status: result, Reason: "Done", Message: message})
+	if err != nil {
+		return fmt.Errorf("failed to complete the RemediationRequest %s: %w", name, err)
+	}
+
+	return nil
 }
 
 // SetRemediationRequestConditions sets the conditions in the status of the RemediationRequest, as a plugin does.
@@ -58,7 +58,7 @@ func (f *Framework) SetRemediationRequestConditions(ctx context.Context, name st
 ) error {
 	request := &v1alpha1.RemediationRequest{}
 	if err := f.Client.Get(ctx, types.NamespacedName{Name: name}, request); err != nil {
-		return fmt.Errorf("read the RemediationRequest %s: %w", name, err)
+		return fmt.Errorf("failed to read the RemediationRequest %s: %w", name, err)
 	}
 
 	base := request.DeepCopy()
@@ -69,7 +69,7 @@ func (f *Framework) SetRemediationRequestConditions(ctx context.Context, name st
 	}
 
 	if err := f.Client.Status().Patch(ctx, request, client.MergeFrom(base)); err != nil {
-		return fmt.Errorf("set the conditions of the RemediationRequest %s: %w", name, err)
+		return fmt.Errorf("failed to set the conditions of the RemediationRequest %s: %w", name, err)
 	}
 
 	return nil
@@ -81,7 +81,7 @@ func (f *Framework) RemediationRequestsOfIncident(ctx context.Context, node stri
 ) {
 	list := &v1alpha1.RemediationRequestList{}
 	if err := f.Client.List(ctx, list); err != nil {
-		return nil, fmt.Errorf("list the RemediationRequests: %w", err)
+		return nil, fmt.Errorf("failed to list the RemediationRequests: %w", err)
 	}
 
 	var found []v1alpha1.RemediationRequest
@@ -99,7 +99,7 @@ func (f *Framework) RemediationRequestsOfIncident(ctx context.Context, node stri
 func (f *Framework) ValidationRequestsOfNode(ctx context.Context, node string) ([]v1alpha1.ValidationRequest, error) {
 	list := &v1alpha1.ValidationRequestList{}
 	if err := f.Client.List(ctx, list); err != nil {
-		return nil, fmt.Errorf("list the ValidationRequests: %w", err)
+		return nil, fmt.Errorf("failed to list the ValidationRequests: %w", err)
 	}
 
 	var found []v1alpha1.ValidationRequest

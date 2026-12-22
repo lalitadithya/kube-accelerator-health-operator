@@ -4,11 +4,13 @@ package incidents
 
 import (
 	"context"
+	"encoding/json"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/uuid"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
@@ -17,6 +19,9 @@ import (
 
 // uuidName matches the name that the apiserver gives to a report: a UUID in lowercase.
 const uuidName = `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`
+
+// tableMediaType is the media type of the table of kubectl get.
+const tableMediaType = "application/json;as=Table;g=meta.k8s.io;v=v1"
 
 // reportsOf returns the IncidentReports of the incident.
 func reportsOf(ctx context.Context, incident *framework.IncidentBuilder) []v1alpha1.IncidentReport {
@@ -28,17 +33,69 @@ func reportsOf(ctx context.Context, incident *framework.IncidentBuilder) []v1alp
 	return reports
 }
 
+// reportsPath returns the path of the IncidentReports of the mode.
+func reportsPath() string {
+	groupVersion := v1alpha1.GroupVersion
+	if f.IncidentsFromAPIServer {
+		groupVersion = v1alpha1.APIGroupVersion
+	}
+
+	return "/apis/" + groupVersion.String() + "/incidentreports"
+}
+
+// table returns the table of kubectl get for the path, through the kube-apiserver.
+func table(ctx context.Context, path string) *metav1.Table {
+	GinkgoHelper()
+
+	body, err := f.Clientset.Discovery().RESTClient().Get().AbsPath(path).SetHeader("Accept", tableMediaType).
+		DoRaw(ctx)
+	Expect(err).NotTo(HaveOccurred())
+
+	result := &metav1.Table{}
+	Expect(json.Unmarshal(body, result)).To(Succeed(), string(body))
+
+	return result
+}
+
 // The history of the incident service runs in each replica of the apiserver, and writes the IncidentReports.
 var _ = Describe("The history of the incident service", func() {
-	It("creates an IncidentReport with a new UUID name for each incident, also for each resend", func(ctx SpecContext) {
+	It("creates an IncidentReport with a new UUID name for each incident and each resend, also with no Incident for "+
+		"an INFO incident and a dry run, and kubectl prints each report", func(ctx SpecContext) {
 		node := f.SelectNode(ctx, framework.KWOK)
 		run := string(uuid.NewUUID())
-		failure := framework.NewIncident(node).WithMeasurement("run", wrapperspb.String(run))
 
-		By("Step 1: a report creates the Incident, and a resend makes sure of an IncidentReport")
-		f.Report(ctx, failure)
+		By("Step 1: an INFO incident and a dry run, also of an end, create a report each and no Incident")
+		info := framework.NewIncident(node).WithMeasurement("run", wrapperspb.String(run)).Info()
+		dryRun := framework.NewIncident(node).WithMeasurement("run", wrapperspb.String(run)).DryRun()
+		dryRunEnd := framework.NewIncident(node).WithMeasurement("run", wrapperspb.String(run)).Resolved().DryRun()
+
+		onlyReports := map[*framework.IncidentBuilder]*v1alpha1.IncidentReport{}
+
+		for _, incident := range []*framework.IncidentBuilder{info, dryRun, dryRunEnd} {
+			f.Report(ctx, incident)
+
+			created := reportsOf(ctx, incident)
+			Expect(created).To(HaveLen(1))
+			Expect(created[0].Name).To(MatchRegexp(uuidName))
+
+			onlyReports[incident] = &created[0]
+		}
+
+		Expect(onlyReports[info].Spec).To(And(HaveField("Status", v1alpha1.ReportStatusInfo),
+			HaveField("DryRun", false)))
+		Expect(onlyReports[dryRun].Spec).To(And(HaveField("Status", v1alpha1.ReportStatusCritical),
+			HaveField("DryRun", true)))
+		Expect(onlyReports[dryRunEnd].Spec).To(And(HaveField("Status", v1alpha1.ReportStatusResolved),
+			HaveField("DryRun", true)))
 
 		_, err := f.GetIncident(ctx, node)
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the Incident of %s: %v", node, err)
+
+		By("Step 2: a report creates the Incident, and a resend makes sure of an IncidentReport")
+		failure := framework.NewIncident(node).WithMeasurement("run", wrapperspb.String(run))
+		f.Report(ctx, failure)
+
+		_, err = f.GetIncident(ctx, node)
 		Expect(err).NotTo(HaveOccurred())
 
 		f.Report(ctx, failure)
@@ -60,7 +117,29 @@ var _ = Describe("The history of the incident service", func() {
 		Expect(string(created.Spec.Measurements["run"].Raw)).To(MatchJSON(
 			`{"@type":"type.googleapis.com/google.protobuf.StringValue","value":"` + run + `"}`))
 
-		By("Step 2: a resend adds an IncidentReport with a new name, and the earlier reports stay")
+		By("Step 3: kubectl get prints the report with the columns of the mode")
+		printed := table(ctx, reportsPath()+"/"+created.Name)
+
+		var columns []string
+		for _, column := range printed.ColumnDefinitions {
+			columns = append(columns, column.Name)
+		}
+
+		want := []string{"Name", "Node", "Agent", "Reason", "Status", "Age"}
+		if f.IncidentsFromAPIServer {
+			want = append(want, "Component", "Action")
+		}
+
+		Expect(columns).To(Equal(want))
+		Expect(printed.Rows).To(HaveLen(1))
+		Expect(printed.Rows[0].Cells[:5]).To(Equal([]any{created.Name, node, framework.ReporterAgent,
+			framework.DefaultReason, "CRITICAL"}))
+
+		if f.IncidentsFromAPIServer {
+			Expect(printed.Rows[0].Cells[6:]).To(Equal([]any{"node/" + node, framework.DefaultAction}))
+		}
+
+		By("Step 4: a resend adds an IncidentReport with a new name, and the earlier reports stay")
 		f.Report(ctx, failure)
 
 		resent := reportsOf(ctx, failure)
@@ -75,7 +154,7 @@ var _ = Describe("The history of the incident service", func() {
 		Expect(names).To(HaveLen(len(resent)))
 		Expect(names).To(HaveKey(created.Name))
 
-		By("Step 3: the end of the failure adds an IncidentReport")
+		By("Step 5: the end of the failure adds an IncidentReport")
 		resolved := framework.NewIncident(node).WithMeasurement("run", wrapperspb.String(run)).Resolved()
 		f.Report(ctx, resolved)
 		f.Report(ctx, resolved)
@@ -84,36 +163,4 @@ var _ = Describe("The history of the incident service", func() {
 			HaveEach(HaveField("Spec.Status", v1alpha1.ReportStatusResolved))))
 		Expect(reportsOf(ctx, failure)).To(HaveLen(len(resent)))
 	})
-
-	It("creates an IncidentReport and no Incident for an INFO incident, and for a dry run, also of an end",
-		func(ctx SpecContext) {
-			node := f.SelectNode(ctx, framework.KWOK)
-			run := wrapperspb.String(string(uuid.NewUUID()))
-
-			info := framework.NewIncident(node).WithMeasurement("run", run).Info()
-			dryRun := framework.NewIncident(node).WithMeasurement("run", run).DryRun()
-			dryRunEnd := framework.NewIncident(node).WithMeasurement("run", run).Resolved().DryRun()
-
-			reports := map[*framework.IncidentBuilder]*v1alpha1.IncidentReport{}
-
-			for _, incident := range []*framework.IncidentBuilder{info, dryRun, dryRunEnd} {
-				f.Report(ctx, incident)
-
-				created := reportsOf(ctx, incident)
-				Expect(created).To(HaveLen(1))
-				Expect(created[0].Name).To(MatchRegexp(uuidName))
-
-				reports[incident] = &created[0]
-			}
-
-			Expect(reports[info].Spec).To(And(HaveField("Status", v1alpha1.ReportStatusInfo),
-				HaveField("DryRun", false)))
-			Expect(reports[dryRun].Spec).To(And(HaveField("Status", v1alpha1.ReportStatusCritical),
-				HaveField("DryRun", true)))
-			Expect(reports[dryRunEnd].Spec).To(And(HaveField("Status", v1alpha1.ReportStatusResolved),
-				HaveField("DryRun", true)))
-
-			_, err := f.GetIncident(ctx, node)
-			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the Incident of %s: %v", node, err)
-		})
 })

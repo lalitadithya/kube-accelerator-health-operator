@@ -13,26 +13,16 @@ import (
 
 // FieldPaths returns the field paths of objectVar that compiled reads, and false when it uses the whole object.
 // NVSentinel: commons/pkg/celfields/fields.go: FieldPaths
+// NVSentinel: commons/pkg/celfields/fields.go: walkExpression
 func FieldPaths(compiled *cel.Ast, objectVar string) (fieldPaths [][]string, isComplete bool) {
-	if compiled == nil || compiled.NativeRep() == nil {
-		return nil, false
-	}
+	w := &fieldWalker{objectVar: objectVar, ok: true}
+	w.walk(compiled.NativeRep().Expr())
 
-	w := walkExpression(compiled, objectVar, "")
 	if !w.ok {
 		return nil, false
 	}
 
 	return sortedUniquePaths(w.paths), true
-}
-
-// walkExpression walks compiled, and returns the walker with what it read.
-// NVSentinel: commons/pkg/celfields/fields.go: walkExpression
-func walkExpression(compiled *cel.Ast, objectVar, lookupFunc string) *fieldWalker {
-	w := &fieldWalker{objectVar: objectVar, lookupFunc: lookupFunc, ok: true}
-	w.walk(compiled.NativeRep().Expr())
-
-	return w
 }
 
 // sortedUniquePaths sorts paths, and drops the duplicates.
@@ -43,17 +33,13 @@ func sortedUniquePaths(paths [][]string) [][]string {
 	return slices.CompactFunc(paths, slices.Equal)
 }
 
-// fieldWalker collects the field paths that an expression reads from the object variable and from lookup() results.
+// fieldWalker collects the field paths that an expression reads from the object variable.
 // NVSentinel: commons/pkg/celfields/fields.go: fieldWalker
 type fieldWalker struct {
 	// objectVar is the name of the object variable.
 	objectVar string
-	// lookupFunc is the name of the lookup function, or empty for none.
-	lookupFunc string
 	// paths holds the field paths that the expression reads from the object variable.
 	paths [][]string
-	// lookupFieldPaths holds the field paths that the expression reads from the objects of lookup() calls.
-	lookupFieldPaths []lookupFieldPath
 	// shadowed counts the comprehension bindings in scope that have the name of the object variable.
 	shadowed int
 	// ok is false when the expression uses the whole object, and then the walk stops.
@@ -132,13 +118,6 @@ func (w *fieldWalker) record(base ast.Expr, path []string, chain ast.Expr) bool 
 
 		return true
 
-	case w.isLookupCall(base):
-		w.recordLookup(base.AsCall(), path)
-		w.walkIndexKeys(chain)
-		w.walkCall(base.AsCall())
-
-		return true
-
 	default:
 		return false
 	}
@@ -148,23 +127,6 @@ func (w *fieldWalker) record(base ast.Expr, path []string, chain ast.Expr) bool 
 // NVSentinel: commons/pkg/celfields/fields.go: fieldWalker.isObjectVar
 func (w *fieldWalker) isObjectVar(base ast.Expr) bool {
 	return base.Kind() == ast.IdentKind && base.AsIdent() == w.objectVar && w.shadowed == 0
-}
-
-// recordLookup records one field path of the object of call, when call names its apiVersion and kind with literals.
-// NVSentinel: commons/pkg/celfields/fields.go: fieldWalker.recordLookup
-func (w *fieldWalker) recordLookup(call ast.CallExpr, path []string) {
-	apiVersion, versionOK := stringLiteral(call.Args()[0])
-	kind, kindOK := stringLiteral(call.Args()[1])
-
-	if !versionOK || !kindOK {
-		return
-	}
-
-	w.lookupFieldPaths = append(w.lookupFieldPaths, lookupFieldPath{
-		apiVersion: apiVersion,
-		kind:       kind,
-		path:       slices.Clone(path),
-	})
 }
 
 // walkChildren walks the children of e.
@@ -348,18 +310,6 @@ func isInCall(call ast.CallExpr) bool {
 	}
 
 	return !call.IsMemberFunction() && len(call.Args()) == 2
-}
-
-// isLookupCall reports whether e is a call of the lookup function with all its arguments.
-// NVSentinel: commons/pkg/celfields/fields.go: fieldWalker.isLookupCall
-func (w *fieldWalker) isLookupCall(e ast.Expr) bool {
-	if w.lookupFunc == "" || e.Kind() != ast.CallKind {
-		return false
-	}
-
-	call := e.AsCall()
-
-	return call.FunctionName() == w.lookupFunc && !call.IsMemberFunction() && len(call.Args()) == lookupArgs
 }
 
 // stringLiteral returns the value of e when e is a string literal.

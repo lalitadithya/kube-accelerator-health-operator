@@ -62,7 +62,7 @@ func (s *Store) Watch(ctx context.Context, key string, opts storage.ListOptions)
 
 	preparedKey, err := storage.PrepareKey(s.resourcePrefix, key, opts.Recursive)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to prepare the key: %w", err)
 	}
 
 	revision, err := s.versioner.ParseResourceVersion(opts.ResourceVersion)
@@ -76,7 +76,7 @@ func (s *Store) Watch(ctx context.Context, key string, opts storage.ListOptions)
 
 	current, err := s.GetCurrentResourceVersion(ctx)
 	if err != nil {
-		return ended(ctx, err)
+		return ended(ctx, fmt.Errorf("failed to start the watch: %w", err))
 	}
 
 	var startErr error
@@ -135,7 +135,7 @@ func (w *watcher) ResultChan() <-chan watch.Event {
 	return w.result
 }
 
-// run sends the writes after the revision after, and ends with Expired at an error or a gap, unless the watch stopped.
+// run sends the writes after after: Expired at a gap or a driver error, InternalError at a bad value, none at a stop.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/watcher.go: watchChan.startWatching
 func (w *watcher) run(after int64, startErr error) {
 	defer close(w.result)
@@ -213,11 +213,11 @@ func (w *watcher) selects(key string) bool {
 func (w *watcher) decode(data []byte, revision int64) (runtime.Object, error) {
 	obj, err := runtime.Decode(w.store.codec, data)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to decode the value of the revision %d: %w", revision, err)
 	}
 
 	if err := w.store.versioner.UpdateObject(obj, resourceVersion(revision)); err != nil {
-		return nil, fmt.Errorf("failure to version api object (%d) %#v: %w", revision, obj, err)
+		return nil, fmt.Errorf("failed to set the resourceVersion %d of the object: %w", revision, err)
 	}
 
 	return obj, nil
