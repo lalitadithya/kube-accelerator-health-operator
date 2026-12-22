@@ -14,7 +14,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
-	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
+	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 )
 
 // The errors of an incident that the validation refuses.
@@ -39,7 +39,7 @@ func NewInterceptor() grpc.UnaryServerInterceptor {
 		call, _ := req.(*incidentv1.Incidents)
 
 		caller := grpcauth.CallerFromContext(ctx)
-		if err := checkCall(caller.Node, caller.Username, call.GetIncidents()); err != nil {
+		if err := checkCall(caller.Node, caller.Agent, call.GetIncidents()); err != nil {
 			refusals.WithLabelValues(status.Code(err).String()).Inc()
 			klog.FromContext(ctx).V(2).Info("Refused an invalid call", "node", caller.Node, "err", err)
 

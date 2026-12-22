@@ -9,12 +9,13 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/apiserver/pkg/authentication/serviceaccount"
 
 	incidentvalidation "github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion/validation"
-	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
+	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 )
 
-// NewAuthorizationInterceptor returns an interceptor that authorizes the caller, and sets its node.
+// NewAuthorizationInterceptor returns an interceptor that authorizes the caller, and sets its node and its agent.
 // NVSentinel: platform-connectors/pkg/auth/nodebinding.go: nodeBinder.intercept
 func NewAuthorizationInterceptor() grpc.UnaryServerInterceptor {
 	RegisterMetrics()
@@ -25,7 +26,7 @@ func NewAuthorizationInterceptor() grpc.UnaryServerInterceptor {
 			return nil, status.Error(codes.Unauthenticated, "the request has no authenticated caller")
 		}
 
-		node, err := authorizeNode(ctx, caller)
+		authorized, err := authorize(ctx, caller)
 		if err != nil {
 			authRefusals.WithLabelValues(status.Code(err).String()).Inc()
 
@@ -39,11 +40,42 @@ func NewAuthorizationInterceptor() grpc.UnaryServerInterceptor {
 
 		authDecisions.WithLabelValues(scope).Inc()
 
-		authorized := *caller
-		authorized.Node = node
-
-		return handler(ContextWithCaller(ctx, &authorized), req)
+		return handler(ContextWithCaller(ctx, authorized), req)
 	}
+}
+
+// authorize returns the caller with the node and the agent of the call, or the refusal.
+func authorize(ctx context.Context, caller *Caller) (*Caller, error) {
+	node, err := authorizeNode(ctx, caller)
+	if err != nil {
+		return nil, err
+	}
+
+	agent, err := agentOf(caller.Username)
+	if err != nil {
+		return nil, err
+	}
+
+	authorized := *caller
+	authorized.Node, authorized.Agent = node, agent
+
+	return &authorized, nil
+}
+
+// agentOf returns the agent of the username of a service account as namespace/name, or the refusal.
+func agentOf(username string) (string, error) {
+	namespace, name, err := serviceaccount.SplitUsername(username)
+	if err != nil {
+		return "", status.Errorf(codes.PermissionDenied, "the caller %q is not a service account: %v", username, err)
+	}
+
+	agent := namespace + "/" + name
+	if len(agent) > incidentvalidation.MaxAgentLength {
+		return "", status.Errorf(codes.PermissionDenied, "the agent %q has %d characters: an agent has at most %d "+
+			"characters", agent, len(agent), incidentvalidation.MaxAgentLength)
+	}
+
+	return agent, nil
 }
 
 // authorizeNode returns the node of the call, with no read: the node of the token, or the metadata of a privileged one.
@@ -53,12 +85,6 @@ func NewAuthorizationInterceptor() grpc.UnaryServerInterceptor {
 func authorizeNode(ctx context.Context, caller *Caller) (string, error) {
 	if err := requireAttestedOrigin(caller); err != nil {
 		return "", err
-	}
-
-	if len(caller.Username) > incidentvalidation.MaxAgentLength {
-		return "", status.Errorf(codes.PermissionDenied, "the username %q has %d characters: the agent is the "+
-			"field manager of the Incidents, which has at most %d characters", caller.Username, len(caller.Username),
-			incidentvalidation.MaxAgentLength)
 	}
 
 	node, err := metadataNode(ctx)

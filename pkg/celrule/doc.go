@@ -3,8 +3,8 @@
 // place of the HealthEvent.
 //
 // An Incident rule reads incident: each field of one failure under its JSON name, also a zero value. An impact has its
-// entity as kind and match, and its agent apart from its reason. A Node rule reads node: the Node as unstructured
-// data. A passIf expression reads status: the result of a test.
+// entity as kind and match. A Node rule reads node: the Node as unstructured data. A passIf expression reads status:
+// the result of a test.
 //
 // The variables have the type any, so the type check accepts a dyn result. The evaluation rejects a result that is not
 // a boolean.

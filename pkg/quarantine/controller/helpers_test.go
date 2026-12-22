@@ -518,12 +518,12 @@ func taintsOf(node *corev1.Node) []corev1.Taint {
 	return taints
 }
 
-// The agents of the reports of the specs: the usernames of their service accounts.
+// The agents of the reports of the specs: namespace/name of their service accounts.
 const (
 	// monitor is the agent of each failure of the specs.
-	monitor = "system:serviceaccount:monitors:gpu-monitor"
+	monitor = "monitors/gpu-monitor"
 	// secondMonitor is the agent of a second report of a failure.
-	secondMonitor = "system:serviceaccount:monitors:second-gpu-monitor"
+	secondMonitor = "monitors/second-gpu-monitor"
 )
 
 // checkFailure is the open failure of a report of the check on the GPU: DeviceFailed when fatal, else DeviceDegraded.
@@ -534,22 +534,21 @@ func checkFailure(check, gpu string, fatal bool) v1alpha1.IncidentEntry {
 	}
 
 	return v1alpha1.IncidentEntry{Type: incidentType, Impact: []v1alpha1.Impact{{
-		Entity: v1alpha1.EntityOf(v1alpha1.EntitySelector{Kind: "gpu", Match: gpu}), Reason: monitor + "/" + check}}}
+		Entity: v1alpha1.EntityOf(v1alpha1.EntitySelector{Kind: "gpu", Match: gpu}), Reason: check, Agent: monitor}}}
 }
 
 // nodeFailure is the open failure of a report of the check on the node name: NodeFailed, with the node as selector.
 func nodeFailure(check, name string) v1alpha1.IncidentEntry {
 	return v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeNodeFailed,
 		Selector: &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: name},
-		Impact:   []v1alpha1.Impact{{Reason: monitor + "/" + check}}}
+		Impact:   []v1alpha1.Impact{{Reason: check, Agent: monitor}}}
 }
 
 // reportedAgain returns the failure with one more impact: its first impact, which secondMonitor reports.
 func reportedAgain(entry v1alpha1.IncidentEntry) v1alpha1.IncidentEntry {
 	again := *entry.DeepCopy()
 	impact := *again.Impact[0].DeepCopy()
-	_, check, _ := v1alpha1.SplitReason(impact.Reason)
-	impact.Reason = secondMonitor + "/" + check
+	impact.Agent = secondMonitor
 	again.Impact = append(again.Impact, impact)
 
 	return again

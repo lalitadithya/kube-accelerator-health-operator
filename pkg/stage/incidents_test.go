@@ -31,7 +31,7 @@ func newIncident(name string) *v1alpha1.Incident {
 			Incidents: []v1alpha1.IncidentEntry{{
 				Type:     v1alpha1.IncidentTypeNodeFailed,
 				Selector: &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: name},
-				Impact: []v1alpha1.Impact{{Reason: "system:serviceaccount:monitors:gpu-monitor/GpuXidError",
+				Impact: []v1alpha1.Impact{{Reason: "GpuXidError", Agent: "monitors/gpu-monitor",
 					RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: "REBOOT"}}}},
 			}},
 		},

@@ -26,7 +26,7 @@ func withDeviceKinds(kinds string) func(context.Context) []string {
 		path := filepath.Join(GinkgoT().TempDir(), "devices.json")
 		Expect(os.WriteFile(path, []byte(kinds), 0o600)).To(Succeed())
 
-		return []string{"--controllers=ttl", "--device-config=" + path}
+		return []string{"--controllers=incident", "--device-config=" + path}
 	}
 }
 
@@ -38,7 +38,7 @@ func withBrokenPolicy(ctx context.Context) []string {
 				Expression: "incident.type =="}}},
 			Quarantine: &v1alpha1.QuarantineSection{Enabled: true, Cordon: &v1alpha1.Cordon{}}}}}})
 
-	return []string{"--controllers=ttl"}
+	return []string{"--controllers=incident"}
 }
 
 // The start of the controller-manager, which stops on a flag or an input that it cannot use.
@@ -58,11 +58,11 @@ var _ = Describe("The start of the controller-manager", func() {
 				Expect(string(session.Err.Contents())).To(ContainSubstring(message))
 			}
 		},
-		Entry("an unknown controller in --controllers", withFlags("--controllers=ttl,scheduler"),
+		Entry("an unknown controller in --controllers", withFlags("--controllers=incident,scheduler"),
 			[]string{"--controllers:", "is not a controller: use one of quarantine"}),
-		Entry("--controllers that runs no controller", withFlags("--controllers=-ttl"),
+		Entry("--controllers that runs no controller", withFlags("--controllers=-incident"),
 			[]string{"runs no controller"}),
-		Entry("an --incident-ttl of less than 1m", withFlags("--controllers=ttl", "--incident-ttl=59s"),
+		Entry("an --incident-ttl of less than 1m", withFlags("--controllers=incident", "--incident-ttl=59s"),
 			[]string{"--incident-ttl must be at least 1m0s, got 59s"}),
 		Entry("an action twice in --remediation-action-priority", withFlags("--controllers=remediation",
 			"--remediation-action-priority=REBOOT,COMPONENT_RESET,REBOOT"),

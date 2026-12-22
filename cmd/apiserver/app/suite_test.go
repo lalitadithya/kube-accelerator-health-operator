@@ -82,7 +82,7 @@ var nodeReport = &v1alpha1.IncidentReport{
 	Spec: v1alpha1.IncidentReportSpec{
 		Node:           "node-1",
 		Impacts:        []v1alpha1.ReportImpact{{Scope: v1alpha1.ScopeNode, ComponentKind: "node", Name: "node-1"}},
-		Agent:          "health-check",
+		Agent:          "monitors/health-check",
 		Reason:         "DeviceFellOffBus",
 		Status:         v1alpha1.ReportStatusCritical,
 		RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: "REBOOT"}},
@@ -103,7 +103,7 @@ var gpuReport = &v1alpha1.IncidentReport{
 	Spec: v1alpha1.IncidentReportSpec{
 		Node:    "node-2",
 		Impacts: []v1alpha1.ReportImpact{{Scope: v1alpha1.ScopeDevice, ComponentKind: "gpu", ID: "gpu-1a2b"}},
-		Agent:   "gpu-health-monitor",
+		Agent:   "monitors/gpu-health-monitor",
 		Reason:  "GpuDoubleBitEccError",
 		Status:  v1alpha1.ReportStatusWarning,
 		RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeDevice,

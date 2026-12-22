@@ -59,10 +59,11 @@ spec:
             description: Spec is the incident, as the agent reported it.
             properties:
               agent:
-                description: 'Agent is the agent that sent the call: the service account
-                  of its token.'
+                description: 'Agent is the agent that sent the call as namespace/name:
+                  the service account of its token.'
                 maxLength: 128
                 minLength: 1
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-.a-z0-9]*[a-z0-9])?$
                 type: string
               dryRun:
                 description: 'DryRun is true for an incident that the agent sent as

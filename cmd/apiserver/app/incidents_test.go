@@ -21,7 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentcontroller"
+	incidentcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 )
 
@@ -56,7 +56,7 @@ func newIncident(name string) *v1alpha1.Incident {
 		Spec: v1alpha1.IncidentSpec{
 			Incidents: []v1alpha1.IncidentEntry{{Type: v1alpha1.IncidentTypeNodeFailed,
 				Selector: &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: name},
-				Impact:   []v1alpha1.Impact{{Reason: "system:serviceaccount:monitors:health-check/XidError79"}}}},
+				Impact:   []v1alpha1.Impact{{Reason: "XidError79", Agent: "monitors/health-check"}}}},
 			NodeMeta: &v1alpha1.NodeMeta{Name: name, UID: types.UID(name + "-uid")},
 		},
 	}
@@ -89,7 +89,8 @@ func expectForbidden(err error, message string) {
 // resolvedSpec returns an apply as the incident controller sends it: the keys of the impact of the entry, and resolved.
 func resolvedSpec(entryType v1alpha1.IncidentType, impact v1alpha1.Impact, resolved bool) *v1alpha1.IncidentSpec {
 	return &v1alpha1.IncidentSpec{Incidents: []v1alpha1.IncidentEntry{{Type: entryType,
-		Impact: []v1alpha1.Impact{{Entity: impact.Entity, Reason: impact.Reason, Resolved: resolved}}}}}
+		Impact: []v1alpha1.Impact{{Entity: impact.Entity, Reason: impact.Reason, Agent: impact.Agent,
+			Resolved: resolved}}}}}
 }
 
 // getIncident gets the Incident of the node.
@@ -273,12 +274,12 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 			Expect(getIncident(ctx, c, "user-change").Spec).To(Equal(newIncident("user-change").Spec))
 		})
 
-	It("lets the identity of --incident-controller-service-account only resolve an open impact with "+
-		"autoResolveOnValidation, also again with no change, and refuses with Forbidden each other change of it, and "+
-		"a resolution by a user", func(ctx SpecContext) {
-		gpu := v1alpha1.Impact{Entity: "gpu/GPU-0", AutoResolveOnValidation: true,
-			Reason:         "system:serviceaccount:monitors:gpu-monitor/GpuXidError",
-			RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeDevice, Action: "COMPONENT_RESET"}}}
+	It("lets the identity of --incident-controller-service-account only resolve an open impact with validation "+
+		"tests, also again with no change, and refuses with Forbidden each other change of it, and a resolution by "+
+		"a user", func(ctx SpecContext) {
+		gpu := v1alpha1.Impact{Entity: "gpu/GPU-0", Reason: "GpuXidError", Agent: "monitors/gpu-monitor",
+			ValidationTests: []string{"dcgm-diag"},
+			RecoveryLadder:  []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeDevice, Action: "COMPONENT_RESET"}}}
 		incident := newIncident("auto-resolve")
 		incident.Spec.Incidents = append(incident.Spec.Incidents, v1alpha1.IncidentEntry{
 			Type: v1alpha1.IncidentTypeDeviceFailed, Impact: []v1alpha1.Impact{gpu}})

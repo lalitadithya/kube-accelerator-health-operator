@@ -16,17 +16,15 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	drainercontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentcontroller"
+	incidentcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/gang"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/newnode"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/validation"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodeconditions"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	quarantinecontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/controller"
 	remediationcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/validationrequests"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ttl"
 )
 
 // ControllerContext is what the constructor of a controller gets.
@@ -62,13 +60,11 @@ type ControllerConstructor func(ctx context.Context, cc ControllerContext) (*Con
 // Kubernetes: cmd/kube-controller-manager/app/controllermanager.go: NewControllerDescriptors
 func NewControllerDescriptors() map[string]ControllerConstructor {
 	return map[string]ControllerConstructor{
-		options.Quarantine:     newQuarantineController,
-		options.Drainer:        newDrainerController,
-		options.Remediation:    newRemediationController,
-		options.Lifecycle:      newLifecycleController,
-		options.TTL:            newTTLController,
-		options.NodeConditions: newNodeConditionsController,
-		options.Incident:       newIncidentController,
+		options.Quarantine:  newQuarantineController,
+		options.Drainer:     newDrainerController,
+		options.Remediation: newRemediationController,
+		options.Lifecycle:   newLifecycleController,
+		options.Incident:    newIncidentController,
 	}
 }
 
@@ -182,39 +178,12 @@ func newLifecycleController(_ context.Context, cc ControllerContext) (*Controlle
 	}, nil
 }
 
-// newTTLController returns the TTL controller of the Incidents.
-func newTTLController(_ context.Context, cc ControllerContext) (*Controller, error) {
+// newIncidentController returns the incident controller: the TTL rules, the resolve and the Node conditions.
+func newIncidentController(_ context.Context, cc ControllerContext) (*Controller, error) {
 	return &Controller{
 		Setup: func(_ context.Context, mgr ctrl.Manager) error {
-			if err := ttl.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), cc.Options.TTL.IncidentTTL,
-				clock.RealClock{}).SetupWithManager(mgr); err != nil {
-				return fmt.Errorf("failed to register the reconciler: %w", err)
-			}
-
-			return nil
-		},
-	}, nil
-}
-
-// newNodeConditionsController returns the node condition controller.
-func newNodeConditionsController(context.Context, ControllerContext) (*Controller, error) {
-	return &Controller{
-		Setup: func(_ context.Context, mgr ctrl.Manager) error {
-			if err := nodeconditions.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(),
-				clock.RealClock{}).SetupWithManager(mgr); err != nil {
-				return fmt.Errorf("failed to register the reconciler: %w", err)
-			}
-
-			return nil
-		},
-	}, nil
-}
-
-// newIncidentController returns the incident controller, which resolves the faults that a passed validation ends.
-func newIncidentController(context.Context, ControllerContext) (*Controller, error) {
-	return &Controller{
-		Setup: func(_ context.Context, mgr ctrl.Manager) error {
-			if err := incidentcontroller.NewReconciler(mgr.GetClient()).SetupWithManager(mgr); err != nil {
+			if err := incidentcontroller.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(),
+				cc.Options.Incident.IncidentTTL, clock.RealClock{}).SetupWithManager(mgr); err != nil {
 				return fmt.Errorf("failed to register the reconciler: %w", err)
 			}
 

@@ -72,7 +72,7 @@ var _ = Describe("The controller-manager", func() {
 		r := startReplica("--leader-elect=false", "--test-namespace="+namespace.Name)
 
 		for _, name := range []string{"quarantine", "drainer", "remediation", "validation", "newnode", "gang",
-			"incident-ttl", "node-conditions", "incident-controller"} {
+			"incident-controller"} {
 			Eventually(r.metric).WithArguments(workerMetric, `controller="`+name+`"`).Should(Equal(1.0), name)
 		}
 
@@ -86,8 +86,7 @@ var _ = Describe("The controller-manager", func() {
 	It("runs only the controllers of --controllers", func() {
 		r := startReplica("--leader-elect=false", "--controllers=*,-quarantine,-drainer,-remediation,-lifecycle")
 
-		Eventually(r.metric).WithArguments(workerMetric, ttlController).Should(Equal(1.0))
-		Eventually(r.metric).WithArguments(workerMetric, `controller="node-conditions"`).Should(Equal(1.0))
+		Eventually(r.metric).WithArguments(workerMetric, incidentController).Should(Equal(1.0))
 		Consistently(r.metric).WithArguments(workerMetric, `controller="quarantine"`).Should(Equal(-1.0))
 	})
 })
@@ -152,7 +151,7 @@ func allowed(ctx context.Context, g Gomega, user string) bool {
 var _ = Describe("The client of a controller", func() {
 	It("sends the requests of the controller with the token of its ServiceAccount", func(ctx SpecContext) {
 		user := "manager-" + utilrand.String(6)
-		serviceAccount := app.ServiceAccountName("ttl")
+		serviceAccount := app.ServiceAccountName("incident")
 		config := managerKubeconfig(ctx, user, serviceAccount)
 
 		subjects := []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: serviceAccount,
@@ -160,13 +159,13 @@ var _ = Describe("The client of a controller", func() {
 		createAll(ctx,
 			&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: serviceAccount,
 				Namespace: metav1.NamespaceDefault}},
-			&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: user + "-ttl"}, Rules: []rbacv1.PolicyRule{
+			&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: user + "-incident"}, Rules: []rbacv1.PolicyRule{
 				{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"incidents"},
 					Verbs: []string{"get", "delete"}},
 				{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{"get"}},
 			}},
-			&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: user + "-ttl"},
-				RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: user + "-ttl"},
+			&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: user + "-incident"},
+				RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: user + "-incident"},
 				Subjects: subjects})
 
 		Eventually(func(g Gomega) {
@@ -174,7 +173,7 @@ var _ = Describe("The client of a controller", func() {
 		}).Should(Succeed())
 		Expect(allowed(ctx, Default, user)).To(BeFalse(), "the manager may not delete an Incident")
 
-		startReplicaAs(config, "--controllers=ttl", "--leader-elect=false", "--use-service-account-credentials=true",
+		startReplicaAs(config, "--controllers=incident", "--leader-elect=false", "--use-service-account-credentials=true",
 			"--service-account-namespace="+metav1.NamespaceDefault)
 
 		expectDeletedByTTL(ctx, "credentials-gone-node")

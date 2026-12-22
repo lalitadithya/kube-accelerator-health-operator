@@ -69,14 +69,17 @@ func fullInput() Input {
 	return Input{Entry: testEntry(), Node: testNode()}
 }
 
-// gpuXidError is the reason of the impacts of the specs, with the agent that reports it.
-const gpuXidError = "system:serviceaccount:monitors:gpu-health-monitor/GpuXidError"
+// gpuXidError is the reason of the impacts of the specs.
+const gpuXidError = "GpuXidError"
+
+// gpuAgent is the agent that reports the impacts of the specs.
+const gpuAgent = "monitors/gpu-health-monitor"
 
 // testEntry returns an open failure of the node of testNode, with one impact of an agent.
 func testEntry() *v1alpha1.IncidentEntry {
 	return &v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeNodeFailed,
 		Selector: &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: "node-a"},
-		Impact:   []v1alpha1.Impact{{Reason: gpuXidError}}}
+		Impact:   []v1alpha1.Impact{{Reason: gpuXidError, Agent: gpuAgent}}}
 }
 
 // testNode returns the Node node-a with the label pool=gpu.

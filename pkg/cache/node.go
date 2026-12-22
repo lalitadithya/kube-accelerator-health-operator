@@ -13,7 +13,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 )
 
-// failureTypes are the types of failure of an Incident, which the node condition controller sets as Node conditions.
+// failureTypes are the types of failure of an Incident, which the incident controller sets as Node conditions.
 var failureTypes = []v1alpha1.IncidentType{
 	v1alpha1.IncidentTypeDeviceFailed, v1alpha1.IncidentTypeDeviceDegraded,
 	v1alpha1.IncidentTypeNodeFailed, v1alpha1.IncidentTypeNodeDegraded,
@@ -48,7 +48,7 @@ func nodeTransform(keys nodecache.Keys) toolscache.TransformFunc {
 		// needed by quarantine (the cordon and the taints), lifecycle (the cordon) and the Node rules
 		kept.Spec = *node.Spec.DeepCopy()
 
-		// needed by node conditions: the conditions of the failure types
+		// needed by incident: the conditions of the failure types
 		for _, condition := range node.Status.Conditions {
 			if slices.Contains(failureTypes, v1alpha1.IncidentType(condition.Type)) {
 				kept.Status.Conditions = append(kept.Status.Conditions, condition)

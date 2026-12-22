@@ -10,8 +10,8 @@ func failureView(entry *v1alpha1.IncidentEntry) map[string]any {
 	impacts := make([]any, 0, len(entry.Impact))
 
 	for _, impact := range entry.Impact {
-		item := map[string]any{"entity": nil, "reason": impact.Reason, "agent": "", "resolved": impact.Resolved,
-			"autoResolveOnValidation": impact.AutoResolveOnValidation,
+		item := map[string]any{"entity": nil, "reason": impact.Reason, "agent": impact.Agent,
+			"resolved": impact.Resolved,
 			"recoveryLadder": listView(impact.RecoveryLadder, func(step v1alpha1.RecoveryStep) any {
 				return map[string]any{"scope": string(step.Scope), "action": step.Action}
 			}),
@@ -20,10 +20,6 @@ func failureView(entry *v1alpha1.IncidentEntry) map[string]any {
 
 		if device, ok := v1alpha1.SelectorOf(impact.Entity); ok {
 			item["entity"] = selectorView(&device)
-		}
-
-		if agent, reason, ok := v1alpha1.SplitReason(impact.Reason); ok {
-			item["agent"], item["reason"] = agent, reason
 		}
 
 		impacts = append(impacts, item)

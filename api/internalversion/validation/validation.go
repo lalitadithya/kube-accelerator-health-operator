@@ -6,6 +6,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -19,7 +20,7 @@ const (
 	// MaxNameLength is the limit of the node, the entity ID, the entity name and a test name: a DNS subdomain.
 	MaxNameLength = 253
 
-	// MaxAgentLength is the limit of the agent, the service account of its token: the limit of a field manager.
+	// MaxAgentLength is the limit of the agent: namespace/name of the service account of its token.
 	MaxAgentLength = 128
 
 	// MaxTokenLength is the limit of the component kind, the action of a step and the key of a measurement.
@@ -93,12 +94,7 @@ func ValidateIncidentReport(report *v1alpha1.IncidentReport) field.ErrorList {
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apis/wardle/validation/validation.go: ValidateFlunderSpec
 func validateSpec(spec *v1alpha1.IncidentReportSpec, path *field.Path) field.ErrorList {
 	allErrs := validateNode(spec.Node, path.Child("node"))
-
-	if spec.Agent == "" {
-		allErrs = append(allErrs, field.Required(path.Child("agent"), "the service account of the agent"))
-	}
-
-	allErrs = append(allErrs, maxLength(spec.Agent, MaxAgentLength, path.Child("agent"))...)
+	allErrs = append(allErrs, validateAgent(spec.Agent, path.Child("agent"))...)
 	allErrs = append(allErrs, validateReasonName(spec.Reason, path.Child("reason"))...)
 	allErrs = append(allErrs, oneOf(string(spec.Status), statuses, path.Child("status"))...)
 
@@ -169,7 +165,23 @@ func validateNode(node string, path *field.Path) field.ErrorList {
 	return allErrs
 }
 
-// validateReasonName checks the reason of a report: PascalCase, with at most MaxReasonLength characters.
+// validateAgent checks an agent: namespace/name of a service account, with at most MaxAgentLength bytes.
+func validateAgent(agent string, path *field.Path) field.ErrorList {
+	namespace, name, found := strings.Cut(agent, "/")
+
+	switch {
+	case agent == "":
+		return field.ErrorList{field.Required(path, "the service account of the agent, as namespace/name")}
+	case len(agent) > MaxAgentLength:
+		return field.ErrorList{field.TooLong(path, "", MaxAgentLength)}
+	case !found || len(validation.IsDNS1123Label(namespace)) > 0 || len(validation.IsDNS1123Subdomain(name)) > 0:
+		return field.ErrorList{field.Invalid(path, agent, "must be namespace/name of a service account")}
+	}
+
+	return nil
+}
+
+// validateReasonName checks a reason: PascalCase, with at most MaxReasonLength characters.
 func validateReasonName(reason string, path *field.Path) field.ErrorList {
 	switch {
 	case reason == "":

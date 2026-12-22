@@ -23,6 +23,9 @@ type Caller struct {
 
 	// Node is the node of the call, which the authorization sets: the node of the token, or of the metadata key.
 	Node string
+
+	// Agent is the agent of the call, which the authorization sets: namespace/name of the service account.
+	Agent string
 }
 
 // callerKey is the key of the caller in the context of a request.

@@ -370,95 +370,8 @@ subjects:
     name: {{ ternary "lifecycle-controller" "controller-manager" $credentials }}
     namespace: {{ .Release.Namespace }}
 ---
-# The rights of the TTL controller: the deletion of the Incidents, and the Nodes.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: {{ .Release.Namespace }}-ttl-controller
-  labels:
-    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
-rules:
-  - apiGroups:
-      {{- include "kube-accelerator-health-operator.incidentGroups" . | nindent 6 }}
-    resources:
-      - incidents
-    verbs:
-      - get
-      - list
-      - watch
-      - delete
-  - apiGroups:
-      - ""
-    resources:
-      - nodes
-    verbs:
-      - get
-      - list
-      - watch
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: {{ .Release.Namespace }}-ttl-controller
-  labels:
-    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: {{ .Release.Namespace }}-ttl-controller
-subjects:
-  - kind: ServiceAccount
-    name: {{ ternary "ttl-controller" "controller-manager" $credentials }}
-    namespace: {{ .Release.Namespace }}
----
-# The rights of the node condition controller: its finalizer on the Incidents, and its conditions on the Nodes.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: {{ .Release.Namespace }}-nodeconditions-controller
-  labels:
-    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
-rules:
-  - apiGroups:
-      {{- include "kube-accelerator-health-operator.incidentGroups" . | nindent 6 }}
-    resources:
-      - incidents
-    verbs:
-      - get
-      - list
-      - watch
-      - patch
-  - apiGroups:
-      - ""
-    resources:
-      - nodes
-    verbs:
-      - get
-      - list
-      - watch
-  - apiGroups:
-      - ""
-    resources:
-      - nodes/status
-    verbs:
-      - patch
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: {{ .Release.Namespace }}-nodeconditions-controller
-  labels:
-    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: {{ .Release.Namespace }}-nodeconditions-controller
-subjects:
-  - kind: ServiceAccount
-    name: {{ ternary "nodeconditions-controller" "controller-manager" $credentials }}
-    namespace: {{ .Release.Namespace }}
----
-# The rights of the incident controller: resolved on the impacts of the Incidents, with server-side apply.
+# The rights of the incident controller. It deletes the Incidents of the TTL rules, and applies resolved and its
+# finalizer to them with server-side apply. It reads the UIDs of the Nodes, and applies its conditions to them.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -474,6 +387,21 @@ rules:
       - get
       - list
       - watch
+      - patch
+      - delete
+  - apiGroups:
+      - ""
+    resources:
+      - nodes
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - ""
+    resources:
+      - nodes/status
+    verbs:
       - patch
 ---
 apiVersion: rbac.authorization.k8s.io/v1

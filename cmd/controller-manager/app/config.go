@@ -30,14 +30,12 @@ import (
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	drainercontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/controller"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentcontroller"
+	incidentcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodeconditions"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	quarantinecontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/controller"
 	remediationcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ttl"
 )
 
 // gracefulShutdownTimeout is the longest wait for the reconciles in flight at shutdown.
@@ -88,10 +86,7 @@ func settingsOf(opts options.CompletedOptions) map[string]controllerSettings {
 		options.Remediation: {opts.Remediation.Client, opts.Remediation.ConcurrentReconciles,
 			remediationcontroller.Name},
 		options.Lifecycle: {opts.Lifecycle.Client, 1, options.Lifecycle},
-		options.TTL:       {opts.TTL.Client, opts.TTL.ConcurrentReconciles, ttl.Name},
-		options.NodeConditions: {opts.NodeConditions.Client, opts.NodeConditions.ConcurrentReconciles,
-			nodeconditions.Name},
-		options.Incident: {opts.Incident.Client, opts.Incident.ConcurrentReconciles, incidentcontroller.Name},
+		options.Incident:  {opts.Incident.Client, opts.Incident.ConcurrentReconciles, incidentcontroller.Name},
 	}
 }
 

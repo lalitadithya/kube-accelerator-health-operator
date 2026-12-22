@@ -25,10 +25,10 @@ writes the `Incident` from the reports of the health checks. A user can change
 only `spec.responsePaused` of an `Incident`: `true` pauses the quarantine, the
 drain and the remediation of its node.
 
-The TTL controller deletes the `Incident` of a released, deleted or replaced
-node, and each `Incident` with no activity for 14 days. The deletion of an
-`Incident` does not change its node. The node condition controller writes each
-type of failure of an `Incident` as a condition of the node, such as
+The incident controller deletes the `Incident` of a released, deleted or
+replaced node, and each `Incident` with no activity for 14 days. The deletion
+of an `Incident` does not change its node. The incident controller also writes
+each type of failure of an `Incident` as a condition of the node, such as
 `NodeFailed`.
 
 ## Demo
@@ -139,7 +139,7 @@ cool-down ends first, the remediation fails, and the node stays cordoned.
 kubectl annotate node accelerator-health-worker --overwrite \
   health-check-client/incident='{"reason":"DeviceFellOffBus","status":"RESOLVED"}'
 
-# The node passes the test, so Remediated becomes True. The pipeline uncordons the node, and the TTL controller deletes the Incident.
+# The node passes the test, so Remediated becomes True. The pipeline uncordons the node, and the incident controller deletes the Incident.
 kubectl wait incident/accelerator-health-worker --for=delete --timeout=5m
 
 # The training pod starts again on the node
@@ -199,7 +199,7 @@ kubectl wait incident/accelerator-health-worker2 --timeout=1m \
   --for=jsonpath='{.status.conditions[?(@.type=="Remediated")].message}'="CoolOff: waiting up to 10m0s for the failure of gpu $GPU to resolve after the RemediationRequest $RESET"
 
 # Report the end of the failure, with the same impact. The rule of the pool inference names no test, so Remediated becomes True at once.
-# The pipeline uncordons the node, and the TTL controller deletes the Incident.
+# The pipeline uncordons the node, and the incident controller deletes the Incident.
 kubectl annotate node accelerator-health-worker2 --overwrite \
   health-check-client/incident='{"reason":"GpuDoubleBitEccError","status":"RESOLVED","impact":['"$IMPACT"']}'
 kubectl wait incident/accelerator-health-worker2 --for=delete --timeout=3m
@@ -211,16 +211,16 @@ kubectl -n inference-demo rollout status deployment/inference-server
 ### 5. Check the history
 
 ```bash
-# The TTL controller deleted the Incidents, but the history of both failures stays: each report of a failure and of its end.
+# The incident controller deleted the Incidents, but the history of both failures stays: each report of a failure and of its end.
 kubectl get incidentreports
 ```
 
 ```text
-NAME                                   NODE                         AGENT                                                                      REASON                 STATUS     AGE
-22e1cf9b-4053-437c-a6a6-831a2c2fcbbf   accelerator-health-worker2   system:serviceaccount:kube-accelerator-health-operator:health-check-client   GpuDoubleBitEccError   CRITICAL   3m
-353531a0-9ae5-4666-8108-e7a221101917   accelerator-health-worker    system:serviceaccount:kube-accelerator-health-operator:health-check-client   DeviceFellOffBus       RESOLVED   7m
-54d11e23-4265-48ae-8239-c692ea5d3ed5   accelerator-health-worker    system:serviceaccount:kube-accelerator-health-operator:health-check-client   DeviceFellOffBus       CRITICAL   9m
-cecb269a-655f-4160-9d83-58960c36c2a6   accelerator-health-worker2   system:serviceaccount:kube-accelerator-health-operator:health-check-client   GpuDoubleBitEccError   RESOLVED   1m
+NAME                                   NODE                         AGENT                                                  REASON                 STATUS     AGE
+22e1cf9b-4053-437c-a6a6-831a2c2fcbbf   accelerator-health-worker2   kube-accelerator-health-operator/health-check-client   GpuDoubleBitEccError   CRITICAL   3m
+353531a0-9ae5-4666-8108-e7a221101917   accelerator-health-worker    kube-accelerator-health-operator/health-check-client   DeviceFellOffBus       RESOLVED   7m
+54d11e23-4265-48ae-8239-c692ea5d3ed5   accelerator-health-worker    kube-accelerator-health-operator/health-check-client   DeviceFellOffBus       CRITICAL   9m
+cecb269a-655f-4160-9d83-58960c36c2a6   accelerator-health-worker2   kube-accelerator-health-operator/health-check-client   GpuDoubleBitEccError   RESOLVED   1m
 ```
 
 The name of each report is a new UUID. A report that a health check sends again gets a new IncidentReport.

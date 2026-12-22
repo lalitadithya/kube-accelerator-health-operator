@@ -33,7 +33,7 @@ func nodeFailure(name, node string, age time.Duration) *v1alpha1.IncidentReport 
 		Spec: v1alpha1.IncidentReportSpec{
 			Node:           node,
 			Impacts:        []v1alpha1.ReportImpact{{Scope: v1alpha1.ScopeNode, ComponentKind: "node", Name: node}},
-			Agent:          "health-check",
+			Agent:          "monitors/health-check",
 			Reason:         "DeviceFellOffBus",
 			Status:         v1alpha1.ReportStatusCritical,
 			RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: "REBOOT"}},

@@ -5,7 +5,7 @@ metadata:
   name: 6b0e7d3c-1f42-4a8e-9c55-2d71f0a3b9e4
 spec:
   node: gpu-node-17
-  agent: system:serviceaccount:gpu-health:gpu-health-check
+  agent: gpu-health/gpu-health-check
   reason: DeviceFellOffBus
   status: CRITICAL
   impacts:

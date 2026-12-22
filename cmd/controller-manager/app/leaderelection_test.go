@@ -20,11 +20,11 @@ const (
 	leaderMetric = "leader_election_master_status"
 	// reconcileMetric counts the passes of a controller.
 	reconcileMetric = "controller_runtime_reconcile_total"
-	// ttlController is the label of the TTL controller.
-	ttlController = `controller="incident-ttl"`
+	// incidentController is the label of the incident controller.
+	incidentController = `controller="incident-controller"`
 )
 
-// expectDeletedByTTL creates the Incident of a node that does not exist, and waits until the TTL controller deletes it.
+// expectDeletedByTTL creates the Incident of a node that does not exist, and waits until a TTL rule deletes it.
 func expectDeletedByTTL(ctx context.Context, node string) {
 	GinkgoHelper()
 
@@ -41,10 +41,10 @@ func expectDeletedByTTL(ctx context.Context, node string) {
 var _ = Describe("The leader election of the controller-manager", func() {
 	It("runs the controllers in exactly one of two replicas, and in the other after the leader stops",
 		func(ctx SpecContext) {
-			const lease = "ttl-leader-election"
+			const lease = "incident-leader-election"
 
 			leaseLabel := `name="` + lease + `"`
-			flags := []string{"--controllers=ttl", "--leader-elect-resource-name=" + lease,
+			flags := []string{"--controllers=incident", "--leader-elect-resource-name=" + lease,
 				"--leader-elect-resource-namespace=" + leaseNamespace, "--leader-elect-retry-period=500ms"}
 
 			leader := startReplica(flags...)
@@ -54,8 +54,8 @@ var _ = Describe("The leader election of the controller-manager", func() {
 
 			By("the leader deletes the Incident of a Node that does not exist, and the other replica runs no controller")
 			expectDeletedByTTL(ctx, "gone-node-1")
-			Expect(leader.metric(reconcileMetric, ttlController)).To(BeNumerically(">", 0))
-			Expect(follower.metric(reconcileMetric, ttlController)).To(Equal(-1.0))
+			Expect(leader.metric(reconcileMetric, incidentController)).To(BeNumerically(">", 0))
+			Expect(follower.metric(reconcileMetric, incidentController)).To(Equal(-1.0))
 			Expect(follower.metric(leaderMetric, leaseLabel)).NotTo(Equal(1.0))
 
 			By("the leader stops: the other replica takes over before the lease of 15s expires")
@@ -64,6 +64,6 @@ var _ = Describe("The leader election of the controller-manager", func() {
 				Should(Equal(1.0))
 
 			expectDeletedByTTL(ctx, "gone-node-2")
-			Expect(follower.metric(reconcileMetric, ttlController)).To(BeNumerically(">", 0))
+			Expect(follower.metric(reconcileMetric, incidentController)).To(BeNumerically(">", 0))
 		})
 })

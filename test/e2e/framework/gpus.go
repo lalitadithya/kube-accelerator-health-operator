@@ -14,7 +14,7 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
-	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
+	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 )
 
 // The GPUs of the real nodes: the simulated GPUs of the example DRA driver.

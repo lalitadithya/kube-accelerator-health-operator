@@ -37,11 +37,11 @@ import (
 // quarantineStage is the field manager of the quarantine stage, with which the specs record the quarantine.
 const quarantineStage = "quarantine"
 
-// agent is the reporter that owns the impacts of the specs: the username of its service account.
-const agent = "system:serviceaccount:monitors:health-monitor"
+// agent is the reporter that owns the impacts of the specs: namespace/name of its service account.
+const agent = "monitors/health-monitor"
 
-// gpuReason is the reason of the GPU faults of the specs, with the agent that reports them.
-const gpuReason = agent + "/GpuDoubleBitEccError"
+// gpuReason is the reason of the GPU faults of the specs.
+const gpuReason = "GpuDoubleBitEccError"
 
 // names counts the objects that the specs create, so each object has a name of its own.
 var names atomic.Int64
@@ -506,7 +506,8 @@ func nodeFailure(node string) v1alpha1.IncidentEntry {
 		Selector: &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node},
 		Impact: []v1alpha1.Impact{{
 			RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: "REBOOT"}},
-			Reason:         agent + "/DeviceFellOffBus",
+			Reason:         "DeviceFellOffBus",
+			Agent:          agent,
 		}},
 	}
 }
@@ -517,6 +518,7 @@ func gpuImpact(id string) v1alpha1.Impact {
 		Entity:         v1alpha1.EntityOf(gpu(id)),
 		RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeDevice, Action: "COMPONENT_RESET"}},
 		Reason:         gpuReason,
+		Agent:          agent,
 	}
 }
 

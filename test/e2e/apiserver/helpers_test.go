@@ -109,7 +109,7 @@ func newReport(run string) *v1alpha1.IncidentReport {
 		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{runLabel: run}},
 		Spec: v1alpha1.IncidentReportSpec{
 			Node:   "e2e-apiserver-node",
-			Agent:  "e2e-apiserver",
+			Agent:  framework.Namespace + "/e2e-apiserver",
 			Reason: "GpuXidError",
 			Status: v1alpha1.ReportStatusCritical,
 			Impacts: []v1alpha1.ReportImpact{

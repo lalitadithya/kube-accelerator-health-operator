@@ -21,8 +21,8 @@ const (
 	healthCheckAnnotation = "health-check-client/incident"
 	// healthCheckSelector selects the pods of the DaemonSet of the client.
 	healthCheckSelector = "app.kubernetes.io/name=health-check-client"
-	// healthCheckAgent is the agent of the reports of the client: the user of the token of its pod.
-	healthCheckAgent = "system:serviceaccount:" + framework.Namespace + ":health-check-client"
+	// healthCheckAgent is the agent of the reports of the client: namespace/name of the service account of its pod.
+	healthCheckAgent = framework.Namespace + "/health-check-client"
 )
 
 // annotateNode sets the annotation of the health check client on the node, or removes it for an empty value.
@@ -66,7 +66,7 @@ func healthCheckImpact(ctx context.Context, node, reason string) (*v1alpha1.Impa
 
 	for _, entry := range incident.Spec.Incidents {
 		for i := range entry.Impact {
-			if entry.Impact[i].Reason == healthCheckAgent+"/"+reason {
+			if entry.Impact[i].Agent == healthCheckAgent && entry.Impact[i].Reason == reason {
 				return &entry.Impact[i], nil
 			}
 		}

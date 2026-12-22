@@ -29,7 +29,7 @@ func validReport() *v1alpha1.IncidentReport {
 		ObjectMeta: metav1.ObjectMeta{Name: reportName},
 		Spec: v1alpha1.IncidentReportSpec{
 			Node:    "node-1",
-			Agent:   "system:serviceaccount:monitors:gpu-health-monitor",
+			Agent:   "monitors/gpu-health-monitor",
 			Reason:  "GpuDoubleBitEccError",
 			Status:  v1alpha1.ReportStatusCritical,
 			Impacts: []v1alpha1.ReportImpact{{Scope: v1alpha1.ScopeDevice, ComponentKind: "gpu", ID: "gpu-1a2b"}},
@@ -52,7 +52,7 @@ var _ = Describe("The checks of a new IncidentReport", func() {
 		report := &v1alpha1.IncidentReport{ObjectMeta: metav1.ObjectMeta{Name: reportName},
 			Spec: v1alpha1.IncidentReportSpec{
 				Node:   "node-1",
-				Agent:  "system:serviceaccount:monitors:health-check",
+				Agent:  "monitors/health-check",
 				Reason: "DeviceFellOffBus",
 				Status: v1alpha1.ReportStatusResolved,
 			}}
@@ -63,7 +63,7 @@ var _ = Describe("The checks of a new IncidentReport", func() {
 	It("accept each string, list and map at its limit", func() {
 		report := validReport()
 		report.Spec.Node = strings.Repeat("a.", MaxNameLength/2) + "a"
-		report.Spec.Agent = long(MaxAgentLength)
+		report.Spec.Agent = "monitors/" + long(MaxAgentLength-len("monitors/"))
 		report.Spec.Reason = "A" + long(MaxReasonLength-1)
 		report.Spec.Impacts = slices.Repeat([]v1alpha1.ReportImpact{{Scope: v1alpha1.ScopeNodeGroup,
 			ComponentKind: strings.Repeat("z", MaxTokenLength), Label: long(MaxLabelLength)}}, MaxReportImpacts)

@@ -84,7 +84,7 @@ func withRemediation(r v1alpha1.PipelineRule, enabled bool) v1alpha1.PipelineRul
 
 // failure returns an open failure of type t with one impact: a device failure names a GPU, else it selects node-a.
 func failure(t v1alpha1.IncidentType) *v1alpha1.IncidentEntry {
-	impact := v1alpha1.Impact{Reason: "system:serviceaccount:monitors:gpu-health-monitor/GpuXidError"}
+	impact := v1alpha1.Impact{Reason: "GpuXidError", Agent: "monitors/gpu-health-monitor"}
 
 	if t == v1alpha1.IncidentTypeDeviceFailed || t == v1alpha1.IncidentTypeDeviceDegraded {
 		impact.Entity = "gpu/GPU-0"

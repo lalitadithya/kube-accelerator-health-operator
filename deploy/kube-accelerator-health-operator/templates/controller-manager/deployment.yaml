@@ -70,16 +70,10 @@ spec:
             - --lifecycle-qps={{ .lifecycle.qps }}
             - --lifecycle-burst={{ .lifecycle.burst | int }}
             - --test-namespace={{ $.Release.Namespace }}
-            - --ttl-qps={{ .ttl.qps }}
-            - --ttl-burst={{ .ttl.burst | int }}
-            - --ttl-concurrent-reconciles={{ .ttl.concurrentReconciles | int }}
-            - --incident-ttl={{ .ttl.incidentTTL }}
-            - --nodeconditions-qps={{ .nodeConditions.qps }}
-            - --nodeconditions-burst={{ .nodeConditions.burst | int }}
-            - --nodeconditions-concurrent-reconciles={{ .nodeConditions.concurrentReconciles | int }}
             - --incident-qps={{ .incident.qps }}
             - --incident-burst={{ .incident.burst | int }}
             - --incident-concurrent-reconciles={{ .incident.concurrentReconciles | int }}
+            - --incident-ttl={{ .incident.incidentTTL }}
           ports:
             - name: https-metrics
               containerPort: {{ .metricsPort }}

@@ -1,0 +1,70 @@
+package service
+
+import (
+	"context"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/klog/v2"
+
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
+	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
+)
+
+// startHistory starts the history of a call before the write, and returns the channel that its end closes.
+func (s *IncidentService) startHistory(ctx context.Context, node, agent string,
+	incidents []*incidentv1.Incident) <-chan struct{} {
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		if s.history {
+			s.createReports(ctx, node, agent, incidents)
+		}
+	}()
+
+	return done
+}
+
+// createReports creates the IncidentReport of each incident in order, and stops at once at the end of the call.
+func (s *IncidentService) createReports(ctx context.Context, node, agent string, incidents []*incidentv1.Incident) {
+	logger := klog.FromContext(ctx)
+	left := len(incidents)
+
+	for _, incident := range incidents {
+		if ctx.Err() != nil {
+			break
+		}
+
+		report, err := convert.IncidentReport(node, agent, incident)
+		if err != nil {
+			left--
+
+			logger.V(2).Info("Failed to convert an incident to an IncidentReport", "incident", incident.GetReason(),
+				"err", err)
+
+			continue
+		}
+
+		err = s.client.Create(ctx, report)
+
+		switch {
+		case err == nil:
+			logger.V(4).Info("Created IncidentReport", "incidentReport", report.Name)
+		case apierrors.IsAlreadyExists(err):
+			logger.V(4).Info("The IncidentReport exists", "incidentReport", report.Name)
+		case ctx.Err() != nil:
+			continue
+		default:
+			lostReports.WithLabelValues(lostFailed).Inc()
+			logger.V(2).Info("Failed to create an IncidentReport", "incidentReport", report.Name, "err", err)
+		}
+
+		left--
+	}
+
+	if left > 0 {
+		lostReports.WithLabelValues(lostCancelled).Add(float64(left))
+		logger.V(2).Info("The end of the call stopped the IncidentReports that were not created", "count", left)
+	}
+}

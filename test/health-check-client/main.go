@@ -24,7 +24,7 @@ import (
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/klog/v2"
 
-	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
+	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 )
 
 // retryPolicy is the gRPC service config that sends a call again after UNAVAILABLE: 5 tries, a backoff of 0.1 to 2 s.

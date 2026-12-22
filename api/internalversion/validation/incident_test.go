@@ -14,12 +14,12 @@ import (
 // incidentNode is the node of the Incident of the specs.
 const incidentNode = "node-1"
 
-// The agents of the specs: the service accounts of their tokens.
+// The agents of the specs: the service accounts of their tokens, as namespace/name.
 const (
 	// gpuMonitor is the agent that reports the GPUs.
-	gpuMonitor = "system:serviceaccount:monitors:gpu-monitor"
+	gpuMonitor = "monitors/gpu-monitor"
 	// healthCheck is the agent that reports the node.
-	healthCheck = "system:serviceaccount:monitors:health-check"
+	healthCheck = "monitors/health-check"
 )
 
 // nodeSelector returns the selector of the node of the Incident.
@@ -29,14 +29,14 @@ func nodeSelector() *v1alpha1.EntitySelector {
 
 // gpuImpact returns an open impact of the GPU with the ID, as the GPU monitor reports it with validation tests.
 func gpuImpact(id string) v1alpha1.Impact {
-	return v1alpha1.Impact{Entity: "gpu/" + id, Reason: gpuMonitor + "/GpuXidError", AutoResolveOnValidation: true,
+	return v1alpha1.Impact{Entity: "gpu/" + id, Reason: "GpuXidError", Agent: gpuMonitor,
 		ValidationTests: []string{"dcgm-diag"},
 		RecoveryLadder:  []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeDevice, Action: "COMPONENT_RESET"}}}
 }
 
 // nodeImpact returns an open impact of the node with the reason, as the health check reports it.
 func nodeImpact(reason string) v1alpha1.Impact {
-	return v1alpha1.Impact{Reason: healthCheck + "/" + reason,
+	return v1alpha1.Impact{Reason: reason, Agent: healthCheck,
 		RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: "REBOOT"}}}
 }
 
@@ -97,7 +97,7 @@ var _ = Describe("The check of a write of the spec of an Incident", func() {
 				slices.Reverse(s.Incidents)
 			}),
 
-		Entry("the incident controller that resolves two impacts with autoResolveOnValidation", IncidentController,
+		Entry("the incident controller that resolves two impacts with validation tests", IncidentController,
 			edited(addGPUs(1)), func(s *v1alpha1.IncidentSpec) {
 				s.Incidents[0].Impact[0].Resolved, s.Incidents[0].Impact[1].Resolved = true, true
 			}),
@@ -134,18 +134,23 @@ var _ = Describe("The check of a write of the spec of an Incident", func() {
 			s.Incidents[0].Impact[0].Entity = ""
 		}, field.ErrorTypeRequired, "spec.incidents[0].impact[0].entity"),
 
-		Entry("a reason with no agent", APIServer, nil, func(s *v1alpha1.IncidentSpec) {
-			s.Incidents[2].Impact[0].Reason = "DeviceFellOffBus"
-		}, field.ErrorTypeInvalid, "spec.incidents[2].impact[0].reason"),
+		Entry("an agent that is not namespace/name, such as the username of the service account", APIServer, nil,
+			func(s *v1alpha1.IncidentSpec) {
+				s.Incidents[2].Impact[0].Agent = "system:serviceaccount:monitors:health-check"
+			}, field.ErrorTypeInvalid, "spec.incidents[2].impact[0].agent"),
 
 		Entry("an impact that goes", APIServer, validSpec(), func(s *v1alpha1.IncidentSpec) {
 			s.Incidents[0].Impact = nil
 		}, field.ErrorTypeForbidden, "spec.incidents[0].impact"),
+		Entry("a change of the agent of an impact: the impact of the old key goes", APIServer, validSpec(),
+			func(s *v1alpha1.IncidentSpec) {
+				s.Incidents[2].Impact[0].Agent = gpuMonitor
+			}, field.ErrorTypeForbidden, "spec.incidents[2].impact"),
 		Entry("a change of the recovery ladder of an impact", APIServer, validSpec(), func(s *v1alpha1.IncidentSpec) {
 			s.Incidents[2].Impact[0].RecoveryLadder = []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode,
 				Action: "REPLACE_VM"}}
 		}, field.ErrorTypeForbidden, "spec.incidents[2].impact[0].recoveryLadder"),
-		Entry("two impacts of one entity and reason", APIServer, nil, func(s *v1alpha1.IncidentSpec) {
+		Entry("two impacts of one entity, reason and agent", APIServer, nil, func(s *v1alpha1.IncidentSpec) {
 			s.Incidents[0].Impact = append(s.Incidents[0].Impact, gpuImpact("gpu-0"))
 		}, field.ErrorTypeDuplicate, "spec.incidents[0].impact[1]"),
 	)

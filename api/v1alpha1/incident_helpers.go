@@ -80,16 +80,6 @@ func ImpactEntity(entry *IncidentEntry, impact *Impact) (EntitySelector, bool) {
 	return EntitySelector{}, false
 }
 
-// SplitReason returns the agent and the name of the reason of an impact, split at the first slash, or false.
-func SplitReason(reason string) (agent, name string, ok bool) {
-	agent, name, found := strings.Cut(reason, "/")
-	if !found || agent == "" || name == "" {
-		return "", "", false
-	}
-
-	return agent, name, true
-}
-
 // NodeName returns the name of the Node of spec, from its nodeMeta, or empty when spec has no nodeMeta.
 func NodeName(spec *IncidentSpec) string {
 	if spec.NodeMeta == nil {

@@ -179,7 +179,7 @@ k8s_resource(
 )
 
 # The controller-manager starts after the pod device mapper: it mounts the device kinds of the mapper.
-controllers = ['quarantine', 'drainer', 'remediation', 'lifecycle', 'ttl', 'nodeconditions', 'incident']
+controllers = ['quarantine', 'drainer', 'remediation', 'lifecycle', 'incident']
 k8s_resource(
     'controller-manager',
     objects=[
@@ -241,7 +241,7 @@ docker_build(
     'health-check-client',
     '.',
     dockerfile='test/health-check-client/Dockerfile',
-    only=['go.mod', 'go.sum', 'pkg/incident', 'test/health-check-client'],
+    only=['go.mod', 'go.sum', 'pkg/incident/models', 'test/health-check-client'],
 )
 
 k8s_yaml('test/health-check-client/daemonset.yaml')

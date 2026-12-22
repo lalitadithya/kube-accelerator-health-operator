@@ -12,7 +12,7 @@ import (
 	clocktesting "k8s.io/utils/clock/testing"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
-	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
+	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 )
 
 // request returns the request of a call with one incident of each status.

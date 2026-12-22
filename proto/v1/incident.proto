@@ -5,7 +5,7 @@ package incident;
 import "google/protobuf/empty.proto";
 import "google/protobuf/any.proto";
 
-option go_package = "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident";
+option go_package = "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models";
 
 // IncidentServiceV1 is the incident gRPC API: the agents on the nodes report the health of their entities.
 service IncidentServiceV1 {

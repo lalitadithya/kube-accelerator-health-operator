@@ -48,9 +48,10 @@ type IncidentReportSpec struct {
 	// +required
 	Node string `json:"node,omitempty"`
 
-	// Agent is the agent that sent the call: the service account of its token.
+	// Agent is the agent that sent the call as namespace/name: the service account of its token.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=128
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-.a-z0-9]*[a-z0-9])?$`
 	// +required
 	Agent string `json:"agent,omitempty"`
 

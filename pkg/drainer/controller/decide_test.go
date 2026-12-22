@@ -29,8 +29,8 @@ func rebootFailure(node string) v1alpha1.IncidentEntry {
 // gpusAndNIC returns the failure of two GPUs and a NIC, with two reasons on one GPU, as the incident service writes it.
 func gpusAndNIC(string) v1alpha1.IncidentEntry {
 	failure := gpuFailure("GPU-2", "GPU-0", "GPU-0")
-	failure.Impact[2].Reason = agent + "/GpuThermalViolation"
-	failure.Impact = append([]v1alpha1.Impact{{Entity: "nic/mlx5_0", Reason: agent + "/NicLinkDown"}},
+	failure.Impact[2].Reason = "GpuThermalViolation"
+	failure.Impact = append([]v1alpha1.Impact{{Entity: "nic/mlx5_0", Reason: "NicLinkDown", Agent: agent}},
 		failure.Impact...)
 
 	return failure
@@ -76,7 +76,8 @@ var _ = Describe("The plan of a drain", func() {
 		namespace := createNamespace(ctx)
 		createPod(ctx, namespace, "app", node.Name)
 		createIncident(ctx, node.Name, v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeDeviceFailed,
-			Impact: []v1alpha1.Impact{{Entity: "nic/eth0", Reason: agent + "/NicLinkDown"}, gpuImpact("GPU-def")}})
+			Impact: []v1alpha1.Impact{{Entity: "nic/eth0", Reason: "NicLinkDown", Agent: agent},
+				gpuImpact("GPU-def")}})
 		quarantine(ctx, node)
 		r := newDrainer(ctx, gpuKinds())
 

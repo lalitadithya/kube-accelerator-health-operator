@@ -429,7 +429,7 @@ func (s *TestServer) WriterConfig(ctx context.Context, env *testenv.Environment,
 		return nil, fmt.Errorf("failed to create the client of the API group: %w", err)
 	}
 
-	report := &v1alpha1.IncidentReport{Spec: v1alpha1.IncidentReportSpec{Node: "testing", Agent: "testing",
+	report := &v1alpha1.IncidentReport{Spec: v1alpha1.IncidentReportSpec{Node: "testing", Agent: "default/testing",
 		Reason: "Testing", Status: v1alpha1.ReportStatusCritical}}
 
 	if err := wait.PollUntilContextTimeout(ctx, pollInterval, pollTimeout, true, func(ctx context.Context) (bool,

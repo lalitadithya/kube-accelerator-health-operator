@@ -7,11 +7,10 @@
 // list must be complete. At most one of id, name and label identifies an entity, as in the oneof of the incident gRPC
 // API. A measurement is a google.protobuf.Any in its JSON form: a JSON object with a @type.
 //
-// The limits keep the spec of a report below about 75 KiB. The lengths are in bytes. The agent is a field manager, so
-// it has at most 128 bytes.
+// The limits keep the spec of a report below about 75 KiB. The lengths are in bytes. The agent is namespace/name of
+// the service account of the call, with at most 128 bytes.
 //
 // Three writers change the spec of an Incident. The API server creates it with the Node and adds the faults: the lists
-// only grow. The entity and the reason, agent/Reason, are the key of an impact in its entry, and its ladder cannot
-// change. A user changes only responsePaused. The incident controller sets only resolved to true, on the impacts with
-// autoResolveOnValidation.
+// only grow. The key of an impact is its entity, reason and agent, and its ladder cannot change. A user changes only
+// responsePaused. The incident controller sets only resolved to true, on the impacts with validation tests.
 package validation

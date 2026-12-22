@@ -62,10 +62,10 @@ The controllers:
 - lifecycle: runs the tests of the ValidationRequests in the namespace
   {{ .Release.Namespace }}, and reconciles the new Nodes and the pods of the
   gangs. It reads the ValidationTests when it starts.
-- ttl: deletes the Incidents of the nodes that are gone, replaced or released,
-  and each Incident with no activity for {{ .Values.controllerManager.ttl.incidentTTL }}.
-- nodeconditions: applies each type of failure of an Incident to a condition of
-  its Node.
+- incident: deletes the Incidents of the nodes that are gone, replaced or
+  released, and each Incident with no activity for {{ .Values.controllerManager.incident.incidentTTL }}.
+  It resolves the faults that a passed validation ends, and applies each type
+  of failure of an Incident to a condition of its Node.
 {{- if .Values.controllerManager.useServiceAccountCredentials }}
 
 Each controller sends its requests with the token of its own ServiceAccount, <controller>-controller.

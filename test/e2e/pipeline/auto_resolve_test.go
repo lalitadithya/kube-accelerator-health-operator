@@ -33,8 +33,7 @@ var _ = Describe("A failure with validation tests, whose end the agent does not 
 		waitForCordon(ctx, node, true)
 
 		Expect(getIncident(ctx, node).Spec.Incidents).To(onlyNodeFailure(node, And(
-			nodeImpact(framework.DefaultReason, false), HaveField("AutoResolveOnValidation", true),
-			HaveField("ValidationTests", Equal([]string{dcgmDiagTest})))))
+			nodeImpact(framework.DefaultReason, false), HaveField("ValidationTests", Equal([]string{dcgmDiagTest})))))
 	})
 
 	It("requests the reboot of the node", func(ctx SpecContext) {
@@ -52,10 +51,10 @@ var _ = Describe("A failure with validation tests, whose end the agent does not 
 			Expect(released.Status.Remediation).To(And(HaveField("Plan.Tests", Equal([]string{dcgmDiagTest})),
 				HaveField("Plan.Targets", ConsistOf(HaveField("Tests", Equal([]string{dcgmDiagTest}))))))
 			Expect(released.Spec.Incidents).To(onlyNodeFailure(node, And(
-				nodeImpact(framework.DefaultReason, true), HaveField("AutoResolveOnValidation", true))))
+				nodeImpact(framework.DefaultReason, true), HaveField("ValidationTests", Equal([]string{dcgmDiagTest})))))
 		})
 
-	It("releases the node before the TTL controller deletes the Incident", func(ctx SpecContext) {
+	It("releases the node before the incident controller deletes the Incident", func(ctx SpecContext) {
 		waitForCordon(ctx, node, false)
 
 		Expect(v1alpha1.ConditionReason(released.Status.Conditions, v1alpha1.ConditionQuarantined)).To(

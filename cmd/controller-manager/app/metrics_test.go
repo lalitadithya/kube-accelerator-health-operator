@@ -84,7 +84,7 @@ var _ = Describe("The metrics of a controller", func() {
 			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, reader))).To(Succeed())
 		})
 
-		r := startReplica("--controllers=ttl", "--leader-elect=false", "--metrics-secure=true")
+		r := startReplica("--controllers=incident", "--leader-elect=false", "--metrics-secure=true")
 
 		Eventually(func(g Gomega) {
 			code, _ := r.scrapeSecure(ctx, "")

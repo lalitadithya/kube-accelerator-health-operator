@@ -11,8 +11,8 @@ CRD_FILES := accelerator-health.node.x-k8s.io_incidents.yaml accelerator-health.
 
 gen: deepcopy crds ## Generate the Go code of proto/v1/incident.proto, and the deepcopy functions and the CRDs of the API types
 	protoc -I proto/v1/ \
-		--go_out=pkg/incident/ --go_opt=paths=source_relative \
-		--go-grpc_out=pkg/incident/ --go-grpc_opt=paths=source_relative \
+		--go_out=pkg/incident/models/ --go_opt=paths=source_relative \
+		--go-grpc_out=pkg/incident/models/ --go-grpc_opt=paths=source_relative \
         proto/v1/incident.proto
 
 deepcopy: ## Generate the deepcopy functions of the API types in api/

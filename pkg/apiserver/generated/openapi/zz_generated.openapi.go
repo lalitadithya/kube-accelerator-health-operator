@@ -913,7 +913,15 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Impact(re
 					},
 					"reason": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Reason is the agent and the reason of the fault as agent/Reason: the service account and a PascalCase reason.",
+							Description: "Reason is the reason of the fault in PascalCase, such as GpuXidError.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"agent": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Agent is the agent of the fault as namespace/name, the service account of its token; it cannot change once set.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -945,13 +953,6 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Impact(re
 							Format:      "",
 						},
 					},
-					"autoResolveOnValidation": {
-						SchemaProps: spec.SchemaProps{
-							Description: "AutoResolveOnValidation is true for a fault with validation tests, which the passed validation resolves.",
-							Type:        []string{"boolean"},
-							Format:      "",
-						},
-					},
 					"validationTests": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -959,7 +960,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Impact(re
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "ValidationTests are the names of the ValidationTests that the agent asks for, which the remediation also runs.",
+							Description: "ValidationTests are the names of the ValidationTests that the agent asks for; their pass resolves the fault.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -972,7 +973,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Impact(re
 						},
 					},
 				},
-				Required: []string{"entity", "reason", "resolved"},
+				Required: []string{"entity", "reason", "agent", "resolved"},
 			},
 		},
 		Dependencies: []string{
@@ -1056,12 +1057,13 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentE
 								"x-kubernetes-list-map-keys": []interface{}{
 									"entity",
 									"reason",
+									"agent",
 								},
 								"x-kubernetes-list-type": "map",
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Impact are the faults of the failure, one for each entity and reason; the list only grows.",
+							Description: "Impact are the faults of the failure, one for each entity, reason and agent; the list only grows.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -1238,7 +1240,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentR
 					},
 					"agent": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Agent is the agent that sent the call: the service account of its token.",
+							Description: "Agent is the agent that sent the call as namespace/name: the service account of its token.",
 							Type:        []string{"string"},
 							Format:      "",
 						},

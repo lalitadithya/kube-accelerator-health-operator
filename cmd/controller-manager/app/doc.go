@@ -2,7 +2,7 @@
 // configuration and the controller-runtime manager.
 //
 // The controllers, in the order of the pipeline, are quarantine, drainer, remediation (with the validation),
-// lifecycle, TTL, node conditions and incident.
+// lifecycle and incident.
 //
 // The replicas elect a leader with one lease, and only the leader runs the controllers. The leader releases the lease
 // when it stops, so another replica takes over before the lease expires. At shutdown, the manager waits up to 20

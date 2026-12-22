@@ -42,11 +42,11 @@ const (
 	fieldDiag = "RUN_FIELDDIAG"
 )
 
-// agent is the reporter that owns the impacts of the specs: the username of its service account.
-const agent = "system:serviceaccount:monitors:health-monitor"
+// agent is the reporter that owns the impacts of the specs: namespace/name of its service account.
+const agent = "monitors/health-monitor"
 
-// xidError is the reason of the faults of the specs, with the agent that reports them.
-const xidError = agent + "/XidError"
+// xidError is the reason of the faults of the specs.
+const xidError = "XidError"
 
 // holdFinalizer keeps a deleted request until the spec removes it, as the finalizer of a plugin does.
 const holdFinalizer = "example.com/hold"
@@ -216,14 +216,14 @@ func gpu(id string) v1alpha1.EntitySelector {
 
 // gpuImpact returns the open impact on the GPU id, whose recovery ladder starts with action at scope.
 func gpuImpact(id string, scope v1alpha1.ScopeType, action string) v1alpha1.Impact {
-	return v1alpha1.Impact{Entity: v1alpha1.EntityOf(gpu(id)), Reason: xidError,
+	return v1alpha1.Impact{Entity: v1alpha1.EntityOf(gpu(id)), Reason: xidError, Agent: agent,
 		RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: scope, Action: action}}}
 }
 
 // nodeFailure is an open failure of the node named node whose recovery ladder starts with action on the node.
 func nodeFailure(node, action string) v1alpha1.IncidentEntry {
 	return v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeNodeFailed, Selector: ptr.To(nodeSelector(node)),
-		Impact: []v1alpha1.Impact{{Reason: xidError,
+		Impact: []v1alpha1.Impact{{Reason: xidError, Agent: agent,
 			RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: action}}}}}
 }
 
@@ -264,11 +264,11 @@ func resolved(failure v1alpha1.IncidentEntry) v1alpha1.IncidentEntry {
 	return failure
 }
 
-// resolvedOnValidation returns failure with the tests and autoResolveOnValidation on each impact, as the service does.
+// resolvedOnValidation returns failure with the tests on each impact, whose pass resolves it, as the service does.
 func resolvedOnValidation(failure v1alpha1.IncidentEntry, tests ...string) v1alpha1.IncidentEntry {
 	failure.Impact = slices.Clone(failure.Impact)
 	for i := range failure.Impact {
-		failure.Impact[i].AutoResolveOnValidation, failure.Impact[i].ValidationTests = true, tests
+		failure.Impact[i].ValidationTests = tests
 	}
 
 	return failure
@@ -354,7 +354,7 @@ func rebootThenSupport(node string) []v1alpha1.IncidentEntry {
 func laterSupportFailure(node string) []v1alpha1.IncidentEntry {
 	failure := nodeFailure(node, reboot)
 	support := failure.Impact[0]
-	support.Reason = agent + "/Xid80"
+	support.Reason = "Xid80"
 	support.RecoveryLadder = []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: contactSupport}}
 	failure.Impact = append(failure.Impact, support)
 

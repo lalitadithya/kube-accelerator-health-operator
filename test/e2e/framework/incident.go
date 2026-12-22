@@ -18,7 +18,7 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
-	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
+	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 )
 
 // The defaults of [NewIncident], as the default event of the tests of NVSentinel: XID 79 and a reboot.
@@ -29,8 +29,8 @@ const (
 	DefaultAction = "REBOOT"
 )
 
-// ReporterAgent is the agent of the reports of the tests: the username of ReporterServiceAccount.
-const ReporterAgent = "system:serviceaccount:" + Namespace + ":" + ReporterServiceAccount
+// ReporterAgent is the agent of the reports of the tests: namespace/name of ReporterServiceAccount.
+const ReporterAgent = Namespace + "/" + ReporterServiceAccount
 
 // IncidentBuilder builds an incident of the IncidentServiceV1 API, and keeps the node of its call.
 // NVSentinel: tests/helpers/healthevent.go: HealthEventTemplate
@@ -271,14 +271,13 @@ func (f *Framework) ResolveNode(ctx context.Context, node string) error {
 
 // addResolved adds an impact of the reporter that validation does not resolve to the RESOLVED incident of its reason.
 func addResolved(call []*IncidentBuilder, node string, impact v1alpha1.Impact) []*IncidentBuilder {
-	agent, reason, ok := v1alpha1.SplitReason(impact.Reason)
-	if !ok || agent != ReporterAgent || impact.AutoResolveOnValidation {
+	if impact.Agent != ReporterAgent || len(impact.ValidationTests) > 0 {
 		return call
 	}
 
-	i := slices.IndexFunc(call, func(b *IncidentBuilder) bool { return b.incident.GetReason() == reason })
+	i := slices.IndexFunc(call, func(b *IncidentBuilder) bool { return b.incident.GetReason() == impact.Reason })
 	if i < 0 {
-		resolved := NewIncident(node).WithReason(reason).Resolved()
+		resolved := NewIncident(node).WithReason(impact.Reason).Resolved()
 		resolved.incident.Impact = nil
 		call = append(call, resolved)
 		i = len(call) - 1

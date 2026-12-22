@@ -123,25 +123,7 @@ controllerManager:
     qps: 700
     # The burst of the client of the controller (--lifecycle-burst).
     burst: 1400
-  # The TTL controller.
-  ttl:
-    # The QPS of the client of the controller (--ttl-qps).
-    qps: 200
-    # The burst of the client of the controller (--ttl-burst).
-    burst: 400
-    # The number of passes that the controller runs at the same time (--ttl-concurrent-reconciles).
-    concurrentReconciles: 1
-    # The time with no activity after which the controller deletes an Incident, unless spec.responsePaused is true (--incident-ttl). The minimum is 1m.
-    incidentTTL: 336h
-  # The node condition controller.
-  nodeConditions:
-    # The QPS of the client of the controller (--nodeconditions-qps).
-    qps: 200
-    # The burst of the client of the controller (--nodeconditions-burst).
-    burst: 400
-    # The number of passes that the controller runs at the same time (--nodeconditions-concurrent-reconciles).
-    concurrentReconciles: 1
-  # The incident controller. It resolves the faults with autoResolveOnValidation after a passed validation.
+  # The incident controller. It deletes the Incidents that a TTL rule matches, and resolves the faults with validation tests after a passed validation. It writes the failures as conditions of the Nodes.
   incident:
     # The QPS of the client of the controller (--incident-qps).
     qps: 200
@@ -149,6 +131,8 @@ controllerManager:
     burst: 400
     # The number of passes that the controller runs at the same time (--incident-concurrent-reconciles).
     concurrentReconciles: 1
+    # The time with no activity before the delete of an Incident whose spec.responsePaused is not true (--incident-ttl). The minimum is 1m.
+    incidentTTL: 336h
 
 # The apiserver: the incident gRPC API, the preflight webhook, and the API of the Incidents in the MongoDB mode.
 apiserver:

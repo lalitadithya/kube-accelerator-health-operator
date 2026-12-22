@@ -26,7 +26,7 @@ func setCordon(ctx context.Context, name string, cordoned bool) {
 func addReason(ctx context.Context, name, reason string) {
 	updateSpec(ctx, name, func(spec *v1alpha1.IncidentSpec) {
 		impact := *spec.Incidents[0].Impact[0].DeepCopy()
-		impact.Reason, impact.Resolved = agent+"/"+reason, false
+		impact.Reason, impact.Resolved = reason, false
 		spec.Incidents[0].Impact = append(spec.Incidents[0].Impact, impact)
 	})
 }

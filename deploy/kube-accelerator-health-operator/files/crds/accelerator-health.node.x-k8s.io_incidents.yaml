@@ -49,16 +49,19 @@ spec:
                   properties:
                     impact:
                       description: Impact are the faults of the failure, one for each
-                        entity and reason; the list only grows.
+                        entity, reason and agent; the list only grows.
                       items:
                         description: 'Impact is one fault of a failure: one entity,
                           one reason of one agent, the recovery that the agent suggests,
                           its end.'
                         properties:
-                          autoResolveOnValidation:
-                            description: AutoResolveOnValidation is true for a fault
-                              with validation tests, which the passed validation resolves.
-                            type: boolean
+                          agent:
+                            description: Agent is the agent of the fault as namespace/name,
+                              the service account of its token; it cannot change once
+                              set.
+                            maxLength: 128
+                            pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-.a-z0-9]*[a-z0-9])?$
+                            type: string
                           entity:
                             description: Entity is the faulty device of a device failure
                               as kind/match, such as gpu/GPU-0, or empty for another
@@ -67,11 +70,10 @@ spec:
                             pattern: ^([a-z]+/.+)?$
                             type: string
                           reason:
-                            description: 'Reason is the agent and the reason of the
-                              fault as agent/Reason: the service account and a PascalCase
-                              reason.'
-                            maxLength: 161
-                            pattern: ^[^/]{1,128}/[A-Z][A-Za-z0-9]{0,31}$
+                            description: Reason is the reason of the fault in PascalCase,
+                              such as GpuXidError.
+                            maxLength: 32
+                            pattern: ^[A-Z][A-Za-z0-9]*$
                             type: string
                           recoveryLadder:
                             description: RecoveryLadder is the recovery steps that
@@ -105,8 +107,7 @@ spec:
                             type: boolean
                           validationTests:
                             description: ValidationTests are the names of the ValidationTests
-                              that the agent asks for, which the remediation also
-                              runs.
+                              that the agent asks for; their pass resolves the fault.
                             items:
                               maxLength: 253
                               minLength: 1
@@ -115,6 +116,7 @@ spec:
                             type: array
                             x-kubernetes-list-type: atomic
                         required:
+                        - agent
                         - entity
                         - reason
                         - resolved
@@ -124,6 +126,7 @@ spec:
                       x-kubernetes-list-map-keys:
                       - entity
                       - reason
+                      - agent
                       x-kubernetes-list-type: map
                     selector:
                       description: Selector selects the node or the node group of

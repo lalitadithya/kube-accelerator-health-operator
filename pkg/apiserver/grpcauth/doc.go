@@ -6,8 +6,8 @@
 //
 // Each caller must send the token of a scheduled pod, which names the node of the pod. A node-local caller reports
 // for that node. A privileged caller in the allowlist must name the node in the metadata key accelerator-health-node.
-// The authorization puts the node in the caller of the context. The username of the caller is the agent, which is a
-// field manager, so it has at most 128 characters.
+// The authorization puts the node and the agent in the caller of the context. The agent is namespace/name of the
+// service account, with at most 128 characters. Another username gets PermissionDenied.
 //
 // The checks fail closed, and the log never has the token. A cache keeps each accepted verdict for 2 minutes. A
 // TokenReview tries again for up to 8 seconds after an error that can go away. Then the reply is Unavailable with the

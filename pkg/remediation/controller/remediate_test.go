@@ -121,7 +121,7 @@ var _ = Describe("The plan of the remediation", func() {
 			name := drainedNode(ctx, func(string) []v1alpha1.IncidentEntry {
 				failure := resolvedOnValidation(gpuFailure("GPU-0"), dcgmDiag, gpuBurn)
 				eccError := resolvedOnValidation(gpuFailure("GPU-0"), gpuBurn, bandwidth).Impact[0]
-				eccError.Reason = agent + "/EccError"
+				eccError.Reason = "EccError"
 				failure.Impact = append(failure.Impact, eccError, gpuImpact("GPU-1", v1alpha1.ScopeDevice, reset))
 
 				return []v1alpha1.IncidentEntry{failure}
@@ -143,7 +143,7 @@ var _ = Describe("The plan of the remediation", func() {
 				failure := gpuFailure("GPU-0", "GPU-0")
 				failure.Impact[0].RecoveryLadder = []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeDevice,
 					Action: fieldDiag}, {Scope: v1alpha1.ScopeDevice, Action: reset}}
-				failure.Impact[1].Reason = agent + "/EccError"
+				failure.Impact[1].Reason = "EccError"
 				failure.Impact[1].RecoveryLadder = second
 
 				return []v1alpha1.IncidentEntry{failure}
@@ -444,7 +444,7 @@ var _ = Describe("The CoolOff step", func() {
 		name := drainedNode(ctx, func(string) []v1alpha1.IncidentEntry {
 			failure := resolvedOnValidation(gpuFailure("GPU-0"), gpuBurn)
 			eccError := gpuImpact("GPU-0", v1alpha1.ScopeDevice, reset)
-			eccError.Reason = agent + "/EccError"
+			eccError.Reason = "EccError"
 			failure.Impact = append(failure.Impact, eccError)
 
 			return []v1alpha1.IncidentEntry{failure}

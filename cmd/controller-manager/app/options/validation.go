@@ -35,7 +35,7 @@ func (o CompletedOptions) Validate() []error {
 	errs = append(errs, validateBindAddress("--health-probe-bind-address", o.HealthProbeBindAddress)...)
 
 	for _, controllerErrs := range [][]error{o.Quarantine.Validate(), o.Drainer.Validate(), o.Remediation.Validate(),
-		o.Lifecycle.Validate(), o.TTL.Validate(), o.NodeConditions.Validate(), o.Incident.Validate()} {
+		o.Lifecycle.Validate(), o.Incident.Validate()} {
 		errs = append(errs, controllerErrs...)
 	}
 

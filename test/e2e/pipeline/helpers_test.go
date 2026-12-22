@@ -15,7 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
+	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
@@ -99,7 +99,7 @@ func onlyNodeFailure(node string, impacts ...OmegaMatcher) OmegaMatcher {
 
 // nodeImpact matches an impact of a node failure with the reason of the reporter: it names no GPU.
 func nodeImpact(reason string, resolved bool) OmegaMatcher {
-	return And(HaveField("Entity", BeEmpty()), HaveField("Reason", framework.ReporterAgent+"/"+reason),
+	return And(HaveField("Entity", BeEmpty()), HaveField("Reason", reason), HaveField("Agent", framework.ReporterAgent),
 		HaveField("Resolved", resolved))
 }
 

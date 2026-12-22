@@ -24,16 +24,12 @@ const (
 	Remediation = "remediation"
 	// Lifecycle is the name of the lifecycle controller.
 	Lifecycle = "lifecycle"
-	// TTL is the name of the TTL controller.
-	TTL = "ttl"
-	// NodeConditions is the name of the node condition controller.
-	NodeConditions = "nodeconditions"
 	// Incident is the name of the incident controller.
 	Incident = "incident"
 )
 
 // ControllerNames are the names of the controllers, in the order of the pipeline.
-var ControllerNames = []string{Quarantine, Drainer, Remediation, Lifecycle, TTL, NodeConditions, Incident}
+var ControllerNames = []string{Quarantine, Drainer, Remediation, Lifecycle, Incident}
 
 // LeaseName is the default name of the lease of the leader election.
 const LeaseName = "controller-manager"
@@ -85,10 +81,6 @@ type Options struct {
 	Remediation *RemediationControllerOptions
 	// Lifecycle holds the options of the lifecycle controller.
 	Lifecycle *LifecycleControllerOptions
-	// TTL holds the options of the TTL controller.
-	TTL *TTLControllerOptions
-	// NodeConditions holds the options of the node condition controller.
-	NodeConditions *NodeConditionsControllerOptions
 	// Incident holds the options of the incident controller.
 	Incident *IncidentControllerOptions
 }
@@ -116,13 +108,11 @@ func NewOptions() *Options {
 			RetryPeriod:   metav1.Duration{Duration: 2 * time.Second},
 			ResourceLock:  resourcelock.LeasesResourceLock,
 		},
-		Quarantine:     newQuarantineControllerOptions(),
-		Drainer:        newDrainerControllerOptions(),
-		Remediation:    newRemediationControllerOptions(),
-		Lifecycle:      newLifecycleControllerOptions(),
-		TTL:            newTTLControllerOptions(),
-		NodeConditions: newNodeConditionsControllerOptions(),
-		Incident:       newIncidentControllerOptions(),
+		Quarantine:  newQuarantineControllerOptions(),
+		Drainer:     newDrainerControllerOptions(),
+		Remediation: newRemediationControllerOptions(),
+		Lifecycle:   newLifecycleControllerOptions(),
+		Incident:    newIncidentControllerOptions(),
 	}
 }
 
@@ -164,8 +154,6 @@ func (o *Options) Flags() (fss cliflag.NamedFlagSets) {
 	o.Drainer.AddFlags(fss.FlagSet("drainer controller"))
 	o.Remediation.AddFlags(fss.FlagSet("remediation controller"))
 	o.Lifecycle.AddFlags(fss.FlagSet("lifecycle controller"))
-	o.TTL.AddFlags(fss.FlagSet("ttl controller"))
-	o.NodeConditions.AddFlags(fss.FlagSet("nodeconditions controller"))
 	o.Incident.AddFlags(fss.FlagSet("incident controller"))
 
 	return fss

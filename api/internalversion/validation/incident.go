@@ -20,7 +20,7 @@ const (
 	APIServer Writer = "APIServer"
 	// User is each other identity, which changes only responsePaused.
 	User Writer = "User"
-	// IncidentController is the incident controller, which only resolves the impacts with autoResolveOnValidation.
+	// IncidentController is the incident controller, which only resolves the impacts with validation tests.
 	IncidentController Writer = "IncidentController"
 )
 
@@ -83,7 +83,7 @@ func validateIngest(spec, old *v1alpha1.IncidentSpec, path *field.Path) field.Er
 	return append(allErrs, validateEntriesChange(spec.Incidents, previous.Incidents, path.Child("incidents"))...)
 }
 
-// validateAutoResolve checks a write of the incident controller: only resolved from false to true, with autoResolve.
+// validateAutoResolve checks a write of the incident controller: only resolved from false to true, with tests.
 func validateAutoResolve(spec, old *v1alpha1.IncidentSpec, path *field.Path) field.ErrorList {
 	if old == nil {
 		return field.ErrorList{field.Forbidden(path, "only the API server creates an Incident")}
@@ -96,7 +96,7 @@ func validateAutoResolve(spec, old *v1alpha1.IncidentSpec, path *field.Path) fie
 
 		for j := range entry.Impact {
 			impact := &entry.Impact[j]
-			if written := impactOf(spec, entry.Type, impact); impact.AutoResolveOnValidation && written != nil &&
+			if written := impactOf(spec, entry.Type, impact); len(impact.ValidationTests) > 0 && written != nil &&
 				written.Resolved {
 				impact.Resolved = true
 			}
@@ -105,18 +105,18 @@ func validateAutoResolve(spec, old *v1alpha1.IncidentSpec, path *field.Path) fie
 
 	if !equality.Semantic.DeepEqual(spec, expected) {
 		return field.ErrorList{field.Forbidden(path, "the incident controller changes only resolved from false to "+
-			"true, on the impacts with autoResolveOnValidation")}
+			"true, on the impacts with validation tests")}
 	}
 
 	return nil
 }
 
-// impactOf returns the impact of spec in the entry of the type with the entity and the reason of key, or nil.
+// impactOf returns the impact of spec in the entry of the type with the key of key: entity, reason and agent, or nil.
 func impactOf(spec *v1alpha1.IncidentSpec, entryType v1alpha1.IncidentType, key *v1alpha1.Impact) *v1alpha1.Impact {
 	for i := range spec.Incidents {
 		if entry := &spec.Incidents[i]; entry.Type == entryType {
 			for j := range entry.Impact {
-				if impact := &entry.Impact[j]; impact.Entity == key.Entity && impact.Reason == key.Reason {
+				if impact := &entry.Impact[j]; sameKey(impact, key) {
 					return impact
 				}
 			}
@@ -182,7 +182,7 @@ func validateEntries(entries []v1alpha1.IncidentEntry, path *field.Path) field.E
 	return allErrs
 }
 
-// validateEntry checks one entry: its type, its selector, its impacts, and one impact for each entity and reason.
+// validateEntry checks one entry: its type, its selector, its impacts, and one impact for each key.
 func validateEntry(entry *v1alpha1.IncidentEntry, path *field.Path) field.ErrorList {
 	allErrs := oneOf(string(entry.Type), incidentTypes, path.Child("type"))
 	allErrs = append(allErrs, validateSelector(entry.Selector, entry.Type, path.Child("selector"))...)
@@ -192,11 +192,10 @@ func validateEntry(entry *v1alpha1.IncidentEntry, path *field.Path) field.ErrorL
 		impact := &entry.Impact[j]
 		allErrs = append(allErrs, validateIncidentImpact(impact, device, path.Child("impact").Index(j))...)
 
-		if slices.ContainsFunc(entry.Impact[:j], func(other v1alpha1.Impact) bool {
-			return other.Entity == impact.Entity && other.Reason == impact.Reason
-		}) {
+		if slices.ContainsFunc(entry.Impact[:j], func(other v1alpha1.Impact) bool { return sameKey(&other, impact) }) {
 			allErrs = append(allErrs, field.Duplicate(path.Child("impact").Index(j),
-				fmt.Sprintf("the entity %q and the reason %q", impact.Entity, impact.Reason)))
+				fmt.Sprintf("the entity %q, the reason %q and the agent %q", impact.Entity, impact.Reason,
+					impact.Agent)))
 		}
 	}
 
@@ -223,10 +222,11 @@ func validateSelector(selector *v1alpha1.EntitySelector, entryType v1alpha1.Inci
 	return validateEntity(selector, path)
 }
 
-// validateIncidentImpact checks one impact: the entity of a device failure only, its reason, its ladder and its tests.
+// validateIncidentImpact checks one impact: a device entity only in a device failure, its reason, agent, ladder, tests.
 func validateIncidentImpact(impact *v1alpha1.Impact, device bool, path *field.Path) field.ErrorList {
 	allErrs := validateImpactEntity(impact.Entity, device, path.Child("entity"))
-	allErrs = append(allErrs, validateImpactReason(impact.Reason, path.Child("reason"))...)
+	allErrs = append(allErrs, validateReasonName(impact.Reason, path.Child("reason"))...)
+	allErrs = append(allErrs, validateAgent(impact.Agent, path.Child("agent"))...)
 	allErrs = append(allErrs, validateRecoveryLadder(impact.RecoveryLadder, path.Child("recoveryLadder"))...)
 
 	return append(allErrs, validateTests(impact.ValidationTests, path.Child("validationTests"))...)
@@ -252,17 +252,6 @@ func validateImpactEntity(entity string, device bool, path *field.Path) field.Er
 	}
 
 	return nil
-}
-
-// validateImpactReason checks the reason of an impact: agent/Reason, an agent with its limit, and a PascalCase reason.
-func validateImpactReason(reason string, path *field.Path) field.ErrorList {
-	agent, name, ok := v1alpha1.SplitReason(reason)
-	if ok && len(agent) <= MaxAgentLength && len(name) <= MaxReasonLength && pascalCase.MatchString(name) {
-		return nil
-	}
-
-	return field.ErrorList{field.Invalid(path, reason, fmt.Sprintf("must be agent/Reason: an agent of at most %d "+
-		"bytes, and a PascalCase reason of at most %d", MaxAgentLength, MaxReasonLength))}
 }
 
 // validateEntity checks the kind and the match of an entity: the kind is required, and both have their limits.
@@ -302,21 +291,27 @@ func validateEntriesChange(entries, old []v1alpha1.IncidentEntry, path *field.Pa
 		for j := range previous.Impact {
 			key := &previous.Impact[j]
 			written := slices.IndexFunc(entries[current].Impact, func(impact v1alpha1.Impact) bool {
-				return impact.Entity == key.Entity && impact.Reason == key.Reason
+				return sameKey(&impact, key)
 			})
 
 			switch {
 			case written < 0:
-				allErrs = append(allErrs, field.Forbidden(impacts, fmt.Sprintf(
-					"the impact of the entity %q and the reason %q stays: the list only grows", key.Entity, key.Reason)))
+				allErrs = append(allErrs, field.Forbidden(impacts, fmt.Sprintf("the impact of the entity %q, the "+
+					"reason %q and the agent %q stays: the list only grows", key.Entity, key.Reason, key.Agent)))
 			case !slices.Equal(entries[current].Impact[written].RecoveryLadder, key.RecoveryLadder):
 				allErrs = append(allErrs, field.Forbidden(impacts.Index(written).Child("recoveryLadder"), fmt.Sprintf(
-					"the recovery ladder of the entity %q and the reason %q is immutable", key.Entity, key.Reason)))
+					"the recovery ladder of the entity %q, the reason %q and the agent %q is immutable", key.Entity,
+					key.Reason, key.Agent)))
 			}
 		}
 	}
 
 	return allErrs
+}
+
+// sameKey reports whether two impacts have the same key: the entity, the reason and the agent.
+func sameKey(a, b *v1alpha1.Impact) bool {
+	return a.Entity == b.Entity && a.Reason == b.Reason && a.Agent == b.Agent
 }
 
 // entityKindOf returns the kind of the entity of the selector of a node or a node-group entry of the type.

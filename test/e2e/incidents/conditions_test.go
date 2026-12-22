@@ -16,7 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodeconditions"
+	incidentcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
@@ -121,13 +121,13 @@ var _ = Describe("The node condition controller", func() {
 		f.Report(ctx, framework.NewIncident(node), framework.NewIncident(node).WithReason(degradedReason).Warning(),
 			framework.NewGPUIncident(node, conditionsGPU).WithReason(gpuReason))
 
-		condition := waitForNodeCondition(ctx, node, nodeFailed, corev1.ConditionTrue, nodeconditions.ReasonFailureOpen)
+		condition := waitForNodeCondition(ctx, node, nodeFailed, corev1.ConditionTrue, incidentcontroller.ReasonFailureOpen)
 		Expect(condition.Message).To(Equal(fmt.Sprintf("Node %s: %s (recovery: %s)", node, framework.DefaultReason,
 			framework.DefaultAction)))
 
-		waitForNodeCondition(ctx, node, nodeDegraded, corev1.ConditionTrue, nodeconditions.ReasonFailureOpen)
+		waitForNodeCondition(ctx, node, nodeDegraded, corev1.ConditionTrue, incidentcontroller.ReasonFailureOpen)
 
-		condition = waitForNodeCondition(ctx, node, deviceFailed, corev1.ConditionTrue, nodeconditions.ReasonFailureOpen)
+		condition = waitForNodeCondition(ctx, node, deviceFailed, corev1.ConditionTrue, incidentcontroller.ReasonFailureOpen)
 		Expect(condition.Message).To(Equal(fmt.Sprintf("%s %s: %s (recovery: %s)", framework.GPU, conditionsGPU,
 			gpuReason, framework.ComponentReset)))
 
@@ -145,8 +145,8 @@ var _ = Describe("The node condition controller", func() {
 		By("Step 2: the end of the GPU failure sets its condition False, while the failure of the node stays open")
 		f.Report(ctx, framework.NewGPUIncident(node, conditionsGPU).WithReason(gpuReason).Resolved())
 
-		waitForNodeCondition(ctx, node, deviceFailed, corev1.ConditionFalse, nodeconditions.ReasonFailureResolved)
-		waitForNodeCondition(ctx, node, nodeFailed, corev1.ConditionTrue, nodeconditions.ReasonFailureOpen)
+		waitForNodeCondition(ctx, node, deviceFailed, corev1.ConditionFalse, incidentcontroller.ReasonFailureResolved)
+		waitForNodeCondition(ctx, node, nodeFailed, corev1.ConditionTrue, incidentcontroller.ReasonFailureOpen)
 
 		By("Step 3: the deletion of the Incident removes its conditions, and the condition Ready of KWOK stays")
 		Expect(f.Client.Delete(ctx, &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node}})).To(Succeed())
@@ -167,7 +167,7 @@ var _ = Describe("The node condition controller", func() {
 			node := f.SelectNode(ctx, framework.KWOK)
 
 			f.Report(ctx, framework.NewIncident(node))
-			waitForNodeCondition(ctx, node, nodeFailed, corev1.ConditionTrue, nodeconditions.ReasonFailureOpen)
+			waitForNodeCondition(ctx, node, nodeFailed, corev1.ConditionTrue, incidentcontroller.ReasonFailureOpen)
 
 			Expect(f.DeleteNode(ctx, node)).To(Succeed())
 			waitForIncidentGone(ctx, node)

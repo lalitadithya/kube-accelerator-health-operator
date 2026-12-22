@@ -9,14 +9,14 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// gpuAgent is the agent of the impacts of the specs: the username of the service account of its token.
-const gpuAgent = "system:serviceaccount:monitors:gpu-health-monitor"
+// gpuAgent is the agent of the impacts of the specs: namespace/name of the service account of its token.
+const gpuAgent = "monitors/gpu-health-monitor"
 
 // gpuFailure returns an open failure of a GPU of a node, with the reason that its agent gave.
 func gpuFailure(reason string) *v1alpha1.IncidentEntry {
 	return &v1alpha1.IncidentEntry{
 		Type:   v1alpha1.IncidentTypeDeviceFailed,
-		Impact: []v1alpha1.Impact{{Entity: "gpu/0000:3b:00.0", Reason: gpuAgent + "/" + reason}},
+		Impact: []v1alpha1.Impact{{Entity: "gpu/0000:3b:00.0", Reason: reason, Agent: gpuAgent}},
 	}
 }
 
@@ -25,7 +25,7 @@ func nodeFailure(node string) *v1alpha1.IncidentEntry {
 	return &v1alpha1.IncidentEntry{
 		Type:     v1alpha1.IncidentTypeNodeFailed,
 		Selector: &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node},
-		Impact:   []v1alpha1.Impact{{Reason: gpuAgent + "/GpuXidError"}},
+		Impact:   []v1alpha1.Impact{{Reason: "GpuXidError", Agent: gpuAgent}},
 	}
 }
 
@@ -63,7 +63,7 @@ var _ = Describe("IncidentRule", func() {
 })
 
 var _ = Describe("The rule view of a failure", func() {
-	DescribeTable("gives each impact its entity as kind and match, its bare reason, and its agent apart",
+	DescribeTable("gives each impact its entity as kind and match, its reason and its agent",
 		func(expression string, failure *v1alpha1.IncidentEntry, want bool) {
 			matched, err := mustIncidentRule(expression).Evaluate(failure)
 
@@ -71,9 +71,9 @@ var _ = Describe("The rule view of a failure", func() {
 			Expect(matched).To(Equal(want))
 		},
 		// NVSentinel: commons/pkg/celrule/celrule_test.go: TestRoundTrip
-		Entry("the bare reason, which matches the stored reason agent/Reason",
-			"incident.impact.exists(i, i.reason == 'GpuXidError')", gpuFailure("GpuXidError"), true),
-		Entry("the agent of the reason", "incident.impact.exists(i, i.agent == '"+gpuAgent+"')",
+		Entry("the reason", "incident.impact.exists(i, i.reason == 'GpuXidError')", gpuFailure("GpuXidError"),
+			true),
+		Entry("the agent", "incident.impact.exists(i, i.agent == '"+gpuAgent+"')",
 			gpuFailure("GpuXidError"), true),
 		// NVSentinel: commons/pkg/celrule/celrule_test.go: TestEvaluate
 		Entry("the kind and the match of a device",

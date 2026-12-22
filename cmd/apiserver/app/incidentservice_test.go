@@ -30,20 +30,20 @@ import (
 	apiserveroptions "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/incidentservice"
-	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
+	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
+	incidentservice "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/service"
 )
 
 // The privileged service accounts, in the namespace default, of the whole apiservers of the specs, and their agents.
 const (
 	// reporterAccount is the service account of the token of each fullServer.
 	reporterAccount = "incident-reporter"
-	// reporterAgent is the username of reporterAccount: the agent of its calls.
-	reporterAgent = "system:serviceaccount:" + metav1.NamespaceDefault + ":" + reporterAccount
+	// reporterAgent is the agent of the calls of reporterAccount: its namespace/name.
+	reporterAgent = metav1.NamespaceDefault + "/" + reporterAccount
 	// secondAccount is a second privileged service account, for the specs of two agents of one node.
 	secondAccount = "second-reporter"
-	// secondAgent is the username of secondAccount.
-	secondAgent = "system:serviceaccount:" + metav1.NamespaceDefault + ":" + secondAccount
+	// secondAgent is the agent of the calls of secondAccount.
+	secondAgent = metav1.NamespaceDefault + "/" + secondAccount
 )
 
 // bearer is the token of a caller, as gRPC credentials of each call. The gRPC API needs TLS for them.
@@ -235,7 +235,7 @@ func expectWritten(ctx context.Context, c client.Client, node *corev1.Node, fail
 		And(HaveField("Type", v1alpha1.IncidentTypeDeviceDegraded), HaveField("Selector", BeNil()),
 			HaveField("Impact", BeEmpty())),
 		And(HaveField("Type", v1alpha1.IncidentTypeNodeFailed), HaveField("Selector", selector),
-			HaveField("Impact", ConsistOf(v1alpha1.Impact{Reason: reporterAgent + "/" + failure.GetReason(),
+			HaveField("Impact", ConsistOf(v1alpha1.Impact{Reason: failure.GetReason(), Agent: reporterAgent,
 				RecoveryLadder: convert.RecoveryLadder(failure.GetRemediationLadder())}))),
 		And(HaveField("Type", v1alpha1.IncidentTypeNodeDegraded), HaveField("Selector", selector),
 			HaveField("Impact", BeEmpty()))))
@@ -262,8 +262,10 @@ func expectTwoAgents(ctx context.Context, full *fullServer, c client.Client) {
 
 	incident := getIncident(ctx, c, node.Name)
 	Expect(entryOf(incident, v1alpha1.IncidentTypeNodeFailed).Impact).To(ConsistOf(
-		And(HaveField("Entity", ""), HaveField("Reason", reporterAgent+"/"+reason), HaveField("Resolved", false)),
-		And(HaveField("Entity", ""), HaveField("Reason", secondAgent+"/"+reason), HaveField("Resolved", false))))
+		And(HaveField("Entity", ""), HaveField("Reason", reason), HaveField("Agent", reporterAgent),
+			HaveField("Resolved", false)),
+		And(HaveField("Entity", ""), HaveField("Reason", reason), HaveField("Agent", secondAgent),
+			HaveField("Resolved", false))))
 	Expect(incident.ManagedFields).To(ConsistOf(
 		And(HaveField("Manager", incidentservice.FieldManager),
 			HaveField("Operation", metav1.ManagedFieldsOperationUpdate)),
@@ -278,8 +280,8 @@ func expectTwoAgents(ctx context.Context, full *fullServer, c client.Client) {
 	Expect(full.reportAs(ctx, second, node.Name, recovered)).To(Succeed())
 
 	Expect(entryOf(getIncident(ctx, c, node.Name), v1alpha1.IncidentTypeNodeFailed).Impact).To(ConsistOf(
-		And(HaveField("Reason", reporterAgent+"/"+reason), HaveField("Resolved", false)),
-		And(HaveField("Reason", secondAgent+"/"+reason), HaveField("Resolved", true))))
+		And(HaveField("Agent", reporterAgent), HaveField("Reason", reason), HaveField("Resolved", false)),
+		And(HaveField("Agent", secondAgent), HaveField("Reason", reason), HaveField("Resolved", true))))
 }
 
 // specJSON returns the JSON value of a report spec, which a comparison reads with no order of the keys.
@@ -417,8 +419,8 @@ var _ = Describe("The apiserver with its incident service in the MongoDB mode", 
 			paused := getIncident(ctx, served, node.Name)
 			Expect(paused.Spec.ResponsePaused).To(BeTrue())
 			Expect(entryOf(paused, v1alpha1.IncidentTypeNodeFailed).Impact).To(ConsistOf(
-				And(HaveField("Reason", reporterAgent+"/DeviceFellOffBus"), HaveField("Resolved", false)),
-				And(HaveField("Reason", reporterAgent+"/GpuXidError"), HaveField("Resolved", false))))
+				And(agentImpact(reporterAgent, "DeviceFellOffBus"), HaveField("Resolved", false)),
+				And(agentImpact(reporterAgent, "GpuXidError"), HaveField("Resolved", false))))
 		})
 
 	It("replies Unavailable and writes no Incident when MongoDB refuses the write, and writes the Incident when the "+
@@ -433,7 +435,7 @@ var _ = Describe("The apiserver with its incident service in the MongoDB mode", 
 		Expect(replicaSet.FailCommandOff(ctx)).To(Succeed())
 		Expect(full.report(ctx, node.Name, nodeFailure(node.Name))).To(Succeed())
 		Expect(entryOf(getIncident(ctx, served, node.Name), v1alpha1.IncidentTypeNodeFailed).Impact).To(ConsistOf(
-			HaveField("Reason", reporterAgent+"/DeviceFellOffBus")))
+			agentImpact(reporterAgent, "DeviceFellOffBus")))
 	})
 })
 
@@ -477,6 +479,6 @@ var _ = Describe("The shutdown of the apiserver in the MongoDB mode", func() {
 			config, err := restarted.AdminConfig(ctx, env, "apiserver-after-shutdown-admin")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(entryOf(getIncident(ctx, incidentsClient(config), node.Name), v1alpha1.IncidentTypeNodeFailed).
-				Impact).To(ConsistOf(HaveField("Reason", reporterAgent+"/DeviceFellOffBus")))
+				Impact).To(ConsistOf(agentImpact(reporterAgent, "DeviceFellOffBus")))
 		})
 })

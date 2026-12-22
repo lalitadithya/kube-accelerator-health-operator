@@ -122,7 +122,7 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 			Expect(names).To(Equal([]string{"Name", "Node", "Agent", "Reason", "Status", "Age", "Component", "Action"}))
 			Expect(priorities).To(Equal([]int32{0, 0, 0, 0, 0, 0, 1, 1}))
 			Expect(result.Rows).To(HaveLen(2))
-			Expect(result.Rows[1].Cells).To(Equal([]any{"report-node", "node-1", "health-check", "DeviceFellOffBus",
+			Expect(result.Rows[1].Cells).To(Equal([]any{"report-node", "node-1", "monitors/health-check", "DeviceFellOffBus",
 				"CRITICAL", "5m", "node/node-1", "REBOOT"}))
 
 			metadata := &metav1.PartialObjectMetadata{}
@@ -175,7 +175,7 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 
 			result := table(body)
 			Expect(result.Rows).To(HaveLen(1))
-			Expect(result.Rows[0].Cells).To(Equal([]any{"report-gpu", "node-2", "gpu-health-monitor",
+			Expect(result.Rows[0].Cells).To(Equal([]any{"report-gpu", "node-2", "monitors/gpu-health-monitor",
 				"GpuDoubleBitEccError", "WARNING", "3h", "gpu/gpu-1a2b", "COMPONENT_RESET"}))
 		})
 	})

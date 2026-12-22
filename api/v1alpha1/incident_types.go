@@ -46,7 +46,7 @@ const EntityKindNode = "Node"
 // MaxEntities is the most impacts of an Incident, and the most devices of a drain plan: one cap for both.
 const MaxEntities = 8
 
-// NodeConditionsFinalizer is the finalizer of the node condition controller on an Incident.
+// NodeConditionsFinalizer is the finalizer of the incident controller on an Incident with conditions on its Node.
 const NodeConditionsFinalizer = "accelerator-health.node.x-k8s.io/node-conditions"
 
 // TraceparentAnnotation is the annotation of a W3C trace context, as the value of the traceparent header.
@@ -136,11 +136,12 @@ type IncidentEntry struct {
 	// +optional
 	Selector *EntitySelector `json:"selector,omitempty"`
 
-	// Impact are the faults of the failure, one for each entity and reason; the list only grows.
+	// Impact are the faults of the failure, one for each entity, reason and agent; the list only grows.
 	// +kubebuilder:validation:MaxItems=8
 	// +listType=map
 	// +listMapKey=entity
 	// +listMapKey=reason
+	// +listMapKey=agent
 	// +optional
 	Impact []Impact `json:"impact,omitempty"`
 }
@@ -153,11 +154,17 @@ type Impact struct {
 	// +required
 	Entity string `json:"entity"`
 
-	// Reason is the agent and the reason of the fault as agent/Reason: the service account and a PascalCase reason.
-	// +kubebuilder:validation:MaxLength=161
-	// +kubebuilder:validation:Pattern=`^[^/]{1,128}/[A-Z][A-Za-z0-9]{0,31}$`
+	// Reason is the reason of the fault in PascalCase, such as GpuXidError.
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:Pattern=`^[A-Z][A-Za-z0-9]*$`
 	// +required
 	Reason string `json:"reason"`
+
+	// Agent is the agent of the fault as namespace/name, the service account of its token; it cannot change once set.
+	// +kubebuilder:validation:MaxLength=128
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-.a-z0-9]*[a-z0-9])?$`
+	// +required
+	Agent string `json:"agent"`
 
 	// RecoveryLadder is the recovery steps that the agent suggests, the preferred step first; it cannot change once set.
 	// +kubebuilder:validation:MaxItems=16
@@ -169,11 +176,7 @@ type Impact struct {
 	// +required
 	Resolved bool `json:"resolved"`
 
-	// AutoResolveOnValidation is true for a fault with validation tests, which the passed validation resolves.
-	// +optional
-	AutoResolveOnValidation bool `json:"autoResolveOnValidation,omitempty"`
-
-	// ValidationTests are the names of the ValidationTests that the agent asks for, which the remediation also runs.
+	// ValidationTests are the names of the ValidationTests that the agent asks for; their pass resolves the fault.
 	// +kubebuilder:validation:MaxItems=16
 	// +kubebuilder:validation:items:MinLength=1
 	// +kubebuilder:validation:items:MaxLength=253

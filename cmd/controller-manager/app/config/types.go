@@ -46,28 +46,12 @@ type LifecycleControllerConfiguration struct {
 	TestNamespace string
 }
 
-// TTLControllerConfiguration is the configuration of the TTL controller.
-type TTLControllerConfiguration struct {
-	// Client is the rate limit of the client of the controller.
-	Client ClientConfiguration
-	// ConcurrentReconciles is the number of passes that the controller runs at the same time.
-	ConcurrentReconciles int
-	// IncidentTTL is the age at which the controller deletes an Incident.
-	IncidentTTL time.Duration
-}
-
-// NodeConditionsControllerConfiguration is the configuration of the node condition controller.
-type NodeConditionsControllerConfiguration struct {
-	// Client is the rate limit of the client of the controller.
-	Client ClientConfiguration
-	// ConcurrentReconciles is the number of passes that the controller runs at the same time.
-	ConcurrentReconciles int
-}
-
 // IncidentControllerConfiguration is the configuration of the incident controller.
 type IncidentControllerConfiguration struct {
 	// Client is the rate limit of the client of the controller.
 	Client ClientConfiguration
 	// ConcurrentReconciles is the number of passes that the controller runs at the same time.
 	ConcurrentReconciles int
+	// IncidentTTL is the time with no activity before the delete of an Incident whose response is not paused.
+	IncidentTTL time.Duration
 }

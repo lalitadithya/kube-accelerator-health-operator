@@ -57,7 +57,7 @@ func failureOpen(spec *v1alpha1.IncidentSpec, entryType v1alpha1.IncidentType, e
 
 		for _, impact := range entry.Impact {
 			impactEntity, ok := v1alpha1.ImpactEntity(&entry, &impact)
-			if ok && impactEntity == entity && !impact.Resolved && !impact.AutoResolveOnValidation {
+			if ok && impactEntity == entity && !impact.Resolved && len(impact.ValidationTests) == 0 {
 				return true
 			}
 		}
