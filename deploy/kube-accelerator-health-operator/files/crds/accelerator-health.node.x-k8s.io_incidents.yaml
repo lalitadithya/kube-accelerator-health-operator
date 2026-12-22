@@ -56,16 +56,16 @@ spec:
                           its end.'
                         properties:
                           agent:
-                            description: Agent is the agent of the fault as namespace/name,
-                              the service account of its token; it cannot change once
-                              set.
+                            description: Agent is the service account of the agent
+                              of the fault as namespace/name, or of the incident controller
+                              in a copy.
                             maxLength: 128
                             pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-.a-z0-9]*[a-z0-9])?$
                             type: string
                           entity:
-                            description: Entity is the faulty device of a device failure
-                              as kind/match, such as gpu/GPU-0, or empty for another
-                              failure.
+                            description: Entity is the faulty device as kind/match,
+                              such as gpu/GPU-0, in a device failure or a copy, or
+                              else empty.
                             maxLength: 446
                             pattern: ^([a-z]+/.+)?$
                             type: string
@@ -395,6 +395,55 @@ spec:
                         - NodeGroupDegraded
                         type: string
                     type: object
+                  requests:
+                    description: Requests are the requests of the stage for work outside
+                      the stage; the list only grows.
+                    items:
+                      description: StageRequest is a request of a stage for work outside
+                        the stage on one impact, which the key of the impact names.
+                      properties:
+                        agent:
+                          description: Agent is the agent of the impact as namespace/name.
+                          maxLength: 128
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-.a-z0-9]*[a-z0-9])?$
+                          type: string
+                        entity:
+                          description: Entity is the entity of the impact as kind/match,
+                            or empty.
+                          maxLength: 446
+                          pattern: ^([a-z]+/.+)?$
+                          type: string
+                        incidentType:
+                          description: IncidentType is the type of the entry of the
+                            impact.
+                          enum:
+                          - DeviceFailed
+                          - DeviceDegraded
+                          - NodeFailed
+                          - NodeDegraded
+                          - NodeGroupFailed
+                          - NodeGroupDegraded
+                          type: string
+                        reason:
+                          description: Reason is the reason of the impact.
+                          maxLength: 32
+                          pattern: ^[A-Z][A-Za-z0-9]*$
+                          type: string
+                        type:
+                          description: Type is the kind of the request.
+                          enum:
+                          - Escalation
+                          type: string
+                      required:
+                      - agent
+                      - entity
+                      - incidentType
+                      - reason
+                      - type
+                      type: object
+                    maxItems: 8
+                    type: array
+                    x-kubernetes-list-type: atomic
                 type: object
               quarantine:
                 description: Quarantine is the quarantine of the node.
@@ -477,6 +526,55 @@ spec:
                     required:
                     - operation
                     type: object
+                  requests:
+                    description: Requests are the requests of the stage for work outside
+                      the stage; the list only grows.
+                    items:
+                      description: StageRequest is a request of a stage for work outside
+                        the stage on one impact, which the key of the impact names.
+                      properties:
+                        agent:
+                          description: Agent is the agent of the impact as namespace/name.
+                          maxLength: 128
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-.a-z0-9]*[a-z0-9])?$
+                          type: string
+                        entity:
+                          description: Entity is the entity of the impact as kind/match,
+                            or empty.
+                          maxLength: 446
+                          pattern: ^([a-z]+/.+)?$
+                          type: string
+                        incidentType:
+                          description: IncidentType is the type of the entry of the
+                            impact.
+                          enum:
+                          - DeviceFailed
+                          - DeviceDegraded
+                          - NodeFailed
+                          - NodeDegraded
+                          - NodeGroupFailed
+                          - NodeGroupDegraded
+                          type: string
+                        reason:
+                          description: Reason is the reason of the impact.
+                          maxLength: 32
+                          pattern: ^[A-Z][A-Za-z0-9]*$
+                          type: string
+                        type:
+                          description: Type is the kind of the request.
+                          enum:
+                          - Escalation
+                          type: string
+                      required:
+                      - agent
+                      - entity
+                      - incidentType
+                      - reason
+                      - type
+                      type: object
+                    maxItems: 8
+                    type: array
+                    x-kubernetes-list-type: atomic
                 type: object
               remediation:
                 description: Remediation is the remediation and the validation of
@@ -586,6 +684,55 @@ spec:
                         - NodeGroupDegraded
                         type: string
                     type: object
+                  requests:
+                    description: Requests are the requests of the stage for work outside
+                      the stage; the list only grows.
+                    items:
+                      description: StageRequest is a request of a stage for work outside
+                        the stage on one impact, which the key of the impact names.
+                      properties:
+                        agent:
+                          description: Agent is the agent of the impact as namespace/name.
+                          maxLength: 128
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-.a-z0-9]*[a-z0-9])?$
+                          type: string
+                        entity:
+                          description: Entity is the entity of the impact as kind/match,
+                            or empty.
+                          maxLength: 446
+                          pattern: ^([a-z]+/.+)?$
+                          type: string
+                        incidentType:
+                          description: IncidentType is the type of the entry of the
+                            impact.
+                          enum:
+                          - DeviceFailed
+                          - DeviceDegraded
+                          - NodeFailed
+                          - NodeDegraded
+                          - NodeGroupFailed
+                          - NodeGroupDegraded
+                          type: string
+                        reason:
+                          description: Reason is the reason of the impact.
+                          maxLength: 32
+                          pattern: ^[A-Z][A-Za-z0-9]*$
+                          type: string
+                        type:
+                          description: Type is the kind of the request.
+                          enum:
+                          - Escalation
+                          type: string
+                      required:
+                      - agent
+                      - entity
+                      - incidentType
+                      - reason
+                      - type
+                      type: object
+                    maxItems: 8
+                    type: array
+                    x-kubernetes-list-type: atomic
                 type: object
             type: object
         type: object

@@ -42,6 +42,8 @@ const (
 	gpuMonitor = "monitors/gpu-monitor"
 	// nodeMonitor is the agent of the faults of the node.
 	nodeMonitor = "monitors/node-monitor"
+	// controllerAgent is the agent of the copies: the service account of the controller.
+	controllerAgent = "kube-accelerator-health-operator/incident-controller"
 )
 
 // The reasons of the faults of the specs.
@@ -66,6 +68,10 @@ const (
 	reset = "COMPONENT_RESET"
 	// reboot is the reboot of the node.
 	reboot = "REBOOT"
+	// fieldDiag runs the field diagnostics of a GPU.
+	fieldDiag = "RUN_FIELDDIAG"
+	// contactSupport asks the support to repair the node.
+	contactSupport = "CONTACT_SUPPORT"
 )
 
 // The validation tests that an agent asks for.
@@ -122,6 +128,31 @@ func gpuImpact(gpu, reason string) v1alpha1.Impact {
 		Agent:          gpuMonitor,
 		RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeDevice, Action: reset}},
 	}
+}
+
+// widerLadder is an open fault of the GPU gpu with the reason, whose ladder also has steps on the node after the reset.
+func widerLadder(gpu, reason string) v1alpha1.Impact {
+	impact := gpuImpact(gpu, reason)
+	impact.RecoveryLadder = append(impact.RecoveryLadder, v1alpha1.RecoveryStep{Scope: v1alpha1.ScopeNode,
+		Action: reboot}, v1alpha1.RecoveryStep{Scope: v1alpha1.ScopeDevice, Action: fieldDiag},
+		v1alpha1.RecoveryStep{Scope: v1alpha1.ScopeNode, Action: contactSupport})
+
+	return impact
+}
+
+// copyOf returns the copy of an widerLadder impact as the controller writes it: its agent, and no device step.
+func copyOf(impact v1alpha1.Impact) v1alpha1.Impact {
+	impact.Agent = controllerAgent
+	impact.RecoveryLadder = []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: reboot},
+		{Scope: v1alpha1.ScopeNode, Action: contactSupport}}
+
+	return impact
+}
+
+// escalation returns the Escalation request of impact in the entry of the type, as the remediation stage writes it.
+func escalation(entryType v1alpha1.IncidentType, impact v1alpha1.Impact) v1alpha1.StageRequest {
+	return v1alpha1.StageRequest{Type: v1alpha1.StageRequestEscalation, IncidentType: entryType, Agent: impact.Agent,
+		Entity: impact.Entity, Reason: impact.Reason}
 }
 
 // withTests returns impact as the API server records it for an incident with validation tests.
@@ -356,6 +387,22 @@ func recordRemediated(ctx context.Context, name, reason string) {
 	Expect(err).NotTo(HaveOccurred())
 }
 
+// recordRequests records the requests and Remediated with the reason in the Incident named name, as the stage does.
+func recordRequests(ctx context.Context, name, reason string, requests ...v1alpha1.StageRequest) {
+	GinkgoHelper()
+
+	status := metav1.ConditionFalse
+	if reason == v1alpha1.ReasonSucceeded {
+		status = metav1.ConditionTrue
+	}
+
+	incident := getIncident(ctx, name)
+	_, err := stage.Record(ctx, env.Client, incident, remediationStage, &v1alpha1.IncidentStatus{
+		Remediation: &v1alpha1.RemediationStatus{ObservedGeneration: incident.Generation, Requests: requests}},
+		v1alpha1.StageCondition(incident, v1alpha1.ConditionRemediated, status, reason, "set by the spec"))
+	Expect(err).NotTo(HaveOccurred())
+}
+
 // report applies the entries to the Incident named name as their agent with force, as the API server applies a call.
 func report(ctx context.Context, name string, entries ...v1alpha1.IncidentEntry) error {
 	incident := &v1alpha1.Incident{}
@@ -437,7 +484,7 @@ func clockAt(ctx context.Context, name string, age time.Duration) *testingclock.
 
 // newReconciler returns the reconciler as the controller-manager wires it, with the client c and the clock clk.
 func newReconciler(c client.Client, clk *testingclock.FakePassiveClock) *Reconciler {
-	return NewReconciler(c, env.Client, testTTL, clk)
+	return NewReconciler(c, env.Client, testTTL, clk, controllerAgent)
 }
 
 // synced waits until reader has the Incident and the Node named name as the API server has them.
@@ -527,7 +574,7 @@ func applied(ctx context.Context, r *Reconciler, name string) {
 	pass(ctx, r, name)
 }
 
-// writes counts the writes of a client: the applies to the status of the Nodes, of the finalizer and of the resolve.
+// writes counts the writes of a client: the applies to the Nodes, of the finalizer, of the resolve and of the copies.
 type writes struct {
 	// nodes counts the applies to the status of the Nodes.
 	nodes atomic.Int32
@@ -535,6 +582,8 @@ type writes struct {
 	finalizers atomic.Int32
 	// resolves counts the applies of resolved to the Incidents.
 	resolves atomic.Int32
+	// copies counts the applies of the copies to the Incidents.
+	copies atomic.Int32
 }
 
 // countWrites returns a client that writes with c, and counts its writes in w.
@@ -542,9 +591,12 @@ func countWrites(c client.WithWatch, w *writes) client.WithWatch {
 	return interceptor.NewClient(c, interceptor.Funcs{
 		Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration,
 			opts ...client.ApplyOption) error {
-			if (&client.ApplyOptions{}).ApplyOptions(opts).FieldManager == Name {
+			switch (&client.ApplyOptions{}).ApplyOptions(opts).FieldManager {
+			case Name:
 				w.resolves.Add(1)
-			} else {
+			case escalationManager:
+				w.copies.Add(1)
+			default:
 				w.finalizers.Add(1)
 			}
 
@@ -621,6 +673,7 @@ var chartRules = []rbacv1.PolicyRule{
 		Verbs: []string{"get", "list", "watch", "patch", "delete"}},
 	{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{"get", "list", "watch"}},
 	{APIGroups: []string{""}, Resources: []string{"nodes/status"}, Verbs: []string{"patch"}},
+	{APIGroups: []string{"authentication.k8s.io"}, Resources: []string{"selfsubjectreviews"}, Verbs: []string{"create"}},
 }
 
 // configWithChartRules returns a config of a user with only chartRules, after the authorizer allows the rules.
@@ -677,7 +730,8 @@ func startManager(ctx context.Context, cfg *rest.Config, w *writes) {
 
 	live, err := client.New(cfg, client.Options{Scheme: env.Scheme, Mapper: mgr.GetRESTMapper()})
 	Expect(err).NotTo(HaveOccurred())
-	Expect(NewReconciler(countWrites(c, w), live, testTTL, clock.RealClock{}).SetupWithManager(mgr)).To(Succeed())
+	Expect(NewReconciler(countWrites(c, w), live, testTTL, clock.RealClock{}, controllerAgent).SetupWithManager(mgr)).
+		To(Succeed())
 
 	managerCtx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})

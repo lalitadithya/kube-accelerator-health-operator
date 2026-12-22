@@ -7,7 +7,7 @@
 // writes nothing.
 //
 // apply compares the types of the stored plan and the new plan. A lower type holds a quarantined Node while Remediated
-// is InProgress, Failed or DrainEscalationRequired, and the write keeps the stored plan.
+// is InProgress or Failed, and the write keeps the stored plan.
 //
 // Else apply patches the Node from one diff. It adds the parts of Quarantine that the Node lacks, also as a repair, and
 // lifts the parts of the old plan only. Unquarantine lifts its parts and those of the old plan on each pass. With no

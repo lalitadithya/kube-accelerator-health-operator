@@ -95,9 +95,6 @@ func holdForRemediation(incident *v1alpha1.Incident) (metav1.Condition, bool, er
 		return quarantinedCondition(incident, reasonSucceeded, "Waiting for remediation"), true, nil
 	case v1alpha1.ReasonFailed:
 		return quarantinedCondition(incident, reasonSucceeded, "Holding the node: the remediation failed"), true, nil
-	case v1alpha1.ReasonDrainEscalationRequired:
-		return quarantinedCondition(incident, reasonSucceeded, "Holding the node: the remediation needs a wider "+
-			"drain"), true, nil
 	case "", v1alpha1.ReasonSucceeded:
 		return metav1.Condition{}, false, nil
 	default:

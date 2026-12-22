@@ -13,7 +13,7 @@ const MaxTests = 16
 // fieldManager is the field manager of the applies of the remediation controller.
 const fieldManager = "remediation"
 
-// Step is one element of the ladder of an entity: a Remediate, a CoolOff, a Validate, a Stop or a Fail.
+// Step is one element of the ladder of an entity: a Remediate, a CoolOff, a Validate, an Escalate or a Fail.
 type Step interface {
 	// Execute runs the step for one pass, and returns where it stands.
 	Execute(ctx context.Context) (Result, error)
@@ -28,24 +28,24 @@ type State int
 
 // The states of a step.
 const (
-	// Running is a step that waits: for its request, or for the end of its cool-down.
+	// Running is a step that waits: for its request, for the end of its cool-down, or for the end of an escalation.
 	Running State = iota
 	// Succeeded is a step that ended with success.
 	Succeeded
 	// Failed is a step that ended with failure.
 	Failed
-	// Stopped is a Stop: a step that is wider than the failure of the plan.
-	Stopped
 )
 
-// Result is where a step stands, the message of Remediated for it, and the time to the next pass.
+// Result is where a step stands, the message of Remediated for it, the time to the next pass, and its requests.
 type Result struct {
 	// State is where the step stands.
 	State State
-	// Message says what a running step waits for, or why a step failed or stopped.
+	// Message says what a running step waits for, or why a step failed.
 	Message string
 	// RequeueAfter is the time to the end of a running cool-down, or zero.
 	RequeueAfter time.Duration
+	// Requests are the requests of a running Escalate, for the remediation section.
+	Requests []v1alpha1.StageRequest
 }
 
 // failureOpen reports whether an impact of the entry of the type on entity is open, for its agent to end.

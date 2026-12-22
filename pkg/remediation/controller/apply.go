@@ -41,40 +41,40 @@ func moveOf(oldPlan, newPlan *v1alpha1.RemediationPlan) move {
 	}
 }
 
-// apply cancels or finishes the old steps first by moveOf, then runs the new steps; true: the pass stays on the old.
+// apply cancels or finishes the old steps by moveOf, then runs the new steps; true: the pass stays on the old plan.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.advanceRecords
 func (r *Reconciler) apply(ctx context.Context, incident *v1alpha1.Incident,
-	newPlan *v1alpha1.RemediationPlan) (metav1.Condition, bool, time.Duration, error) {
+	newPlan *v1alpha1.RemediationPlan) (metav1.Condition, []v1alpha1.StageRequest, bool, time.Duration, error) {
 	oldPlan, _ := storedPlan(incident)
 
 	switch moveOf(oldPlan, newPlan) {
 	case moveCancel:
 		condition, canStop, err := r.cancelSteps(ctx, incident, oldPlan, newPlan)
 		if err != nil {
-			return metav1.Condition{}, true, 0, fmt.Errorf("failed to cancel the old steps: %w", err)
+			return metav1.Condition{}, nil, true, 0, fmt.Errorf("failed to cancel the old steps: %w", err)
 		}
 
 		if !canStop {
-			return condition, true, 0, nil
+			return condition, nil, true, 0, nil
 		}
 	case moveFinish:
-		condition, requeueAfter, err := r.pursue(ctx, incident, oldPlan)
+		condition, requests, requeueAfter, err := r.pursue(ctx, incident, oldPlan)
 		if err != nil {
-			return metav1.Condition{}, true, 0, fmt.Errorf("failed to run the old steps: %w", err)
+			return metav1.Condition{}, nil, true, 0, fmt.Errorf("failed to run the old steps: %w", err)
 		}
 
 		if newPlan == nil || condition.Reason != reasonSucceeded {
-			return condition, true, requeueAfter, nil
+			return condition, requests, true, requeueAfter, nil
 		}
 	case moveNone:
 	}
 
-	condition, requeueAfter, err := r.pursue(ctx, incident, newPlan)
+	condition, requests, requeueAfter, err := r.pursue(ctx, incident, newPlan)
 	if err != nil {
-		return metav1.Condition{}, false, 0, fmt.Errorf("failed to run the new steps: %w", err)
+		return metav1.Condition{}, nil, false, 0, fmt.Errorf("failed to run the new steps: %w", err)
 	}
 
-	return condition, false, requeueAfter, nil
+	return condition, requests, false, requeueAfter, nil
 }
 
 // cancelSteps reports whether the old ladders that newPlan does not have can stop, else Remediated that waits.
@@ -114,16 +114,17 @@ func (r *Reconciler) cancelSteps(ctx context.Context, incident *v1alpha1.Inciden
 
 // pursue runs the ladder of plan with an active step from that step, else each ladder of plan in order from the first.
 func (r *Reconciler) pursue(ctx context.Context, incident *v1alpha1.Incident,
-	plan *v1alpha1.RemediationPlan) (metav1.Condition, time.Duration, error) {
+	plan *v1alpha1.RemediationPlan) (metav1.Condition, []v1alpha1.StageRequest, time.Duration, error) {
 	ladders := r.calculateSteps(incident, plan)
 	if len(ladders) == 0 {
-		return remediatedCondition(incident, reasonFailed, "The failure of the plan names no impacted entity"), 0, nil
+		return remediatedCondition(incident, reasonFailed, "The failure of the plan names no impacted entity"),
+			nil, 0, nil
 	}
 
 	for _, current := range ladders {
 		at, err := isActive(ctx, current.steps)
 		if err != nil {
-			return metav1.Condition{}, 0, fmt.Errorf("failed to find the active step of %s %s: %w",
+			return metav1.Condition{}, nil, 0, fmt.Errorf("failed to find the active step of %s %s: %w",
 				current.entity.Kind, current.entity.Match, err)
 		}
 
@@ -131,24 +132,24 @@ func (r *Reconciler) pursue(ctx context.Context, incident *v1alpha1.Incident,
 			continue
 		}
 
-		condition, requeueAfter, err := runSteps(ctx, incident, []ladder{current}, at)
+		condition, requests, requeueAfter, err := runSteps(ctx, incident, []ladder{current}, at)
 		if err != nil {
-			return metav1.Condition{}, 0, fmt.Errorf("failed to run the active ladder: %w", err)
+			return metav1.Condition{}, nil, 0, fmt.Errorf("failed to run the active ladder: %w", err)
 		}
 
 		if condition.Reason == reasonRunning {
-			return condition, requeueAfter, nil
+			return condition, requests, requeueAfter, nil
 		}
 
 		break
 	}
 
-	condition, requeueAfter, err := runSteps(ctx, incident, ladders, 0)
+	condition, requests, requeueAfter, err := runSteps(ctx, incident, ladders, 0)
 	if err != nil {
-		return metav1.Condition{}, 0, fmt.Errorf("failed to run the ladders: %w", err)
+		return metav1.Condition{}, nil, 0, fmt.Errorf("failed to run the ladders: %w", err)
 	}
 
-	return condition, requeueAfter, nil
+	return condition, requests, requeueAfter, nil
 }
 
 // isActive returns the index of the active step of a ladder, or -1 when no step of the ladder is active.
@@ -167,9 +168,9 @@ func isActive(ctx context.Context, array []steps.Step) (int, error) {
 	return -1, nil
 }
 
-// runSteps walks the ladders in order from the step startAt, up to a running ladder or a stop, and gives Remediated.
+// runSteps walks the ladders in order from the step startAt, up to a running ladder, and gives Remediated.
 func runSteps(ctx context.Context, incident *v1alpha1.Incident, ladders []ladder,
-	startAt int) (metav1.Condition, time.Duration, error) {
+	startAt int) (metav1.Condition, []v1alpha1.StageRequest, time.Duration, error) {
 	var (
 		failures []string
 		entities []v1alpha1.EntitySelector
@@ -178,15 +179,14 @@ func runSteps(ctx context.Context, incident *v1alpha1.Incident, ladders []ladder
 	for _, current := range ladders {
 		result, err := walk(ctx, current.steps[startAt:])
 		if err != nil {
-			return metav1.Condition{}, 0, fmt.Errorf("failed to remediate %s %s: %w", current.entity.Kind,
+			return metav1.Condition{}, nil, 0, fmt.Errorf("failed to remediate %s %s: %w", current.entity.Kind,
 				current.entity.Match, err)
 		}
 
 		switch result.State {
 		case steps.Running:
-			return remediatedCondition(incident, reasonRunning, result.Message), result.RequeueAfter, nil
-		case steps.Stopped:
-			return remediatedCondition(incident, reasonDrainEscalation, result.Message), 0, nil
+			return remediatedCondition(incident, reasonRunning, result.Message), result.Requests,
+				result.RequeueAfter, nil
 		case steps.Failed:
 			failures = append(failures, result.Message)
 		case steps.Succeeded:
@@ -197,13 +197,13 @@ func runSteps(ctx context.Context, incident *v1alpha1.Incident, ladders []ladder
 
 	switch {
 	case len(failures) > 0:
-		return remediatedCondition(incident, reasonFailed, strings.Join(failures, "; ")), 0, nil
+		return remediatedCondition(incident, reasonFailed, strings.Join(failures, "; ")), nil, 0, nil
 	case !tested(ladders):
 		return remediatedCondition(incident, reasonSucceeded, "Remediated with no test: "+
-			stage.DeviceNames(entities)), 0, nil
+			stage.DeviceNames(entities)), nil, 0, nil
 	default:
 		return remediatedCondition(incident, reasonSucceeded, "Remediated and validated: "+
-			stage.DeviceNames(entities)), 0, nil
+			stage.DeviceNames(entities)), nil, 0, nil
 	}
 }
 
@@ -222,8 +222,7 @@ func walk(ctx context.Context, array []steps.Step) (steps.Result, error) {
 		}
 
 		_, isValidate := step.(*steps.Validate)
-		if result.State == steps.Running || result.State == steps.Stopped || result.State == steps.Succeeded &&
-			isValidate {
+		if result.State == steps.Running || result.State == steps.Succeeded && isValidate {
 			return result, nil
 		}
 
@@ -233,10 +232,10 @@ func walk(ctx context.Context, array []steps.Step) (steps.Result, error) {
 	return last, nil
 }
 
-// startsRung reports whether step is the first step of a rung: a Remediate, or a Stop.
+// startsRung reports whether step is the first step of a rung: a Remediate, an Escalate, or a Fail.
 func startsRung(step steps.Step) bool {
 	switch step.(type) {
-	case *steps.Remediate, *steps.Stop:
+	case *steps.Remediate, *steps.Escalate, *steps.Fail:
 		return true
 	default:
 		return false

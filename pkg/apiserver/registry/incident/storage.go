@@ -3,12 +3,14 @@ package incident
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apiextensions-apiserver/pkg/registry/customresource/tableconvertor"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apiserver/pkg/authentication/serviceaccount"
 	"k8s.io/apiserver/pkg/registry/generic"
 	genericregistry "k8s.io/apiserver/pkg/registry/generic/registry"
 	"k8s.io/apiserver/pkg/registry/rest"
@@ -21,7 +23,7 @@ import (
 // Resource is the group and the resource of the Incidents of the apiserver.
 var Resource = schema.GroupResource{Group: v1alpha1.APIGroupName, Resource: "incidents"}
 
-// NewREST returns the storage of the incidents and of incidents/status, with the username of the incident controller.
+// NewREST returns the storage of the incidents and of incidents/status, with the agent of the incident controller.
 // Kubernetes: staging/src/k8s.io/apiextensions-apiserver/pkg/registry/customresource/etcd.go: NewStorage
 func NewREST(typer runtime.ObjectTyper, optsGetter generic.RESTOptionsGetter, incidentController string) (
 	*genericregistry.Store, *StatusREST, error) {
@@ -34,6 +36,10 @@ func NewREST(typer runtime.ObjectTyper, optsGetter generic.RESTOptionsGetter, in
 
 	strategy := strategy{ObjectTyper: typer, NameGenerator: names.SimpleNameGenerator,
 		incidentController: incidentController}
+	if namespace, name, found := strings.Cut(incidentController, "/"); found {
+		strategy.username = serviceaccount.MakeUsername(namespace, name)
+	}
+
 	store := &genericregistry.Store{
 		NewFunc:                   func() runtime.Object { return &v1alpha1.Incident{} },
 		NewListFunc:               func() runtime.Object { return &v1alpha1.IncidentList{} },

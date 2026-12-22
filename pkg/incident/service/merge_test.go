@@ -26,7 +26,48 @@ func resolveAsController(ctx context.Context, name string, entryType v1alpha1.In
 	Expect(err).NotTo(HaveOccurred())
 }
 
+// controllerAgent is the agent of the copies of the incident controller: namespace/name of its service account.
+const controllerAgent = "kube-accelerator-health-operator/incident-controller"
+
+// copyAsController applies a copy of the impact of the reporter on each GPU to NodeFailed, as the controller does.
+func copyAsController(ctx context.Context, name, reason string, gpus ...string) {
+	GinkgoHelper()
+
+	copies := make([]v1alpha1.Impact, 0, len(gpus))
+	for _, gpu := range gpus {
+		copies = append(copies, v1alpha1.Impact{Entity: "gpu/" + gpu, Reason: reason, Agent: controllerAgent,
+			RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: "REBOOT"}}})
+	}
+
+	_, err := kubeclient.ApplySpec(ctx, env.Client, getIncident(ctx, name), &v1alpha1.IncidentSpec{
+		Incidents: []v1alpha1.IncidentEntry{{Type: v1alpha1.IncidentTypeNodeFailed, Impact: copies}},
+	}, "escalation", true)
+	Expect(err).NotTo(HaveOccurred())
+}
+
 var _ = Describe("The forward merge of a call", func() {
+	It("keeps the copies of the incident controller out of the cap of impacts, and out of a RESOLVED of the agent",
+		func(ctx SpecContext) {
+			name := uniqueName("copies")
+			createNode(ctx, name)
+			cleanupIncident(name)
+			gpus := []string{"gpu-0", "gpu-1", "gpu-2", "gpu-3", "gpu-4", "gpu-5", "gpu-6", "gpu-7"}
+
+			service, err := NewIncidentService(env.Client, env.Client, false, nil,
+				WithIncidentController(controllerAgent))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(report(ctx, service, name, deviceFailure("GpuXidError", gpus...))).To(Succeed())
+			copyAsController(ctx, name, "GpuXidError", gpus...)
+
+			Expect(report(ctx, service, name, resolved(deviceFailure("GpuXidError", "gpu-0")))).To(Succeed())
+
+			stored := getIncident(ctx, name)
+			Expect(failureOfType(stored, v1alpha1.IncidentTypeDeviceFailed).Impact).To(ContainElement(
+				beImpact("gpu/gpu-0", "GpuXidError", true, "COMPONENT_RESET")))
+			Expect(failureOfType(stored, v1alpha1.IncidentTypeNodeFailed).Impact).To(And(HaveLen(len(gpus)),
+				HaveEach(And(HaveField("Agent", controllerAgent), HaveField("Resolved", BeFalse())))))
+		})
+
 	It("opens a resolved impact again for a report of its fault: resolved is false again, and no impact is added",
 		func(ctx SpecContext) {
 			name := uniqueName("reopen")

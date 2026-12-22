@@ -82,6 +82,9 @@ const ControllerManager = "controller-manager"
 // Lifecycle is the lifecycle controller.
 const Lifecycle = "lifecycle"
 
+// Incident is the incident controller.
+const Incident = "incident"
+
 // ServiceAccountOf returns the ServiceAccount of the controller name, which the chart creates.
 func ServiceAccountOf(name string) string {
 	return name + "-controller"

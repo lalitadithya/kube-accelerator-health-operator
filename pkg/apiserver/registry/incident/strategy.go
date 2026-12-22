@@ -23,8 +23,11 @@ type strategy struct {
 	runtime.ObjectTyper
 	names.NameGenerator
 
-	// incidentController is the username of the incident controller, or empty when no identity writes as it.
+	// incidentController is the agent of the incident controller as namespace/name, or empty with none.
 	incidentController string
+
+	// username is the username of the service account of the incident controller, or empty with none.
+	username string
 }
 
 var (
@@ -69,7 +72,8 @@ func (s strategy) Validate(ctx context.Context, obj runtime.Object) field.ErrorL
 	allErrs := validation.ValidateObjectMetaAccessor(&incident.ObjectMeta, false, validation.NameIsDNSSubdomain,
 		field.NewPath("metadata"))
 
-	return append(allErrs, incidentvalidation.ValidateIncidentSpec(&incident.Spec, nil, s.writerOf(ctx))...)
+	return append(allErrs, incidentvalidation.ValidateIncidentSpec(&incident.Spec, nil, s.writerOf(ctx),
+		s.incidentController)...)
 }
 
 // WarningsOnCreate implements rest.RESTCreateStrategy.
@@ -94,7 +98,8 @@ func (strategy) AllowUnconditionalUpdate(context.Context) bool {
 func (s strategy) ValidateUpdate(ctx context.Context, obj, old runtime.Object) field.ErrorList {
 	incident, previous := obj.(*v1alpha1.Incident), old.(*v1alpha1.Incident)
 
-	return incidentvalidation.ValidateIncidentSpec(&incident.Spec, &previous.Spec, s.writerOf(ctx))
+	return incidentvalidation.ValidateIncidentSpec(&incident.Spec, &previous.Spec, s.writerOf(ctx),
+		s.incidentController)
 }
 
 // writerOf returns the writer of the request: the API server, the incident controller, or a user for each other one.
@@ -104,7 +109,7 @@ func (s strategy) writerOf(ctx context.Context) incidentvalidation.Writer {
 	switch {
 	case ok && requester.GetName() == user.APIServerUser:
 		return incidentvalidation.APIServer
-	case ok && s.incidentController != "" && requester.GetName() == s.incidentController:
+	case ok && s.username != "" && requester.GetName() == s.username:
 		return incidentvalidation.IncidentController
 	default:
 		return incidentvalidation.User

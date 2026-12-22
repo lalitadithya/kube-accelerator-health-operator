@@ -185,7 +185,7 @@ func (s *ServerRunOptions) addAuthFlags(fs *pflag.FlagSet) {
 		"Set the service accounts, as <namespace>:<name>, that can report incidents for each node.")
 	fs.StringVar(&s.IncidentControllerServiceAccount, "incident-controller-service-account",
 		s.IncidentControllerServiceAccount, "Set the service account, as <namespace>:<name>, of the incident "+
-			"controller, the one other writer of the spec of an Incident in the MongoDB mode.")
+			"controller, the one other writer of the spec of an Incident.")
 	fs.IntVar(&s.TokenCacheSize, "grpc-token-cache-size", s.TokenCacheSize,
 		"Set the number of TokenReview results that the apiserver keeps.")
 	fs.Float32Var(&s.TokenReviewQPS, "grpc-token-review-qps", s.TokenReviewQPS,

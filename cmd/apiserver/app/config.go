@@ -25,7 +25,6 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
 	generatedopenapi "github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/generated/openapi"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcserver"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb"
@@ -239,11 +238,8 @@ func NewAPIServerConfig(ctx context.Context, opts options.CompletedOptions,
 
 	extra := server.ExtraConfig{Clock: clock.RealClock{}, Disconnect: func() {}}
 
-	if opts.IncidentControllerServiceAccount != "" {
-		if extra.IncidentController, err = grpcauth.ServiceAccountUsername(
-			opts.IncidentControllerServiceAccount); err != nil {
-			return nil, fmt.Errorf("failed to get the username of the incident controller: %w", err)
-		}
+	if namespace, name, found := strings.Cut(opts.IncidentControllerServiceAccount, ":"); found {
+		extra.IncidentController = namespace + "/" + name
 	}
 
 	if opts.MongoDB() {

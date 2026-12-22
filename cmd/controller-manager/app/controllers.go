@@ -4,7 +4,10 @@ import (
 	"context"
 	"fmt"
 
+	authenticationv1 "k8s.io/api/authentication/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apiserver/pkg/authentication/serviceaccount"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
@@ -178,16 +181,42 @@ func newLifecycleController(_ context.Context, cc ControllerContext) (*Controlle
 	}, nil
 }
 
-// newIncidentController returns the incident controller: the TTL rules, the resolve and the Node conditions.
-func newIncidentController(_ context.Context, cc ControllerContext) (*Controller, error) {
+// newIncidentController returns the incident controller: the TTL rules, the resolve, the copies, the Node conditions.
+func newIncidentController(ctx context.Context, cc ControllerContext) (*Controller, error) {
+	agent, err := agentOf(ctx, cc.Clientset)
+	if err != nil {
+		return nil, fmt.Errorf("failed to find the agent of the copies: %w", err)
+	}
+
 	return &Controller{
 		Setup: func(_ context.Context, mgr ctrl.Manager) error {
 			if err := incidentcontroller.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(),
-				cc.Options.Incident.IncidentTTL, clock.RealClock{}).SetupWithManager(mgr); err != nil {
+				cc.Options.Incident.IncidentTTL, clock.RealClock{}, agent).SetupWithManager(mgr); err != nil {
 				return fmt.Errorf("failed to register the reconciler: %w", err)
 			}
 
 			return nil
 		},
 	}, nil
+}
+
+// agentOf returns the service account of clientset as namespace/name, from a SelfSubjectReview, or empty for a user.
+func agentOf(ctx context.Context, clientset kubernetes.Interface) (string, error) {
+	review, err := clientset.AuthenticationV1().SelfSubjectReviews().Create(ctx, &authenticationv1.SelfSubjectReview{},
+		metav1.CreateOptions{})
+	if err != nil {
+		return "", fmt.Errorf("failed to create the SelfSubjectReview: %w", err)
+	}
+
+	username := review.Status.UserInfo.Username
+	if namespace, name, err := serviceaccount.SplitUsername(username); err == nil {
+		klog.FromContext(ctx).Info("Read the agent of the copies of the escalations", "agent", namespace+"/"+name)
+
+		return namespace + "/" + name, nil
+	}
+
+	klog.FromContext(ctx).Info("The controller is not a service account, so it cannot copy the impacts of the "+
+		"escalations", "user", username)
+
+	return "", nil
 }

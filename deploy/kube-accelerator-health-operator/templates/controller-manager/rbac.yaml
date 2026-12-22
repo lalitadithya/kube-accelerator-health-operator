@@ -368,8 +368,9 @@ subjects:
     name: {{ ternary "lifecycle-controller" "controller-manager" $credentials }}
     namespace: {{ .Release.Namespace }}
 ---
-# The rights of the incident controller. It deletes the Incidents of the TTL rules, and applies resolved and its
-# finalizer to them with server-side apply. It reads the UIDs of the Nodes, and applies its conditions to them.
+# The rights of the incident controller. It deletes the Incidents of the TTL rules, and applies resolved, the copies of
+# the escalations and its finalizer to them with server-side apply. It reads the UIDs of the Nodes, and applies its
+# conditions to them. At its start, a SelfSubjectReview gives the agent of its copies.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -401,6 +402,12 @@ rules:
       - nodes/status
     verbs:
       - patch
+  - apiGroups:
+      - authentication.k8s.io
+    resources:
+      - selfsubjectreviews
+    verbs:
+      - create
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

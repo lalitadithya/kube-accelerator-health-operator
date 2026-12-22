@@ -4,13 +4,13 @@ import (
 	"context"
 )
 
-// Fail is the one step of an entity that cannot run, such as an entity with no ladder: it fails at once.
+// Fail is a step that cannot run, such as an entity with no ladder or a rung on a node group: it fails at once.
 type Fail struct {
-	// Message names why the entity cannot run.
+	// Message names why the step cannot run.
 	Message string
 }
 
-// Execute fails the entity with the message.
+// Execute fails the step with the message.
 func (s *Fail) Execute(context.Context) (Result, error) {
 	return Result{State: Failed, Message: s.Message}, nil
 }

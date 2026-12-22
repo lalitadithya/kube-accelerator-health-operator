@@ -67,10 +67,10 @@ func SelectorOf(entity string) (EntitySelector, bool) {
 	return EntitySelector{Kind: kind, Match: match}, true
 }
 
-// ImpactEntity returns the entity of an impact of entry: the device of its entity, else the selector of the entry.
+// ImpactEntity returns the entity of an impact of entry: its device in a device entry, else the selector of the entry.
 func ImpactEntity(entry *IncidentEntry, impact *Impact) (EntitySelector, bool) {
-	if selector, ok := SelectorOf(impact.Entity); ok {
-		return selector, true
+	if entry.Type == IncidentTypeDeviceFailed || entry.Type == IncidentTypeDeviceDegraded {
+		return SelectorOf(impact.Entity)
 	}
 
 	if entry.Selector != nil {

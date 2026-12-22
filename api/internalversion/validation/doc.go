@@ -1,16 +1,17 @@
 // Package validation checks the IncidentReports and the writes of the spec of an Incident.
 //
-// The apiserver checks each report that it serves. It has no admission, so its storage does all the checks. The
-// incident service checks each report before its create, also for the custom resource.
+// The apiserver has no admission: its storage checks each report that it serves. The incident service checks each
+// report before its create, also for the custom resource.
 //
 // A report needs the node, the agent, a PascalCase reason and the status. The lists are optional, but each item of a
-// list must be complete. At most one of id, name and label identifies an entity, as in the oneof of the incident gRPC
-// API. A measurement is a google.protobuf.Any in its JSON form: a JSON object with a @type.
+// list must be complete. At most one of id, name and label identifies an entity, as in the incident gRPC API. A
+// measurement is the JSON form of a google.protobuf.Any, with a @type.
 //
-// The limits keep the spec of a report below about 75 KiB. The lengths are in bytes. The agent is namespace/name of
-// the service account of the call, with at most 128 bytes.
+// The limits, in bytes, keep the spec of a report below about 75 KiB. The agent is namespace/name of the service
+// account of the call.
 //
-// Three writers change the spec of an Incident. The API server creates it with the Node and adds the faults: the lists
-// only grow. The key of an impact is its entity, reason and agent, and its ladder cannot change. A user changes only
-// responsePaused. The incident controller sets only resolved to true, on the impacts with validation tests.
+// Three writers change the spec of an Incident. The API server creates it and adds the faults: the lists only grow.
+// The key of an impact is its entity, reason and agent, and its ladder cannot change. A user changes only
+// responsePaused. The incident controller resolves the impacts with validation tests, and adds copies: impacts with its
+// agent in a node entry, with a device entity, out of the cap. It sets resolved of a copy both ways.
 package validation

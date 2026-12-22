@@ -287,7 +287,8 @@ func (s *IncidentService) checkWrite(original, merged *v1alpha1.Incident) error 
 		}
 	}
 
-	if errs := validation.ValidateIncidentSpec(&merged.Spec, &original.Spec, validation.APIServer); len(errs) > 0 {
+	if errs := validation.ValidateIncidentSpec(&merged.Spec, &original.Spec, validation.APIServer,
+		s.incidentController); len(errs) > 0 {
 		return fmt.Errorf("%w: %w", ErrRefused, errs.ToAggregate())
 	}
 
@@ -426,7 +427,8 @@ func (s *IncidentService) createIncident(ctx context.Context, node string) (*v1a
 	created := s.emptyIncident(node)
 	created.Spec.NodeMeta.UID = uid
 
-	if errs := validation.ValidateIncidentSpec(&created.Spec, nil, validation.APIServer); len(errs) > 0 {
+	if errs := validation.ValidateIncidentSpec(&created.Spec, nil, validation.APIServer,
+		s.incidentController); len(errs) > 0 {
 		return nil, fmt.Errorf("%w: %w", ErrRefused, errs.ToAggregate())
 	}
 

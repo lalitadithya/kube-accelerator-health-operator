@@ -74,8 +74,16 @@ const (
 	ReasonFailed = "Failed"
 	// ReasonStopped is the reason of a stage whose plan of the generation is empty, after the plan of an older one.
 	ReasonStopped = "Stopped"
-	// ReasonDrainEscalationRequired is the reason of Remediated for a recovery step with a scope wider than its failure.
-	ReasonDrainEscalationRequired = "DrainEscalationRequired"
+)
+
+// StageRequestType is the kind of a request of a stage.
+// +kubebuilder:validation:Enum=Escalation
+type StageRequestType string
+
+// The kinds of the requests of a stage.
+const (
+	// StageRequestEscalation asks for a copy of the impact in the entry of the next scope with the same severity.
+	StageRequestEscalation StageRequestType = "Escalation"
 )
 
 // +kubebuilder:object:root=true
@@ -148,7 +156,7 @@ type IncidentEntry struct {
 
 // Impact is one fault of a failure: one entity, one reason of one agent, the recovery that the agent suggests, its end.
 type Impact struct {
-	// Entity is the faulty device of a device failure as kind/match, such as gpu/GPU-0, or empty for another failure.
+	// Entity is the faulty device as kind/match, such as gpu/GPU-0, in a device failure or a copy, or else empty.
 	// +kubebuilder:validation:MaxLength=446
 	// +kubebuilder:validation:Pattern=`^([a-z]+/.+)?$`
 	// +required
@@ -160,7 +168,7 @@ type Impact struct {
 	// +required
 	Reason string `json:"reason"`
 
-	// Agent is the agent of the fault as namespace/name, the service account of its token; it cannot change once set.
+	// Agent is the service account of the agent of the fault as namespace/name, or of the incident controller in a copy.
 	// +kubebuilder:validation:MaxLength=128
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-.a-z0-9]*[a-z0-9])?$`
 	// +required
@@ -243,6 +251,41 @@ type RemediationStatus struct {
 	// ObservedGeneration is the generation of the Incident of the plan and of the condition Remediated.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// Requests are the requests of the stage for work outside the stage; the list only grows.
+	// +kubebuilder:validation:MaxItems=8
+	// +listType=atomic
+	// +optional
+	Requests []StageRequest `json:"requests,omitempty"`
+}
+
+// StageRequest is a request of a stage for work outside the stage on one impact, which the key of the impact names.
+type StageRequest struct {
+	// Type is the kind of the request.
+	// +required
+	Type StageRequestType `json:"type"`
+
+	// IncidentType is the type of the entry of the impact.
+	// +required
+	IncidentType IncidentType `json:"incidentType"`
+
+	// Agent is the agent of the impact as namespace/name.
+	// +kubebuilder:validation:MaxLength=128
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-.a-z0-9]*[a-z0-9])?$`
+	// +required
+	Agent string `json:"agent"`
+
+	// Entity is the entity of the impact as kind/match, or empty.
+	// +kubebuilder:validation:MaxLength=446
+	// +kubebuilder:validation:Pattern=`^([a-z]+/.+)?$`
+	// +required
+	Entity string `json:"entity"`
+
+	// Reason is the reason of the impact.
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:Pattern=`^[A-Z][A-Za-z0-9]*$`
+	// +required
+	Reason string `json:"reason"`
 }
 
 // RemediationPlan is the remediation and the validation that the rule of the failure gives each impacted entity.
@@ -300,6 +343,12 @@ type DrainStatus struct {
 	// ObservedGeneration is the generation of the Incident of the plan and of the condition Drained.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// Requests are the requests of the stage for work outside the stage; the list only grows.
+	// +kubebuilder:validation:MaxItems=8
+	// +listType=atomic
+	// +optional
+	Requests []StageRequest `json:"requests,omitempty"`
 }
 
 // DrainPlan is the drain that the stage planned from one failure and the drain section of its rule.
@@ -330,6 +379,12 @@ type QuarantineStatus struct {
 	// ObservedGeneration is the generation of the Incident of the plan and of the condition Quarantined.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// Requests are the requests of the stage for work outside the stage; the list only grows.
+	// +kubebuilder:validation:MaxItems=8
+	// +listType=atomic
+	// +optional
+	Requests []StageRequest `json:"requests,omitempty"`
 }
 
 // QuarantineOperation is the operation of a quarantine plan.

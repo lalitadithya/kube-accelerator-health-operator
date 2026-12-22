@@ -879,24 +879,23 @@ var _ = Describe("The ladder of an entity", func() {
 			"Remediate: waiting for the RemediationRequest "+supportName))
 	})
 
-	It("stops the plan with DrainEscalationRequired at a step wider than the failure, and asks for nothing of it",
-		func(ctx SpecContext) {
-			r := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
-			failure := gpuFailure("GPU-0")
-			failure.Impact[0].RecoveryLadder = append(failure.Impact[0].RecoveryLadder,
-				v1alpha1.RecoveryStep{Scope: v1alpha1.ScopeNode, Action: reboot})
-			name := drainedNode(ctx, gpuEntries(failure))
-			mustPass(ctx, r, name)
-			resetName := remediationrequests.RequestName(name, gpu("GPU-0"), reset)
+	It("fails at a step on a node group, after the steps before it", func(ctx SpecContext) {
+		r := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
+		failure := gpuFailure("GPU-0")
+		failure.Impact[0].RecoveryLadder = append(failure.Impact[0].RecoveryLadder,
+			v1alpha1.RecoveryStep{Scope: v1alpha1.ScopeNodeGroup, Action: "RESET_RACK"})
+		name := drainedNode(ctx, gpuEntries(failure))
+		mustPass(ctx, r, name)
+		resetName := remediationrequests.RequestName(name, gpu("GPU-0"), reset)
 
-			reportRequest(ctx, resetName, metav1.ConditionTrue, metav1.ConditionFalse, "reset failed")
-			mustPass(ctx, r, name)
+		reportRequest(ctx, resetName, metav1.ConditionTrue, metav1.ConditionFalse, "reset failed")
+		mustPass(ctx, r, name)
 
-			Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse,
-				v1alpha1.ReasonDrainEscalationRequired, "The recovery step REBOOT of gpu GPU-0 acts on the scope "+
-					"NODE, which is wider than the failure DeviceFailed"))
-			Expect(requestsOf(ctx, name)).To(ConsistOf(HaveField("Name", resetName)), "no request of the wider step")
-		})
+		Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonFailed,
+			"The recovery step RESET_RACK of gpu GPU-0 acts on the scope NODE_GROUP, which is wider than the failure "+
+				"DeviceFailed: the remediation does not support node groups"))
+		Expect(requestsOf(ctx, name)).To(ConsistOf(HaveField("Name", resetName)))
+	})
 
 	It("starts a new earlier action of the ladder only after the active step ends", func(ctx SpecContext) {
 		r := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
@@ -917,5 +916,118 @@ var _ = Describe("The ladder of an entity", func() {
 		mustPass(ctx, r, name)
 
 		Expect(remediationRequest(ctx, supportName)).NotTo(BeNil())
+	})
+})
+
+var _ = Describe("The hand-off of a ladder at a step on the node", func() {
+	It("asks for the escalation of the open impact, waits while the fault is open, and ends with success when the "+
+		"fault resolves, with the request kept", func(ctx SpecContext) {
+		r := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
+		name := drainedNode(ctx, gpuEntries(rebootAfterReset("GPU-0")))
+		mustPass(ctx, r, name)
+		resetName := remediationrequests.RequestName(name, gpu("GPU-0"), reset)
+
+		reportRequest(ctx, resetName, metav1.ConditionTrue, metav1.ConditionFalse, "reset failed")
+		mustPass(ctx, r, name)
+
+		Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
+			"Escalate: waiting for the failure of gpu GPU-0 to resolve, after its escalation for the recovery step "+
+				"REBOOT on the node"))
+		Expect(sectionOf(ctx, name).Requests).To(Equal([]v1alpha1.StageRequest{escalationOf("GPU-0")}))
+		Expect(requestsOf(ctx, name)).To(ConsistOf(HaveField("Name", resetName)), "the node plan does the reboot")
+
+		waiting := getIncident(ctx, name)
+		mustPass(ctx, r, name)
+		Expect(getIncident(ctx, name).ResourceVersion).To(Equal(waiting.ResourceVersion), "the same request again")
+
+		resolveAll(ctx, name)
+		mustPass(ctx, r, name)
+
+		Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
+			"Remediated with no test: gpu GPU-0"))
+		Expect(sectionOf(ctx, name).Requests).To(Equal([]v1alpha1.StageRequest{escalationOf("GPU-0")}))
+	})
+
+	It("starts the next entity after the hand-off ends, and adds its request to the stored one", func(ctx SpecContext) {
+		r := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
+		name := drainedNode(ctx, gpuEntries(rebootAfterReset("GPU-0", "GPU-1")))
+		mustPass(ctx, r, name)
+		first := remediationrequests.RequestName(name, gpu("GPU-0"), reset)
+		second := remediationrequests.RequestName(name, gpu("GPU-1"), reset)
+		reportRequest(ctx, first, metav1.ConditionTrue, metav1.ConditionFalse, "reset failed")
+		mustPass(ctx, r, name)
+		Expect(remediationRequest(ctx, second)).To(BeNil(), "GPU-1 waits while the fault of GPU-0 is open")
+
+		devices := rebootAfterReset("GPU-0", "GPU-1")
+		devices.Impact[0].Resolved = true
+		setEntries(ctx, name, devices)
+		drain(ctx, name)
+		mustPass(ctx, r, name)
+		reportRequest(ctx, second, metav1.ConditionTrue, metav1.ConditionFalse, "reset failed")
+		mustPass(ctx, r, name)
+
+		Expect(sectionOf(ctx, name).Requests).To(Equal([]v1alpha1.StageRequest{escalationOf("GPU-0"),
+			escalationOf("GPU-1")}))
+	})
+
+	It("waits at the hand-off of a fault with validation tests until the fault is resolved, after the node plan "+
+		"validated the node with the tests of the copy", func(ctx SpecContext) {
+		r := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
+		devices := resolvedOnValidation(rebootAfterReset("GPU-0", "GPU-1"), gpuBurn)
+		name := drainedNode(ctx, gpuEntries(devices))
+		mustPass(ctx, r, name)
+		first := remediationrequests.RequestName(name, gpu("GPU-0"), reset)
+		second := remediationrequests.RequestName(name, gpu("GPU-1"), reset)
+		rebootName := remediationrequests.RequestName(name, nodeSelector(name), reboot)
+		reportRequest(ctx, first, metav1.ConditionTrue, metav1.ConditionFalse, "reset failed")
+		mustPass(ctx, r, name)
+		mustPass(ctx, r, name)
+
+		Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
+			"Escalate: waiting for the failure of gpu GPU-0"))
+		Expect(sectionOf(ctx, name).Requests).To(Equal([]v1alpha1.StageRequest{escalationOf("GPU-0")}))
+		Expect(remediationRequest(ctx, second)).To(BeNil(), "the hand-off does not end before the fault is resolved")
+
+		copied := copiesOf(name, "GPU-0")
+		copied.Impact[0].ValidationTests = []string{gpuBurn}
+		setEntries(ctx, name, devices, copied)
+		drain(ctx, name)
+		mustPass(ctx, r, name)
+		remediationSucceeded(ctx, rebootName)
+		mustPass(ctx, r, name)
+		endValidation(ctx, rebootName, v1alpha1.ValidationPhaseSucceeded)
+		mustPass(ctx, r, name)
+
+		Expect(validationRequest(ctx, rebootName)).To(HaveField("Spec", And(
+			HaveField("Tests", Equal([]string{gpuBurn})),
+			HaveField("Targets", Equal([]v1alpha1.ValidationTarget{{Name: name}})))))
+		Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
+			"Remediated and validated: Node "+name))
+
+		devices.Impact[0].Resolved, copied.Impact[0].Resolved = true, true
+		setEntries(ctx, name, devices, copied)
+		drain(ctx, name)
+		mustPass(ctx, r, name)
+
+		Expect(remediationRequest(ctx, second)).NotTo(BeNil(), "the hand-off of GPU-0 ends, and GPU-1 starts")
+	})
+
+	It("plans one target for the node of a node failure with copies, whatever their entities, and asks for one "+
+		"reboot and one validation of the node", func(ctx SpecContext) {
+		r := newRemediation(loadPolicies(ctx, withTests(remediateRule("all", matchAll()), dcgmDiag)),
+			clock.RealClock{})
+		name := drainedNode(ctx, func(node string) []v1alpha1.IncidentEntry {
+			return []v1alpha1.IncidentEntry{rebootAfterReset("GPU-0", "GPU-1"), copiesOf(node, "GPU-0", "GPU-1")}
+		})
+		rebootName := remediationrequests.RequestName(name, nodeSelector(name), reboot)
+
+		resolvedAfterSuccess(ctx, r, name)
+		mustPass(ctx, r, name)
+
+		Expect(sectionOf(ctx, name).Plan.Targets).To(Equal([]v1alpha1.RemediationTarget{{Entity: nodeSelector(name),
+			Ladder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: reboot}}}}))
+		Expect(requestsOf(ctx, name)).To(ConsistOf(HaveField("Name", rebootName)))
+		Expect(validationsOf(ctx, name)).To(ConsistOf(HaveField("Spec.Targets",
+			Equal([]v1alpha1.ValidationTarget{{Name: name}}))))
 	})
 })

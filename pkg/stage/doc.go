@@ -18,5 +18,5 @@
 // a node through the nodeMeta index.
 //
 // Record writes the section and the condition of a stage in one server-side apply. A condition keeps its own
-// generation, such as that of a stored plan.
+// generation. AddRequests keeps the stored requests of a section.
 package stage

@@ -78,6 +78,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.Rule{}.OpenAPIModelName():                     schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Rule(ref),
 		v1alpha1.SchedulingGate{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_SchedulingGate(ref),
 		v1alpha1.SkippedStatus{}.OpenAPIModelName():            schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_SkippedStatus(ref),
+		v1alpha1.StageRequest{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_StageRequest(ref),
 		v1alpha1.TestGroupStatus{}.OpenAPIModelName():          schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_TestGroupStatus(ref),
 		v1alpha1.ValidationRequest{}.OpenAPIModelName():        schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ValidationRequest(ref),
 		v1alpha1.ValidationRequestList{}.OpenAPIModelName():    schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ValidationRequestList(ref),
@@ -836,11 +837,29 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainStat
 							Format:      "int64",
 						},
 					},
+					"requests": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Requests are the requests of the stage for work outside the stage; the list only grows.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.StageRequest{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
 				},
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.DrainPlan{}.OpenAPIModelName()},
+			v1alpha1.DrainPlan{}.OpenAPIModelName(), v1alpha1.StageRequest{}.OpenAPIModelName()},
 	}
 }
 
@@ -1072,7 +1091,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Impact(re
 				Properties: map[string]spec.Schema{
 					"entity": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Entity is the faulty device of a device failure as kind/match, such as gpu/GPU-0, or empty for another failure.",
+							Description: "Entity is the faulty device as kind/match, such as gpu/GPU-0, in a device failure or a copy, or else empty.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -1088,7 +1107,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Impact(re
 					},
 					"agent": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Agent is the agent of the fault as namespace/name, the service account of its token; it cannot change once set.",
+							Description: "Agent is the service account of the agent of the fault as namespace/name, or of the incident controller in a copy.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -2447,11 +2466,29 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Quarantin
 							Format:      "int64",
 						},
 					},
+					"requests": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Requests are the requests of the stage for work outside the stage; the list only grows.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.StageRequest{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
 				},
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.QuarantinePlan{}.OpenAPIModelName()},
+			v1alpha1.QuarantinePlan{}.OpenAPIModelName(), v1alpha1.StageRequest{}.OpenAPIModelName()},
 	}
 }
 
@@ -2862,11 +2899,29 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 							Format:      "int64",
 						},
 					},
+					"requests": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Requests are the requests of the stage for work outside the stage; the list only grows.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.StageRequest{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
 				},
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.RemediationPlan{}.OpenAPIModelName()},
+			v1alpha1.RemediationPlan{}.OpenAPIModelName(), v1alpha1.StageRequest{}.OpenAPIModelName()},
 	}
 }
 
@@ -3148,6 +3203,60 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_SkippedSt
 						},
 					},
 				},
+			},
+		},
+	}
+}
+
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_StageRequest(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "StageRequest is a request of a stage for work outside the stage on one impact, which the key of the impact names.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"type": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Type is the kind of the request.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"incidentType": {
+						SchemaProps: spec.SchemaProps{
+							Description: "IncidentType is the type of the entry of the impact.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"agent": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Agent is the agent of the impact as namespace/name.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"entity": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Entity is the entity of the impact as kind/match, or empty.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"reason": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Reason is the reason of the impact.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"type", "incidentType", "agent", "entity", "reason"},
 			},
 		},
 	}

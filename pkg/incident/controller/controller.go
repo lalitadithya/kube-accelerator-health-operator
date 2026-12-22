@@ -22,7 +22,7 @@ import (
 // Name is the name of the controller in the logs and the metrics, and the field manager of the resolve.
 const Name = "incident-controller"
 
-// Reconciler does the first case that an Incident needs: the undo, a TTL delete, the resolve, or the Node conditions.
+// Reconciler does the first case of an Incident: the undo, a TTL delete, the resolve, the copies, or the conditions.
 type Reconciler struct {
 	// client reads the Incidents and the Nodes from the cache, writes the Incidents, and applies the Node conditions.
 	client client.Client
@@ -32,11 +32,14 @@ type Reconciler struct {
 	ttl time.Duration
 	// clock gives the time of the TTL rule and of the conditions.
 	clock clock.PassiveClock
+	// agent is the agent of the copies as namespace/name: the service account of the controller, or empty with none.
+	agent string
 }
 
-// NewReconciler returns a Reconciler with the client c of the cache, the reader live of the API server, ttl and clk.
-func NewReconciler(c client.Client, live client.Reader, ttl time.Duration, clk clock.PassiveClock) *Reconciler {
-	return &Reconciler{client: c, live: live, ttl: ttl, clock: clk}
+// NewReconciler returns a Reconciler with the cache client c, the API reader live, ttl, clk and the agent of copies.
+func NewReconciler(c client.Client, live client.Reader, ttl time.Duration, clk clock.PassiveClock,
+	agent string) *Reconciler {
+	return &Reconciler{client: c, live: live, ttl: ttl, clock: clk, agent: agent}
 }
 
 // SetupWithManager registers the controller with mgr, with a watch of the Incidents and of the Nodes.
@@ -57,7 +60,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return nil
 }
 
-// Reconcile runs one pass on the Incident of req: it does the first of the four cases that applies, and returns.
+// Reconcile runs one pass on the Incident of req: it does the first of the five cases that applies, and returns.
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	incident := &v1alpha1.Incident{}
 
@@ -86,11 +89,20 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	switch {
 	case expired:
 		return r.deleteExpired(ctx, incident)
-	case resolvable(incident):
+	case r.resolvable(incident):
 		return reconcile.Result{}, r.resolve(ctx, incident)
-	default:
-		return r.syncConditions(ctx, incident)
 	}
+
+	copies, err := r.wantedCopies(incident)
+	if err != nil {
+		return reconcile.Result{}, fmt.Errorf("failed to find the copies of the escalations: %w", err)
+	}
+
+	if copiesChanged(&incident.Spec, copies) {
+		return reconcile.Result{}, r.escalate(ctx, incident, copies)
+	}
+
+	return r.syncConditions(ctx, incident)
 }
 
 // queueChangedNode queues the Incidents of a Node with a new UID, or with a change of a condition of a failure type.

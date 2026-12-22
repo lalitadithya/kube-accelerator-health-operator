@@ -20,6 +20,8 @@ const (
 	gpuMonitor = "monitors/gpu-monitor"
 	// healthCheck is the agent that reports the node.
 	healthCheck = "monitors/health-check"
+	// incidentController is the agent of the incident controller: the agent of its copies.
+	incidentController = "kube-accelerator-health-operator/incident-controller"
 )
 
 // nodeSelector returns the selector of the node of the Incident.
@@ -74,6 +76,21 @@ func written(old *v1alpha1.IncidentSpec, change func(*v1alpha1.IncidentSpec)) *v
 	return spec
 }
 
+// copyOf returns the copy of impact in a node entry, as the incident controller writes it: its agent, no device step.
+func copyOf(impact v1alpha1.Impact) v1alpha1.Impact {
+	impact.Agent = incidentController
+	impact.RecoveryLadder = []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: "REBOOT"}}
+
+	return impact
+}
+
+// addCopy returns a change that adds the copy of the impact of the GPU with the ID to the node failure.
+func addCopy(id string) func(*v1alpha1.IncidentSpec) {
+	return func(spec *v1alpha1.IncidentSpec) {
+		spec.Incidents[2].Impact = append(spec.Incidents[2].Impact, copyOf(gpuImpact(id)))
+	}
+}
+
 // addGPUs returns a change that adds an open impact of n more GPUs to the failure of the GPU.
 func addGPUs(n int) func(*v1alpha1.IncidentSpec) {
 	return func(spec *v1alpha1.IncidentSpec) {
@@ -86,7 +103,7 @@ func addGPUs(n int) func(*v1alpha1.IncidentSpec) {
 var _ = Describe("The check of a write of the spec of an Incident", func() {
 	DescribeTable("accepts the write",
 		func(writer Writer, old *v1alpha1.IncidentSpec, change func(*v1alpha1.IncidentSpec)) {
-			Expect(ValidateIncidentSpec(written(old, change), old, writer)).To(BeEmpty())
+			Expect(ValidateIncidentSpec(written(old, change), old, writer, incidentController)).To(BeEmpty())
 		},
 		Entry("a new impact before the old impact: the keys match the impacts", APIServer, validSpec(),
 			func(s *v1alpha1.IncidentSpec) {
@@ -101,6 +118,23 @@ var _ = Describe("The check of a write of the spec of an Incident", func() {
 			edited(addGPUs(1)), func(s *v1alpha1.IncidentSpec) {
 				s.Incidents[0].Impact[0].Resolved, s.Incidents[0].Impact[1].Resolved = true, true
 			}),
+		Entry("the incident controller that adds a copy with a device entity to the node failure, before the old "+
+			"impact", IncidentController, validSpec(), func(s *v1alpha1.IncidentSpec) {
+			s.Incidents[2].Impact = append([]v1alpha1.Impact{copyOf(gpuImpact("gpu-0"))}, s.Incidents[2].Impact...)
+		}),
+		Entry("the incident controller that opens a resolved copy again", IncidentController,
+			edited(func(s *v1alpha1.IncidentSpec) {
+				addCopy("gpu-0")(s)
+				s.Incidents[2].Impact[1].Resolved = true
+			}), func(s *v1alpha1.IncidentSpec) {
+				s.Incidents[2].Impact[1].Resolved = false
+			}),
+		Entry("eight impacts and two copies: the cap of impacts does not count the copies", APIServer,
+			edited(func(s *v1alpha1.IncidentSpec) {
+				addGPUs(6)(s)
+				addCopy("gpu-0")(s)
+				addCopy("gpu-1")(s)
+			}), func(*v1alpha1.IncidentSpec) {}),
 	)
 
 	DescribeTable("refuses the write",
@@ -111,7 +145,7 @@ var _ = Describe("The check of a write of the spec of an Incident", func() {
 				errs = append(errs, And(HaveField("Type", errorType), HaveField("Field", path)))
 			}
 
-			Expect(ValidateIncidentSpec(written(old, change), old, writer)).To(ConsistOf(errs...))
+			Expect(ValidateIncidentSpec(written(old, change), old, writer, incidentController)).To(ConsistOf(errs...))
 		},
 		Entry("a create with no nodeMeta", APIServer, nil, func(s *v1alpha1.IncidentSpec) { s.NodeMeta = nil },
 			field.ErrorTypeRequired, "spec.nodeMeta"),
@@ -153,6 +187,24 @@ var _ = Describe("The check of a write of the spec of an Incident", func() {
 		Entry("two impacts of one entity, reason and agent", APIServer, nil, func(s *v1alpha1.IncidentSpec) {
 			s.Incidents[0].Impact = append(s.Incidents[0].Impact, gpuImpact("gpu-0"))
 		}, field.ErrorTypeDuplicate, "spec.incidents[0].impact[1]"),
+
+		Entry("the incident controller that adds an impact of another agent", IncidentController, validSpec(),
+			func(s *v1alpha1.IncidentSpec) {
+				s.Incidents[2].Impact = append(s.Incidents[2].Impact, nodeImpact("KernelPanic"))
+			}, field.ErrorTypeForbidden, "spec"),
+		Entry("the incident controller that adds a copy to a device failure", IncidentController, validSpec(),
+			func(s *v1alpha1.IncidentSpec) {
+				s.Incidents[1].Impact = append(s.Incidents[1].Impact, copyOf(gpuImpact("gpu-0")))
+			}, field.ErrorTypeForbidden, "spec"),
+		Entry("the incident controller that changes the ladder of a copy", IncidentController,
+			edited(addCopy("gpu-0")), func(s *v1alpha1.IncidentSpec) {
+				s.Incidents[2].Impact[1].RecoveryLadder = nil
+			}, field.ErrorTypeForbidden, "spec"),
+		Entry("the incident controller that adds a copy with no entity", IncidentController, validSpec(),
+			func(s *v1alpha1.IncidentSpec) {
+				addCopy("gpu-0")(s)
+				s.Incidents[2].Impact[1].Entity = ""
+			}, field.ErrorTypeRequired, "spec.incidents[2].impact[1].entity"),
 	)
 
 	It("splits an entity at its first slash, so that a match can have a slash", func() {

@@ -275,8 +275,8 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 		})
 
 	It("lets the identity of --incident-controller-service-account only resolve an open impact with validation "+
-		"tests, also again with no change, and refuses with Forbidden each other change of it, and a resolution by "+
-		"a user", func(ctx SpecContext) {
+		"tests, also again with no change, and add a copy with its agent, and refuses with Forbidden each other "+
+		"change of it, and a resolution by a user", func(ctx SpecContext) {
 		gpu := v1alpha1.Impact{Entity: "gpu/GPU-0", Reason: "GpuXidError", Agent: "monitors/gpu-monitor",
 			ValidationTests: []string{"dcgm-diag"},
 			RecoveryLadder:  []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeDevice, Action: "COMPONENT_RESET"}}}
@@ -301,10 +301,10 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 
 		_, err = kubeclient.ApplySpec(ctx, controller, incident,
 			resolvedSpec(v1alpha1.IncidentTypeNodeFailed, node, true), incidentcontroller.Name, true)
-		expectForbidden(err, "the incident controller changes only resolved from false to true")
+		expectForbidden(err, "the incident controller only adds copies with its agent")
 
 		expectForbidden(controller.Patch(ctx, incident.DeepCopy(), client.RawPatch(types.MergePatchType,
-			[]byte(`{"spec":{"responsePaused":true}}`))), "the incident controller changes only resolved")
+			[]byte(`{"spec":{"responsePaused":true}}`))), "the incident controller only adds copies with its agent")
 
 		_, err = kubeclient.ApplySpec(ctx, controller, incident,
 			resolvedSpec(v1alpha1.IncidentTypeDeviceFailed, gpu, true), incidentcontroller.Name, true)
@@ -329,7 +329,17 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 
 		_, err = kubeclient.ApplySpec(ctx, controller, again,
 			resolvedSpec(v1alpha1.IncidentTypeDeviceFailed, gpu, false), incidentcontroller.Name, true)
-		expectForbidden(err, "the incident controller changes only resolved from false to true")
+		expectForbidden(err, "the incident controller only adds copies with its agent")
+		Expect(getIncident(ctx, controller, "auto-resolve").Spec).To(Equal(*want))
+
+		copied := v1alpha1.Impact{Entity: gpu.Entity, Reason: gpu.Reason,
+			Agent:          metav1.NamespaceDefault + "/" + incidentControllerAccount,
+			RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: "REBOOT"}}}
+		_, err = kubeclient.ApplySpec(ctx, controller, again, &v1alpha1.IncidentSpec{Incidents: []v1alpha1.IncidentEntry{
+			{Type: v1alpha1.IncidentTypeNodeFailed, Impact: []v1alpha1.Impact{copied}}}}, "escalation", true)
+		Expect(err).NotTo(HaveOccurred())
+
+		want.Incidents[0].Impact = append(want.Incidents[0].Impact, copied)
 		Expect(getIncident(ctx, controller, "auto-resolve").Spec).To(Equal(*want))
 	})
 

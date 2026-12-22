@@ -30,9 +30,7 @@ const (
 	reasonSucceeded = v1alpha1.ReasonSucceeded
 	// reasonFailed is the terminal state of failure: a ladder ended with a failure and no next rung, or cannot run.
 	reasonFailed = v1alpha1.ReasonFailed
-	// reasonDrainEscalation is the terminal state of a plan that reached a step wider than its failure.
-	reasonDrainEscalation = v1alpha1.ReasonDrainEscalationRequired
-	// reasonRunning is the state while a request, a cool-down or a validation runs.
+	// reasonRunning is the state while a request, a cool-down, a validation or an escalation runs.
 	reasonRunning = v1alpha1.ReasonInProgress
 )
 
@@ -118,7 +116,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, nil
 	}
 
-	condition, previous, requeueAfter, err := r.apply(ctx, incident, newPlan)
+	condition, requests, previous, requeueAfter, err := r.apply(ctx, incident, newPlan)
 	if err != nil {
 		return reconcile.Result{}, fmt.Errorf("failed to apply the remediation plan: %w", err)
 	}
@@ -128,7 +126,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		plan, generation, generationChanged = oldPlan, observedGeneration, false
 	}
 
-	if err := r.persist(ctx, incident, plan, generation, condition, generationChanged); err != nil {
+	if err := r.persist(ctx, incident, plan, generation, condition, requests, generationChanged); err != nil {
 		return reconcile.Result{}, fmt.Errorf("failed to persist the remediation: %w", err)
 	}
 
@@ -154,17 +152,25 @@ func remediatedCondition(incident *v1alpha1.Incident, reason, message string) me
 	return v1alpha1.StageCondition(incident, conditionType, status, reason, message)
 }
 
-// persist writes plan, the condition and generation, when the generation or the condition changed.
+// persist writes plan, the condition, generation and the stored requests with the new ones, when one of them changed.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.RecordRemediation
 func (r *Reconciler) persist(ctx context.Context, incident *v1alpha1.Incident, plan *v1alpha1.RemediationPlan,
-	generation int64, condition metav1.Condition, generationChanged bool) error {
+	generation int64, condition metav1.Condition, requests []v1alpha1.StageRequest, generationChanged bool) error {
+	var stored []v1alpha1.StageRequest
+	if incident.Status.Remediation != nil {
+		stored = incident.Status.Remediation.Requests
+	}
+
+	all := stage.AddRequests(stored, requests)
+
 	condition.ObservedGeneration = generation
-	if !generationChanged && !stage.ConditionChanged(incident, condition) {
+	if !generationChanged && !stage.ConditionChanged(incident, condition) && len(all) == len(stored) {
 		return nil
 	}
 
 	if _, err := stage.Record(ctx, r.client, incident, Name, &v1alpha1.IncidentStatus{
-		Remediation: &v1alpha1.RemediationStatus{Plan: plan, ObservedGeneration: generation}}, condition); err != nil {
+		Remediation: &v1alpha1.RemediationStatus{Plan: plan, ObservedGeneration: generation, Requests: all}},
+		condition); err != nil {
 		return fmt.Errorf("failed to apply the remediation section: %w", err)
 	}
 

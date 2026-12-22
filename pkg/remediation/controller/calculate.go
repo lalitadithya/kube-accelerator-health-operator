@@ -19,7 +19,7 @@ var scopes = []v1alpha1.ScopeType{v1alpha1.ScopeDevice, v1alpha1.ScopeNode, v1al
 type ladder struct {
 	// entity is the entity of the ladder.
 	entity v1alpha1.EntitySelector
-	// steps are a Remediate, a CoolOff and a Validate for each rung, up to a Stop, or one Fail.
+	// steps are a Remediate, a CoolOff and a Validate for each rung, up to an Escalate or a Fail, or one Fail.
 	steps []steps.Step
 }
 
@@ -35,7 +35,7 @@ func (r *Reconciler) calculateSteps(incident *v1alpha1.Incident, plan *v1alpha1.
 	return ladders
 }
 
-// ladderSteps returns the steps of planned: three for each rung, up to a Stop at a wider step, or one Fail.
+// ladderSteps returns the steps of planned: three for each rung, up to an Escalate or a Fail at a wider rung.
 // NVSentinel: fault-remediation/pkg/common/equivalence_groups.go: GetGroupConfigForEvent
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: targetOf
 func (r *Reconciler) ladderSteps(incident *v1alpha1.Incident, plan *v1alpha1.RemediationPlan,
@@ -63,8 +63,7 @@ func (r *Reconciler) ladderSteps(incident *v1alpha1.Incident, plan *v1alpha1.Rem
 				"which is not %s, %s or %s", rung.Action, name, rung.Scope, v1alpha1.ScopeDevice, v1alpha1.ScopeNode,
 				v1alpha1.ScopeNodeGroup)}}
 		case width > widest:
-			return append(array, &steps.Stop{Message: fmt.Sprintf("The recovery step %s of %s acts on the "+
-				"scope %s, which is wider than the failure %s", rung.Action, name, rung.Scope, plan.Type)})
+			return append(array, widerStep(incident, plan.Type, planned.Entity, rung))
 		}
 
 		request := remediationrequests.RequestName(node, planned.Entity, rung.Action)
@@ -83,6 +82,18 @@ func (r *Reconciler) ladderSteps(incident *v1alpha1.Incident, plan *v1alpha1.Rem
 	}
 
 	return array
+}
+
+// widerStep returns the step of a rung wider than the failure of the type: an Escalate on the node, else a Fail.
+func widerStep(incident *v1alpha1.Incident, failureType v1alpha1.IncidentType, entity v1alpha1.EntitySelector,
+	rung v1alpha1.RecoveryStep) steps.Step {
+	if rung.Scope == v1alpha1.ScopeNode {
+		return &steps.Escalate{Incident: incident, Type: failureType, Entity: entity, Action: rung.Action}
+	}
+
+	return &steps.Fail{Message: fmt.Sprintf("The recovery step %s of %s %s acts on the scope %s, which is wider than "+
+		"the failure %s: the remediation does not support node groups", rung.Action, entity.Kind, entity.Match,
+		rung.Scope, failureType)}
 }
 
 // scopeOf returns the scope of a failure of the type: a device, a node or a node group.

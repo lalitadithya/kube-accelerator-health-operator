@@ -45,6 +45,9 @@ const (
 // agent is the reporter that owns the impacts of the specs: namespace/name of its service account.
 const agent = "monitors/health-monitor"
 
+// copyAgent is the agent of the copies of the incident controller: namespace/name of its service account.
+const copyAgent = "kube-accelerator-health-operator/incident-controller"
+
 // xidError is the reason of the faults of the specs.
 const xidError = "XidError"
 
@@ -242,6 +245,34 @@ func twoDeviceActions(id string) v1alpha1.IncidentEntry {
 	failure := gpuFailure(id)
 	failure.Impact[0].RecoveryLadder = append(failure.Impact[0].RecoveryLadder,
 		v1alpha1.RecoveryStep{Scope: v1alpha1.ScopeDevice, Action: fieldDiag})
+
+	return failure
+}
+
+// rebootAfterReset is an open failure of the GPUs ids whose ladders reset the GPU, and then reboot the node.
+func rebootAfterReset(ids ...string) v1alpha1.IncidentEntry {
+	failure := gpuFailure(ids...)
+	for i := range failure.Impact {
+		failure.Impact[i].RecoveryLadder = append(failure.Impact[i].RecoveryLadder,
+			v1alpha1.RecoveryStep{Scope: v1alpha1.ScopeNode, Action: reboot})
+	}
+
+	return failure
+}
+
+// escalationOf is the Escalation request of the open impact of the GPU id in the failure rebootAfterReset.
+func escalationOf(id string) v1alpha1.StageRequest {
+	return v1alpha1.StageRequest{Type: v1alpha1.StageRequestEscalation, IncidentType: v1alpha1.IncidentTypeDeviceFailed,
+		Agent: agent, Entity: v1alpha1.EntityOf(gpu(id)), Reason: xidError}
+}
+
+// copiesOf is the failure of the node named node with a copy of the fault of each GPU ids, as the copies are written.
+func copiesOf(node string, ids ...string) v1alpha1.IncidentEntry {
+	failure := v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeNodeFailed, Selector: ptr.To(nodeSelector(node))}
+	for _, id := range ids {
+		failure.Impact = append(failure.Impact, v1alpha1.Impact{Entity: v1alpha1.EntityOf(gpu(id)), Reason: xidError,
+			Agent: copyAgent, RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: reboot}}})
+	}
 
 	return failure
 }

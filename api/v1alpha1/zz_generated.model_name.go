@@ -311,6 +311,11 @@ func (in SkippedStatus) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in StageRequest) OpenAPIModelName() string {
+	return "io.x-k8s.node.accelerator-health.v1alpha1.StageRequest"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in TestGroupStatus) OpenAPIModelName() string {
 	return "io.x-k8s.node.accelerator-health.v1alpha1.TestGroupStatus"
 }

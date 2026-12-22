@@ -1,6 +1,7 @@
 package validation
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 
@@ -20,7 +21,7 @@ const (
 	APIServer Writer = "APIServer"
 	// User is each other identity, which changes only responsePaused.
 	User Writer = "User"
-	// IncidentController is the incident controller, which only resolves the impacts with validation tests.
+	// IncidentController is the incident controller, which writes the copies and resolves the impacts with tests.
 	IncidentController Writer = "IncidentController"
 )
 
@@ -41,14 +42,14 @@ var (
 type Writer string
 
 // ValidateIncidentSpec checks a write of the spec of an Incident by writer; old is nil for a create.
-func ValidateIncidentSpec(spec, old *v1alpha1.IncidentSpec, writer Writer) field.ErrorList {
+func ValidateIncidentSpec(spec, old *v1alpha1.IncidentSpec, writer Writer, incidentController string) field.ErrorList {
 	path := field.NewPath("spec")
 
 	switch writer {
 	case APIServer:
-		return validateIngest(spec, old, path)
+		return validateIngest(spec, old, path, incidentController)
 	case IncidentController:
-		return validateAutoResolve(spec, old, path)
+		return validateIncidentController(spec, old, path, incidentController)
 	case User:
 	}
 
@@ -67,13 +68,13 @@ func ValidateIncidentSpec(spec, old *v1alpha1.IncidentSpec, writer Writer) field
 }
 
 // validateIngest checks a write of the API server: the entries, the node, no change of responsePaused, a list grows.
-func validateIngest(spec, old *v1alpha1.IncidentSpec, path *field.Path) field.ErrorList {
+func validateIngest(spec, old *v1alpha1.IncidentSpec, path *field.Path, incidentController string) field.ErrorList {
 	previous := old
 	if previous == nil {
 		previous = &v1alpha1.IncidentSpec{}
 	}
 
-	allErrs := validateEntries(spec.Incidents, path.Child("incidents"))
+	allErrs := validateEntries(spec.Incidents, path.Child("incidents"), incidentController)
 	allErrs = append(allErrs, validateNodeMeta(spec.NodeMeta, previous.NodeMeta, path.Child("nodeMeta"))...)
 
 	if spec.ResponsePaused != previous.ResponsePaused {
@@ -83,12 +84,27 @@ func validateIngest(spec, old *v1alpha1.IncidentSpec, path *field.Path) field.Er
 	return append(allErrs, validateEntriesChange(spec.Incidents, previous.Incidents, path.Child("incidents"))...)
 }
 
-// validateAutoResolve checks a write of the incident controller: only resolved from false to true, with tests.
-func validateAutoResolve(spec, old *v1alpha1.IncidentSpec, path *field.Path) field.ErrorList {
+// validateIncidentController checks a write of the incident controller: new copies, resolved of a copy, a resolve.
+func validateIncidentController(spec, old *v1alpha1.IncidentSpec, path *field.Path,
+	incidentController string) field.ErrorList {
 	if old == nil {
 		return field.ErrorList{field.Forbidden(path, "only the API server creates an Incident")}
 	}
 
+	expected := withResolves(spec, old, incidentController)
+	allErrs := addCopies(expected, spec, path, incidentController)
+
+	if !equality.Semantic.DeepEqual(byKey(spec), byKey(expected)) {
+		return append(allErrs, field.Forbidden(path, "the incident controller only adds copies with its agent to the "+
+			"entries of a node or a node group, changes resolved of a copy, and changes resolved from false to true on "+
+			"the impacts with validation tests"))
+	}
+
+	return allErrs
+}
+
+// withResolves returns old with resolved of spec on each copy, and on each impact with tests that spec resolves.
+func withResolves(spec, old *v1alpha1.IncidentSpec, incidentController string) *v1alpha1.IncidentSpec {
 	expected := old.DeepCopy()
 
 	for i := range expected.Incidents {
@@ -96,19 +112,65 @@ func validateAutoResolve(spec, old *v1alpha1.IncidentSpec, path *field.Path) fie
 
 		for j := range entry.Impact {
 			impact := &entry.Impact[j]
-			if written := impactOf(spec, entry.Type, impact); len(impact.ValidationTests) > 0 && written != nil &&
-				written.Resolved {
+			written := impactOf(spec, entry.Type, impact)
+
+			switch {
+			case written == nil:
+			case isCopy(impact, incidentController):
+				impact.Resolved = written.Resolved
+			case len(impact.ValidationTests) > 0 && written.Resolved:
 				impact.Resolved = true
 			}
 		}
 	}
 
-	if !equality.Semantic.DeepEqual(spec, expected) {
-		return field.ErrorList{field.Forbidden(path, "the incident controller changes only resolved from false to "+
-			"true, on the impacts with validation tests")}
+	return expected
+}
+
+// addCopies adds each new copy of spec in the entry of a node or a node group to expected, and checks it.
+func addCopies(expected, spec *v1alpha1.IncidentSpec, path *field.Path, incidentController string) field.ErrorList {
+	allErrs := field.ErrorList{}
+
+	for i := range spec.Incidents {
+		entry := &spec.Incidents[i]
+		current := slices.IndexFunc(expected.Incidents, func(e v1alpha1.IncidentEntry) bool {
+			return e.Type == entry.Type
+		})
+
+		if current < 0 || slices.Contains(deviceTypes, entry.Type) {
+			continue
+		}
+
+		for j := range entry.Impact {
+			if impact := &entry.Impact[j]; isCopy(impact, incidentController) &&
+				impactOf(expected, entry.Type, impact) == nil {
+				expected.Incidents[current].Impact = append(expected.Incidents[current].Impact, *impact)
+				allErrs = append(allErrs, validateIncidentImpact(impact, true,
+					path.Child("incidents").Index(i).Child("impact").Index(j))...)
+			}
+		}
 	}
 
-	return nil
+	return allErrs
+}
+
+// isCopy reports whether impact is a copy: its agent is incidentController, the agent of the incident controller.
+func isCopy(impact *v1alpha1.Impact, incidentController string) bool {
+	return incidentController != "" && impact.Agent == incidentController
+}
+
+// byKey returns spec with the impacts of each entry in the order of their keys, for a compare that ignores the order.
+func byKey(spec *v1alpha1.IncidentSpec) *v1alpha1.IncidentSpec {
+	sorted := spec.DeepCopy()
+
+	for i := range sorted.Incidents {
+		slices.SortFunc(sorted.Incidents[i].Impact, func(a, b v1alpha1.Impact) int {
+			return cmp.Or(cmp.Compare(a.Entity, b.Entity), cmp.Compare(a.Reason, b.Reason),
+				cmp.Compare(a.Agent, b.Agent))
+		})
+	}
+
+	return sorted
 }
 
 // impactOf returns the impact of spec in the entry of the type with the key of key: entity, reason and agent, or nil.
@@ -153,8 +215,8 @@ func validateNodeMeta(nodeMeta, old *v1alpha1.NodeMeta, path *field.Path) field.
 	return allErrs
 }
 
-// validateEntries checks the entries: one for each type, at most MaxEntities impacts in all, and each entry.
-func validateEntries(entries []v1alpha1.IncidentEntry, path *field.Path) field.ErrorList {
+// validateEntries checks the entries: one for each type, at most MaxEntities impacts that are not copies, each entry.
+func validateEntries(entries []v1alpha1.IncidentEntry, path *field.Path, incidentController string) field.ErrorList {
 	allErrs := field.ErrorList{}
 
 	if len(entries) > MaxIncidentEntries {
@@ -165,13 +227,18 @@ func validateEntries(entries []v1alpha1.IncidentEntry, path *field.Path) field.E
 
 	for i := range entries {
 		entry := &entries[i]
-		impacts += len(entry.Impact)
+
+		for j := range entry.Impact {
+			if !isCopy(&entry.Impact[j], incidentController) {
+				impacts++
+			}
+		}
 
 		if slices.IndexFunc(entries[:i], func(e v1alpha1.IncidentEntry) bool { return e.Type == entry.Type }) >= 0 {
 			allErrs = append(allErrs, field.Duplicate(path.Index(i).Child("type"), entry.Type))
 		}
 
-		allErrs = append(allErrs, validateEntry(entry, path.Index(i))...)
+		allErrs = append(allErrs, validateEntry(entry, path.Index(i), incidentController)...)
 	}
 
 	if impacts > v1alpha1.MaxEntities {
@@ -183,14 +250,15 @@ func validateEntries(entries []v1alpha1.IncidentEntry, path *field.Path) field.E
 }
 
 // validateEntry checks one entry: its type, its selector, its impacts, and one impact for each key.
-func validateEntry(entry *v1alpha1.IncidentEntry, path *field.Path) field.ErrorList {
+func validateEntry(entry *v1alpha1.IncidentEntry, path *field.Path, incidentController string) field.ErrorList {
 	allErrs := oneOf(string(entry.Type), incidentTypes, path.Child("type"))
 	allErrs = append(allErrs, validateSelector(entry.Selector, entry.Type, path.Child("selector"))...)
 	device := slices.Contains(deviceTypes, entry.Type)
 
 	for j := range entry.Impact {
 		impact := &entry.Impact[j]
-		allErrs = append(allErrs, validateIncidentImpact(impact, device, path.Child("impact").Index(j))...)
+		allErrs = append(allErrs, validateIncidentImpact(impact, device || isCopy(impact, incidentController),
+			path.Child("impact").Index(j))...)
 
 		if slices.ContainsFunc(entry.Impact[:j], func(other v1alpha1.Impact) bool { return sameKey(&other, impact) }) {
 			allErrs = append(allErrs, field.Duplicate(path.Child("impact").Index(j),
@@ -222,7 +290,7 @@ func validateSelector(selector *v1alpha1.EntitySelector, entryType v1alpha1.Inci
 	return validateEntity(selector, path)
 }
 
-// validateIncidentImpact checks one impact: a device entity only in a device failure, its reason, agent, ladder, tests.
+// validateIncidentImpact checks one impact: a device entity only for a device, its reason, agent, ladder and tests.
 func validateIncidentImpact(impact *v1alpha1.Impact, device bool, path *field.Path) field.ErrorList {
 	allErrs := validateImpactEntity(impact.Entity, device, path.Child("entity"))
 	allErrs = append(allErrs, validateReasonName(impact.Reason, path.Child("reason"))...)
@@ -232,7 +300,7 @@ func validateIncidentImpact(impact *v1alpha1.Impact, device bool, path *field.Pa
 	return append(allErrs, validateTests(impact.ValidationTests, path.Child("validationTests"))...)
 }
 
-// validateImpactEntity checks the entity of an impact: kind/match of a device for a device failure, else empty.
+// validateImpactEntity checks the entity of an impact: kind/match for a device failure or a copy, else empty.
 func validateImpactEntity(entity string, device bool, path *field.Path) field.ErrorList {
 	selector, ok := v1alpha1.SelectorOf(entity)
 

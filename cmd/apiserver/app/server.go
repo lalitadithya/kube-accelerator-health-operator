@@ -192,7 +192,8 @@ func addIncidentService(config CompletedConfig, s *server.Server) error {
 	}
 
 	service, err := incidentservice.NewIncidentService(resources, config.Client, config.Options.HistoryEnabled,
-		config.Policies, incidentservice.WithTracerProvider(config.Tracer))
+		config.Policies, incidentservice.WithTracerProvider(config.Tracer),
+		incidentservice.WithIncidentController(config.APIServer.ExtraConfig.IncidentController))
 	if err != nil {
 		return fmt.Errorf("failed to create the incident service: %w", err)
 	}

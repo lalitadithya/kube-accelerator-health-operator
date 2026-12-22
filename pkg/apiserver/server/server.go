@@ -68,7 +68,7 @@ type ExtraConfig struct {
 	// Disconnect closes the connections that the storages share, after the storages close.
 	Disconnect func()
 
-	// IncidentController is the username of the incident controller, which writes the spec as IncidentController.
+	// IncidentController is the agent of the incident controller as namespace/name: the service account of its writes.
 	IncidentController string
 }
 

@@ -3,10 +3,9 @@
 package remediation
 
 import (
-	"fmt"
-
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
@@ -66,50 +65,75 @@ var _ = Describe("A recovery ladder with a second device action", Ordered, func(
 	})
 })
 
-var _ = Describe("A recovery ladder whose next step is wider than the failure", Ordered, func() {
+var _ = Describe("A recovery ladder whose next step reboots the node", Ordered, func() {
 	var (
-		node  string
-		gpu   v1alpha1.EntitySelector
-		fault *framework.IncidentBuilder
+		node, reboot string
+		gpu          v1alpha1.EntitySelector
+		fault        *framework.IncidentBuilder
+		states       *framework.StateRecorder
+		copied       v1alpha1.Impact
 	)
 
 	BeforeAll(func(ctx SpecContext) {
 		node = f.SelectNode(ctx, framework.KWOK)
 		gpu = framework.DeviceSelector(framework.GPU, ladderGPU)
+		reboot = framework.RemediationRequestName(node, framework.NodeSelector(node), framework.DefaultAction)
 		fault = framework.NewIncident(node).WithDevice(framework.GPU, ladderGPU).WithReason(ladderReason).
 			WithLadder(framework.Step(incidentv1.ScopeType_DEVICE, framework.ComponentReset),
 				framework.Step(incidentv1.ScopeType_NODE, framework.DefaultAction))
+		states = f.RecordStates(ctx, node)
+		copied = v1alpha1.Impact{Entity: v1alpha1.EntityOf(gpu), Reason: ladderReason,
+			Agent:          framework.Namespace + "/" + framework.ServiceAccountOf(framework.Incident),
+			RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: framework.DefaultAction}}}
 	})
 
-	It("stops the remediation with DrainEscalationRequired when the reset fails and the next step reboots the node",
+	It("copies the failure of the GPU to NodeFailed when the reset of the GPU fails", func(ctx SpecContext) {
+		f.Report(ctx, fault)
+		waitForQuarantine(ctx, node)
+
+		reset := framework.RemediationRequestName(node, gpu, framework.ComponentReset)
+		f.WaitForRemediationRequest(ctx, reset)
+		Expect(f.CompleteRemediationRequest(ctx, reset, false, "The reset failed")).To(Succeed())
+
+		Eventually(ctx, func(g Gomega) {
+			incident, err := f.GetIncident(ctx, node)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(incident.Status.Remediation).NotTo(BeNil())
+			g.Expect(incident.Status.Remediation.Requests).To(ConsistOf(v1alpha1.StageRequest{
+				Type: v1alpha1.StageRequestEscalation, IncidentType: v1alpha1.IncidentTypeDeviceFailed,
+				Agent: framework.ReporterAgent, Entity: v1alpha1.EntityOf(gpu), Reason: ladderReason}))
+			g.Expect(incident.Spec.Incidents).To(ContainElement(And(
+				HaveField("Type", v1alpha1.IncidentTypeNodeFailed), HaveField("Impact", ConsistOf(copied)))))
+		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
+	})
+
+	It("drains the whole node, and asks for the reboot of the node", func(ctx SpecContext) {
+		Eventually(ctx, func(g Gomega) {
+			incident, err := f.GetIncident(ctx, node)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(incident.Status.Drain).To(And(Not(BeNil()),
+				HaveField("Plan", And(Not(BeNil()), HaveField("Type", v1alpha1.IncidentTypeNodeFailed),
+					HaveField("Devices", BeEmpty())))))
+			g.Expect(meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionDrained)).To(And(
+				Not(BeNil()), HaveField("Reason", v1alpha1.ReasonSucceeded),
+				HaveField("ObservedGeneration", incident.Status.Drain.ObservedGeneration)))
+		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
+
+		request := f.WaitForRemediationRequest(ctx, reboot)
+		Expect(request.Spec.ImpactSelector).To(Equal(framework.NodeSelector(node)))
+		Expect(request.Spec.RecoveryAction).To(Equal(framework.DefaultAction))
+	})
+
+	It("resolves the copy after the reboot and the end of the failure of the GPU, and releases the node",
 		func(ctx SpecContext) {
-			f.Report(ctx, fault)
-			waitForQuarantine(ctx, node)
+			Expect(f.CompleteRemediationRequest(ctx, reboot, true, "The node rebooted")).To(Succeed())
+			f.Report(ctx, fault.Resolved())
 
-			reset := framework.RemediationRequestName(node, gpu, framework.ComponentReset)
-			f.WaitForRemediationRequest(ctx, reset)
-			Expect(f.CompleteRemediationRequest(ctx, reset, false, "The reset failed")).To(Succeed())
-
-			condition := f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionFalse,
-				v1alpha1.ReasonDrainEscalationRequired)
-			Expect(condition.Message).To(Equal(fmt.Sprintf("The recovery step %s of %s %s acts on the scope NODE, "+
-				"which is wider than the failure DeviceFailed", framework.DefaultAction, framework.GPU, ladderGPU)))
-			Expect(f.RemediationRequestsOfIncident(ctx, node)).To(ConsistOf(HaveField("Name", reset)),
-				"no request for the reboot of the node")
+			released := waitForRelease(ctx, node, states)
+			Expect(v1alpha1.ConditionReason(released.Status.Conditions, v1alpha1.ConditionRemediated)).To(
+				Equal(v1alpha1.ReasonSucceeded))
+			copied.Resolved = true
+			Expect(released.Spec.Incidents).To(ContainElement(And(HaveField("Type", v1alpha1.IncidentTypeNodeFailed),
+				HaveField("Impact", ConsistOf(copied)))))
 		})
-
-	It("holds the node after the end of the failure", func(ctx SpecContext) {
-		f.Report(ctx, fault.Resolved())
-
-		Eventually(ctx, func() *metav1.Condition {
-			return f.Condition(ctx, node, v1alpha1.ConditionQuarantined)
-		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(And(Not(BeNil()),
-			HaveField("Status", metav1.ConditionTrue),
-			HaveField("Message", "Holding the node: the remediation needs a wider drain")))
-
-		n, err := f.GetNode(ctx, node)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(n.Spec.Unschedulable).To(BeTrue(), "the node %s stays cordoned", node)
-		Expect(n.Spec.Taints).To(ContainElement(HaveField("Key", basicMatchTaint.Key)))
-	})
 })
