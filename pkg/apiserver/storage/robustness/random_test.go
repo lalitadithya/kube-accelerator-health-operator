@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/anishathalye/porcupine"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -133,45 +132,6 @@ func (g *generator) commit(o op, revision int64, current itemState, state map[st
 	return c
 }
 
-// change returns a copy of the history with one random change of what a client saw. The commits do not change.
-func (g *generator) change(h *history) (*history, string) {
-	changed := *h
-	changed.ops = slices.Clone(h.ops)
-
-	if len(changed.ops) == 0 {
-		return &changed, "no operation"
-	}
-
-	i := g.rng.IntN(len(changed.ops))
-	o := &changed.ops[i]
-
-	switch g.rng.IntN(5) {
-	case 0:
-		o.start, o.end = max(0, o.start-g.duration(20)), max(0, o.end-g.duration(20))
-		o.start = min(o.start, o.end)
-
-		return &changed, fmt.Sprintf("op %d earlier", i)
-	case 1:
-		o.start, o.end = o.start+g.duration(20), o.end+g.duration(20)
-		o.end = max(o.start, o.end)
-
-		return &changed, fmt.Sprintf("op %d later", i)
-	case 2:
-		o.found = !o.found
-		o.item = itemState{revision: 11, token: "t1"}
-
-		return &changed, fmt.Sprintf("op %d found %t", i, o.found)
-	case 3:
-		o.outcome = outcome(g.rng.IntN(3))
-
-		return &changed, fmt.Sprintf("op %d outcome %d", i, o.outcome)
-	default:
-		o.prev = fmt.Sprintf("t%d", g.rng.IntN(g.tokens+1))
-
-		return &changed, fmt.Sprintf("op %d prev %s", i, o.prev)
-	}
-}
-
 // describeHistory describes a history of the generator, to repeat a failure.
 func describeHistory(h *history) string {
 	var b strings.Builder
@@ -194,34 +154,13 @@ func describeHistory(h *history) string {
 	return b.String()
 }
 
-var _ = Describe("The revision witness and porcupine", func() {
-	It("pass each random history of a model store, and agree on a random change of each one", func() {
+var _ = Describe("The checks of a history, on random histories of a model store", func() {
+	It("find no error in each history", func() {
 		g := &generator{rng: rand.New(rand.NewPCG(uint64(GinkgoRandomSeed()), 33))}
-		counts := map[string]int{}
 
 		for range randomHistories {
 			h := g.history()
 			Expect(h.check()).To(BeEmpty(), describeHistory(h))
-			Expect(h.checkLinearizable(time.Minute).err()).NotTo(HaveOccurred(), describeHistory(h))
-
-			changed, change := g.change(h)
-			witness := changed.check()
-			linearizable := changed.checkLinearizable(time.Minute).result
-
-			Expect(linearizable == porcupine.Illegal && len(witness) == 0).To(BeFalse(),
-				"porcupine rejects a history that the witness passes (%s):\n%s", change, describeHistory(changed))
-
-			switch {
-			case len(witness) > 0 && linearizable == porcupine.Illegal:
-				counts["both reject"]++
-			case len(witness) > 0:
-				counts["only the witness rejects"]++
-			default:
-				counts["both pass"]++
-			}
 		}
-
-		AddReportEntry("random changes", counts)
-		Expect(counts["both reject"]).To(BeNumerically(">", 0))
 	})
 })

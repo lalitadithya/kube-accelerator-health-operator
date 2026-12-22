@@ -4,7 +4,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/anishathalye/porcupine"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/watch"
@@ -107,115 +106,106 @@ func validHistory() *history {
 }
 
 var _ = Describe("The checks of a history", func() {
-	It("find no error in a correct history, with the witness and with porcupine", func() {
-		h := validHistory()
-
-		Expect(h.check()).To(BeEmpty())
-		Expect(h.checkLinearizable(time.Minute).err()).NotTo(HaveOccurred())
+	It("find no error in a correct history", func() {
+		Expect(validHistory().check()).To(BeEmpty())
 	})
 
 	DescribeTable("find each error of a history",
-		func(change func(h *history), want string, linearizable porcupine.CheckResult) {
+		func(change func(h *history), want string) {
 			h := validHistory()
 			change(h)
 
 			Expect(h.check()).To(ContainElement(MatchError(ContainSubstring(want))))
-			Expect(h.checkLinearizable(time.Minute).result).To(Equal(linearizable))
 		},
 		Entry("a gap in the revisions", func(h *history) {
 			h.commits = slices.Delete(h.commits, 1, 2)
-		}, "the revisions are not dense", porcupine.Ok),
+		}, "the revisions are not dense"),
 		Entry("a watch that skips a revision", func(h *history) {
 			h.watches["store"][1].events = h.watches["store"][1].events[1:]
-		}, "the watch store sends the revision 14 where 13 must be", porcupine.Ok),
+		}, "the watch store sends the revision 14 where 13 must be"),
 		Entry("a watch that resumes after its last revision", func(h *history) {
 			h.watches["store"][1] = session{start: 13, events: h.watches["store"][1].events[1:]}
-		}, "the watch store resumes at 13 after the revision 12", porcupine.Ok),
+		}, "the watch store resumes at 13 after the revision 12"),
 		Entry("a watch that ends before the last commit", func(h *history) {
 			h.watches["cache"][1].events = nil
-		}, "the watch cache does not end at the last commit 14", porcupine.Ok),
+		}, "the watch cache does not end at the last commit 14"),
 		Entry("a watch that sends another value", func(h *history) {
 			h.watches["cache"][1].events[0].token = "b3"
-		}, `the watch cache sends MODIFIED /pods/ns/b "b3" at 14`, porcupine.Ok),
+		}, `the watch cache sends MODIFIED /pods/ns/b "b3" at 14`),
 		Entry("a lost update", func(h *history) {
 			h.commits[3].prev = "b0"
-		}, "a lost update", porcupine.Ok),
+		}, "a lost update"),
 		Entry("a delete with an older value", func(h *history) {
 			h.commits[2].token = "a0"
-		}, "which is not its last value", porcupine.Ok),
+		}, "which is not its last value"),
 		Entry("a create of a key with an object", func(h *history) {
 			h.commits[1] = commit{revision: 12, kind: watch.Added, key: keyA, token: "b1"}
-		}, "the revision 12 creates /pods/ns/a, which has the version 11", porcupine.Ok),
+		}, "the revision 12 creates /pods/ns/a, which has the version 11"),
 		Entry("a commit that no client wrote", func(h *history) {
 			h.commits[3].token = "x1"
-		}, `writes the token "x1", which no client wrote`, porcupine.Ok),
+		}, `writes the token "x1", which no client wrote`),
 		Entry("a write with two commits", func(h *history) {
 			h.commits[3].token = "b1"
-		}, `with the token "b1" has 2 commits`, porcupine.Ok),
+		}, `with the token "b1" has 2 commits`),
 		Entry("two deletes that are done at the revision of one delete", func(h *history) {
 			h.ops = append(h.ops, op{client: "w4", kind: opDelete, key: keyA, start: ms(3100), end: ms(3900),
 				revision: 13, prev: "a1"})
-		}, "the delete of /pods/ns/a by w1 and the delete of /pods/ns/a by w4 are both done at the revision 13",
-			porcupine.Illegal),
+		}, "the delete of /pods/ns/a by w1 and the delete of /pods/ns/a by w4 are both done at the revision 13"),
 		Entry("a refused write with a commit", func(h *history) {
 			h.ops[unknownUpdateB].outcome = outcomeRefused
-		}, `the refused update of /pods/ns/b with the token "b2" has the commit 14`, porcupine.Illegal),
+		}, `the refused update of /pods/ns/b with the token "b2" has the commit 14`),
 		Entry("a write that is done at the revision of another write", func(h *history) {
 			h.ops[updateA].revision = 12
-		}, "the update of /pods/ns/a has the revision 12, which is a ADDED of /pods/ns/b", porcupine.Ok),
+		}, "the update of /pods/ns/a has the revision 12, which is a ADDED of /pods/ns/b"),
 		Entry("a delete that no client did", func(h *history) {
 			h.ops[deleteA].outcome = outcomeRefused
-		}, "the revision 13 deletes /pods/ns/a, but no delete of a client can do it", porcupine.Illegal),
+		}, "the revision 13 deletes /pods/ns/a, but no delete of a client can do it"),
 		Entry("writes out of their real-time order", func(h *history) {
 			h.ops[createB].start, h.ops[createB].end = ms(100), ms(900)
-		}, "but a write that ended before it started has the revision 12", porcupine.Ok),
+		}, "but a write that ended before it started has the revision 12"),
 		Entry("a list that is not the fold of the commits", func(h *history) {
 			delete(h.ops[consistentList].items, keyB)
-		}, "is not the fold of the commits up to it", porcupine.Ok),
+		}, "is not the fold of the commits up to it"),
 		Entry("an exact list at another revision", func(h *history) {
 			h.ops[exactList].revision = 12
-		}, "the exact list of r2 at 11 has the revision 12", porcupine.Ok),
+		}, "the exact list of r2 at 11 has the revision 12"),
 		Entry("a list before the run", func(h *history) {
 			h.ops[cachedList].revision = 9
-		}, "the cached list of r2 has the revision 9, before the run", porcupine.Ok),
+		}, "the cached list of r2 has the revision 9, before the run"),
 		Entry("a get of a version that the key never has", func(h *history) {
 			h.ops[consistentGetB].item.token = "b9"
-		}, "which the key never has in the run", porcupine.Illegal),
+		}, "which the key never has in the run"),
 		Entry("a stale consistent get", func(h *history) {
 			h.ops[absentGetA].found, h.ops[absentGetA].item = true, itemState{revision: 11, token: "a1"}
-		}, "a stale read", porcupine.Illegal),
+		}, "a stale read"),
 		Entry("a consistent read that goes back in time, after a delete with an unknown outcome", func(h *history) {
 			h.ops[deleteA].outcome = outcomeUnknown
 			h.ops = append(h.ops, op{client: "r3", kind: opGet, key: keyA, start: ms(4700), end: ms(4800),
 				found: true, item: itemState{revision: 11, token: "a1"}})
-		}, "a read went back in time", porcupine.Illegal),
+		}, "a read went back in time"),
 		Entry("a consistent read of a write that started after the read ended", func(h *history) {
 			h.ops[consistentList].start, h.ops[consistentList].end = ms(1200), ms(1400)
-		}, "which started at 1.5s, after the read ended", porcupine.Ok),
+		}, "which started at 1.5s, after the read ended"),
 		Entry("a refused update of a key that has an object at each revision of its time", func(h *history) {
 			h.ops = append(h.ops, op{client: "w4", kind: opUpdate, key: keyB, start: ms(5200), end: ms(5300),
 				token: "b9", outcome: outcomeRefused, err: "key not found"})
-		}, `the refused update of /pods/ns/b by w4 from 5.2s to 5.3s (key not found) reports no object`,
-			porcupine.Illegal),
+		}, `the refused update of /pods/ns/b by w4 from 5.2s to 5.3s (key not found) reports no object`),
 		Entry("a refused create of a key that has no object at each revision of its time", func(h *history) {
 			h.ops = append(h.ops, op{client: "w4", kind: opCreate, key: keyA, start: ms(4500), end: ms(4600),
 				token: "a8", outcome: outcomeRefused, err: "key exists"})
-		}, `the refused create of /pods/ns/a by w4 from 4.5s to 4.6s (key exists) reports an object`,
-			porcupine.Illegal),
+		}, `the refused create of /pods/ns/a by w4 from 4.5s to 4.6s (key exists) reports an object`),
 		Entry("a list with a key twice", func(h *history) {
 			h.ops[consistentList].keys = []string{keyA, keyB, keyB}
-		}, "the consistent list of r1 at the revision 12 has a key twice, or keys out of order", porcupine.Ok),
+		}, "the consistent list of r1 at the revision 12 has a key twice, or keys out of order"),
 		Entry("a watch of the store that lists again", func(h *history) {
 			h.watches["store"][1] = session{start: 13, relisted: true, events: h.watches["store"][1].events[1:]}
-		}, "the watch store listed again at the revision 13: it skips 1 commits", porcupine.Ok),
+		}, "the watch store listed again at the revision 13: it skips 1 commits"),
 		Entry("a done update that replaced another version than its commit", func(h *history) {
 			h.ops[updateA].prev = "a9"
-		}, `the update of /pods/ns/a at the revision 11 replaced the token "a9", but its commit replaced "a0"`,
-			porcupine.Illegal),
+		}, `the update of /pods/ns/a at the revision 11 replaced the token "a9", but its commit replaced "a0"`),
 		Entry("a done delete that returns another version than its commit", func(h *history) {
 			h.ops[deleteA].prev = "a0"
-		}, `the delete of /pods/ns/a at the revision 13 replaced the token "a0", but its commit replaced "a1"`,
-			porcupine.Illegal),
+		}, `the delete of /pods/ns/a at the revision 13 replaced the token "a0", but its commit replaced "a1"`),
 	)
 
 	It("find a delete with an unknown outcome that started after a write of a later revision ended", func() {
@@ -225,21 +215,17 @@ var _ = Describe("The checks of a history", func() {
 		h.ops[unknownUpdateB].prev = "b1"
 
 		Expect(h.check()).To(BeEmpty())
-		Expect(h.checkLinearizable(time.Minute).err()).NotTo(HaveOccurred())
 
 		h.ops[deleteA].start = ms(5100)
 		Expect(h.check()).To(ContainElement(MatchError(ContainSubstring(
 			"the revision 13 deletes /pods/ns/a, but no delete of a client can do it"))))
-		Expect(h.checkLinearizable(time.Minute).result).To(Equal(porcupine.Illegal))
 	})
 })
 
 // The counterexamples of the panel have no linearization, and an earlier witness passed them.
-var _ = DescribeTable("The checks of a history reject the counterexamples of the panel, with the witness and with "+
-	"porcupine",
+var _ = DescribeTable("The checks of a history reject the counterexamples of the panel",
 	func(h *history, want string) {
 		Expect(h.check()).To(ContainElement(MatchError(ContainSubstring(want))))
-		Expect(h.checkLinearizable(time.Minute).result).To(Equal(porcupine.Illegal))
 	},
 	Entry("R4: a consistent get that sees a delete whose only possible writer started after the get ended", &history{
 		start:   10,
@@ -259,7 +245,7 @@ var _ = DescribeTable("The checks of a history reject the counterexamples of the
 	}, "is at the revision 13: it has the write of the revision 13, which started at 100ms, after the read ended"),
 )
 
-// The histories of round 3 of the panel have the same result with the witness as with porcupine on each key alone.
+// The histories of round 3 of the panel are correct, and the witness must accept them.
 var _ = Describe("The checks of a history, on the histories of round 3 of the panel", func() {
 	It("accept an update with an unknown outcome that committed, then a done update of the same client", func() {
 		h := validHistory()
@@ -275,6 +261,5 @@ var _ = Describe("The checks of a history, on the histories of round 3 of the pa
 		h.watches["cache"][1].events = append(h.watches["cache"][1].events, c15, c16)
 
 		Expect(h.check()).To(BeEmpty())
-		Expect(h.checkLinearizable(time.Minute).err()).NotTo(HaveOccurred())
 	})
 })

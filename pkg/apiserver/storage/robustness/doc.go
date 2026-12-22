@@ -9,8 +9,8 @@
 // gives the commits in the order of their revisions.
 //
 // The revision witness checks the writes, the watches, the lists and the consistent reads against the commits, and the
-// real-time order of the operations. Porcupine checks the writes and the consistent gets of each key, as the robustness
-// tests of etcd do. A failure of porcupine with no error of the witness is a disagreement.
+// real-time order of the operations. Porcupine does not run in the suite. README.md tells how to add its check of the
+// writes and the consistent gets of each key, as the robustness tests of etcd do.
 //
 // The specs of the checks need no MongoDB: most specs change one fact of a correct history, and the checks must
 // find that fact.

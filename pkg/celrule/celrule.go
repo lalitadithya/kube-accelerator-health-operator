@@ -5,8 +5,8 @@ package celrule
 import (
 	"fmt"
 
-	"cel.dev/cel-go/cel"
-	"cel.dev/cel-go/ext"
+	"github.com/google/cel-go/cel"
+	"github.com/google/cel-go/ext"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/klog/v2"

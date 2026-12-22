@@ -131,24 +131,19 @@ var _ = Describe("The storage layer on a MongoDB replica set with failures", Lab
 			r := newRun(ctx, replicaSet, servers)
 			h := r.execute(ctx, rounds())
 
-			witness := h.check()
-			l := h.checkLinearizable(porcupineTimeout)
-
 			var errs []error
 
-			if err := l.err(); err != nil {
-				if len(witness) == 0 {
-					err = fmt.Errorf("the witness and porcupine disagree: the witness finds no error, but %w", err)
-				}
+			errs = append(errs, r.failures...)
+			errs = append(errs, h.check()...)
 
-				errs = append(errs, fmt.Errorf("%w: %s", err, visualize(l)))
+			for _, check := range extraChecks {
+				if err := check(h); err != nil {
+					errs = append(errs, err)
+				}
 			}
 
-			errs = append(errs, r.failures...)
-			errs = append(errs, witness...)
-
-			AddReportEntry("robustness run", r.summary(h, l))
-			GinkgoWriter.Println(r.summary(h, l))
+			AddReportEntry("robustness run", r.summary(h))
+			GinkgoWriter.Println(r.summary(h))
 
 			Expect(errs).To(BeEmpty())
 		},
@@ -158,21 +153,6 @@ var _ = Describe("The storage layer on a MongoDB replica set with failures", Lab
 
 // digits are the numbers in an error, such as a key or a revision. The summary groups the errors with no numbers.
 var digits = regexp.MustCompile(`[0-9]+`)
-
-// visualize writes the visualization of porcupine into a new temporary folder, which stays, and tells where it is.
-func visualize(l linearization) string {
-	dir, err := os.MkdirTemp("", "robustness-porcupine-")
-	if err != nil {
-		return fmt.Sprintf("no visualization: %v", err)
-	}
-
-	path, err := l.visualize(dir)
-	if err != nil {
-		return fmt.Sprintf("no visualization: %v", err)
-	}
-
-	return "see the visualization " + path
-}
 
 // timeout returns the timeout of the clients of the apiservers, from timeoutEnv.
 func timeout() time.Duration {
@@ -1048,8 +1028,8 @@ func (r *run) history(final int64) *history {
 	return h
 }
 
-// summary describes the failures, the commits, the checks, the outcomes and the watch sessions of a run.
-func (r *run) summary(h *history, l linearization) string {
+// summary describes the failures, the commits, the outcomes and the watch sessions of a run.
+func (r *run) summary(h *history) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -1061,8 +1041,6 @@ func (r *run) summary(h *history, l linearization) string {
 	for _, f := range r.faults {
 		fmt.Fprintf(&b, "  failure: %s\n", f)
 	}
-
-	fmt.Fprintf(&b, "  porcupine: %s\n", l)
 
 	counts, causes := map[string]int{}, map[string]int{}
 

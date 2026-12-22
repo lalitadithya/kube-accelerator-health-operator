@@ -1,3 +1,55 @@
+# The porcupine check of the robustness run
+
+The robustness run checks the history of each run with the revision witness (`history_test.go`). The witness checks
+the commits, the watches, the lists, the consistent reads, and the real-time order of the operations.
+
+The porcupine check is not in the suite, so that the module does not depend on porcupine. The check looks for a
+linearization of the writes and the consistent gets of each key. The robustness tests of etcd do the same check. It is
+a second check of these operations, with a model that does not share code with the witness:
+
+- When porcupine finds no linearization, the run fails. When the witness finds no error, the error tells that the two
+  checks disagree.
+- At a failure, porcupine writes the file `history.html` into a new temporary folder, and the error gives its path. The
+  file shows the partial linearizations of each key in a browser.
+- The report of the run gets the entry "porcupine": the result, the number of keys and operations, and the time.
+- A spec makes one random change to each random history of `random_test.go`. When porcupine finds no linearization of
+  a changed history, the witness must also find an error.
+
+## How to run the check
+
+Do these steps in the root of the repository. Docker must run: the robustness run starts three containers of MongoDB.
+
+1. Add porcupine to go.mod and go.sum:
+
+   ```sh
+   go get github.com/anishathalye/porcupine@v1.3.1
+   ```
+
+2. Save the Go code of the next section as `pkg/apiserver/storage/robustness/porcupine_test.go`. Its `init` function
+   adds the check to `extraChecks` (`suite_test.go`). The robustness run calls each check of `extraChecks` after the
+   witness.
+3. Run the robustness run. The file also adds two specs that need no MongoDB: one checks the model on two histories,
+   and one compares the two checks on random histories:
+
+   ```sh
+   make robustness
+   ```
+
+4. Delete the file, and remove porcupine from go.mod and go.sum:
+
+   ```sh
+   rm pkg/apiserver/storage/robustness/porcupine_test.go
+   go mod tidy
+   ```
+
+   `git checkout go.mod go.sum` also removes porcupine, but it also removes each other change of the two files.
+
+Commit e1c7724 is the last commit that runs the check in the suite. In that commit, `checker_test.go` also gives the
+porcupine result of each history of its table.
+
+## The file porcupine_test.go
+
+```go
 package robustness
 
 import (
@@ -6,12 +58,16 @@ import (
 	"hash/fnv"
 	"maps"
 	"math"
+	"math/rand/v2"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/anishathalye/porcupine"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 )
 
 // porcupineTimeout is the longest time of one check of porcupine. A check that does not end in it fails, as in etcd.
@@ -19,6 +75,110 @@ const porcupineTimeout = 5 * time.Minute
 
 // beforeRun is the time of the creates of the initial state: before each operation of the run.
 const beforeRun = -1
+
+// init adds the porcupine check to the checks of each robustness run.
+func init() {
+	extraChecks = append(extraChecks, checkPorcupine)
+}
+
+// checkPorcupine checks the history with porcupine, reports the result, and returns the error of a failed check.
+func checkPorcupine(h *history) error {
+	l := h.checkLinearizable(porcupineTimeout)
+
+	AddReportEntry("porcupine", l.String())
+	GinkgoWriter.Println("porcupine:", l)
+
+	err := l.err()
+	if err == nil {
+		return nil
+	}
+
+	if len(h.check()) == 0 {
+		err = fmt.Errorf("the witness and porcupine disagree: the witness finds no error, but %w", err)
+	}
+
+	return fmt.Errorf("%w: %s", err, visualize(l))
+}
+
+var _ = Describe("The porcupine check", Label("robustness"), func() {
+	It("passes a correct history, and finds no linearization of a stale consistent get", func() {
+		h := validHistory()
+		Expect(h.checkLinearizable(time.Minute).err()).NotTo(HaveOccurred())
+
+		h.ops[absentGetA].found, h.ops[absentGetA].item = true, itemState{revision: 11, token: "a1"}
+		Expect(h.checkLinearizable(time.Minute).result).To(Equal(porcupine.Illegal))
+	})
+})
+
+var _ = Describe("Porcupine, on random histories of a model store", Label("robustness"), func() {
+	It("passes each history, and rejects a random change of a history only when the witness rejects it too", func() {
+		g := &generator{rng: rand.New(rand.NewPCG(uint64(GinkgoRandomSeed()), 33))}
+		counts := map[string]int{}
+
+		for range randomHistories {
+			h := g.history()
+			Expect(h.checkLinearizable(time.Minute).err()).NotTo(HaveOccurred(), describeHistory(h))
+
+			changed, change := g.change(h)
+			witness := changed.check()
+			linearizable := changed.checkLinearizable(time.Minute).result
+
+			Expect(linearizable == porcupine.Illegal && len(witness) == 0).To(BeFalse(),
+				"porcupine rejects a history that the witness passes (%s):\n%s", change, describeHistory(changed))
+
+			switch {
+			case len(witness) > 0 && linearizable == porcupine.Illegal:
+				counts["both reject"]++
+			case len(witness) > 0:
+				counts["only the witness rejects"]++
+			default:
+				counts["both pass"]++
+			}
+		}
+
+		AddReportEntry("random changes", counts)
+		Expect(counts["both reject"]).To(BeNumerically(">", 0))
+	})
+})
+
+// change returns a copy of the history with one random change of what a client saw. The commits do not change.
+func (g *generator) change(h *history) (*history, string) {
+	changed := *h
+	changed.ops = slices.Clone(h.ops)
+
+	if len(changed.ops) == 0 {
+		return &changed, "no operation"
+	}
+
+	i := g.rng.IntN(len(changed.ops))
+	o := &changed.ops[i]
+
+	switch g.rng.IntN(5) {
+	case 0:
+		o.start, o.end = max(0, o.start-g.duration(20)), max(0, o.end-g.duration(20))
+		o.start = min(o.start, o.end)
+
+		return &changed, fmt.Sprintf("op %d earlier", i)
+	case 1:
+		o.start, o.end = o.start+g.duration(20), o.end+g.duration(20)
+		o.end = max(o.start, o.end)
+
+		return &changed, fmt.Sprintf("op %d later", i)
+	case 2:
+		o.found = !o.found
+		o.item = itemState{revision: 11, token: "t1"}
+
+		return &changed, fmt.Sprintf("op %d found %t", i, o.found)
+	case 3:
+		o.outcome = outcome(g.rng.IntN(3))
+
+		return &changed, fmt.Sprintf("op %d outcome %d", i, o.outcome)
+	default:
+		o.prev = fmt.Sprintf("t%d", g.rng.IntN(g.tokens+1))
+
+		return &changed, fmt.Sprintf("op %d prev %s", i, o.prev)
+	}
+}
 
 // keyInput is an operation of one key for porcupine.
 type keyInput struct {
@@ -295,14 +455,6 @@ func (h *history) checkLinearizable(timeout time.Duration) linearization {
 	return l
 }
 
-// visualize writes the visualization of porcupine, with the partial linearizations of each key, into the folder dir.
-// etcd: tests/robustness/validate/result.go: LinearizationResult.Visualize
-func (l linearization) visualize(dir string) (string, error) {
-	path := filepath.Join(dir, "history.html")
-
-	return path, porcupine.VisualizePath(keyModel, l.info, path)
-}
-
 // err returns the error of a check that did not pass, or nil.
 func (l linearization) err() error {
 	switch l.result {
@@ -318,8 +470,25 @@ func (l linearization) err() error {
 	}
 }
 
-// String describes the check for the summary of a run.
+// String describes the check for the report of a run.
 func (l linearization) String() string {
 	return fmt.Sprintf("%s, %d keys, %d operations (%d with an unknown outcome) in %v", l.result, l.keys,
 		l.operations, l.unknown, l.duration.Round(time.Millisecond))
 }
+
+// visualize writes the visualization of porcupine into a new temporary folder, which stays, and tells where it is.
+// etcd: tests/robustness/validate/result.go: LinearizationResult.Visualize
+func visualize(l linearization) string {
+	dir, err := os.MkdirTemp("", "robustness-porcupine-")
+	if err != nil {
+		return fmt.Sprintf("no visualization: %v", err)
+	}
+
+	path := filepath.Join(dir, "history.html")
+	if err := porcupine.VisualizePath(keyModel, l.info, path); err != nil {
+		return fmt.Sprintf("no visualization: %v", err)
+	}
+
+	return "see the visualization " + path
+}
+```
