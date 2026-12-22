@@ -115,8 +115,8 @@ controllerManager:
     concurrentReconciles: 1
     # The longest wait for a failure to resolve after the success of its RemediationRequest (--remediation-cool-down).
     coolDown: 10m
-    # The order of the recovery actions in the merged ladder of an entity (--remediation-action-priority). The actions that are not in the list come after it, in alphabetical order.
-    actionPriority: []
+    # The order of the recovery actions of a merged ladder (--remediation-action-priority). The actions that are not in the list come after it, by name. A single ladder keeps the order of its agent.
+    actionPriority: [COMPONENT_RESET, REBOOT, RESTART_BM, REPLACE_VM, CONTACT_SUPPORT]
   # The lifecycle controller. It runs the tests of the ValidationRequests in the namespace of the release.
   lifecycle:
     # The QPS of the client of the controller (--lifecycle-qps).

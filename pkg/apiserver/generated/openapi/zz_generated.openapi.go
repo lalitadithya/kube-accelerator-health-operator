@@ -926,7 +926,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Impact(re
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "RecoveryLadder is the recovery steps that the agent suggests now, the preferred step first.",
+							Description: "RecoveryLadder is the recovery steps that the agent suggests, the preferred step first; it cannot change once set.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -2491,7 +2491,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 					},
 					"status": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Status is the progress of the remediation, which the plugin reports.",
+							Description: "Status is the progress of the remediation, which the plugin reports, and the result of its cool-down.",
 							Default:     map[string]interface{}{},
 							Ref:         ref(v1alpha1.RemediationRequestStatus{}.OpenAPIModelName()),
 						},
@@ -2604,7 +2604,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "RemediationRequestStatus is the progress of a remediation, which the remediation plugin reports.",
+				Description: "RemediationRequestStatus is the progress of a remediation, which the plugin reports, and the result of its cool-down.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"conditions": {
@@ -2617,7 +2617,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Conditions are Accepted and Succeeded.",
+							Description: "Conditions are Accepted and Succeeded, which the plugin sets, and CoolOff, which the remediation controller sets.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{

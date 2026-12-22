@@ -38,6 +38,8 @@ const (
 	reset = "COMPONENT_RESET"
 	// contactSupport is the action that asks the support to repair the node.
 	contactSupport = "CONTACT_SUPPORT"
+	// fieldDiag is the action that runs the field diagnostics of a device.
+	fieldDiag = "RUN_FIELDDIAG"
 )
 
 // agent is the reporter that owns the impacts of the specs: the username of its service account.
@@ -235,6 +237,15 @@ func gpuFailure(ids ...string) v1alpha1.IncidentEntry {
 	return v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeDeviceFailed, Impact: impacts}
 }
 
+// twoDeviceActions is an open failure of the GPU id whose ladder resets the GPU, then runs its field diagnostics.
+func twoDeviceActions(id string) v1alpha1.IncidentEntry {
+	failure := gpuFailure(id)
+	failure.Impact[0].RecoveryLadder = append(failure.Impact[0].RecoveryLadder,
+		v1alpha1.RecoveryStep{Scope: v1alpha1.ScopeDevice, Action: fieldDiag})
+
+	return failure
+}
+
 // gpuDegraded is an open degradation of the GPUs ids whose recovery ladders start with a reset of the GPU.
 func gpuDegraded(ids ...string) v1alpha1.IncidentEntry {
 	failure := gpuFailure(ids...)
@@ -330,6 +341,15 @@ func rebootFailure(node string) []v1alpha1.IncidentEntry {
 	return []v1alpha1.IncidentEntry{nodeFailure(node, reboot)}
 }
 
+// rebootThenSupport is the failure of a node whose ladder reboots the node, then calls the support.
+func rebootThenSupport(node string) []v1alpha1.IncidentEntry {
+	failure := nodeFailure(node, reboot)
+	failure.Impact[0].RecoveryLadder = append(failure.Impact[0].RecoveryLadder,
+		v1alpha1.RecoveryStep{Scope: v1alpha1.ScopeNode, Action: contactSupport})
+
+	return []v1alpha1.IncidentEntry{failure}
+}
+
 // laterSupportFailure is rebootFailure with a later impact on the node whose recovery is a call to the support.
 func laterSupportFailure(node string) []v1alpha1.IncidentEntry {
 	failure := nodeFailure(node, reboot)
@@ -344,18 +364,6 @@ func laterSupportFailure(node string) []v1alpha1.IncidentEntry {
 // gpuEntries returns entries for each node, for a table whose failures name GPUs only.
 func gpuEntries(entries ...v1alpha1.IncidentEntry) func(node string) []v1alpha1.IncidentEntry {
 	return func(string) []v1alpha1.IncidentEntry { return entries }
-}
-
-// resets returns the request of the reset of the first GPU of ids, and the requests of the resets of all of ids.
-func resets(ids ...string) func(node string) (string, []string) {
-	return func(node string) (string, []string) {
-		names := make([]string, 0, len(ids))
-		for _, id := range ids {
-			names = append(names, remediationrequests.RequestName(node, gpu(id), reset))
-		}
-
-		return names[0], names
-	}
 }
 
 // markDeleted deletes the Incident named name while a finalizer keeps it until the spec ends.
@@ -453,6 +461,14 @@ func validationRequest(ctx context.Context, name string) *v1alpha1.ValidationReq
 	Expect(err).NotTo(HaveOccurred())
 
 	return request
+}
+
+// coolOffOf returns the condition CoolOff of the RemediationRequest named name, or nil when it has none.
+func coolOffOf(ctx context.Context, name string) *metav1.Condition {
+	request := remediationRequest(ctx, name)
+	Expect(request).NotTo(BeNil())
+
+	return meta.FindStatusCondition(request.Status.Conditions, v1alpha1.ConditionCoolOff)
 }
 
 // requestsOf returns the RemediationRequests that the Incident named name controls.

@@ -27,7 +27,7 @@ var _ = Describe("IncidentRule.Reading", func() {
 		},
 		Entry("one of two impacts", "incident.impact.exists(i, i.reason == 'A') || "+
 			"incident.impact.exists(i, i.reason == 'B')", ReadsOneIncident),
-		Entry("the recovery ladder, which the agent changes in place",
+		Entry("the recovery ladder: only the entity, the reason and the agent are fields of one incident",
 			"incident.impact.exists(i, i.recoveryLadder[0].action == 'RESTART_BM')", ReadsAggregate),
 		Entry("two impacts", "incident.impact.exists(i, i.reason == 'A') && "+
 			"incident.impact.exists(i, i.reason == 'B')", ReadsAggregate),

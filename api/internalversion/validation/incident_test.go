@@ -141,6 +141,10 @@ var _ = Describe("The check of a write of the spec of an Incident", func() {
 		Entry("an impact that goes", APIServer, validSpec(), func(s *v1alpha1.IncidentSpec) {
 			s.Incidents[0].Impact = nil
 		}, field.ErrorTypeForbidden, "spec.incidents[0].impact"),
+		Entry("a change of the recovery ladder of an impact", APIServer, validSpec(), func(s *v1alpha1.IncidentSpec) {
+			s.Incidents[2].Impact[0].RecoveryLadder = []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode,
+				Action: "REPLACE_VM"}}
+		}, field.ErrorTypeForbidden, "spec.incidents[2].impact[0].recoveryLadder"),
 		Entry("two impacts of one entity and reason", APIServer, nil, func(s *v1alpha1.IncidentSpec) {
 			s.Incidents[0].Impact = append(s.Incidents[0].Impact, gpuImpact("gpu-0"))
 		}, field.ErrorTypeDuplicate, "spec.incidents[0].impact[1]"),

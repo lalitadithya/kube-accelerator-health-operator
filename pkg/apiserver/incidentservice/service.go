@@ -39,6 +39,9 @@ var (
 // ErrRefused means that the check of the service refuses the Incident after the call: the reply is Unavailable.
 var ErrRefused = errors.New("the Incident refuses the call")
 
+// ErrLadderChanged means that the call changes the recovery ladder of an impact: the reply is InvalidArgument.
+var ErrLadderChanged = errors.New("the recovery ladder of an impact cannot change")
+
 // IncidentService serves the IncidentServiceV1 gRPC API.
 type IncidentService struct {
 	incidentv1.UnimplementedIncidentServiceV1Server
@@ -95,7 +98,7 @@ func NewIncidentService(c client.Client, nodes client.Reader, history bool, poli
 	return s, nil
 }
 
-// Report writes a call of an agent for its node, after the history of the call: Unavailable for an error, else OK.
+// Report writes the call of an agent after its history: OK, InvalidArgument for a changed ladder, or else Unavailable.
 // NVSentinel: platform-connectors/pkg/server/platform_connector_server.go: batchFailure
 func (s *IncidentService) Report(ctx context.Context, call *incidentv1.Incidents) (*emptypb.Empty, error) {
 	defer grpcratelimit.ReservationsFromContext(ctx).Settle()
@@ -116,7 +119,12 @@ func (s *IncidentService) Report(ctx context.Context, call *incidentv1.Incidents
 		incidentWrites.WithLabelValues(writeError(err)).Inc()
 		klog.FromContext(ctx).Error(err, "Call not acknowledged")
 
-		return nil, status.Errorf(codes.Unavailable, "failed to write the Incident: %v", err)
+		code := codes.Unavailable
+		if errors.Is(err, ErrLadderChanged) {
+			code = codes.InvalidArgument
+		}
+
+		return nil, status.Errorf(code, "failed to write the Incident: %v", err)
 	}
 
 	return &emptypb.Empty{}, nil

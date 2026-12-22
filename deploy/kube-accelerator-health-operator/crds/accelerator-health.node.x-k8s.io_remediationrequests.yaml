@@ -27,6 +27,9 @@ spec:
     - jsonPath: .status.conditions[?(@.type=="Succeeded")].status
       name: Succeeded
       type: string
+    - jsonPath: .status.conditions[?(@.type=="CoolOff")].status
+      name: CoolOff
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -95,10 +98,11 @@ spec:
               rule: self == oldSelf
           status:
             description: Status is the progress of the remediation, which the plugin
-              reports.
+              reports, and the result of its cool-down.
             properties:
               conditions:
-                description: Conditions are Accepted and Succeeded.
+                description: Conditions are Accepted and Succeeded, which the plugin
+                  sets, and CoolOff, which the remediation controller sets.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

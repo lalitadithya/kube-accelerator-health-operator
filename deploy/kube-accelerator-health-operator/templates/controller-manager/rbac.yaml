@@ -250,7 +250,7 @@ subjects:
     namespace: {{ .Release.Namespace }}
 ---
 # The rights of the remediation controller: the Nodes, the Incidents, and the RemediationRequests and the
-# ValidationRequests, which it creates and deletes at a move between plans.
+# ValidationRequests, which it creates and never deletes. It sets the condition CoolOff of a RemediationRequest.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -282,7 +282,12 @@ rules:
       - list
       - watch
       - create
-      - delete
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - remediationrequests/status
+    verbs:
+      - patch
   - apiGroups:
       - ""
     resources:

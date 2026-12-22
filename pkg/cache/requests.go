@@ -18,13 +18,14 @@ func remediationRequestTransform(obj any) (any, error) {
 
 	return &v1alpha1.RemediationRequest{
 		TypeMeta: request.TypeMeta,
-		// needed by remediation: the identity and the owner, which tells its own request from another one
+		// needed by remediation: the identity, the owner, which tells its own request from another one, and the deletion
 		ObjectMeta: metav1.ObjectMeta{
-			Name:            request.Name,
-			Namespace:       request.Namespace,
-			UID:             request.UID,
-			ResourceVersion: request.ResourceVersion,
-			OwnerReferences: request.OwnerReferences,
+			Name:              request.Name,
+			Namespace:         request.Namespace,
+			UID:               request.UID,
+			ResourceVersion:   request.ResourceVersion,
+			OwnerReferences:   request.OwnerReferences,
+			DeletionTimestamp: request.DeletionTimestamp,
 		},
 		// needed by remediation: the entity and the action of the request, and its state
 		Spec: v1alpha1.RemediationRequestSpec{ImpactSelector: request.Spec.ImpactSelector,

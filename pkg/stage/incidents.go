@@ -31,7 +31,7 @@ func Record(ctx context.Context, c client.Client, incident *v1alpha1.Incident, f
 			incident.Name, err)
 	}
 
-	observeRecord(fieldOwner, incident, section, condition, time.Now())
+	observeRecord(fieldOwner, incident, condition, time.Now())
 	trace.SpanFromContext(ctx).AddEvent("stage.recorded", trace.WithAttributes(
 		attribute.String(labelStage, fieldOwner), attribute.String("condition.type", condition.Type),
 		attribute.String("condition.status", string(condition.Status)),

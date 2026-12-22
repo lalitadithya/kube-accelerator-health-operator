@@ -32,26 +32,6 @@ var (
 		Help: "The changes of the condition of a stage in the Incidents, by stage, condition, status and reason.",
 	}, []string{labelStage, labelCondition, labelStatus, labelReason})
 
-	// stageDuration is the time from the start of a stage to its end, by stage and reason: Succeeded or Failed.
-	// NVSentinel: node-drainer/pkg/metrics/metrics.go: PodEvictionDuration
-	// NVSentinel: janitor/pkg/metrics/metrics.go: actionMTTRHistogram
-	stageDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
-		Name: "accelerator_health_stage_duration_seconds",
-		Help: "The time from the start of a stage to its end, by stage and reason: Succeeded or Failed. Only the " +
-			"drain has a start: the creation of the Incident.",
-		Buckets: prometheus.ExponentialBuckets(0.1, 2, 22),
-	}, []string{labelStage, labelReason})
-
-	// stageStartDelay is the time from the event that allows a stage to its start, by stage.
-	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: NodeQuarantineDuration
-	// NVSentinel: fault-remediation/pkg/metrics/metrics.go: CRGenerationDuration
-	stageStartDelay = prometheus.NewHistogramVec(prometheus.HistogramOpts{
-		Name: "accelerator_health_stage_start_delay_seconds",
-		Help: "The time from the event that allows a stage to its start: from the failure to the quarantine, from " +
-			"the quarantine to the drain, and from the drain to the remediation.",
-		Buckets: prometheus.ExponentialBuckets(0.01, 2, 22),
-	}, []string{labelStage})
-
 	// recoveryDuration is the time from the creation of an Incident to the release of its node.
 	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: NodeRemediationDurationSeconds
 	recoveryDuration = prometheus.NewHistogram(prometheus.HistogramOpts{
@@ -63,12 +43,11 @@ var (
 
 // init registers the metrics of the stages with the registry of controller-runtime.
 func init() {
-	metrics.Registry.MustRegister(stageTransitions, stageDuration, stageStartDelay, recoveryDuration)
+	metrics.Registry.MustRegister(stageTransitions, recoveryDuration)
 }
 
 // observeRecord records the metrics of a write of Record, with before the Incident before the write, and now its time.
-func observeRecord(stage string, before *v1alpha1.Incident, section *v1alpha1.IncidentStatus,
-	condition metav1.Condition, now time.Time) {
+func observeRecord(stage string, before *v1alpha1.Incident, condition metav1.Condition, now time.Time) {
 	if condition.Type == "" {
 		return
 	}
@@ -79,66 +58,9 @@ func observeRecord(stage string, before *v1alpha1.Incident, section *v1alpha1.In
 	}
 
 	stageTransitions.WithLabelValues(stage, condition.Type, string(condition.Status), condition.Reason).Inc()
-	observeTransition(stage, before, section, condition, now)
-}
-
-// observeTransition observes the duration of a stage at its end, its start delay, and the recovery of the node.
-func observeTransition(stage string, before *v1alpha1.Incident, section *v1alpha1.IncidentStatus,
-	condition metav1.Condition, now time.Time) {
-	if start := startTimeOf(before, section); start != nil &&
-		(condition.Reason == v1alpha1.ReasonSucceeded || condition.Reason == v1alpha1.ReasonFailed) {
-		stageDuration.WithLabelValues(stage, condition.Reason).Observe(now.Sub(start.Time).Seconds())
-	}
-
-	if allowed, ok := allowedAt(before, condition); ok {
-		stageStartDelay.WithLabelValues(stage).Observe(now.Sub(allowed).Seconds())
-	}
 
 	if condition.Type == v1alpha1.ConditionQuarantined && condition.Reason == v1alpha1.ReasonUnquarantined &&
 		!before.CreationTimestamp.IsZero() {
 		recoveryDuration.Observe(now.Sub(before.CreationTimestamp.Time).Seconds())
 	}
-}
-
-// startTimeOf returns the start of the stage of status: for a drain the creation of the Incident, else none.
-func startTimeOf(before *v1alpha1.Incident, status *v1alpha1.IncidentStatus) *metav1.Time {
-	if status.Drain != nil && !before.CreationTimestamp.IsZero() {
-		return &before.CreationTimestamp
-	}
-
-	return nil
-}
-
-// allowedAt returns the time of the event that allowed the start that condition records, and whether it is a start.
-func allowedAt(before *v1alpha1.Incident, condition metav1.Condition) (time.Time, bool) {
-	switch {
-	case condition.Type == v1alpha1.ConditionQuarantined && condition.Status == metav1.ConditionTrue:
-		return firstOpened(before)
-	case condition.Type == v1alpha1.ConditionDrained && condition.Reason == v1alpha1.ReasonInProgress:
-		return transitionOf(before, v1alpha1.ConditionQuarantined)
-	case condition.Type == v1alpha1.ConditionRemediated && condition.Reason == v1alpha1.ReasonInProgress:
-		return transitionOf(before, v1alpha1.ConditionDrained)
-	default:
-		return time.Time{}, false
-	}
-}
-
-// firstOpened returns the creation of the Incident, when its first failure opened, before its first quarantine.
-func firstOpened(incident *v1alpha1.Incident) (time.Time, bool) {
-	if incident.CreationTimestamp.IsZero() ||
-		meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionQuarantined) != nil {
-		return time.Time{}, false
-	}
-
-	return incident.CreationTimestamp.Time, true
-}
-
-// transitionOf returns the time that the condition of the type became True.
-func transitionOf(incident *v1alpha1.Incident, conditionType string) (time.Time, bool) {
-	condition := meta.FindStatusCondition(incident.Status.Conditions, conditionType)
-	if condition == nil || condition.Status != metav1.ConditionTrue {
-		return time.Time{}, false
-	}
-
-	return condition.LastTransitionTime.Time, true
 }

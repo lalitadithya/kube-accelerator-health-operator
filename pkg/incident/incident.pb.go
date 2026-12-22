@@ -142,10 +142,8 @@ func (ScopeType) EnumDescriptor() ([]byte, []int) {
 // at once, and all of its state again at a period of 5 minutes or more. An incident with validation tests is a
 // one-off: the agent sends it once, and does not send it again.
 //
-// In a call, an entity has at most one incident of a reason. A reason can have one incident for each status. An agent
-// reports a reason at one severity only, CRITICAL or WARNING: the API refuses a call that opens a reason of an entity
-// at the other severity of its open fault. The API takes all the incidents of a call, or none: one incident that it
-// refuses refuses the call.
+// In a call, an entity has at most one incident of a reason. A reason can have one incident for each status. The API
+// takes all the incidents of a call, or none: one incident that it refuses refuses the call.
 type Incidents struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The number of the format of the message.
@@ -210,6 +208,7 @@ type Incident struct {
 	// The status of the incident. UNKNOWN refuses the call.
 	Status IncidentStatus `protobuf:"varint,3,opt,name=status,proto3,enum=incident.IncidentStatus" json:"status,omitempty"`
 	// The remediation steps that the agent suggests, the preferred step first. A CRITICAL or WARNING incident needs one.
+	// The ladder of a reason and an entity cannot change: the service refuses a call that sends another ladder.
 	RemediationLadder []*RemediationStep `protobuf:"bytes,4,rep,name=remediation_ladder,json=remediationLadder,proto3" json:"remediation_ladder,omitempty"`
 	// The measurements of the agent, such as an error code.
 	Measurements map[string]*anypb.Any `protobuf:"bytes,5,rep,name=measurements,proto3" json:"measurements,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`

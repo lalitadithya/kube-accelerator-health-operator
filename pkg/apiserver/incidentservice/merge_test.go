@@ -2,10 +2,12 @@ package incidentservice
 
 import (
 	"context"
+	"fmt"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident"
@@ -42,23 +44,35 @@ var _ = Describe("The forward merge of a call", func() {
 				HaveExactElements(beImpact("", "DeviceFellOffBus", false, "REBOOT"))))
 		})
 
-	It("updates the ladder of an impact in place for a report with a new ladder: one impact, not two",
-		func(ctx SpecContext) {
+	DescribeTable("refuses with InvalidArgument the whole call that gives a stored impact another ladder, and writes "+
+		"nothing",
+		func(ctx SpecContext, ended bool) {
 			name := uniqueName("new-ladder")
 			createNode(ctx, name)
 			cleanupIncident(name)
+
+			service := newService(false)
+			Expect(report(ctx, service, name, failure(name, "DeviceFellOffBus"))).To(Succeed())
+
+			if ended {
+				Expect(report(ctx, service, name, recovery(name, "DeviceFellOffBus"))).To(Succeed())
+			}
+
+			version := getIncident(ctx, name).ResourceVersion
 
 			replace := failure(name, "DeviceFellOffBus")
 			replace.RemediationLadder = []*incidentv1.RemediationStep{{Scope: incidentv1.ScopeType_NODE,
 				SuggestedAction: "REPLACE_VM"}}
 
-			service := newService(false)
-			Expect(report(ctx, service, name, failure(name, "DeviceFellOffBus"))).To(Succeed())
-			Expect(report(ctx, service, name, replace)).To(Succeed())
-
-			Expect(failureOfType(getIncident(ctx, name), v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact",
-				HaveExactElements(beImpact("", "DeviceFellOffBus", false, "REPLACE_VM"))))
-		})
+			err := report(ctx, service, name, failure(name, "NvLinkDown"), replace)
+			Expect(err).To(beStatus(codes.InvalidArgument, ErrLadderChanged.Error()))
+			Expect(status.Convert(err).Message()).To(ContainSubstring(fmt.Sprintf("the impact %q of Node %s",
+				reporter+"/DeviceFellOffBus", name)))
+			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(version))
+		},
+		Entry("an open impact", false),
+		Entry("a resolved impact", true),
+	)
 
 	DescribeTable("resolves the impact of a device entry only for the device of the RESOLVED incident",
 		func(ctx SpecContext, call []*incidentv1.Incident) {

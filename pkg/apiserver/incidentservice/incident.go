@@ -268,7 +268,7 @@ func (s *IncidentService) shouldSkipEntry(ctx context.Context, merged v1alpha1.I
 	return true
 }
 
-// checkWrite refuses the merged Incident: a deleted Incident, an impact with tests that a RESOLVED ends, or the cap.
+// checkWrite refuses the merged Incident: deleted, a changed ladder, a RESOLVED for an impact with tests, or the cap.
 func (s *IncidentService) checkWrite(original, merged *v1alpha1.Incident) error {
 	if original.DeletionTimestamp != nil {
 		return ErrDeleted
@@ -276,6 +276,13 @@ func (s *IncidentService) checkWrite(original, merged *v1alpha1.Incident) error 
 
 	for _, entry := range merged.Spec.Incidents {
 		for _, impact := range entry.Impact {
+			if s.ladderChanged(original, entry.Type, impact) {
+				entity, _ := v1alpha1.ImpactEntity(&entry, &impact)
+
+				return fmt.Errorf("%w: the Incident has the impact %q of %s %s with another ladder", ErrLadderChanged,
+					impact.Reason, entity.Kind, entity.Match)
+			}
+
 			if impact.AutoResolveOnValidation && impact.Resolved && s.openIn(original, entry.Type, impact) {
 				return fmt.Errorf("%w: the impact %q of %q has validation tests, so their pass resolves it, not a "+
 					"RESOLVED report", ErrRefused, impact.Reason, impact.Entity)
@@ -296,6 +303,17 @@ func (s *IncidentService) openIn(incident *v1alpha1.Incident, entryType v1alpha1
 	return slices.ContainsFunc(incident.Spec.Incidents, func(entry v1alpha1.IncidentEntry) bool {
 		return entry.Type == entryType && slices.ContainsFunc(entry.Impact, func(old v1alpha1.Impact) bool {
 			return old.Entity == impact.Entity && old.Reason == impact.Reason && !old.Resolved
+		})
+	})
+}
+
+// ladderChanged reports whether the entry of the type of the Incident has the impact, open or not, with another ladder.
+func (s *IncidentService) ladderChanged(incident *v1alpha1.Incident, entryType v1alpha1.IncidentType,
+	impact v1alpha1.Impact) bool {
+	return slices.ContainsFunc(incident.Spec.Incidents, func(entry v1alpha1.IncidentEntry) bool {
+		return entry.Type == entryType && slices.ContainsFunc(entry.Impact, func(old v1alpha1.Impact) bool {
+			return old.Entity == impact.Entity && old.Reason == impact.Reason &&
+				!slices.Equal(old.RecoveryLadder, impact.RecoveryLadder)
 		})
 	})
 }

@@ -19,8 +19,7 @@ var _ = Describe("The apply of a pass", func() {
 			createIncident(ctx, name, deviceEntry(v1alpha1.IncidentTypeDeviceFailed, fault))
 			recordRemediated(ctx, name, v1alpha1.ReasonSucceeded)
 			again := withTests(gpuImpact("GPU-0", xidError))
-			again.RecoveryLadder = append(again.RecoveryLadder, v1alpha1.RecoveryStep{Scope: v1alpha1.ScopeNode,
-				Action: restart})
+			again.ValidationTests = []string{dcgmDiag}
 			var once sync.Once
 			reported := make(chan error, 1)
 			p := &passes{beforeApply: func(ctx context.Context) {
@@ -34,7 +33,7 @@ var _ = Describe("The apply of a pass", func() {
 			Eventually(reported).Should(Receive(Succeed()), "the agent reports the fault again before the apply")
 			writesNothing(ctx, p, name)
 			Expect(impactOf(ctx, name, v1alpha1.IncidentTypeDeviceFailed, fault)).To(Equal(again),
-				"the fault stays open, with the ladder of the new report")
+				"the fault stays open, with the tests of the new report")
 			Expect(p.failed()).To(And(HaveLen(int(p.applies.Load())), HaveEach(Satisfy(apierrors.IsConflict))),
 				"the API server refuses each apply of the older version")
 			Expect(ownedFields(getIncident(ctx, name))).To(BeEmpty())

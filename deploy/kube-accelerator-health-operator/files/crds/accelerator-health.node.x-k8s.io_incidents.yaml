@@ -75,7 +75,8 @@ spec:
                             type: string
                           recoveryLadder:
                             description: RecoveryLadder is the recovery steps that
-                              the agent suggests now, the preferred step first.
+                              the agent suggests, the preferred step first; it cannot
+                              change once set.
                             items:
                               description: RecoveryStep is one step of a recovery
                                 ladder.

@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
@@ -37,9 +36,8 @@ const (
 // fieldManager is the field manager of the applies of the remediation controller.
 const fieldManager = "remediation"
 
-// Client creates the RemediationRequests and reads them from the cache.
+// Client creates the RemediationRequests of the remediation stage.
 // NVSentinel: fault-remediation/pkg/remediation/remediation.go: FaultRemediationClient
-// NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRStatusChecker
 type Client struct {
 	// client is the client of the manager, which reads from the cache.
 	client client.Client
@@ -48,28 +46,6 @@ type Client struct {
 // NewClient returns a Client that reads the cache and writes with c.
 func NewClient(c client.Client) *Client {
 	return &Client{client: c}
-}
-
-// Get returns the RemediationRequest named name that incident controls, from the cache, or nil when there is none.
-// NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRStatusChecker.GetCRState
-func (c *Client) Get(ctx context.Context, incident *v1alpha1.Incident, name string) (*v1alpha1.RemediationRequest,
-	error) {
-	request := &v1alpha1.RemediationRequest{}
-
-	err := c.client.Get(ctx, client.ObjectKey{Name: name}, request)
-	if apierrors.IsNotFound(err) {
-		return nil, nil
-	}
-
-	if err != nil {
-		return nil, fmt.Errorf("failed to read the RemediationRequest %s from the cache: %w", name, err)
-	}
-
-	if !metav1.IsControlledBy(request, incident) {
-		return nil, kubeclient.OwnerError(request, incident)
-	}
-
-	return request, nil
 }
 
 // State reads the state of request from its conditions Succeeded and Accepted, with the condition that gives it.

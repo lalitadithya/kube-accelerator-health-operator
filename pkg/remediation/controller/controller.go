@@ -22,17 +22,16 @@ import (
 // Name is the name of the controller in the logs and the metrics, and the field manager of its writes.
 const Name = "remediation"
 
-// maxTests is the most ValidationTests that one ValidationRequest runs.
-const maxTests = 16
-
-// The condition of the stage, and the reasons of its states: the terminal states, the resolution and the work.
+// The condition of the stage, and the reasons of its states: the terminal states and the work.
 const (
 	// conditionType is the condition of the stage.
 	conditionType = v1alpha1.ConditionRemediated
-	// reasonSucceeded is the terminal state of success: each entity passed its step and its validation.
+	// reasonSucceeded is the terminal state of success: the ladder of each entity ended with a passed validation.
 	reasonSucceeded = v1alpha1.ReasonSucceeded
-	// reasonFailed is the terminal state of failure: a step, a cool-down or a validation failed, or cannot run.
+	// reasonFailed is the terminal state of failure: a ladder ended with a failure and no next rung, or cannot run.
 	reasonFailed = v1alpha1.ReasonFailed
+	// reasonDrainEscalation is the terminal state of a plan that reached a step wider than its failure.
+	reasonDrainEscalation = v1alpha1.ReasonDrainEscalationRequired
 	// reasonRunning is the state while a request, a cool-down or a validation runs.
 	reasonRunning = v1alpha1.ReasonInProgress
 )
@@ -40,15 +39,15 @@ const (
 // Reconciler reconciles the Incidents for the remediation stage, which also validates the remediated entities.
 // NVSentinel: fault-remediation/pkg/reconciler/reconciler.go: FaultRemediationReconciler
 type Reconciler struct {
-	// client reads the Incidents, the Nodes and the requests from the cache, and writes the status of the stage.
+	// client reads the Incidents, the Nodes and the requests from the cache, and writes the stage and each CoolOff.
 	client client.Client
 	// policies are the PipelinePolicies that the controller-manager read at its start.
 	policies *pipelinepolicy.Policies
 	// tests are the tests of the revalidation section of each rule that turns the validation on, by rule name.
 	tests map[string][]string
-	// remediationRequests creates the RemediationRequests and reads them from the cache.
+	// remediationRequests creates the RemediationRequests.
 	remediationRequests *remediationrequests.Client
-	// validationRequests creates the ValidationRequests and reads them from the cache.
+	// validationRequests creates the ValidationRequests.
 	validationRequests *validationrequests.Client
 	// coolDown is the longest wait for a failure to resolve after the success of its RemediationRequest.
 	coolDown time.Duration

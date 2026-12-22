@@ -112,8 +112,8 @@ kubectl get remediationrequest $REBOOT
 ```
 
 ```text
-NAME                      ENTITY                      ACTION   ACCEPTED   SUCCEEDED   AGE
-7479d8cd29c5ce58-reboot   accelerator-health-worker   REBOOT                          0s
+NAME                      ENTITY                      ACTION   ACCEPTED   SUCCEEDED   COOLOFF   AGE
+7479d8cd29c5ce58-reboot   accelerator-health-worker   REBOOT                                    0s
 ```
 
 The new training pod waits, because no other node has eight free GPUs.
@@ -128,7 +128,7 @@ status:
 
 # After the reboot, the pipeline waits for the end of the failure for not more than the cool-down of 10 minutes
 kubectl wait incident/accelerator-health-worker --timeout=1m \
-  --for=jsonpath='{.status.conditions[?(@.type=="Remediated")].message}'='Step 2: waiting up to 10m0s for the failure of Node accelerator-health-worker to resolve'
+  --for=jsonpath='{.status.conditions[?(@.type=="Remediated")].message}'="CoolOff: waiting up to 10m0s for the failure of Node accelerator-health-worker to resolve after the RemediationRequest $REBOOT"
 ```
 
 Report the end of the failure before the end of the cool-down. When the
@@ -179,8 +179,8 @@ inference-server-665569d64b-k9mj4   1/1     Running   0          2m40s
 inference-server-665569d64b-lhrrb   0/1     Pending   0          70s
 inference-server-665569d64b-q6jzq   1/1     Running   0          2m40s
 inference-server-665569d64b-z26qq   1/1     Running   0          2m40s
-NAME                               ENTITY                                     ACTION            ACCEPTED   SUCCEEDED   AGE
-393057c741d38af9-component-reset   gpu-04bf42ba-2fb4-6e4b-0211-29fef69f8b71   COMPONENT_RESET                          0s
+NAME                               ENTITY                                     ACTION            ACCEPTED   SUCCEEDED   COOLOFF   AGE
+393057c741d38af9-component-reset   gpu-04bf42ba-2fb4-6e4b-0211-29fef69f8b71   COMPONENT_RESET                                    0s
 ```
 
 The other three inference pods continue to operate. The new inference pod
@@ -196,7 +196,7 @@ status:
 
 # After the reset, the pipeline waits for the end of the failure for not more than the cool-down of 10 minutes
 kubectl wait incident/accelerator-health-worker2 --timeout=1m \
-  --for=jsonpath='{.status.conditions[?(@.type=="Remediated")].message}'="Step 2: waiting up to 10m0s for the failure of gpu $GPU to resolve"
+  --for=jsonpath='{.status.conditions[?(@.type=="Remediated")].message}'="CoolOff: waiting up to 10m0s for the failure of gpu $GPU to resolve after the RemediationRequest $RESET"
 
 # Report the end of the failure, with the same impact. The rule of the pool inference names no test, so Remediated becomes True at once.
 # The pipeline uncordons the node, and the TTL controller deletes the Incident.

@@ -4,12 +4,22 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// The conditions of a RemediationRequest, which the remediation plugin sets.
+// The conditions of a RemediationRequest that the remediation plugin sets.
 const (
 	// ConditionAccepted is True when a remediation plugin accepted the request, and False when it refused the request.
 	ConditionAccepted = "Accepted"
 	// ConditionSucceeded is True when the action succeeded, and False when it failed.
 	ConditionSucceeded = "Succeeded"
+)
+
+// The condition of a RemediationRequest that the remediation controller sets, and its reasons.
+const (
+	// ConditionCoolOff is True when the failure resolved in the cool-down after the request succeeded, else False.
+	ConditionCoolOff = "CoolOff"
+	// ReasonCoolOffSuccess is the reason of CoolOff when it is True: the failure resolved in the cool-down.
+	ReasonCoolOffSuccess = "CoolOffSuccess"
+	// ReasonCoolOffFailure is the reason of CoolOff when it is False: the failure stayed open after the cool-down.
+	ReasonCoolOffFailure = "CoolOffFailure"
 )
 
 // +kubebuilder:object:root=true
@@ -19,6 +29,7 @@ const (
 // +kubebuilder:printcolumn:name="Action",type=string,JSONPath=`.spec.recoveryAction`
 // +kubebuilder:printcolumn:name="Accepted",type=string,JSONPath=`.status.conditions[?(@.type=="Accepted")].status`
 // +kubebuilder:printcolumn:name="Succeeded",type=string,JSONPath=`.status.conditions[?(@.type=="Succeeded")].status`
+// +kubebuilder:printcolumn:name="CoolOff",type=string,JSONPath=`.status.conditions[?(@.type=="CoolOff")].status`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // RemediationRequest is one remediation attempt on an entity, with one recovery action.
@@ -30,7 +41,7 @@ type RemediationRequest struct {
 	// +required
 	Spec RemediationRequestSpec `json:"spec"`
 
-	// Status is the progress of the remediation, which the plugin reports.
+	// Status is the progress of the remediation, which the plugin reports, and the result of its cool-down.
 	// +optional
 	Status RemediationRequestStatus `json:"status,omitempty"`
 }
@@ -54,9 +65,9 @@ type RemediationRequestSpec struct {
 	Parameters map[string]string `json:"parameters,omitempty"`
 }
 
-// RemediationRequestStatus is the progress of a remediation, which the remediation plugin reports.
+// RemediationRequestStatus is the progress of a remediation, which the plugin reports, and the result of its cool-down.
 type RemediationRequestStatus struct {
-	// Conditions are Accepted and Succeeded.
+	// Conditions are Accepted and Succeeded, which the plugin sets, and CoolOff, which the remediation controller sets.
 	// +listType=map
 	// +listMapKey=type
 	// +optional

@@ -11,7 +11,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
-// The e2e values of the Tiltfile set the cool-down of step 2 to one minute.
+// The e2e values of the Tiltfile set the cool-down of the CoolOff step to one minute.
 var _ = Describe("A failure that stays open after its repair", Ordered, func() {
 	var node, request string
 

@@ -11,7 +11,7 @@
 // it has at most 128 bytes.
 //
 // Three writers change the spec of an Incident. The API server creates it with the Node and adds the faults: the lists
-// only grow. The entity and the reason, agent/Reason, are the key of an impact in its entry. A user changes only
-// responsePaused. The incident controller changes only resolved from false to true, on the impacts with
+// only grow. The entity and the reason, agent/Reason, are the key of an impact in its entry, and its ladder cannot
+// change. A user changes only responsePaused. The incident controller sets only resolved to true, on the impacts with
 // autoResolveOnValidation.
 package validation

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -36,7 +35,7 @@ const maxReportedResults = 5
 // fieldManager is the field manager of the applies of the remediation controller.
 const fieldManager = "remediation"
 
-// Client creates the ValidationRequests of the remediation stage and reads them from the cache.
+// Client creates the ValidationRequests of the remediation stage.
 // NVSentinel: fault-quarantine/pkg/validation/validation.go: ValidationClient
 type Client struct {
 	// client is the client of the manager, which reads from the cache.
@@ -46,28 +45,6 @@ type Client struct {
 // NewClient returns a Client that reads the cache and writes with c.
 func NewClient(c client.Client) *Client {
 	return &Client{client: c}
-}
-
-// Get returns the ValidationRequest named name that incident controls, from the cache, or nil when there is none.
-// NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRStatusChecker.GetCRState
-func (c *Client) Get(ctx context.Context, incident *v1alpha1.Incident, name string) (*v1alpha1.ValidationRequest,
-	error) {
-	request := &v1alpha1.ValidationRequest{}
-
-	err := c.client.Get(ctx, client.ObjectKey{Name: name}, request)
-	if apierrors.IsNotFound(err) {
-		return nil, nil
-	}
-
-	if err != nil {
-		return nil, fmt.Errorf("failed to read the ValidationRequest %s from the cache: %w", name, err)
-	}
-
-	if !metav1.IsControlledBy(request, incident) {
-		return nil, kubeclient.OwnerError(request, incident)
-	}
-
-	return request, nil
 }
 
 // Create applies the ValidationRequest named name, which incident controls and which runs tests on target.

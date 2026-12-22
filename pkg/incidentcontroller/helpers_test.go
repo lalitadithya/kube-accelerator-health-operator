@@ -54,9 +54,10 @@ const (
 	reset = "COMPONENT_RESET"
 	// reboot is the reboot of the node.
 	reboot = "REBOOT"
-	// restart is the restart of the bare-metal node.
-	restart = "RESTART_BM"
 )
+
+// dcgmDiag is a validation test that an agent asks for.
+const dcgmDiag = "dcgm-diag"
 
 // remediationStage is the field manager of the condition Remediated: the remediation stage.
 const remediationStage = "remediation"

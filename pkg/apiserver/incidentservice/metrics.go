@@ -116,7 +116,7 @@ func writeError(err error) string {
 		return writeEarlierNode
 	case errors.Is(err, ErrDeleted):
 		return writeDeleted
-	case errors.Is(err, ErrRefused), apierrors.IsInvalid(err):
+	case errors.Is(err, ErrRefused), errors.Is(err, ErrLadderChanged), apierrors.IsInvalid(err):
 		return writeInvalid
 	default:
 		return writeFailed

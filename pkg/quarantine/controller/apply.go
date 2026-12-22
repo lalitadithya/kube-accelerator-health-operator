@@ -83,7 +83,7 @@ func (r *Reconciler) checkLabelKeys(plans ...*v1alpha1.QuarantinePlan) error {
 	return nil
 }
 
-// holdForRemediation returns the condition of a quarantined node while Remediated is InProgress or Failed, and true.
+// holdForRemediation returns the condition of a quarantined node while Remediated is InProgress or terminal, and true.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.releaseClearedFaults
 func holdForRemediation(incident *v1alpha1.Incident) (metav1.Condition, bool, error) {
 	if !meta.IsStatusConditionTrue(incident.Status.Conditions, conditionType) {
@@ -95,6 +95,9 @@ func holdForRemediation(incident *v1alpha1.Incident) (metav1.Condition, bool, er
 		return quarantinedCondition(incident, reasonSucceeded, "Waiting for remediation"), true, nil
 	case v1alpha1.ReasonFailed:
 		return quarantinedCondition(incident, reasonSucceeded, "Holding the node: the remediation failed"), true, nil
+	case v1alpha1.ReasonDrainEscalationRequired:
+		return quarantinedCondition(incident, reasonSucceeded, "Holding the node: the remediation needs a wider "+
+			"drain"), true, nil
 	case "", v1alpha1.ReasonSucceeded:
 		return metav1.Condition{}, false, nil
 	default:

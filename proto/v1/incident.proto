@@ -23,10 +23,8 @@ service IncidentServiceV1 {
 // at once, and all of its state again at a period of 5 minutes or more. An incident with validation tests is a
 // one-off: the agent sends it once, and does not send it again.
 //
-// In a call, an entity has at most one incident of a reason. A reason can have one incident for each status. An agent
-// reports a reason at one severity only, CRITICAL or WARNING: the API refuses a call that opens a reason of an entity
-// at the other severity of its open fault. The API takes all the incidents of a call, or none: one incident that it
-// refuses refuses the call.
+// In a call, an entity has at most one incident of a reason. A reason can have one incident for each status. The API
+// takes all the incidents of a call, or none: one incident that it refuses refuses the call.
 message Incidents {
   // The number of the format of the message.
   uint32 version = 1;
@@ -43,6 +41,7 @@ message Incident {
   // The status of the incident. UNKNOWN refuses the call.
   IncidentStatus status = 3;
   // The remediation steps that the agent suggests, the preferred step first. A CRITICAL or WARNING incident needs one.
+  // The ladder of a reason and an entity cannot change: the service refuses a call that sends another ladder.
   repeated RemediationStep remediation_ladder = 4;
   // The measurements of the agent, such as an error code.
   map<string, google.protobuf.Any> measurements = 5;

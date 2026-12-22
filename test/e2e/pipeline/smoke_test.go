@@ -146,7 +146,7 @@ var _ = Describe("Two fatal failures of a GPU of a real node, the second after t
 			Eventually(ctx, func() *metav1.Condition {
 				return f.Condition(ctx, node, v1alpha1.ConditionRemediated)
 			}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(HaveField("Message",
-				HavePrefix("Step 2")), "the remediation waits for the failure to resolve")
+				HavePrefix("CoolOff:")), "the remediation waits for the failure to resolve")
 			Expect(getIncident(ctx, node).Status.Remediation).To(HaveField("Plan", Not(BeNil())))
 		})
 

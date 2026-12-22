@@ -74,6 +74,8 @@ const (
 	ReasonFailed = "Failed"
 	// ReasonStopped is the reason of a stage whose plan of the generation is empty, after the plan of an older one.
 	ReasonStopped = "Stopped"
+	// ReasonDrainEscalationRequired is the reason of Remediated for a recovery step with a scope wider than its failure.
+	ReasonDrainEscalationRequired = "DrainEscalationRequired"
 )
 
 // +kubebuilder:object:root=true
@@ -157,7 +159,7 @@ type Impact struct {
 	// +required
 	Reason string `json:"reason"`
 
-	// RecoveryLadder is the recovery steps that the agent suggests now, the preferred step first.
+	// RecoveryLadder is the recovery steps that the agent suggests, the preferred step first; it cannot change once set.
 	// +kubebuilder:validation:MaxItems=16
 	// +listType=atomic
 	// +optional

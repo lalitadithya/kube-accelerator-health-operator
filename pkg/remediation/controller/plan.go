@@ -60,7 +60,7 @@ func (r *Reconciler) plan(ctx context.Context, spec *v1alpha1.IncidentSpec, oldP
 	return plan, true, nil
 }
 
-// plannedTargets returns a target for each entity of failure, resolved or not, with the ladders and tests of impacts.
+// plannedTargets returns a target for each entity of failure, resolved or not, in the order of their first impacts.
 func (r *Reconciler) plannedTargets(failure *v1alpha1.IncidentEntry) []v1alpha1.RemediationTarget {
 	var targets []v1alpha1.RemediationTarget
 
@@ -74,11 +74,9 @@ func (r *Reconciler) plannedTargets(failure *v1alpha1.IncidentEntry) []v1alpha1.
 
 		i := slices.IndexFunc(targets, func(t v1alpha1.RemediationTarget) bool { return t.Entity == entity })
 		if i < 0 {
-			targets = append(targets, v1alpha1.RemediationTarget{Entity: entity})
+			targets = append(targets, v1alpha1.RemediationTarget{Entity: entity, Ladder: r.mergedLadder(failure, entity)})
 			i = len(targets) - 1
 		}
-
-		targets[i].Ladder = append(targets[i].Ladder, impact.RecoveryLadder...)
 
 		for _, test := range impact.ValidationTests {
 			if !slices.Contains(targets[i].Tests, test) {
@@ -87,29 +85,46 @@ func (r *Reconciler) plannedTargets(failure *v1alpha1.IncidentEntry) []v1alpha1.
 		}
 	}
 
-	for i := range targets {
-		targets[i].Ladder = mergedLadder(targets[i].Ladder, r.priority)
-	}
-
 	return targets
 }
 
-// mergedLadder returns the first step of each action of ladder: in the order of priority, then by action name.
-func mergedLadder(ladder []v1alpha1.RecoveryStep, priority []string) []v1alpha1.RecoveryStep {
-	var merged []v1alpha1.RecoveryStep
+// mergedLadder returns each step of the ladders of entity once: one ladder in its order, several by priority and name.
+func (r *Reconciler) mergedLadder(failure *v1alpha1.IncidentEntry,
+	entity v1alpha1.EntitySelector) []v1alpha1.RecoveryStep {
+	var (
+		merged, first []v1alpha1.RecoveryStep
+		seen, several bool
+	)
 
-	for _, step := range ladder {
-		if !slices.ContainsFunc(merged, func(s v1alpha1.RecoveryStep) bool { return s.Action == step.Action }) {
-			merged = append(merged, step)
+	for _, impact := range failure.Impact {
+		if impactEntity, ok := v1alpha1.ImpactEntity(failure, &impact); !ok || impactEntity != entity {
+			continue
+		}
+
+		switch {
+		case !seen:
+			first, seen = impact.RecoveryLadder, true
+		case !slices.Equal(first, impact.RecoveryLadder):
+			several = true
+		}
+
+		for _, step := range impact.RecoveryLadder {
+			if !slices.Contains(merged, step) {
+				merged = append(merged, step)
+			}
 		}
 	}
 
+	if !several {
+		return merged
+	}
+
 	rank := func(action string) int {
-		if i := slices.Index(priority, action); i >= 0 {
+		if i := slices.Index(r.priority, action); i >= 0 {
 			return i
 		}
 
-		return len(priority)
+		return len(r.priority)
 	}
 
 	slices.SortStableFunc(merged, func(a, b v1alpha1.RecoveryStep) int {

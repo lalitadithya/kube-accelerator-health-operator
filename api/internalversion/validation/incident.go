@@ -278,7 +278,7 @@ func validateEntity(entity *v1alpha1.EntitySelector, path *field.Path) field.Err
 	return append(allErrs, maxLength(entity.Match, MaxLabelLength, path.Child("match"))...)
 }
 
-// validateEntriesChange checks that each old entry stays, with its selector, and that its impacts stay.
+// validateEntriesChange checks that each old entry stays with its selector, and each old impact with its ladder.
 func validateEntriesChange(entries, old []v1alpha1.IncidentEntry, path *field.Path) field.ErrorList {
 	allErrs := field.ErrorList{}
 
@@ -297,16 +297,22 @@ func validateEntriesChange(entries, old []v1alpha1.IncidentEntry, path *field.Pa
 				"the selector is immutable"))
 		}
 
+		impacts := path.Index(current).Child("impact")
+
 		for j := range previous.Impact {
 			key := &previous.Impact[j]
-			if slices.ContainsFunc(entries[current].Impact, func(impact v1alpha1.Impact) bool {
+			written := slices.IndexFunc(entries[current].Impact, func(impact v1alpha1.Impact) bool {
 				return impact.Entity == key.Entity && impact.Reason == key.Reason
-			}) {
-				continue
-			}
+			})
 
-			allErrs = append(allErrs, field.Forbidden(path.Index(current).Child("impact"), fmt.Sprintf(
-				"the impact of the entity %q and the reason %q stays: the list only grows", key.Entity, key.Reason)))
+			switch {
+			case written < 0:
+				allErrs = append(allErrs, field.Forbidden(impacts, fmt.Sprintf(
+					"the impact of the entity %q and the reason %q stays: the list only grows", key.Entity, key.Reason)))
+			case !slices.Equal(entries[current].Impact[written].RecoveryLadder, key.RecoveryLadder):
+				allErrs = append(allErrs, field.Forbidden(impacts.Index(written).Child("recoveryLadder"), fmt.Sprintf(
+					"the recovery ladder of the entity %q and the reason %q is immutable", key.Entity, key.Reason)))
+			}
 		}
 	}
 

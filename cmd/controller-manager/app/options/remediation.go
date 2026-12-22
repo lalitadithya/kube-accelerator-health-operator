@@ -34,8 +34,8 @@ func (o *RemediationControllerOptions) AddFlags(fs *pflag.FlagSet) {
 	fs.DurationVar(&o.CoolDown, "remediation-cool-down", o.CoolDown,
 		"Set the longest wait for a failure to resolve after the success of its RemediationRequest.")
 	fs.StringSliceVar(&o.ActionPriority, "remediation-action-priority", o.ActionPriority,
-		"Set the order of the recovery actions in the merged ladder of an entity, as a comma-separated list. "+
-			"The actions that are not in the list come after it, in alphabetical order.")
+		"Set the order of the recovery actions of a merged ladder, as a comma-separated list. The actions that are "+
+			"not in the list come after it, by name. A single ladder keeps the order of its agent.")
 }
 
 // Validate checks the options and returns each error that it finds.

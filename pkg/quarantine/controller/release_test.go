@@ -37,6 +37,7 @@ var _ = Describe("The release of a node", func() {
 	const (
 		waitsForRemediation = "Waiting for remediation"
 		holdsFailed         = "Holding the node: the remediation failed"
+		holdsWiderDrain     = "Holding the node: the remediation needs a wider drain"
 		quarantinedAgain    = "Quarantined"
 		unquarantined       = "Unquarantined"
 	)
@@ -145,6 +146,15 @@ var _ = Describe("The release of a node", func() {
 				Expect(node.Spec.Unschedulable).To(BeFalse(), "the wait applies nothing again")
 				Expect(taintsOf(node)).To(BeEmpty())
 			})
+
+		It("holds a node whose remediation stopped at a step wider than its failure", func(ctx context.Context) {
+			resolve(ctx, xidTaint)
+
+			s.recordRemediated(ctx, name, v1alpha1.ReasonDrainEscalationRequired)
+			s.settle(ctx, name)
+
+			expectHeld(ctx, name, holdsWiderDrain, xidTaint)
+		})
 
 		// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestUnTaintAndUnCordonNode_NoChanges
 		It("releases a node that an operator uncordoned during its remediation, with no change of the Node",

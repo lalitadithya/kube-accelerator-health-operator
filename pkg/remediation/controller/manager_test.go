@@ -25,13 +25,13 @@ var _ = Describe("The remediation controller", func() {
 			Eventually(ctx, func(g Gomega) {
 				g.Expect(remediationRequest(ctx, request)).NotTo(BeNil())
 				g.Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
-					"Step 1"))
+					"Remediate:"))
 			}).Should(Succeed())
 
 			remediationSucceeded(ctx, request)
 			Eventually(ctx, func(g Gomega) {
 				g.Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
-					"Step 2"))
+					"CoolOff:"))
 			}).Should(Succeed())
 			planned := getIncident(ctx, name).Status.Remediation
 			Expect(planned.Plan).NotTo(BeNil())

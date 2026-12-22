@@ -8,7 +8,7 @@
 // the request queues the Incident. The owner reference does not block the deletion of the Incident, so the controller
 // needs no permission for its finalizers.
 //
-// A read of a request by its name comes from the cache. A request with the name that another object controls is an
-// error, and a create with its name fails until the name is free. The Incident of another node gives ErrOtherOwner. A
-// create of a request that the cache does not have yet finds it, and the pass tries again.
+// A create reads the cache first, and adopts the request of the Incident with the name. A create fails while another
+// object controls the name: the Incident of another node gives ErrOtherOwner. A create of a request that the cache
+// does not have yet finds it, and the pass tries again.
 package remediationrequests
