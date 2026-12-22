@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/klog/v2"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
@@ -54,22 +55,24 @@ func (r *Reconciler) isCopy(impact *v1alpha1.Impact) bool {
 	return r.agent != "" && impact.Agent == r.agent
 }
 
-// resolve is case 3: it applies resolved to the impacts that the resolve ends, on the read version.
-func (r *Reconciler) resolve(ctx context.Context, incident *v1alpha1.Incident) error {
+// resolve is case 3: it applies resolved to the impacts that it ends, on the read version, and returns the reply.
+func (r *Reconciler) resolve(ctx context.Context, incident *v1alpha1.Incident) (*unstructured.Unstructured, error) {
 	entryType := stage.SelectedEntry(&incident.Spec).Type
 
 	tracing.SetAnnotation(ctx, incident)
 
 	spec := &v1alpha1.IncidentSpec{Incidents: r.intent(incident)}
-	if _, err := kubeclient.ApplySpec(ctx, r.client, incident, spec, Name, true); err != nil {
-		return fmt.Errorf("failed to resolve the impacts of the failure %s of node %s: %w", entryType,
+
+	reply, err := kubeclient.ApplySpec(ctx, r.client, incident, spec, Name, true)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve the impacts of the failure %s of node %s: %w", entryType,
 			v1alpha1.NodeName(&incident.Spec), err)
 	}
 
 	klog.FromContext(ctx).V(2).Info("Resolved the impacts that the validation ended", "node",
 		v1alpha1.NodeName(&incident.Spec), "failure", entryType)
 
-	return nil
+	return reply, nil
 }
 
 // intent returns the apply of the resolve: each impact that the resolve ends, and each resolved one with tests again.

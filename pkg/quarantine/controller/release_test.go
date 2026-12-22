@@ -8,8 +8,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentlock"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // memoryTaint is the taint of memoryRule.
@@ -76,6 +79,36 @@ var _ = Describe("The release of a node", func() {
 			Expect(meta.FindStatusCondition(released.Status.Conditions, v1alpha1.ConditionQuarantined)).To(
 				HaveField("ObservedGeneration", released.Generation))
 		})
+
+	It("does not release the node while another controller holds the lock of the Incident, and holds the node for "+
+		"the remediation that the holder records", func(ctx context.Context) {
+		name := uniqueName("locked")
+		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"),
+			xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError"))))
+		createNode(ctx, name)
+		failure := checkFailure("GpuXidError", "gpu-0", true)
+		createIncident(ctx, name, failure)
+		s.settle(ctx, name)
+		before := getIncident(ctx, name)
+		Expect(incidentlock.TryLock(ctx, before)).To(BeTrue())
+
+		setFailures(ctx, name, resolvedFailure(failure))
+		resolved := getIncident(ctx, name)
+
+		Expect(s.pass(ctx, name)).To(Equal(reconcile.Result{RequeueAfter: incidentlock.RequeueDelay}))
+		Expect(getIncident(ctx, name).ResourceVersion).To(Equal(resolved.ResourceVersion), "the pass writes nothing")
+		Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue(), "the pass does not release the node")
+
+		reply, err := stage.Record(ctx, env.Client, before, remediationStage, &v1alpha1.IncidentStatus{},
+			v1alpha1.StageCondition(before, v1alpha1.ConditionRemediated, metav1.ConditionFalse,
+				v1alpha1.ReasonInProgress, "Recorded by the spec"))
+		Expect(err).NotTo(HaveOccurred())
+		incidentlock.Record(reply)
+		incidentlock.Unlock(before)
+		s.settle(ctx, name)
+
+		expectHeld(ctx, name, waitsForRemediation, xidTaint)
+	})
 
 	Context("with a remediation of the node", func() {
 		var (

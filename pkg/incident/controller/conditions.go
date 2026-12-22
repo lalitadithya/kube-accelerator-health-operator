@@ -59,94 +59,100 @@ var conditionTypes = []v1alpha1.IncidentType{
 	v1alpha1.IncidentTypeNodeGroupFailed, v1alpha1.IncidentTypeNodeGroupDegraded,
 }
 
-// removeConditions is case 1: it removes the conditions of the deleted Incident from the Node, and then the finalizer.
-func (r *Reconciler) removeConditions(ctx context.Context, incident *v1alpha1.Incident) (reconcile.Result, error) {
+// removeConditions is case 1: it removes the conditions from the Node, then the finalizer with the reply of its write.
+func (r *Reconciler) removeConditions(ctx context.Context,
+	incident *v1alpha1.Incident) (reconcile.Result, *unstructured.Unstructured, error) {
 	name := v1alpha1.NodeName(&incident.Spec)
 
 	owned, err := r.ownsLiveConditions(ctx, name)
 	if err != nil {
-		return reconcile.Result{}, fmt.Errorf("failed to check the conditions of the live Node: %w", err)
+		return reconcile.Result{}, nil, fmt.Errorf("failed to check the conditions of the live Node: %w", err)
 	}
 
 	if !owned && controllerutil.ContainsFinalizer(incident, v1alpha1.NodeConditionsFinalizer) {
-		return reconcile.Result{}, r.persistFinalizer(ctx, incident, false)
+		reply, err := r.persistFinalizer(ctx, incident, false)
+
+		return reconcile.Result{}, reply, err
 	}
 
 	if !owned {
 		klog.FromContext(ctx).V(4).Info("Skipped the deleted Incident: the Node has no condition of the controller, "+
 			"and the Incident has no finalizer of the controller", "node", name)
 
-		return reconcile.Result{}, nil
+		return reconcile.Result{}, nil, nil
 	}
 
 	node, err := r.cachedNode(ctx, name)
 	if err != nil {
-		return reconcile.Result{}, fmt.Errorf("failed to find the Node: %w", err)
+		return reconcile.Result{}, nil, fmt.Errorf("failed to find the Node: %w", err)
 	}
 
 	if node == nil || len(ownConditions(node.Status.Conditions)) == 0 {
 		klog.FromContext(ctx).V(2).Info("Skipped the removal of the conditions: the cache does not show them yet",
 			"node", name)
 
-		return reconcile.Result{}, nil
+		return reconcile.Result{}, nil, nil
 	}
 
 	if err := r.applyConditions(ctx, name, nil); err != nil {
-		return reconcile.Result{}, fmt.Errorf("failed to remove the conditions: %w", err)
+		return reconcile.Result{}, nil, fmt.Errorf("failed to remove the conditions: %w", err)
 	}
 
-	return reconcile.Result{RequeueAfter: removalCheckDelay}, nil
+	return reconcile.Result{RequeueAfter: removalCheckDelay}, nil, nil
 }
 
-// syncConditions is case 4: it adds or removes the finalizer, or applies the conditions of the failures to the Node.
+// syncConditions is case 5: it sets the finalizer with the reply of its write, or applies the conditions to the Node.
 // NVSentinel: platform-connectors/pkg/connectors/kubernetes/process_node_events.go: K8sConnector.updateNodeConditions
-func (r *Reconciler) syncConditions(ctx context.Context, incident *v1alpha1.Incident) (reconcile.Result, error) {
+func (r *Reconciler) syncConditions(ctx context.Context,
+	incident *v1alpha1.Incident) (reconcile.Result, *unstructured.Unstructured, error) {
 	logger := klog.FromContext(ctx).WithValues("node", v1alpha1.NodeName(&incident.Spec))
 	idle := reconcile.Result{RequeueAfter: r.ttlWait(incident)}
 
 	node, err := r.cachedNode(ctx, v1alpha1.NodeName(&incident.Spec))
 	if err != nil {
-		return reconcile.Result{}, fmt.Errorf("failed to find the Node: %w", err)
+		return reconcile.Result{}, nil, fmt.Errorf("failed to find the Node: %w", err)
 	}
 
 	if node == nil {
 		logger.V(2).Info("Skipped the conditions: the Node does not exist")
 
-		return idle, nil
+		return idle, nil, nil
 	}
 
 	wanted, err := r.wantsFinalizer(ctx, incident)
 	if err != nil {
-		return reconcile.Result{}, fmt.Errorf("failed to check the finalizer: %w", err)
+		return reconcile.Result{}, nil, fmt.Errorf("failed to check the finalizer: %w", err)
 	}
 
 	if wanted != controllerutil.ContainsFinalizer(incident, v1alpha1.NodeConditionsFinalizer) {
-		return reconcile.Result{}, r.persistFinalizer(ctx, incident, wanted)
+		reply, err := r.persistFinalizer(ctx, incident, wanted)
+
+		return reconcile.Result{}, reply, err
 	}
 
 	if !wanted {
 		logger.V(2).Info("Skipped the conditions: the Incident has no failure, and the Node has no condition of the " +
 			"controller")
 
-		return idle, nil
+		return idle, nil, nil
 	}
 
 	current := ownConditions(node.Status.Conditions)
 	conditions := wantedConditions(incident.Spec.Incidents, current, metav1.NewTime(r.clock.Now()))
 
 	if sameConditions(current, conditions) {
-		return idle, nil
+		return idle, nil, nil
 	}
 
 	if err := r.applyConditions(ctx, node.Name, conditions); err != nil {
-		return reconcile.Result{}, fmt.Errorf("failed to apply the conditions: %w", err)
+		return reconcile.Result{}, nil, fmt.Errorf("failed to apply the conditions: %w", err)
 	}
 
 	if len(conditions) == 0 {
-		return reconcile.Result{RequeueAfter: removalCheckDelay}, nil
+		return reconcile.Result{RequeueAfter: removalCheckDelay}, nil, nil
 	}
 
-	return reconcile.Result{}, nil
+	return reconcile.Result{}, nil, nil
 }
 
 // wantsFinalizer reports whether the Incident needs the finalizer: it has failures, or the live Node has conditions.
@@ -163,8 +169,9 @@ func (r *Reconciler) wantsFinalizer(ctx context.Context, incident *v1alpha1.Inci
 	return owned, nil
 }
 
-// persistFinalizer adds the finalizer to the Incident, or removes it, with a server-side apply of conditionsManager.
-func (r *Reconciler) persistFinalizer(ctx context.Context, incident *v1alpha1.Incident, finalizer bool) error {
+// persistFinalizer adds or removes the finalizer of the Incident as conditionsManager, and returns the reply or nil.
+func (r *Reconciler) persistFinalizer(ctx context.Context, incident *v1alpha1.Incident,
+	finalizer bool) (*unstructured.Unstructured, error) {
 	metadata := map[string]any{"name": incident.Name, "uid": string(incident.UID)}
 
 	if finalizer {
@@ -173,7 +180,7 @@ func (r *Reconciler) persistFinalizer(ctx context.Context, incident *v1alpha1.In
 
 	gvk, err := apiutil.GVKForObject(incident, r.client.Scheme())
 	if err != nil {
-		return fmt.Errorf("failed to find the kind of Incident %s: %w", incident.Name, err)
+		return nil, fmt.Errorf("failed to find the kind of Incident %s: %w", incident.Name, err)
 	}
 
 	apply := &unstructured.Unstructured{Object: map[string]any{"metadata": metadata}}
@@ -183,19 +190,20 @@ func (r *Reconciler) persistFinalizer(ctx context.Context, incident *v1alpha1.In
 
 	switch {
 	case finalizer && err != nil:
-		return fmt.Errorf("failed to add the finalizer to Incident %s: %w", incident.Name, err)
+		return nil, fmt.Errorf("failed to add the finalizer to Incident %s: %w", incident.Name, err)
 	case finalizer:
 		klog.FromContext(ctx).V(2).Info("Added the finalizer before the first condition of the Node", "node",
 			v1alpha1.NodeName(&incident.Spec))
 	case apierrors.IsConflict(err) || apierrors.IsNotFound(err):
+		return nil, nil
 	case err != nil:
-		return fmt.Errorf("failed to remove the finalizer from Incident %s: %w", incident.Name, err)
+		return nil, fmt.Errorf("failed to remove the finalizer from Incident %s: %w", incident.Name, err)
 	default:
 		klog.FromContext(ctx).V(2).Info("Removed the finalizer: the Node has no condition of the Incident", "node",
 			v1alpha1.NodeName(&incident.Spec))
 	}
 
-	return nil
+	return apply, nil
 }
 
 // applyConditions applies the conditions to the status of the Node, and removes each other condition of the manager.

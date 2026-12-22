@@ -18,5 +18,6 @@
 //     condition for each type of failure as the field manager node-conditions. A paused response does not stop it.
 //
 // A pass with nothing to do waits for the TTL rule, for at most one hour. Only the leader runs the controller. Each
-// pass sets the gauges of its node.
+// pass sets the gauges of its node. A pass holds the lock of package incidentlock. A read that gives NotFound removes
+// the lock of the Incident, or requeues while another pass holds it.
 package controller

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/klog/v2"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
@@ -100,20 +101,22 @@ func copiesChanged(spec *v1alpha1.IncidentSpec, copies []v1alpha1.IncidentEntry)
 	return false
 }
 
-// escalate is case 4: it applies the copies as the field manager escalation, on the read version.
+// escalate is case 4: it applies the copies as field manager escalation, on the read version, and returns the reply.
 func (r *Reconciler) escalate(ctx context.Context, incident *v1alpha1.Incident,
-	copies []v1alpha1.IncidentEntry) error {
+	copies []v1alpha1.IncidentEntry) (*unstructured.Unstructured, error) {
 	tracing.SetAnnotation(ctx, incident)
 
 	spec := &v1alpha1.IncidentSpec{Incidents: copies}
-	if _, err := kubeclient.ApplySpec(ctx, r.client, incident, spec, escalationManager, true); err != nil {
-		return fmt.Errorf("failed to apply the copies of node %s: %w", v1alpha1.NodeName(&incident.Spec), err)
+
+	reply, err := kubeclient.ApplySpec(ctx, r.client, incident, spec, escalationManager, true)
+	if err != nil {
+		return nil, fmt.Errorf("failed to apply the copies of node %s: %w", v1alpha1.NodeName(&incident.Spec), err)
 	}
 
 	klog.FromContext(ctx).V(2).Info("Applied the copies of the escalations", "node",
 		v1alpha1.NodeName(&incident.Spec))
 
-	return nil
+	return reply, nil
 }
 
 // stageRequests returns the requests of the sections of the stages, in the order of the pipeline.

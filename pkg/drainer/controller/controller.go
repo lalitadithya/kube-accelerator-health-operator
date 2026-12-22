@@ -7,6 +7,7 @@ import (
 
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -16,6 +17,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentlock"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
@@ -82,6 +84,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, client.IgnoreNotFound(fmt.Errorf("failed to read the Incident: %w", err))
 	}
 
+	if !incidentlock.TryLock(ctx, incident) {
+		return reconcile.Result{RequeueAfter: incidentlock.RequeueDelay}, nil
+	}
+
+	defer incidentlock.Unlock(incident)
+
 	if !checkPreconditions(ctx, incident) {
 		return reconcile.Result{}, nil
 	}
@@ -111,9 +119,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		applyErr = fmt.Errorf("failed to apply the drain plan: %w", applyErr)
 	}
 
-	if err := r.persist(ctx, incident, newPlan, condition); err != nil {
+	reply, err := r.persist(ctx, incident, newPlan, condition)
+	if err != nil {
 		return reconcile.Result{}, errors.Join(fmt.Errorf("failed to persist the drain: %w", err), applyErr)
 	}
+
+	incidentlock.Record(reply)
 
 	return reconcile.Result{RequeueAfter: requeueAfter}, applyErr
 }
@@ -137,21 +148,22 @@ func drainedCondition(incident *v1alpha1.Incident, reason, message string) metav
 	return v1alpha1.StageCondition(incident, conditionType, status, reason, message)
 }
 
-// persist writes plan and the condition at the generation of incident, when the generation or the condition changed.
+// persist writes plan and the condition at the generation of incident when one changed, and returns the reply or nil.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.RecordDrain
 func (r *Reconciler) persist(ctx context.Context, incident *v1alpha1.Incident, plan *v1alpha1.DrainPlan,
-	condition metav1.Condition) error {
+	condition metav1.Condition) (*unstructured.Unstructured, error) {
 	_, observedGeneration := storedPlan(incident)
 
 	condition.ObservedGeneration = incident.Generation
 	if observedGeneration == incident.Generation && !stage.ConditionChanged(incident, condition) {
-		return nil
+		return nil, nil
 	}
 
-	if _, err := stage.Record(ctx, r.client, incident, Name, &v1alpha1.IncidentStatus{
-		Drain: &v1alpha1.DrainStatus{Plan: plan, ObservedGeneration: incident.Generation}}, condition); err != nil {
-		return fmt.Errorf("failed to apply the drain section: %w", err)
+	reply, err := stage.Record(ctx, r.client, incident, Name, &v1alpha1.IncidentStatus{
+		Drain: &v1alpha1.DrainStatus{Plan: plan, ObservedGeneration: incident.Generation}}, condition)
+	if err != nil {
+		return nil, fmt.Errorf("failed to apply the drain section: %w", err)
 	}
 
-	return nil
+	return reply, nil
 }

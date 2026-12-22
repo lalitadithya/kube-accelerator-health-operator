@@ -6,6 +6,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -13,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentlock"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/validationrequests"
@@ -99,6 +101,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, client.IgnoreNotFound(fmt.Errorf("failed to read the Incident: %w", err))
 	}
 
+	if !incidentlock.TryLock(ctx, incident) {
+		return reconcile.Result{RequeueAfter: incidentlock.RequeueDelay}, nil
+	}
+
+	defer incidentlock.Unlock(incident)
+
 	goOn, newWork := checkPreconditions(ctx, incident)
 	if !goOn {
 		return reconcile.Result{}, nil
@@ -126,9 +134,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		plan, generation, generationChanged = oldPlan, observedGeneration, false
 	}
 
-	if err := r.persist(ctx, incident, plan, generation, condition, requests, generationChanged); err != nil {
+	reply, err := r.persist(ctx, incident, plan, generation, condition, requests, generationChanged)
+	if err != nil {
 		return reconcile.Result{}, fmt.Errorf("failed to persist the remediation: %w", err)
 	}
+
+	incidentlock.Record(reply)
 
 	return reconcile.Result{RequeueAfter: requeueAfter}, nil
 }
@@ -152,10 +163,11 @@ func remediatedCondition(incident *v1alpha1.Incident, reason, message string) me
 	return v1alpha1.StageCondition(incident, conditionType, status, reason, message)
 }
 
-// persist writes plan, the condition, generation and the stored requests with the new ones, when one of them changed.
+// persist writes plan, condition, generation and the stored and new requests when one changed, and returns the reply.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.RecordRemediation
 func (r *Reconciler) persist(ctx context.Context, incident *v1alpha1.Incident, plan *v1alpha1.RemediationPlan,
-	generation int64, condition metav1.Condition, requests []v1alpha1.StageRequest, generationChanged bool) error {
+	generation int64, condition metav1.Condition, requests []v1alpha1.StageRequest,
+	generationChanged bool) (*unstructured.Unstructured, error) {
 	var stored []v1alpha1.StageRequest
 	if incident.Status.Remediation != nil {
 		stored = incident.Status.Remediation.Requests
@@ -165,14 +177,15 @@ func (r *Reconciler) persist(ctx context.Context, incident *v1alpha1.Incident, p
 
 	condition.ObservedGeneration = generation
 	if !generationChanged && !stage.ConditionChanged(incident, condition) && len(all) == len(stored) {
-		return nil
+		return nil, nil
 	}
 
-	if _, err := stage.Record(ctx, r.client, incident, Name, &v1alpha1.IncidentStatus{
+	reply, err := stage.Record(ctx, r.client, incident, Name, &v1alpha1.IncidentStatus{
 		Remediation: &v1alpha1.RemediationStatus{Plan: plan, ObservedGeneration: generation, Requests: all}},
-		condition); err != nil {
-		return fmt.Errorf("failed to apply the remediation section: %w", err)
+		condition)
+	if err != nil {
+		return nil, fmt.Errorf("failed to apply the remediation section: %w", err)
 	}
 
-	return nil
+	return reply, nil
 }

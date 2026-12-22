@@ -6,6 +6,7 @@ import (
 
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentlock"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
@@ -80,6 +82,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, client.IgnoreNotFound(fmt.Errorf("failed to read the Incident: %w", err))
 	}
 
+	if !incidentlock.TryLock(ctx, incident) {
+		return reconcile.Result{RequeueAfter: incidentlock.RequeueDelay}, nil
+	}
+
+	defer incidentlock.Unlock(incident)
+
 	if !checkPreconditions(ctx, incident) {
 		return reconcile.Result{}, nil
 	}
@@ -111,9 +119,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		recorded, generation = oldPlan, observedGeneration
 	}
 
-	if err := r.persist(ctx, incident, recorded, generation, condition); err != nil {
+	reply, err := r.persist(ctx, incident, recorded, generation, condition)
+	if err != nil {
 		return reconcile.Result{}, fmt.Errorf("failed to record the plan: %w", err)
 	}
+
+	incidentlock.Record(reply)
 
 	return reconcile.Result{}, nil
 }
@@ -137,22 +148,22 @@ func quarantinedCondition(incident *v1alpha1.Incident, reason, message string) m
 	return v1alpha1.StageCondition(incident, conditionType, status, reason, message)
 }
 
-// persist writes plan, the condition and generation, when the generation of the section or the condition changed.
+// persist writes plan, the condition and generation when one changed, and returns the reply, or nil with no write.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.RecordQuarantine
 func (r *Reconciler) persist(ctx context.Context, incident *v1alpha1.Incident, plan *v1alpha1.QuarantinePlan,
-	generation int64, condition metav1.Condition) error {
+	generation int64, condition metav1.Condition) (*unstructured.Unstructured, error) {
 	_, observedGeneration := storedPlan(incident)
 	condition.ObservedGeneration = generation
 
 	if generation == observedGeneration && !stage.ConditionChanged(incident, condition) {
-		return nil
+		return nil, nil
 	}
 
-	_, err := stage.Record(ctx, r.client, incident, Name, &v1alpha1.IncidentStatus{
+	reply, err := stage.Record(ctx, r.client, incident, Name, &v1alpha1.IncidentStatus{
 		Quarantine: &v1alpha1.QuarantineStatus{Plan: plan, ObservedGeneration: generation}}, condition)
 	if err != nil {
-		return fmt.Errorf("failed to record the quarantine section: %w", err)
+		return nil, fmt.Errorf("failed to record the quarantine section: %w", err)
 	}
 
-	return nil
+	return reply, nil
 }

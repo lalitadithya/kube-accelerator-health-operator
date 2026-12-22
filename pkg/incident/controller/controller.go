@@ -8,6 +8,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/util/workqueue"
+	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -16,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentlock"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
@@ -68,6 +70,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	if apierrors.IsNotFound(err) {
 		deleteGauges(req.Name)
 
+		if !incidentlock.Remove(req.Name) {
+			klog.FromContext(ctx).V(2).Info("Requeued the pass: another pass holds the lock of the deleted Incident",
+				"node", req.Name)
+
+			return reconcile.Result{RequeueAfter: incidentlock.RequeueDelay}, nil
+		}
+
 		return reconcile.Result{}, nil
 	}
 
@@ -75,10 +84,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, fmt.Errorf("failed to read the Incident: %w", err)
 	}
 
+	if !incidentlock.TryLock(ctx, incident) {
+		return reconcile.Result{RequeueAfter: incidentlock.RequeueDelay}, nil
+	}
+
+	defer incidentlock.Unlock(incident)
+
 	setGauges(incident)
 
 	if incident.DeletionTimestamp != nil {
-		return r.removeConditions(ctx, incident)
+		result, reply, err := r.removeConditions(ctx, incident)
+		incidentlock.Record(reply)
+
+		return result, err
 	}
 
 	expired, err := r.expired(ctx, incident)
@@ -90,7 +108,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	case expired:
 		return r.deleteExpired(ctx, incident)
 	case r.resolvable(incident):
-		return reconcile.Result{}, r.resolve(ctx, incident)
+		reply, err := r.resolve(ctx, incident)
+		incidentlock.Record(reply)
+
+		return reconcile.Result{}, err
 	}
 
 	copies, err := r.wantedCopies(incident)
@@ -99,10 +120,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 
 	if copiesChanged(&incident.Spec, copies) {
-		return reconcile.Result{}, r.escalate(ctx, incident, copies)
+		reply, err := r.escalate(ctx, incident, copies)
+		incidentlock.Record(reply)
+
+		return reconcile.Result{}, err
 	}
 
-	return r.syncConditions(ctx, incident)
+	result, reply, err := r.syncConditions(ctx, incident)
+	incidentlock.Record(reply)
+
+	return result, err
 }
 
 // queueChangedNode queues the Incidents of a Node with a new UID, or with a change of a condition of a failure type.
