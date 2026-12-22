@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/config"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/options"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
@@ -204,7 +205,7 @@ type sharedClients struct {
 
 // newControllers creates each enabled controller in the order of the pipeline, with its clients and its manager.
 func newControllers(ctx context.Context, mgr ctrl.Manager, opts options.CompletedOptions, shared sharedClients,
-	policies *pipelinepolicy.Policies, kinds devices.Kinds, logger logr.Logger) ([]*RunningController, error) {
+	policies *pipelinepolicy.Policies, kinds v1alpha1.DeviceKinds, logger logr.Logger) ([]*RunningController, error) {
 	settings := settingsOf(opts)
 	descriptors := NewControllerDescriptors()
 

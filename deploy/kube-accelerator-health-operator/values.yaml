@@ -3,7 +3,7 @@ logFormat: json
 
 # The metrics of the apiserver and the controllers, for a token with the ClusterRole <namespace>-metrics-reader.
 metrics:
-  # The PodMonitor of the Prometheus Operator for the apiserver, the controllers and the pod device mapper.
+  # The PodMonitor of the Prometheus Operator for the apiserver, the controllers and the node-agent.
   podMonitor:
     # Create the PodMonitor, the service account metrics-reader and a token Secret. The CRD of the PodMonitor must exist.
     enabled: false
@@ -240,35 +240,32 @@ apiserver:
     limits:
       memory: 4Gi
 
-# The pod device mapper of NVSentinel: it writes the devices of each pod to the annotation dgxc.nvidia.com/devices of the pod.
-podDeviceMapper:
-  # Run the pod device mapper on each node.
-  enabled: true
-  # The image of the pod device mapper.
-  image:
-    repository: ghcr.io/nvidia/nvsentinel/pod-device-mapper
-    tag: v1.36.0
-    pullPolicy: IfNotPresent
-  # The log level of the mapper: debug, info, warn or error.
-  logLevel: info
-  # The port of the metrics endpoint. 0 turns it off.
+# The node-agent: a DaemonSet that writes the devices of each pod of its node to the annotation accelerator-health.node.x-k8s.io/devices of the pod.
+nodeAgent:
+  # The log verbosity (--v). At 2, the node-agent logs each change of an annotation.
+  logLevel: 2
+  # The port of the metrics endpoint, with HTTP.
   metricsPort: 2112
-  # The number of failed polls in a row after which the mapper stops. The mapper polls each 30 seconds.
-  maxConsecutiveFailures: 10
+  # The port of the /healthz and /readyz endpoints.
+  healthPort: 8081
+  # The QPS of the client of the node-agent (--kube-api-qps).
+  kubeAPIQPS: 5
+  # The burst of the client of the node-agent (--kube-api-burst).
+  kubeAPIBurst: 10
   # The --root-dir of the kubelet, with the PodResources socket of the kubelet.
   kubeletRootDir: /var/lib/kubelet
-  # The devices that the mapper records and the drainer reads, by kind. A kind has lowercase letters only, as the component kind of an incident. For NVIDIA GPUs, put the devices of GPU_UUID of the chart of NVSentinel under the kind gpu.
-  partialRemediationEntityTypes:
+  # The spec.kinds of the DeviceConfiguration that the node-agent records and the drainer reads. A kind has lowercase letters only, as the component kind of an incident. For NVIDIA GPUs, put the devices of GPU_UUID of global.partialRemediationEntityTypes of the chart of NVSentinel under the kind gpu.
+  deviceKinds:
     gpu:
       devices:
         - driver: gpu.example.com
           deviceClasses: ["gpu.example.com"]
           entityValueAttribute: uuid
-  # Where the mapper runs. The mapper writes no annotation on a node with no device.
+  # Where the node-agent runs. The node-agent writes no annotation on a node with no device.
   nodeSelector: {}
-  # The tolerations of the mapper pods.
+  # The tolerations of the node-agent pods.
   tolerations: []
-  # The CPU and the memory of each mapper pod.
+  # The CPU and the memory of each node-agent pod.
   resources:
     requests:
       cpu: 10m

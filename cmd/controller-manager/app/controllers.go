@@ -11,9 +11,9 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/options"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	drainercontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
 	incidentcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/controller"
@@ -42,8 +42,8 @@ type ControllerContext struct {
 	// Policies are the PipelinePolicies that the manager read once, when the process started.
 	Policies *pipelinepolicy.Policies
 
-	// DeviceKinds are the device kinds of the pod device mapper, which the manager read when the process started.
-	DeviceKinds devices.Kinds
+	// DeviceKinds are the device kinds of the node-agent, which the manager read when the process started.
+	DeviceKinds v1alpha1.DeviceKinds
 }
 
 // Controller is a controller of the controller-manager: the setup of its reconcilers.
@@ -101,7 +101,7 @@ func newDrainerController(ctx context.Context, cc ControllerContext) (*Controlle
 	return &Controller{
 		Setup: func(ctx context.Context, mgr ctrl.Manager) error {
 			if len(kinds) > 0 {
-				klog.FromContext(ctx).Info("Read the device kinds of the pod device mapper: a drain for the failures "+
+				klog.FromContext(ctx).Info("Read the device kinds of the node-agent: a drain for the failures "+
 					"of devices moves only their pods", "kinds", len(kinds))
 			}
 

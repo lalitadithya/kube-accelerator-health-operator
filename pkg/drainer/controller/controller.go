@@ -15,7 +15,6 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
@@ -45,8 +44,8 @@ type Reconciler struct {
 	client client.Client
 	// clientset evicts and deletes pods.
 	clientset kubernetes.Interface
-	// kinds are the device kinds of the pod device mapper, which a partial drain reads.
-	kinds devices.Kinds
+	// kinds are the device kinds of the node-agent, which a partial drain reads.
+	kinds v1alpha1.DeviceKinds
 	// evaluator gives the drain section of a plan and the next steps of a drain.
 	evaluator *evaluator.NodeDrainEvaluator
 	// podLabelKeys are the pod label keys that the cache of the manager keeps, for the selectors of the plans.
@@ -55,7 +54,7 @@ type Reconciler struct {
 
 // NewReconciler returns a Reconciler with the manager client c, the clientset, kinds, evaluator and the policies.
 // NVSentinel: node-drainer/pkg/reconciler/reconciler.go: NewReconciler
-func NewReconciler(c client.Client, clientset kubernetes.Interface, kinds devices.Kinds,
+func NewReconciler(c client.Client, clientset kubernetes.Interface, kinds v1alpha1.DeviceKinds,
 	evaluator *evaluator.NodeDrainEvaluator, policies *pipelinepolicy.Policies) *Reconciler {
 	return &Reconciler{client: c, clientset: clientset, kinds: kinds, evaluator: evaluator,
 		podLabelKeys: healthcache.PodLabelKeys(policies)}

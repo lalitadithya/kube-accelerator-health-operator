@@ -7,7 +7,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 )
 
@@ -18,8 +18,8 @@ type NodeDrainEvaluator struct {
 	reader client.Reader
 	// clientset force-deletes the pods of the mode Evict that stay too long.
 	clientset kubernetes.Interface
-	// kinds are the device kinds of the pod device mapper, which a partial drain reads.
-	kinds devices.Kinds
+	// kinds are the device kinds of the node-agent, which a partial drain reads.
+	kinds v1alpha1.DeviceKinds
 	// policies are the PipelinePolicies that decide a drain.
 	policies *pipelinepolicy.Policies
 }

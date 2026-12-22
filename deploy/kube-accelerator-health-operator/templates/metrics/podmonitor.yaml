@@ -1,5 +1,5 @@
 {{- if .Values.metrics.podMonitor.enabled }}
-# The scrapes of the apiserver (port https), the controller-manager (port https-metrics) and the mapper (port metrics).
+# The scrapes of the apiserver (port https), the controller-manager (port https-metrics) and the node-agent (port metrics).
 {{- $interval := .Values.metrics.podMonitor.interval }}
 apiVersion: monitoring.coreos.com/v1
 kind: PodMonitor
@@ -42,9 +42,7 @@ spec:
           key: token
       tlsConfig:
         insecureSkipVerify: true
-    {{- if and .Values.podDeviceMapper.enabled .Values.podDeviceMapper.metricsPort }}
     - port: metrics
       path: /metrics
       interval: {{ $interval }}
-    {{- end }}
 {{- end }}

@@ -13,7 +13,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/podutil"
 )
@@ -21,7 +20,7 @@ import (
 // NewNodeDrainEvaluator returns an evaluator of policies that reads the pods with reader, and deletes with clientset.
 // NVSentinel: node-drainer/pkg/evaluator/evaluator.go: NewNodeDrainEvaluator
 func NewNodeDrainEvaluator(policies *pipelinepolicy.Policies, reader client.Reader, clientset kubernetes.Interface,
-	kinds devices.Kinds) *NodeDrainEvaluator {
+	kinds v1alpha1.DeviceKinds) *NodeDrainEvaluator {
 	return &NodeDrainEvaluator{
 		reader:    reader,
 		clientset: clientset,

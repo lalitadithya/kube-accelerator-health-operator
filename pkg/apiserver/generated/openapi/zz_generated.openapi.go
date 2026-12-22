@@ -21,6 +21,10 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.CircuitBreaker{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_CircuitBreaker(ref),
 		v1alpha1.ConditionMatch{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ConditionMatch(ref),
 		v1alpha1.Cordon{}.OpenAPIModelName():                   schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Cordon(ref),
+		v1alpha1.DeviceConfiguration{}.OpenAPIModelName():      schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DeviceConfiguration(ref),
+		v1alpha1.DeviceConfigurationSpec{}.OpenAPIModelName():  schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DeviceConfigurationSpec(ref),
+		v1alpha1.DeviceKind{}.OpenAPIModelName():               schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DeviceKind(ref),
+		v1alpha1.DeviceSource{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DeviceSource(ref),
 		v1alpha1.DrainPlan{}.OpenAPIModelName():                schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainPlan(ref),
 		v1alpha1.DrainRequest{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainRequest(ref),
 		v1alpha1.DrainRequestList{}.OpenAPIModelName():         schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainRequestList(ref),
@@ -294,6 +298,169 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Cordon(re
 			SchemaProps: spec.SchemaProps{
 				Description: "Cordon marks a node unschedulable, and has no fields.",
 				Type:        []string{"object"},
+			},
+		},
+	}
+}
+
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DeviceConfiguration(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "DeviceConfiguration is the file of the device kinds of the node-agent and the drainer, and no custom resource.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(v1.ObjectMeta{}.OpenAPIModelName()),
+						},
+					},
+					"spec": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Spec holds the device kinds.",
+							Default:     map[string]interface{}{},
+							Ref:         ref(v1alpha1.DeviceConfigurationSpec{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"spec"},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.DeviceConfigurationSpec{}.OpenAPIModelName(), v1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DeviceConfigurationSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "DeviceConfigurationSpec holds the device kinds.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kinds": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kinds maps the kind of a device in an Incident, such as gpu, to the ways that a pod gets a device of the kind.",
+							Type:        []string{"object"},
+							AdditionalProperties: &spec.SchemaOrBool{
+								Allows: true,
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.DeviceKind{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.DeviceKind{}.OpenAPIModelName()},
+	}
+}
+
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DeviceKind(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "DeviceKind lists the ways that a pod gets a device of one kind.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"devices": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Devices are the ways that a pod gets a device of the kind.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.DeviceSource{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"devices"},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.DeviceSource{}.OpenAPIModelName()},
+	}
+}
+
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DeviceSource(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "DeviceSource is one way that a pod gets a device: a device plugin with ResourceNames, or a DRA driver.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"resourceNames": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ResourceNames are the exact resource names that pods request, such as nvidia.com/gpu.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+					"replicaSeparator": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ReplicaSeparator separates the device ID from the replica suffix of a shared device, for a device plugin.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"driver": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Driver is the name that the kubelet reports for an allocated DRA device.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"deviceClasses": {
+						SchemaProps: spec.SchemaProps{
+							Description: "DeviceClasses are the DeviceClass names that pods use in their claims.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+					"entityValueAttribute": {
+						SchemaProps: spec.SchemaProps{
+							Description: "EntityValueAttribute names the ResourceSlice attribute whose value identifies the device in an Incident.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
 			},
 		},
 	}

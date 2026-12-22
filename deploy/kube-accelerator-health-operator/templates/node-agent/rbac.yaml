@@ -1,0 +1,54 @@
+# The rights of the node-agent. The names of the cluster-scoped objects start with the namespace.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: node-agent
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.nodeAgent.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-node-agent
+  labels:
+    {{- include "kube-accelerator-health-operator.nodeAgent.labels" . | nindent 4 }}
+rules:
+  # The device annotation of the pods, and a pod that the kubelet does not find.
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - get
+      - patch
+  # The /pods endpoint of the kubelet: nodes/pods with the fine-grained authorization of the kubelet, else nodes/proxy.
+  - apiGroups:
+      - ""
+    resources:
+      - nodes/pods
+      - nodes/proxy
+    verbs:
+      - get
+  # The values of the DRA devices of the node.
+  - apiGroups:
+      - resource.k8s.io
+    resources:
+      - resourceslices
+    verbs:
+      - list
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-node-agent
+  labels:
+    {{- include "kube-accelerator-health-operator.nodeAgent.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-node-agent
+subjects:
+  - kind: ServiceAccount
+    name: node-agent
+    namespace: {{ .Release.Namespace }}

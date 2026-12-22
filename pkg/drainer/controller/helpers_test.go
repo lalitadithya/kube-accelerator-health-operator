@@ -51,9 +51,9 @@ func uniqueName(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, names.Add(1))
 }
 
-// gpuKinds returns the GPU kind of the default pod device mapper of NVSentinel, for its device plugin and DRA driver.
-func gpuKinds() devices.Kinds {
-	return devices.Kinds{"gpu": {Devices: []devices.Device{
+// gpuKinds returns the GPU kind of the chart of NVSentinel, for its device plugin and DRA driver.
+func gpuKinds() v1alpha1.DeviceKinds {
+	return v1alpha1.DeviceKinds{"gpu": {Devices: []v1alpha1.DeviceSource{
 		{ResourceNames: []string{"nvidia.com/gpu", "nvidia.com/pgpu", "nvidia.com/gpu.shared"}, ReplicaSeparator: "::"},
 		{Driver: "gpu.nvidia.com", DeviceClasses: []string{"gpu.nvidia.com"}, EntityValueAttribute: "uuid"},
 	}}}
@@ -78,14 +78,14 @@ func loadPolicies(ctx context.Context) *pipelinepolicy.Policies {
 }
 
 // newDrainer returns a drainer that starts now, with kinds, and that reads through a cache of production.
-func newDrainer(ctx context.Context, kinds devices.Kinds) *drainer {
+func newDrainer(ctx context.Context, kinds v1alpha1.DeviceKinds) *drainer {
 	GinkgoHelper()
 
 	return buildDrainer(ctx, kinds, nil)
 }
 
 // buildDrainer returns a drainer as newDrainer does, whose reads go through intercept when it is not nil.
-func buildDrainer(ctx context.Context, kinds devices.Kinds, intercept *interceptor.Funcs) *drainer {
+func buildDrainer(ctx context.Context, kinds v1alpha1.DeviceKinds, intercept *interceptor.Funcs) *drainer {
 	GinkgoHelper()
 
 	policies := loadPolicies(ctx)
@@ -104,7 +104,7 @@ func buildDrainer(ctx context.Context, kinds devices.Kinds, intercept *intercept
 }
 
 // startCache starts a cache with the options and the indexes of the controller-manager, and stops it at the spec end.
-func startCache(ctx context.Context, policies *pipelinepolicy.Policies, kinds devices.Kinds) cache.Cache {
+func startCache(ctx context.Context, policies *pipelinepolicy.Policies, kinds v1alpha1.DeviceKinds) cache.Cache {
 	GinkgoHelper()
 
 	options := healthcache.Options(policies)
@@ -200,7 +200,7 @@ func (c agedClient) Get(ctx context.Context, key client.ObjectKey, obj client.Ob
 }
 
 // newAgedDrainer returns a drainer as newDrainer does, which reads each Incident as created age earlier.
-func newAgedDrainer(ctx context.Context, kinds devices.Kinds, age time.Duration) *drainer {
+func newAgedDrainer(ctx context.Context, kinds v1alpha1.DeviceKinds, age time.Duration) *drainer {
 	GinkgoHelper()
 
 	d := newDrainer(ctx, kinds)
@@ -210,12 +210,12 @@ func newAgedDrainer(ctx context.Context, kinds devices.Kinds, age time.Duration)
 }
 
 // startManager runs the drainer in a manager with the cache of production, and stops it at the end of the spec.
-func startManager(ctx context.Context, kinds devices.Kinds) {
+func startManager(ctx context.Context, kinds v1alpha1.DeviceKinds) {
 	startAgedManager(ctx, kinds, 0)
 }
 
 // startAgedManager runs the drainer as startManager does, and the drainer reads each Incident as created age earlier.
-func startAgedManager(ctx context.Context, kinds devices.Kinds, age time.Duration) {
+func startAgedManager(ctx context.Context, kinds v1alpha1.DeviceKinds, age time.Duration) {
 	policies := loadPolicies(ctx)
 
 	options := env.ManagerOptions()

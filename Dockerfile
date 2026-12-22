@@ -19,10 +19,12 @@ RUN LDFLAGS="-X github.com/lalitadithya/kube-accelerator-health-operator/pkg/ver
     LDFLAGS="${LDFLAGS} -X k8s.io/component-base/version.gitCommit=${GIT_COMMIT}" && \
     LDFLAGS="${LDFLAGS} -X k8s.io/component-base/version.buildDate=${BUILD_DATE}" && \
     CGO_ENABLED=0 go build -ldflags "${LDFLAGS}" -o apiserver ./cmd/apiserver && \
-    CGO_ENABLED=0 go build -ldflags "${LDFLAGS}" -o controller-manager ./cmd/controller-manager
+    CGO_ENABLED=0 go build -ldflags "${LDFLAGS}" -o controller-manager ./cmd/controller-manager && \
+    CGO_ENABLED=0 go build -ldflags "${LDFLAGS}" -o node-agent ./cmd/node-agent
 
 FROM gcr.io/distroless/static-debian13
 WORKDIR /
 COPY --from=builder /workspace/apiserver .
 COPY --from=builder /workspace/controller-manager .
+COPY --from=builder /workspace/node-agent .
 USER 65532:65532

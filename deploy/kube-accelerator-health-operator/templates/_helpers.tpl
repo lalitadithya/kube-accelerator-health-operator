@@ -55,19 +55,19 @@ The update mode of the VerticalPodAutoscaler: InPlaceOrRecreate, or Recreate whe
 {{- end }}
 
 {{/*
-Labels of the pod device mapper objects.
+Labels of the node-agent objects.
 */}}
-{{- define "kube-accelerator-health-operator.podDeviceMapper.labels" -}}
+{{- define "kube-accelerator-health-operator.nodeAgent.labels" -}}
 {{ include "kube-accelerator-health-operator.labels" . }}
-app.kubernetes.io/component: pod-device-mapper
+app.kubernetes.io/component: node-agent
 {{- end }}
 
 {{/*
-Selector labels of the pod device mapper objects.
+Selector labels of the node-agent objects.
 */}}
-{{- define "kube-accelerator-health-operator.podDeviceMapper.selectorLabels" -}}
+{{- define "kube-accelerator-health-operator.nodeAgent.selectorLabels" -}}
 {{ include "kube-accelerator-health-operator.selectorLabels" . }}
-app.kubernetes.io/component: pod-device-mapper
+app.kubernetes.io/component: node-agent
 {{- end }}
 
 {{/*

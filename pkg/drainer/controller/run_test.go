@@ -57,7 +57,7 @@ func createClaim(ctx context.Context, namespace, name, request, deviceClass, dri
 
 // draPod is a pod of a row of the table of the drains of a GPU that pods use through DRA.
 type draPod struct {
-	// annotation is the device annotation of the pod device mapper, or "" for none.
+	// annotation is the device annotation of the node-agent, or "" for none.
 	annotation string
 	// claim is the claim of the pod spec, or a claim with no name for none.
 	claim corev1.PodResourceClaim
@@ -492,7 +492,7 @@ var _ = Describe("A drain that runs", func() {
 		Entry("a pod whose GPU limit a driver serves that the kind does not list: the error tells to add the driver",
 			draPod{annotation: `{"devices":{"gpu.nvidia.com":["GPU-1"]}}`, limitByDRA: "extended-other"}, false,
 			"is served by DRA driver other.example.com, which the device kind does not list; add the driver to "+
-				"podDeviceMapper.partialRemediationEntityTypes"),
+				"nodeAgent.deviceKinds"),
 	)
 
 	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_ProcessEvent/DaemonSet pods are ignored during eviction

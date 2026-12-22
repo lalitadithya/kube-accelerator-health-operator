@@ -62,7 +62,7 @@ func (r *Reconciler) apply(ctx context.Context, incident *v1alpha1.Incident,
 func (r *Reconciler) podPolicies(node string, plan *v1alpha1.DrainPlan) (*evaluator.PodPolicyMatcher, error) {
 	for _, device := range plan.Devices {
 		if _, ok := r.kinds[device.Kind]; !ok {
-			return nil, fmt.Errorf("the pod device mapper records no device of the kind %s, so a partial drain of "+
+			return nil, fmt.Errorf("the node-agent records no device of the kind %s, so a partial drain of "+
 				"node %s cannot find the pods of %s %s", device.Kind, node, device.Kind, device.Match)
 		}
 	}

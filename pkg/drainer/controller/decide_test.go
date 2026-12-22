@@ -9,7 +9,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 )
@@ -37,9 +36,9 @@ func gpusAndNIC(string) v1alpha1.IncidentEntry {
 }
 
 // gpuAndNICKinds returns the GPU kind of gpuKinds and a NIC kind of a device plugin.
-func gpuAndNICKinds() devices.Kinds {
+func gpuAndNICKinds() v1alpha1.DeviceKinds {
 	kinds := gpuKinds()
-	kinds["nic"] = devices.Kind{Devices: []devices.Device{{ResourceNames: []string{"example.com/nic"}}}}
+	kinds["nic"] = v1alpha1.DeviceKind{Devices: []v1alpha1.DeviceSource{{ResourceNames: []string{"example.com/nic"}}}}
 
 	return kinds
 }
@@ -47,7 +46,7 @@ func gpuAndNICKinds() devices.Kinds {
 var _ = Describe("The plan of a drain", func() {
 	// NVSentinel: commons/pkg/drain/drain_test.go: TestPartialDrainEntity_UsesScopedActions/built-in scoped action
 	DescribeTable("records the devices of a partial drain, and none for a drain of the whole node",
-		func(ctx SpecContext, kinds devices.Kinds, failure func(node string) v1alpha1.IncidentEntry,
+		func(ctx SpecContext, kinds v1alpha1.DeviceKinds, failure func(node string) v1alpha1.IncidentEntry,
 			want []v1alpha1.EntitySelector, message string) {
 			evictPolicy(ctx)
 			node := createNode(ctx, nil)
@@ -69,7 +68,7 @@ var _ = Describe("The plan of a drain", func() {
 			"Draining the pods of gpu GPU-0, gpu GPU-2, nic mlx5_0"),
 	)
 
-	It("is recorded with Failed, and moves no pod until the failures change, for a NIC that the pod device mapper "+
+	It("is recorded with Failed, and moves no pod until the failures change, for a NIC that the node-agent "+
 		"does not record", func(ctx SpecContext) {
 		evictPolicy(ctx)
 		node := createNode(ctx, nil)
@@ -82,11 +81,11 @@ var _ = Describe("The plan of a drain", func() {
 		r := newDrainer(ctx, gpuKinds())
 
 		_, err := pass(ctx, r, node.Name)
-		Expect(err).To(MatchError(ContainSubstring("the pod device mapper records no device of the kind nic")))
+		Expect(err).To(MatchError(ContainSubstring("the node-agent records no device of the kind nic")))
 		Expect(drainPlan(ctx, node.Name).Devices).To(ContainElement(v1alpha1.EntitySelector{Kind: "nic",
 			Match: "eth0"}), "the pass records the plan")
 		Expect(drainedOf(ctx, node.Name)).To(And(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonFailed,
-			"Cannot drain: the pod device mapper records no device of the kind nic"),
+			"Cannot drain: the node-agent records no device of the kind nic"),
 			HaveField("Message", ContainSubstring("node "+node.Name+" cannot find the pods of nic eth0")),
 			HaveField("ObservedGeneration", getIncident(ctx, node.Name).Generation)))
 

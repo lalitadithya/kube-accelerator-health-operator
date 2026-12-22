@@ -1,0 +1,17 @@
+# The DeviceConfiguration of the node-agent, which the drainer of the controller-manager also reads.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: device-kinds
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.nodeAgent.labels" . | nindent 4 }}
+data:
+  devices.yaml: |
+    apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+    kind: DeviceConfiguration
+    metadata:
+      name: device-kinds
+    spec:
+      kinds:
+        {{- toYaml .Values.nodeAgent.deviceKinds | nindent 8 }}

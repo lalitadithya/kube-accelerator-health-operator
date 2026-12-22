@@ -1,0 +1,107 @@
+# The node-agent: one pod on each node, which writes the devices of each pod of the node to the annotation of the pod.
+{{- with .Values.nodeAgent }}
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node-agent
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.nodeAgent.labels" $ | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "kube-accelerator-health-operator.nodeAgent.selectorLabels" $ | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        # The node-agent reads the DeviceConfiguration when it starts, so a change of it starts each pod again.
+        checksum/device-kinds: {{ .deviceKinds | toJson | sha256sum }}
+      labels:
+        {{- include "kube-accelerator-health-operator.nodeAgent.selectorLabels" $ | nindent 8 }}
+    spec:
+      serviceAccountName: node-agent
+      # The shutdown waits up to 20 seconds for the patches in flight, before SIGKILL.
+      terminationGracePeriodSeconds: 30
+      {{- with .nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: node-agent
+          image: "{{ $.Values.image.repository }}:{{ $.Values.image.tag | default $.Chart.AppVersion }}"
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          command:
+            - /node-agent
+          args:
+            - --node-name=$(NODE_NAME)
+            - --kubelet-host=$(KUBELET_HOST)
+            - --device-config=/etc/devices/devices.yaml
+            - --metrics-bind-address=:{{ .metricsPort }}
+            - --health-probe-bind-address=:{{ .healthPort }}
+            - --kube-api-qps={{ .kubeAPIQPS }}
+            - --kube-api-burst={{ .kubeAPIBurst | int }}
+            - --v={{ .logLevel }}
+            - --logging-format={{ $.Values.logFormat }}
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            # The kubelet of the node, at the IP address of the node.
+            - name: KUBELET_HOST
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+          ports:
+            - name: metrics
+              containerPort: {{ .metricsPort }}
+              protocol: TCP
+            - name: health
+              containerPort: {{ .healthPort }}
+              protocol: TCP
+          # /readyz passes when the last read of the kubelet succeeded.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            periodSeconds: 20
+          # The node-agent runs as root with no capability: root owns the PodResources socket.
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          {{- with .resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: pod-resources
+              mountPath: /var/lib/kubelet/pod-resources
+              readOnly: true
+            - name: device-kinds
+              mountPath: /etc/devices
+              readOnly: true
+      volumes:
+        - name: pod-resources
+          hostPath:
+            path: {{ printf "%s/pod-resources" (trimSuffix "/" .kubeletRootDir) | quote }}
+            type: Directory
+        - name: device-kinds
+          configMap:
+            name: device-kinds
+{{- end }}

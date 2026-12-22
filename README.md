@@ -69,9 +69,8 @@ Install [Docker](https://docs.docker.com/get-docker/),
 make dev-env  # Create the cluster kind-accelerator-health, set the kubectl context to it, and start Tilt
 ```
 
-Tilt deploys the pipeline, the health check clients, the example DRA driver,
-and the pod device mapper of [NVSentinel](https://github.com/NVIDIA/NVSentinel).
-Wait until all of the resources are ready in the Tilt UI at
+Tilt deploys the pipeline with its node-agent, the health check clients and the
+example DRA driver. Wait until all of the resources are ready in the Tilt UI at
 <http://localhost:10350>.
 
 ### 2. Prepare the demo
@@ -149,9 +148,9 @@ kubectl -n training-demo rollout status deployment/trainer
 ### 4. Simulate a GPU failure
 
 ```bash
-# Get the GPU of an inference pod. The pod device mapper writes the GPUs of each pod to its annotation dgxc.nvidia.com/devices.
+# Get the GPU of an inference pod. The node-agent writes the GPUs of each pod to its annotation accelerator-health.node.x-k8s.io/devices.
 POD=$(kubectl -n inference-demo get pods -o jsonpath='{.items[0].metadata.name}')
-GPU=$(kubectl -n inference-demo get pod "$POD" -o jsonpath='{.metadata.annotations.dgxc\.nvidia\.com/devices}' | sed -E 's/.*\["([^"]+)"\].*/\1/')
+GPU=$(kubectl -n inference-demo get pod "$POD" -o jsonpath='{.metadata.annotations.accelerator-health\.node\.x-k8s\.io/devices}' | sed -E 's/.*\["([^"]+)"\].*/\1/')
 echo "$POD uses $GPU"
 ```
 
@@ -249,9 +248,14 @@ make dev-env-clean
 - [`api/v1alpha1`](api/v1alpha1) has the custom resources, such as `Incident`,
   `IncidentReport` and the policies. The `PipelinePolicy` tells each step what
   to do. [`examples`](examples) has an example of each custom resource.
-- [`cmd`](cmd) has the two binaries of the pipeline. The `apiserver` serves the
+- [`cmd`](cmd) has the three binaries of the pipeline. The `apiserver` serves the
   APIs, with two or more replicas. The `controller-manager` runs all the
-  controllers in one process.
+  controllers in one process. The `node-agent` runs on each node, and writes
+  the devices of each pod to the annotation of the pod. It ports the pod device
+  mapper of [NVSentinel](https://github.com/NVIDIA/NVSentinel).
+- The chart value `nodeAgent.deviceKinds` sets the device kinds of the
+  `DeviceConfiguration`: a YAML file of the API that the node-agent and the
+  drainer read. A partial drain moves only the pods of a failed device.
 - [`proto/v1/incident.proto`](proto/v1/incident.proto) has the gRPC API that
   health checks use to report incidents. The apiserver serves it over TLS. Each
   health check sends the token of its pod, and may report only for its own node.

@@ -7,6 +7,9 @@ CRD_DIR ?= deploy/kube-accelerator-health-operator/crds
 CRD_FILES_DIR ?= deploy/kube-accelerator-health-operator/files/crds
 CRD_FILES := accelerator-health.node.x-k8s.io_incidents.yaml accelerator-health.node.x-k8s.io_incidentreports.yaml
 
+# The kinds of the API that are configuration files, not custom resources: the chart gets no CRD of them.
+CONFIG_ONLY_CRDS := accelerator-health.node.x-k8s.io_deviceconfigurations.yaml
+
 .PHONY: gen deepcopy crds
 
 gen: deepcopy crds ## Generate the Go code of proto/v1/incident.proto, and the deepcopy functions and the CRDs of the API types
@@ -18,10 +21,12 @@ gen: deepcopy crds ## Generate the Go code of proto/v1/incident.proto, and the d
 deepcopy: ## Generate the deepcopy functions of the API types in api/
 	$(CONTROLLER_GEN) object paths=./api/...
 
-# controller-gen writes the CRDs into a temporary folder: CRD_FILES go to CRD_FILES_DIR, and the others to CRD_DIR.
+# controller-gen writes the CRDs into a temporary folder: CRD_FILES go to CRD_FILES_DIR, CONFIG_ONLY_CRDS go to a
+# subfolder that the temporary folder removes, and the others go to CRD_DIR.
 crds: ## Generate the CRDs of the API types in api/ into the crds and files/crds folders of the Helm chart
 	tmp=$$(mktemp -d) && $(CONTROLLER_GEN) crd paths=./api/... output:crd:dir="$$tmp" && \
-	mv $(addprefix "$$tmp"/,$(CRD_FILES)) $(CRD_FILES_DIR)/ && \
+	mv $(addprefix "$$tmp"/,$(CRD_FILES)) $(CRD_FILES_DIR)/ && mkdir "$$tmp"/config-only && \
+	mv $(addprefix "$$tmp"/,$(CONFIG_ONLY_CRDS)) "$$tmp"/config-only/ && \
 	cp "$$tmp"/accelerator-health.node.x-k8s.io_*.yaml $(CRD_DIR)/; status=$$?; rm -rf "$$tmp"; exit $$status
 
 # openapi-gen makes the OpenAPI definitions of the API of the apiserver, at the version of go.mod.

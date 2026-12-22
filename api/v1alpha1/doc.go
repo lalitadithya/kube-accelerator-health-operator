@@ -1,7 +1,7 @@
 // Package v1alpha1 holds the v1alpha1 API of the accelerator health pipeline.
 //
-// Each kind is a custom resource in the group accelerator-health.node.x-k8s.io. The apiserver can also serve the
-// Incidents and the IncidentReports.
+// Each kind is a custom resource in the group accelerator-health.node.x-k8s.io, but the DeviceConfiguration is a file.
+// The apiserver can also serve the Incidents and the IncidentReports.
 //
 // Each node has at most one Incident: its failures and the progress of the pipeline. The incident service writes the
 // spec from the agent reports, and the incident controller resolves the faults that a validation ends.

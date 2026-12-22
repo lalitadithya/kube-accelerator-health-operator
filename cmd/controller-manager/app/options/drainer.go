@@ -26,7 +26,7 @@ func newDrainerControllerOptions() *DrainerControllerOptions {
 func (o *DrainerControllerOptions) AddFlags(fs *pflag.FlagSet) {
 	addControllerFlags(fs, Drainer, &o.Client, &o.ConcurrentReconciles)
 	fs.StringVar(&o.DeviceConfig, "device-config", o.DeviceConfig,
-		"Set the JSON file of the device kinds of the pod device mapper.")
+		"Set the YAML file of the DeviceConfiguration.")
 }
 
 // Validate checks the options and returns each error that it finds.

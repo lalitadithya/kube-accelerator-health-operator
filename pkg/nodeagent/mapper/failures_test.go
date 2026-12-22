@@ -1,0 +1,272 @@
+package mapper
+
+import (
+	"context"
+	"net/http"
+	"path/filepath"
+	"sync/atomic"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
+)
+
+// podList returns the body of a pod list whose items start with the pod, and continue with after.
+func podList(after string) func(pod string) string {
+	return func(pod string) string {
+		return `{"kind":"PodList","items":[` + pod + after
+	}
+}
+
+// body returns the body as it is, for a body that names no pod.
+func body(text string) func(string) string {
+	return func(string) string {
+		return text
+	}
+}
+
+// servePodList creates the pod a with a GPU on the node of k, and makes the /pods endpoint answer the list of pod a.
+func servePodList(ctx context.Context, k *testKubelet, list func(pod string) string) string {
+	GinkgoHelper()
+
+	namespace := createNamespace(ctx)
+	createPod(ctx, namespace, k.node, "a", nil)
+	k.allocate(namespace, "a", map[string][]deviceInfo{"container-1": plugin("nvidia.com/gpu", "GPU-1")})
+
+	listed := []byte(list(`{"metadata":{"name":"a","namespace":"` + namespace + `"}}`))
+	k.setPodsHook(func(w http.ResponseWriter, _ *http.Request) bool {
+		_, err := w.Write(listed)
+
+		return err == nil
+	})
+
+	return namespace
+}
+
+var _ = Describe("The reads and the writes of the pod device mapper", func() {
+	// NVSentinel: pod-device-mapper/pkg/mapper/mapper_test.go: TestUpdatePodDevicesAnnotationsWithListPodsError
+	// NVSentinel: pod-device-mapper/pkg/mapper/httpsclient_test.go: TestListPodsWithInvalidResponseCode
+	// NVSentinel: pod-device-mapper/pkg/mapper/httpsclient_test.go: TestListPodsWithRetry
+	It("are not ready while a list of the pods of the kubelet fails, and list them again after a backoff, before the "+
+		"period ends", func(ctx SpecContext) {
+		k := startKubelet()
+		namespace := createNamespace(ctx)
+		createPod(ctx, namespace, k.node, "workload", nil)
+		k.allocate(namespace, "workload", map[string][]deviceInfo{"container-1": plugin("nvidia.com/gpu", "GPU-1")})
+
+		down := &atomic.Bool{}
+		down.Store(true)
+		k.setPodsHook(func(w http.ResponseWriter, _ *http.Request) bool {
+			if down.Load() {
+				http.Error(w, "the kubelet failed", http.StatusInternalServerError)
+			}
+
+			return down.Load()
+		})
+
+		source := startMapper(gpuKinds(), k, chartUser, time.Hour)
+
+		Consistently(ready(source)).ShouldNot(Succeed())
+		Expect(annotationsOf(ctx, namespace, "workload")).NotTo(HaveKey(devices.PodDeviceAnnotationName))
+
+		down.Store(false)
+
+		Eventually(annotationsOf).WithArguments(ctx, namespace, "workload").Should(
+			haveDevices(`{"nvidia.com/gpu":["GPU-1"]}`))
+		Eventually(ready(source)).Should(Succeed())
+	})
+
+	// NVSentinel: pod-device-mapper/pkg/mapper/mapper_test.go: TestUpdatePodDevicesAnnotationsWithListPodResourcesError
+	// NVSentinel: pod-device-mapper/pkg/mapper/grpcclient_test.go: TestListPodResourcesError
+	// NVSentinel: pod-device-mapper/pkg/mapper/grpcclient_test.go: TestListPodResourcesErrorWithRetry
+	It("try a pass that the PodResources API fails again after a backoff, before the period ends", func(ctx SpecContext) {
+		k := startKubelet()
+		namespace := createNamespace(ctx)
+		createPod(ctx, namespace, k.node, "workload", nil)
+		k.allocate(namespace, "workload", map[string][]deviceInfo{"container-1": plugin("nvidia.com/gpu", "GPU-1")})
+
+		down := &atomic.Bool{}
+		down.Store(true)
+		k.setGetErr(func() error {
+			if down.Load() {
+				return status.Error(codes.Unavailable, "the kubelet restarts")
+			}
+
+			return nil
+		})
+
+		source := startMapper(gpuKinds(), k, chartUser, time.Hour)
+
+		Eventually(ready(source)).Should(Succeed())
+		Consistently(annotationsOf).WithArguments(ctx, namespace, "workload").ShouldNot(
+			HaveKey(devices.PodDeviceAnnotationName))
+
+		down.Store(false)
+
+		Eventually(annotationsOf).WithArguments(ctx, namespace, "workload").Should(
+			haveDevices(`{"nvidia.com/gpu":["GPU-1"]}`))
+	})
+
+	// NVSentinel: pod-device-mapper/pkg/mapper/httpsclient_test.go: TestListPods_HungKubelet_ReturnsWhenTheCallDeadlinePasses
+	It("are not ready when the kubelet does not answer in two thirds of the period, and read it again",
+		func(ctx SpecContext) {
+			k := startKubelet()
+			namespace := createNamespace(ctx)
+			createPod(ctx, namespace, k.node, "workload", nil)
+			k.allocate(namespace, "workload", map[string][]deviceInfo{"container-1": plugin("nvidia.com/gpu", "GPU-1")})
+
+			hung := &atomic.Bool{}
+			hung.Store(true)
+			k.setPodsHook(func(_ http.ResponseWriter, r *http.Request) bool {
+				if hung.Load() {
+					<-r.Context().Done()
+				}
+
+				return hung.Load()
+			})
+
+			source := startMapper(gpuKinds(), k, chartUser, testPeriod)
+
+			Consistently(ready(source)).ShouldNot(Succeed())
+
+			hung.Store(false)
+
+			Eventually(annotationsOf).WithArguments(ctx, namespace, "workload").Should(
+				haveDevices(`{"nvidia.com/gpu":["GPU-1"]}`))
+			Eventually(ready(source)).Should(Succeed())
+		})
+
+	// NVSentinel: pod-device-mapper/pkg/mapper/httpsclient_test.go: TestListPods_TokenRotatedMidRetry_SecondAttemptSendsTheNewToken
+	// NVSentinel: pod-device-mapper/pkg/mapper/httpsclient_test.go: TestProjectedTokenFile_RereadsFileAndDoesNotRetainRemovedToken
+	// NVSentinel: pod-device-mapper/pkg/mapper/httpsclient_test.go: TestNewKubeletHTTPSClient_DefaultTransport_UsesProjectedTokens
+	It("send the token of the token file with each read, so they read the kubelet at once after a rotation of the "+
+		"token", func(ctx SpecContext) {
+		k := startKubelet()
+		namespace := createNamespace(ctx)
+		createPod(ctx, namespace, k.node, "before", nil)
+		k.allocate(namespace, "before", map[string][]deviceInfo{"container-1": plugin("nvidia.com/gpu", "GPU-1")})
+
+		startMapper(gpuKinds(), k, chartUser, testPeriod)
+
+		Eventually(annotationsOf).WithArguments(ctx, namespace, "before").Should(
+			haveDevices(`{"nvidia.com/gpu":["GPU-1"]}`))
+
+		k.rotateToken("token-2")
+		createPod(ctx, namespace, k.node, "after", nil)
+		k.allocate(namespace, "after", map[string][]deviceInfo{"container-2": plugin("nvidia.com/gpu", "GPU-2")})
+
+		Eventually(annotationsOf).WithArguments(ctx, namespace, "after").WithTimeout(10*time.Second).Should(
+			haveDevices(`{"nvidia.com/gpu":["GPU-2"]}`), "client-go keeps a token file for a minute")
+	})
+
+	// NVSentinel: pod-device-mapper/pkg/mapper/httpsclient_test.go: TestListPods_ResponseShape
+	// NVSentinel: pod-device-mapper/pkg/mapper/httpsclient_test.go: TestListPods
+	DescribeTable("use a pod list in each complete form",
+		func(ctx SpecContext, list func(pod string) string, listsPod bool) {
+			k := startKubelet()
+			namespace := servePodList(ctx, k, list)
+
+			source := startMapper(gpuKinds(), k, chartUser, testPeriod)
+
+			Eventually(ready(source)).Should(Succeed())
+
+			if listsPod {
+				Eventually(annotationsOf).WithArguments(ctx, namespace, "a").Should(
+					haveDevices(`{"nvidia.com/gpu":["GPU-1"]}`))
+			}
+		},
+		Entry("a list with white space after it", podList("]} \n\t"), true),
+		Entry("a list with null items", body(`{"items":null}`), false),
+		Entry("a list with no items", body(`{"kind":"PodList","metadata":{}}`), false),
+	)
+
+	// NVSentinel: pod-device-mapper/pkg/mapper/httpsclient_test.go: TestListPods_ResponseShape
+	// NVSentinel: pod-device-mapper/pkg/mapper/httpsclient_test.go: TestListPods_TruncatedResponse_ReturnsErrorAndNoPods
+	// NVSentinel: pod-device-mapper/pkg/mapper/httpsclient_test.go: TestListPodsWithUnmarshalError
+	DescribeTable("use no pod of a pod list that is not complete JSON, and are not ready",
+		func(ctx SpecContext, list func(pod string) string) {
+			k := startKubelet()
+			namespace := servePodList(ctx, k, list)
+
+			source := startMapper(gpuKinds(), k, chartUser, testPeriod)
+
+			Consistently(ready(source)).ShouldNot(Succeed())
+			Expect(annotationsOf(ctx, namespace, "a")).NotTo(HaveKey(devices.PodDeviceAnnotationName))
+		},
+		Entry("a list with text after it", podList("]} extra text")),
+		Entry("a list with a second list after it", podList(`]}{"items":[]}`)),
+		Entry("an array in place of a list", body(`[]`)),
+		Entry("items that are not an array", body(`{"items":{}}`)),
+		Entry("an item that is not an object", body(`{"items":[1]}`)),
+		Entry("an empty body", body("")),
+		Entry("a body that ends before the items", body(`{"kind":"PodList",`)),
+		Entry("a body that ends in a pod", podList(`,{"metadata":{"na`)),
+		Entry("a body that ends between two pods", podList(",")),
+		Entry("a body that ends after the items", podList("]")),
+		Entry("a body that ends in the last field", podList(`],"metadata":{`)),
+	)
+
+	// NVSentinel: pod-device-mapper/pkg/mapper/mapper_test.go: TestUpdatePodDevicesAnnotations_DRALookupFails_UpdatesOtherPodsAndReturnsError
+	// NVSentinel: pod-device-mapper/pkg/mapper/grpcclient_test.go: TestListPodResources_DRALookupFails_ReturnsOtherPodsAndTheError
+	// NVSentinel: pod-device-mapper/pkg/mapper/devices_test.go: TestResourceSliceResolver_ListDenied_ReturnsErrorAndKeepsOtherValues
+	It("keep the annotations of the other pods current when they cannot read the ResourceSlices, and write the "+
+		"annotation of the DRA pod after the user gets the right", func(ctx SpecContext) {
+		k := startKubelet()
+		namespace := createNamespace(ctx)
+		createResourceSlice(ctx, k.node, gpuDriver, 1, uuids(map[string]string{"gpu-0": "GPU-a0"}))
+
+		for _, name := range []string{"dra-pod", "plugin-pod"} {
+			createPod(ctx, namespace, k.node, name, nil)
+		}
+
+		k.allocate(namespace, "dra-pod", map[string][]deviceInfo{"container-1": dra(gpuDriver, k.node, "gpu-0")})
+		k.allocate(namespace, "plugin-pod", map[string][]deviceInfo{"container-2": plugin("nvidia.com/gpu", "GPU-plugin")})
+
+		user, config := newUser(ctx, patchPods)
+		startMapper(gpuKinds(), k, config, testPeriod)
+
+		Eventually(annotationsOf).WithArguments(ctx, namespace, "plugin-pod").Should(
+			haveDevices(`{"nvidia.com/gpu":["GPU-plugin"]}`))
+		Consistently(annotationsOf).WithArguments(ctx, namespace, "dra-pod").ShouldNot(
+			HaveKey(devices.PodDeviceAnnotationName))
+
+		grant(ctx, user, listResourceSlices)
+
+		Eventually(annotationsOf).WithArguments(ctx, namespace, "dra-pod").Should(
+			haveDevices(`{"gpu.nvidia.com":["GPU-a0"]}`))
+	})
+
+	// NVSentinel: pod-device-mapper/pkg/mapper/host_auth_integration_test.go: TestHostMapper_SeparateCredentials_RequiresPodPatchPermission
+	// NVSentinel: pod-device-mapper/pkg/mapper/mapper_test.go: TestUpdatePodDevicesAnnotationsWithRetryablePatchError
+	// NVSentinel: pod-device-mapper/pkg/mapper/mapper_test.go: TestUpdatePodDevicesAnnotationsWithNonRetryablePatchError
+	It("try a write that the API server refuses again, and write the annotation when the user gets the right",
+		func(ctx SpecContext) {
+			k := startKubelet()
+			namespace := createNamespace(ctx)
+			createPod(ctx, namespace, k.node, "workload", nil)
+			k.allocate(namespace, "workload", map[string][]deviceInfo{"container-1": plugin("nvidia.com/gpu", "GPU-1")})
+
+			user, config := newUser(ctx, listResourceSlices)
+			source := startMapper(gpuKinds(), k, config, testPeriod)
+
+			Eventually(ready(source)).Should(Succeed())
+			Consistently(annotationsOf).WithArguments(ctx, namespace, "workload").ShouldNot(
+				HaveKey(devices.PodDeviceAnnotationName))
+
+			grant(ctx, user, patchPods)
+
+			Eventually(annotationsOf).WithArguments(ctx, namespace, "workload").Should(
+				haveDevices(`{"nvidia.com/gpu":["GPU-1"]}`))
+		})
+
+	It("do not start without the PodResources socket of the kubelet", func() {
+		_, err := NewPodDeviceMapper(gpuKinds(), env.Clientset, "node",
+			filepath.Join(GinkgoT().TempDir(), "kubelet.sock"))
+
+		Expect(err).To(MatchError(ContainSubstring("failed to find the PodResources socket")))
+	})
+})

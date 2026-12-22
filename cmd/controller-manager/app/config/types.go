@@ -22,7 +22,7 @@ type DrainerControllerConfiguration struct {
 	Client ClientConfiguration
 	// ConcurrentReconciles is the number of passes that the controller runs at the same time.
 	ConcurrentReconciles int
-	// DeviceConfig is the file of the device kinds of the pod device mapper.
+	// DeviceConfig is the YAML file of the DeviceConfiguration of the node-agent.
 	DeviceConfig string
 }
 

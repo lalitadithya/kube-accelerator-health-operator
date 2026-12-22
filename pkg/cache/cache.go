@@ -10,7 +10,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 )
@@ -46,7 +45,7 @@ func OptionsFor(nodeKeys nodecache.Keys, podLabelKeys []string) ctrlcache.Option
 }
 
 // Setup adds the field indexes to c, and starts the informer of the ResourceClaims when kinds has a device kind.
-func Setup(ctx context.Context, c ctrlcache.Cache, kinds devices.Kinds) error {
+func Setup(ctx context.Context, c ctrlcache.Cache, kinds v1alpha1.DeviceKinds) error {
 	if err := c.IndexField(ctx, &corev1.Pod{}, NodeIndex, func(obj client.Object) []string {
 		pod, ok := obj.(*corev1.Pod)
 		if !ok || pod.Spec.NodeName == "" || IsDaemonSetOwned(pod.OwnerReferences) {

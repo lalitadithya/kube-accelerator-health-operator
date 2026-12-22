@@ -25,7 +25,7 @@ const (
 	// GPUDeviceClass is the DeviceClass of the GPUs of the example DRA driver.
 	GPUDeviceClass = "gpu.example.com"
 
-	// GPUDriver is the DRA driver of the GPUs, which is the key of the GPUs in the annotation of the pod device mapper.
+	// GPUDriver is the DRA driver of the GPUs, which is the key of the GPUs in the annotation of the node-agent.
 	GPUDriver = "gpu.example.com"
 
 	// ComponentReset is the action that resets a device.
@@ -77,7 +77,7 @@ func (f *Framework) CreateGPUPods(ctx context.Context, namespace, node string, c
 	}})
 }
 
-// PodGPU waits until the pod device mapper writes the GPU of the pod in its annotation, and returns its UUID.
+// PodGPU waits until the node-agent writes the GPU of the pod in its annotation, and returns its UUID.
 func (f *Framework) PodGPU(ctx context.Context, namespace, name string) string {
 	ginkgo.GinkgoHelper()
 
@@ -88,7 +88,7 @@ func (f *Framework) PodGPU(ctx context.Context, namespace, name string) string {
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		value, ok := pod.Annotations[devices.PodDeviceAnnotationName]
-		g.Expect(ok).To(gomega.BeTrue(), "the pod device mapper did not annotate the pod %s/%s", namespace, name)
+		g.Expect(ok).To(gomega.BeTrue(), "the node-agent did not annotate the pod %s/%s", namespace, name)
 
 		annotation := devices.DeviceAnnotation{}
 		g.Expect(json.Unmarshal([]byte(value), &annotation)).To(gomega.Succeed())

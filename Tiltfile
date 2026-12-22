@@ -42,7 +42,7 @@ def build_value(name, command):
              % (name, command))
     return value
 
-# The image of the apiserver and the controller-manager, with the version, the commit and the build date of the logs.
+# The image of the apiserver, the controller-manager and the node-agent, with the version, the commit and the build date of the logs.
 docker_build(
     'kube-accelerator-health-operator',
     '.',
@@ -178,7 +178,7 @@ k8s_resource(
     resource_deps=['namespace'],
 )
 
-# The controller-manager starts after the pod device mapper: it mounts the device kinds of the mapper.
+# The controller-manager starts after the node-agent: it mounts the device kinds of the node-agent.
 controllers = ['quarantine', 'drainer', 'remediation', 'lifecycle', 'incident']
 k8s_resource(
     'controller-manager',
@@ -200,7 +200,7 @@ k8s_resource(
     ] + ['%s-controller:serviceaccount' % name for name in controllers] +
     ['%s-%s-controller:clusterrole' % (namespace, name) for name in controllers] +
     ['%s-%s-controller:clusterrolebinding' % (namespace, name) for name in controllers],
-    resource_deps=['namespace', 'crds', 'pod-device-mapper'] + incidents_deps,
+    resource_deps=['namespace', 'crds', 'node-agent'] + incidents_deps,
 )
 
 # The apiserver and its objects. Tilt forwards the incident gRPC API of one replica to localhost:50051.
@@ -224,14 +224,14 @@ k8s_resource(
     resource_deps=['namespace', 'crds'] + (['mongodb-init'] if incidents_storage == 'mongodb' else []),
 )
 
-# The pod device mapper of NVSentinel, with its RBAC and its configuration.
+# The node-agent, with its RBAC and the device kinds. It is in the image of the apiserver and the controller-manager.
 k8s_resource(
-    'pod-device-mapper',
+    'node-agent',
     objects=[
-        'pod-device-mapper:serviceaccount',
-        '%s-pod-device-mapper:clusterrole' % namespace,
-        '%s-pod-device-mapper:clusterrolebinding' % namespace,
-        'pod-device-mapper:configmap',
+        'node-agent:serviceaccount',
+        '%s-node-agent:clusterrole' % namespace,
+        '%s-node-agent:clusterrolebinding' % namespace,
+        'device-kinds:configmap',
     ],
     resource_deps=['namespace', 'dra-example-driver'],
 )

@@ -26,6 +26,26 @@ func (in Cordon) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in DeviceConfiguration) OpenAPIModelName() string {
+	return "io.x-k8s.node.accelerator-health.v1alpha1.DeviceConfiguration"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in DeviceConfigurationSpec) OpenAPIModelName() string {
+	return "io.x-k8s.node.accelerator-health.v1alpha1.DeviceConfigurationSpec"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in DeviceKind) OpenAPIModelName() string {
+	return "io.x-k8s.node.accelerator-health.v1alpha1.DeviceKind"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in DeviceSource) OpenAPIModelName() string {
+	return "io.x-k8s.node.accelerator-health.v1alpha1.DeviceSource"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in DrainPlan) OpenAPIModelName() string {
 	return "io.x-k8s.node.accelerator-health.v1alpha1.DrainPlan"
 }

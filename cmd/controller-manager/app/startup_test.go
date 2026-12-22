@@ -20,11 +20,12 @@ func withFlags(flags ...string) func(context.Context) []string {
 	return func(context.Context) []string { return flags }
 }
 
-// withDeviceKinds writes the device kinds to a file, and returns the flags of a start with that file.
+// withDeviceKinds writes a DeviceConfiguration with the YAML kinds to a file, and returns the flags of a start with it.
 func withDeviceKinds(kinds string) func(context.Context) []string {
 	return func(context.Context) []string {
-		path := filepath.Join(GinkgoT().TempDir(), "devices.json")
-		Expect(os.WriteFile(path, []byte(kinds), 0o600)).To(Succeed())
+		path := filepath.Join(GinkgoT().TempDir(), "devices.yaml")
+		Expect(os.WriteFile(path, []byte("apiVersion: accelerator-health.node.x-k8s.io/v1alpha1\n"+
+			"kind: DeviceConfiguration\nspec:\n  kinds: "+kinds+"\n"), 0o600)).To(Succeed())
 
 		return []string{"--controllers=incident", "--device-config=" + path}
 	}
@@ -69,7 +70,7 @@ var _ = Describe("The start of the controller-manager", func() {
 			[]string{"--remediation-action-priority must list each action once, with no empty action"}),
 		// NVSentinel: data-models/pkg/model/partial_remediation_test.go: TestPartialRemediationEntityTypesValidate/empty entity type name
 		Entry("a device kind of --device-config with letters that are not lowercase, as the chart of NVSentinel "+
-			"names it", withDeviceKinds(`{"GPU_UUID": {"devices": [{"resourceNames": ["nvidia.com/gpu"]}]}}`),
+			"names it", withDeviceKinds(`{GPU_UUID: {devices: [{resourceNames: [nvidia.com/gpu]}]}}`),
 			[]string{"GPU_UUID", "must have lowercase letters only, as the component kind of an incident"}),
 		Entry("a PipelinePolicy whose rule does not compile", withBrokenPolicy,
 			[]string{"failed to compile the PipelinePolicies", "start-broken/broken",

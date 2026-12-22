@@ -18,7 +18,6 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/resourceclaimutil"
 )
 
@@ -32,7 +31,7 @@ type PodFilter func(*v1.Pod) bool
 
 // FindEvictablePodsInNamespaceAndNode returns the cached pods of the node in namespace that the drain of devices moves.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.FindEvictablePodsInNamespaceAndNode
-func FindEvictablePodsInNamespaceAndNode(ctx context.Context, reader client.Reader, kinds devices.Kinds,
+func FindEvictablePodsInNamespaceAndNode(ctx context.Context, reader client.Reader, kinds v1alpha1.DeviceKinds,
 	namespace, nodeName string, devices []v1alpha1.EntitySelector, podFilters ...PodFilter) ([]*v1.Pod, error) {
 	list := &v1.PodList{}
 	if err := reader.List(ctx, list, client.InNamespace(namespace),

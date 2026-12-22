@@ -56,10 +56,8 @@ spec:
             - --drainer-qps={{ .drainer.qps }}
             - --drainer-burst={{ .drainer.burst | int }}
             - --drainer-concurrent-reconciles={{ .drainer.concurrentReconciles | int }}
-            {{- if $.Values.podDeviceMapper.enabled }}
-            # The device kinds that the pod device mapper records: a drain moves only the pods of a failed device.
-            - --device-config=/etc/devices/devices.json
-            {{- end }}
+            # The DeviceConfiguration of the node-agent: a drain moves only the pods of a failed device.
+            - --device-config=/etc/devices/devices.yaml
             - --remediation-qps={{ .remediation.qps }}
             - --remediation-burst={{ .remediation.burst | int }}
             - --remediation-concurrent-reconciles={{ .remediation.concurrentReconciles | int }}
@@ -106,26 +104,18 @@ spec:
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- if or $.Values.podDeviceMapper.enabled $.Values.tracing.enabled }}
           volumeMounts:
-            {{- if $.Values.podDeviceMapper.enabled }}
             - name: devices
               mountPath: /etc/devices
               readOnly: true
-            {{- end }}
             {{- if $.Values.tracing.enabled }}
             {{- include "kube-accelerator-health-operator.tracingMount" $ | nindent 12 }}
             {{- end }}
-          {{- end }}
-      {{- if or $.Values.podDeviceMapper.enabled $.Values.tracing.enabled }}
       volumes:
-        {{- if $.Values.podDeviceMapper.enabled }}
         - name: devices
           configMap:
-            name: pod-device-mapper
-        {{- end }}
+            name: device-kinds
         {{- if $.Values.tracing.enabled }}
         {{- include "kube-accelerator-health-operator.tracingVolume" $ | nindent 8 }}
         {{- end }}
-      {{- end }}
 {{- end }}

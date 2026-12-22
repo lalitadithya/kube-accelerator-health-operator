@@ -10,8 +10,8 @@
 // reads this one cache through its own client.
 //
 // The field indexes give the pods of a node, with no DaemonSet pod, and the ValidationRequests of a node. An index of
-// the nodeMeta gives the Incidents of a node. The informer of the ResourceClaims starts only when the pod device
-// mapper records devices.
+// the nodeMeta gives the Incidents of a node. The informer of the ResourceClaims starts only when the node-agent
+// records devices.
 //
 // The test resources of the lifecycle controller have a cache of their own. Never update a cached object.
 package cache
