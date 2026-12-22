@@ -150,7 +150,9 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (_ *Config, e
 		return nil, fmt.Errorf("failed to create the tracer provider of the incident service: %w", err)
 	}
 
-	c.GRPC.TracerProvider = c.Tracer
+	if exporter != nil {
+		c.GRPC.TracerProvider = c.Tracer
+	}
 
 	return c, nil
 }
