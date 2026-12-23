@@ -171,10 +171,7 @@ func renderJob(testCfg *test, node, priorityClassName string) (*unstructured.Uns
 		return nil, fmt.Errorf("failed to decode the Job: %w", err)
 	}
 
-	if timeout := testCfg.timeout(); timeout > 0 {
-		job.Spec.ActiveDeadlineSeconds = ptr.To(int64(timeout.Seconds()))
-	}
-
+	job.Spec.ActiveDeadlineSeconds = ptr.To(int64(testCfg.spec.Timeout.Seconds()))
 	job.Spec.BackoffLimit = ptr.To[int32](0)
 	job.Spec.TTLSecondsAfterFinished = nil
 	renderPodSpec(&job.Spec.Template.Spec, node, priorityClassName)
@@ -194,10 +191,7 @@ func renderPod(testCfg *test, node, priorityClassName string) (*unstructured.Uns
 		return nil, fmt.Errorf("failed to decode the Pod: %w", err)
 	}
 
-	if timeout := testCfg.timeout(); timeout > 0 {
-		pod.Spec.ActiveDeadlineSeconds = ptr.To(int64(timeout.Seconds()))
-	}
-
+	pod.Spec.ActiveDeadlineSeconds = ptr.To(int64(testCfg.spec.Timeout.Seconds()))
 	renderPodSpec(&pod.Spec, node, priorityClassName)
 
 	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(pod)

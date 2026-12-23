@@ -1,152 +1,172 @@
-# The ValidationTests of the default configuration of the lifecycle-manager and of the preflight of NVSentinel, of its NVCRE values (values-nvcre.yaml), and of the design document.
-#
-# dcgm-diag-test runs the DCGM diagnostics in a Job on each node. It ports the test dcgm-diag-test of the provider k8s-job-provider, and its template k8s-job-template.yaml.
-apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
-kind: ValidationTest
+# The ValidationTests of the default configuration of the lifecycle-manager and of the preflight of NVSentinel, of its NVCRE values (values-nvcre.yaml), and of the design document. A ValidationTest is a YAML file of the API, and no custom resource: each key of the ConfigMap holds one test. List the ConfigMap in the chart value validationTests.configMaps. The controller-manager and the apiserver read the tests when they start.
+apiVersion: v1
+kind: ConfigMap
 metadata:
-  name: dcgm-diag-test
-spec:
-  template:
-    apiVersion: batch/v1
-    kind: Job
-    # The core sets the name, the namespace, the node of the run, and activeDeadlineSeconds from the timeout.
+  name: validation-tests
+  namespace: kube-accelerator-health-operator
+data:
+  # dcgm-diag-test runs the DCGM diagnostics in a Job on each node. It ports the test dcgm-diag-test of the provider k8s-job-provider, and its template k8s-job-template.yaml.
+  dcgm-diag-test.yaml: |
+    apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+    kind: ValidationTest
+    metadata:
+      name: dcgm-diag-test
     spec:
-      backoffLimit: 0
       template:
+        apiVersion: batch/v1
+        kind: Job
+        # The core sets the name, the namespace, the node of the run, and activeDeadlineSeconds from the timeout.
         spec:
-          restartPolicy: Never
-          # The test runs on a quarantined node, so it tolerates the NoExecute taints, as k8s-job-template.yaml does.
-          tolerations:
-          - operator: Exists
-            effect: NoExecute
-          containers:
-          - name: test
-            image: nvcr.io/nvidia/cloud-native/dcgm:4.7.0-ubuntu24.04
-            command:
-            - sh
-            - -c
-            - |
-              # One DCGM Service exists per cluster: nvidia-dcgm-dra in the GPUCluster (DRA) mode of the GPU Operator, and nvidia-dcgm in the other modes. Use the first name that resolves.
-              for h in nvidia-dcgm-dra.gpu-operator.svc nvidia-dcgm.gpu-operator.svc; do
-                getent hosts "$h" >/dev/null 2>&1 && exec dcgmi diag --host "$h:5555" --run 2 --json
-              done
-              # Without a hostengine, the test cannot tell: the exit code 2 gives the outcome Unknown.
-              echo "no DCGM hostengine Service resolved" >&2
-              exit 2
-  # The values of the test and of its provider in NVSentinel.
-  minimumNodesPerBatch: 1
-  batchFailurePolicy: Fail
-  timeout: 30m
-  retries: 5
----
-# nccl-all-reduce runs on NVCRE, a Kubernetes-native test runner: the core creates a Certification for each run, and NVCRE runs the test. It ports the test nccl-all-reduce of the provider nvcre-provider of values-nvcre.yaml.
-apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
-kind: ValidationTest
-metadata:
-  name: nccl-all-reduce
-spec:
-  template:
-    apiVersion: nvcre.nvidia.com/v1alpha1
-    kind: Certification
+          backoffLimit: 0
+          template:
+            spec:
+              restartPolicy: Never
+              # The test runs on a quarantined node, so it tolerates the NoExecute taints, as k8s-job-template.yaml does.
+              tolerations:
+              - operator: Exists
+                effect: NoExecute
+              containers:
+              - name: test
+                image: nvcr.io/nvidia/cloud-native/dcgm:4.7.0-ubuntu24.04
+                command:
+                - sh
+                - -c
+                - |
+                  # One DCGM Service exists per cluster: nvidia-dcgm-dra in the GPUCluster (DRA) mode of the GPU Operator, and nvidia-dcgm in the other modes. Use the first name that resolves.
+                  for h in nvidia-dcgm-dra.gpu-operator.svc nvidia-dcgm.gpu-operator.svc; do
+                    getent hosts "$h" >/dev/null 2>&1 && exec dcgmi diag --host "$h:5555" --run 2 --json
+                  done
+                  # Without a hostengine, the test cannot tell: the exit code 2 gives the outcome Unknown.
+                  echo "no DCGM hostengine Service resolved" >&2
+                  exit 2
+      # The values of the test and of its provider in NVSentinel.
+      minimumNodesPerBatch: 1
+      batchFailurePolicy: Fail
+      timeout: 30m
+      retries: 5
+  # nccl-all-reduce runs on NVCRE, a Kubernetes-native test runner: the core creates a Certification for each run, and NVCRE runs the test. It ports the test nccl-all-reduce of the provider nvcre-provider of values-nvcre.yaml.
+  nccl-all-reduce.yaml: |
+    apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+    kind: ValidationTest
+    metadata:
+      name: nccl-all-reduce
     spec:
-      categories:
-      - domain: communication
-        variant: nccl-all-reduce
-        options:
-          thresholds:
-            busBandwidthGBps: value >= 700
-  nodesPath: spec.target.nodeNames
-  successCondition:
-    type: Succeeded
-    status: "True"
-  failureCondition:
-    type: Failed
-    status: "True"
-  supportsBatchingNodes: true
-  minimumNodesPerBatch: 2
-  batchFailurePolicy: Ignore
-  # The values of the provider in NVSentinel.
-  timeout: 90m
-  retries: 2
----
-# collective-test is the representative test of the design document. The plugin gpu.example.com prepares the interconnect domain of each node group, and the core runs the Job in that domain.
-apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
-kind: ValidationTest
-metadata:
-  name: collective-test
-spec:
-  plugin: gpu.example.com
-  template:
-    apiVersion: batch/v1
-    kind: Job
-    spec:
-      backoffLimit: 0
       template:
+        apiVersion: nvcre.nvidia.com/v1alpha1
+        kind: Certification
         spec:
-          restartPolicy: Never
+          categories:
+          - domain: communication
+            variant: nccl-all-reduce
+            options:
+              thresholds:
+                busBandwidthGBps: value >= 700
+      nodesPath: spec.target.nodeNames
+      successCondition:
+        type: Succeeded
+        status: "True"
+      failureCondition:
+        type: Failed
+        status: "True"
+      supportsBatchingNodes: true
+      minimumNodesPerBatch: 2
+      batchFailurePolicy: Ignore
+      # The values of the provider in NVSentinel.
+      timeout: 90m
+      retries: 2
+  # collective-test is the representative test of the design document. The plugin gpu.example.com prepares the interconnect domain of each node group, and the core runs the Job in that domain.
+  collective-test.yaml: |
+    apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+    kind: ValidationTest
+    metadata:
+      name: collective-test
+    spec:
+      plugin: gpu.example.com
+      template:
+        apiVersion: batch/v1
+        kind: Job
+        spec:
+          backoffLimit: 0
+          template:
+            spec:
+              restartPolicy: Never
+              containers:
+              - name: test
+                image: registry.example.com/collective-test:1.0
+      passIf: double(status.metrics.busbw_gbps) >= 400.0
+      supportsBatchingNodes: true
+      minimumNodesPerBatch: 2
+  # preflight-dcgm-diag, preflight-nccl-loopback and preflight-nccl-allreduce port the init containers of the preflight of NVSentinel. The preflight webhook adds each container of a Pod template to a pod, after the init containers of the pod. A check copies the workload variables and mounts of envPatterns and volumeMountPatterns, as ncclEnvPatterns and volumeMountPatterns of NVSentinel do. The checks apply their own thresholds. A check gets the address of the incident gRPC API in INCIDENT_SERVICE_ADDRESS, and a pod token and the CA bundle in /var/run/incident-service. The checks of NVSentinel report to its platform connector instead.
+  preflight-dcgm-diag.yaml: |
+    apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+    kind: ValidationTest
+    metadata:
+      name: preflight-dcgm-diag
+    spec:
+      template:
+        apiVersion: v1
+        kind: Pod
+        spec:
           containers:
-          - name: test
-            image: registry.example.com/collective-test:1.0
-  passIf: double(status.metrics.busbw_gbps) >= 400.0
-  supportsBatchingNodes: true
-  minimumNodesPerBatch: 2
----
-# preflight-dcgm-diag, preflight-nccl-loopback and preflight-nccl-allreduce port the init containers of the preflight of NVSentinel, without inheritUserEnv and inheritUserVolumeMounts. The preflight webhook adds the containers of each Pod template to the pods of a workload, before their own containers. The checks apply their own thresholds.
-apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
-kind: ValidationTest
-metadata:
-  name: preflight-dcgm-diag
-spec:
-  template:
-    apiVersion: v1
-    kind: Pod
+          - name: preflight-dcgm-diag
+            image: ghcr.io/nvidia/nvsentinel/preflight-dcgm-diag:1.0.0
+            env:
+            - name: DCGM_HOSTENGINE_ADDR
+              value: nvidia-dcgm-dra.gpu-operator.svc:5555,nvidia-dcgm.gpu-operator.svc:5555
+            - name: DCGM_DIAG_LEVEL
+              value: "2"
+      envPatterns: ["NCCL_*", "FI_*", "LD_LIBRARY_PATH", "UCX_*", "TORCH_NCCL_*", "CUDA_DEVICE_ORDER"]
+      volumeMountPatterns: ["host-opt-amazon*", "host-libefa*", "host-libibverbs*", "amazon-efa*", "nvtcpxo-*", "nccl-*", "dev-shm"]
+  preflight-nccl-loopback.yaml: |
+    apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+    kind: ValidationTest
+    metadata:
+      name: preflight-nccl-loopback
     spec:
-      containers:
-      - name: preflight-dcgm-diag
-        image: ghcr.io/nvidia/nvsentinel/preflight-dcgm-diag:1.0.0
-        env:
-        - name: DCGM_HOSTENGINE_ADDR
-          value: nvidia-dcgm-dra.gpu-operator.svc:5555,nvidia-dcgm.gpu-operator.svc:5555
-        - name: DCGM_DIAG_LEVEL
-          value: "2"
----
-apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
-kind: ValidationTest
-metadata:
-  name: preflight-nccl-loopback
-spec:
-  template:
-    apiVersion: v1
-    kind: Pod
+      template:
+        apiVersion: v1
+        kind: Pod
+        spec:
+          containers:
+          - name: preflight-nccl-loopback
+            image: ghcr.io/nvidia/nvsentinel/preflight-nccl-loopback:1.0.0
+            env:
+            - name: BW_THRESHOLD_GBPS
+              value: "150"
+            - name: TEST_SIZE_MB
+              value: "256"
+      envPatterns: ["NCCL_*", "FI_*", "LD_LIBRARY_PATH", "UCX_*", "TORCH_NCCL_*", "CUDA_DEVICE_ORDER"]
+      volumeMountPatterns: ["host-opt-amazon*", "host-libefa*", "host-libibverbs*", "amazon-efa*", "nvtcpxo-*", "nccl-*", "dev-shm"]
+  # The all-reduce runs across the pods of the gang of the workload, which the gangDiscovery of the LifecyclePolicy finds. NCCL needs a shared memory larger than the default of 64Mi, from a volume of the template.
+  preflight-nccl-allreduce.yaml: |
+    apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+    kind: ValidationTest
+    metadata:
+      name: preflight-nccl-allreduce
     spec:
-      containers:
-      - name: preflight-nccl-loopback
-        image: ghcr.io/nvidia/nvsentinel/preflight-nccl-loopback:1.0.0
-        env:
-        - name: BW_THRESHOLD_GBPS
-          value: "150"
-        - name: TEST_SIZE_MB
-          value: "256"
----
-# The all-reduce runs across the pods of the gang of the workload, which the gangDiscovery of the LifecyclePolicy finds.
-apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
-kind: ValidationTest
-metadata:
-  name: preflight-nccl-allreduce
-spec:
-  template:
-    apiVersion: v1
-    kind: Pod
-    spec:
-      containers:
-      - name: preflight-nccl-allreduce
-        image: ghcr.io/nvidia/nvsentinel/preflight-nccl-allreduce:1.0.0
-        securityContext:
-          capabilities:
-            add: ["IPC_LOCK"]
-        env:
-        - name: BW_THRESHOLD_GBPS
-          value: "100"
-        - name: MESSAGE_SIZES
-          value: 4G
-  supportsBatchingNodes: true
+      template:
+        apiVersion: v1
+        kind: Pod
+        spec:
+          containers:
+          - name: preflight-nccl-allreduce
+            image: ghcr.io/nvidia/nvsentinel/preflight-nccl-allreduce:1.0.0
+            securityContext:
+              capabilities:
+                add: ["IPC_LOCK"]
+            env:
+            - name: BW_THRESHOLD_GBPS
+              value: "100"
+            - name: MESSAGE_SIZES
+              value: 4G
+            volumeMounts:
+            - name: dshm
+              mountPath: /dev/shm
+          volumes:
+          - name: dshm
+            emptyDir:
+              medium: Memory
+              sizeLimit: 64Gi
+      envPatterns: ["NCCL_*", "FI_*", "LD_LIBRARY_PATH", "UCX_*", "TORCH_NCCL_*", "CUDA_DEVICE_ORDER"]
+      volumeMountPatterns: ["host-opt-amazon*", "host-libefa*", "host-libibverbs*", "amazon-efa*", "nvtcpxo-*", "nccl-*", "dev-shm"]
+      supportsBatchingNodes: true

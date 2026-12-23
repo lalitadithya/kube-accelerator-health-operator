@@ -35,8 +35,9 @@ type Rule struct {
 	// +required
 	Expression string `json:"expression"`
 
-	// Namespace is a glob pattern of the namespaces of the pods that a Pod rule reads, such as `team-*`.
+	// Namespace is a glob of the namespaces of the pods that a Pod rule reads, with the wildcards `*` and `?`.
 	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[-a-z0-9*?]+$`
 	// +optional
 	Namespace string `json:"namespace,omitempty"`
 }

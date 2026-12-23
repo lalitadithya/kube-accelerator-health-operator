@@ -10,10 +10,16 @@ import (
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 )
 
+// deviceTypes are the entries of the device failures, whose impacts name their devices.
+var deviceTypes = []v1alpha1.IncidentType{v1alpha1.IncidentTypeDeviceFailed, v1alpha1.IncidentTypeDeviceDegraded}
+
+// nodeTypes are the entries of the node failures, whose impacts of an agent have no entity.
+var nodeTypes = []v1alpha1.IncidentType{v1alpha1.IncidentTypeNodeFailed, v1alpha1.IncidentTypeNodeDegraded}
+
 // RequestImpacts returns the keys of the impacts of a call that the validation accepted, in order and with no repeat.
 func (s *IncidentService) RequestImpacts(ctx context.Context, req any) []string {
 	call, _ := req.(*incidentv1.Incidents)
-	node := grpcauth.CallerFromContext(ctx).Node
+	caller := grpcauth.CallerFromContext(ctx)
 
 	var keys []string
 
@@ -23,7 +29,8 @@ func (s *IncidentService) RequestImpacts(ctx context.Context, req any) []string 
 		}
 
 		for _, impact := range incident.GetImpact() {
-			if key := s.impactKey(node, convert.Entity(node, impact)); !slices.Contains(keys, key) {
+			key := s.impactKey(caller.Node, convert.Entity(caller.Node, impact), incident.GetReason(), caller.Agent)
+			if !slices.Contains(keys, key) {
 				keys = append(keys, key)
 			}
 		}
@@ -32,15 +39,15 @@ func (s *IncidentService) RequestImpacts(ctx context.Context, req any) []string 
 	return keys
 }
 
-// impactKey returns the key of an impact of a node: the node, and the kind and the name or ID of the entity.
-func (s *IncidentService) impactKey(node string, selector v1alpha1.EntitySelector) string {
-	return node + "/" + selector.Kind + "/" + selector.Match
+// impactKey returns the key of an impact: the node, the kind and name or ID of the entity, the reason and the agent.
+func (s *IncidentService) impactKey(node string, selector v1alpha1.EntitySelector, reason, agent string) string {
+	return node + "/" + selector.Kind + "/" + selector.Match + "/" + reason + "/" + agent
 }
 
-// changedImpacts returns the keys of the impacts of the incidents of the call whose fault opened or ended.
-func (s *IncidentService) changedImpacts(before, after *v1alpha1.IncidentSpec, agent string,
+// changedImpacts returns the keys of the impacts of the call whose own impact of the agent opened or ended.
+func (s *IncidentService) changedImpacts(original, merged *v1alpha1.Incident, agent string,
 	incidents []*incidentv1.Incident) []string {
-	node := v1alpha1.NodeName(before)
+	node := v1alpha1.NodeName(&original.Spec)
 
 	var keys []string
 
@@ -49,11 +56,12 @@ func (s *IncidentService) changedImpacts(before, after *v1alpha1.IncidentSpec, a
 			continue
 		}
 
-		for _, impact := range incident.GetImpact() {
-			entity := convert.Entity(node, impact)
-			key := s.impactKey(node, entity)
+		for _, reported := range incident.GetImpact() {
+			entity := convert.Entity(node, reported)
+			key := s.impactKey(node, entity, incident.GetReason(), agent)
+			own, entries := s.ownImpact(original, agent, incident, entity)
 
-			changed := s.faultOpen(before, agent, incident, entity) != s.faultOpen(after, agent, incident, entity)
+			changed := s.openIn(original, own, entries...) != s.openIn(merged, own, entries...)
 			if changed && !slices.Contains(keys, key) {
 				keys = append(keys, key)
 			}
@@ -63,30 +71,19 @@ func (s *IncidentService) changedImpacts(before, after *v1alpha1.IncidentSpec, a
 	return keys
 }
 
-// isOpen reports whether an open impact of spec names the entity: as its entity, or as the selector of its entry.
-func (s *IncidentService) isOpen(spec *v1alpha1.IncidentSpec, selector v1alpha1.EntitySelector) bool {
-	for _, entry := range spec.Incidents {
-		for _, impact := range entry.Impact {
-			if entity, ok := v1alpha1.ImpactEntity(&entry, &impact); ok && entity == selector && !impact.Resolved {
-				return true
-			}
-		}
+// ownImpact returns the impact of the agent for an entity of incident, and its entries, as the merge and resolves do.
+func (s *IncidentService) ownImpact(original *v1alpha1.Incident, agent string, incident *incidentv1.Incident,
+	entity v1alpha1.EntitySelector) (v1alpha1.Impact, []v1alpha1.IncidentType) {
+	if incident.GetStatus() != incidentv1.IncidentStatus_RESOLVED {
+		entryType, impact := s.impactOf(agent, incident, entity)
+
+		return impact, []v1alpha1.IncidentType{entryType}
 	}
 
-	return false
-}
-
-// faultOpen reports whether spec holds the fault of the entity open: on the entity, or by reason in a node entry.
-func (s *IncidentService) faultOpen(spec *v1alpha1.IncidentSpec, agent string, incident *incidentv1.Incident,
-	entity v1alpha1.EntitySelector) bool {
-	if s.isOpen(spec, entity) {
-		return true
+	impact := v1alpha1.Impact{Entity: s.deviceEntity(entity), Reason: incident.GetReason(), Agent: agent}
+	if impact.Entity != "" && s.openIn(original, impact, deviceTypes...) {
+		return impact, deviceTypes
 	}
 
-	return entity.Kind != v1alpha1.EntityKindNode && slices.ContainsFunc(spec.Incidents,
-		func(entry v1alpha1.IncidentEntry) bool {
-			return !s.deviceEntry(entry.Type) && slices.ContainsFunc(entry.Impact, func(impact v1alpha1.Impact) bool {
-				return impact.Agent == agent && impact.Reason == incident.GetReason() && !impact.Resolved
-			})
-		})
+	return v1alpha1.Impact{Reason: incident.GetReason(), Agent: agent}, nodeTypes
 }

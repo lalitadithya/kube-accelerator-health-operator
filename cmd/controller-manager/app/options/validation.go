@@ -35,8 +35,12 @@ func (o CompletedOptions) Validate() []error {
 	errs = append(errs, validateBindAddress("--health-probe-bind-address", o.HealthProbeBindAddress)...)
 
 	for _, controllerErrs := range [][]error{o.Quarantine.Validate(), o.Drainer.Validate(), o.LogCollector.Validate(),
-		o.Remediation.Validate(), o.Lifecycle.Validate(), o.Incident.Validate()} {
+		o.Remediation.Validate(), o.Lifecycle.Validate(), o.Preflight.Validate(), o.Incident.Validate()} {
 		errs = append(errs, controllerErrs...)
+	}
+
+	if o.IsControllerEnabled(Drainer) {
+		errs = append(errs, validateNamespace("--drain-request-namespace", o.Drainer.Namespace)...)
 	}
 
 	if o.IsControllerEnabled(LogCollector) {

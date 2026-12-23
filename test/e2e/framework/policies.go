@@ -19,7 +19,9 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
@@ -35,21 +37,44 @@ const (
 // restartAnnotation is the annotation of the pod template that a restart changes, as kubectl rollout restart does.
 const restartAnnotation = "kubectl.kubernetes.io/restartedAt"
 
-// UsePolicies applies the policies for the spec, and restarts the controller-manager and the apiserver that read them.
+// TestsConfigMap is the ConfigMap of the ValidationTests, which the Tiltfile creates and lists in the chart values.
+const TestsConfigMap = "validation-tests"
+
+// UsePolicies applies the policies and the ValidationTests of the spec, and restarts the Deployments that read them.
 func (f *Framework) UsePolicies(ctx context.Context, policies ...client.Object) {
 	ginkgo.GinkgoHelper()
 
-	gomega.Expect(f.ApplyPolicies(ctx, policies...)).To(gomega.Succeed())
+	var (
+		applied []client.Object
+		tests   []*v1alpha1.ValidationTest
+	)
+
+	for _, policy := range policies {
+		if test, ok := policy.(*v1alpha1.ValidationTest); ok {
+			tests = append(tests, test)
+
+			continue
+		}
+
+		applied = append(applied, policy)
+	}
+
+	gomega.Expect(f.ApplyPolicies(ctx, applied...)).To(gomega.Succeed())
+	gomega.Expect(f.ApplyTests(ctx, tests...)).To(gomega.Succeed())
 
 	ginkgo.DeferCleanup(func(ctx context.Context) {
-		gomega.Expect(f.DeletePolicies(ctx, policies...)).To(gomega.Succeed())
+		gomega.Expect(f.DeletePolicies(ctx, applied...)).To(gomega.Succeed())
+		gomega.Expect(f.DeleteTests(ctx, tests...)).To(gomega.Succeed())
 	})
 
 	deployments := []string{ControllerManager}
 	if slices.ContainsFunc(policies, func(policy client.Object) bool {
-		_, ok := policy.(*v1alpha1.PipelinePolicy)
-
-		return ok
+		switch policy.(type) {
+		case *v1alpha1.PipelinePolicy, *v1alpha1.LifecyclePolicy:
+			return true
+		default:
+			return false
+		}
 	}) {
 		deployments = append(deployments, APIServer)
 	}
@@ -93,6 +118,61 @@ func (f *Framework) ApplyPolicies(ctx context.Context, policies ...client.Object
 	return nil
 }
 
+// ApplyTests writes each ValidationTest to a key of its own in the ConfigMap of the tests.
+func (f *Framework) ApplyTests(ctx context.Context, tests ...*v1alpha1.ValidationTest) error {
+	files := map[string]string{}
+
+	for _, test := range tests {
+		file := test.DeepCopy()
+		file.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("ValidationTest"))
+
+		content, err := yaml.Marshal(file)
+		if err != nil {
+			return fmt.Errorf("failed to encode the ValidationTest %s: %w", test.Name, err)
+		}
+
+		files[test.Name+".yaml"] = string(content)
+	}
+
+	return f.updateTests(ctx, func(data map[string]string) { maps.Copy(data, files) })
+}
+
+// DeleteTests removes the keys of the ValidationTests from the ConfigMap of the tests.
+func (f *Framework) DeleteTests(ctx context.Context, tests ...*v1alpha1.ValidationTest) error {
+	return f.updateTests(ctx, func(data map[string]string) {
+		for _, test := range tests {
+			delete(data, test.Name+".yaml")
+		}
+	})
+}
+
+// updateTests changes the data of the ConfigMap of the tests with change, and changes it again after a conflict.
+func (f *Framework) updateTests(ctx context.Context, change func(data map[string]string)) error {
+	configMaps := f.Clientset.CoreV1().ConfigMaps(Namespace)
+
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		configMap, err := configMaps.Get(ctx, TestsConfigMap, getOptions)
+		if err != nil {
+			return err
+		}
+
+		if configMap.Data == nil {
+			configMap.Data = map[string]string{}
+		}
+
+		change(configMap.Data)
+
+		_, err = configMaps.Update(ctx, configMap, metav1.UpdateOptions{FieldManager: FieldOwner})
+
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("failed to update the ConfigMap %s: %w", TestsConfigMap, err)
+	}
+
+	return nil
+}
+
 // DeletePolicies deletes the policies, and waits until they are gone.
 func (f *Framework) DeletePolicies(ctx context.Context, policies ...client.Object) error {
 	for _, policy := range policies {
@@ -112,9 +192,7 @@ func (f *Framework) DeletePolicies(ctx context.Context, policies ...client.Objec
 
 // otherPolicies returns the policies in the cluster that are not of the tests, as kind/name.
 func (f *Framework) otherPolicies(ctx context.Context) ([]string, error) {
-	lists := []client.ObjectList{
-		&v1alpha1.PipelinePolicyList{}, &v1alpha1.ValidationTestList{}, &v1alpha1.LifecyclePolicyList{},
-	}
+	lists := []client.ObjectList{&v1alpha1.PipelinePolicyList{}, &v1alpha1.LifecyclePolicyList{}}
 
 	var found []string
 
@@ -144,16 +222,18 @@ func (f *Framework) otherPolicies(ctx context.Context) ([]string, error) {
 	return found, nil
 }
 
-// DeleteTestPolicies deletes each policy with the label [PolicyLabel], also a policy of an earlier run.
+// DeleteTestPolicies deletes each policy with the label [PolicyLabel] and each ValidationTest, also of an earlier run.
 func (f *Framework) DeleteTestPolicies(ctx context.Context) error {
 	selector := client.MatchingLabels{PolicyLabel: PolicyLabelValue}
 
-	for _, obj := range []client.Object{
-		&v1alpha1.PipelinePolicy{}, &v1alpha1.ValidationTest{}, &v1alpha1.LifecyclePolicy{},
-	} {
+	for _, obj := range []client.Object{&v1alpha1.PipelinePolicy{}, &v1alpha1.LifecyclePolicy{}} {
 		if err := f.Client.DeleteAllOf(ctx, obj, selector); err != nil {
 			return fmt.Errorf("failed to delete the policies of the tests: %w", err)
 		}
+	}
+
+	if err := f.updateTests(ctx, func(data map[string]string) { clear(data) }); err != nil {
+		return fmt.Errorf("failed to delete the ValidationTests of the tests: %w", err)
 	}
 
 	return nil

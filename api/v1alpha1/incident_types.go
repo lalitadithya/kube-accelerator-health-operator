@@ -46,7 +46,7 @@ const EntityKindNode = "Node"
 // MaxEntities is the most impacts of an Incident, and the most devices of a drain plan: one cap for both.
 const MaxEntities = 8
 
-// NodeConditionsFinalizer is the finalizer of the incident controller on an Incident with conditions on its Node.
+// NodeConditionsFinalizer is the finalizer of the incident controller while its Node has conditions or a state of it.
 const NodeConditionsFinalizer = "accelerator-health.node.x-k8s.io/node-conditions"
 
 // TraceparentAnnotation is the annotation of a W3C trace context, as the value of the traceparent header.
@@ -55,6 +55,43 @@ const TraceparentAnnotation = "accelerator-health.node.x-k8s.io/traceparent"
 // LogCollectorLabel is the label of a pod that collects the logs of a node for an Incident, with the value "true".
 // NVSentinel: fault-remediation/pkg/remediation/remediation.go: logCollectorNodeLabel
 const LogCollectorLabel = "accelerator-health.node.x-k8s.io/log-collector"
+
+// NodeStateLabel is the label of a Node with the state of the pipeline on the Incident of the Node.
+// NVSentinel: commons/pkg/statemanager/statemanager.go: NVSentinelStateLabelKey
+const NodeStateLabel = "accelerator-health.node.x-k8s.io/state"
+
+// NodeState is a value of the label NodeStateLabel.
+// NVSentinel: commons/pkg/statemanager/statemanager.go: NVSentinelStateLabelValue
+type NodeState string
+
+// The values of the label NodeStateLabel. A node with no Incident in the pipeline has no label.
+const (
+	// NodeStateQuarantined is the state of a quarantined node.
+	// NVSentinel: commons/pkg/statemanager/statemanager.go: QuarantinedLabelValue
+	NodeStateQuarantined NodeState = "quarantined"
+	// NodeStateDraining is the state while the drain moves the pods.
+	// NVSentinel: commons/pkg/statemanager/statemanager.go: DrainingLabelValue
+	NodeStateDraining NodeState = "draining"
+	// NodeStateDrainSucceeded is the state after the drain.
+	// NVSentinel: commons/pkg/statemanager/statemanager.go: DrainSucceededLabelValue
+	NodeStateDrainSucceeded NodeState = "drain-succeeded"
+	// NodeStateDrainFailed is the state after a drain that failed.
+	// NVSentinel: commons/pkg/statemanager/statemanager.go: DrainFailedLabelValue
+	NodeStateDrainFailed NodeState = "drain-failed"
+	// NodeStateLogCollecting is the state while the pod of the log collection runs.
+	NodeStateLogCollecting NodeState = "log-collecting"
+	// NodeStateLogCollectionSucceeded is the state after the log collection.
+	NodeStateLogCollectionSucceeded NodeState = "log-collection-succeeded"
+	// NodeStateRemediating is the state while the remediation and its validation run.
+	// NVSentinel: commons/pkg/statemanager/statemanager.go: RemediatingLabelValue
+	NodeStateRemediating NodeState = "remediating"
+	// NodeStateRemediationSucceeded is the state after the remediation, and after its tests when the ladder has tests.
+	// NVSentinel: commons/pkg/statemanager/statemanager.go: RemediationSucceededLabelValue
+	NodeStateRemediationSucceeded NodeState = "remediation-succeeded"
+	// NodeStateRemediationFailed is the state after a remediation that failed.
+	// NVSentinel: commons/pkg/statemanager/statemanager.go: RemediationFailedLabelValue
+	NodeStateRemediationFailed NodeState = "remediation-failed"
+)
 
 // The condition types of an Incident: one for each stage of the pipeline.
 const (

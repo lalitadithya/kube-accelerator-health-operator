@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc"
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
+	genericapiserver "k8s.io/apiserver/pkg/server"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	cliflag "k8s.io/component-base/cli/flag"
 	"k8s.io/component-base/cli/globalflag"
@@ -28,6 +29,7 @@ import (
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 	incidentservice "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/service"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/preflight"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/logfields"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/signals"
 	productversion "github.com/lalitadithya/kube-accelerator-health-operator/pkg/version"
@@ -147,7 +149,7 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 	return nil
 }
 
-// CreateServer creates the generic API server, and then the gRPC server with the incident service.
+// CreateServer creates the generic API server with the preflight webhook, and then the gRPC server.
 func CreateServer(config CompletedConfig) (*server.Server, error) {
 	s, err := config.APIServer.New()
 	if err != nil {
@@ -160,6 +162,12 @@ func CreateServer(config CompletedConfig) (*server.Server, error) {
 		}
 	})
 
+	if err := addPreflightWebhook(config, s); err != nil {
+		s.GenericAPIServer.Destroy()
+
+		return nil, fmt.Errorf("failed to add the preflight webhook: %w", err)
+	}
+
 	if err := addIncidentService(config, s); err != nil {
 		s.GenericAPIServer.Destroy()
 
@@ -167,6 +175,44 @@ func CreateServer(config CompletedConfig) (*server.Server, error) {
 	}
 
 	return s, nil
+}
+
+// preflightHook is the name of the post-start hook that starts the writes of the entry of the preflight webhook.
+const preflightHook = "start-preflight-webhook-entry"
+
+// configMapsHook is the name of the post-start hook that starts the cache of the ConfigMaps of the preflight webhook.
+const configMapsHook = "start-preflight-configmaps"
+
+// addPreflightWebhook serves the preflight webhook, and starts the cache of its ConfigMaps and the writes of its entry.
+func addPreflightWebhook(config CompletedConfig, s *server.Server) error {
+	s.GenericAPIServer.Handler.NonGoRestfulMux.Handle(preflight.Path, config.Preflight.Handler())
+
+	if err := s.GenericAPIServer.AddPostStartHook(configMapsHook, func(hook genericapiserver.PostStartHookContext) error {
+		go func() {
+			if err := config.Preflight.Start(hook); err != nil {
+				klog.ErrorS(err, "Failed to run the cache of the preflight webhook")
+			}
+		}()
+
+		return nil
+	}); err != nil {
+		return fmt.Errorf("failed to add the hook %s: %w", configMapsHook, err)
+	}
+
+	configuration := config.Preflight.Configuration()
+	if configuration == nil {
+		return nil
+	}
+
+	if err := s.GenericAPIServer.AddPostStartHook(preflightHook, func(hook genericapiserver.PostStartHookContext) error {
+		go preflight.ApplyConfiguration(hook, config.Client, configuration)
+
+		return nil
+	}); err != nil {
+		return fmt.Errorf("failed to add the hook %s: %w", preflightHook, err)
+	}
+
+	return nil
 }
 
 // addIncidentService creates the gRPC server of s, with the incident service and the chain of its interceptors.

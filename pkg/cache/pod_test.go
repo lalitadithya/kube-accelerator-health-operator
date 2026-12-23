@@ -10,6 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 )
 
@@ -145,4 +146,45 @@ var _ = Describe("The transform of the pods, which the drains read", func() {
 			},
 		}))
 	})
+
+	// NVSentinel: preflight/pkg/controller/cache_test.go: TestTransformPodForCacheRetainsRequiredFields
+	It("keeps of a pod of a gang its gang volume, its IP, its phase, its deletion and the records of the webhook",
+		func() {
+			records := map[string]string{
+				v1alpha1.PreflightRuleAnnotation:     "gpu-nodes/gangs",
+				v1alpha1.PreflightPodGroupAnnotation: "train",
+				v1alpha1.PreflightChecksAnnotation:   "nccl-allreduce",
+			}
+
+			pod := richPod("team-a", "worker-0", "node-a")
+			pod.OwnerReferences = []metav1.OwnerReference{{Kind: "DaemonSet", Name: "agent"}}
+			pod.Annotations = map[string]string{"unrelated": "discard"}
+			pod.Status.PodIP = "10.0.0.1"
+			pod.Spec.Volumes = []corev1.Volume{
+				{Name: "data", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+				{Name: GangConfigVolumeName, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+					LocalObjectReference: corev1.LocalObjectReference{Name: "preflight-gang"},
+					Optional:             new(true)}}},
+			}
+
+			for key, value := range records {
+				pod.Annotations[key] = value
+			}
+
+			Expect(transformPod(pod)).To(Equal(&corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:              "worker-0",
+					Namespace:         "team-a",
+					UID:               types.UID("team-a-worker-0"),
+					ResourceVersion:   "11",
+					DeletionTimestamp: pod.DeletionTimestamp.DeepCopy(),
+					Annotations:       records,
+					OwnerReferences:   []metav1.OwnerReference{{Kind: "DaemonSet"}},
+				},
+				Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: GangConfigVolumeName,
+					VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "preflight-gang"}}}}}},
+				Status: corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.0.1"},
+			}))
+		})
 })

@@ -12,7 +12,8 @@
 // resources and to start new attempts. Each status write has the resourceVersion of the read, so a stale pass gets a
 // conflict. The request controls its test resources, so it needs no finalizer.
 //
-// The controller reads the ValidationTests once, when it starts. It binds a test pod to its node with nodeName.
+// The controller-manager reads the ValidationTests once, at its start. The controller binds a test pod to its node
+// with nodeName.
 //
 // Known gaps: a request frees its node before it deletes its finished test resources. So a timed-out test that the
 // controller cannot delete can run beside a second test.

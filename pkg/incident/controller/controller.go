@@ -24,11 +24,11 @@ import (
 // Name is the name of the controller in the logs and the metrics, and the field manager of the resolve.
 const Name = "incident-controller"
 
-// Reconciler does the first case of an Incident: the undo, a TTL delete, the resolve, the copies, or the conditions.
+// Reconciler does the first case of an Incident: the undo, a TTL delete, the resolve, copies, conditions or state.
 type Reconciler struct {
-	// client reads the Incidents and the Nodes from the cache, writes the Incidents, and applies the Node conditions.
+	// client reads the Incidents and the Nodes from the cache, writes the Incidents, and applies to the Nodes.
 	client client.Client
-	// live reads the metadata of the Nodes from the API server: their UIDs and the managers of their conditions.
+	// live reads the metadata of the Nodes from the API server: the managers of their fields.
 	live client.Reader
 	// ttl is the time with no activity after which a TTL rule deletes an Incident.
 	ttl time.Duration
@@ -52,7 +52,6 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&corev1.Node{}, handler.Funcs{
 			CreateFunc: stage.QueueNewNode(r.client),
 			UpdateFunc: r.queueChangedNode,
-			DeleteFunc: r.queueDeletedNode,
 		}).
 		Complete(stage.Traced[v1alpha1.Incident](Name, mgr.GetCache(), r))
 	if err != nil {
@@ -62,7 +61,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return nil
 }
 
-// Reconcile runs one pass on the Incident of req: it does the first of the five cases that applies, and returns.
+// Reconcile runs one pass on the Incident of req: it does the first of the six cases that applies, and returns.
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	incident := &v1alpha1.Incident{}
 
@@ -99,13 +98,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return result, err
 	}
 
-	expired, err := r.expired(ctx, incident)
-	if err != nil {
-		return reconcile.Result{}, fmt.Errorf("failed to match the TTL rules: %w", err)
-	}
-
 	switch {
-	case expired:
+	case r.expired(ctx, incident):
 		return r.deleteExpired(ctx, incident)
 	case r.resolvable(incident):
 		reply, err := r.resolve(ctx, incident)
@@ -126,13 +120,35 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, err
 	}
 
-	result, reply, err := r.syncConditions(ctx, incident)
+	node, err := r.cachedNode(ctx, v1alpha1.NodeName(&incident.Spec))
+	if err != nil {
+		return reconcile.Result{}, fmt.Errorf("failed to find the Node: %w", err)
+	}
+
+	switch {
+	case node == nil:
+		klog.FromContext(ctx).V(2).Info("Skipped the conditions and the state: the cache has no Node of the Incident",
+			"node", incident.Name)
+
+		return reconcile.Result{RequeueAfter: r.ttlWait(incident)}, nil
+	case incident.Spec.NodeMeta != nil && node.UID != incident.Spec.NodeMeta.UID:
+		klog.FromContext(ctx).V(2).Info("Skipped the conditions and the state: a new Node with the same name replaced "+
+			"the Node, and the garbage collector deletes the Incident", "node", incident.Name)
+
+		return reconcile.Result{RequeueAfter: r.ttlWait(incident)}, nil
+	}
+
+	result, reply, synced, err := r.syncConditions(ctx, incident, node)
 	incidentlock.Record(reply)
 
-	return result, err
+	if !synced {
+		return result, err
+	}
+
+	return r.syncState(ctx, incident, node)
 }
 
-// queueChangedNode queues the Incidents of a Node with a new UID, or with a change of a condition of a failure type.
+// queueChangedNode queues the Incidents of a Node with a new state label, or with a new failure condition.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: nodeChangeQueuesPass
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.nodeTriggers
 func (r *Reconciler) queueChangedNode(
@@ -141,15 +157,8 @@ func (r *Reconciler) queueChangedNode(
 	oldNode, oldOK := e.ObjectOld.(*corev1.Node)
 	newNode, newOK := e.ObjectNew.(*corev1.Node)
 
-	if !oldOK || !newOK || oldNode.UID != newNode.UID ||
+	if !oldOK || !newOK || oldNode.Labels[v1alpha1.NodeStateLabel] != newNode.Labels[v1alpha1.NodeStateLabel] ||
 		!sameConditions(ownConditions(oldNode.Status.Conditions), ownConditions(newNode.Status.Conditions)) {
 		stage.QueueIncidents(ctx, r.client, e.ObjectNew.GetName(), q)
 	}
-}
-
-// queueDeletedNode queues the Incidents of a deleted Node: a TTL rule deletes them.
-func (r *Reconciler) queueDeletedNode(
-	ctx context.Context, e event.DeleteEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request],
-) {
-	stage.QueueIncidents(ctx, r.client, e.Object.GetName(), q)
 }

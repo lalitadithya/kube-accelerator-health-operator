@@ -101,6 +101,13 @@ type ServerRunOptions struct {
 
 	// TracingConfigFile is the file of the tracing configuration, or empty for no tracing.
 	TracingConfigFile string
+
+	// ValidationTestDirs are the folders of the files of the ValidationTests, with one ValidationTest in each file.
+	ValidationTestDirs []string
+	// PreflightWebhookTemplate is the file of the entry template of the preflight webhook, or empty for no entry.
+	PreflightWebhookTemplate string
+	// IncidentServiceAddress is the address of the incident gRPC API, as host:port, that each preflight check gets.
+	IncidentServiceAddress string
 }
 
 // MongoDB reports whether the apiserver is in the MongoDB mode: it has a file of the connection string of MongoDB.
@@ -171,6 +178,7 @@ func (s *ServerRunOptions) Flags() (fss cliflag.NamedFlagSets) {
 	s.addLimitFlags(fss.FlagSet("grpc rate limits"))
 	s.addKubeFlags(fss.FlagSet("kubernetes"))
 	s.addHistoryFlags(fss.FlagSet("history"))
+	s.addPreflightFlags(fss.FlagSet("preflight"))
 	fss.FlagSet("tracing").StringVar(&s.TracingConfigFile, "tracing-config-file", s.TracingConfigFile,
 		"Set the file of the tracing configuration: a TracingConfiguration of apiserver.config.k8s.io/v1.")
 
@@ -223,6 +231,16 @@ func (s *ServerRunOptions) addKubeFlags(fs *pflag.FlagSet) {
 		"Set the QPS of the client of the incident service to the kube-apiserver.")
 	fs.IntVar(&s.KubeAPIBurst, "kube-api-burst", s.KubeAPIBurst,
 		"Set the burst of the client of the incident service to the kube-apiserver.")
+}
+
+// addPreflightFlags adds the flags of the preflight webhook to fs.
+func (s *ServerRunOptions) addPreflightFlags(fs *pflag.FlagSet) {
+	fs.StringSliceVar(&s.ValidationTestDirs, "validation-test-dirs", s.ValidationTestDirs,
+		"Set the folders of the ValidationTests, with the YAML of one ValidationTest in each file.")
+	fs.StringVar(&s.PreflightWebhookTemplate, "preflight-webhook-template", s.PreflightWebhookTemplate,
+		"Set the file of the entry template of the preflight webhook: a MutatingWebhookConfiguration with one webhook.")
+	fs.StringVar(&s.IncidentServiceAddress, "incident-service-address", s.IncidentServiceAddress,
+		"Set the address of the incident gRPC API, as host:port, that each preflight check gets.")
 }
 
 // addHistoryFlags adds the flags of the history to fs.

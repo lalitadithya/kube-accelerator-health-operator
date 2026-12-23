@@ -2,6 +2,7 @@ package pipelinepolicy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -121,6 +122,22 @@ func Load(ctx context.Context, reader client.Reader) (*Policies, error) {
 	}
 
 	return &Policies{items: list.Items, evaluator: evaluator}, nil
+}
+
+// CheckTests returns an error that names each rule and test when a revalidation section names a test of no file.
+func CheckTests(p *Policies, tests map[string]*v1alpha1.ValidationTest) error {
+	var errs []error
+
+	for _, rule := range Rules(p, Revalidation) {
+		for _, test := range rule.Section.Tests {
+			if _, ok := tests[test.Name]; !ok {
+				errs = append(errs, fmt.Errorf("the revalidation of rule %s names the ValidationTest %s, which no "+
+					"test file has", rule.Name, test.Name))
+			}
+		}
+	}
+
+	return errors.Join(errs...)
 }
 
 // Items returns the PipelinePolicies in the order of their names.

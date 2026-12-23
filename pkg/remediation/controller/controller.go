@@ -28,9 +28,9 @@ const Name = "remediation"
 const (
 	// conditionType is the condition of the stage.
 	conditionType = v1alpha1.ConditionRemediated
-	// reasonSucceeded is the terminal state of success: the ladder of each entity ended with a passed validation.
+	// reasonSucceeded is the terminal state of success: each ladder ended at a passed Validate or at an Escalate.
 	reasonSucceeded = v1alpha1.ReasonSucceeded
-	// reasonFailed is the terminal state of failure: a ladder ended with a failure and no next rung, or cannot run.
+	// reasonFailed is the terminal state of failure: a ladder failed at its end, or at an Escalate after a failed test.
 	reasonFailed = v1alpha1.ReasonFailed
 	// reasonRunning is the state while a request, a cool-down, a validation or an escalation runs.
 	reasonRunning = v1alpha1.ReasonInProgress

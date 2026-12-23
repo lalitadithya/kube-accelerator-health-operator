@@ -82,6 +82,9 @@ const ControllerManager = "controller-manager"
 // Lifecycle is the lifecycle controller.
 const Lifecycle = "lifecycle"
 
+// Preflight is the preflight controller, which writes the gang ConfigMaps of the preflight checks.
+const Preflight = "preflight"
+
 // Incident is the incident controller.
 const Incident = "incident"
 
@@ -191,7 +194,7 @@ func Setup(ctx context.Context) *Framework {
 	foreign, err := f.otherPolicies(ctx)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	gomega.Expect(foreign).To(gomega.BeEmpty(), "The cluster has policies that are not of the tests. Delete them, "+
-		"for example the policies of the demo: kubectl delete -f examples/")
+		"for example the policy of the demo: kubectl delete -f examples/pipelinepolicy.yaml")
 
 	gomega.Expect(f.DeleteTestPolicies(ctx)).To(gomega.Succeed())
 	gomega.Expect(f.deleteBreakerStates(ctx)).To(gomega.Succeed())

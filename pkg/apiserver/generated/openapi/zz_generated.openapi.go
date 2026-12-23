@@ -90,7 +90,6 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.ValidationResult{}.OpenAPIModelName():         schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ValidationResult(ref),
 		v1alpha1.ValidationTarget{}.OpenAPIModelName():         schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ValidationTarget(ref),
 		v1alpha1.ValidationTest{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ValidationTest(ref),
-		v1alpha1.ValidationTestList{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ValidationTestList(ref),
 		v1alpha1.ValidationTestReference{}.OpenAPIModelName():  schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ValidationTestReference(ref),
 		v1alpha1.ValidationTestSpec{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ValidationTestSpec(ref),
 		resource.Quantity{}.OpenAPIModelName():                 schema_apimachinery_pkg_api_resource_Quantity(ref),
@@ -657,7 +656,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainRequ
 					},
 					"errorCode": {
 						SchemaProps: spec.SchemaProps{
-							Description: "ErrorCode are the error codes of the failure, when its reporter gave them.",
+							Description: "ErrorCode are the error codes of the failure.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -706,7 +705,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainRequ
 					},
 					"reason": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Reason describes the failure: the message of the failure in the Incident.",
+							Description: "Reason describes the failure.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -3192,7 +3191,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Rule(ref 
 					},
 					"namespace": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Namespace is a glob pattern of the namespaces of the pods that a Pod rule reads, such as `team-*`.",
+							Description: "Namespace is a glob of the namespaces of the pods that a Pod rule reads, with the wildcards `*` and `?`.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -3874,7 +3873,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Validatio
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "ValidationTest is an active test: a workload that checks the health of the accelerators of a node or a node group.",
+				Description: "ValidationTest is an active test in a YAML file, and no custom resource: a workload that checks accelerators.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -3910,55 +3909,6 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Validatio
 		},
 		Dependencies: []string{
 			v1alpha1.ValidationTestSpec{}.OpenAPIModelName(), v1.ObjectMeta{}.OpenAPIModelName()},
-	}
-}
-
-func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ValidationTestList(ref common.ReferenceCallback) common.OpenAPIDefinition {
-	return common.OpenAPIDefinition{
-		Schema: spec.Schema{
-			SchemaProps: spec.SchemaProps{
-				Description: "ValidationTestList is a list of ValidationTests.",
-				Type:        []string{"object"},
-				Properties: map[string]spec.Schema{
-					"kind": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"apiVersion": {
-						SchemaProps: spec.SchemaProps{
-							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"metadata": {
-						SchemaProps: spec.SchemaProps{
-							Default: map[string]interface{}{},
-							Ref:     ref(v1.ListMeta{}.OpenAPIModelName()),
-						},
-					},
-					"items": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Items are the ValidationTests.",
-							Type:        []string{"array"},
-							Items: &spec.SchemaOrArray{
-								Schema: &spec.Schema{
-									SchemaProps: spec.SchemaProps{
-										Ref: ref(v1alpha1.ValidationTest{}.OpenAPIModelName()),
-									},
-								},
-							},
-						},
-					},
-				},
-				Required: []string{"items"},
-			},
-		},
-		Dependencies: []string{
-			v1alpha1.ValidationTest{}.OpenAPIModelName(), v1.ListMeta{}.OpenAPIModelName()},
 	}
 }
 
@@ -4062,6 +4012,44 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Validatio
 							Description: "Retries is how many times the core runs a failed attempt again before the run fails.",
 							Type:        []string{"integer"},
 							Format:      "int32",
+						},
+					},
+					"envPatterns": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "EnvPatterns are the glob patterns of the names of the workload variables that a preflight check copies.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+					"volumeMountPatterns": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "VolumeMountPatterns are the glob patterns of the names of the workload volume mounts that a preflight check copies.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
 						},
 					},
 				},

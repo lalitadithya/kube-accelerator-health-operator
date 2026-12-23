@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -29,6 +30,8 @@ var _ = BeforeSuite(func() {
 
 	env, err = testenv.Start()
 	Expect(err).NotTo(HaveOccurred())
+
+	createNamedNamespace(context.Background(), requestNamespace)
 })
 
 var _ = AfterSuite(func() {

@@ -19,7 +19,7 @@ var _ = Describe("A ValidationRequest", Ordered, func() {
 	)
 
 	BeforeAll(func(ctx SpecContext) {
-		installCRD(ctx, runnerGVK)
+		f.InstallCRD(ctx, runnerGVK)
 		allowLifecycle(ctx, runnerGVK)
 
 		nodes = f.SelectNodes(ctx, framework.Real, 2)

@@ -371,11 +371,6 @@ func (in ValidationTest) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
-func (in ValidationTestList) OpenAPIModelName() string {
-	return "io.x-k8s.node.accelerator-health.v1alpha1.ValidationTestList"
-}
-
-// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in ValidationTestReference) OpenAPIModelName() string {
 	return "io.x-k8s.node.accelerator-health.v1alpha1.ValidationTestReference"
 }

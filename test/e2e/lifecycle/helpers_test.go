@@ -12,14 +12,12 @@ import (
 	. "github.com/onsi/gomega"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
@@ -114,56 +112,6 @@ func runnerTest() *v1alpha1.ValidationTest {
 	})
 }
 
-// installCRD creates the CRD of a namespaced kind with no schema, and waits until the API server serves the kind.
-func installCRD(ctx context.Context, gvk schema.GroupVersionKind) {
-	GinkgoHelper()
-
-	resource, _ := meta.UnsafeGuessKindToResource(gvk)
-	plural := resource.Resource
-	anything := apiextensionsv1.JSONSchemaProps{Type: "object", XPreserveUnknownFields: ptr.To(true)}
-	crd := toUnstructured(&apiextensionsv1.CustomResourceDefinition{
-		TypeMeta: metav1.TypeMeta{APIVersion: apiextensionsv1.SchemeGroupVersion.String(),
-			Kind: "CustomResourceDefinition"},
-		ObjectMeta: metav1.ObjectMeta{Name: plural + "." + gvk.Group},
-		Spec: apiextensionsv1.CustomResourceDefinitionSpec{
-			Group: gvk.Group,
-			Names: apiextensionsv1.CustomResourceDefinitionNames{Plural: plural, Kind: gvk.Kind,
-				ListKind: gvk.Kind + "List"},
-			Scope: apiextensionsv1.NamespaceScoped,
-			Versions: []apiextensionsv1.CustomResourceDefinitionVersion{{
-				Name:    gvk.Version,
-				Served:  true,
-				Storage: true,
-				Subresources: &apiextensionsv1.CustomResourceSubresources{
-					Status: &apiextensionsv1.CustomResourceSubresourceStatus{},
-				},
-				Schema: &apiextensionsv1.CustomResourceValidation{OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{
-					Type:       "object",
-					Properties: map[string]apiextensionsv1.JSONSchemaProps{"spec": anything, "status": anything},
-				}},
-			}},
-		},
-	})
-
-	Expect(f.DeleteAndWait(ctx, crd.DeepCopy())).To(Succeed())
-	Expect(f.Client.Create(ctx, crd.DeepCopy(), client.FieldOwner(framework.FieldOwner))).To(Succeed())
-
-	DeferCleanup(func(ctx context.Context) {
-		Expect(f.DeleteAndWait(ctx, crd.DeepCopy())).To(Succeed())
-	})
-
-	Eventually(ctx, func(g Gomega) {
-		established := crd.DeepCopy()
-		g.Expect(f.Client.Get(ctx, client.ObjectKeyFromObject(established), established)).To(Succeed())
-
-		conditions, _, err := unstructured.NestedSlice(established.Object, "status", "conditions")
-		g.Expect(err).NotTo(HaveOccurred())
-		g.Expect(conditions).To(ContainElement(And(HaveKeyWithValue("type", "Established"),
-			HaveKeyWithValue("status", "True"))))
-	}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed(),
-		"the API server does not serve %s", gvk)
-}
-
 // allowLifecycle gives the lifecycle controller the rights on the kind in its namespace, as a test runner does.
 func allowLifecycle(ctx context.Context, gvk schema.GroupVersionKind) {
 	GinkgoHelper()
@@ -200,20 +148,6 @@ func allowLifecycle(ctx context.Context, gvk schema.GroupVersionKind) {
 				review.Status.Reason)
 		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
 	}
-}
-
-// toUnstructured converts a typed object to an unstructured object with no status, for a group that the scheme lacks.
-func toUnstructured(obj runtime.Object) *unstructured.Unstructured {
-	GinkgoHelper()
-
-	content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
-	Expect(err).NotTo(HaveOccurred())
-
-	u := &unstructured.Unstructured{Object: content}
-	unstructured.RemoveNestedField(u.Object, "status")
-	unstructured.RemoveNestedField(u.Object, "metadata", "creationTimestamp")
-
-	return u
 }
 
 // createValidationRequest creates an on-demand ValidationRequest of the tests on the nodes, and returns its name.

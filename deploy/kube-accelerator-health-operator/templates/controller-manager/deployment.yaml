@@ -48,6 +48,10 @@ spec:
             # The Incidents of the apiserver, in place of the CRD.
             - --incidents-from-apiserver
             {{- end }}
+            {{- range $.Values.validationTests.configMaps }}
+            # The ValidationTests of the ConfigMap {{ . }}.
+            - --validation-test-dirs=/etc/accelerator-health/validation-tests/{{ . }}
+            {{- end }}
             - --kube-api-qps={{ .kubeAPIQPS }}
             - --kube-api-burst={{ .kubeAPIBurst | int }}
             - --use-service-account-credentials={{ .useServiceAccountCredentials }}
@@ -58,6 +62,8 @@ spec:
             - --drainer-concurrent-reconciles={{ .drainer.concurrentReconciles | int }}
             # The DeviceConfiguration of the node-agent: a drain moves only the pods of a failed device.
             - --device-config=/etc/devices/devices.yaml
+            # The DrainRequests of the pods of the mode External, in the namespace of the release.
+            - --drain-request-namespace={{ $.Release.Namespace }}
             - --logcollector-qps={{ .logCollector.qps }}
             - --logcollector-burst={{ .logCollector.burst | int }}
             - --logcollector-concurrent-reconciles={{ .logCollector.concurrentReconciles | int }}
@@ -74,6 +80,9 @@ spec:
             - --lifecycle-qps={{ .lifecycle.qps }}
             - --lifecycle-burst={{ .lifecycle.burst | int }}
             - --test-namespace={{ $.Release.Namespace }}
+            - --preflight-qps={{ .preflight.qps }}
+            - --preflight-burst={{ .preflight.burst | int }}
+            - --preflight-concurrent-reconciles={{ .preflight.concurrentReconciles | int }}
             - --incident-qps={{ .incident.qps }}
             - --incident-burst={{ .incident.burst | int }}
             - --incident-concurrent-reconciles={{ .incident.concurrentReconciles | int }}
@@ -117,6 +126,11 @@ spec:
             - name: log-collector-pod
               mountPath: /etc/log-collector
               readOnly: true
+            {{- range $index, $name := $.Values.validationTests.configMaps }}
+            - name: validation-tests-{{ $index }}
+              mountPath: /etc/accelerator-health/validation-tests/{{ $name }}
+              readOnly: true
+            {{- end }}
             {{- if $.Values.tracing.enabled }}
             {{- include "kube-accelerator-health-operator.tracingMount" $ | nindent 12 }}
             {{- end }}
@@ -127,6 +141,11 @@ spec:
         - name: log-collector-pod
           configMap:
             name: log-collector-pod
+        {{- range $index, $name := $.Values.validationTests.configMaps }}
+        - name: validation-tests-{{ $index }}
+          configMap:
+            name: {{ $name }}
+        {{- end }}
         {{- if $.Values.tracing.enabled }}
         {{- include "kube-accelerator-health-operator.tracingVolume" $ | nindent 8 }}
         {{- end }}

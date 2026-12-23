@@ -33,6 +33,11 @@ tracing:
   # The number of Report calls in one million that start a trace.
   samplingRatePerMillion: 0
 
+# The ValidationTests: YAML files of the API in ConfigMaps of the namespace of the release, and no custom resources.
+validationTests:
+  # The ConfigMaps of the ValidationTests, with one ValidationTest in each key. The controller-manager and the apiserver start only after each ConfigMap exists, and read the tests at their start.
+  configMaps: []
+
 # The image of the apiserver and the controller-manager.
 image:
   # The repository of the image.
@@ -183,6 +188,14 @@ controllerManager:
     qps: 700
     # The burst of the client of the controller (--lifecycle-burst).
     burst: 1400
+  # The preflight controller. It writes the size and the peers of each gang of the preflight checks to the gang ConfigMap.
+  preflight:
+    # The QPS of the client of the controller (--preflight-qps).
+    qps: 200
+    # The burst of the client of the controller (--preflight-burst).
+    burst: 400
+    # The number of passes that the controller runs at the same time (--preflight-concurrent-reconciles).
+    concurrentReconciles: 1
   # The incident controller. It deletes the Incidents that a TTL rule matches, and resolves the faults with validation tests after a passed validation. It writes the failures as conditions of the Nodes.
   incident:
     # The QPS of the client of the controller (--incident-qps).

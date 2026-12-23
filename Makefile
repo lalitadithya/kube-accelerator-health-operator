@@ -8,7 +8,8 @@ CRD_FILES_DIR ?= deploy/kube-accelerator-health-operator/files/crds
 CRD_FILES := accelerator-health.node.x-k8s.io_incidents.yaml accelerator-health.node.x-k8s.io_incidentreports.yaml
 
 # The kinds of the API that are configuration files, not custom resources: the chart gets no CRD of them.
-CONFIG_ONLY_CRDS := accelerator-health.node.x-k8s.io_deviceconfigurations.yaml
+CONFIG_ONLY_CRDS := accelerator-health.node.x-k8s.io_deviceconfigurations.yaml \
+	accelerator-health.node.x-k8s.io_validationtests.yaml
 
 .PHONY: gen deepcopy crds
 

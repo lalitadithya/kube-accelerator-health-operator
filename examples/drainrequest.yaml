@@ -2,7 +2,7 @@
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
 kind: DrainRequest
 metadata:
-  name: drain-slurm-node-17
+  name: drain-slurm-node-17-7f9a1be09cfe2c9c
   namespace: kube-accelerator-health-operator
 spec:
   nodeName: slurm-node-17
@@ -12,7 +12,6 @@ spec:
   entitiesImpacted:
   - type: Node
     value: slurm-node-17
-  reason: gpu-health-check reported DeviceFellOffBus
   podsToDrain:
     slurm:
     - slurm-worker-slurm-node-17

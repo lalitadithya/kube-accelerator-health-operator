@@ -8,8 +8,8 @@
 // of the Tilt environment of NVSentinel. The specs do the work of a remediation plugin.
 //
 // The specs check the conditions and the sections of the Incident, where NVSentinel checks labels, annotations and
-// node conditions. The incident controller deletes a released Incident, so the specs read its last version from a
-// record.
+// node conditions. The smoke tests also check the state label of the node. The incident controller deletes a released
+// Incident, so the specs read its last version from a record.
 //
 // The specs differ from NVSentinel on purpose. A manual uncordon cancels nothing: the quarantine stage cordons the
 // node again. A GPU fault whose first step acts on the node is a node fault. After a failed remediation, the

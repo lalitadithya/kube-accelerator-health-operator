@@ -95,6 +95,64 @@ func (f *Framework) RemediationRequestsOfIncident(ctx context.Context, node stri
 	return found, nil
 }
 
+// DrainRequestsOfIncident returns the DrainRequests that the Incident of the node controls.
+// NVSentinel: tests/helpers/custom_drain.go: listDrainRequests
+func (f *Framework) DrainRequestsOfIncident(ctx context.Context, node string) ([]v1alpha1.DrainRequest, error) {
+	list := &v1alpha1.DrainRequestList{}
+	if err := f.Client.List(ctx, list); err != nil {
+		return nil, fmt.Errorf("failed to list the DrainRequests: %w", err)
+	}
+
+	var found []v1alpha1.DrainRequest
+
+	for _, request := range list.Items {
+		if owner := metav1.GetControllerOf(&request); owner != nil && owner.Kind == "Incident" && owner.Name == node {
+			found = append(found, request)
+		}
+	}
+
+	return found, nil
+}
+
+// WaitForDrainRequest waits until the Incident of the node controls one DrainRequest, and returns it.
+// NVSentinel: tests/helpers/custom_drain.go: WaitForDrainRequest
+func (f *Framework) WaitForDrainRequest(ctx context.Context, node string) *v1alpha1.DrainRequest {
+	ginkgo.GinkgoHelper()
+
+	var request *v1alpha1.DrainRequest
+
+	gomega.Eventually(ctx, func(g gomega.Gomega) {
+		requests, err := f.DrainRequestsOfIncident(ctx, node)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(requests).To(gomega.HaveLen(1))
+
+		request = &requests[0]
+	}).WithTimeout(Timeout).WithPolling(Interval).Should(gomega.Succeed(), "no DrainRequest of the Incident %s", node)
+
+	return request
+}
+
+// CompleteDrainRequest sets the condition DrainComplete of the DrainRequest to True, as a drain plugin does.
+// NVSentinel: tests/helpers/custom_drain.go: CompleteDrainRequest
+func (f *Framework) CompleteDrainRequest(ctx context.Context, request *v1alpha1.DrainRequest) error {
+	current := &v1alpha1.DrainRequest{}
+	if err := f.Client.Get(ctx, client.ObjectKeyFromObject(request), current); err != nil {
+		return fmt.Errorf("failed to read the DrainRequest %s: %w", request.Name, err)
+	}
+
+	base := current.DeepCopy()
+
+	meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionDrainComplete,
+		Status: metav1.ConditionTrue, Reason: "DrainComplete", Message: "The e2e test moved the pods of the plugin",
+		LastTransitionTime: metav1.NewTime(time.Now())})
+
+	if err := f.Client.Status().Patch(ctx, current, client.MergeFrom(base)); err != nil {
+		return fmt.Errorf("failed to complete the DrainRequest %s: %w", request.Name, err)
+	}
+
+	return nil
+}
+
 // ValidationRequestsOfNode returns the ValidationRequests that target the node.
 func (f *Framework) ValidationRequestsOfNode(ctx context.Context, node string) ([]v1alpha1.ValidationRequest, error) {
 	list := &v1alpha1.ValidationRequestList{}

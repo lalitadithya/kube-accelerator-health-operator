@@ -162,21 +162,28 @@ var _ = Describe("The node condition controller", func() {
 	// NVSentinel: tests/fault_management_test.go: TestNodeDeletedDuringDrain: wait for draining state
 	// NVSentinel: tests/fault_management_test.go: TestNodeDeletedDuringDrain: delete node from cluster
 	// NVSentinel: tests/fault_management_test.go: TestNodeDeletedDuringDrain: verify no RebootNode CR created after timeout
-	It("lets the Incident of a node that someone deletes go, and the incident service writes no Incident for the node",
-		func(ctx SpecContext) {
-			node := f.SelectNode(ctx, framework.KWOK)
+	It("lets the garbage collector delete the Incident of a node that someone deletes, because the Node owns it, and "+
+		"the incident service writes no Incident for the node", func(ctx SpecContext) {
+		node := f.SelectNode(ctx, framework.KWOK)
 
-			f.Report(ctx, framework.NewIncident(node))
-			waitForNodeCondition(ctx, node, nodeFailed, corev1.ConditionTrue, incidentcontroller.ReasonFailureOpen)
+		f.Report(ctx, framework.NewIncident(node))
+		waitForNodeCondition(ctx, node, nodeFailed, corev1.ConditionTrue, incidentcontroller.ReasonFailureOpen)
 
-			Expect(f.DeleteNode(ctx, node)).To(Succeed())
-			waitForIncidentGone(ctx, node)
+		owner, err := f.GetNode(ctx, node)
+		Expect(err).NotTo(HaveOccurred())
+		incident, err := f.GetIncident(ctx, node)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(incident.OwnerReferences).To(ConsistOf(metav1.OwnerReference{APIVersion: "v1", Kind: "Node",
+			Name: node, UID: owner.UID}), "only the garbage collector deletes the Incident of a deleted Node")
 
-			err := f.TryReport(ctx, framework.NewIncident(node))
-			Expect(status.Code(err)).To(Equal(codes.Unavailable), "error: %v", err)
-			Expect(status.Convert(err).Message()).To(ContainSubstring("the Node does not exist"))
+		Expect(f.DeleteNode(ctx, node)).To(Succeed())
+		waitForIncidentGone(ctx, node)
 
-			_, err = f.GetIncident(ctx, node)
-			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "error: %v", err)
-		})
+		err = f.TryReport(ctx, framework.NewIncident(node))
+		Expect(status.Code(err)).To(Equal(codes.Unavailable), "error: %v", err)
+		Expect(status.Convert(err).Message()).To(ContainSubstring("the Node does not exist"))
+
+		_, err = f.GetIncident(ctx, node)
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "error: %v", err)
+	})
 })

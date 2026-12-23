@@ -54,6 +54,8 @@ type DrainActionResult struct {
 	NextDeadline time.Time
 	// Pods are the selected pods of the step: the step reads no pod again.
 	Pods []*v1.Pod
+	// PodsToDrain are the names of the pods of the mode External by namespace, which go to a drain plugin.
+	PodsToDrain map[string][]string
 }
 
 // drainActionNames are the names of the actions in the logs.

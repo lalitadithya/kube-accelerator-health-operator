@@ -100,27 +100,36 @@ var _ = Describe("The conditions of the open failures", func() {
 					"COMPONENT_RESET); gpu gpu-1: XID63 (recovery: COMPONENT_RESET); nic mlx5_0: LinkDown"))
 		})
 
-	It("applies, changes and removes the conditions of an Incident whose response is paused", func(ctx SpecContext) {
-		name := uniqueName("paused")
-		node := createNode(ctx, name)
-		createIncident(ctx, name, node.UID, nodeFailure(name))
-		setPaused(ctx, name, true)
-		r := newReconciler(cached, newClock())
+	It("applies, changes and removes the conditions and the state label of an Incident whose response is paused",
+		func(ctx SpecContext) {
+			name := uniqueName("paused")
+			node := createNode(ctx, name)
+			createIncident(ctx, name, node.UID, nodeFailure(name))
+			setPaused(ctx, name, true)
+			recordStage(ctx, name, v1alpha1.ConditionQuarantined, v1alpha1.ReasonSucceeded,
+				getIncident(ctx, name).Generation)
+			r := newReconciler(cached, newClock())
 
-		applied(ctx, r, name)
-		Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Status", corev1.ConditionTrue))
+			applied(ctx, r, name)
+			Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Status",
+				corev1.ConditionTrue))
+			pass(ctx, r, name)
+			Expect(stateOf(ctx, name)).To(Equal(v1alpha1.NodeStateQuarantined))
 
-		setFailures(ctx, name, resolved(nodeFailure(name)))
-		pass(ctx, r, name)
-		Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Status", corev1.ConditionFalse))
+			setFailures(ctx, name, resolved(nodeFailure(name)))
+			pass(ctx, r, name)
+			Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Status",
+				corev1.ConditionFalse))
 
-		deleteIncident(ctx, name)
-		removal(ctx, r, name)
-		pass(ctx, r, name)
+			deleteIncident(ctx, name)
+			removal(ctx, r, name)
+			removal(ctx, r, name)
+			pass(ctx, r, name)
 
-		Expect(gone(ctx, name)).To(BeTrue())
-		Expect(typesOf(ctx, name)).To(ConsistOf(corev1.NodeReady))
-	})
+			Expect(gone(ctx, name)).To(BeTrue())
+			Expect(typesOf(ctx, name)).To(ConsistOf(corev1.NodeReady))
+			Expect(getNode(ctx, name).Labels).NotTo(HaveKey(v1alpha1.NodeStateLabel))
+		})
 
 	It("removes the finalizer of a live Incident with no failure, after the removal of its conditions",
 		func(ctx SpecContext) {

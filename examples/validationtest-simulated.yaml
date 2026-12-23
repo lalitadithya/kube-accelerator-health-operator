@@ -1,22 +1,29 @@
-# A simulated dcgm-diag-test that passes at once, for the demo, which has no real GPUs. Apply it in place of the dcgm-diag-test of validationtest.yaml, because both have the same name.
-apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
-kind: ValidationTest
+# A simulated dcgm-diag-test that passes at once, for the demo, which has no real GPUs: the ConfigMap validation-tests of the development environment, with one ValidationTest in each key. Apply it in place of validationtest.yaml, because both are the ConfigMap validation-tests.
+apiVersion: v1
+kind: ConfigMap
 metadata:
-  name: dcgm-diag-test
-spec:
-  template:
-    apiVersion: batch/v1
-    kind: Job
-    # The core sets the name, the namespace, the node of the run, and activeDeadlineSeconds from the timeout.
+  name: validation-tests
+  namespace: kube-accelerator-health-operator
+data:
+  dcgm-diag-test.yaml: |
+    apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+    kind: ValidationTest
+    metadata:
+      name: dcgm-diag-test
     spec:
       template:
+        apiVersion: batch/v1
+        kind: Job
+        # The core sets the name, the namespace, the node of the run, and activeDeadlineSeconds from the timeout.
         spec:
-          containers:
-          - name: test
-            image: busybox
-            # The container exits 0, so the test passes. Its termination message is the result that the core records in the ValidationRequest.
-            command:
-            - sh
-            - -c
-            - echo '{"message":"Simulated DCGM diagnostics passed"}' > /dev/termination-log
-  timeout: 5m
+          template:
+            spec:
+              containers:
+              - name: test
+                image: busybox
+                # The container exits 0, so the test passes. Its termination message is the result that the core records in the ValidationRequest.
+                command:
+                - sh
+                - -c
+                - echo '{"message":"Simulated DCGM diagnostics passed"}' > /dev/termination-log
+      timeout: 5m

@@ -149,6 +149,10 @@ func randomOf(obj client.Object) []client.Object {
 			request := &v1alpha1.RemediationRequest{}
 			filler.Fill(request)
 			objects = append(objects, request)
+		case *v1alpha1.DrainRequest:
+			request := &v1alpha1.DrainRequest{}
+			filler.Fill(request)
+			objects = append(objects, request)
 		case *resourcev1.ResourceClaim:
 			claim := &resourcev1.ResourceClaim{}
 			filler.Fill(claim)
@@ -172,7 +176,7 @@ func transformOf(options ctrlcache.Options, obj client.Object) toolscache.Transf
 
 // kinds are the kinds of the cache that have a transform of their own.
 var kinds = []client.Object{&corev1.Node{}, &corev1.Pod{}, &v1alpha1.Incident{}, &v1alpha1.ValidationRequest{},
-	&v1alpha1.RemediationRequest{}, &resourcev1.ResourceClaim{}}
+	&v1alpha1.RemediationRequest{}, &v1alpha1.DrainRequest{}, &resourcev1.ResourceClaim{}}
 
 // The one cache of the controller-manager, which keeps what any controller reads.
 var _ = Describe("The cache of the controller-manager", func() {
@@ -197,5 +201,12 @@ var _ = Describe("The cache of the controller-manager", func() {
 		kept, err := OptionsFor(*none, nil).DefaultTransform(configMap)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(kept.(*corev1.ConfigMap).ManagedFields).To(BeNil(), "a kind with no transform of its own")
+
+		caCopy := ConfigMapMetadata()
+		caCopy.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: "preflight-webhook"}}
+
+		kept, err = APIServerOptions().DefaultTransform(caCopy)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(kept.(*metav1.PartialObjectMetadata).ManagedFields).To(BeNil(), "a ConfigMap of the apiserver")
 	})
 })

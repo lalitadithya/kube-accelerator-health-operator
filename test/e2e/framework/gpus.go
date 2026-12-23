@@ -50,9 +50,8 @@ func DeviceSelector(kind, id string) v1alpha1.EntitySelector {
 	return v1alpha1.EntitySelector{Kind: kind, Match: id}
 }
 
-// CreateGPUPods creates count pods on the real node, each with a claim of one GPU, and returns their names.
-// NVSentinel: tests/helpers/kube.go: NewGPUPodSpec
-func (f *Framework) CreateGPUPods(ctx context.Context, namespace, node string, count int) []string {
+// CreateGPUClaimTemplate creates the ResourceClaimTemplate of a GPU in the namespace, if absent, and returns its name.
+func (f *Framework) CreateGPUClaimTemplate(ctx context.Context, namespace string) string {
 	ginkgo.GinkgoHelper()
 
 	template := &resourcev1.ResourceClaimTemplate{
@@ -69,11 +68,26 @@ func (f *Framework) CreateGPUPods(ctx context.Context, namespace, node string, c
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	}
 
+	return gpuClaim
+}
+
+// CreateGPUPods creates count pods with a claim of one GPU on the real node, changed by mutate, and returns the names.
+// NVSentinel: tests/helpers/kube.go: NewGPUPodSpec
+func (f *Framework) CreateGPUPods(ctx context.Context, namespace, node string, count int,
+	mutate ...func(*corev1.Pod)) []string {
+	ginkgo.GinkgoHelper()
+
+	f.CreateGPUClaimTemplate(ctx, namespace)
+
 	return f.CreatePods(ctx, namespace, node, count, PodOptions{Mutate: func(pod *corev1.Pod) {
 		pod.Spec.NodeName = ""
 		pod.Spec.NodeSelector = map[string]string{corev1.LabelHostname: node}
 		pod.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: gpuClaim, ResourceClaimTemplateName: ptr.To(gpuClaim)}}
 		pod.Spec.Containers[0].Resources.Claims = []corev1.ResourceClaim{{Name: gpuClaim}}
+
+		for _, change := range mutate {
+			change(pod)
+		}
 	}})
 }
 

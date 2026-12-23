@@ -73,6 +73,7 @@ func (e *NodeDrainEvaluator) EvaluateRecordedDrain(ctx context.Context, nodeName
 
 	now := time.Now()
 	deadline := nextDeadline(podsByMode, len(devices) == 0, now)
+	external := podsToDrain(podsByMode[podMode{mode: v1alpha1.DrainModeExternal}])
 
 	for _, candidate := range candidates(podsByMode) {
 		pods := podsByMode[candidate.mode]
@@ -87,14 +88,26 @@ func (e *NodeDrainEvaluator) EvaluateRecordedDrain(ctx context.Context, nodeName
 				return nil, fmt.Errorf("failed to force-delete the pods of a step of the mode Evict: %w", err)
 			}
 
-			return &DrainActionResult{Action: ActionWait, NextDeadline: deadline}, nil
+			return &DrainActionResult{Action: ActionWait, NextDeadline: deadline, PodsToDrain: external}, nil
 		}
 
 		return &DrainActionResult{Action: candidate.action, Timeout: candidate.mode.timeout, NextDeadline: deadline,
-			Pods: pods}, nil
+			Pods: pods, PodsToDrain: external}, nil
 	}
 
-	return &DrainActionResult{Action: ActionUpdateStatus}, nil
+	return &DrainActionResult{Action: ActionUpdateStatus, PodsToDrain: external}, nil
+}
+
+// podsToDrain returns the names of the pods by namespace, as the DrainRequest of a drain plugin lists them.
+// NVSentinel: node-drainer/pkg/reconciler/reconciler.go: Reconciler.podsToDrain
+func podsToDrain(pods []*v1.Pod) map[string][]string {
+	byNamespace := make(map[string][]string)
+
+	for _, pod := range pods {
+		byNamespace[pod.Namespace] = append(byNamespace[pod.Namespace], pod.Name)
+	}
+
+	return byNamespace
 }
 
 // nextDeadline returns the first time after now when a pod of podsByMode crosses a time limit, or the zero time.

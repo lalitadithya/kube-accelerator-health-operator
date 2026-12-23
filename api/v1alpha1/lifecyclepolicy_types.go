@@ -20,6 +20,36 @@ const (
 	LifecycleTriggerPostflight LifecycleTrigger = "Postflight"
 )
 
+// The names of the preflight webhook in the pods and the namespaces of the workloads, which the checks read.
+const (
+	// PreflightAddressVariable is the variable of each check with the address of the incident gRPC API, as host:port.
+	// NVSentinel: preflight/pkg/webhook/injector.go: Injector.injectHealthPublishEnv
+	PreflightAddressVariable = "INCIDENT_SERVICE_ADDRESS"
+	// PreflightVolumeName is the projected volume of the pod token and of the CA copy in each pod with checks.
+	// NVSentinel: preflight/pkg/webhook/injector.go: connectorTokenVolumeName
+	PreflightVolumeName = "accelerator-health-incident-service"
+	// PreflightVolumePath is the path of PreflightVolumeName in each check, with the files token and ca.crt.
+	PreflightVolumePath = "/var/run/incident-service"
+	// PreflightCAConfigMap is the copy of the CA bundle of the apiserver in each namespace of a pod with checks.
+	// NVSentinel: preflight/pkg/webhook/injector.go: HealthPublishCAConfigMapName
+	PreflightCAConfigMap = "accelerator-health-apiserver-ca"
+	// PreflightLabel is the label of the ConfigMaps of the preflight webhook, with the value "true".
+	// NVSentinel: preflight/pkg/controller/ca_configmap.go: caBundleLabel
+	PreflightLabel = "accelerator-health.node.x-k8s.io/preflight"
+	// PreflightCAHashAnnotation is the annotation of a CA copy with the SHA-256 hash of its CA bundle, in hexadecimal.
+	PreflightCAHashAnnotation = "accelerator-health.node.x-k8s.io/ca-sha256"
+)
+
+// The records of the preflight webhook on a pod of a gang, which the preflight controller reads.
+const (
+	// PreflightRuleAnnotation is the annotation of a gang pod with the Preflight rule of its checks, as policy/rule.
+	PreflightRuleAnnotation = "accelerator-health.node.x-k8s.io/preflight-rule"
+	// PreflightPodGroupAnnotation is the annotation of a gang pod with the name of the PodGroup of its gang.
+	PreflightPodGroupAnnotation = "accelerator-health.node.x-k8s.io/preflight-pod-group"
+	// PreflightChecksAnnotation is the annotation of a gang pod with the names of its checks, in order, with commas.
+	PreflightChecksAnnotation = "accelerator-health.node.x-k8s.io/preflight-checks"
+)
+
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster

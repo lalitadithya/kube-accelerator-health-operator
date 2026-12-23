@@ -27,6 +27,8 @@ func (o *DrainerControllerOptions) AddFlags(fs *pflag.FlagSet) {
 	addControllerFlags(fs, Drainer, &o.Client, &o.ConcurrentReconciles)
 	fs.StringVar(&o.DeviceConfig, "device-config", o.DeviceConfig,
 		"Set the YAML file of the DeviceConfiguration.")
+	fs.StringVar(&o.Namespace, "drain-request-namespace", o.Namespace,
+		"Set the namespace of the DrainRequests; in a pod, the default is the namespace of the pod.")
 }
 
 // Validate checks the options and returns each error that it finds.

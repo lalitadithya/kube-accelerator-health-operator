@@ -233,7 +233,7 @@ func (r *Reconciler) reconcileRunningTestGroup(ctx context.Context,
 		return nil
 	}
 
-	timeout := testConfigForGroup.timeout()
+	timeout := testConfigForGroup.spec.Timeout.Duration
 	timedOut := attemptTimedOut(testGroupAttempt, timeout)
 
 	newTestGroupPhaseIfAttemptFailed := newTestGroupPhaseAfterAttempt(len(currentTestGroup.Attempts),
@@ -286,10 +286,10 @@ func (r *Reconciler) reconcileRunningTestGroup(ctx context.Context,
 	return nil
 }
 
-// attemptTimedOut reports whether attempt has run for timeout or longer. A timeout of 0 means no limit.
+// attemptTimedOut reports whether attempt has run for timeout or longer.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.reconcileRunningTestGroup
 func attemptTimedOut(attempt *v1alpha1.AttemptStatus, timeout time.Duration) bool {
-	return timeout > 0 && time.Since(attempt.StartTime.Time) >= timeout
+	return time.Since(attempt.StartTime.Time) >= timeout
 }
 
 // checkAttemptObjectStatus reads the test resource of an attempt, and reports a failure only for a current request.

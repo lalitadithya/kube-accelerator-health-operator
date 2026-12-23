@@ -8,10 +8,13 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 )
 
-// NodeKeys returns the Node keys that the Node rules of the stages read, and the label keys of the quarantine sections.
+// NodeKeys returns the Node keys of the Node rules, the label keys of the quarantine sections, and the state label.
 // NVSentinel: node-drainer/pkg/informers/informers.go: NodeFieldsWithRules
 func NodeKeys(policies *pipelinepolicy.Policies) nodecache.Keys {
 	keys := nodecache.NewPruningKeys()
+
+	// needed by incident: the state label that it sets on the Node
+	keys.AddLabel(v1alpha1.NodeStateLabel)
 
 	for _, policy := range policies.Items() {
 		for _, rule := range policy.Spec.Rules {

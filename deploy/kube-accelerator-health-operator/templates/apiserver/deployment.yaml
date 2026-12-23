@@ -1,4 +1,5 @@
 # The apiserver: the incident gRPC API, the preflight webhook, and in the MongoDB mode the API of the Incidents.
+# A change of the entry template of the preflight webhook restarts the apiserver pods.
 {{- $mongoDB := include "kube-accelerator-health-operator.mongoDB" . }}
 apiVersion: apps/v1
 kind: Deployment
@@ -24,6 +25,8 @@ spec:
     metadata:
       labels:
         {{- include "kube-accelerator-health-operator.apiserver.selectorLabels" . | nindent 8 }}
+      annotations:
+        checksum/preflight-webhook: {{ include (print $.Template.BasePath "/apiserver/preflight-webhook.yaml") . | sha256sum }}
     spec:
       # The account of the TokenReviews and the SubjectAccessReviews of the apiserver.
       serviceAccountName: apiserver
@@ -99,6 +102,14 @@ spec:
             {{- if .Values.tracing.enabled }}
             - --tracing-config-file={{ include "kube-accelerator-health-operator.tracingFile" . }}
             {{- end }}
+            # The entry template of the preflight webhook, and the ValidationTests of the Preflight rules.
+            - --preflight-webhook-template=/etc/accelerator-health/preflight-webhook/webhook.yaml
+            # The address of the incident gRPC API on the Service apiserver, which each preflight check gets.
+            - --incident-service-address=apiserver.{{ .Release.Namespace }}.svc:{{ .Values.apiserver.grpcPort }}
+            {{- range .Values.validationTests.configMaps }}
+            # The ValidationTests of the ConfigMap {{ . }}.
+            - --validation-test-dirs=/etc/accelerator-health/validation-tests/{{ . }}
+            {{- end }}
             {{- if $mongoDB }}
             # The MongoDB mode: the apiserver serves the Incidents and the IncidentReports from MongoDB.
             {{- with .Values.apiserver.mongodb }}
@@ -147,6 +158,14 @@ spec:
             - name: tls
               mountPath: /var/run/apiserver/tls
               readOnly: true
+            - name: preflight-webhook
+              mountPath: /etc/accelerator-health/preflight-webhook
+              readOnly: true
+            {{- range $index, $name := .Values.validationTests.configMaps }}
+            - name: validation-tests-{{ $index }}
+              mountPath: /etc/accelerator-health/validation-tests/{{ $name }}
+              readOnly: true
+            {{- end }}
             {{- if $mongoDB }}
             - name: mongodb
               mountPath: /var/run/apiserver/mongodb
@@ -164,6 +183,15 @@ spec:
         - name: tls
           secret:
             secretName: {{ required "apiserver.tls.secretName is necessary: the Secret of the certificate of the apiserver" .Values.apiserver.tls.secretName }}
+        # The entry template of the preflight webhook.
+        - name: preflight-webhook
+          configMap:
+            name: preflight-webhook
+        {{- range $index, $name := .Values.validationTests.configMaps }}
+        - name: validation-tests-{{ $index }}
+          configMap:
+            name: {{ $name }}
+        {{- end }}
         {{- if $mongoDB }}
         # The connection string of MongoDB, which can hold credentials: it comes only from a Secret.
         - name: mongodb

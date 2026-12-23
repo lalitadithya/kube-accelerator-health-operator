@@ -1,0 +1,270 @@
+package gang
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/google/cel-go/cel"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecyclepolicy"
+)
+
+// PodGroupGroupKind is the native PodGroup of Kubernetes. The cluster gives its version.
+// NVSentinel: preflight/pkg/gang/discoverer/kubernetes.go: PodGroupGroupKind
+var PodGroupGroupKind = schema.GroupKind{
+	Group: "scheduling.k8s.io",
+	Kind:  "PodGroup",
+}
+
+// Discoverer finds the PodGroup of a pod with the gang discovery of a Preflight rule, and reads the size of its gang.
+// NVSentinel: preflight/pkg/gang/discoverer/podgroup.go: PodGroupDiscoverer
+// NVSentinel: preflight/pkg/gang/discoverer/kubernetes.go: KubernetesDiscoverer
+type Discoverer struct {
+	// config is the gang discovery of the rule.
+	config *v1alpha1.GangDiscovery
+	// minCountProgram is the compiled minCountExpr of a PodGroup scheduler, or nil for native Kubernetes.
+	minCountProgram cel.Program
+}
+
+// NewDiscoverers returns a Discoverer for each Preflight rule with a gang discovery, by rule, or the compile errors.
+// NVSentinel: preflight/pkg/gang/factory.go: NewDiscovererFromConfig
+func NewDiscoverers(policies *lifecyclepolicy.Policies) (map[string]*Discoverer, error) {
+	discoverers := map[string]*Discoverer{}
+
+	var errs []error
+
+	for _, rule := range lifecyclepolicy.Rules(policies, v1alpha1.LifecycleTriggerPreflight) {
+		if rule.GangDiscovery == nil {
+			continue
+		}
+
+		discoverer, err := newDiscoverer(rule.GangDiscovery)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("the Preflight rule %s has a gang discovery that the core cannot use: %w",
+				rule.Name, err))
+
+			continue
+		}
+
+		discoverers[rule.Name] = discoverer
+	}
+
+	return discoverers, errors.Join(errs...)
+}
+
+// newDiscoverer returns the Discoverer of config, with the compiled minCountExpr of a PodGroup scheduler.
+// NVSentinel: preflight/pkg/gang/discoverer/podgroup.go: NewPodGroupDiscoverer
+func newDiscoverer(config *v1alpha1.GangDiscovery) (*Discoverer, error) {
+	switch config.Type {
+	case v1alpha1.GangDiscoveryKubernetes:
+		return &Discoverer{config: config}, nil
+	case v1alpha1.GangDiscoveryPodGroup:
+	default:
+		return nil, fmt.Errorf("the type %q is not %s or %s", config.Type, v1alpha1.GangDiscoveryKubernetes,
+			v1alpha1.GangDiscoveryPodGroup)
+	}
+
+	env, err := cel.NewEnv(
+		cel.Variable("podGroup", cel.MapType(cel.StringType, cel.DynType)),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create CEL environment: %w", err)
+	}
+
+	ast, issues := env.Compile(config.MinCountExpr)
+	if issues != nil && issues.Err() != nil {
+		return nil, fmt.Errorf("failed to compile minCountExpr %q: %w", config.MinCountExpr, issues.Err())
+	}
+
+	program, err := env.Program(ast)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create CEL program: %w", err)
+	}
+
+	return &Discoverer{config: config, minCountProgram: program}, nil
+}
+
+// PodGroupName returns the PodGroup that the pod names, or an error that tells where the pod must name it.
+// NVSentinel: preflight/pkg/gang/discoverer/podgroup.go: PodGroupDiscoverer.getPodGroupName
+// NVSentinel: preflight/pkg/gang/discoverer/kubernetes.go: getSchedulingPodGroupName
+func (d *Discoverer) PodGroupName(pod *corev1.Pod) (string, error) {
+	if d.config.Type == v1alpha1.GangDiscoveryKubernetes {
+		if pod.Spec.SchedulingGroup != nil && pod.Spec.SchedulingGroup.PodGroupName != nil {
+			return *pod.Spec.SchedulingGroup.PodGroupName, nil
+		}
+
+		return "", errors.New("the pod names no PodGroup in spec.schedulingGroup.podGroupName")
+	}
+
+	for _, key := range d.config.AnnotationKeys {
+		if name := pod.Annotations[key]; name != "" {
+			return name, nil
+		}
+	}
+
+	for _, key := range d.config.LabelKeys {
+		if name := pod.Labels[key]; name != "" {
+			return name, nil
+		}
+	}
+
+	return "", fmt.Errorf("the pod names no PodGroup in the annotations %v or the labels %v", d.config.AnnotationKeys,
+		d.config.LabelKeys)
+}
+
+// GangID returns the ID of the gang of the PodGroup podGroup in namespace.
+// NVSentinel: preflight/pkg/gang/discoverer/podgroup.go: PodGroupDiscoverer.ExtractGangID
+// NVSentinel: preflight/pkg/gang/discoverer/kubernetes.go: KubernetesDiscoverer.ExtractGangID
+func (d *Discoverer) GangID(namespace, podGroup string) string {
+	if d.config.Type == v1alpha1.GangDiscoveryKubernetes {
+		return fmt.Sprintf("kubernetes-%s-%s", namespace, podGroup)
+	}
+
+	return fmt.Sprintf("%s-%s-%s", d.config.Name, namespace, podGroup)
+}
+
+// PodGroup reads the PodGroup name of namespace with reader, in the kind that mapper gives for the gang discovery.
+// NVSentinel: preflight/pkg/gang/discoverer/podgroup.go: PodGroupDiscoverer.getPodGroup
+func (d *Discoverer) PodGroup(ctx context.Context, reader client.Reader, mapper meta.RESTMapper,
+	namespace, name string) (*unstructured.Unstructured, error) {
+	gvk, err := d.podGroupKind(mapper)
+	if err != nil {
+		return nil, fmt.Errorf("failed to find the kind of the PodGroups: %w", err)
+	}
+
+	podGroup := &unstructured.Unstructured{}
+	podGroup.SetGroupVersionKind(gvk)
+
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, podGroup); err != nil {
+		return nil, fmt.Errorf("failed to get PodGroup %s/%s: %w", namespace, name, err)
+	}
+
+	return podGroup, nil
+}
+
+// podGroupKind returns the kind of the PodGroups: the served native PodGroup, or the kind of the podGroupGVR.
+// NVSentinel: preflight/pkg/gang/factory.go: resolveNativePodGroupGVK
+// NVSentinel: preflight/pkg/gang/factory.go: resolveGVK
+func (d *Discoverer) podGroupKind(mapper meta.RESTMapper) (schema.GroupVersionKind, error) {
+	if d.config.Type == v1alpha1.GangDiscoveryKubernetes {
+		mapping, err := mapper.RESTMapping(PodGroupGroupKind)
+		if err != nil {
+			return schema.GroupVersionKind{}, fmt.Errorf("resource %q not found: %w", PodGroupGroupKind, err)
+		}
+
+		return mapping.GroupVersionKind, nil
+	}
+
+	gvr := schema.GroupVersionResource{
+		Group:    d.config.PodGroupGVR.Group,
+		Version:  d.config.PodGroupGVR.Version,
+		Resource: d.config.PodGroupGVR.Resource,
+	}
+
+	gvk, err := mapper.KindFor(gvr)
+	if err != nil {
+		return schema.GroupVersionKind{}, fmt.Errorf("resource %q not found (is the CRD installed?): %w", gvr, err)
+	}
+
+	return gvk, nil
+}
+
+// MinCount returns the size of the gang of podGroup, or an error when the size is absent or not positive.
+func (d *Discoverer) MinCount(podGroup *unstructured.Unstructured) (int, error) {
+	count, err := d.minCount(podGroup)
+	if err != nil {
+		return 0, fmt.Errorf("failed to read the size of the gang: %w", err)
+	}
+
+	if count < 1 {
+		return 0, fmt.Errorf("the gang of the PodGroup %s/%s has the size %d, and a gang needs at least one pod",
+			podGroup.GetNamespace(), podGroup.GetName(), count)
+	}
+
+	return count, nil
+}
+
+// minCount returns the result of minCountExpr on podGroup, or the minCount of the gang policy of a native PodGroup.
+// NVSentinel: preflight/pkg/gang/discoverer/podgroup.go: PodGroupDiscoverer.getPodGroupMinMember
+// NVSentinel: preflight/pkg/gang/discoverer/kubernetes.go: KubernetesDiscoverer.getPodGroupMinCount
+func (d *Discoverer) minCount(podGroup *unstructured.Unstructured) (int, error) {
+	if d.minCountProgram == nil {
+		minCount, found, err := nestedInt(podGroup.Object, "spec", "schedulingPolicy", "gang", "minCount")
+		if err != nil {
+			return 0, fmt.Errorf("failed to get gang minCount from PodGroup %s/%s: %w", podGroup.GetNamespace(),
+				podGroup.GetName(), err)
+		}
+
+		if !found {
+			return 0, fmt.Errorf("the PodGroup %s/%s has no gang policy: spec.schedulingPolicy.gang.minCount is "+
+				"absent", podGroup.GetNamespace(), podGroup.GetName())
+		}
+
+		return minCount, nil
+	}
+
+	result, _, err := d.minCountProgram.Eval(map[string]any{
+		"podGroup": podGroup.Object,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("failed to evaluate minCountExpr %q: %w", d.config.MinCountExpr, err)
+	}
+
+	switch v := result.Value().(type) {
+	case int64:
+		return int(v), nil
+	case float64:
+		return int(v), nil
+	case int:
+		return v, nil
+	default:
+		return 0, fmt.Errorf("minCountExpr %q returned non-numeric type %T", d.config.MinCountExpr, v)
+	}
+}
+
+// OwnerReference returns the reference to podGroup that lets the garbage collector delete the gang ConfigMap with it.
+// NVSentinel: preflight/pkg/gang/discoverer/podgroup.go: ownerReferenceForUnstructured
+func OwnerReference(podGroup *unstructured.Unstructured) *metav1.OwnerReference {
+	return &metav1.OwnerReference{
+		APIVersion: podGroup.GetAPIVersion(),
+		Kind:       podGroup.GetKind(),
+		Name:       podGroup.GetName(),
+		UID:        podGroup.GetUID(),
+	}
+}
+
+// nestedInt returns the number at fields of obj, whether it is there, or an error for a value that is not a number.
+// NVSentinel: preflight/pkg/gang/discoverer/kubernetes.go: nestedInt
+func nestedInt(obj map[string]any, fields ...string) (int, bool, error) {
+	value, found, err := unstructured.NestedFieldNoCopy(obj, fields...)
+	if err != nil {
+		return 0, found, fmt.Errorf("failed to read the field %q: %w", fields, err)
+	}
+
+	if !found {
+		return 0, false, nil
+	}
+
+	switch v := value.(type) {
+	case int:
+		return v, true, nil
+	case int32:
+		return int(v), true, nil
+	case int64:
+		return int(v), true, nil
+	case float32:
+		return int(v), true, nil
+	case float64:
+		return int(v), true, nil
+	default:
+		return 0, true, fmt.Errorf("field %q is non-numeric type %T", fields, value)
+	}
+}

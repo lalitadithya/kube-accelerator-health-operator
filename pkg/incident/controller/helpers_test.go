@@ -359,6 +359,37 @@ func recordQuarantine(ctx context.Context, name string, status metav1.ConditionS
 	Expect(err).NotTo(HaveOccurred())
 }
 
+// stageManagers are the field managers of the stage conditions: the stages that write them.
+var stageManagers = map[string]string{
+	v1alpha1.ConditionQuarantined: "quarantine", v1alpha1.ConditionDrained: "drainer",
+	v1alpha1.ConditionLogCollected: "logcollector", v1alpha1.ConditionRemediated: remediationStage,
+}
+
+// recordStage records conditionType with the reason at generation in the Incident named name, as its stage does.
+func recordStage(ctx context.Context, name, conditionType, reason string, generation int64) {
+	GinkgoHelper()
+
+	status := metav1.ConditionFalse
+	if reason == v1alpha1.ReasonSucceeded {
+		status = metav1.ConditionTrue
+	}
+
+	incident := getIncident(ctx, name)
+	condition := v1alpha1.StageCondition(incident, conditionType, status, reason, "set by the spec")
+	condition.ObservedGeneration = generation
+
+	_, err := stage.Record(ctx, env.Client, incident, stageManagers[conditionType], &v1alpha1.IncidentStatus{},
+		condition)
+	Expect(err).NotTo(HaveOccurred())
+}
+
+// stateOf returns the value of the state label of the Node named name, from the API server, or "" with no label.
+func stateOf(ctx context.Context, name string) v1alpha1.NodeState {
+	GinkgoHelper()
+
+	return v1alpha1.NodeState(getNode(ctx, name).Labels[v1alpha1.NodeStateLabel])
+}
+
 // recordAt records the condition conditionType of the stage owner in the Incident named name, with transition time at.
 func recordAt(ctx context.Context, name, owner, conditionType string, at time.Time) {
 	GinkgoHelper()
@@ -574,10 +605,12 @@ func applied(ctx context.Context, r *Reconciler, name string) {
 	pass(ctx, r, name)
 }
 
-// writes counts the writes of a client: the applies to the Nodes, of the finalizer, of the resolve and of the copies.
+// writes counts the applies of a client: to the status and the label of the Nodes, and to the Incidents.
 type writes struct {
 	// nodes counts the applies to the status of the Nodes.
 	nodes atomic.Int32
+	// states counts the applies of the state label to the Nodes.
+	states atomic.Int32
 	// finalizers counts the applies of the finalizer to the Incidents.
 	finalizers atomic.Int32
 	// resolves counts the applies of resolved to the Incidents.
@@ -596,6 +629,8 @@ func countWrites(c client.WithWatch, w *writes) client.WithWatch {
 				w.resolves.Add(1)
 			case escalationManager:
 				w.copies.Add(1)
+			case stateManager:
+				w.states.Add(1)
 			default:
 				w.finalizers.Add(1)
 			}
@@ -671,7 +706,7 @@ func (r splitReader) List(ctx context.Context, list client.ObjectList, opts ...c
 var chartRules = []rbacv1.PolicyRule{
 	{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"incidents"},
 		Verbs: []string{"get", "list", "watch", "patch", "delete"}},
-	{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{"get", "list", "watch"}},
+	{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{"get", "list", "watch", "patch"}},
 	{APIGroups: []string{""}, Resources: []string{"nodes/status"}, Verbs: []string{"patch"}},
 	{APIGroups: []string{"authentication.k8s.io"}, Resources: []string{"selfsubjectreviews"}, Verbs: []string{"create"}},
 }
@@ -698,6 +733,7 @@ func configWithChartRules(ctx context.Context) *rest.Config {
 	Eventually(func(g Gomega) {
 		for _, attributes := range []*authorizationv1.ResourceAttributes{
 			{Verb: "delete", Group: v1alpha1.GroupVersion.Group, Resource: "incidents"},
+			{Verb: "patch", Resource: "nodes"},
 			{Verb: "patch", Resource: "nodes", Subresource: "status"},
 		} {
 			review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{

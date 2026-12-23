@@ -9,5 +9,6 @@
 //
 // One drain moves the pods of each mode and of each pod policy, and a restart of the drainer does not stop it. The
 // first pod policy that selects a pod gives its mode. A drain section with `enabled: false` stops the drain, as
-// drain.stop of NVSentinel.
+// drain.stop of NVSentinel. A drain plugin moves the pods of the mode External: the spec is the plugin, which moves
+// the pods of the DrainRequest and sets DrainComplete, as the custom drain test of NVSentinel does.
 package drainer

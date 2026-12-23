@@ -87,6 +87,38 @@ var _ = Describe("The drainer in a manager", func() {
 		Expect(evicted(ctx, namespace, "gang-agent")).To(BeFalse(), "the drain leaves the pod of a DaemonSet")
 	})
 
+	// NVSentinel: tests/node_drainer_custom_drain_test.go: TestNodeDrainerCustomDrain: custom drain completes when the DrainRequest is marked done
+	It("records the end of a drain when the drain plugin completes its DrainRequest, with no other change",
+		func(ctx SpecContext) {
+			createPolicy(ctx, drainRule(externalPolicy()))
+			node := createNode(ctx, nil)
+			namespace := createNamespace(ctx)
+			createPod(ctx, namespace, "slurm-worker", node.Name)
+			createIncident(ctx, node.Name, nodeFailure(node.Name))
+			quarantine(ctx, node)
+
+			startManager(ctx, nil)
+
+			var request *v1alpha1.DrainRequest
+
+			Eventually(func(g Gomega) {
+				requests := drainRequestsOf(ctx, node.Name)
+				g.Expect(requests).To(HaveLen(1))
+
+				request = &requests[0]
+				g.Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
+					waitingFor(request)))
+			}).WithContext(ctx).Should(Succeed())
+
+			setDrainComplete(ctx, request, metav1.ConditionTrue)
+
+			Eventually(func(g Gomega) {
+				g.Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
+					"Drained the node"))
+			}).WithContext(ctx).WithTimeout(10*time.Second).Should(Succeed(), "the watch of the DrainRequests queues the pass")
+			Expect(evicted(ctx, namespace, "slurm-worker")).To(BeFalse())
+		})
+
 	It("deletes the pods of DeleteAfterTimeout at their timeout, with no change of a pod or of the Incident",
 		func(ctx SpecContext) {
 			createPolicy(ctx, drainRule(timeoutPolicy(nil, time.Minute)))

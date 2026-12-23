@@ -32,8 +32,23 @@ var retryPolicy = fmt.Sprintf(`{"methodConfig": [{"name": [{"service": %q}], "re
 	`"initialBackoff": "0.1s", "maxBackoff": "2s", "backoffMultiplier": 2, "retryableStatusCodes": ["UNAVAILABLE"]}}]}`,
 	incidentv1.IncidentServiceV1_ServiceDesc.ServiceName)
 
-// main watches the annotation of the node, and reports each new incident in it to the apiserver.
+// The exit codes of the check of --once.
+const (
+	// exitPassed tells that the node has no incident.
+	exitPassed = 0
+	// exitFailed tells that the client reported the incident of the node.
+	exitFailed = 1
+	// exitError tells that the client could not read the node, decode the annotation, or report the incident.
+	exitError = 2
+)
+
+// main runs the client, and exits with the exit code of run.
 func main() {
+	os.Exit(run())
+}
+
+// run reports each new incident of the annotation of the node, or one with --once, and returns the exit code.
+func run() int {
 	klog.InitFlags(nil)
 
 	nodeName := flag.String("node-name", os.Getenv("NODE_NAME"),
@@ -46,6 +61,8 @@ func main() {
 		"Set the CA bundle that checks the certificate of the apiserver.")
 	tokenFile := flag.String("token-file", "/var/run/incident-service/token",
 		"Set the file of the pod token for the audience of the apiserver.")
+	once := flag.Bool("once", false,
+		"Read the annotation once, as a preflight check: report its incident and exit 1, or exit 0 with no incident.")
 
 	flag.Parse()
 
@@ -81,7 +98,13 @@ func main() {
 		incidents:  incidentv1.NewIncidentServiceV1Client(conn),
 	}
 
-	factory := informers.NewSharedInformerFactoryWithOptions(kubernetes.NewForConfigOrDie(config), 30*time.Second,
+	clientset := kubernetes.NewForConfigOrDie(config)
+
+	if *once {
+		return r.check(ctx, clientset)
+	}
+
+	factory := informers.NewSharedInformerFactoryWithOptions(clientset, 30*time.Second,
 		informers.WithTweakListOptions(func(options *metav1.ListOptions) {
 			options.FieldSelector = fields.OneTermEqualSelector("metadata.name", *nodeName).String()
 		}))
@@ -99,6 +122,8 @@ func main() {
 	factory.Start(ctx.Done())
 	<-ctx.Done()
 	factory.Shutdown()
+
+	return exitPassed
 }
 
 // transportCredentials returns the TLS credentials that check the certificate of the apiserver with the CA bundle.
@@ -164,12 +189,60 @@ func (r *reporter) report(ctx context.Context, obj any) {
 		return
 	}
 
-	incident := &incidentv1.Incident{}
-	if err := protojson.Unmarshal([]byte(value), incident); err != nil {
+	incident, err := r.incidentOf(value)
+	if err != nil {
 		klog.ErrorS(err, "The annotation does not hold an incident", "node", r.node, "annotation", r.annotation)
 		r.reported = value
 
 		return
+	}
+
+	if err := r.send(ctx, incident); err != nil {
+		klog.ErrorS(err, "Failed to report the incident, retrying at the next resync", "node", r.node)
+		return
+	}
+
+	r.reported = value
+
+	klog.InfoS("Reported the incident", "node", r.node, "reason", incident.GetReason(), "status", incident.GetStatus(),
+		"dryRun", incident.GetDryRun())
+}
+
+// check reads the annotation of the node once, reports its incident, and returns the exit code of a preflight check.
+func (r *reporter) check(ctx context.Context, clientset kubernetes.Interface) int {
+	node, err := clientset.CoreV1().Nodes().Get(ctx, r.node, metav1.GetOptions{})
+	if err != nil {
+		klog.ErrorS(err, "Failed to read the node", "node", r.node)
+		return exitError
+	}
+
+	value := node.Annotations[r.annotation]
+	if value == "" {
+		klog.InfoS("The node has no incident: the check passes", "node", r.node, "annotation", r.annotation)
+		return exitPassed
+	}
+
+	incident, err := r.incidentOf(value)
+	if err != nil {
+		klog.ErrorS(err, "The annotation does not hold an incident", "node", r.node, "annotation", r.annotation)
+		return exitError
+	}
+
+	if err := r.send(ctx, incident); err != nil {
+		klog.ErrorS(err, "Failed to report the incident", "node", r.node)
+		return exitError
+	}
+
+	klog.InfoS("Reported the incident: the check fails", "node", r.node, "reason", incident.GetReason())
+
+	return exitFailed
+}
+
+// incidentOf returns the incident of an annotation value, with an impact on the node when the value names none.
+func (r *reporter) incidentOf(value string) (*incidentv1.Incident, error) {
+	incident := &incidentv1.Incident{}
+	if err := protojson.Unmarshal([]byte(value), incident); err != nil {
+		return nil, fmt.Errorf("failed to decode the incident: %w", err)
 	}
 
 	if len(incident.GetImpact()) == 0 {
@@ -180,17 +253,18 @@ func (r *reporter) report(ctx context.Context, obj any) {
 		}}
 	}
 
+	return incident, nil
+}
+
+// send reports the incident to the incident gRPC API, in one call of at most 10 seconds.
+func (r *reporter) send(ctx context.Context, incident *incidentv1.Incident) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
 	incidents := &incidentv1.Incidents{Version: 1, Incidents: []*incidentv1.Incident{incident}}
 	if _, err := r.incidents.Report(ctx, incidents); err != nil {
-		klog.ErrorS(err, "Failed to report the incident, retrying at the next resync", "node", r.node)
-		return
+		return fmt.Errorf("failed to call Report: %w", err)
 	}
 
-	r.reported = value
-
-	klog.InfoS("Reported the incident", "node", r.node, "reason", incident.GetReason(), "status", incident.GetStatus(),
-		"dryRun", incident.GetDryRun())
+	return nil
 }

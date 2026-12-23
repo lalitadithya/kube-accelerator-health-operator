@@ -13,8 +13,9 @@ When a node or a GPU fails, the pipeline does these steps:
 - **Remediation**: it asks a remediation plugin to reboot the node or to reset
   the GPU. Then it waits for the end of the failure, for not more than the
   cool-down (10 minutes by default). After the end of the failure, it tests
-  the node or the GPU with the tests of its rule. The condition `Remediated`
-  is `True` when the tests pass, or when the rule names no test.
+  the node with the tests of its rule, also after the reset of a GPU. The
+  condition `Remediated` is `True` when the tests pass, or when the rule names
+  no test.
 - **Release**: it uncordons the node after `Remediated` is `True`. When the
   remediation fails, the node stays cordoned. When the failure ends before the
   remediation starts, it uncordons the node with no test.
@@ -25,11 +26,12 @@ writes the `Incident` from the reports of the health checks. A user can change
 only `spec.responsePaused` of an `Incident`: `true` pauses the quarantine, the
 drain and the remediation of its node.
 
-The incident controller deletes the `Incident` of a released, deleted or
-replaced node, and each `Incident` with no activity for 14 days. The deletion
-of an `Incident` does not change its node. The incident controller also writes
-each type of failure of an `Incident` as a condition of the node, such as
-`NodeFailed`.
+The incident controller deletes the `Incident` of a released node, and each
+`Incident` with no activity for 14 days. The node owns its `Incident`, so the
+garbage collector deletes the `Incident` of a deleted or replaced node. The
+deletion of an `Incident` leaves the quarantine of its node. The incident
+controller also writes each type of failure of an `Incident` as a condition of
+the node, such as `NodeFailed`.
 
 ## Demo
 
@@ -77,6 +79,7 @@ example DRA driver. Wait until all of the resources are ready in the Tilt UI at
 
 ```bash
 # Apply the policy and the simulated test. The apiserver and the controllers read them only when they start.
+# The test is a key of the ConfigMap validation-tests, which the development environment lists in validationTests.configMaps.
 kubectl apply -f examples/pipelinepolicy.yaml -f examples/validationtest-simulated.yaml
 kubectl -n kube-accelerator-health-operator rollout restart deployment/apiserver deployment/controller-manager
 kubectl -n kube-accelerator-health-operator rollout status deployment/apiserver deployment/controller-manager
@@ -107,6 +110,7 @@ kubectl annotate node accelerator-health-worker --overwrite \
 # The name of a request has a hash of the node and the entity that its step acts on, and the action.
 REBOOT=$(printf '%s' accelerator-health-worker/Node/accelerator-health-worker | openssl dgst -sha256 -r | cut -c1-16)-reboot
 kubectl wait --for=create remediationrequest/$REBOOT --timeout=5m
+kubectl get nodes -L accelerator-health.node.x-k8s.io/state
 kubectl -n kube-accelerator-health-operator logs -l accelerator-health.node.x-k8s.io/log-collector
 kubectl get remediationrequest $REBOOT
 ```
@@ -248,7 +252,8 @@ make dev-env-clean
 
 - [`api/v1alpha1`](api/v1alpha1) has the custom resources, such as `Incident`,
   `IncidentReport` and the policies. The `PipelinePolicy` tells each step what
-  to do. [`examples`](examples) has an example of each custom resource.
+  to do. [`examples`](examples) has an example of each custom resource, and of
+  the ConfigMap of the `ValidationTest`s.
 - [`cmd`](cmd) has the three binaries of the pipeline. The `apiserver` serves the
   APIs, with two or more replicas. The `controller-manager` runs all the
   controllers in one process. The `node-agent` runs on each node, and writes
@@ -257,6 +262,20 @@ make dev-env-clean
 - The chart value `nodeAgent.deviceKinds` sets the device kinds of the
   `DeviceConfiguration`: a YAML file of the API that the node-agent and the
   drainer read. A partial drain moves only the pods of a failed device.
+- The chart value `validationTests.configMaps` lists the ConfigMaps of the
+  `ValidationTest`s, with one test in each key. A `ValidationTest` is a YAML
+  file of the API, and no custom resource. The controller-manager and the
+  apiserver read the tests when they start. A test that is not valid, two tests
+  with one name, or a rule that names a test of no ConfigMap stops their start.
+- A `Preflight` rule of a `LifecyclePolicy` adds checks to each pod with a
+  device that it matches. A check is a container of a Pod template of a test of
+  the rule. The checks run before the containers of the pod. The apiserver
+  serves this preflight webhook. A check reports the faults of its node to the
+  incident gRPC API with the token of its pod. A `PipelinePolicy` rule for
+  their reason acts on the node.
+- For a `Preflight` rule with a gang discovery, the webhook makes a ConfigMap
+  for each gang, with its PodGroup as owner. The preflight controller writes
+  the size of the gang and its peers into it.
 - [`proto/v1/incident.proto`](proto/v1/incident.proto) has the gRPC API that
   health checks use to report incidents. The apiserver serves it over TLS. Each
   health check sends the token of its pod, and may report only for its own node.
@@ -272,10 +291,17 @@ make dev-env-clean
   a failure that no rule selects. It never drops the end of a failure.
 - Each replica of the apiserver allows 2 reports a minute for each node, and 4
   more reports a minute with only `INFO` incidents. It allows 2 changes of each
-  failure in 5 minutes. The chart values `apiserver.grpc.primaryRateLimit` and
+  fault that an agent reports for a node or a device in 5 minutes. The chart
+  values `apiserver.grpc.primaryRateLimit` and
   `apiserver.grpc.secondaryRateLimit` set these limits, or turn them off.
 - The chart value `controllerManager.remediation.coolDown` sets the cool-down
   of the remediation.
+- When a step of the recovery ladder fails, the remediation does the next
+  step. After a failed test, only a later passed test releases the node. A
+  failed test of a GPU goes on to a next step on the node only with tests from
+  the health check. The failure of a GPU can end before its repair fails, and
+  the next step can act on the node. Then the pipeline uncordons the node with
+  no test, but a failed test before the repair keeps the node cordoned.
 - The chart value `apiserver.history.enabled` turns on the history of step 5.
   The chart default is off, and the development environment turns it on.
 - The chart value `apiserver.mongodb.enabled` keeps the `Incident` and the

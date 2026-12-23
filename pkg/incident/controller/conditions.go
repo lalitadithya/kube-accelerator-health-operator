@@ -59,114 +59,127 @@ var conditionTypes = []v1alpha1.IncidentType{
 	v1alpha1.IncidentTypeNodeGroupFailed, v1alpha1.IncidentTypeNodeGroupDegraded,
 }
 
-// removeConditions is case 1: it removes the conditions from the Node, then the finalizer with the reply of its write.
+// removeConditions is case 1: it removes the conditions, then the state label, from the Node, and then the finalizer.
 func (r *Reconciler) removeConditions(ctx context.Context,
 	incident *v1alpha1.Incident) (reconcile.Result, *unstructured.Unstructured, error) {
 	name := v1alpha1.NodeName(&incident.Spec)
 
-	owned, err := r.ownsLiveConditions(ctx, name)
+	conditions, label, err := r.liveOwners(ctx, name)
 	if err != nil {
-		return reconcile.Result{}, nil, fmt.Errorf("failed to check the conditions of the live Node: %w", err)
+		return reconcile.Result{}, nil, fmt.Errorf("failed to check the writes on the live Node: %w", err)
 	}
 
-	if !owned && controllerutil.ContainsFinalizer(incident, v1alpha1.NodeConditionsFinalizer) {
+	if !conditions && !label && controllerutil.ContainsFinalizer(incident, v1alpha1.NodeConditionsFinalizer) {
 		reply, err := r.persistFinalizer(ctx, incident, false)
 
 		return reconcile.Result{}, reply, err
 	}
 
-	if !owned {
-		klog.FromContext(ctx).V(4).Info("Skipped the deleted Incident: the Node has no condition of the controller, "+
-			"and the Incident has no finalizer of the controller", "node", name)
+	if !conditions && !label {
+		klog.FromContext(ctx).V(4).Info("Skipped the deleted Incident: the Node has no condition and no state label "+
+			"of the controller, and the Incident has no finalizer of the controller", "node", name)
 
 		return reconcile.Result{}, nil, nil
 	}
 
-	node, err := r.cachedNode(ctx, name)
-	if err != nil {
-		return reconcile.Result{}, nil, fmt.Errorf("failed to find the Node: %w", err)
-	}
+	result, err := r.removeFromNode(ctx, name, conditions)
 
-	if node == nil || len(ownConditions(node.Status.Conditions)) == 0 {
-		klog.FromContext(ctx).V(2).Info("Skipped the removal of the conditions: the cache does not show them yet",
-			"node", name)
-
-		return reconcile.Result{}, nil, nil
-	}
-
-	if err := r.applyConditions(ctx, name, nil); err != nil {
-		return reconcile.Result{}, nil, fmt.Errorf("failed to remove the conditions: %w", err)
-	}
-
-	return reconcile.Result{RequeueAfter: removalCheckDelay}, nil, nil
+	return result, nil, err
 }
 
-// syncConditions is case 5: it sets the finalizer with the reply of its write, or applies the conditions to the Node.
-// NVSentinel: platform-connectors/pkg/connectors/kubernetes/process_node_events.go: K8sConnector.updateNodeConditions
-func (r *Reconciler) syncConditions(ctx context.Context,
-	incident *v1alpha1.Incident) (reconcile.Result, *unstructured.Unstructured, error) {
-	logger := klog.FromContext(ctx).WithValues("node", v1alpha1.NodeName(&incident.Spec))
-	idle := reconcile.Result{RequeueAfter: r.ttlWait(incident)}
-
-	node, err := r.cachedNode(ctx, v1alpha1.NodeName(&incident.Spec))
+// removeFromNode removes the conditions of the controller from the Node when it owns some, else its state label.
+func (r *Reconciler) removeFromNode(ctx context.Context, name string, conditions bool) (reconcile.Result, error) {
+	node, err := r.cachedNode(ctx, name)
 	if err != nil {
-		return reconcile.Result{}, nil, fmt.Errorf("failed to find the Node: %w", err)
+		return reconcile.Result{}, fmt.Errorf("failed to find the Node: %w", err)
 	}
 
-	if node == nil {
-		logger.V(2).Info("Skipped the conditions: the Node does not exist")
+	switch {
+	case node == nil:
+		klog.FromContext(ctx).V(2).Info("Skipped the removal: the cache does not have the Node yet", "node", name)
+	case conditions && len(ownConditions(node.Status.Conditions)) == 0:
+		klog.FromContext(ctx).V(2).Info("Skipped the removal of the conditions: the cache does not show them yet",
+			"node", name)
+	case conditions:
+		if err := r.applyConditions(ctx, name, nil); err != nil {
+			return reconcile.Result{}, fmt.Errorf("failed to remove the conditions: %w", err)
+		}
 
-		return idle, nil, nil
+		return reconcile.Result{RequeueAfter: removalCheckDelay}, nil
+	case node.Labels[v1alpha1.NodeStateLabel] == "":
+		klog.FromContext(ctx).V(2).Info("Skipped the removal of the state label: the cache does not show it yet",
+			"node", name)
+	default:
+		if err := r.applyState(ctx, node, ""); err != nil {
+			return reconcile.Result{}, fmt.Errorf("failed to remove the state label: %w", err)
+		}
+
+		return reconcile.Result{RequeueAfter: removalCheckDelay}, nil
 	}
+
+	return reconcile.Result{}, nil
+}
+
+// syncConditions is case 5 on node: the finalizer with the reply of its write, or the conditions; true: in sync.
+// NVSentinel: platform-connectors/pkg/connectors/kubernetes/process_node_events.go: K8sConnector.updateNodeConditions
+func (r *Reconciler) syncConditions(ctx context.Context, incident *v1alpha1.Incident,
+	node *corev1.Node) (reconcile.Result, *unstructured.Unstructured, bool, error) {
+	logger := klog.FromContext(ctx).WithValues("node", node.Name)
+	idle := reconcile.Result{RequeueAfter: r.ttlWait(incident)}
 
 	wanted, err := r.wantsFinalizer(ctx, incident)
 	if err != nil {
-		return reconcile.Result{}, nil, fmt.Errorf("failed to check the finalizer: %w", err)
+		return reconcile.Result{}, nil, false, fmt.Errorf("failed to check the finalizer: %w", err)
 	}
 
 	if wanted != controllerutil.ContainsFinalizer(incident, v1alpha1.NodeConditionsFinalizer) {
 		reply, err := r.persistFinalizer(ctx, incident, wanted)
 
-		return reconcile.Result{}, reply, err
+		return reconcile.Result{}, reply, false, err
 	}
 
 	if !wanted {
-		logger.V(2).Info("Skipped the conditions: the Incident has no failure, and the Node has no condition of the " +
-			"controller")
+		logger.V(2).Info("Skipped the conditions and the state: the Incident has no failure and no state, and the " +
+			"Node has no condition and no state label of the controller")
 
-		return idle, nil, nil
+		return idle, nil, false, nil
 	}
 
 	current := ownConditions(node.Status.Conditions)
 	conditions := wantedConditions(incident.Spec.Incidents, current, metav1.NewTime(r.clock.Now()))
 
 	if sameConditions(current, conditions) {
-		return idle, nil, nil
+		return idle, nil, true, nil
 	}
 
 	if err := r.applyConditions(ctx, node.Name, conditions); err != nil {
-		return reconcile.Result{}, nil, fmt.Errorf("failed to apply the conditions: %w", err)
+		return reconcile.Result{}, nil, false, fmt.Errorf("failed to apply the conditions: %w", err)
 	}
 
 	if len(conditions) == 0 {
-		return reconcile.Result{RequeueAfter: removalCheckDelay}, nil, nil
+		return reconcile.Result{RequeueAfter: removalCheckDelay}, nil, false, nil
 	}
 
-	return reconcile.Result{}, nil, nil
+	return reconcile.Result{}, nil, false, nil
 }
 
-// wantsFinalizer reports whether the Incident needs the finalizer: it has failures, or the live Node has conditions.
+// wantsFinalizer reports whether the Incident needs the finalizer: failures or a state, or writes on the live Node.
 func (r *Reconciler) wantsFinalizer(ctx context.Context, incident *v1alpha1.Incident) (bool, error) {
-	if len(incident.Spec.Incidents) > 0 {
+	state, err := nodeState(incident)
+	if err != nil {
+		return false, fmt.Errorf("failed to find the state of the node: %w", err)
+	}
+
+	if len(incident.Spec.Incidents) > 0 || state != "" {
 		return true, nil
 	}
 
-	owned, err := r.ownsLiveConditions(ctx, v1alpha1.NodeName(&incident.Spec))
+	conditions, label, err := r.liveOwners(ctx, v1alpha1.NodeName(&incident.Spec))
 	if err != nil {
-		return false, fmt.Errorf("failed to check the conditions of the live Node: %w", err)
+		return false, fmt.Errorf("failed to check the writes on the live Node: %w", err)
 	}
 
-	return owned, nil
+	return conditions || label, nil
 }
 
 // persistFinalizer adds or removes the finalizer of the Incident as conditionsManager, and returns the reply or nil.
@@ -423,26 +436,34 @@ func ownConditions(conditions []corev1.NodeCondition) []corev1.NodeCondition {
 	return own
 }
 
-// ownsLiveConditions reports whether conditionsManager owns fields of the status of the Node, from the API server.
-func (r *Reconciler) ownsLiveConditions(ctx context.Context, name string) (bool, error) {
+// liveOwners reports whether conditionsManager and stateManager own fields of the Node, from the API server.
+func (r *Reconciler) liveOwners(ctx context.Context, name string) (conditions, label bool, err error) {
 	live := nodeMetadata()
 
-	err := r.live.Get(ctx, client.ObjectKey{Name: name}, live)
+	err = r.live.Get(ctx, client.ObjectKey{Name: name}, live)
 	if apierrors.IsNotFound(err) {
-		return false, nil
+		return false, false, nil
 	}
 
 	if err != nil {
-		return false, fmt.Errorf("failed to read the managed fields of the Node %s: %w", name, err)
+		return false, false, fmt.Errorf("failed to read the managed fields of the Node %s: %w", name, err)
 	}
 
-	return ownsConditions(live), nil
+	return owns(live, conditionsManager, statusSubresource), owns(live, stateManager, ""), nil
 }
 
-// ownsConditions reports whether conditionsManager owns fields of the status of node.
-func ownsConditions(node metav1.Object) bool {
+// nodeMetadata returns an empty object for a read of the metadata of a Node from the API server.
+func nodeMetadata() *metav1.PartialObjectMetadata {
+	node := &metav1.PartialObjectMetadata{}
+	node.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Node"))
+
+	return node
+}
+
+// owns reports whether manager owns fields of node in the subresource, or in the main resource for "".
+func owns(node metav1.Object, manager, subresource string) bool {
 	return slices.ContainsFunc(node.GetManagedFields(), func(entry metav1.ManagedFieldsEntry) bool {
-		return entry.Manager == conditionsManager && entry.Subresource == statusSubresource
+		return entry.Manager == manager && entry.Subresource == subresource
 	})
 }
 

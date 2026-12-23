@@ -36,7 +36,7 @@ app.kubernetes.io/component: controller-manager
 The names of the controllers of the controller-manager. The ServiceAccount of a controller is <name>-controller.
 */}}
 {{- define "kube-accelerator-health-operator.controllers" -}}
-quarantine drainer logcollector remediation lifecycle incident
+quarantine drainer logcollector remediation lifecycle preflight incident
 {{- end }}
 
 {{/*
@@ -84,6 +84,13 @@ Selector labels of the apiserver objects.
 {{- define "kube-accelerator-health-operator.apiserver.selectorLabels" -}}
 {{ include "kube-accelerator-health-operator.selectorLabels" . }}
 app.kubernetes.io/component: apiserver
+{{- end }}
+
+{{/*
+The name of the MutatingWebhookConfiguration of the preflight webhook, whose entry each apiserver writes.
+*/}}
+{{- define "kube-accelerator-health-operator.preflightWebhook" -}}
+{{ .Release.Namespace }}-preflight
 {{- end }}
 
 {{/*

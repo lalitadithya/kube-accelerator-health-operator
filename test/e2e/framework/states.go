@@ -7,7 +7,7 @@ import (
 
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
-	"k8s.io/apimachinery/pkg/api/meta"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/watch"
@@ -18,56 +18,12 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// The states of the pipeline that a [StateRecorder] records, as the values of the state label of NVSentinel.
-// NVSentinel: commons/pkg/statemanager/statemanager.go: QuarantinedLabelValue
-const (
-	// StateQuarantined is the state after the quarantine.
-	StateQuarantined = "quarantined"
-	// StateDraining is the state during the drain.
-	StateDraining = "draining"
-	// StateDrainSucceeded is the state after the drain.
-	StateDrainSucceeded = "drain-succeeded"
-	// StateRemediating is the state during the remediation.
-	StateRemediating = "remediating"
-	// StateRemediationSucceeded is the state after a remediation that succeeded.
-	StateRemediationSucceeded = "remediation-succeeded"
-	// StateRemediationFailed is the state after a remediation that failed.
-	StateRemediationFailed = "remediation-failed"
-	// StateReleased is the state after the release of the quarantine, when NVSentinel removes the state label.
-	StateReleased = "released"
-)
-
-// PipelineState returns the state of the pipeline that the conditions of the Incident record, or "" before it.
-func PipelineState(incident *v1alpha1.Incident) string {
-	conditions := incident.Status.Conditions
-	reason := func(conditionType string) string { return v1alpha1.ConditionReason(conditions, conditionType) }
-
-	switch {
-	case reason(v1alpha1.ConditionQuarantined) == v1alpha1.ReasonUnquarantined:
-		return StateReleased
-	case meta.IsStatusConditionTrue(conditions, v1alpha1.ConditionRemediated):
-		return StateRemediationSucceeded
-	case reason(v1alpha1.ConditionRemediated) == v1alpha1.ReasonFailed:
-		return StateRemediationFailed
-	case reason(v1alpha1.ConditionRemediated) == v1alpha1.ReasonInProgress:
-		return StateRemediating
-	case meta.IsStatusConditionTrue(conditions, v1alpha1.ConditionDrained):
-		return StateDrainSucceeded
-	case reason(v1alpha1.ConditionDrained) == v1alpha1.ReasonInProgress:
-		return StateDraining
-	case meta.IsStatusConditionTrue(conditions, v1alpha1.ConditionQuarantined):
-		return StateQuarantined
-	default:
-		return ""
-	}
-}
-
-// StateRecorder records each change of the [PipelineState] of the Incident of a node, from a watch.
+// StateRecorder records each value of the state label of a node, and the versions of the Incident of the node.
 // NVSentinel: tests/helpers/kube.go: labelWatcherState
 type StateRecorder struct {
-	// mu guards the fields that the watch writes.
+	// mu guards the fields that the watches write.
 	mu sync.Mutex
-	// states are the recorded states, in order, also of a later Incident of the node.
+	// states are the values of the state label in order, also for a later Incident of the node, with "" for a removal.
 	states []string
 	// last is the last version of the Incident that the watch delivered.
 	last *v1alpha1.Incident
@@ -77,7 +33,7 @@ type StateRecorder struct {
 	waited int
 }
 
-// RecordStates starts a [StateRecorder] for the Incident of the node, and stops it after the spec.
+// RecordStates starts a [StateRecorder] for the node and its Incident, and stops it after the spec.
 // NVSentinel: tests/helpers/kube.go: StartNodeLabelWatcher
 func (f *Framework) RecordStates(ctx context.Context, node string) *StateRecorder {
 	ginkgo.GinkgoHelper()
@@ -85,51 +41,81 @@ func (f *Framework) RecordStates(ctx context.Context, node string) *StateRecorde
 	watcher, err := client.NewWithWatch(f.Config, client.Options{Scheme: f.Client.Scheme()})
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
-	selector := fields.OneTermEqualSelector("metadata.name", node)
+	r := &StateRecorder{}
 
-	list := &v1alpha1.IncidentList{}
+	nodes := &corev1.NodeList{}
+	nodeEvents := watchNamed(ctx, watcher, nodes, node)
+
+	for i := range nodes.Items {
+		r.addState(&nodes.Items[i])
+	}
+
+	incidents := &v1alpha1.IncidentList{}
+	incidentEvents := watchNamed(ctx, watcher, incidents, node)
+
+	for i := range incidents.Items {
+		r.add(&incidents.Items[i])
+	}
+
+	go r.recordStates(nodeEvents)
+	go r.recordIncidents(incidentEvents)
+
+	return r
+}
+
+// recordStates records the values of the state label from the events of the watch of the node.
+func (r *StateRecorder) recordStates(events watch.Interface) {
+	defer ginkgo.GinkgoRecover()
+
+	for event := range events.ResultChan() {
+		if node, ok := event.Object.(*corev1.Node); ok && (event.Type == watch.Added || event.Type == watch.Modified) {
+			r.addState(node)
+		}
+	}
+}
+
+// recordIncidents keeps the versions of the Incident from the events of its watch.
+func (r *StateRecorder) recordIncidents(events watch.Interface) {
+	defer ginkgo.GinkgoRecover()
+
+	for event := range events.ResultChan() {
+		incident, ok := event.Object.(*v1alpha1.Incident)
+
+		switch {
+		case !ok:
+		case event.Type == watch.Added || event.Type == watch.Modified:
+			r.add(incident)
+		case event.Type == watch.Deleted:
+			r.markDeleted(incident)
+		}
+	}
+}
+
+// watchNamed lists into list the objects with the name, and returns a watch of their changes after the list.
+func watchNamed(ctx context.Context, watcher client.WithWatch, list client.ObjectList, name string) watch.Interface {
+	ginkgo.GinkgoHelper()
+
+	selector := fields.OneTermEqualSelector("metadata.name", name)
 	gomega.Expect(watcher.List(ctx, list, client.MatchingFieldsSelector{Selector: selector})).To(gomega.Succeed())
 
 	lw := &cache.ListWatch{
 		WatchFuncWithContext: func(ctx context.Context, options metav1.ListOptions) (watch.Interface, error) {
 			options.FieldSelector = selector.String()
 
-			return watcher.Watch(ctx, &v1alpha1.IncidentList{}, &client.ListOptions{Raw: &options})
+			return watcher.Watch(ctx, list, &client.ListOptions{Raw: &options})
 		},
 	}
 
 	watchCtx, stop := context.WithCancel(context.Background())
 	ginkgo.DeferCleanup(stop)
 
-	w, err := watchtools.NewRetryWatcherWithContext(watchCtx, list.ResourceVersion, lw)
+	w, err := watchtools.NewRetryWatcherWithContext(watchCtx, list.GetResourceVersion(), lw)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
-	r := &StateRecorder{}
-
-	for i := range list.Items {
-		r.add(&list.Items[i])
-	}
-
-	go func() {
-		defer ginkgo.GinkgoRecover()
-
-		for event := range w.ResultChan() {
-			incident, ok := event.Object.(*v1alpha1.Incident)
-
-			switch {
-			case !ok:
-			case event.Type == watch.Added || event.Type == watch.Modified:
-				r.add(incident)
-			case event.Type == watch.Deleted:
-				r.markDeleted(incident)
-			}
-		}
-	}()
-
-	return r
+	return w
 }
 
-// States returns the recorded states, in order.
+// States returns the recorded values of the state label in order, with "" for each removal of the label.
 func (r *StateRecorder) States() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -168,18 +154,29 @@ func (r *StateRecorder) WaitForDeletion(ctx context.Context) *v1alpha1.Incident 
 	return deleted.DeepCopy()
 }
 
-// add keeps the Incident as the last version, and records its state when it is not the last recorded state.
-func (r *StateRecorder) add(incident *v1alpha1.Incident) {
-	state := PipelineState(incident)
+// addState records the value of the state label of node, or "" with no label, when it is not the last recorded value.
+func (r *StateRecorder) addState(node *corev1.Node) {
+	value := node.Labels[v1alpha1.NodeStateLabel]
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	r.last = incident.DeepCopy()
-
-	if state != "" && (len(r.states) == 0 || r.states[len(r.states)-1] != state) {
-		r.states = append(r.states, state)
+	last := ""
+	if len(r.states) > 0 {
+		last = r.states[len(r.states)-1]
 	}
+
+	if value != last {
+		r.states = append(r.states, value)
+	}
+}
+
+// add keeps the Incident as the last version.
+func (r *StateRecorder) add(incident *v1alpha1.Incident) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.last = incident.DeepCopy()
 }
 
 // markDeleted records the last version of a deleted Incident.

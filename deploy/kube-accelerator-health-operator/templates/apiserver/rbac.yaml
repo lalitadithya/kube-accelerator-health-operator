@@ -127,3 +127,61 @@ subjects:
   - kind: ServiceAccount
     name: apiserver
     namespace: {{ .Release.Namespace }}
+---
+# The rights of the preflight webhook: the LifecyclePolicies, the entry of its one webhook configuration, the CA copies
+# and the gang ConfigMaps. The cache of the webhook needs list and watch on all ConfigMaps, but it keeps only the
+# metadata of its own. When a create finds a ConfigMap, the webhook gets only its metadata, to find its label. The
+# webhook reads the PodGroups through the ClusterRole <namespace>-preflight-pod-groups.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-apiserver-preflight
+  labels:
+    {{- include "kube-accelerator-health-operator.apiserver.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - lifecyclepolicies
+    verbs:
+      - list
+  - apiGroups:
+      - admissionregistration.k8s.io
+    resources:
+      - mutatingwebhookconfigurations
+    resourceNames:
+      - {{ include "kube-accelerator-health-operator.preflightWebhook" . }}
+    verbs:
+      - patch
+  - apiGroups:
+      - ""
+    resources:
+      - configmaps
+    verbs:
+      - get
+      - list
+      - watch
+      - create
+  - apiGroups:
+      - ""
+    resources:
+      - configmaps
+    resourceNames:
+      - accelerator-health-apiserver-ca
+    verbs:
+      - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-apiserver-preflight
+  labels:
+    {{- include "kube-accelerator-health-operator.apiserver.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-apiserver-preflight
+subjects:
+  - kind: ServiceAccount
+    name: apiserver
+    namespace: {{ .Release.Namespace }}

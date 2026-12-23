@@ -28,8 +28,8 @@ var (
 	ErrNoNode = errors.New("the Node does not exist")
 	// ErrEarlierNode means that the Incident of the node belongs to an earlier Node with the same name.
 	// NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer.go: ErrEarlierNode
-	ErrEarlierNode = errors.New("the Incident belongs to an earlier Node with the same name: the incident " +
-		"controller deletes it")
+	ErrEarlierNode = errors.New("the Incident belongs to an earlier Node with the same name: the garbage " +
+		"collector deletes it")
 
 	// ErrDeleted means that the Incident of the call is deleted, and waits for its finalizers.
 	ErrDeleted = errors.New("the Incident is deleted, and waits for its finalizer: send the call again after the " +

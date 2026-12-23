@@ -49,7 +49,7 @@ type DrainRequestSpec struct {
 	// +optional
 	RecommendedAction string `json:"recommendedAction,omitempty"`
 
-	// ErrorCode are the error codes of the failure, when its reporter gave them.
+	// ErrorCode are the error codes of the failure.
 	// +optional
 	ErrorCode []string `json:"errorCode,omitempty"`
 
@@ -65,7 +65,7 @@ type DrainRequestSpec struct {
 	// +optional
 	Metadata map[string]string `json:"metadata,omitempty"`
 
-	// Reason describes the failure: the message of the failure in the Incident.
+	// Reason describes the failure.
 	// +optional
 	Reason string `json:"reason,omitempty"`
 

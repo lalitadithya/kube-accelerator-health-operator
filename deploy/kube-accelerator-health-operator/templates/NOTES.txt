@@ -17,8 +17,22 @@ The incident service skips an incident with the status INFO or the dry-run
 flag. It merges each other incident into the failures of the Incident, and drops
 the new impacts of a failure that no rule of the PipelinePolicies selects. It
 never drops the end of a failure. A rule that fails to evaluate at the start
-stops the apiserver. The apiserver reads the PipelinePolicies when it starts.
-After a change of a policy, restart it with the controllers:
+stops the apiserver.
+
+The apiserver also serves the preflight webhook. Each container of the Pod
+template of a test of the top Preflight rule of the LifecyclePolicies that
+matches a pod with a device becomes a check of the pod. At its start, each
+replica writes the entry of the MutatingWebhookConfiguration
+{{ include "kube-accelerator-health-operator.preflightWebhook" . }} from the Preflight rules.
+Each check reports the faults of its node itself, with a token of its pod and
+the CA in the ConfigMap accelerator-health-apiserver-ca, which the webhook
+copies to the namespace of the pod. For a rule with a gang discovery, the
+webhook creates a ConfigMap for each gang, with its PodGroup as owner, and the
+preflight controller writes the size of the gang and its peers into it.
+
+The apiserver and the controllers read the PipelinePolicies, the
+LifecyclePolicies and the ValidationTests when they start. After a change of a
+policy or of a test, restart both:
 
   kubectl --namespace {{ .Release.Namespace }} rollout restart deployment/apiserver deployment/controller-manager
 
@@ -60,8 +74,13 @@ The controllers:
 - remediation: remediates the drained nodes with RemediationRequests, and
   validates the entities with ValidationRequests after their failures resolve.
 - lifecycle: runs the tests of the ValidationRequests in the namespace
-  {{ .Release.Namespace }}, and reconciles the new Nodes and the pods of the
-  gangs. It reads the ValidationTests when it starts.
+  {{ .Release.Namespace }}, and reconciles the new Nodes. The controller-manager
+  and the apiserver read the ValidationTests of the ConfigMaps of
+  validationTests.configMaps when they start.
+- preflight: writes the size and the peers of each gang of the preflight checks
+  to its gang ConfigMap, with the PodGroup as owner. A ClusterRole with the label
+  accelerator-health.node.x-k8s.io/aggregate-to-preflight lets it and the
+  apiserver read the PodGroups of a scheduler.
 - incident: deletes the Incidents of the nodes that are gone, replaced or
   released, and each Incident with no activity for {{ .Values.controllerManager.incident.incidentTTL }}.
   It resolves the faults that a passed validation ends, and applies each type

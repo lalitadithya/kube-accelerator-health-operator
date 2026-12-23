@@ -33,11 +33,14 @@ import (
 	drainercontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/controller"
 	incidentcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/gang"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecyclepolicy"
 	logcollectorcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/logcollector/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	quarantinecontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/controller"
 	remediationcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/validationtests"
 )
 
 // gracefulShutdownTimeout is the longest wait for the reconciles in flight at shutdown.
@@ -90,6 +93,7 @@ func settingsOf(opts options.CompletedOptions) map[string]controllerSettings {
 		options.Remediation: {opts.Remediation.Client, opts.Remediation.ConcurrentReconciles,
 			remediationcontroller.Name},
 		options.Lifecycle: {opts.Lifecycle.Client, 1, options.Lifecycle},
+		options.Preflight: {opts.Preflight.Client, opts.Preflight.ConcurrentReconciles, gang.Name},
 		options.Incident:  {opts.Incident.Client, opts.Incident.ConcurrentReconciles, incidentcontroller.Name},
 	}
 }
@@ -122,14 +126,14 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions, logger logr.L
 		return nil, fmt.Errorf("failed to create the clients of the manager: %w", err)
 	}
 
-	policies, err := pipelinepolicy.Load(ctx, manager.reader)
+	policies, lifecyclePolicies, err := loadPolicies(ctx, manager.reader)
 	if err != nil {
-		return nil, fmt.Errorf("failed to load the PipelinePolicies: %w", err)
+		return nil, fmt.Errorf("failed to load the policies: %w", err)
 	}
 
-	kinds, err := devices.Load(opts.Drainer.DeviceConfig)
+	kinds, tests, err := loadFiles(ctx, opts, policies)
 	if err != nil {
-		return nil, fmt.Errorf("failed to load the device kinds: %w", err)
+		return nil, fmt.Errorf("failed to load the configuration files: %w", err)
 	}
 
 	mgr, err := newManager(manager.config, scheme, manager.mapper, opts, healthcache.Options(policies), logger)
@@ -144,12 +148,49 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions, logger logr.L
 	shared := sharedClients{builder: newClientBuilder(opts, base, manager.clientset), tracerProvider: tracerProvider,
 		scheme: scheme, mapper: manager.mapper}
 
-	controllers, err := newControllers(ctx, mgr, opts, shared, policies, kinds, logger)
+	controllers, err := newControllers(ctx, mgr, shared, ControllerContext{Options: opts, Scheme: scheme,
+		Policies: policies, LifecyclePolicies: lifecyclePolicies, DeviceKinds: kinds, Tests: tests}, logger)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the controllers: %w", err)
 	}
 
 	return &Config{Controllers: controllers, Manager: mgr, TracerProvider: tracerProvider}, nil
+}
+
+// loadPolicies reads the PipelinePolicies and the LifecyclePolicies with reader, once, at the start.
+func loadPolicies(ctx context.Context, reader client.Reader) (*pipelinepolicy.Policies, *lifecyclepolicy.Policies,
+	error) {
+	policies, err := pipelinepolicy.Load(ctx, reader)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to load the PipelinePolicies: %w", err)
+	}
+
+	lifecyclePolicies, err := lifecyclepolicy.Load(ctx, reader)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to load the LifecyclePolicies: %w", err)
+	}
+
+	return policies, lifecyclePolicies, nil
+}
+
+// loadFiles reads the device kinds and the ValidationTests, and checks the tests that the revalidation rules name.
+func loadFiles(ctx context.Context, opts options.CompletedOptions,
+	policies *pipelinepolicy.Policies) (v1alpha1.DeviceKinds, map[string]*v1alpha1.ValidationTest, error) {
+	kinds, err := devices.Load(opts.Drainer.DeviceConfig)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to load the device kinds: %w", err)
+	}
+
+	tests, err := validationtests.Load(ctx, opts.ValidationTestDirs)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to load the ValidationTests: %w", err)
+	}
+
+	if err := pipelinepolicy.CheckTests(policies, tests); err != nil {
+		return nil, nil, fmt.Errorf("failed to check the tests of the PipelinePolicies: %w", err)
+	}
+
+	return kinds, tests, nil
 }
 
 // managerClients are the clients of the manager: the cache, the PipelinePolicies, the leader election and the tokens.
@@ -206,15 +247,15 @@ type sharedClients struct {
 	mapper meta.RESTMapper
 }
 
-// newControllers creates each enabled controller in the order of the pipeline, with its clients and its manager.
-func newControllers(ctx context.Context, mgr ctrl.Manager, opts options.CompletedOptions, shared sharedClients,
-	policies *pipelinepolicy.Policies, kinds v1alpha1.DeviceKinds, logger logr.Logger) ([]*RunningController, error) {
-	settings := settingsOf(opts)
+// newControllers creates each controller of cc.Options in the order of the pipeline, with its clients and manager.
+func newControllers(ctx context.Context, mgr ctrl.Manager, shared sharedClients, cc ControllerContext,
+	logger logr.Logger) ([]*RunningController, error) {
+	settings := settingsOf(cc.Options)
 	descriptors := NewControllerDescriptors()
 
 	var running []*RunningController
 
-	for _, name := range opts.EnabledControllers() {
+	for _, name := range cc.Options.EnabledControllers() {
 		clients, err := newControllerClients(shared.builder, name, settings[name].client, shared.tracerProvider,
 			shared.scheme, shared.mapper)
 		if err != nil {
@@ -223,8 +264,9 @@ func newControllers(ctx context.Context, mgr ctrl.Manager, opts options.Complete
 
 		controllerLog := controllerLogger(logger, name)
 
-		controller, err := descriptors[name](klog.NewContext(ctx, controllerLog), ControllerContext{Options: opts,
-			Scheme: shared.scheme, Clientset: clients.clientset, Policies: policies, DeviceKinds: kinds})
+		cc.Clientset = clients.clientset
+
+		controller, err := descriptors[name](klog.NewContext(ctx, controllerLog), cc)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create controller %s: %w", name, err)
 		}

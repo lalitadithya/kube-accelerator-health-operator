@@ -24,6 +24,9 @@ const ValidationRequestNodeField = ".spec.targets.name"
 // IncidentNodeField indexes the Incidents by the name of their Node, from spec.nodeMeta.
 const IncidentNodeField = ".spec.nodeMeta.name"
 
+// GangIndex is the field index of the gang pods by the name of the ConfigMap of their gang volume.
+const GangIndex = ".spec.volumes.gangConfigMap"
+
 // Options returns the options of the cache of the controller-manager, with the keys that the rules of policies read.
 func Options(policies *pipelinepolicy.Policies) ctrlcache.Options {
 	return OptionsFor(NodeKeys(policies), PodLabelKeys(policies))
@@ -39,6 +42,7 @@ func OptionsFor(nodeKeys nodecache.Keys, podLabelKeys []string) ctrlcache.Option
 			&corev1.Pod{}:                  {Transform: podTransform(podLabelKeys)},
 			&v1alpha1.ValidationRequest{}:  {Transform: validationRequestTransform},
 			&v1alpha1.RemediationRequest{}: {Transform: remediationRequestTransform},
+			&v1alpha1.DrainRequest{}:       {Transform: drainRequestTransform},
 			&resourcev1.ResourceClaim{}:    {Transform: resourceClaimTransform},
 		},
 	}
@@ -46,15 +50,12 @@ func OptionsFor(nodeKeys nodecache.Keys, podLabelKeys []string) ctrlcache.Option
 
 // Setup adds the field indexes to c, and starts the informer of the ResourceClaims when kinds has a device kind.
 func Setup(ctx context.Context, c ctrlcache.Cache, kinds v1alpha1.DeviceKinds) error {
-	if err := c.IndexField(ctx, &corev1.Pod{}, NodeIndex, func(obj client.Object) []string {
-		pod, ok := obj.(*corev1.Pod)
-		if !ok || pod.Spec.NodeName == "" || IsDaemonSetOwned(pod.OwnerReferences) {
-			return nil
-		}
-
-		return []string{pod.Spec.NodeName}
-	}); err != nil {
+	if err := c.IndexField(ctx, &corev1.Pod{}, NodeIndex, podNode); err != nil {
 		return fmt.Errorf("failed to index the pods by node: %w", err)
+	}
+
+	if err := c.IndexField(ctx, &corev1.Pod{}, GangIndex, podGang); err != nil {
+		return fmt.Errorf("failed to index the pods by gang: %w", err)
 	}
 
 	if err := c.IndexField(ctx, &v1alpha1.ValidationRequest{}, ValidationRequestNodeField,
@@ -80,6 +81,30 @@ func Setup(ctx context.Context, c ctrlcache.Cache, kinds v1alpha1.DeviceKinds) e
 
 	if _, err := c.GetInformer(ctx, &resourcev1.ResourceClaim{}); err != nil {
 		return fmt.Errorf("failed to add the informer of the ResourceClaims: %w", err)
+	}
+
+	return nil
+}
+
+// podNode returns the node of a pod that is not of a DaemonSet, the value of NodeIndex, or none.
+func podNode(obj client.Object) []string {
+	pod, ok := obj.(*corev1.Pod)
+	if !ok || pod.Spec.NodeName == "" || IsDaemonSetOwned(pod.OwnerReferences) {
+		return nil
+	}
+
+	return []string{pod.Spec.NodeName}
+}
+
+// podGang returns the ConfigMap of the gang volume of a pod, the value of GangIndex, or none.
+func podGang(obj client.Object) []string {
+	pod, ok := obj.(*corev1.Pod)
+	if !ok {
+		return nil
+	}
+
+	if name := GangConfigMap(pod); name != "" {
+		return []string{name}
 	}
 
 	return nil

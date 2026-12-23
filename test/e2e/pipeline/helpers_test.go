@@ -77,6 +77,17 @@ func waitForCordon(ctx context.Context, node string, cordoned bool) {
 	}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed(), "the cordon of node %s", node)
 }
 
+// waitForState waits until the state label of the node has the value state.
+func waitForState(ctx context.Context, node string, state v1alpha1.NodeState) {
+	GinkgoHelper()
+
+	Eventually(ctx, func(g Gomega) {
+		n, err := f.GetNode(ctx, node)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(n.Labels).To(HaveKeyWithValue(v1alpha1.NodeStateLabel, string(state)))
+	}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed(), "the state of node %s", node)
+}
+
 // haveTaint matches a list of taints with the taint.
 func haveTaint(taint corev1.Taint) OmegaMatcher {
 	return ContainElement(And(HaveField("Key", taint.Key), HaveField("Value", taint.Value),

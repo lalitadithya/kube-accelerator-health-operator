@@ -33,12 +33,15 @@ const (
 	database = "--mongodb-database=accelerator-health"
 )
 
-// parse returns the completed options of args.
+// address is the flag of the address of the incident gRPC API for the preflight checks, as in the chart.
+const address = "--incident-service-address=apiserver.kube-accelerator-health-operator.svc:50051"
+
+// parse returns the completed options of address and args.
 func parse(args ...string) CompletedOptions {
 	GinkgoHelper()
 
 	s := NewServerRunOptions()
-	Expect(flagSet(s).Parse(args)).To(Succeed())
+	Expect(flagSet(s).Parse(append([]string{address}, args...))).To(Succeed())
 
 	completed, err := s.Complete()
 	Expect(err).NotTo(HaveOccurred())
@@ -62,6 +65,13 @@ var _ = Describe("The options of the apiserver", func() {
 			"--mongodb-timeout=0s").Validate()).To(ConsistOf(
 			MatchError(ContainSubstring(`--mongodb-database "a.b" is not a database name of MongoDB`)),
 			MatchError(ContainSubstring("--mongodb-timeout must be more than 0"))))
+	})
+
+	It("reject an address of the incident gRPC API for the preflight checks that is empty or not host:port", func() {
+		for _, bad := range []string{"", "apiserver.kube-accelerator-health-operator.svc", ":50051"} {
+			Expect(parse("--incident-service-address="+bad).Validate()).To(ConsistOf(MatchError(ContainSubstring(
+				"--incident-service-address must be host:port"))), bad)
+		}
 	})
 
 	It("reject no audience, and a privileged service account that is not <namespace>:<name>", func() {

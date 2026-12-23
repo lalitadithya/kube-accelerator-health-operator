@@ -24,6 +24,8 @@ type DrainerControllerConfiguration struct {
 	ConcurrentReconciles int
 	// DeviceConfig is the YAML file of the DeviceConfiguration of the node-agent.
 	DeviceConfig string
+	// Namespace is the namespace of the DrainRequests.
+	Namespace string
 }
 
 // LogCollectorControllerConfiguration is the configuration of the logcollector controller.
@@ -56,6 +58,14 @@ type LifecycleControllerConfiguration struct {
 	Client ClientConfiguration
 	// TestNamespace is the namespace of the resources of the validation tests.
 	TestNamespace string
+}
+
+// PreflightControllerConfiguration is the configuration of the preflight controller.
+type PreflightControllerConfiguration struct {
+	// Client is the rate limit of the client of the controller.
+	Client ClientConfiguration
+	// ConcurrentReconciles is the number of passes that the controller runs at the same time.
+	ConcurrentReconciles int
 }
 
 // IncidentControllerConfiguration is the configuration of the incident controller.

@@ -25,7 +25,6 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/registry/incident"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/registry/incidentreport"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/preflight"
 )
 
 var (
@@ -165,7 +164,6 @@ func (c completedConfig) install(storage map[string]rest.Storage) (*genericapise
 		}
 	}
 
-	server.Handler.NonGoRestfulMux.Handle(preflight.Path, preflight.NewWebhook().Handler())
 	server.RegisterDestroyFunc(sync.OnceFunc(c.ExtraConfig.Disconnect))
 
 	if err := server.AddReadyzChecks(readinessChecks(storage)...); err != nil {

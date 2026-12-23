@@ -4,11 +4,13 @@ package remediation
 
 import (
 	"context"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
@@ -24,9 +26,22 @@ const workloadPrefix = "e2e-remediation-"
 // basicMatchTaint is the taint of the quarantine, as the taint of `basic-matching-configmap.yaml` of NVSentinel.
 var basicMatchTaint = corev1.Taint{Key: "AggregatedNodeHealth", Value: "False", Effect: corev1.TaintEffectNoSchedule}
 
-// pipelinePolicies returns the policy of the suite, with one rule for each stage.
+// The GPU test of the suite, which only the faults with gpuTestReason get.
+const (
+	// gpuTestReason is the reason of the GPU faults whose remediation rule names gpuTest.
+	gpuTestReason = "GpuRowRemapFailure"
+	// gpuTest is the stand-in GPU test: it passes only with a bus bandwidth of 400 GB/s in its result.
+	gpuTest = "e2e-gpu-bandwidth"
+	// gpuTestJob is the template of gpuTest: a Job whose pod KWOK ends with the exit code 0 and no result.
+	gpuTestJob = `{"apiVersion": "batch/v1", "kind": "Job", "spec": {"template": {"spec": {"containers": [` +
+		`{"name": "test", "image": "` + framework.PauseImage + `", "command": ["/pause", "-v"]}]}}}}`
+)
+
+// pipelinePolicies returns gpuTest and the policy of the suite: a rule for each stage, and a rule that names gpuTest.
 func pipelinePolicies() []client.Object {
 	failed := v1alpha1.Rule{Kind: v1alpha1.RuleKindIncident, Expression: "incident.type in ['NodeFailed', 'DeviceFailed']"}
+	tested := v1alpha1.Rule{Kind: v1alpha1.RuleKindIncident,
+		Expression: "incident.impact.exists(i, i.reason == '" + gpuTestReason + "')"}
 
 	return []client.Object{&v1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: policyName},
@@ -54,7 +69,22 @@ func pipelinePolicies() []client.Object {
 				Remediation:  &v1alpha1.RemediationSection{Enabled: true},
 				Revalidation: &v1alpha1.RevalidationSection{Enabled: true},
 			},
+			{
+				Name:        "gpu-test",
+				Priority:    10,
+				Match:       v1alpha1.Match{All: []v1alpha1.Rule{failed, tested}},
+				Remediation: &v1alpha1.RemediationSection{Enabled: true},
+				Revalidation: &v1alpha1.RevalidationSection{Enabled: true,
+					Tests: []v1alpha1.ValidationTestReference{{Name: gpuTest}}},
+			},
 		}},
+	}, &v1alpha1.ValidationTest{
+		ObjectMeta: metav1.ObjectMeta{Name: gpuTest},
+		Spec: v1alpha1.ValidationTestSpec{
+			Template: &runtime.RawExtension{Raw: []byte(gpuTestJob)},
+			PassIf:   `"busbw_gbps" in status.metrics && double(status.metrics.busbw_gbps) >= 400.0`,
+			Timeout:  &metav1.Duration{Duration: 5 * time.Minute},
+		},
 	}}
 }
 

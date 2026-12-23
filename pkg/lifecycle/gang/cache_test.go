@@ -36,7 +36,7 @@ func plainPod(name, namespace, ip string) *corev1.Pod {
 	}
 }
 
-// podTransform returns the Pod transform of the cache of the controller-manager, which the gang controller reads.
+// podTransform returns the Pod transform of the cache of the controller-manager, which the preflight controller reads.
 func podTransform() toolscache.TransformFunc {
 	options := healthcache.OptionsFor(nodecache.NewPruningKeys(), nil)
 
@@ -59,9 +59,8 @@ func transformed(pod *corev1.Pod) *corev1.Pod {
 	return obj.(*corev1.Pod)
 }
 
-var _ = Describe("The gang controller", func() {
+var _ = Describe("The preflight controller", func() {
 	// NVSentinel: preflight/pkg/controller/cache_test.go: TestTransformPodForCachePreservesPredicateBehavior
-	// NVSentinel: preflight/pkg/controller/cache_test.go: TestTransformPodForCacheRetainsRequiredFields
 	DescribeTable("queues a pass, through the Pod cache of the controller-manager, only for a pod of a gang that gets "+
 		"an IP or a new IP",
 		func(newPod func(name, namespace, ip string) *corev1.Pod, queued bool) {

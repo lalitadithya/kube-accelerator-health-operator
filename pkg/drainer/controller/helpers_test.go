@@ -43,6 +43,9 @@ const agent = "monitors/health-monitor"
 // gpuReason is the reason of the GPU faults of the specs.
 const gpuReason = "GpuDoubleBitEccError"
 
+// requestNamespace is the namespace of the DrainRequests of the drainers of the specs.
+const requestNamespace = "drain-requests"
+
 // names counts the objects that the specs create, so each object has a name of its own.
 var names atomic.Int64
 
@@ -100,7 +103,7 @@ func buildDrainer(ctx context.Context, kinds v1alpha1.DeviceKinds, intercept *in
 	}
 
 	return &drainer{cache: c, Reconciler: NewReconciler(reader, env.Clientset, kinds,
-		evaluator.NewNodeDrainEvaluator(policies, reader, env.Clientset, kinds), policies)}
+		evaluator.NewNodeDrainEvaluator(policies, reader, env.Clientset, kinds), policies, requestNamespace)}
 }
 
 // startCache starts a cache with the options and the indexes of the controller-manager, and stops it at the spec end.
@@ -114,7 +117,7 @@ func startCache(ctx context.Context, policies *pipelinepolicy.Policies, kinds v1
 	Expect(err).NotTo(HaveOccurred())
 	Expect(healthcache.Setup(ctx, c, kinds)).To(Succeed())
 
-	for _, kind := range []client.Object{&v1alpha1.Incident{}, &corev1.Node{}, &corev1.Pod{}} {
+	for _, kind := range []client.Object{&v1alpha1.Incident{}, &corev1.Node{}, &corev1.Pod{}, &v1alpha1.DrainRequest{}} {
 		_, err := c.GetInformer(ctx, kind)
 		Expect(err).NotTo(HaveOccurred())
 	}
@@ -138,7 +141,7 @@ func startCache(ctx context.Context, policies *pipelinepolicy.Policies, kinds v1
 	return c
 }
 
-// sync waits until the cache of d has the Incidents, the Nodes, the pods and the claims as the API server has them.
+// sync waits until the cache of d has the Incidents, Nodes, pods, DrainRequests and claims as the API server has them.
 func (d *drainer) sync(ctx context.Context) {
 	GinkgoHelper()
 
@@ -146,6 +149,7 @@ func (d *drainer) sync(ctx context.Context) {
 		func() client.ObjectList { return &v1alpha1.IncidentList{} },
 		func() client.ObjectList { return &corev1.NodeList{} },
 		func() client.ObjectList { return &corev1.PodList{} },
+		func() client.ObjectList { return &v1alpha1.DrainRequestList{} },
 	}
 
 	if len(d.kinds) > 0 {
@@ -226,7 +230,7 @@ func startAgedManager(ctx context.Context, kinds v1alpha1.DeviceKinds, age time.
 	Expect(healthcache.Setup(ctx, mgr.GetCache(), kinds)).To(Succeed())
 
 	reconciler := NewReconciler(agedClient{Client: mgr.GetClient(), age: age}, env.Clientset, kinds,
-		evaluator.NewNodeDrainEvaluator(policies, mgr.GetClient(), env.Clientset, kinds), policies)
+		evaluator.NewNodeDrainEvaluator(policies, mgr.GetClient(), env.Clientset, kinds), policies, requestNamespace)
 	Expect(reconciler.SetupWithManager(mgr)).To(Succeed())
 
 	mgrCtx, cancel := context.WithCancel(context.Background())
@@ -673,6 +677,52 @@ func drainPlan(ctx context.Context, name string) *v1alpha1.DrainPlan {
 	}
 
 	return nil
+}
+
+// drainRequestsOf returns the DrainRequests that the Incident name controls.
+func drainRequestsOf(ctx context.Context, name string) []v1alpha1.DrainRequest {
+	GinkgoHelper()
+
+	list := &v1alpha1.DrainRequestList{}
+	Expect(env.Client.List(ctx, list, client.InNamespace(requestNamespace))).To(Succeed())
+
+	var requests []v1alpha1.DrainRequest
+
+	for _, request := range list.Items {
+		if owner := metav1.GetControllerOf(&request); owner != nil && owner.Kind == "Incident" && owner.Name == name {
+			requests = append(requests, request)
+		}
+	}
+
+	return requests
+}
+
+// onlyDrainRequest returns the one DrainRequest that the Incident name controls.
+func onlyDrainRequest(ctx context.Context, name string) *v1alpha1.DrainRequest {
+	GinkgoHelper()
+
+	requests := drainRequestsOf(ctx, name)
+	Expect(requests).To(HaveLen(1), "the Incident %s controls one DrainRequest", name)
+
+	return &requests[0]
+}
+
+// setDrainComplete sets the condition DrainComplete of the DrainRequest to status, as a drain plugin does.
+// NVSentinel: plugins/slinky-drainer/pkg/controller/drainrequest_controller.go: DrainRequestReconciler.markDrainComplete
+func setDrainComplete(ctx context.Context, request *v1alpha1.DrainRequest, status metav1.ConditionStatus) {
+	GinkgoHelper()
+
+	current := &v1alpha1.DrainRequest{}
+	Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(request), current)).To(Succeed())
+
+	meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionDrainComplete,
+		Status: status, Reason: "DrainComplete", Message: "set by the spec"})
+	Expect(env.Client.Status().Update(ctx, current)).To(Succeed())
+}
+
+// waitingFor returns the message of the condition Drained while the drain waits for the DrainRequest.
+func waitingFor(request *v1alpha1.DrainRequest) string {
+	return "Waiting for the DrainRequest " + requestNamespace + "/" + request.Name
 }
 
 // haveDrained matches a condition Drained with the status, the reason, and a message that contains message.

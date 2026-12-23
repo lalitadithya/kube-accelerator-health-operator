@@ -7,10 +7,12 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/spf13/pflag"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -20,12 +22,14 @@ import (
 	"k8s.io/utils/clock"
 	netutils "k8s.io/utils/net"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb/mongodbtest"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/preflight"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
@@ -38,8 +42,13 @@ const (
 	// WriterRole is the ClusterRole of the users that write the reports.
 	WriterRole = "apiserver-writer"
 
+	// PreflightConfiguration is the MutatingWebhookConfiguration of the entry of the preflight webhook.
+	PreflightConfiguration = "apiserver-preflight"
+
 	// incidentServiceRole is the ClusterRole of the incident service, and the name of its binding.
 	incidentServiceRole = "apiserver-incident-service"
+	// preflightRole is the ClusterRole of the preflight webhook, and the name of its binding.
+	preflightRole = "apiserver-preflight"
 	// clusterRoleKind is the kind of the roles of the bindings.
 	clusterRoleKind = "ClusterRole"
 )
@@ -65,52 +74,85 @@ func AddServerUser(ctx context.Context, env *testenv.Environment, dir string) (s
 		return "", fmt.Errorf("failed to wait for the client CA of the API server: %w", err)
 	}
 
-	user, err := env.AddUser(ServerUser)
-	if err != nil {
-		return "", fmt.Errorf("failed to add the user %s: %w", ServerUser, err)
-	}
-
-	subjects := []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: ServerUser}}
 	rules := func(verbs ...string) []rbacv1.PolicyRule {
 		return []rbacv1.PolicyRule{{APIGroups: []string{v1alpha1.APIGroupName}, Resources: []string{"incidentreports"},
 			Verbs: verbs}}
 	}
 
-	for _, object := range []client.Object{
+	for _, role := range []*rbacv1.ClusterRole{
+		{ObjectMeta: metav1.ObjectMeta{Name: ReaderRole}, Rules: rules(verbGet, verbList)},
+		{ObjectMeta: metav1.ObjectMeta{Name: WriterRole}, Rules: rules(verbCreate)},
+		{ObjectMeta: metav1.ObjectMeta{Name: incidentServiceRole}, Rules: incidentServiceRules},
+		{ObjectMeta: metav1.ObjectMeta{Name: preflightRole}, Rules: preflightRules},
+	} {
+		if err := env.Client.Create(ctx, role); err != nil {
+			return "", fmt.Errorf("failed to create the ClusterRole %s: %w", role.Name, err)
+		}
+	}
+
+	return addUser(ctx, env, dir, ServerUser, preflightRole)
+}
+
+// AddServerUserWithoutConfigMaps is AddServerUser for the user name, with no ConfigMap rule in the preflight role.
+func AddServerUserWithoutConfigMaps(ctx context.Context, env *testenv.Environment, dir, name string) (string,
+	error) {
+	role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: name + "-preflight"},
+		Rules: slices.DeleteFunc(slices.Clone(preflightRules), func(rule rbacv1.PolicyRule) bool {
+			return slices.Contains(rule.Resources, "configmaps")
+		})}
+	if err := env.Client.Create(ctx, role); err != nil {
+		return "", fmt.Errorf("failed to create the ClusterRole %s: %w", role.Name, err)
+	}
+
+	return addUser(ctx, env, dir, name, role.Name)
+}
+
+// addUser adds the user name to env with the roles of the apiserver and preflight, and returns its kubeconfig in dir.
+func addUser(ctx context.Context, env *testenv.Environment, dir, name, preflight string) (string, error) {
+	user, err := env.AddUser(name)
+	if err != nil {
+		return "", fmt.Errorf("failed to add the user %s: %w", name, err)
+	}
+
+	subjects := []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: name}}
+
+	for _, binding := range []client.Object{
 		&rbacv1.ClusterRoleBinding{
-			ObjectMeta: metav1.ObjectMeta{Name: "apiserver-auth-delegator"},
+			ObjectMeta: metav1.ObjectMeta{Name: name + "-auth-delegator"},
 			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: clusterRoleKind,
 				Name: "system:auth-delegator"},
 			Subjects: subjects,
 		},
 		&rbacv1.RoleBinding{
-			ObjectMeta: metav1.ObjectMeta{Name: "apiserver-auth-reader", Namespace: metav1.NamespaceSystem},
+			ObjectMeta: metav1.ObjectMeta{Name: name + "-auth-reader", Namespace: metav1.NamespaceSystem},
 			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role",
 				Name: "extension-apiserver-authentication-reader"},
 			Subjects: subjects,
 		},
-		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: ReaderRole}, Rules: rules("get", "list")},
-		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: WriterRole}, Rules: rules("create")},
-		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: incidentServiceRole}, Rules: incidentServiceRules},
 		&rbacv1.ClusterRoleBinding{
-			ObjectMeta: metav1.ObjectMeta{Name: incidentServiceRole},
+			ObjectMeta: metav1.ObjectMeta{Name: name + "-incident-service"},
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: clusterRoleKind, Name: incidentServiceRole},
 			Subjects:   subjects,
 		},
+		&rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: name + "-preflight"},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: clusterRoleKind, Name: preflight},
+			Subjects:   subjects,
+		},
 	} {
-		if err := env.Client.Create(ctx, object); err != nil {
-			return "", fmt.Errorf("failed to create the RBAC object %s: %w", object.GetName(), err)
+		if err := env.Client.Create(ctx, binding); err != nil {
+			return "", fmt.Errorf("failed to create the binding %s: %w", binding.GetName(), err)
 		}
 	}
 
 	kubeconfig, err := user.KubeConfig()
 	if err != nil {
-		return "", fmt.Errorf("failed to get the kubeconfig of the user %s: %w", ServerUser, err)
+		return "", fmt.Errorf("failed to get the kubeconfig of the user %s: %w", name, err)
 	}
 
-	path := filepath.Join(dir, "apiserver.kubeconfig")
+	path := filepath.Join(dir, name+".kubeconfig")
 	if err := os.WriteFile(path, kubeconfig, 0o600); err != nil {
-		return "", fmt.Errorf("failed to write the kubeconfig of the user %s: %w", ServerUser, err)
+		return "", fmt.Errorf("failed to write the kubeconfig of the user %s: %w", name, err)
 	}
 
 	return path, nil
@@ -119,16 +161,41 @@ func AddServerUser(ctx context.Context, env *testenv.Environment, dir string) (s
 // incidentServiceRules are the rules of the ClusterRole of the incident service in the chart, in the CRD mode.
 var incidentServiceRules = []rbacv1.PolicyRule{
 	{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"incidents"},
-		Verbs: []string{verbGet, "create", "patch"}},
+		Verbs: []string{verbGet, verbCreate, verbPatch}},
 	{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"incidentreports"},
-		Verbs: []string{"create"}},
+		Verbs: []string{verbCreate}},
 	{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"pipelinepolicies"},
-		Verbs: []string{"list"}},
+		Verbs: []string{verbList}},
 	{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{verbGet}},
 }
 
-// verbGet is the verb of the reads of one object.
-const verbGet = "get"
+// preflightRules are the rules of the ClusterRole of the preflight webhook in the chart, and the native PodGroups.
+var preflightRules = []rbacv1.PolicyRule{
+	{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"lifecyclepolicies"},
+		Verbs: []string{verbList}},
+	{APIGroups: []string{admissionregistrationv1.GroupName}, Resources: []string{"mutatingwebhookconfigurations"},
+		ResourceNames: []string{PreflightConfiguration}, Verbs: []string{verbPatch}},
+	{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{verbGet, verbList, "watch",
+		verbCreate}},
+	{APIGroups: []string{""}, Resources: []string{"configmaps"}, ResourceNames: []string{v1alpha1.PreflightCAConfigMap},
+		Verbs: []string{verbPatch}},
+	{APIGroups: []string{"scheduling.k8s.io"}, Resources: []string{"podgroups"}, Verbs: []string{verbGet}},
+}
+
+// IncidentServiceAddress is the address of the incident gRPC API of the checks of a test server, if no flag sets one.
+const IncidentServiceAddress = "apiserver.kube-accelerator-health-operator.svc:50051"
+
+// The verbs of the rules of the chart.
+const (
+	// verbGet is the verb of the reads of one object.
+	verbGet = "get"
+	// verbList is the verb of the reads of a list.
+	verbList = "list"
+	// verbCreate is the verb of the creates.
+	verbCreate = "create"
+	// verbPatch is the verb of the patches.
+	verbPatch = "patch"
+)
 
 // TestServer is an apiserver that runs in process.
 type TestServer struct {
@@ -165,6 +232,9 @@ type Options struct {
 
 	// Full runs the whole apiserver as its command does, with the gRPC server of the incident service.
 	Full bool
+
+	// PreflightTemplate returns the entry template of the preflight webhook at url, or is nil for no template.
+	PreflightTemplate func(url string) *admissionregistrationv1.MutatingWebhookConfiguration
 }
 
 // StartTestServer starts an apiserver on free ports of 127.0.0.1, with the options of the command and customFlags.
@@ -172,6 +242,7 @@ type Options struct {
 func StartTestServer(ctx context.Context, kubeconfig, certDir string, testOptions Options,
 	customFlags ...string) (*TestServer, error) {
 	opts := options.NewServerRunOptions()
+	opts.IncidentServiceAddress = IncidentServiceAddress
 
 	fs := pflag.NewFlagSet("apiserver", pflag.ContinueOnError)
 	for _, f := range opts.Flags().FlagSets {
@@ -187,13 +258,16 @@ func StartTestServer(ctx context.Context, kubeconfig, certDir string, testOption
 		return nil, fmt.Errorf("failed to create the directory of the test server: %w", err)
 	}
 
-	if err := useFiles(opts, dir, testOptions.MongoDB); err != nil {
-		return nil, errors.Join(fmt.Errorf("failed to write the files of the test server: %w", err), removeDir(dir))
-	}
-
 	listeners, err := listen(ctx, testOptions.Full)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("failed to open the listeners: %w", err), removeDir(dir))
+	}
+
+	testServer := &TestServer{URL: "https://" + listeners[0].Addr().String(), dir: dir}
+
+	if err := useFiles(opts, dir, testServer.URL, testOptions); err != nil {
+		return nil, errors.Join(fmt.Errorf("failed to write the files of the test server: %w", err),
+			closeAll(listeners), removeDir(dir))
 	}
 
 	opts.RecommendedOptions.SecureServing.Listener = listeners[0]
@@ -202,8 +276,6 @@ func StartTestServer(ctx context.Context, kubeconfig, certDir string, testOption
 	opts.RecommendedOptions.Authentication.RemoteKubeConfigFile = kubeconfig
 	opts.RecommendedOptions.Authorization.RemoteKubeConfigFile = kubeconfig
 	opts.Kubeconfig = kubeconfig
-
-	testServer := &TestServer{URL: "https://" + listeners[0].Addr().String(), dir: dir}
 
 	if testOptions.Full {
 		opts.GRPC.Listener = listeners[1]
@@ -286,8 +358,15 @@ func removeDir(dir string) error {
 	return nil
 }
 
-// useFiles puts the connection string of the replica set in a file of dir, and a new database when no flag sets one.
-func useFiles(opts *options.ServerRunOptions, dir string, replicaSet *mongodbtest.Server) error {
+// useFiles writes to dir the entry template of the webhook at url, and the connection string of the replica set.
+func useFiles(opts *options.ServerRunOptions, dir, url string, testOptions Options) error {
+	if testOptions.PreflightTemplate != nil {
+		if err := writeTemplate(opts, dir, testOptions.PreflightTemplate(url+preflight.Path)); err != nil {
+			return fmt.Errorf("failed to write the entry template: %w", err)
+		}
+	}
+
+	replicaSet := testOptions.MongoDB
 	if replicaSet == nil {
 		return nil
 	}
@@ -299,6 +378,23 @@ func useFiles(opts *options.ServerRunOptions, dir string, replicaSet *mongodbtes
 
 	if err := os.WriteFile(opts.MongoDBURIFile, []byte(replicaSet.URI), 0o600); err != nil {
 		return fmt.Errorf("failed to write the connection string of MongoDB: %w", err)
+	}
+
+	return nil
+}
+
+// writeTemplate writes template to a file of dir, as the chart mounts it, and gives the file to the apiserver.
+func writeTemplate(opts *options.ServerRunOptions, dir string,
+	template *admissionregistrationv1.MutatingWebhookConfiguration) error {
+	data, err := yaml.Marshal(template)
+	if err != nil {
+		return fmt.Errorf("failed to encode the entry template: %w", err)
+	}
+
+	opts.PreflightWebhookTemplate = filepath.Join(dir, "preflight-webhook.yaml")
+
+	if err := os.WriteFile(opts.PreflightWebhookTemplate, data, 0o600); err != nil {
+		return fmt.Errorf("failed to write the entry template: %w", err)
 	}
 
 	return nil

@@ -62,6 +62,18 @@ if incidents_storage not in ['crd', 'mongodb']:
 # The history is off in the chart, and on in the development environment, for the demo.
 chart_values = ['apiserver.history.enabled=true']
 
+# The ConfigMap validation-tests holds the ValidationTests of the controller-manager and the apiserver, with one test in
+# each key. It starts empty: the demo and the end-to-end tests write their tests to it, and then restart both.
+k8s_yaml(blob('''
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: validation-tests
+  namespace: %s
+''' % namespace))
+k8s_resource(new_name='validation-tests', objects=['validation-tests:configmap'], resource_deps=['namespace'])
+chart_values += ['validationTests.configMaps={validation-tests}']
+
 # test/tls/secrets.sh makes the CA and the certificate of the apiserver once, and writes their values of the chart.
 k8s_yaml(local('test/tls/secrets.sh', quiet=True, echo_off=True))
 chart_values_files = ['test/tls/.secrets/values.yaml']
@@ -156,8 +168,7 @@ if e2e:
                    quiet=True))
 
 # One Tilt resource for all the CRDs of the chart. The other resources depend on it.
-crd_plurals = ['pipelinepolicies', 'drainrequests', 'remediationrequests', 'validationtests', 'validationrequests',
-               'lifecyclepolicies']
+crd_plurals = ['pipelinepolicies', 'drainrequests', 'remediationrequests', 'validationrequests', 'lifecyclepolicies']
 if incidents_storage == 'crd':
     crd_plurals += ['incidents', 'incidentreports']
 
@@ -178,8 +189,8 @@ k8s_resource(
     resource_deps=['namespace'],
 )
 
-# The controller-manager starts after the node-agent: it mounts the device kinds of the node-agent.
-controllers = ['quarantine', 'drainer', 'logcollector', 'remediation', 'lifecycle', 'incident']
+# The controller-manager starts after the node-agent and the ConfigMap validation-tests: it mounts both ConfigMaps.
+controllers = ['quarantine', 'drainer', 'logcollector', 'remediation', 'lifecycle', 'preflight', 'incident']
 k8s_resource(
     'controller-manager',
     objects=[
@@ -198,16 +209,20 @@ k8s_resource(
         'log-collector:serviceaccount',
         '%s-lifecycle-test-runners:clusterrole' % namespace,
         'lifecycle-test-runners:rolebinding',
+        '%s-preflight-pod-groups:clusterrole' % namespace,
+        '%s-preflight-native-pod-groups:clusterrole' % namespace,
+        '%s-preflight-pod-groups:clusterrolebinding' % namespace,
         '%s-accelerator-health:prioritylevelconfiguration' % namespace,
         '%s-accelerator-health:flowschema' % namespace,
         '%s-accelerator-health-leader-election:flowschema' % namespace,
     ] + ['%s-controller:serviceaccount' % name for name in controllers] +
     ['%s-%s-controller:clusterrole' % (namespace, name) for name in controllers] +
     ['%s-%s-controller:clusterrolebinding' % (namespace, name) for name in controllers],
-    resource_deps=['namespace', 'crds', 'node-agent'] + incidents_deps,
+    resource_deps=['namespace', 'crds', 'node-agent', 'validation-tests'] + incidents_deps,
 )
 
-# The apiserver and its objects. Tilt forwards the incident gRPC API of one replica to localhost:50051.
+# The apiserver and its objects. Tilt forwards the incident gRPC API of one replica to localhost:50051. The apiserver
+# mounts the ConfigMap validation-tests, and writes the entry of the preflight webhook at its start.
 k8s_resource(
     'apiserver',
     port_forwards='50051:50051',
@@ -219,13 +234,18 @@ k8s_resource(
         '%s-apiserver-writer:clusterrole' % namespace,
         '%s-apiserver-incident-service:clusterrole' % namespace,
         '%s-apiserver-incident-service:clusterrolebinding' % namespace,
+        '%s-apiserver-preflight:clusterrole' % namespace,
+        '%s-apiserver-preflight:clusterrolebinding' % namespace,
+        '%s-preflight:mutatingwebhookconfiguration' % namespace,
+        'preflight-webhook:configmap',
         'apiserver-tls:secret',
         'apiserver-ca:configmap',
         'apiserver:horizontalpodautoscaler',
         'apiserver:poddisruptionbudget',
     ] + (['v1alpha1.api.accelerator-health.node.x-k8s.io:apiservice'] if incidents_storage == 'mongodb' else []) +
     (['tracing:configmap'] if e2e else []),
-    resource_deps=['namespace', 'crds'] + (['mongodb-init'] if incidents_storage == 'mongodb' else []),
+    resource_deps=['namespace', 'crds', 'validation-tests'] +
+    (['mongodb-init'] if incidents_storage == 'mongodb' else []),
 )
 
 # The node-agent, with its RBAC and the device kinds. It is in the image of the apiserver and the controller-manager.

@@ -17,6 +17,8 @@ type Escalate struct {
 	Entity v1alpha1.EntitySelector
 	// Action is the recovery action of the rung.
 	Action string
+	// ImpactTests are the validation tests of the impacts of the entity in the plan.
+	ImpactTests []string
 }
 
 // Execute asks for the escalation of each impact of the entity that is not resolved, and waits until none is left.

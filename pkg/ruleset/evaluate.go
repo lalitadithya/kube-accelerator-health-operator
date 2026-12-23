@@ -6,7 +6,9 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 
@@ -14,7 +16,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/celrule"
 )
 
-// ErrRuleKind means that a rule kind is not Incident or Node.
+// ErrRuleKind means that a rule kind is not Incident, Node or Pod.
 // NVSentinel: commons/pkg/ruleset/validate.go: ErrRuleKind
 var ErrRuleKind = errors.New("invalid rule kind")
 
@@ -22,17 +24,19 @@ var ErrRuleKind = errors.New("invalid rule kind")
 // NVSentinel: commons/pkg/ruleset/validate.go: ErrRuleExpression
 var ErrRuleExpression = errors.New("invalid rule expression")
 
-// ErrMissingInput means that a rule needs the failure or the Node, and the caller did not give it.
+// ErrMissingInput means that a rule needs the failure, the Node or the pod, and the caller did not give it.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: ErrMissingInput
 var ErrMissingInput = errors.New("missing rule input")
 
-// Input is what the rules read for one failure: an Incident rule reads Entry, and a Node rule reads Node.
+// Input is what the rules read: an Incident rule reads Entry, a Node rule reads Node, and a Pod rule reads Pod.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: Input
 type Input struct {
 	// Entry is the failure that an Incident rule reads.
 	Entry *v1alpha1.IncidentEntry
 	// Node is the Node that a Node rule reads.
 	Node *corev1.Node
+	// Pod is the pod that a Pod rule reads.
+	Pod *corev1.Pod
 
 	// AnyNode makes each Node rule match when Node is nil.
 	AnyNode bool
@@ -83,7 +87,7 @@ type compiledRuleSet[T Entry] struct {
 	reading celrule.Reading
 }
 
-// compiledRule holds one compiled rule of the kind Incident or Node.
+// compiledRule holds one compiled rule of the kind Incident, Node or Pod.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: compiledRule
 type compiledRule struct {
 	// path names the rule in the errors, such as match.all[1].
@@ -92,6 +96,10 @@ type compiledRule struct {
 	incident *celrule.IncidentRule
 	// node is the compiled rule of the kind Node, or nil.
 	node *celrule.NodeRule
+	// pod is the compiled rule of the kind Pod, or nil.
+	pod *celrule.PodRule
+	// namespaces matches the namespaces of the namespace glob of a Pod rule, or is nil for each namespace.
+	namespaces *regexp.Regexp
 }
 
 // Compile compiles the rule sets, and orders them by priority, then by the order of the configuration.
@@ -182,7 +190,7 @@ func compileRules(list string, rules []v1alpha1.Rule) ([]compiledRule, error) {
 				out.node, err = celrule.NewNodeRule(rule.Expression)
 			}
 		case v1alpha1.RuleKindPod:
-			fallthrough
+			out.pod, out.namespaces, err = compilePodRule(rule)
 		default:
 			return nil, fmt.Errorf("%s.kind: %w: %q", out.path, ErrRuleKind, rule.Kind)
 		}
@@ -195,6 +203,42 @@ func compileRules(list string, rules []v1alpha1.Rule) ([]compiledRule, error) {
 	}
 
 	return compiled, nil
+}
+
+// compilePodRule compiles the expression of a Pod rule, and the regular expression of its namespace glob, or nil.
+func compilePodRule(rule v1alpha1.Rule) (*celrule.PodRule, *regexp.Regexp, error) {
+	if err := celrule.CheckBooleanExpression(celrule.PodVar, rule.Expression); err != nil {
+		return nil, nil, fmt.Errorf("failed to check the Pod rule: %w", err)
+	}
+
+	pod, err := celrule.NewPodRule(rule.Expression)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to compile the Pod rule: %w", err)
+	}
+
+	if rule.Namespace == "" {
+		return pod, nil, nil
+	}
+
+	return pod, regexp.MustCompile("^(?:" + NamespaceRegexp(rule.Namespace) + ")$"), nil
+}
+
+// NamespaceRegexp returns the regular expression, with no anchors, of the namespaces that the namespace glob matches.
+func NamespaceRegexp(glob string) string {
+	var expression strings.Builder
+
+	for _, char := range glob {
+		switch char {
+		case '*':
+			expression.WriteString(".*")
+		case '?':
+			expression.WriteString(".")
+		default:
+			expression.WriteString(regexp.QuoteMeta(string(char)))
+		}
+	}
+
+	return expression.String()
 }
 
 // First returns the first rule set that keep accepts and that matches input.
@@ -293,9 +337,21 @@ func (r compiledRuleSet[T]) matches(input Input) (bool, error) {
 	return all, nil
 }
 
-// evaluate evaluates the rule against the failure or the Node of input.
+// evaluate evaluates the rule against the failure, the Node or the pod of input.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: compiledRule.evaluateInput
 func (r compiledRule) evaluate(input Input) (bool, error) {
+	if r.pod != nil {
+		if input.Pod == nil {
+			return false, fmt.Errorf("%w: a %s rule needs the pod", ErrMissingInput, v1alpha1.RuleKindPod)
+		}
+
+		if r.namespaces != nil && !r.namespaces.MatchString(input.Pod.Namespace) {
+			return false, nil
+		}
+
+		return r.pod.Evaluate(input.Pod)
+	}
+
 	if r.incident != nil {
 		if input.Entry == nil {
 			return false, fmt.Errorf("%w: an %s rule needs the failure", ErrMissingInput, v1alpha1.RuleKindIncident)

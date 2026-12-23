@@ -6,6 +6,8 @@
 // the finalizer of a foreground deletion. A test does that work itself when it needs it.
 //
 // Start installs the CRDs of the folders crds and files/crds of the chart: files/crds holds the CRDs of the CRD mode.
+// The API server also serves the native PodGroups of scheduling.k8s.io/v1beta1 with the feature gate GenericWorkload,
+// which a cluster of Kubernetes 1.37 turns off by default.
 // It finds the binaries in KUBEBUILDER_ASSETS, which "make test" sets. Else it uses the directory where setup-envtest
 // installs DefaultKubernetesVersion, the ENVTEST_K8S_VERSION of the Makefile.
 //

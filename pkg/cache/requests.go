@@ -34,6 +34,28 @@ func remediationRequestTransform(obj any) (any, error) {
 	}, nil
 }
 
+// drainRequestTransform keeps of a DrainRequest the fields that any controller reads.
+func drainRequestTransform(obj any) (any, error) {
+	request, ok := obj.(*v1alpha1.DrainRequest)
+	if !ok {
+		return nil, fmt.Errorf("expected a DrainRequest, got %T", obj)
+	}
+
+	return &v1alpha1.DrainRequest{
+		TypeMeta: request.TypeMeta,
+		// needed by drainer: the identity, and the owner, which tells the DrainRequests of an Incident
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            request.Name,
+			Namespace:       request.Namespace,
+			UID:             request.UID,
+			ResourceVersion: request.ResourceVersion,
+			OwnerReferences: request.OwnerReferences,
+		},
+		// needed by drainer: the condition DrainComplete
+		Status: v1alpha1.DrainRequestStatus{Conditions: request.Status.Conditions},
+	}, nil
+}
+
 // validationRequestTransform keeps of a ValidationRequest each field but its labels, other annotations, managed fields.
 func validationRequestTransform(obj any) (any, error) {
 	request, ok := obj.(*v1alpha1.ValidationRequest)

@@ -6,7 +6,8 @@
 // controllers are not safe at the same time, so they have no flag of concurrent reconciles.
 //
 // With --use-service-account-credentials, each controller uses the token of the ServiceAccount <name>-controller. In
-// a pod, the lease, the ServiceAccounts and the tests are in the namespace of the pod, unless a flag sets another one.
+// a pod, the namespace of the pod holds the lease, the ServiceAccounts, the tests, the log collector pods and the
+// DrainRequests. A flag can set another one.
 // With --incidents-from-apiserver, the controllers read and write the Incidents in the group of the apiserver, which
 // must be in the MongoDB mode.
 //

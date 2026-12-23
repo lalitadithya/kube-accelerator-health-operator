@@ -2,9 +2,11 @@ package app_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -49,6 +51,73 @@ func withLogCollectorPod(content string) func(context.Context) []string {
 	}
 }
 
+// jobTestFile is the YAML of the ValidationTest dcgm-diag-test: its verbs add lines to the test and to its pod spec.
+const jobTestFile = `apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+kind: ValidationTest
+metadata:
+  name: dcgm-diag-test
+spec:
+  %s
+  template:
+    apiVersion: batch/v1
+    kind: Job
+    spec:
+      template:
+        spec:
+          %s
+          containers:
+          - name: test
+            image: busybox
+`
+
+// badLabelTestFile is the YAML of the ValidationTest nccl-all-reduce, whose runner template has a label with spaces.
+const badLabelTestFile = `apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+kind: ValidationTest
+metadata:
+  name: nccl-all-reduce
+spec:
+  template:
+    apiVersion: nvcre.nvidia.com/v1alpha1
+    kind: Certification
+    metadata:
+      labels:
+        app.kubernetes.io/name: nccl all reduce
+  nodesPath: spec.target.nodeNames
+  successCondition:
+    type: Succeeded
+    status: "True"
+  failureCondition:
+    type: Failed
+    status: "True"
+`
+
+// withTests writes each test file to a folder of its own, as a mounted ConfigMap, and returns the flags of a start.
+func withTests(files ...string) func(context.Context) []string {
+	return func(context.Context) []string {
+		var dirs []string
+
+		for _, content := range files {
+			dir := GinkgoT().TempDir()
+			Expect(os.WriteFile(filepath.Join(dir, "test.yaml"), []byte(content), 0o600)).To(Succeed())
+			dirs = append(dirs, dir)
+		}
+
+		return []string{"--controllers=incident", "--validation-test-dirs=" + strings.Join(dirs, ",")}
+	}
+}
+
+// withAbsentTest creates the PipelinePolicy start-absent-test, whose revalidation names a test of no file.
+func withAbsentTest(ctx context.Context) []string {
+	create(ctx, &v1alpha1.PipelinePolicy{ObjectMeta: metav1.ObjectMeta{Name: "start-absent-test"},
+		Spec: v1alpha1.PipelinePolicySpec{Rules: []v1alpha1.PipelineRule{{Name: "revalidate",
+			Match: v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindIncident,
+				Expression: "incident.type == 'NodeFailed'"}}},
+			Revalidation: &v1alpha1.RevalidationSection{Enabled: true,
+				Tests: []v1alpha1.ValidationTestReference{{Name: "dcgm-diag-test"}}}}}}})
+
+	return []string{"--controllers=incident"}
+}
+
 // withBrokenPolicy creates the PipelinePolicy start-broken, whose rule broken does not compile, until the spec ends.
 func withBrokenPolicy(ctx context.Context) []string {
 	create(ctx, &v1alpha1.PipelinePolicy{ObjectMeta: metav1.ObjectMeta{Name: "start-broken"},
@@ -58,6 +127,23 @@ func withBrokenPolicy(ctx context.Context) []string {
 			Quarantine: &v1alpha1.QuarantineSection{Enabled: true, Cordon: &v1alpha1.Cordon{}}}}}})
 
 	return []string{"--controllers=incident"}
+}
+
+// withBrokenGang creates the LifecyclePolicy start-broken-gang, whose minCountExpr does not compile, for the spec.
+func withBrokenGang(ctx context.Context) []string {
+	create(ctx, &v1alpha1.LifecyclePolicy{ObjectMeta: metav1.ObjectMeta{Name: "start-broken-gang"},
+		Spec: v1alpha1.LifecyclePolicySpec{Rules: []v1alpha1.LifecycleRule{{Name: "gangs",
+			Trigger: v1alpha1.LifecycleTriggerPreflight,
+			Match:   v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindPod, Expression: "true"}}},
+			Tests:   []v1alpha1.ValidationTestReference{{Name: "nccl-allreduce"}},
+			GangDiscovery: &v1alpha1.GangDiscovery{Type: v1alpha1.GangDiscoveryPodGroup,
+				Timeout: metav1.Duration{Duration: 10 * time.Minute}, Name: "volcano",
+				AnnotationKeys: []string{"scheduling.k8s.io/group-name"},
+				PodGroupGVR: &v1alpha1.GroupVersionResource{Group: "scheduling.volcano.sh", Version: "v1beta1",
+					Resource: "podgroups"},
+				MinCountExpr: "podGroup.spec.minMember +"}}}}})
+
+	return []string{"--controllers=preflight"}
 }
 
 // The start of the controller-manager, which stops on a flag or an input that it cannot use.
@@ -96,5 +182,25 @@ var _ = Describe("The start of the controller-manager", func() {
 		Entry("a PipelinePolicy whose rule does not compile", withBrokenPolicy,
 			[]string{"failed to compile the PipelinePolicies", "start-broken/broken",
 				"failed to compile match.all[0].expression: invalid rule expression"}),
+		Entry("two ValidationTests with one name, in two ConfigMaps",
+			withTests(fmt.Sprintf(jobTestFile, "", ""), fmt.Sprintf(jobTestFile, "retries: 1", "")),
+			[]string{"failed to load the ValidationTests", "both have the ValidationTest dcgm-diag-test"}),
+		Entry("a field that a ValidationTest does not have", withTests(fmt.Sprintf(jobTestFile, "retriez: 1", "")),
+			[]string{"failed to decode the ValidationTest file", "strict decoding error: unknown field", "spec.retriez"}),
+		Entry("a field that the Job of a ValidationTest does not have",
+			withTests(fmt.Sprintf(jobTestFile, "", "containerz: []")),
+			[]string{"failed to validate the ValidationTest dcgm-diag-test", "strict decoding error: unknown field",
+				"spec.template.spec.containerz"}),
+		Entry("a ValidationTest with a timeout under 1s", withTests(fmt.Sprintf(jobTestFile, "timeout: 500ms", "")),
+			[]string{"failed to validate the ValidationTest dcgm-diag-test", "spec.timeout", "must be at least 1s"}),
+		Entry("a label of the template of a ValidationTest that the API server refuses", withTests(badLabelTestFile),
+			[]string{"failed to validate the ValidationTest nccl-all-reduce", "test.yaml", "spec.template.metadata.labels",
+				"nccl all reduce"}),
+		Entry("a revalidation rule that names a ValidationTest of no file", withAbsentTest,
+			[]string{"failed to check the tests of the PipelinePolicies", "start-absent-test/revalidate",
+				"the ValidationTest dcgm-diag-test, which no test file has"}),
+		Entry("a gang discovery whose minCountExpr does not compile", withBrokenGang,
+			[]string{"failed to create controller preflight", "start-broken-gang/gangs",
+				`failed to compile minCountExpr "podGroup.spec.minMember +"`}),
 	)
 })

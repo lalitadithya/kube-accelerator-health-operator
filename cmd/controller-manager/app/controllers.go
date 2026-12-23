@@ -23,6 +23,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/gang"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/newnode"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/validation"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecyclepolicy"
 	logcollectorcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/logcollector/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	quarantinecontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/controller"
@@ -46,8 +47,14 @@ type ControllerContext struct {
 	// Policies are the PipelinePolicies that the manager read once, when the process started.
 	Policies *pipelinepolicy.Policies
 
+	// LifecyclePolicies are the LifecyclePolicies that the manager read once, when the process started.
+	LifecyclePolicies *lifecyclepolicy.Policies
+
 	// DeviceKinds are the device kinds of the node-agent, which the manager read when the process started.
 	DeviceKinds v1alpha1.DeviceKinds
+
+	// Tests are the ValidationTests by name, which the manager read from their files when the process started.
+	Tests map[string]*v1alpha1.ValidationTest
 }
 
 // Controller is a controller of the controller-manager: the setup of its reconcilers.
@@ -69,6 +76,7 @@ func NewControllerDescriptors() map[string]ControllerConstructor {
 		options.LogCollector: newLogCollectorController,
 		options.Remediation:  newRemediationController,
 		options.Lifecycle:    newLifecycleController,
+		options.Preflight:    newPreflightController,
 		options.Incident:     newIncidentController,
 	}
 }
@@ -112,8 +120,8 @@ func newDrainerController(ctx context.Context, cc ControllerContext) (*Controlle
 
 			drain := evaluator.NewNodeDrainEvaluator(policies, mgr.GetClient(), cc.Clientset, kinds)
 
-			if err := drainercontroller.NewReconciler(mgr.GetClient(), cc.Clientset, kinds, drain,
-				policies).SetupWithManager(mgr); err != nil {
+			if err := drainercontroller.NewReconciler(mgr.GetClient(), cc.Clientset, kinds, drain, policies,
+				cc.Options.Drainer.Namespace).SetupWithManager(mgr); err != nil {
 				return fmt.Errorf("failed to register the reconciler: %w", err)
 			}
 
@@ -161,7 +169,7 @@ func newRemediationController(_ context.Context, cc ControllerContext) (*Control
 	}, nil
 }
 
-// newLifecycleController returns the lifecycle stage: its three reconcilers, and the cache of the test resources.
+// newLifecycleController returns the lifecycle stage: its two reconcilers, and the cache of the test resources.
 func newLifecycleController(_ context.Context, cc ControllerContext) (*Controller, error) {
 	return &Controller{
 		Setup: func(ctx context.Context, mgr ctrl.Manager) error {
@@ -181,9 +189,9 @@ func newLifecycleController(_ context.Context, cc ControllerContext) (*Controlle
 				return fmt.Errorf("failed to add the cache of the test resources: %w", err)
 			}
 
-			tests, err := validation.LoadTests(ctx, mgr.GetAPIReader(), mgr.GetRESTMapper())
+			tests, err := validation.NewTests(ctx, cc.Tests, mgr.GetRESTMapper())
 			if err != nil {
-				return fmt.Errorf("failed to load the validation tests: %w", err)
+				return fmt.Errorf("failed to prepare the ValidationTests: %w", err)
 			}
 
 			if err := validation.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), testCache, tests,
@@ -195,8 +203,23 @@ func newLifecycleController(_ context.Context, cc ControllerContext) (*Controlle
 				return fmt.Errorf("failed to register the %s reconciler: %w", newnode.Name, err)
 			}
 
-			if err := gang.NewReconciler(mgr.GetClient()).SetupWithManager(mgr); err != nil {
-				return fmt.Errorf("failed to register the %s reconciler: %w", gang.Name, err)
+			return nil
+		},
+	}, nil
+}
+
+// newPreflightController returns the controller of the gang ConfigMaps, with the gang discoveries of the manager.
+func newPreflightController(_ context.Context, cc ControllerContext) (*Controller, error) {
+	discoverers, err := gang.NewDiscoverers(cc.LifecyclePolicies)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the gang discoveries of the Preflight rules: %w", err)
+	}
+
+	return &Controller{
+		Setup: func(_ context.Context, mgr ctrl.Manager) error {
+			if err := gang.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), mgr.GetRESTMapper(),
+				discoverers).SetupWithManager(mgr); err != nil {
+				return fmt.Errorf("failed to register the reconciler: %w", err)
 			}
 
 			return nil
@@ -204,7 +227,7 @@ func newLifecycleController(_ context.Context, cc ControllerContext) (*Controlle
 	}, nil
 }
 
-// newIncidentController returns the incident controller: the TTL rules, the resolve, the copies, the Node conditions.
+// newIncidentController returns the incident controller: the TTL rules, the resolve, the copies, the Node writes.
 func newIncidentController(ctx context.Context, cc ControllerContext) (*Controller, error) {
 	agent, err := agentOf(ctx, cc.Clientset)
 	if err != nil {

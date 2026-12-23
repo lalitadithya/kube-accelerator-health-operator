@@ -104,8 +104,8 @@ func compilePodDrainPolicy(policy v1alpha1.PodPolicy) (compiledPodDrainPolicy, e
 func compileMode(policy v1alpha1.PodPolicy) (podMode, error) {
 	switch policy.Mode {
 	case v1alpha1.DrainModeEvict, v1alpha1.DrainModeWaitForCompletion, v1alpha1.DrainModeDeleteAfterTimeout,
-		v1alpha1.DrainModeSkip:
-	case v1alpha1.DrainModeEvictionRequest, v1alpha1.DrainModeExternal:
+		v1alpha1.DrainModeExternal, v1alpha1.DrainModeSkip:
+	case v1alpha1.DrainModeEvictionRequest:
 		return podMode{}, fmt.Errorf("mode %q is not supported yet", policy.Mode)
 	}
 

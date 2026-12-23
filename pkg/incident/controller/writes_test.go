@@ -35,8 +35,8 @@ var _ = Describe("The writes of the conditions", func() {
 
 		_, err := stage.Record(ctx, env.Client, incident, "quarantine",
 			&v1alpha1.IncidentStatus{Quarantine: &v1alpha1.QuarantineStatus{ObservedGeneration: 1}},
-			v1alpha1.StageCondition(incident, v1alpha1.ConditionQuarantined, metav1.ConditionTrue,
-				v1alpha1.ReasonSucceeded, "set by the spec"))
+			v1alpha1.StageCondition(incident, v1alpha1.ConditionQuarantined, metav1.ConditionFalse,
+				v1alpha1.ReasonInProgress, "Waiting for a circuit breaker"))
 		Expect(err).NotTo(HaveOccurred())
 		clk.SetTime(start.Add(time.Hour))
 		pass(ctx, r, name)
@@ -67,7 +67,7 @@ var _ = Describe("The writes of the conditions", func() {
 
 			applied(ctx, r, name)
 			Expect(counted.nodes.Load()).To(BeZero())
-			Expect(ownsConditions(getNode(ctx, name))).To(BeFalse())
+			Expect(owns(getNode(ctx, name), conditionsManager, statusSubresource)).To(BeFalse())
 
 			deleteIncident(ctx, name)
 			pass(ctx, r, name)
@@ -76,6 +76,24 @@ var _ = Describe("The writes of the conditions", func() {
 			Expect(counted.nodes.Load()).To(BeZero())
 			Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Reason", ReasonFailureOpen))
 		})
+
+	It("write nothing to a new Node with the name of the Node of the Incident, and leave the Incident to the garbage "+
+		"collector", func(ctx SpecContext) {
+		name := uniqueName("replaced")
+		earlier := createNode(ctx, name)
+		createIncident(ctx, name, earlier.UID, nodeFailure(name))
+		recordStage(ctx, name, v1alpha1.ConditionQuarantined, v1alpha1.ReasonSucceeded, 1)
+		deleteNode(ctx, name)
+		createNode(ctx, name)
+		var counted writes
+
+		settle(ctx, newReconciler(countWrites(cached, &counted), newClock()), name)
+
+		Expect(gone(ctx, name)).To(BeFalse())
+		Expect(counted.nodes.Load() + counted.states.Load() + counted.finalizers.Load()).To(BeZero())
+		Expect(typesOf(ctx, name)).To(ConsistOf(corev1.NodeReady))
+		Expect(getNode(ctx, name).Labels).NotTo(HaveKey(v1alpha1.NodeStateLabel))
+	})
 
 	It("apply a condition again when someone else changes its status", func(ctx SpecContext) {
 		name := uniqueName("repair")

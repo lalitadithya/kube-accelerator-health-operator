@@ -17,8 +17,8 @@
 //  5. The write checks refuse a deleted Incident, another ladder for a stored impact, a RESOLVED for an open impact
 //     with tests, and more than 8 impacts.
 //
-//  6. With no change, the call writes nothing. Else the service creates the Incident when necessary, and applies
-//     each changed manager once.
+//  6. With no change, the call writes nothing. Else the service creates the Incident, which its Node owns, when
+//     necessary, and applies each changed manager once.
 //
 // The ladder of an impact, open or resolved, cannot change: another ladder replies InvalidArgument. Each other error
 // replies Unavailable, also a lost race: the caller sends the call again. A rule that fails to evaluate at the start

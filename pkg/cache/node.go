@@ -40,7 +40,7 @@ func nodeTransform(keys nodecache.Keys) toolscache.TransformFunc {
 			kept.ManagedFields = nil
 		}
 
-		// needed by the Node rules of quarantine, drainer and remediation, and by quarantine for the label of its rule
+		// needed by the Node rules of quarantine, drainer and remediation, and by quarantine and incident for their labels
 		kept.Labels = keptEntries(node.Labels, keys.PruneLabels(), keys.RetainLabels(node.Labels), keys.HasNodeRule())
 		kept.Annotations = keptEntries(node.Annotations, keys.PruneAnnotations(), keys.RetainAnnotations(node.Annotations),
 			keys.HasNodeRule())

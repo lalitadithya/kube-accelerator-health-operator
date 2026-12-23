@@ -26,12 +26,14 @@ const (
 	Remediation = "remediation"
 	// Lifecycle is the name of the lifecycle controller.
 	Lifecycle = "lifecycle"
+	// Preflight is the name of the preflight controller.
+	Preflight = "preflight"
 	// Incident is the name of the incident controller.
 	Incident = "incident"
 )
 
 // ControllerNames are the names of the controllers, in the order of the pipeline.
-var ControllerNames = []string{Quarantine, Drainer, LogCollector, Remediation, Lifecycle, Incident}
+var ControllerNames = []string{Quarantine, Drainer, LogCollector, Remediation, Lifecycle, Preflight, Incident}
 
 // LeaseName is the default name of the lease of the leader election.
 const LeaseName = "controller-manager"
@@ -60,6 +62,8 @@ type Options struct {
 	ServiceAccountNamespace string
 	// IncidentsFromAPIServer reads and writes the Incidents in the group of the apiserver, in place of the CRD.
 	IncidentsFromAPIServer bool
+	// ValidationTestDirs are the folders of the files of the ValidationTests, with one ValidationTest in each file.
+	ValidationTestDirs []string
 
 	// MetricsBindAddress is the address of the metrics endpoint. 0 disables it.
 	MetricsBindAddress string
@@ -85,6 +89,8 @@ type Options struct {
 	Remediation *RemediationControllerOptions
 	// Lifecycle holds the options of the lifecycle controller.
 	Lifecycle *LifecycleControllerOptions
+	// Preflight holds the options of the preflight controller.
+	Preflight *PreflightControllerOptions
 	// Incident holds the options of the incident controller.
 	Incident *IncidentControllerOptions
 }
@@ -117,6 +123,7 @@ func NewOptions() *Options {
 		LogCollector: newLogCollectorControllerOptions(),
 		Remediation:  newRemediationControllerOptions(),
 		Lifecycle:    newLifecycleControllerOptions(),
+		Preflight:    newPreflightControllerOptions(),
 		Incident:     newIncidentControllerOptions(),
 	}
 }
@@ -141,6 +148,8 @@ func (o *Options) Flags() (fss cliflag.NamedFlagSets) {
 		"Set the namespace of the controller ServiceAccounts; in a pod, the default is the namespace of the pod.")
 	fs.BoolVar(&o.IncidentsFromAPIServer, "incidents-from-apiserver", o.IncidentsFromAPIServer,
 		"Read and write the Incidents in the API group of the apiserver, not as custom resources.")
+	fs.StringSliceVar(&o.ValidationTestDirs, "validation-test-dirs", o.ValidationTestDirs,
+		"Set the folders of the ValidationTests, with the YAML of one ValidationTest in each file.")
 
 	fs = fss.FlagSet("serving")
 	fs.StringVar(&o.MetricsBindAddress, "metrics-bind-address", o.MetricsBindAddress,
@@ -160,6 +169,7 @@ func (o *Options) Flags() (fss cliflag.NamedFlagSets) {
 	o.LogCollector.AddFlags(fss.FlagSet("logcollector controller"))
 	o.Remediation.AddFlags(fss.FlagSet("remediation controller"))
 	o.Lifecycle.AddFlags(fss.FlagSet("lifecycle controller"))
+	o.Preflight.AddFlags(fss.FlagSet("preflight controller"))
 	o.Incident.AddFlags(fss.FlagSet("incident controller"))
 
 	return fss

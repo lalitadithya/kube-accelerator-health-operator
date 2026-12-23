@@ -227,6 +227,8 @@ func expectWritten(ctx context.Context, c client.Client, node *corev1.Node, fail
 
 	incident := getIncident(ctx, c, node.Name)
 	Expect(incident.Spec.NodeMeta).To(Equal(&v1alpha1.NodeMeta{Name: node.Name, UID: node.UID}))
+	Expect(incident.OwnerReferences).To(ConsistOf(metav1.OwnerReference{APIVersion: "v1", Kind: "Node",
+		Name: node.Name, UID: node.UID}), "the Node owns its Incident, so the garbage collector deletes it with the Node")
 
 	selector := &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node.Name}
 	Expect(incident.Spec.Incidents).To(ConsistOf(

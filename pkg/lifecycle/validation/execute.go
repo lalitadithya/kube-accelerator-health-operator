@@ -96,7 +96,7 @@ func (r *Reconciler) getNextTestGroupTimeout(
 	return nextTestGroupTimeout
 }
 
-// testGroupTimeoutRemaining returns the time until the attempt of g times out (at least 1s), or 0 for no timeout.
+// testGroupTimeoutRemaining returns the time until the attempt of g times out (at least 1s), or 0 for no known run.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.testGroupTimeoutRemaining
 func (r *Reconciler) testGroupTimeoutRemaining(g v1alpha1.TestGroupStatus) time.Duration {
 	if g.Phase != v1alpha1.ValidationPhaseRunning {
@@ -104,15 +104,13 @@ func (r *Reconciler) testGroupTimeoutRemaining(g v1alpha1.TestGroupStatus) time.
 	}
 
 	testCfg, _ := r.testOf(&g)
-	if testCfg == nil || testCfg.timeout() <= 0 {
+	if testCfg == nil {
 		return 0
 	}
 
-	timeout := testCfg.timeout()
-
 	attempt := g.Attempts[len(g.Attempts)-1]
 
-	remaining := time.Until(attempt.StartTime.Add(timeout))
+	remaining := time.Until(attempt.StartTime.Add(testCfg.spec.Timeout.Duration))
 	if remaining <= 0 {
 		remaining = time.Second
 	}

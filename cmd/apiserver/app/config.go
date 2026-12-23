@@ -11,6 +11,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	"k8s.io/apiserver/pkg/registry/generic"
 	genericapiserver "k8s.io/apiserver/pkg/server"
 	"k8s.io/client-go/kubernetes"
@@ -30,8 +31,11 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb"
 	incidentservice "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/service"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/preflight"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecyclepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/validationtests"
 )
 
 // openAPITitle is the title of the OpenAPI documents of the apiserver.
@@ -60,6 +64,9 @@ type Config struct {
 	// Policies are the PipelinePolicies at the start, for the skips of the incident service.
 	Policies *pipelinepolicy.Policies
 
+	// Preflight is the preflight webhook, with the Preflight rules and the ValidationTests at the start.
+	Preflight *preflight.Webhook
+
 	// Tracer starts the traces of the Report calls and of the writes of the Incidents.
 	Tracer componenttracing.TracerProvider
 }
@@ -84,6 +91,9 @@ type completedConfig struct {
 	// Policies are the PipelinePolicies at the start, for the skips of the incident service.
 	Policies *pipelinepolicy.Policies
 
+	// Preflight is the preflight webhook, with the Preflight rules and the ValidationTests at the start.
+	Preflight *preflight.Webhook
+
 	// Tracer starts the traces of the Report calls and of the writes of the Incidents.
 	Tracer componenttracing.TracerProvider
 }
@@ -103,6 +113,7 @@ func (c *Config) Complete() CompletedConfig {
 		Client:       c.Client,
 		TokenReviews: c.TokenReviews,
 		Policies:     c.Policies,
+		Preflight:    c.Preflight,
 		Tracer:       c.Tracer,
 	}}
 }
@@ -127,7 +138,8 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (_ *Config, e
 
 	c := &Config{Options: opts, APIServer: apiServer, GRPC: &grpcserver.Config{}}
 
-	if err = c.newClient(); err != nil {
+	base, err := c.newClient()
+	if err != nil {
 		return nil, fmt.Errorf("failed to create the clients: %w", err)
 	}
 
@@ -135,6 +147,11 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (_ *Config, e
 
 	if c.Policies, err = pipelinepolicy.Load(ctx, c.Client); err != nil {
 		return nil, fmt.Errorf("failed to load the PipelinePolicies: %w", err)
+	}
+
+	if c.Preflight, err = newPreflightWebhook(ctx, opts, c.Client, preflight.Options{
+		Address: opts.IncidentServiceAddress, Audience: opts.TokenAudience, Config: base}); err != nil {
+		return nil, fmt.Errorf("failed to create the preflight webhook: %w", err)
 	}
 
 	secure := opts.RecommendedOptions.SecureServing
@@ -157,33 +174,63 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (_ *Config, e
 	return c, nil
 }
 
+// newPreflightWebhook reads the LifecyclePolicies, the ValidationTests and the entry template, and returns the webhook.
+func newPreflightWebhook(ctx context.Context, opts options.CompletedOptions, reader client.Reader,
+	webhookOptions preflight.Options) (*preflight.Webhook, error) {
+	policies, err := lifecyclepolicy.Load(ctx, reader)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load the LifecyclePolicies: %w", err)
+	}
+
+	tests, err := validationtests.Load(ctx, opts.ValidationTestDirs)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load the ValidationTests: %w", err)
+	}
+
+	var template *admissionregistrationv1.MutatingWebhookConfiguration
+
+	if opts.PreflightWebhookTemplate != "" {
+		if template, err = preflight.ReadTemplate(opts.PreflightWebhookTemplate); err != nil {
+			return nil, fmt.Errorf("failed to read --preflight-webhook-template: %w", err)
+		}
+	}
+
+	webhook, err := preflight.NewWebhook(ctx, policies, tests, template, webhookOptions)
+	if err != nil {
+		return nil, fmt.Errorf("failed to check the Preflight rules: %w", err)
+	}
+
+	return webhook, nil
+}
+
 // tokenReviewTimeout is the longest time of one TokenReview call, because client-go sets no timeout.
 // NVSentinel: platform-connectors/pkg/auth/validator.go: tokenReviewTimeout
 const tokenReviewTimeout = 10 * time.Second
 
-// newClient creates the clients of the kube-apiserver, with the scheme of the custom resources of the CRD mode.
-func (c *Config) newClient() error {
-	restConfig, err := restConfig(c.Options.Kubeconfig)
+// newClient creates the clients of the kube-apiserver, and returns the configuration that they copy.
+func (c *Config) newClient() (*rest.Config, error) {
+	base, err := restConfig(c.Options.Kubeconfig)
 	if err != nil {
-		return fmt.Errorf("failed to load the client configuration: %w", err)
+		return nil, fmt.Errorf("failed to load the client configuration: %w", err)
 	}
 
-	restConfig.Wrap(componenttracing.WrapperFor(c.APIServer.GenericConfig.TracerProvider))
+	base.Wrap(componenttracing.WrapperFor(c.APIServer.GenericConfig.TracerProvider))
 
-	if c.TokenReviews, err = newTokenReviewClient(restConfig, c.Options); err != nil {
-		return fmt.Errorf("failed to create the client of the TokenReviews: %w", err)
+	if c.TokenReviews, err = newTokenReviewClient(base, c.Options); err != nil {
+		return nil, fmt.Errorf("failed to create the client of the TokenReviews: %w", err)
 	}
 
-	restConfig.QPS = c.Options.KubeAPIQPS
-	restConfig.Burst = c.Options.KubeAPIBurst
-	restConfig.RateLimiter = flowcontrol.NewTokenBucketRateLimiter(c.Options.KubeAPIQPS, c.Options.KubeAPIBurst)
+	limited := rest.CopyConfig(base)
+	limited.QPS = c.Options.KubeAPIQPS
+	limited.Burst = c.Options.KubeAPIBurst
+	limited.RateLimiter = flowcontrol.NewTokenBucketRateLimiter(c.Options.KubeAPIQPS, c.Options.KubeAPIBurst)
 
-	c.Client, err = client.New(restConfig, client.Options{Scheme: kubeclient.NewScheme(false)})
+	c.Client, err = client.New(limited, client.Options{Scheme: kubeclient.NewScheme(false)})
 	if err != nil {
-		return fmt.Errorf("failed to create the client of the kube-apiserver: %w", err)
+		return nil, fmt.Errorf("failed to create the client of the kube-apiserver: %w", err)
 	}
 
-	return nil
+	return base, nil
 }
 
 // newTokenReviewClient returns the client of the TokenReviews of the callers, with its own rate limit and a timeout.

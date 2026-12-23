@@ -25,6 +25,14 @@ import (
 // DefaultKubernetesVersion is the version of the envtest API server that Start uses when KUBEBUILDER_ASSETS is empty.
 const DefaultKubernetesVersion = "1.37.0"
 
+// The native PodGroups of Kubernetes, which the API server of envtest serves.
+const (
+	// nativePodGroupGate is the feature gate of the PodGroups and of the field schedulingGroup of a pod.
+	nativePodGroupGate = "GenericWorkload"
+	// nativePodGroupVersion is the API version of the PodGroups.
+	nativePodGroupVersion = "scheduling.k8s.io/v1beta1"
+)
+
 // Environment is a running API server, with the clients of the tests.
 type Environment struct {
 	// Config is the configuration of a client of the API server.
@@ -63,6 +71,10 @@ func Start() (*Environment, error) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		env.BinaryAssetsDirectory = defaultAssetsDirectory()
 	}
+
+	env.ControlPlane.GetAPIServer().Configure().
+		Append("feature-gates", nativePodGroupGate+"=true").
+		Append("runtime-config", nativePodGroupVersion+"=true")
 
 	cfg, err := env.Start()
 	if err != nil {

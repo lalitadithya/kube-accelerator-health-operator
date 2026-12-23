@@ -3,18 +3,16 @@ package validation
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
-	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/klog/v2"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/celrule"
@@ -61,52 +59,31 @@ type test struct {
 	unsupported string
 }
 
-// timeout returns the longest time of one attempt, or 0 when the test has no limit.
-func (t *test) timeout() time.Duration {
-	if t.spec.Timeout == nil {
-		return 0
-	}
-
-	return t.spec.Timeout.Duration
-}
-
-// Tests holds the ValidationTests that the controller read when it started.
+// Tests holds the ValidationTests that the controller-manager read when it started, as the controller runs them.
 // NVSentinel: lifecycle-manager/pkg/config/config.go: Config
 type Tests struct {
 	// tests are the tests by name.
 	tests map[string]*test
 }
 
-// LoadTests reads the ValidationTests with reader, and fails for a template or a passIf expression that is not correct.
-// NVSentinel: lifecycle-manager/pkg/config/config.go: LoadConfig
-func LoadTests(ctx context.Context, reader client.Reader, mapper meta.RESTMapper) (*Tests, error) {
-	logger := klog.FromContext(ctx)
-
-	list := &v1alpha1.ValidationTestList{}
-	if err := reader.List(ctx, list); err != nil {
-		return nil, fmt.Errorf("failed to list the ValidationTests: %w", err)
-	}
-
+// NewTests prepares the tests of validationTests, and fails for a template or a passIf expression that is not correct.
+// NVSentinel: lifecycle-manager/pkg/config/config.go: loadTemplates
+func NewTests(ctx context.Context, validationTests map[string]*v1alpha1.ValidationTest,
+	mapper meta.RESTMapper) (*Tests, error) {
 	tests := &Tests{tests: map[string]*test{}}
 
-	for i := range list.Items {
-		t, err := newTest(&list.Items[i], mapper)
+	for _, name := range slices.Sorted(maps.Keys(validationTests)) {
+		t, err := newTest(validationTests[name], mapper)
 		if err != nil {
-			return nil, fmt.Errorf("failed to initialize ValidationTest %s: %w", list.Items[i].Name, err)
+			return nil, fmt.Errorf("failed to initialize ValidationTest %s: %w", name, err)
 		}
 
 		if t.unsupported != "" {
-			logger.Info("The lifecycle controller cannot run a ValidationTest; a request that names it fails it",
-				"test", t.name, "reason", t.unsupported)
+			klog.FromContext(ctx).Info("The lifecycle controller cannot run a ValidationTest; a request that names "+
+				"it fails it", "test", t.name, "reason", t.unsupported)
 		}
 
-		tests.tests[t.name] = t
-	}
-
-	if len(tests.tests) == 0 {
-		logger.Info("No ValidationTest: the lifecycle controller fails every test of a ValidationRequest")
-	} else {
-		logger.Info("Read the ValidationTests", "tests", len(tests.tests))
+		tests.tests[name] = t
 	}
 
 	return tests, nil
@@ -139,7 +116,7 @@ func newTest(validationTest *v1alpha1.ValidationTest, mapper meta.RESTMapper) (*
 	return t, nil
 }
 
-// readTemplate reads the template of the test, and finds its kind: a Job, a Pod, or a test runner resource.
+// readTemplate reads the template of the test, which the controller-manager decoded strictly, and finds its kind.
 func (t *test) readTemplate(mapper meta.RESTMapper) error {
 	t.template = &unstructured.Unstructured{}
 	if err := t.template.UnmarshalJSON(t.spec.Template.Raw); err != nil {
@@ -151,16 +128,8 @@ func (t *test) readTemplate(mapper meta.RESTMapper) error {
 	switch t.gvk {
 	case jobGVK:
 		t.kind = kindJob
-
-		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(t.template.Object, &batchv1.Job{}); err != nil {
-			return fmt.Errorf("failed to decode the Job: %w", err)
-		}
 	case podGVK:
 		t.kind = kindPod
-
-		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(t.template.Object, &corev1.Pod{}); err != nil {
-			return fmt.Errorf("failed to decode the Pod: %w", err)
-		}
 	default:
 		t.kind = kindRunner
 
@@ -172,7 +141,7 @@ func (t *test) readTemplate(mapper meta.RESTMapper) error {
 	return nil
 }
 
-// readRunner checks the kind and the nodesPath of a runner test: a kind not served in a namespace is unsupported.
+// readRunner checks the kind of a runner test, unsupported when not served in a namespace, and splits nodesPath.
 func (t *test) readRunner(mapper meta.RESTMapper) error {
 	mapping, err := mapper.RESTMapping(t.gvk.GroupKind(), t.gvk.Version)
 	if meta.IsNoMatchError(err) {
@@ -194,10 +163,6 @@ func (t *test) readRunner(mapper meta.RESTMapper) error {
 
 	t.nodesPath = strings.Split(t.spec.NodesPath, ".")
 
-	if err := unstructured.SetNestedStringSlice(t.template.DeepCopy().Object, nil, t.nodesPath...); err != nil {
-		return fmt.Errorf("failed to set the nodesPath %s: %w", t.spec.NodesPath, err)
-	}
-
 	return nil
 }
 
@@ -205,7 +170,7 @@ func (t *test) readRunner(mapper meta.RESTMapper) error {
 func (t *Tests) get(name string) (*test, string) {
 	found, ok := t.tests[name]
 	if !ok {
-		return nil, fmt.Sprintf("no ValidationTest %s existed when the lifecycle controller started", name)
+		return nil, fmt.Sprintf("no ValidationTest %s was in the test files when the controller-manager started", name)
 	}
 
 	return found, found.unsupported

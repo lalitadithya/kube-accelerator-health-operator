@@ -101,7 +101,8 @@ var _ = Describe("ValidationRequest controller", func() {
 				HaveField("Attempts", BeEmpty()))))
 			Expect(vr.Status.Results).To(ConsistOf(
 				v1alpha1.ValidationResult{Target: nodeName, Test: missing, Outcome: v1alpha1.ValidationOutcomeUnknown,
-					Message: "no ValidationTest " + missing + " existed when the lifecycle controller started"},
+					Message: "no ValidationTest " + missing + " was in the test files when the controller-manager " +
+						"started"},
 				v1alpha1.ValidationResult{Target: nodeName, Test: "plugin-test",
 					Outcome: v1alpha1.ValidationOutcomeUnknown, Message: "the test needs the plugin " +
 						"example.com/knowledge, and the lifecycle controller calls no plugin yet"},
@@ -766,7 +767,7 @@ var _ = Describe("ValidationRequest controller", func() {
 		DescribeTable("runs an example test on its node, with no retry, the deadline of the test, the priority class "+
 			"of the request, and NoExecute tolerations",
 			func(ctx SpecContext, testName string) {
-				h := newHarness(ctx, exampleTest(testName))
+				h := newHarness(ctx, exampleTest(ctx, testName))
 				vrName, nodeName := h.name("vr"), h.name("node")
 				h.createNodes(ctx, nodeName)
 				priorityClass := createPriorityClass(ctx, h.name("validation"))
@@ -777,7 +778,7 @@ var _ = Describe("ValidationRequest controller", func() {
 				Expect(exists).To(BeTrue(), "the API server accepts the resource of the run")
 
 				t := h.testOf(testName)
-				deadline := ptr.To(int64(t.timeout().Seconds()))
+				deadline := ptr.To(int64(t.spec.Timeout.Seconds()))
 
 				var podSpec corev1.PodSpec
 

@@ -24,13 +24,18 @@ const (
 	incidentController = `controller="incident-controller"`
 )
 
-// expectDeletedByTTL creates the Incident of a node that does not exist, and waits until a TTL rule deletes it.
+// expectDeletedByTTL creates the Incident of a released node with no failure, and waits until a TTL rule deletes it.
 func expectDeletedByTTL(ctx context.Context, node string) {
 	GinkgoHelper()
 
 	incident := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node},
 		Spec: v1alpha1.IncidentSpec{NodeMeta: &v1alpha1.NodeMeta{Name: node, UID: types.UID("uid-of-" + node)}}}
 	Expect(env.Client.Create(ctx, incident)).To(Succeed())
+
+	incident.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionQuarantined,
+		Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonUnquarantined, Message: "Unquarantined",
+		ObservedGeneration: incident.Generation, LastTransitionTime: metav1.Now()}}
+	Expect(env.Client.Status().Update(ctx, incident)).To(Succeed())
 
 	Eventually(ctx, func() error {
 		return env.Client.Get(ctx, client.ObjectKeyFromObject(incident), incident)
@@ -52,8 +57,8 @@ var _ = Describe("The leader election of the controller-manager", func() {
 
 			follower := startReplica(flags...)
 
-			By("the leader deletes the Incident of a Node that does not exist, and the other replica runs no controller")
-			expectDeletedByTTL(ctx, "gone-node-1")
+			By("the leader deletes the Incident of a released node, and the other replica runs no controller")
+			expectDeletedByTTL(ctx, "released-node-1")
 			Expect(leader.metric(reconcileMetric, incidentController)).To(BeNumerically(">", 0))
 			Expect(follower.metric(reconcileMetric, incidentController)).To(Equal(-1.0))
 			Expect(follower.metric(leaderMetric, leaseLabel)).NotTo(Equal(1.0))
@@ -63,7 +68,7 @@ var _ = Describe("The leader election of the controller-manager", func() {
 			Eventually(follower.metric).WithArguments(leaderMetric, leaseLabel).WithTimeout(10 * time.Second).
 				Should(Equal(1.0))
 
-			expectDeletedByTTL(ctx, "gone-node-2")
+			expectDeletedByTTL(ctx, "released-node-2")
 			Expect(follower.metric(reconcileMetric, incidentController)).To(BeNumerically(">", 0))
 		})
 })

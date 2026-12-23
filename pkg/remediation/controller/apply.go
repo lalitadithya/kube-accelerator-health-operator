@@ -172,85 +172,92 @@ func isActive(ctx context.Context, array []steps.Step) (int, error) {
 func runSteps(ctx context.Context, incident *v1alpha1.Incident, ladders []ladder,
 	startAt int) (metav1.Condition, []v1alpha1.StageRequest, time.Duration, error) {
 	var (
-		failures []string
-		entities []v1alpha1.EntitySelector
+		failures            []string
+		validated, untested []v1alpha1.EntitySelector
 	)
 
 	for _, current := range ladders {
-		result, err := walk(ctx, current.steps[startAt:])
+		result, tested, err := walk(ctx, current.steps[startAt:])
 		if err != nil {
 			return metav1.Condition{}, nil, 0, fmt.Errorf("failed to remediate %s %s: %w", current.entity.Kind,
 				current.entity.Match, err)
 		}
 
-		switch result.State {
-		case steps.Running:
+		switch {
+		case result.State == steps.Running:
 			return remediatedCondition(incident, reasonRunning, result.Message), result.Requests,
 				result.RequeueAfter, nil
-		case steps.Failed:
+		case result.State == steps.Failed:
 			failures = append(failures, result.Message)
-		case steps.Succeeded:
+		case tested:
+			validated = append(validated, current.entity)
+		default:
+			untested = append(untested, current.entity)
 		}
-
-		entities = append(entities, current.entity)
 	}
 
 	switch {
 	case len(failures) > 0:
 		return remediatedCondition(incident, reasonFailed, strings.Join(failures, "; ")), nil, 0, nil
-	case !tested(ladders):
+	case len(validated) == 0:
 		return remediatedCondition(incident, reasonSucceeded, "Remediated with no test: "+
-			stage.DeviceNames(entities)), nil, 0, nil
-	default:
+			stage.DeviceNames(untested)), nil, 0, nil
+	case len(untested) == 0:
 		return remediatedCondition(incident, reasonSucceeded, "Remediated and validated: "+
-			stage.DeviceNames(entities)), nil, 0, nil
+			stage.DeviceNames(validated)), nil, 0, nil
 	}
+
+	return remediatedCondition(incident, reasonSucceeded, "Remediated and validated: "+stage.DeviceNames(validated)+
+		"; remediated with no test: "+stage.DeviceNames(untested)), nil, 0, nil
 }
 
-// walk runs a ladder from its first step: a success goes on, a failure to the next rung, a passed Validate ends it.
-func walk(ctx context.Context, array []steps.Step) (steps.Result, error) {
-	var last steps.Result
+// walk runs a ladder from its first step, and reports whether the ladder ends at a passed Validate with tests.
+func walk(ctx context.Context, array []steps.Step) (steps.Result, bool, error) {
+	var last, failedValidation steps.Result
 
 	for _, step := range array {
-		if last.State == steps.Failed && !startsRung(step) {
+		if skips(last, step) {
 			continue
 		}
 
 		result, err := step.Execute(ctx)
 		if err != nil {
-			return steps.Result{}, fmt.Errorf("failed to run a step: %w", err)
+			return steps.Result{}, false, fmt.Errorf("failed to run a step: %w", err)
 		}
 
-		_, isValidate := step.(*steps.Validate)
-		if result.State == steps.Running || result.State == steps.Succeeded && isValidate {
-			return result, nil
+		validate, isValidate := step.(*steps.Validate)
+
+		switch {
+		case result.State == steps.Running:
+			return result, false, nil
+		case isValidate && result.State == steps.Succeeded:
+			return result, len(validate.Tests) > 0, nil
+		case isValidate && len(validate.Tests) > 0:
+			failedValidation = result
+		case holds(step, result, failedValidation):
+			return failedValidation, false, nil
 		}
 
 		last = result
 	}
 
-	return last, nil
+	return last, false, nil
 }
 
-// startsRung reports whether step is the first step of a rung: a Remediate, an Escalate, or a Fail.
-func startsRung(step steps.Step) bool {
+// skips reports whether the walk skips step after the result last: a failure skips each step up to the next rung.
+func skips(last steps.Result, step steps.Step) bool {
 	switch step.(type) {
 	case *steps.Remediate, *steps.Escalate, *steps.Fail:
-		return true
-	default:
 		return false
+	default:
+		return last.State == steps.Failed
 	}
 }
 
-// tested reports whether a ladder has a Validate with tests, for the message of a success.
-func tested(ladders []ladder) bool {
-	for _, current := range ladders {
-		for _, step := range current.steps {
-			if validate, ok := step.(*steps.Validate); ok && len(validate.Tests) > 0 {
-				return true
-			}
-		}
-	}
+// holds reports whether step is an Escalate with no open impact after a failed validation, and with no ImpactTests.
+func holds(step steps.Step, result, failedValidation steps.Result) bool {
+	escalate, ok := step.(*steps.Escalate)
 
-	return false
+	return ok && result.State == steps.Succeeded && failedValidation.State == steps.Failed &&
+		len(escalate.ImpactTests) == 0
 }

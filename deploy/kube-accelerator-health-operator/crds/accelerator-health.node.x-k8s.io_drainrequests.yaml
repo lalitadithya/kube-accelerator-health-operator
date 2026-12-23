@@ -71,8 +71,7 @@ spec:
                   type: object
                 type: array
               errorCode:
-                description: ErrorCode are the error codes of the failure, when its
-                  reporter gave them.
+                description: ErrorCode are the error codes of the failure.
                 items:
                   type: string
                 type: array
@@ -98,8 +97,7 @@ spec:
                   namespace: the pods with the mode External.'
                 type: object
               reason:
-                description: 'Reason describes the failure: the message of the failure
-                  in the Incident.'
+                description: Reason describes the failure.
                 type: string
               recommendedAction:
                 description: 'RecommendedAction is the remediation after the drain:

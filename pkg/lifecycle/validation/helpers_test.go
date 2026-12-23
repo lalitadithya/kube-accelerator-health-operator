@@ -3,9 +3,7 @@ package validation
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -28,16 +26,17 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/apimachinery/pkg/util/wait"
-	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/yaml"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/validationtests"
 )
 
 // maxPasses bounds the passes of a spec that runs a request to its end, as maxReconcileIterations does in NVSentinel.
@@ -214,7 +213,7 @@ type harness struct {
 	holdDeletions bool
 }
 
-// newHarness creates the ValidationTests tests and a test namespace, and loads the tests as the controller does.
+// newHarness creates a test namespace, and loads the ValidationTests tests as the controller-manager does.
 func newHarness(ctx context.Context, tests ...*v1alpha1.ValidationTest) *harness {
 	GinkgoHelper()
 
@@ -228,24 +227,38 @@ func newHarness(ctx context.Context, tests ...*v1alpha1.ValidationTest) *harness
 		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, ns))).To(Succeed())
 	})
 
-	for _, vt := range tests {
-		Expect(env.Client.Create(ctx, vt)).To(Succeed())
-		DeferCleanup(func(ctx context.Context) {
-			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, vt))).To(Succeed())
-		})
-	}
-
-	h.tests = loadTests(ctx)
+	h.tests = loadTests(ctx, tests...)
 	h.r = NewReconciler(cached, env.Client, testObjects, h.tests, h.namespace)
 
 	return h
 }
 
-// loadTests reads the ValidationTests as the lifecycle controller of the controller-manager does when it starts.
-func loadTests(ctx context.Context) *Tests {
+// loadTests writes each test to a file of a folder, and loads the folder as the controller-manager does at its start.
+func loadTests(ctx context.Context, tests ...*v1alpha1.ValidationTest) *Tests {
 	GinkgoHelper()
 
-	tests, err := LoadTests(ctx, env.Client, cached.RESTMapper())
+	dir := GinkgoT().TempDir()
+
+	for _, vt := range tests {
+		file := vt.DeepCopy()
+		file.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("ValidationTest"))
+
+		data, err := json.Marshal(file)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(os.WriteFile(filepath.Join(dir, vt.Name+".json"), data, 0o600)).To(Succeed())
+	}
+
+	return loadFolder(ctx, dir)
+}
+
+// loadFolder loads the ValidationTests of the files of dir, as the controller-manager does at its start.
+func loadFolder(ctx context.Context, dir string) *Tests {
+	GinkgoHelper()
+
+	loaded, err := validationtests.Load(ctx, []string{dir})
+	Expect(err).NotTo(HaveOccurred())
+
+	tests, err := NewTests(ctx, loaded, cached.RESTMapper())
 	Expect(err).NotTo(HaveOccurred())
 
 	return tests
@@ -282,35 +295,26 @@ func createPriorityClass(ctx context.Context, name string) string {
 	return name
 }
 
-// exampleTest reads the ValidationTest name of examples/validationtest.yaml.
-func exampleTest(name string) *v1alpha1.ValidationTest {
+// exampleTest returns the test name of the ConfigMap of examples/validationtest.yaml, loaded as at the start.
+func exampleTest(ctx context.Context, name string) *v1alpha1.ValidationTest {
 	GinkgoHelper()
 
-	f, err := os.Open(filepath.Join("..", "..", "..", "examples", "validationtest.yaml"))
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "examples", "validationtest.yaml"))
 	Expect(err).NotTo(HaveOccurred())
 
-	defer func() { Expect(f.Close()).To(Succeed()) }()
+	configMap := &corev1.ConfigMap{}
+	Expect(yaml.UnmarshalStrict(data, configMap)).To(Succeed())
 
-	decoder := utilyaml.NewYAMLOrJSONDecoder(f, 4096)
-
-	for {
-		vt := &v1alpha1.ValidationTest{}
-
-		err := decoder.Decode(vt)
-		if errors.Is(err, io.EOF) {
-			break
-		}
-
-		Expect(err).NotTo(HaveOccurred())
-
-		if vt.Name == name {
-			return vt
-		}
+	dir := GinkgoT().TempDir()
+	for key, content := range configMap.Data {
+		Expect(os.WriteFile(filepath.Join(dir, key), []byte(content), 0o600)).To(Succeed())
 	}
 
-	Fail("examples/validationtest.yaml has no ValidationTest " + name)
+	tests, err := validationtests.Load(ctx, []string{dir})
+	Expect(err).NotTo(HaveOccurred())
+	Expect(tests).To(HaveKey(name), "examples/validationtest.yaml has no ValidationTest %s", name)
 
-	return nil
+	return tests[name]
 }
 
 // toleratesTaint reports whether one of tolerations tolerates taint.

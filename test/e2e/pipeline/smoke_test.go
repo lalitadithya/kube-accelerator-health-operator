@@ -48,6 +48,7 @@ func expectDrainWaitsThenDeletePods(ctx context.Context, node, namespace string,
 
 	f.ConsistentlyPodsExist(ctx, namespace, pods)
 	Expect(conditionReason(ctx, node, v1alpha1.ConditionDrained)).To(Equal(v1alpha1.ReasonInProgress))
+	waitForState(ctx, node, v1alpha1.NodeStateDraining)
 
 	Expect(f.DeletePods(ctx, namespace, pods)).To(Succeed())
 	f.WaitForPodsDeleted(ctx, namespace, pods)
@@ -72,6 +73,23 @@ func expectReleased(ctx context.Context, node string, released *v1alpha1.Inciden
 	n, err := f.GetNode(ctx, node)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(n.Spec.Taints).NotTo(ContainElement(HaveField("Key", aggregatedNodeHealthTaint.Key)))
+	Expect(n.Labels).NotTo(HaveKey(v1alpha1.NodeStateLabel))
+}
+
+// expectPipelineOrder checks that each value of the state label in seen is later in the pipeline: a short one can go.
+func expectPipelineOrder(seen []string) {
+	GinkgoHelper()
+
+	order := []v1alpha1.NodeState{v1alpha1.NodeStateQuarantined, v1alpha1.NodeStateDraining,
+		v1alpha1.NodeStateDrainSucceeded, v1alpha1.NodeStateLogCollecting, v1alpha1.NodeStateLogCollectionSucceeded,
+		v1alpha1.NodeStateRemediating, v1alpha1.NodeStateRemediationSucceeded}
+	last := -1
+
+	for _, value := range seen {
+		at := slices.Index(order, v1alpha1.NodeState(value))
+		Expect(at).To(BeNumerically(">", last), "the state %q comes after the state before it in %v", value, seen)
+		last = at
+	}
 }
 
 // expectResolved checks that the incident service recorded the end of each failure of the Incident.
@@ -141,6 +159,7 @@ var _ = Describe("Two fatal failures of a GPU of a real node, the second after t
 
 			f.WaitForCondition(ctx, node, v1alpha1.ConditionRemediated, metav1.ConditionFalse,
 				v1alpha1.ReasonInProgress)
+			waitForState(ctx, node, v1alpha1.NodeStateRemediating)
 			Expect(f.CompleteRemediationRequest(ctx, name, true, "The node rebooted")).To(Succeed())
 
 			Eventually(ctx, func() *metav1.Condition {
@@ -200,13 +219,17 @@ var _ = Describe("Two fatal failures of a GPU of a real node, the second after t
 
 		// NVSentinel: tests/smoke_test.go: TestFatalHealthEvent: Observed NVSentinel expected state label changes
 		// NVSentinel: tests/gpu_reset_test.go: TestGPUReset: Observed NVSentinel expected state label changes
-		It("goes through each state of the pipeline in order", func(ctx SpecContext) {
-			Expect(states).NotTo(BeNil())
+		It("sets the state label of the node in the order of the pipeline, and removes it after the release",
+			func(ctx SpecContext) {
+				Eventually(ctx, func(g Gomega) {
+					seen := states.States()
+					g.Expect(seen).NotTo(BeEmpty())
+					g.Expect(seen[len(seen)-1]).To(BeEmpty(), "the release removes the label: %v", seen)
+				}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
 
-			Eventually(ctx, states.States).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Equal(
-				[]string{framework.StateQuarantined, framework.StateDraining, framework.StateDrainSucceeded,
-					framework.StateRemediating, framework.StateRemediationSucceeded, framework.StateReleased}))
-		})
+				seen := states.States()
+				expectPipelineOrder(seen[:len(seen)-1])
+			})
 
 		// NVSentinel: tests/smoke_test.go: TestFatalUnsupportedHealthEvent: Can send fatal health event
 		// NVSentinel: tests/smoke_test.go: TestFatalUnsupportedHealthEvent: Node is cordoned
@@ -249,6 +272,7 @@ var _ = Describe("Two fatal failures of a GPU of a real node, the second after t
 				v1alpha1.ReasonFailed)
 			Expect(condition.Message).To(Equal("The RemediationRequest " + name + " was refused: No remediation " +
 				"plugin performs " + contactSupport))
+			waitForState(ctx, node, v1alpha1.NodeStateRemediationFailed)
 		})
 
 		// NVSentinel: tests/smoke_test.go: TestFatalUnsupportedHealthEvent: Can send healthy event
@@ -265,6 +289,7 @@ var _ = Describe("Two fatal failures of a GPU of a real node, the second after t
 				HaveField("Message", "Holding the node: the remediation failed")))
 			Expect(f.ValidationRequestsOfNode(ctx, node)).To(BeEmpty())
 			waitForCordon(ctx, node, true)
+			waitForState(ctx, node, v1alpha1.NodeStateRemediationFailed)
 
 			Expect(f.UpdateNode(ctx, node, func(n *corev1.Node) {
 				n.Spec.Unschedulable = false
@@ -278,6 +303,10 @@ var _ = Describe("Two fatal failures of a GPU of a real node, the second after t
 			expectResolved(Default, deleted)
 			Expect(v1alpha1.ConditionReason(deleted.Status.Conditions, v1alpha1.ConditionRemediated)).To(
 				Equal(v1alpha1.ReasonFailed))
+
+			n, err := f.GetNode(ctx, node)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(n.Labels).NotTo(HaveKey(v1alpha1.NodeStateLabel), "the delete of the Incident removes the label")
 
 			Consistently(ctx, func(g Gomega) {
 				n, err := f.GetNode(ctx, node)

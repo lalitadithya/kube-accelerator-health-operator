@@ -11,24 +11,33 @@ import (
 )
 
 var _ = Describe("The deletion of the Incident", func() {
-	It("removes the conditions of the controller from the Node, also of an open failure, and then removes its "+
-		"finalizer", func(ctx SpecContext) {
+	It("removes the conditions of the controller from the Node, also of an open failure, then its state label, and "+
+		"then its finalizer", func(ctx SpecContext) {
 		name := uniqueName("undo")
 		node := createNode(ctx, name)
 		createIncident(ctx, name, node.UID, nodeFailure(name))
 		incident := getIncident(ctx, name)
 		incident.Finalizers = append(incident.Finalizers, holdFinalizer)
 		Expect(env.Client.Update(ctx, incident)).To(Succeed())
+		recordStage(ctx, name, v1alpha1.ConditionQuarantined, v1alpha1.ReasonSucceeded, 1)
 		r := newReconciler(cached, newClock())
-		applied(ctx, r, name)
+		settle(ctx, r, name)
 		Expect(typesOf(ctx, name)).To(HaveLen(2))
+		Expect(stateOf(ctx, name)).To(Equal(v1alpha1.NodeStateQuarantined))
 
 		deleteIncident(ctx, name)
 		removal(ctx, r, name)
 
 		Expect(typesOf(ctx, name)).To(ConsistOf(corev1.NodeReady))
-		Expect(ownsConditions(getNode(ctx, name))).To(BeFalse(),
+		Expect(owns(getNode(ctx, name), conditionsManager, statusSubresource)).To(BeFalse(),
 			"the field manager of the conditions owns no field of the Node")
+		Expect(stateOf(ctx, name)).To(Equal(v1alpha1.NodeStateQuarantined), "the state label goes in the next pass")
+
+		removal(ctx, r, name)
+
+		Expect(getNode(ctx, name).Labels).NotTo(HaveKey(v1alpha1.NodeStateLabel))
+		Expect(owns(getNode(ctx, name), stateManager, "")).To(BeFalse(),
+			"the field manager of the state label owns no field of the Node")
 		Expect(getIncident(ctx, name).Finalizers).To(ContainElement(v1alpha1.NodeConditionsFinalizer),
 			"the finalizer goes in the next pass")
 
@@ -37,20 +46,24 @@ var _ = Describe("The deletion of the Incident", func() {
 		Expect(getIncident(ctx, name).Finalizers).To(ConsistOf(holdFinalizer), "the finalizer of another owner stays")
 	})
 
-	It("removes the finalizer at once when the Node is gone, and sends no request to the Node", func(ctx SpecContext) {
+	It("removes the finalizer at once when the garbage collector deletes the Incident of a gone Node, and sends no "+
+		"request to the Node", func(ctx SpecContext) {
 		name := uniqueName("node-gone")
 		node := createNode(ctx, name)
 		createIncident(ctx, name, node.UID, nodeFailure(name))
+		recordStage(ctx, name, v1alpha1.ConditionQuarantined, v1alpha1.ReasonSucceeded, 1)
 		var counted writes
 		r := newReconciler(countWrites(cached, &counted), newClock())
-		applied(ctx, r, name)
+		settle(ctx, r, name)
+		Expect(stateOf(ctx, name)).To(Equal(v1alpha1.NodeStateQuarantined))
 
 		deleteNode(ctx, name)
 		deleteIncident(ctx, name)
 		pass(ctx, r, name)
 
 		Expect(gone(ctx, name)).To(BeTrue())
-		Expect(counted.nodes.Load()).To(BeEquivalentTo(1))
+		Expect(counted.nodes.Load()+counted.states.Load()).To(BeEquivalentTo(2),
+			"the conditions and the label before the delete, and no write after it")
 	})
 
 	It("keeps the finalizer while the cache lags the first write to the Node", func(ctx SpecContext) {
@@ -95,7 +108,7 @@ var _ = Describe("The deletion of the Incident", func() {
 		pass(ctx, r, name)
 
 		Expect(gone(ctx, name)).To(BeTrue())
-		Expect(ownsConditions(getNode(ctx, name))).To(BeFalse())
+		Expect(owns(getNode(ctx, name), conditionsManager, statusSubresource)).To(BeFalse())
 		Expect(conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Reason", ReasonFailureOpen),
 			"the condition of the other writer stays")
 	})

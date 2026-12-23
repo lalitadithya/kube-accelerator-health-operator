@@ -1,0 +1,52 @@
+{{- $name := include "kube-accelerator-health-operator.preflightWebhook" . }}
+# The webhook configuration of the preflight webhook, with no entry. Helm owns only its metadata.
+# At its start, each apiserver writes the entry of the ConfigMap preflight-webhook, from the Preflight rules.
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "kube-accelerator-health-operator.apiserver.labels" . | nindent 4 }}
+---
+# The entry template of the preflight webhook. The apiserver adds the match conditions, and a change restarts it.
+# The webhook gets no pod of the system namespaces or of the namespace of the release.
+# The webhook copies the CA bundle of this template to each namespace of a pod with checks, but not for a dry run.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: preflight-webhook
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.apiserver.labels" . | nindent 4 }}
+data:
+  webhook.yaml: |
+    apiVersion: admissionregistration.k8s.io/v1
+    kind: MutatingWebhookConfiguration
+    metadata:
+      name: {{ $name }}
+    webhooks:
+      - name: preflight.accelerator-health.node.x-k8s.io
+        clientConfig:
+          service:
+            name: apiserver
+            namespace: {{ .Release.Namespace }}
+            path: /preflight/mutate
+            port: 443
+          caBundle: {{ required "apiserver.tls.caBundle is necessary: the CA of the certificate of the apiserver" .Values.apiserver.tls.caBundle | b64enc }}
+        rules:
+          - apiGroups: [""]
+            apiVersions: ["v1"]
+            resources: ["pods"]
+            operations: ["CREATE"]
+            scope: Namespaced
+        namespaceSelector:
+          matchExpressions:
+            - key: kubernetes.io/metadata.name
+              operator: NotIn
+              values: [kube-system, kube-public, kube-node-lease, {{ .Release.Namespace }}]
+        failurePolicy: Fail
+        sideEffects: NoneOnDryRun
+        matchPolicy: Equivalent
+        reinvocationPolicy: Never
+        timeoutSeconds: 10
+        admissionReviewVersions: ["v1"]

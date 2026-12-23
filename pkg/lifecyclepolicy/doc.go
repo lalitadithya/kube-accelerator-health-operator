@@ -1,0 +1,12 @@
+// Package lifecyclepolicy reads the LifecyclePolicies, and gives each trigger the rule that decides a node or a pod.
+//
+// Each process calls Load once, when it starts, and gives the result to its users. Thus a change of a policy takes
+// effect at the next start. Load compiles the rules of all the triggers, so a bad rule stops the process. No component
+// writes a status into a LifecyclePolicy.
+//
+// The rules of all the policies have one order: the highest priority first, then the policy name, then the place of
+// the rule in its policy. For a trigger, the first rule of the trigger that matches decides. A Periodic or a NewNode
+// rule reads a Node, and a Preflight or a Postflight rule reads a pod.
+//
+// A rule that fails to evaluate does not match, but the error names it, so the caller can refuse to decide.
+package lifecyclepolicy

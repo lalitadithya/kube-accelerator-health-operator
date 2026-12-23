@@ -8,6 +8,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
@@ -16,7 +17,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// apply runs the next step of plan on the pods of the node now, also as a repair.
+// apply runs the next step of plan on the pods of the node now, also as a repair, and the step of its DrainRequest.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.runDrains
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.runDrain
 func (r *Reconciler) apply(ctx context.Context, incident *v1alpha1.Incident,
@@ -39,7 +40,16 @@ func (r *Reconciler) apply(ctx context.Context, incident *v1alpha1.Incident,
 		return running, 0, fmt.Errorf("failed to evaluate the drain of node %s: %w", name, err)
 	}
 
-	if action.Action == evaluator.ActionUpdateStatus {
+	request, err := r.runCustomDrain(ctx, incident, plan, action.PodsToDrain)
+	if err != nil {
+		return running, 0, fmt.Errorf("failed to give the pods of node %s to a drain plugin: %w", name, err)
+	}
+
+	switch {
+	case action.Action == evaluator.ActionUpdateStatus && request != nil:
+		return drainedCondition(incident, reasonRunning, "Waiting for the DrainRequest "+
+			client.ObjectKeyFromObject(request).String()), 0, nil
+	case action.Action == evaluator.ActionUpdateStatus:
 		return drainedCondition(incident, reasonSucceeded, "Drained "+scopeOf(plan)), 0, nil
 	}
 

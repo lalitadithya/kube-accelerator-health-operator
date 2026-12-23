@@ -63,7 +63,7 @@ func (r *Reconciler) ladderSteps(incident *v1alpha1.Incident, plan *v1alpha1.Rem
 				"which is not %s, %s or %s", rung.Action, name, rung.Scope, v1alpha1.ScopeDevice, v1alpha1.ScopeNode,
 				v1alpha1.ScopeNodeGroup)}}
 		case width > widest:
-			return append(array, widerStep(incident, plan.Type, planned.Entity, rung))
+			return append(array, widerStep(incident, plan.Type, planned, rung))
 		}
 
 		request := remediationrequests.RequestName(node, planned.Entity, rung.Action)
@@ -85,15 +85,16 @@ func (r *Reconciler) ladderSteps(incident *v1alpha1.Incident, plan *v1alpha1.Rem
 }
 
 // widerStep returns the step of a rung wider than the failure of the type: an Escalate on the node, else a Fail.
-func widerStep(incident *v1alpha1.Incident, failureType v1alpha1.IncidentType, entity v1alpha1.EntitySelector,
+func widerStep(incident *v1alpha1.Incident, failureType v1alpha1.IncidentType, planned *v1alpha1.RemediationTarget,
 	rung v1alpha1.RecoveryStep) steps.Step {
 	if rung.Scope == v1alpha1.ScopeNode {
-		return &steps.Escalate{Incident: incident, Type: failureType, Entity: entity, Action: rung.Action}
+		return &steps.Escalate{Incident: incident, Type: failureType, Entity: planned.Entity, Action: rung.Action,
+			ImpactTests: planned.Tests}
 	}
 
 	return &steps.Fail{Message: fmt.Sprintf("The recovery step %s of %s %s acts on the scope %s, which is wider than "+
-		"the failure %s: the remediation does not support node groups", rung.Action, entity.Kind, entity.Match,
-		rung.Scope, failureType)}
+		"the failure %s: the remediation does not support node groups", rung.Action, planned.Entity.Kind,
+		planned.Entity.Match, rung.Scope, failureType)}
 }
 
 // scopeOf returns the scope of a failure of the type: a device, a node or a node group.

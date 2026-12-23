@@ -3,6 +3,7 @@ package options
 import (
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
@@ -20,6 +21,11 @@ func (s CompletedOptions) Validate() []error {
 	errs = append(errs, s.GRPC.Validate()...)
 	errs = append(errs, s.validateAuth()...)
 	errs = append(errs, s.validateLimits()...)
+
+	if host, port, err := net.SplitHostPort(s.IncidentServiceAddress); err != nil || host == "" || port == "" {
+		errs = append(errs, fmt.Errorf("--incident-service-address must be host:port, the address of the incident "+
+			"gRPC API for the preflight checks, got %q", s.IncidentServiceAddress))
+	}
 
 	if s.KubeAPIQPS <= 0 {
 		errs = append(errs, fmt.Errorf("--kube-api-qps must be positive, got %v", s.KubeAPIQPS))

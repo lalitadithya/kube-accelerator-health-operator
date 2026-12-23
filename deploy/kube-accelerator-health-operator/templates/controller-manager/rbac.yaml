@@ -1,6 +1,6 @@
 {{- $credentials := .Values.controllerManager.useServiceAccountCredentials }}
-# The rights of the manager: the shared informers, the PipelinePolicies, the leader election, and the tokens of the
-# controllers.
+# The rights of the manager: the shared informers, the PipelinePolicies and the LifecyclePolicies, the leader election,
+# and the tokens of the controllers.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -20,6 +20,7 @@ rules:
     resources:
       - remediationrequests
       - validationrequests
+      - drainrequests
     verbs:
       - list
       - watch
@@ -27,6 +28,7 @@ rules:
       - accelerator-health.node.x-k8s.io
     resources:
       - pipelinepolicies
+      - lifecyclepolicies
     verbs:
       - list
   - apiGroups:
@@ -178,7 +180,8 @@ subjects:
     name: {{ ternary "quarantine-controller" "controller-manager" $credentials }}
     namespace: {{ .Release.Namespace }}
 ---
-# The rights of the drainer: the evictions of Pods, and the Incidents.
+# The rights of the drainer: the evictions of Pods, the Incidents, and the DrainRequests, which it creates and never
+# deletes.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -231,6 +234,15 @@ rules:
       - get
       - list
       - watch
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - drainrequests
+    verbs:
+      - get
+      - list
+      - watch
+      - create
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -352,7 +364,7 @@ subjects:
     name: {{ ternary "remediation-controller" "controller-manager" $credentials }}
     namespace: {{ .Release.Namespace }}
 ---
-# The rights of the lifecycle controller: the ValidationTests, the ValidationRequests, the Nodes and the Pods.
+# The rights of the lifecycle controller: the ValidationRequests, the Nodes and the Pods.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -374,12 +386,6 @@ rules:
       - validationrequests/status
     verbs:
       - patch
-  - apiGroups:
-      - accelerator-health.node.x-k8s.io
-    resources:
-      - validationtests
-    verbs:
-      - list
   - apiGroups:
       - ""
     resources:
@@ -412,9 +418,89 @@ subjects:
     name: {{ ternary "lifecycle-controller" "controller-manager" $credentials }}
     namespace: {{ .Release.Namespace }}
 ---
+# The rights of the preflight controller: it applies the size and the peers of each gang to its gang ConfigMap. It
+# creates a gang ConfigMap that a user deleted. RBAC cannot limit these rights to the gang ConfigMaps. It reads the
+# PodGroups through the ClusterRole <namespace>-preflight-pod-groups.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-preflight-controller
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - configmaps
+    verbs:
+      - create
+      - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-preflight-controller
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-preflight-controller
+subjects:
+  - kind: ServiceAccount
+    name: {{ ternary "preflight-controller" "controller-manager" $credentials }}
+    namespace: {{ .Release.Namespace }}
+---
+# The PodGroups of the gangs, which the preflight webhook of the apiserver and the preflight controller read. A
+# ClusterRole with the label of the aggregation rule adds the PodGroups of a scheduler, such as Volcano or KAI.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-preflight-pod-groups
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+aggregationRule:
+  clusterRoleSelectors:
+    - matchLabels:
+        accelerator-health.node.x-k8s.io/aggregate-to-preflight: "true"
+---
+# The native PodGroups of Kubernetes.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-preflight-native-pod-groups
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+    accelerator-health.node.x-k8s.io/aggregate-to-preflight: "true"
+rules:
+  - apiGroups:
+      - scheduling.k8s.io
+    resources:
+      - podgroups
+    verbs:
+      - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-preflight-pod-groups
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-preflight-pod-groups
+subjects:
+  - kind: ServiceAccount
+    name: apiserver
+    namespace: {{ .Release.Namespace }}
+  - kind: ServiceAccount
+    name: {{ ternary "preflight-controller" "controller-manager" $credentials }}
+    namespace: {{ .Release.Namespace }}
+---
 # The rights of the incident controller. It deletes the Incidents of the TTL rules, and applies resolved, the copies of
 # the escalations and its finalizer to them with server-side apply. It reads the UIDs of the Nodes, and applies its
-# conditions to them. At its start, a SelfSubjectReview gives the agent of its copies.
+# conditions and its state label to them. At its start, a SelfSubjectReview gives the agent of its copies.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -440,6 +526,7 @@ rules:
       - get
       - list
       - watch
+      - patch
   - apiGroups:
       - ""
     resources:

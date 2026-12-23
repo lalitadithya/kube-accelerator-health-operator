@@ -15,6 +15,10 @@ import (
 // NVSentinel: preflight/pkg/gang/types/types.go: GangConfigVolumeName
 const GangConfigVolumeName = "accelerator-health-gang-config"
 
+// gangRecords are the annotations of the records that the webhook writes on a gang pod.
+var gangRecords = []string{v1alpha1.PreflightRuleAnnotation, v1alpha1.PreflightPodGroupAnnotation,
+	v1alpha1.PreflightChecksAnnotation}
+
 // IsDaemonSetOwned reports whether a DaemonSet owns the pod of ownerReferences.
 // NVSentinel: node-drainer/pkg/informers/informers.go: isDaemonSetOwned
 func IsDaemonSetOwned(ownerReferences []metav1.OwnerReference) bool {
@@ -48,6 +52,18 @@ func HasGangConfigVolume(pod *corev1.Pod) bool {
 	}
 
 	return false
+}
+
+// GangConfigMap returns the name of the ConfigMap of the gang volume of the pod, or "" when the pod has none.
+// NVSentinel: preflight/pkg/controller/gang_controller.go: webhookConfigMapName
+func GangConfigMap(pod *corev1.Pod) string {
+	for _, vol := range pod.Spec.Volumes {
+		if vol.Name == GangConfigVolumeName && vol.ConfigMap != nil {
+			return vol.ConfigMap.Name
+		}
+	}
+
+	return ""
 }
 
 // podTransform returns the transform that keeps of a Pod the fields that any controller reads, with podLabelKeys.
@@ -101,11 +117,13 @@ func podTransform(podLabelKeys []string) toolscache.TransformFunc {
 			kept.CreationTimestamp = pod.CreationTimestamp
 		}
 
-		// needed by lifecycle: what the gang controller reads of a pod of a gang, with the kind of a DaemonSet owner
+		// needed by preflight: what its controller reads of a pod of a gang, with the kind of a DaemonSet owner
 		if volumes := gangVolume(pod.Spec.Volumes); len(volumes) > 0 {
-			kept.Spec.NodeName = pod.Spec.NodeName
+			kept.DeletionTimestamp = pod.DeletionTimestamp.DeepCopy()
 			kept.Spec.Volumes = volumes
 			kept.Status.PodIP = pod.Status.PodIP
+			kept.Status.Phase = pod.Status.Phase
+			kept.Annotations = withGangRecords(kept.Annotations, pod.Annotations)
 
 			if IsDaemonSetOwned(pod.OwnerReferences) {
 				kept.OwnerReferences = []metav1.OwnerReference{{Kind: "DaemonSet"}}
@@ -142,6 +160,24 @@ func deviceAnnotation(annotations map[string]string) map[string]string {
 	}
 
 	return nil
+}
+
+// withGangRecords returns kept, a map of the cache, with the records of the webhook in annotations.
+func withGangRecords(kept, annotations map[string]string) map[string]string {
+	for _, key := range gangRecords {
+		value, found := annotations[key]
+		if !found {
+			continue
+		}
+
+		if kept == nil {
+			kept = map[string]string{}
+		}
+
+		kept[key] = value
+	}
+
+	return kept
 }
 
 // ownerKinds returns the kind and the controller flag of each owner, in references of their own.

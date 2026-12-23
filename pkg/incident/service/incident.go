@@ -220,10 +220,7 @@ func (s *IncidentService) resolves(original *v1alpha1.Incident, entryType v1alph
 	}
 
 	return !slices.Contains(open, impact.Reason) && slices.ContainsFunc(resolved[impact.Reason],
-		func(end v1alpha1.Impact) bool {
-			return !s.openIn(original, v1alpha1.IncidentTypeDeviceFailed, end) &&
-				!s.openIn(original, v1alpha1.IncidentTypeDeviceDegraded, end)
-		})
+		func(end v1alpha1.Impact) bool { return !s.openIn(original, end, deviceTypes...) })
 }
 
 // addImpacts returns the entry with each impact that the call provides, by its key: in the old place, or at the end.
@@ -280,7 +277,7 @@ func (s *IncidentService) checkWrite(original, merged *v1alpha1.Incident) error 
 					impact.Reason, entity.Kind, entity.Match)
 			}
 
-			if len(impact.ValidationTests) > 0 && impact.Resolved && s.openIn(original, entry.Type, impact) {
+			if len(impact.ValidationTests) > 0 && impact.Resolved && s.openIn(original, impact, entry.Type) {
 				return fmt.Errorf("%w: the impact %q of %q has validation tests, so their pass resolves it, not a "+
 					"RESOLVED report", ErrRefused, impact.Reason, impact.Entity)
 			}
@@ -295,11 +292,11 @@ func (s *IncidentService) checkWrite(original, merged *v1alpha1.Incident) error 
 	return nil
 }
 
-// openIn reports whether the entry of the type of the Incident has the impact open: the same entity, reason and agent.
-func (s *IncidentService) openIn(incident *v1alpha1.Incident, entryType v1alpha1.IncidentType,
-	impact v1alpha1.Impact) bool {
+// openIn reports whether an entry of the types of the Incident has the impact open: its entity, reason and agent.
+func (s *IncidentService) openIn(incident *v1alpha1.Incident, impact v1alpha1.Impact,
+	ofTypes ...v1alpha1.IncidentType) bool {
 	return slices.ContainsFunc(incident.Spec.Incidents, func(entry v1alpha1.IncidentEntry) bool {
-		return entry.Type == entryType && slices.ContainsFunc(entry.Impact, func(old v1alpha1.Impact) bool {
+		return slices.Contains(ofTypes, entry.Type) && slices.ContainsFunc(entry.Impact, func(old v1alpha1.Impact) bool {
 			return old.Entity == impact.Entity && old.Reason == impact.Reason && old.Agent == impact.Agent &&
 				!old.Resolved
 		})
@@ -360,7 +357,7 @@ func (s *IncidentService) writeChanges(ctx context.Context, agent string, origin
 
 	incidentWrites.WithLabelValues(result).Inc()
 
-	changed := s.changedImpacts(&original.Spec, &merged.Spec, agent, incidents)
+	changed := s.changedImpacts(original, merged, agent, incidents)
 	grpcratelimit.ReservationsFromContext(ctx).Commit(changed...)
 	impactChanges.Add(float64(len(changed)))
 	klog.FromContext(ctx).V(2).Info("Applied the call to the Incident", "applies", len(applies))
@@ -417,7 +414,8 @@ func (s *IncidentService) sameImpacts(live, desired []v1alpha1.Impact) bool {
 	})
 }
 
-// createIncident creates the empty Incident of the node, with the UID of its Node, and returns it.
+// createIncident creates the empty Incident of the node, which its Node owns, with the UID of the Node, and returns it.
+// NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer.go: Writer.write
 func (s *IncidentService) createIncident(ctx context.Context, node string) (*v1alpha1.Incident, error) {
 	uid, err := s.nodeUID(ctx, node)
 	if err != nil {
@@ -426,6 +424,9 @@ func (s *IncidentService) createIncident(ctx context.Context, node string) (*v1a
 
 	created := s.emptyIncident(node)
 	created.Spec.NodeMeta.UID = uid
+	created.OwnerReferences = []metav1.OwnerReference{{
+		APIVersion: corev1.SchemeGroupVersion.String(), Kind: "Node", Name: node, UID: uid,
+	}}
 
 	if errs := validation.ValidateIncidentSpec(&created.Spec, nil, validation.APIServer,
 		s.incidentController); len(errs) > 0 {

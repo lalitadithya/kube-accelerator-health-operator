@@ -12,16 +12,18 @@ import (
 )
 
 var _ = Describe("The incident controller in a manager, with the rules of the chart", func() {
-	It("applies, repairs and removes the conditions", func(ctx SpecContext) {
+	It("applies, repairs and removes the conditions and the state label", func(ctx SpecContext) {
 		name := uniqueName("manager")
 		node := createNode(ctx, name)
 		createIncident(ctx, name, node.UID, nodeFailure(name))
+		recordStage(ctx, name, v1alpha1.ConditionQuarantined, v1alpha1.ReasonSucceeded, 1)
 
 		startManager(ctx, configWithChartRules(ctx), &writes{})
 
 		Eventually(func() *corev1.NodeCondition {
 			return conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)
 		}).Should(HaveField("Status", corev1.ConditionTrue))
+		Eventually(func() v1alpha1.NodeState { return stateOf(ctx, name) }).Should(Equal(v1alpha1.NodeStateQuarantined))
 
 		Expect(env.Client.Status().Patch(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}},
 			client.RawPatch(types.StrategicMergePatchType,
@@ -31,6 +33,11 @@ var _ = Describe("The incident controller in a manager, with the rules of the ch
 			return conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)
 		}).Should(HaveField("Status", corev1.ConditionTrue))
 
+		Expect(env.Client.Patch(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}},
+			client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"`+v1alpha1.NodeStateLabel+
+				`":"`+string(v1alpha1.NodeStateRemediating)+`"}}}`)), client.FieldOwner("someone"))).To(Succeed())
+		Eventually(func() v1alpha1.NodeState { return stateOf(ctx, name) }).Should(Equal(v1alpha1.NodeStateQuarantined))
+
 		setFailures(ctx, name, resolved(nodeFailure(name)))
 		Eventually(func() *corev1.NodeCondition {
 			return conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)
@@ -39,32 +46,22 @@ var _ = Describe("The incident controller in a manager, with the rules of the ch
 		deleteIncident(ctx, name)
 		Eventually(func() bool { return gone(ctx, name) }).Should(BeTrue())
 		Expect(typesOf(ctx, name)).To(ConsistOf(corev1.NodeReady))
+		Expect(getNode(ctx, name).Labels).NotTo(HaveKey(v1alpha1.NodeStateLabel))
 	})
 
-	// Kubernetes: pkg/controller/podgc/gc_controller_test.go: TestGCOrphaned/nodes present in lister
-	It("deletes the Incidents of a deleted Node, of a replaced Node and of a released node, and removes their "+
-		"conditions first", func(ctx SpecContext) {
-		deleted, replaced, released, open := uniqueName("deleted"), uniqueName("replaced"), uniqueName("released"),
-			uniqueName("open")
-		for _, name := range []string{deleted, replaced, released, open} {
+	It("deletes the Incident of a released node, and removes its conditions first", func(ctx SpecContext) {
+		released, open := uniqueName("released"), uniqueName("open")
+		for _, name := range []string{released, open} {
 			createIncident(ctx, name, createNode(ctx, name).UID, nodeFailure(name))
 		}
 
 		startManager(ctx, configWithChartRules(ctx), &writes{})
 
-		for _, name := range []string{deleted, replaced, released, open} {
+		for _, name := range []string{released, open} {
 			Eventually(func() *corev1.NodeCondition {
 				return conditionOf(ctx, name, v1alpha1.IncidentTypeNodeFailed)
 			}).ShouldNot(BeNil(), name)
 		}
-
-		deleteNode(ctx, deleted)
-		Eventually(func() bool { return gone(ctx, deleted) }).Should(BeTrue())
-
-		deleteNode(ctx, replaced)
-		createNode(ctx, replaced)
-		Eventually(func() bool { return gone(ctx, replaced) }).Should(BeTrue())
-		Expect(typesOf(ctx, replaced)).To(ConsistOf(corev1.NodeReady), "the new Node gets no condition")
 
 		setFailures(ctx, released, resolved(nodeFailure(released)))
 		recordQuarantine(ctx, released, metav1.ConditionFalse, v1alpha1.ReasonUnquarantined)

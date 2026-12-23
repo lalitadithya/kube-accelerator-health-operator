@@ -210,12 +210,12 @@ var _ = Describe("The skips of the incident path", func() {
 		send := throughLimits(serviceOf(env.Client, env.Client, false, policies))
 
 		for range 3 {
-			Expect(send(ctx, name, failure(name, "UnknownCheck"))).To(Succeed())
+			Expect(send(ctx, reporter, name, failure(name, "UnknownCheck"))).To(Succeed())
 		}
 
-		Expect(send(ctx, name, failure(name, "GpuXidError"))).To(Succeed())
-		Expect(send(ctx, name, recovery(name, "GpuXidError"))).To(Succeed())
-		Expect(send(ctx, name, failure(name, "GpuXidError"))).To(beExhausted(name))
+		Expect(send(ctx, reporter, name, failure(name, "GpuXidError"))).To(Succeed())
+		Expect(send(ctx, reporter, name, recovery(name, "GpuXidError"))).To(Succeed())
+		Expect(send(ctx, reporter, name, failure(name, "GpuXidError"))).To(beExhausted(reporter, name, "GpuXidError"))
 	})
 })
 

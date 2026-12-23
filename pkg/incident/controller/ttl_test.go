@@ -18,37 +18,6 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-var _ = Describe("The TTL rules of a Node that is gone or replaced", func() {
-	// Kubernetes: pkg/controller/podgc/gc_controller_test.go: TestGCOrphaned/node added to client after quarantine
-	It("keep the Incident of a new Node that the cache does not have yet", func(ctx SpecContext) {
-		name := uniqueName("new-node")
-		lagging := frozenCache(ctx, name)
-		node := createNode(ctx, name)
-		createIncident(ctx, name, node.UID, nodeFailure(name))
-		synced(ctx, informers, name)
-		c := clientOf(splitReader{incidents: informers, nodes: lagging})
-
-		_, err := newReconciler(c, clockAt(ctx, name, 0)).Reconcile(ctx, requestOf(name))
-		Expect(err).NotTo(HaveOccurred())
-		Expect(gone(ctx, name)).To(BeFalse())
-	})
-
-	It("keep the Incident of a new Node while the cache has the earlier Node", func(ctx SpecContext) {
-		name := uniqueName("cache-has-earlier")
-		createNode(ctx, name)
-		lagging := frozenCache(ctx, name)
-		deleteNode(ctx, name)
-		node := createNode(ctx, name)
-		createIncident(ctx, name, node.UID, nodeFailure(name))
-		synced(ctx, informers, name)
-		c := clientOf(splitReader{incidents: informers, nodes: lagging})
-
-		_, err := newReconciler(c, clockAt(ctx, name, 0)).Reconcile(ctx, requestOf(name))
-		Expect(err).NotTo(HaveOccurred())
-		Expect(gone(ctx, name)).To(BeFalse())
-	})
-})
-
 var _ = Describe("The TTL rule of a released node", func() {
 	It("waits until the condition Quarantined has the generation of the Incident", func(ctx SpecContext) {
 		name := uniqueName("waiting")
@@ -172,16 +141,6 @@ var _ = Describe("The TTL rule of an Incident with no activity", func() {
 		setPaused(ctx, name, false)
 
 		Expect(settle(ctx, r, name)).To(Equal(reconcile.Result{}))
-		Expect(gone(ctx, name)).To(BeTrue())
-	})
-
-	It("does not stop the rule of a gone Node in a paused Incident", func(ctx SpecContext) {
-		name := uniqueName("paused-deleted")
-		createIncident(ctx, name, goneNodeUID, nodeFailure(name))
-		setPaused(ctx, name, true)
-		Expect(getIncident(ctx, name).Spec.ResponsePaused).To(BeTrue())
-
-		Expect(pass(ctx, newReconciler(cached, clockAt(ctx, name, 0)), name)).To(Equal(reconcile.Result{}))
 		Expect(gone(ctx, name)).To(BeTrue())
 	})
 })

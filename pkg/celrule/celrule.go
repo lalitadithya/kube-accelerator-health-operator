@@ -22,6 +22,8 @@ const (
 	IncidentVar = "incident"
 	// NodeVar is the CEL variable that a Node rule reads.
 	NodeVar = "node"
+	// PodVar is the CEL variable that a Pod rule reads.
+	PodVar = "pod"
 	// ResultVar is the CEL variable that the passIf expression of a ValidationTest reads: the result of a test.
 	ResultVar = "status"
 )
@@ -95,6 +97,42 @@ func (nm *NodeRule) Evaluate(node *corev1.Node) (bool, error) {
 	matched, err := evaluate(nm.program, nodeInfo)
 	if err != nil {
 		return false, fmt.Errorf("failed to evaluate the Node rule: %w", err)
+	}
+
+	return matched, nil
+}
+
+// PodRule is a compiled Pod rule.
+// NVSentinel: commons/pkg/celrule/celrule.go: NodeRule
+type PodRule struct {
+	// program is the compiled rule.
+	program cel.Program
+}
+
+// NewPodRule compiles a Pod rule.
+// NVSentinel: commons/pkg/celrule/celrule.go: NewNodeRule
+func NewPodRule(expression string) (*PodRule, error) {
+	klog.V(4).InfoS("Compile a Pod rule", "expression", expression)
+
+	program, err := compile(PodVar, expression)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create the Pod rule: %w", err)
+	}
+
+	return &PodRule{program: program}, nil
+}
+
+// Evaluate evaluates the rule against the metadata and the spec of pod.
+// NVSentinel: commons/pkg/celrule/celrule.go: NodeRule.Evaluate
+func (pr *PodRule) Evaluate(pod *corev1.Pod) (bool, error) {
+	podInfo, err := runtime.DefaultUnstructuredConverter.ToUnstructured(pod)
+	if err != nil {
+		return false, fmt.Errorf("failed to convert pod %s/%s to unstructured: %w", pod.Namespace, pod.Name, err)
+	}
+
+	matched, err := evaluate(pr.program, map[string]any{PodVar: podInfo})
+	if err != nil {
+		return false, fmt.Errorf("failed to evaluate the Pod rule: %w", err)
 	}
 
 	return matched, nil

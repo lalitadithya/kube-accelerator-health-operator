@@ -38,7 +38,6 @@ func AddToSchemeWithServedIn(scheme *runtime.Scheme, served schema.GroupVersion)
 		&DrainRequest{}, &DrainRequestList{},
 		&LifecyclePolicy{}, &LifecyclePolicyList{},
 		&RemediationRequest{}, &RemediationRequestList{},
-		&ValidationTest{}, &ValidationTestList{},
 		&ValidationRequest{}, &ValidationRequestList{},
 	)
 	metav1.AddToGroupVersion(scheme, GroupVersion)

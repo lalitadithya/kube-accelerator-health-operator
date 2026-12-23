@@ -253,9 +253,14 @@ func twoDeviceActions(id string) v1alpha1.IncidentEntry {
 
 // rebootAfterReset is an open failure of the GPUs ids whose ladders reset the GPU, and then reboot the node.
 func rebootAfterReset(ids ...string) v1alpha1.IncidentEntry {
-	failure := gpuFailure(ids...)
+	return withReboot(gpuFailure(ids...))
+}
+
+// withReboot returns failure with a reboot of the node after the ladder of each impact.
+func withReboot(failure v1alpha1.IncidentEntry) v1alpha1.IncidentEntry {
+	failure.Impact = slices.Clone(failure.Impact)
 	for i := range failure.Impact {
-		failure.Impact[i].RecoveryLadder = append(failure.Impact[i].RecoveryLadder,
+		failure.Impact[i].RecoveryLadder = append(slices.Clone(failure.Impact[i].RecoveryLadder),
 			v1alpha1.RecoveryStep{Scope: v1alpha1.ScopeNode, Action: reboot})
 	}
 
@@ -598,6 +603,18 @@ func endValidation(ctx context.Context, name string, phase v1alpha1.ValidationPh
 	request.Status.Phase = phase
 	request.Status.Results = results
 	Expect(env.Client.Status().Update(ctx, request)).To(Succeed())
+}
+
+// failValidation remediates the GPU-0 of the Incident name with r, resolves its fault, and fails its validation.
+func failValidation(ctx context.Context, r *Reconciler, name string) {
+	GinkgoHelper()
+
+	resolvedAfterSuccess(ctx, r, name)
+	mustPass(ctx, r, name)
+	endValidation(ctx, remediationrequests.RequestName(name, gpu("GPU-0"), reset), v1alpha1.ValidationPhaseFailed,
+		v1alpha1.ValidationResult{Target: name, Test: dcgmDiag, Outcome: v1alpha1.ValidationOutcomeFailed,
+			ErrorCode: "E1", Message: "diag failed"})
+	mustPass(ctx, r, name)
 }
 
 // resolvedAfterSuccess remediates the failures of the Incident name with r, ends its requests, and resolves them.

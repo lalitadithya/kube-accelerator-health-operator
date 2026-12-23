@@ -42,7 +42,7 @@ const (
 // Reconciler reconciles the Incidents for the drain stage.
 // NVSentinel: node-drainer/pkg/reconciler/reconciler.go: Reconciler
 type Reconciler struct {
-	// client reads the Incidents, the Nodes, the pods and the ResourceClaims from the cache, and writes the status.
+	// client reads the Incidents, Nodes, pods, ResourceClaims and DrainRequests from the cache, and writes the status.
 	client client.Client
 	// clientset evicts and deletes pods.
 	clientset kubernetes.Interface
@@ -52,23 +52,26 @@ type Reconciler struct {
 	evaluator *evaluator.NodeDrainEvaluator
 	// podLabelKeys are the pod label keys that the cache of the manager keeps, for the selectors of the plans.
 	podLabelKeys []string
+	// namespace is the namespace of the DrainRequests.
+	namespace string
 }
 
-// NewReconciler returns a Reconciler with the manager client c, the clientset, kinds, evaluator and the policies.
+// NewReconciler returns a Reconciler with the manager client c, clientset, kinds, evaluator, policies and namespace.
 // NVSentinel: node-drainer/pkg/reconciler/reconciler.go: NewReconciler
 func NewReconciler(c client.Client, clientset kubernetes.Interface, kinds v1alpha1.DeviceKinds,
-	evaluator *evaluator.NodeDrainEvaluator, policies *pipelinepolicy.Policies) *Reconciler {
+	evaluator *evaluator.NodeDrainEvaluator, policies *pipelinepolicy.Policies, namespace string) *Reconciler {
 	return &Reconciler{client: c, clientset: clientset, kinds: kinds, evaluator: evaluator,
-		podLabelKeys: healthcache.PodLabelKeys(policies)}
+		podLabelKeys: healthcache.PodLabelKeys(policies), namespace: namespace}
 }
 
-// SetupWithManager registers the controller with mgr: it watches the Incidents and the pods.
+// SetupWithManager registers the controller with mgr: it watches the Incidents, the pods and the DrainRequests.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.RunNodeStore
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		For(&v1alpha1.Incident{}).
 		Watches(&v1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.incidentOfPod)).
+		Watches(&v1alpha1.DrainRequest{}, handler.EnqueueRequestsFromMapFunc(incidentOfDrainRequest)).
 		Complete(stage.Traced[v1alpha1.Incident](Name, mgr.GetCache(), r)); err != nil {
 		return fmt.Errorf("failed to build the controller: %w", err)
 	}

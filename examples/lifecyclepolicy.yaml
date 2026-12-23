@@ -35,7 +35,7 @@ spec:
     - name: collective-test
     groupBy: example.com/rack
     interval: 24h
-  # Run the three checks of the preflight of NVSentinel before the GPU pods of the namespaces team-* start. The tests wait 10 minutes for the pods of the gang.
+  # Run the three checks of the preflight of NVSentinel before the GPU pods of the namespaces team-* start. Each pod names the native PodGroup of its gang in spec.schedulingGroup, and the tests wait 10 minutes for the pods of the gang.
   - name: gpu-workloads
     trigger: Preflight
     match:
@@ -50,7 +50,7 @@ spec:
     gangDiscovery:
       type: Kubernetes
       timeout: 10m
-  # A PreflightConfig of NVSentinel in the namespace team-a, whose workloads use the gangs of Volcano. Its priority is higher than the priority of gpu-workloads.
+  # A PreflightConfig of NVSentinel in the namespace team-a, whose workloads use the gangs of Volcano. Its priority is higher than the priority of gpu-workloads. A ClusterRole with the label accelerator-health.node.x-k8s.io/aggregate-to-preflight lets the apiserver and the preflight controller get the PodGroups of Volcano.
   - name: team-a-volcano
     priority: 10
     trigger: Preflight

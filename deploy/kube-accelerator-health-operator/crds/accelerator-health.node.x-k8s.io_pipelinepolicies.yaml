@@ -76,9 +76,11 @@ spec:
                                 - Pod
                                 type: string
                               namespace:
-                                description: Namespace is a glob pattern of the namespaces
-                                  of the pods that a Pod rule reads, such as `team-*`.
+                                description: Namespace is a glob of the namespaces
+                                  of the pods that a Pod rule reads, with the wildcards
+                                  `*` and `?`.
                                 maxLength: 253
+                                pattern: ^[-a-z0-9*?]+$
                                 type: string
                             required:
                             - expression
@@ -112,9 +114,11 @@ spec:
                                 - Pod
                                 type: string
                               namespace:
-                                description: Namespace is a glob pattern of the namespaces
-                                  of the pods that a Pod rule reads, such as `team-*`.
+                                description: Namespace is a glob of the namespaces
+                                  of the pods that a Pod rule reads, with the wildcards
+                                  `*` and `?`.
                                 maxLength: 253
+                                pattern: ^[-a-z0-9*?]+$
                                 type: string
                             required:
                             - expression
@@ -353,9 +357,11 @@ spec:
                                 - Pod
                                 type: string
                               namespace:
-                                description: Namespace is a glob pattern of the namespaces
-                                  of the pods that a Pod rule reads, such as `team-*`.
+                                description: Namespace is a glob of the namespaces
+                                  of the pods that a Pod rule reads, with the wildcards
+                                  `*` and `?`.
                                 maxLength: 253
+                                pattern: ^[-a-z0-9*?]+$
                                 type: string
                             required:
                             - expression
@@ -389,9 +395,11 @@ spec:
                                 - Pod
                                 type: string
                               namespace:
-                                description: Namespace is a glob pattern of the namespaces
-                                  of the pods that a Pod rule reads, such as `team-*`.
+                                description: Namespace is a glob of the namespaces
+                                  of the pods that a Pod rule reads, with the wildcards
+                                  `*` and `?`.
                                 maxLength: 253
+                                pattern: ^[-a-z0-9*?]+$
                                 type: string
                             required:
                             - expression

@@ -1,11 +1,13 @@
 package controller
 
 import (
+	"context"
 	"fmt"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	gomegatypes "github.com/onsi/gomega/types"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
@@ -1035,4 +1037,77 @@ var _ = Describe("The hand-off of a ladder at a step on the node", func() {
 		Expect(validationsOf(ctx, name)).To(ConsistOf(HaveField("Spec.Targets",
 			Equal([]v1alpha1.ValidationTarget{{Name: name}}))))
 	})
+
+	DescribeTable("ends a ladder at a hand-off with no open impact as Failed after a failed validation with only the "+
+		"tests of the rule, else with success",
+		func(ctx SpecContext, failure v1alpha1.IncidentEntry, drive func(ctx context.Context, r *Reconciler,
+			name string), remediated, requests gomegatypes.GomegaMatcher) {
+			r := newRemediation(loadPolicies(ctx, withTests(remediateRule("all", matchAll()), dcgmDiag)),
+				clock.RealClock{})
+			name := drainedNode(ctx, gpuEntries(failure))
+
+			drive(ctx, r, name)
+
+			Expect(remediatedOf(ctx, name)).To(remediated)
+			Expect(sectionOf(ctx, name).Requests).To(requests)
+		},
+		Entry("a failed validation of the reset, with the fault resolved",
+			rebootAfterReset("GPU-0"), failValidation,
+			beCondition(metav1.ConditionFalse, v1alpha1.ReasonFailed, "failed: "+dcgmDiag+" Failed E1: diag failed"),
+			BeEmpty()),
+		Entry("a failed second device action after the failed validation of the reset, with the result of the "+
+			"validation", withReboot(twoDeviceActions("GPU-0")),
+			func(ctx context.Context, r *Reconciler, name string) {
+				failValidation(ctx, r, name)
+				reportRequest(ctx, remediationrequests.RequestName(name, gpu("GPU-0"), fieldDiag),
+					metav1.ConditionTrue, metav1.ConditionFalse, "diagnostics failed")
+				mustPass(ctx, r, name)
+			},
+			beCondition(metav1.ConditionFalse, v1alpha1.ReasonFailed, "failed: "+dcgmDiag+" Failed E1: diag failed"),
+			BeEmpty()),
+		Entry("no failed validation: a reset that fails after its fault resolves ends the ladder with no test",
+			rebootAfterReset("GPU-0"),
+			func(ctx context.Context, r *Reconciler, name string) {
+				mustPass(ctx, r, name)
+				resolveAll(ctx, name)
+				reportRequest(ctx, remediationrequests.RequestName(name, gpu("GPU-0"), reset), metav1.ConditionTrue,
+					metav1.ConditionFalse, "reset failed")
+				mustPass(ctx, r, name)
+			},
+			beCondition(metav1.ConditionTrue, v1alpha1.ReasonSucceeded, "Remediated with no test: gpu GPU-0"),
+			BeEmpty()),
+		Entry("a passed validation of one GPU, and a reset of a second GPU that fails after its fault resolves: the "+
+			"message names each group", rebootAfterReset("GPU-0", "GPU-1"),
+			func(ctx context.Context, r *Reconciler, name string) {
+				resolvedAfterSuccess(ctx, r, name)
+				mustPass(ctx, r, name)
+				endValidation(ctx, remediationrequests.RequestName(name, gpu("GPU-0"), reset),
+					v1alpha1.ValidationPhaseSucceeded)
+				mustPass(ctx, r, name)
+				reportRequest(ctx, remediationrequests.RequestName(name, gpu("GPU-1"), reset), metav1.ConditionTrue,
+					metav1.ConditionFalse, "reset failed")
+				mustPass(ctx, r, name)
+			},
+			beCondition(metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
+				"Remediated and validated: gpu GPU-0; remediated with no test: gpu GPU-1"),
+			BeEmpty()),
+		Entry("tests on the impact: the failed validation gives the open impact to the node, and the hand-off ends "+
+			"with success when the impact resolves", resolvedOnValidation(rebootAfterReset("GPU-0"), gpuBurn),
+			func(ctx context.Context, r *Reconciler, name string) {
+				resetName := remediationrequests.RequestName(name, gpu("GPU-0"), reset)
+				mustPass(ctx, r, name)
+				remediationSucceeded(ctx, resetName)
+				mustPass(ctx, r, name)
+				endValidation(ctx, resetName, v1alpha1.ValidationPhaseFailed, v1alpha1.ValidationResult{Target: name,
+					Test: gpuBurn, Outcome: v1alpha1.ValidationOutcomeFailed, Message: "burn failed"})
+				mustPass(ctx, r, name)
+				Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
+					"Escalate: waiting for the failure of gpu GPU-0"))
+
+				resolveAll(ctx, name)
+				mustPass(ctx, r, name)
+			},
+			beCondition(metav1.ConditionTrue, v1alpha1.ReasonSucceeded),
+			Equal([]v1alpha1.StageRequest{escalationOf("GPU-0")})),
+	)
 })

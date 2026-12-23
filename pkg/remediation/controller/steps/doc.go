@@ -13,6 +13,6 @@
 // Validate creates the ValidationRequest of its rung. With no test it passes, and with more than MaxTests it fails. A
 // pass counts while the failure stays resolved.
 //
-// Escalate requests the escalation of each impact of its entity that is not resolved, also one with tests. It waits
-// until each one is resolved; then the ladder ends with success.
+// Escalate requests the escalation of each open impact of its entity, also one with tests. It succeeds when none is
+// open. After a failed test, the controller can fail the ladder there.
 package steps
