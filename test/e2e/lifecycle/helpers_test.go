@@ -6,11 +6,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	gomegatypes "github.com/onsi/gomega/types"
 	authorizationv1 "k8s.io/api/authorization/v1"
+	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -52,6 +55,22 @@ const (
 
 // aggregateToLifecycle is the label of the ClusterRoles that the chart aggregates for the lifecycle controller.
 const aggregateToLifecycle = "accelerator-health.node.x-k8s.io/aggregate-to-lifecycle"
+
+// The labels of the new nodes of the specs, and the flags of the controller-manager for the new nodes.
+const (
+	// newNodeLabel marks the new nodes of the specs, which the NewNode rule of newNodePolicy matches.
+	newNodeLabel = framework.TestLabelPrefix + "new-node"
+	// rackLabel groups the new nodes of the specs into the batches of their racks.
+	rackLabel = framework.TestLabelPrefix + "rack"
+	// readyLabel is the label that the readiness criterion of the Tilt values reads.
+	readyLabel = framework.TestLabelPrefix + "ready"
+	// gateTaintFlag is the flag of the gate taint of the new nodes.
+	gateTaintFlag = "--new-node-gate-taint"
+	// batchPeriodFlag is the flag of the batch period of the new nodes.
+	batchPeriodFlag = "--new-node-batch-period"
+	// readinessConfigFlag is the flag of the file of the readiness criteria.
+	readinessConfigFlag = "--readiness-config"
+)
 
 // validationTest returns a ValidationTest with the spec and the template.
 func validationTest(name string, spec v1alpha1.ValidationTestSpec, template map[string]any) *v1alpha1.ValidationTest {
@@ -236,8 +255,8 @@ func runnerResources(ctx context.Context, request string) ([]unstructured.Unstru
 	return found, nil
 }
 
-// completeRunnerResource sets the conditions of a run that passed, as FinishCertification of NVSentinel.
-func completeRunnerResource(ctx context.Context, name string) error {
+// completeRunnerResource sets the conditions of a run with the condition ended True, as NVSentinel FinishCertification.
+func completeRunnerResource(ctx context.Context, name, ended string) error {
 	resource := &unstructured.Unstructured{}
 	resource.SetGroupVersionKind(runnerGVK)
 
@@ -254,10 +273,10 @@ func completeRunnerResource(ctx context.Context, name string) error {
 	for _, conditionType := range []string{runnerInProgress, runnerSucceeded, runnerFailed} {
 		condition := map[string]any{"type": conditionType, "status": "False", "reason": "NotApplicable",
 			"message": "", "lastTransitionTime": now}
-		if conditionType == runnerSucceeded {
+		if conditionType == ended {
 			condition["status"] = "True"
-			condition["reason"] = "AllWorkflowsSucceeded"
-			condition["message"] = "All certification categories completed successfully"
+			condition["reason"] = "AllWorkflows" + ended
+			condition["message"] = "The certification categories ended with the condition " + ended
 		}
 
 		conditions = append(conditions, condition)
@@ -272,4 +291,93 @@ func completeRunnerResource(ctx context.Context, name string) error {
 	}
 
 	return nil
+}
+
+// createNewNode creates the gated KWOK node name of the rack, with readyLabel when ready, and deletes it after.
+func createNewNode(ctx context.Context, name, rack string, gate corev1.Taint, ready bool) {
+	GinkgoHelper()
+
+	node, err := framework.KWOKNode(name)
+	Expect(err).NotTo(HaveOccurred())
+
+	node.Labels[newNodeLabel] = "true"
+	node.Labels[rackLabel] = rack
+	node.Spec.Taints = append(node.Spec.Taints, gate)
+
+	if ready {
+		node.Labels[readyLabel] = "true"
+	}
+
+	Expect(f.Client.Create(ctx, node, client.FieldOwner(framework.FieldOwner))).To(Succeed())
+	GinkgoWriter.Printf("Created the new node %s of %s\n", name, rack)
+
+	DeferCleanup(func(ctx context.Context) {
+		requests, err := f.ValidationRequestsOfNode(ctx, name)
+		Expect(err).NotTo(HaveOccurred())
+
+		for _, request := range requests {
+			Expect(client.IgnoreNotFound(f.Client.Delete(ctx, &request))).To(Succeed())
+		}
+
+		Expect(f.DeleteNode(ctx, name)).To(Succeed())
+	})
+}
+
+// waitForNewNodeRequest waits until one ValidationRequest targets each of the nodes and no other node, and returns it.
+// NVSentinel: tests/helpers/kube.go: WaitForValidationRequestForNodes
+func waitForNewNodeRequest(ctx context.Context, nodes []string) *v1alpha1.ValidationRequest {
+	GinkgoHelper()
+
+	var request v1alpha1.ValidationRequest
+
+	Eventually(ctx, func(g Gomega) {
+		for _, node := range nodes {
+			requests, err := f.ValidationRequestsOfNode(ctx, node)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(requests).To(HaveLen(1), "the ValidationRequests of the node %s", node)
+			g.Expect(requests[0].TargetNodeNames()).To(ConsistOf(nodes), "the ValidationRequest %s",
+				requests[0].Name)
+
+			request = requests[0]
+		}
+	}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
+
+	GinkgoWriter.Printf("The ValidationRequest %s targets the new nodes %v\n", request.Name, nodes)
+
+	return &request
+}
+
+// waitForNewNodeCondition waits until the node has NewNodeValidated of the ValidationRequest, which matches matchers.
+// NVSentinel: tests/helpers/kube.go: WaitForNodeConditionWithCheckName
+func waitForNewNodeCondition(ctx context.Context, node, request string, matchers ...gomegatypes.GomegaMatcher) {
+	GinkgoHelper()
+
+	Eventually(ctx, func(g Gomega) {
+		current, err := f.GetNode(ctx, node)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(current.Status.Conditions).To(ContainElement(And(append([]gomegatypes.GomegaMatcher{
+			HaveField("Type", v1alpha1.NodeConditionNewNodeValidated),
+			HaveField("Message", HavePrefix("Request "+request+": "))}, matchers...)...)),
+			"the conditions of the node %s", node)
+	}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
+}
+
+// gateTaint returns the gate taint of the new nodes, from the flag of the controller-manager, as key=value:effect.
+func gateTaint(ctx context.Context) corev1.Taint {
+	GinkgoHelper()
+
+	for _, flag := range []string{batchPeriodFlag, readinessConfigFlag} {
+		_, err := f.ControllerManagerFlag(ctx, flag)
+		Expect(err).NotTo(HaveOccurred(), framework.EnvironmentHint)
+	}
+
+	value, err := f.ControllerManagerFlag(ctx, gateTaintFlag)
+	Expect(err).NotTo(HaveOccurred(), framework.EnvironmentHint)
+
+	keyValue, effect, found := strings.Cut(value, ":")
+	Expect(found).To(BeTrue(), "the gate taint %q has no effect", value)
+
+	key, taintValue, _ := strings.Cut(keyValue, "=")
+
+	return corev1.Taint{Key: key, Value: taintValue, Effect: corev1.TaintEffect(effect)}
 }

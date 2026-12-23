@@ -50,14 +50,6 @@ spec:
                   description: LifecycleRule runs tests on the nodes or the pods that
                     it matches, at its trigger.
                   properties:
-                    batchPeriod:
-                      description: BatchPeriod is how long the core collects new nodes
-                        into one ValidationRequest.
-                      type: string
-                      x-kubernetes-validations:
-                      - message: must be more than 0s and at most 1h
-                        rule: duration(self) > duration('0s') && duration(self) <=
-                          duration('1h')
                     gangDiscovery:
                       description: GangDiscovery is how the core finds the gang of
                         a pod that the rule matches.
@@ -254,74 +246,6 @@ spec:
                         of a trigger that match, the highest priority wins.'
                       format: int32
                       type: integer
-                    readinessCriteria:
-                      description: ReadinessCriteria are the criteria that a node
-                        must meet before a test starts on it.
-                      items:
-                        description: ReadinessCriterion is a named CEL expression
-                          that a node must meet before a test starts on it.
-                        properties:
-                          expression:
-                            description: Expression is a CEL expression that returns
-                              a bool, and reads the variables `node` and `resourceSlices`.
-                            maxLength: 4096
-                            minLength: 1
-                            type: string
-                          name:
-                            description: Name identifies the criterion in the logs
-                              and in the conditions.
-                            maxLength: 63
-                            pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
-                            type: string
-                        required:
-                        - expression
-                        - name
-                        type: object
-                      maxItems: 16
-                      type: array
-                      x-kubernetes-list-map-keys:
-                      - name
-                      x-kubernetes-list-type: map
-                    schedulingGate:
-                      description: SchedulingGate is the gate that keeps workloads
-                        off the new nodes until their tests pass.
-                      properties:
-                        cordon:
-                          description: Cordon is true when the gate cordons the nodes.
-                          type: boolean
-                        taints:
-                          description: Taints are the taints of the gate.
-                          items:
-                            description: GateTaint is a taint of the gate of the new
-                              nodes.
-                            properties:
-                              effect:
-                                description: Effect is the effect of the taint.
-                                enum:
-                                - NoSchedule
-                                - PreferNoSchedule
-                                - NoExecute
-                                type: string
-                              key:
-                                description: Key is the key of the taint.
-                                maxLength: 317
-                                minLength: 1
-                                type: string
-                              value:
-                                description: Value is the value of the taint.
-                                maxLength: 63
-                                type: string
-                            required:
-                            - effect
-                            - key
-                            type: object
-                          maxItems: 16
-                          type: array
-                          x-kubernetes-list-type: atomic
-                      type: object
-                      x-kubernetes-validations:
-                      - message: set cordon, taints, or both
-                        rule: (has(self.cordon) && self.cordon) || has(self.taints)
                     tests:
                       description: Tests are the ValidationTests that the rule runs.
                       items:
@@ -366,18 +290,12 @@ spec:
                   - message: set interval with the trigger Periodic, and only with
                       it
                     rule: has(self.interval) == (self.trigger == 'Periodic')
-                  - message: batchPeriod applies only to the trigger NewNode
-                    rule: '!has(self.batchPeriod) || self.trigger == ''NewNode'''
-                  - message: readinessCriteria and groupBy apply only to the triggers
-                      Periodic and NewNode
-                    rule: (!has(self.readinessCriteria) && !has(self.groupBy)) ||
-                      self.trigger in ['Periodic', 'NewNode']
+                  - message: groupBy applies only to the triggers Periodic and NewNode
+                    rule: '!has(self.groupBy) || self.trigger in [''Periodic'', ''NewNode'']'
                   - message: gangDiscovery applies only to the triggers Preflight
                       and Postflight
                     rule: '!has(self.gangDiscovery) || self.trigger in [''Preflight'',
                       ''Postflight'']'
-                  - message: schedulingGate applies only to the trigger NewNode
-                    rule: '!has(self.schedulingGate) || self.trigger == ''NewNode'''
                 maxItems: 64
                 type: array
                 x-kubernetes-list-map-keys:

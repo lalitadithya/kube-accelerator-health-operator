@@ -276,6 +276,27 @@ make dev-env-clean
 - For a `Preflight` rule with a gang discovery, the webhook makes a ConfigMap
   for each gang, with its PodGroup as owner. The preflight controller writes
   the size of the gang and its peers into it.
+- A `NewNode` rule of a `LifecyclePolicy` runs its tests on the new nodes that
+  it matches. A new node has the gate taint of the chart value
+  `controllerManager.lifecycle.newNodeGateTaint`, which the kubelet sets at
+  registration. The lifecycle controller puts the new nodes into batches of
+  the chart value `controllerManager.lifecycle.newNodeBatchPeriod`, one batch
+  for each value of the `groupBy` label. Each batch gets one
+  `ValidationRequest`, and each node gets the condition `NewNodeValidated`.
+  After the request succeeds, the lifecycle controller removes the gate taint
+  and sets the condition `True`. A node of a failed request keeps its gate
+  taint, and its condition is `False`.
+- The chart value `controllerManager.lifecycle.readinessCriteria` lists the
+  readiness criteria of the new nodes: CEL expressions on the node and its
+  `ResourceSlice`s. A test of a new node starts only when the node meets each
+  criterion. [`examples/readinessconfiguration.yaml`](examples/readinessconfiguration.yaml)
+  has the criteria of NVSentinel.
+- A runner test with `supportsBatchingNodes` runs once on all the nodes of a
+  `ValidationRequest`, such as the new nodes of a rack. The API server checks
+  each test resource with strict field validation. A field that the CRD of the
+  runner does not have fails the test. When the lifecycle controller ends an
+  attempt early, the nodes of the attempt stay busy until its test resource is
+  gone.
 - [`proto/v1/incident.proto`](proto/v1/incident.proto) has the gRPC API that
   health checks use to report incidents. The apiserver serves it over TLS. Each
   health check sends the token of its pod, and may report only for its own node.

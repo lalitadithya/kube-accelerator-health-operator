@@ -124,6 +124,8 @@ func managerKubeconfig(ctx context.Context, user, serviceAccount string) string 
 			{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"pipelinepolicies",
 				"lifecyclepolicies"}, Verbs: []string{"list"}},
 			{APIGroups: []string{""}, Resources: []string{"nodes", "pods"}, Verbs: []string{"list", "watch"}},
+			{APIGroups: []string{"resource.k8s.io"}, Resources: []string{"resourceslices"},
+				Verbs: []string{"list", "watch"}},
 		}},
 		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: user},
 			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: user}, Subjects: subjects},

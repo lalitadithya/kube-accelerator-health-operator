@@ -153,7 +153,7 @@ func startStageWith(ctx context.Context, nodeInformers client.Reader) *quarantin
 	policies, err := pipelinepolicy.Load(ctx, env.Client)
 	Expect(err).NotTo(HaveOccurred())
 
-	stageInformers := startCache(ctx, healthcache.Options(policies))
+	stageInformers := startCache(ctx, healthcache.Options(policies, nil, nil))
 	if nodeInformers == nil {
 		nodeInformers = stageInformers
 	}
@@ -312,7 +312,7 @@ func runController(cfg *rest.Config) (stop func()) {
 	Expect(err).NotTo(HaveOccurred())
 
 	options := env.ManagerOptions()
-	options.Cache = withScheme(healthcache.Options(policies))
+	options.Cache = withScheme(healthcache.Options(policies, nil, nil))
 
 	mgr, err := ctrl.NewManager(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())
@@ -732,7 +732,7 @@ func frozenInformers(ctx context.Context) cache.Cache {
 	policies, err := pipelinepolicy.Load(ctx, env.Client)
 	Expect(err).NotTo(HaveOccurred())
 
-	return frozenCache(ctx, healthcache.Options(policies))
+	return frozenCache(ctx, healthcache.Options(policies, nil, nil))
 }
 
 // frozenCache returns a cache with options that has the objects of the API server as they are now, and then stops.

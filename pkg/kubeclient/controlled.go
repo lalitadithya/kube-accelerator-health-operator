@@ -40,11 +40,11 @@ type Object[T any] interface {
 	DeepCopyInto(T)
 }
 
-// ApplyControlled creates obj as fieldOwner, or adopts the object of owner with its name, and reports a create.
+// ApplyControlled creates obj as fieldOwner with opts, or adopts the object of owner by its name, and reports a create.
 // NVSentinel: fault-remediation/pkg/remediation/remediation.go: FaultRemediationClient.createOrReuseMaintenanceCR
 // NVSentinel: fault-remediation/pkg/remediation/remediation.go: checkExistingMaintenanceCR
 func ApplyControlled[T Object[T]](ctx context.Context, c client.Client, live client.Reader, owner client.Object,
-	obj T, fieldOwner string) (bool, error) {
+	obj T, fieldOwner string, opts ...client.CreateOption) (bool, error) {
 	kind := kindOf(obj)
 
 	for range createAttempts {
@@ -65,7 +65,7 @@ func ApplyControlled[T Object[T]](ctx context.Context, c client.Client, live cli
 			return false, fmt.Errorf("%w: failed to read %s %s: %w", ErrUnverified, kind, obj.GetName(), err)
 		}
 
-		created, err := create(ctx, c, obj, fieldOwner)
+		created, err := create(ctx, c, obj, fieldOwner, opts)
 		if err == nil {
 			return created, nil
 		}
@@ -96,8 +96,9 @@ func OwnerError(obj, owner client.Object) error {
 		ownerKind, owner.GetName())
 }
 
-// create creates obj as fieldOwner, with no creation time and status and with the trace context, and reads the reply.
-func create(ctx context.Context, c client.Client, obj client.Object, fieldOwner string) (bool, error) {
+// create creates obj as fieldOwner with opts, with no creation time, no status and the trace context, and reads it.
+func create(ctx context.Context, c client.Client, obj client.Object, fieldOwner string,
+	opts []client.CreateOption) (bool, error) {
 	kind := kindOf(obj)
 
 	span := trace.SpanFromContext(ctx)
@@ -120,7 +121,7 @@ func create(ctx context.Context, c client.Client, obj client.Object, fieldOwner 
 	unstructured.RemoveNestedField(apply.Object, "metadata", "creationTimestamp")
 	unstructured.RemoveNestedField(apply.Object, "status")
 
-	if err := c.Create(ctx, apply, client.FieldOwner(fieldOwner)); err != nil {
+	if err := c.Create(ctx, apply, append([]client.CreateOption{client.FieldOwner(fieldOwner)}, opts...)...); err != nil {
 		return false, fmt.Errorf("failed to create the object: %w", err)
 	}
 

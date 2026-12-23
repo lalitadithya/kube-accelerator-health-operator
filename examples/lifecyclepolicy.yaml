@@ -5,24 +5,15 @@ metadata:
   name: gpu-nodes
 spec:
   rules:
-  # Run dcgm-diag-test in batches of 10 minutes on the new GPU nodes, which join the cluster cordoned, and uncordon the nodes that pass. It ports newNodeValidation of the lifecycle-manager.
+  # Run dcgm-diag-test on the new GPU nodes, in the batches of the batch period of the controller-manager. A new node joins the cluster with the gate taint of the controller-manager (--new-node-gate-taint), which the kubelet sets at registration. A test starts on a node only when the node meets the readiness criteria of the controller-manager (examples/readinessconfiguration.yaml). The lifecycle controller removes the gate taint of a node after its tests pass. It ports newNodeValidation of the lifecycle-manager.
   - name: new-nodes
     trigger: NewNode
     match:
       all:
       - kind: Node
         expression: "'nvidia.com/gpu.present' in node.metadata.labels && node.metadata.labels['nvidia.com/gpu.present'] == 'true'"
-      - kind: Node
-        expression: has(node.spec.unschedulable) && node.spec.unschedulable
     tests:
     - name: dcgm-diag-test
-    batchPeriod: 10m
-    schedulingGate:
-      cordon: true
-    # A test starts only on a node with GPUs, from the device plugin or from the GPU DRA driver.
-    readinessCriteria:
-    - name: gpu-allocatable
-      expression: "(has(node.status.allocatable) && 'nvidia.com/gpu' in node.status.allocatable && quantity(node.status.allocatable['nvidia.com/gpu']) > 0) || resourceSlices.exists(s, s.spec.driver == 'gpu.nvidia.com' && has(s.spec.devices) && size(s.spec.devices) > 0)"
   # Run collective-test once a day on each rack of idle GPU nodes, with a low priority, so that workloads can preempt it.
   - name: idle-racks
     priority: 100

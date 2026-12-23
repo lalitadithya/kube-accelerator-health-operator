@@ -8,6 +8,7 @@ import (
 	"github.com/google/cel-go/cel"
 	"github.com/google/cel-go/ext"
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/klog/v2"
 
@@ -71,12 +72,12 @@ func (ir *IncidentRule) Evaluate(entry *v1alpha1.IncidentEntry) (bool, error) {
 	return matched, nil
 }
 
-// NewNodeRule compiles a Node rule.
+// NewNodeRule compiles a Node rule, with the CEL options, such as the options of CriteriaOptions.
 // NVSentinel: commons/pkg/celrule/celrule.go: NewNodeRule
-func NewNodeRule(expression string) (*NodeRule, error) {
+func NewNodeRule(expression string, options ...cel.EnvOption) (*NodeRule, error) {
 	klog.V(4).InfoS("Compile a Node rule", "expression", expression)
 
-	program, err := compile(NodeVar, expression)
+	program, err := compile(NodeVar, expression, options...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the Node rule: %w", err)
 	}
@@ -84,15 +85,29 @@ func NewNodeRule(expression string) (*NodeRule, error) {
 	return &NodeRule{program: program}, nil
 }
 
-// Evaluate evaluates the rule against the metadata and the spec of node.
+// Evaluate evaluates the rule against node, and against its ResourceSlices for a rule with CriteriaOptions.
 // NVSentinel: commons/pkg/celrule/celrule.go: NodeRule.Evaluate
-func (nm *NodeRule) Evaluate(node *corev1.Node) (bool, error) {
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: evaluateCriteriaWithSlices
+func (nm *NodeRule) Evaluate(node *corev1.Node, resourceSlices []resourcev1.ResourceSlice) (bool, error) {
 	klog.V(5).InfoS("Evaluate a Node rule", "node", node.Name)
 
 	nodeInfo, err := nodeToUnstructured(node)
 	if err != nil {
 		return false, fmt.Errorf("failed to evaluate the Node rule: %w", err)
 	}
+
+	resourceSliceMaps := make([]map[string]any, 0, len(resourceSlices))
+
+	for _, resourceSlice := range resourceSlices {
+		m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&resourceSlice)
+		if err != nil {
+			return false, fmt.Errorf("failed to convert ResourceSlice %s to unstructured: %w", resourceSlice.Name, err)
+		}
+
+		resourceSliceMaps = append(resourceSliceMaps, m)
+	}
+
+	nodeInfo[ResourceSlicesVar] = resourceSliceMaps
 
 	matched, err := evaluate(nm.program, nodeInfo)
 	if err != nil {
@@ -185,10 +200,10 @@ func nodeToUnstructured(node *corev1.Node) (map[string]any, error) {
 	}, nil
 }
 
-// NodeFieldPaths returns the paths of the node that a Node rule reads, and false when no set of paths describes them.
+// NodeFieldPaths returns the paths of the node that a Node rule with the options reads, and false for an unknown set.
 // NVSentinel: commons/pkg/celrule/celrule.go: NodeFieldPaths
-func NodeFieldPaths(expression string) (fieldPaths [][]string, isComplete bool, err error) {
-	_, checkedAst, err := typeCheck(NodeVar, expression)
+func NodeFieldPaths(expression string, options ...cel.EnvOption) (fieldPaths [][]string, isComplete bool, err error) {
+	_, checkedAst, err := typeCheck(NodeVar, expression, options...)
 	if err != nil {
 		return nil, false, fmt.Errorf("failed to find the field paths: %w", err)
 	}
@@ -198,10 +213,10 @@ func NodeFieldPaths(expression string) (fieldPaths [][]string, isComplete bool, 
 	return fieldPaths, isComplete, nil
 }
 
-// CheckBooleanExpression returns an error when expression cannot return a boolean in the environment of variable.
+// CheckBooleanExpression returns an error when expression cannot return a boolean for variable and the options.
 // NVSentinel: commons/pkg/celrule/celrule.go: CheckBooleanExpression
-func CheckBooleanExpression(variable, expression string) error {
-	_, checkedAst, err := typeCheck(variable, expression)
+func CheckBooleanExpression(variable, expression string, options ...cel.EnvOption) error {
+	_, checkedAst, err := typeCheck(variable, expression, options...)
 	if err != nil {
 		return fmt.Errorf("failed to check the result type: %w", err)
 	}
@@ -214,10 +229,10 @@ func CheckBooleanExpression(variable, expression string) error {
 	return fmt.Errorf("expression must return a boolean, got %s", outputType)
 }
 
-// compile parses and checks expression for variable, and returns its program.
+// compile parses and checks expression for variable with the options, and returns its program.
 // NVSentinel: commons/pkg/celrule/celrule.go: compile
-func compile(variable, expression string) (cel.Program, error) {
-	env, checkedAst, err := typeCheck(variable, expression)
+func compile(variable, expression string, options ...cel.EnvOption) (cel.Program, error) {
+	env, checkedAst, err := typeCheck(variable, expression, options...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to compile the expression: %w", err)
 	}
@@ -230,14 +245,14 @@ func compile(variable, expression string) (cel.Program, error) {
 	return program, nil
 }
 
-// typeCheck parses and checks expression in the environment of variable, with the string extensions.
+// typeCheck parses and checks expression in the environment of variable, with the string extensions and the options.
 // NVSentinel: commons/pkg/celrule/celrule.go: typeCheck
 // NVSentinel: commons/pkg/celrule/celrule.go: newEnv
-func typeCheck(variable, expression string) (*cel.Env, *cel.Ast, error) {
-	env, err := cel.NewEnv(
+func typeCheck(variable, expression string, options ...cel.EnvOption) (*cel.Env, *cel.Ast, error) {
+	env, err := cel.NewEnv(append([]cel.EnvOption{
 		cel.Variable(variable, cel.AnyType),
 		ext.Strings(),
-	)
+	}, options...)...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create CEL environment: %w", err)
 	}

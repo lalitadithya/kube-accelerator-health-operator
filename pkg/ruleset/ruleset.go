@@ -16,6 +16,8 @@ type RuleSet struct {
 	Priority int
 	// Match is the match list of the rule set.
 	Match v1alpha1.Match
+	// CriteriaFunctions gives the Node rules of the rule set the functions of celrule.CriteriaOptions.
+	CriteriaFunctions bool
 }
 
 // Entry is one rule set as a stage stores it.

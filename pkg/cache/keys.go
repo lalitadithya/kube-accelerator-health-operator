@@ -4,8 +4,10 @@ import (
 	"slices"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecyclepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/readiness"
 )
 
 // NodeKeys returns the Node keys of the Node rules, the label keys of the quarantine sections, and the state label.
@@ -41,6 +43,28 @@ func addRuleKeys(keys *nodecache.Keys, rule *v1alpha1.PipelineRule) {
 	// needed by quarantine: the label that its rule sets on the Node
 	if rule.Quarantine != nil && rule.Quarantine.Label != nil {
 		keys.AddLabel(rule.Quarantine.Label.Key)
+	}
+}
+
+// addNewNodeKeys adds to keys what the NewNode rules and the readiness criteria read, and the labels of the groupBy.
+func addNewNodeKeys(keys *nodecache.Keys, rules []lifecyclepolicy.Rule, criteria *readiness.Criteria) {
+	for _, rule := range rules {
+		// needed by lifecycle: the fields that its NewNode rules read, also of the status
+		for _, r := range slices.Concat(rule.Match.All, rule.Match.Any) {
+			keys.AddNewNodeExpression(r.Expression)
+		}
+
+		// needed by lifecycle: the label that groups the new nodes of a rule into batches
+		keys.AddLabel(rule.GroupBy)
+	}
+
+	if criteria == nil {
+		return
+	}
+
+	// needed by lifecycle: the fields that the readiness criteria read, also of the status
+	for _, criterion := range criteria.Items {
+		keys.AddNewNodeExpression(criterion.Expression)
 	}
 }
 

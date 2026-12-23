@@ -96,11 +96,6 @@ func (in GangDiscovery) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
-func (in GateTaint) OpenAPIModelName() string {
-	return "io.x-k8s.node.accelerator-health.v1alpha1.GateTaint"
-}
-
-// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in GroupVersionResource) OpenAPIModelName() string {
 	return "io.x-k8s.node.accelerator-health.v1alpha1.GroupVersionResource"
 }
@@ -251,6 +246,16 @@ func (in QuarantineTaint) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ReadinessConfiguration) OpenAPIModelName() string {
+	return "io.x-k8s.node.accelerator-health.v1alpha1.ReadinessConfiguration"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ReadinessConfigurationSpec) OpenAPIModelName() string {
+	return "io.x-k8s.node.accelerator-health.v1alpha1.ReadinessConfigurationSpec"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in ReadinessCriterion) OpenAPIModelName() string {
 	return "io.x-k8s.node.accelerator-health.v1alpha1.ReadinessCriterion"
 }
@@ -313,11 +318,6 @@ func (in RevalidationSection) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in Rule) OpenAPIModelName() string {
 	return "io.x-k8s.node.accelerator-health.v1alpha1.Rule"
-}
-
-// OpenAPIModelName returns the OpenAPI model name for this type.
-func (in SchedulingGate) OpenAPIModelName() string {
-	return "io.x-k8s.node.accelerator-health.v1alpha1.SchedulingGate"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.

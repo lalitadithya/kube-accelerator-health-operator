@@ -6,7 +6,8 @@
 //
 // The rules of all the policies have one order: the highest priority first, then the policy name, then the place of
 // the rule in its policy. For a trigger, the first rule of the trigger that matches decides. A Periodic or a NewNode
-// rule reads a Node, and a Preflight or a Postflight rule reads a pod.
+// rule reads a Node, and a Preflight or a Postflight rule reads a pod. A NewNode rule also has the CEL environment of
+// the criteria of package celrule: the ResourceSlices of the node, quantity() and now().
 //
 // A rule that fails to evaluate does not match, but the error names it, so the caller can refuse to decide.
 package lifecyclepolicy

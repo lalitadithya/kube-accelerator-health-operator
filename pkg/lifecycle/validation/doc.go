@@ -1,20 +1,15 @@
-// Package validation implements the validation controller of the lifecycle stage.
+// Package validation implements the validation controller, a port of the ValidationRequest controller of NVSentinel.
+// It runs the tests of each ValidationRequest in Jobs, Pods or runner resources, and records the outcome on each node.
+// A test that cannot run fails, and its result says why.
 //
-// The controller ports the ValidationRequest controller of the lifecycle-manager of NVSentinel. It runs the tests of
-// each ValidationRequest, and records the outcome of each test on each node. The template of a ValidationTest is a
-// Job, a Pod, or the custom resource of a Kubernetes-native test runner. A test that cannot run fails with a result
-// that says why.
+// A runner test with supportsBatchingNodes runs once on all the nodes of the request, with its batch rules. Each test
+// resource gets strict field validation, and a refused field fails the test group. Each attempt records the kind of
+// its resource. The request controls its resources and needs no finalizer, and the cleanup deletes no other resource.
 //
-// A node runs one request at a time, and a test runs on one node at a time. An in-memory claim keeps a second request
-// off a node.
+// A node runs one request at a time. An interrupted attempt keeps its nodes until its test resource is gone. When a
+// restart removes or changes the test of an attempt, the request keeps its nodes and returns an error.
 //
-// A pass has the five steps of package stage. Step 2 decides the status, and plans to delete the finished test
-// resources and to start new attempts. Each status write has the resourceVersion of the read, so a stale pass gets a
-// conflict. The request controls its test resources, so it needs no finalizer.
-//
-// The controller-manager reads the ValidationTests once, at its start. The controller binds a test pod to its node
-// with nodeName.
-//
-// Known gaps: a request frees its node before it deletes its finished test resources. So a timed-out test that the
-// controller cannot delete can run beside a second test.
+// A NewNode request tests a node only when it meets the readiness criteria. A node that no longer meets them fails its
+// attempt with NodeReadinessViolation, and the retry waits. A change that a criterion reads wakes the request, with a
+// fallback pass after 30 seconds. A criterion on a field outside the cache fails the request.
 package validation

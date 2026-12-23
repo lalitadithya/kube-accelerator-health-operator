@@ -45,7 +45,7 @@ var _ = Describe("NodeRule", func() {
 				Labels:      map[string]string{},
 				Annotations: map[string]string{},
 			},
-		})
+		}, nil)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(matched).To(BeTrue())
 	})

@@ -33,6 +33,18 @@ func withDeviceKinds(kinds string) func(context.Context) []string {
 	}
 }
 
+// withReadiness writes a ReadinessConfiguration with the YAML criteria to a file, and returns the flags of a start with it.
+func withReadiness(criteria string) func(context.Context) []string {
+	return func(context.Context) []string {
+		path := filepath.Join(GinkgoT().TempDir(), "readiness.yaml")
+		Expect(os.WriteFile(path, []byte("apiVersion: accelerator-health.node.x-k8s.io/v1alpha1\n"+
+			"kind: ReadinessConfiguration\nspec:\n  criteria: "+criteria+"\n"), 0o600)).To(Succeed())
+
+		return []string{"--controllers=lifecycle", "--test-namespace=" + metav1.NamespaceDefault,
+			"--readiness-config=" + path}
+	}
+}
+
 // writePodFile writes a pod file with content, and returns its path.
 func writePodFile(content string) string {
 	GinkgoHelper()
@@ -146,6 +158,31 @@ func withBrokenGang(ctx context.Context) []string {
 	return []string{"--controllers=preflight"}
 }
 
+// withNewNodeRule creates the LifecyclePolicy start-new-nodes, whose NewNode rule has groupBy and a test of no file.
+func withNewNodeRule(ctx context.Context) []string {
+	create(ctx, &v1alpha1.LifecyclePolicy{ObjectMeta: metav1.ObjectMeta{Name: "start-new-nodes"},
+		Spec: v1alpha1.LifecyclePolicySpec{Rules: []v1alpha1.LifecycleRule{{Name: "racks",
+			Trigger: v1alpha1.LifecycleTriggerNewNode, GroupBy: "example.com/rack",
+			Match: v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindNode,
+				Expression: "quantity(node.metadata.labels['nvidia.com/gpu.count']) > 0"}}},
+			Tests: []v1alpha1.ValidationTestReference{{Name: "dcgm-diag-test"}}}}}})
+
+	return []string{"--controllers=lifecycle", "--test-namespace=" + metav1.NamespaceDefault}
+}
+
+// withManagedFieldsRule creates the LifecyclePolicy start-managed-fields, whose NewNode rule reads the managed fields.
+func withManagedFieldsRule(ctx context.Context) []string {
+	create(ctx, &v1alpha1.LifecyclePolicy{ObjectMeta: metav1.ObjectMeta{Name: "start-managed-fields"},
+		Spec: v1alpha1.LifecyclePolicySpec{Rules: []v1alpha1.LifecycleRule{{Name: "kubelet-nodes",
+			Trigger: v1alpha1.LifecycleTriggerNewNode,
+			Match: v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindNode,
+				Expression: "node.metadata.managedFields.exists(f, f.manager == 'kubelet')"}}},
+			Tests: []v1alpha1.ValidationTestReference{{Name: "dcgm-diag-test"}}}}}})
+
+	return []string{"--controllers=lifecycle", "--test-namespace=" + metav1.NamespaceDefault,
+		"--new-node-gate-taint=example.com/new-node:NoSchedule"}
+}
+
 // The start of the controller-manager, which stops on a flag or an input that it cannot use.
 var _ = Describe("The start of the controller-manager", func() {
 	DescribeTable("ends with the exit code 1, and the error names the flag or the input that is not valid",
@@ -199,6 +236,36 @@ var _ = Describe("The start of the controller-manager", func() {
 		Entry("a revalidation rule that names a ValidationTest of no file", withAbsentTest,
 			[]string{"failed to check the tests of the PipelinePolicies", "start-absent-test/revalidate",
 				"the ValidationTest dcgm-diag-test, which no test file has"}),
+		Entry("a NewNode rule that names a ValidationTest of no file and groups the nodes, with no gate taint and no "+
+			"batch period", withNewNodeRule,
+			[]string{"failed to set up controller lifecycle", "failed to check the NewNode rules",
+				"the NewNode rule start-new-nodes/racks names the ValidationTest dcgm-diag-test, which no test file has",
+				"the NewNode rule start-new-nodes/racks needs the gate taint of the new nodes (--new-node-gate-taint)",
+				"the NewNode rule start-new-nodes/racks groups the new nodes by the label example.com/rack, and needs a " +
+					"batch period (--new-node-batch-period)"}),
+		Entry("a NewNode rule that reads the managed fields, which the cache never keeps", withManagedFieldsRule,
+			[]string{"failed to check the NewNode rules", "the NewNode rule start-managed-fields/kubelet-nodes reads " +
+				"node.metadata.managedFields, a field outside the cache"}),
+		Entry("a gate taint with the effect PreferNoSchedule", withFlags("--controllers=lifecycle",
+			"--new-node-gate-taint=example.com/new-node=true:PreferNoSchedule"),
+			[]string{`invalid argument "example.com/new-node=true:PreferNoSchedule" for "--new-node-gate-taint" flag`,
+				"the effect of a gate is NoSchedule or NoExecute"}),
+		Entry("a gate taint with no effect", withFlags("--controllers=lifecycle",
+			"--new-node-gate-taint=example.com/new-node"),
+			[]string{`invalid argument "example.com/new-node" for "--new-node-gate-taint" flag`,
+				"the form is key=value:effect or key:effect"}),
+		Entry("a batch period over 1h", withFlags("--controllers=lifecycle", "--test-namespace=default",
+			"--new-node-batch-period=61m"), []string{"--new-node-batch-period must be from 0s to 1h0m0s, got 1h1m0s"}),
+		Entry("a field that a readiness criterion does not have",
+			withReadiness(`[{name: gpu-allocatable, expresion: "true"}]`),
+			[]string{"failed to load the readiness criteria", "strict decoding error: unknown field",
+				"spec.criteria[0].expresion"}),
+		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness_test.go: TestBuildReadinessProgramsResourceSliceWatch/syntax error
+		Entry("two readiness criteria with one name, and a readiness criterion that does not compile",
+			withReadiness(`[{name: gpu, expression: "true"}, {name: gpu, expression: "true"}, `+
+				`{name: broken, expression: "resourceSlices.exists(s,"}]`),
+			[]string{"failed to load the readiness criteria", "two criteria have the name gpu",
+				"failed to compile the criterion broken"}),
 		Entry("a gang discovery whose minCountExpr does not compile", withBrokenGang,
 			[]string{"failed to create controller preflight", "start-broken-gang/gangs",
 				`failed to compile minCountExpr "podGroup.spec.minMember +"`}),

@@ -1,0 +1,13 @@
+# The readiness criteria of the new nodes, with the readiness criteria of the chart of NVSentinel. A ValidationRequest of new nodes starts a test on a node only when the node meets each criterion, in this order. A ReadinessConfiguration is a YAML file of the API, and no custom resource. Put its criteria in the chart value controllerManager.lifecycle.readinessCriteria: the chart writes this file for the controller-manager, which reads it when it starts.
+apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+kind: ReadinessConfiguration
+metadata:
+  name: readiness-criteria
+spec:
+  criteria:
+  # A test starts only on a node with GPUs, from the device plugin or from the GPU DRA driver.
+  - name: gpu-allocatable
+    expression: "(has(node.status.allocatable) && 'nvidia.com/gpu' in node.status.allocatable && quantity(node.status.allocatable['nvidia.com/gpu']) > 0) || resourceSlices.exists(s, s.spec.driver == 'gpu.nvidia.com' && has(s.spec.devices) && size(s.spec.devices) > 0)"
+  # A test starts only on a node with no failure: no failure condition that the incident controller sets is True.
+  - name: not-under-quarantine
+    expression: "!(has(node.status.conditions) && node.status.conditions.exists(c, c.type in ['DeviceFailed', 'DeviceDegraded', 'NodeFailed', 'NodeDegraded', 'NodeGroupFailed', 'NodeGroupDegraded'] && c.status == 'True'))"

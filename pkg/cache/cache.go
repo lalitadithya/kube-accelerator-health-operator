@@ -10,8 +10,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecyclepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/readiness"
 )
 
 // NodeIndex is the field index of the pods by the name of their node. The index has no DaemonSet pod.
@@ -27,9 +29,20 @@ const IncidentNodeField = ".spec.nodeMeta.name"
 // GangIndex is the field index of the gang pods by the name of the ConfigMap of their gang volume.
 const GangIndex = ".spec.volumes.gangConfigMap"
 
-// Options returns the options of the cache of the controller-manager, with the keys that the rules of policies read.
-func Options(policies *pipelinepolicy.Policies) ctrlcache.Options {
-	return OptionsFor(NodeKeys(policies), PodLabelKeys(policies))
+// Options returns the options of the cache of the controller-manager, with the keys that the rules and criteria read.
+func Options(policies *pipelinepolicy.Policies, newNodeRules []lifecyclepolicy.Rule,
+	criteria *readiness.Criteria) ctrlcache.Options {
+	keys := NodeKeys(policies)
+	addNewNodeKeys(&keys, newNodeRules, criteria)
+
+	options := OptionsFor(keys, PodLabelKeys(policies))
+
+	if watch := ResourceSliceWatch(newNodeRules, criteria); watch.Enabled {
+		options.ByObject[&resourcev1.ResourceSlice{}] = ctrlcache.ByObject{
+			Transform: resourceSliceTransform(watch.Drivers)}
+	}
+
+	return options
 }
 
 // OptionsFor returns the options of the cache with the Node keys and the pod label keys of the rules.

@@ -30,15 +30,15 @@ var _ = Describe("A ValidationRequest", Ordered, func() {
 	})
 
 	// NVSentinel: tests/validation_request_test.go: TestValidationController: Nodes have active-validation-request and validation-session annotations
+	// NVSentinel: tests/validation_request_test.go: TestValidationController: ValidationRequest has 3 test groups with correct node group membership
 	It("runs on its nodes, and holds them until it ends", func(ctx SpecContext) {
 		vr := waitForPhase(ctx, request, v1alpha1.ValidationPhaseRunning)
 
-		var tested []string
-		for _, group := range vr.Status.TestGroups {
-			tested = append(tested, group.Nodes...)
-		}
-
-		Expect(tested).To(ContainElements(nodes), "the test groups of the request test each node")
+		Expect(vr.Status.TestGroups).To(ConsistOf(
+			And(HaveField("Tests", []string{smokeTestName}), HaveField("Nodes", []string{nodes[0]})),
+			And(HaveField("Tests", []string{smokeTestName}), HaveField("Nodes", []string{nodes[1]})),
+			And(HaveField("Tests", []string{runnerTestName}), HaveField("Nodes", ConsistOf(nodes))),
+		), "one test group of the Job test for each node, and one of the runner test for both nodes")
 
 		waiting = createValidationRequest(ctx, nodes[:1], smokeTestName)
 		waitForPhase(ctx, waiting, v1alpha1.ValidationPhasePending)
@@ -52,7 +52,7 @@ var _ = Describe("A ValidationRequest", Ordered, func() {
 	})
 
 	// NVSentinel: tests/validation_request_test.go: TestValidationController: Certification is created for the NVCRE tests with correct node and category membership
-	It("creates a resource of the test runner with the template and the node of each run", func(ctx SpecContext) {
+	It("creates one resource of the test runner with the template and the nodes of the request", func(ctx SpecContext) {
 		var resources []unstructured.Unstructured
 
 		Eventually(ctx, func(g Gomega) {
@@ -60,29 +60,21 @@ var _ = Describe("A ValidationRequest", Ordered, func() {
 
 			resources, err = runnerResources(ctx, request)
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(resources).To(HaveLen(len(nodes)))
+			g.Expect(resources).To(HaveLen(1))
 		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
 
-		var targets []string
+		resource := &resources[0]
 
-		for i := range resources {
-			resource := &resources[i]
+		nodeNames, _, err := unstructured.NestedStringSlice(resource.Object, "spec", "target", "nodeNames")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(nodeNames).To(ConsistOf(nodes), "the %s %s tests both nodes", runnerGVK.Kind, resource.GetName())
 
-			nodeNames, _, err := unstructured.NestedStringSlice(resource.Object, "spec", "target", "nodeNames")
-			Expect(err).NotTo(HaveOccurred())
-			Expect(nodeNames).To(HaveLen(1), "the %s %s tests one node", runnerGVK.Kind, resource.GetName())
+		categories, _, err := unstructured.NestedSlice(resource.Object, "spec", "categories")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(categories).To(Equal(runnerCategories()), "the %s %s has the categories of the template",
+			runnerGVK.Kind, resource.GetName())
 
-			targets = append(targets, nodeNames...)
-
-			categories, _, err := unstructured.NestedSlice(resource.Object, "spec", "categories")
-			Expect(err).NotTo(HaveOccurred())
-			Expect(categories).To(Equal(runnerCategories()), "the %s %s has the categories of the template",
-				runnerGVK.Kind, resource.GetName())
-
-			Expect(completeRunnerResource(ctx, resource.GetName())).To(Succeed())
-		}
-
-		Expect(targets).To(ConsistOf(nodes))
+		Expect(completeRunnerResource(ctx, resource.GetName(), runnerSucceeded)).To(Succeed())
 	})
 
 	// NVSentinel: tests/validation_request_test.go: TestValidationController: ValidationRequest reaches Succeeded

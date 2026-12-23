@@ -44,10 +44,8 @@ var _ = Describe("ValidationRequest controller", func() {
 						Tests:  []string{"basic"},
 						Nodes:  []string{nodeName},
 						Phase:  v1alpha1.ValidationPhaseSucceeded,
-						Attempts: []v1alpha1.AttemptStatus{{
-							ObjectName: attemptObjectName(vrName, grp, 1),
-							Phase:      v1alpha1.ValidationPhaseSucceeded,
-						}},
+						Attempts: []v1alpha1.AttemptStatus{h.attempt("basic", attemptObjectName(vrName, grp, 1),
+							v1alpha1.ValidationPhaseSucceeded, "")},
 					}},
 					Results: []v1alpha1.ValidationResult{result},
 				}))
@@ -66,9 +64,42 @@ var _ = Describe("ValidationRequest controller", func() {
 				v1alpha1.ValidationResult{Outcome: v1alpha1.ValidationOutcomePassed, Message: "passed"}),
 		)
 
-		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller group construction produces four groups when both node batching and test batching are disabled
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller group construction batches multiple nodes into one group when node batching is true
-		// NVSentinel: tests/validation_request_test.go: TestValidationController: ValidationRequest has 3 test groups with correct node group membership
+		It("runs one test runner resource on all the nodes of the request, such as a rack, when the test supports "+
+			"batches", func(ctx SpecContext) {
+			h := newHarness(ctx, runnerTest("basic", withBatchMinimum(2, v1alpha1.BatchFailurePolicyFail)))
+			vrName, node1, node2 := h.name("vr"), h.name("node1"), h.name("node2")
+			h.createNodes(ctx, node1, node2)
+			h.createRequest(ctx, vrName, []string{node1, node2}, "basic")
+			grp := groupName("basic", 1)
+
+			h.passUntil(ctx, vrName, v1alpha1.ValidationPhaseRunning, 5)
+
+			runs := listOf(testRunGVK)
+			Expect(env.Client.List(ctx, runs, client.InNamespace(h.namespace))).To(Succeed())
+			Expect(runs.Items).To(HaveLen(1))
+			Expect(runs.Items[0].Object["spec"]).To(HaveKeyWithValue("nodes", []any{node1, node2}))
+
+			vr := h.run(ctx, vrName, h.finishing(report{exitCode: 0, message: "passed"}))
+
+			Expect(vr.Status).To(Equal(v1alpha1.ValidationRequestStatus{
+				Phase: v1alpha1.ValidationPhaseSucceeded,
+				TestGroups: []v1alpha1.TestGroupStatus{{
+					Name:  grp,
+					Tests: []string{"basic"},
+					Nodes: []string{node1, node2},
+					Phase: v1alpha1.ValidationPhaseSucceeded,
+					Attempts: []v1alpha1.AttemptStatus{h.attempt("basic", attemptObjectName(vrName, grp, 1),
+						v1alpha1.ValidationPhaseSucceeded, "")},
+				}},
+				Results: []v1alpha1.ValidationResult{
+					{Target: node1, Test: "basic", Outcome: v1alpha1.ValidationOutcomePassed, Message: "passed"},
+					{Target: node2, Test: "basic", Outcome: v1alpha1.ValidationOutcomePassed, Message: "passed"},
+				},
+			}))
+		})
+
+		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller group construction produces four groups when both node batching and test batching are disabled
 		It("produces four groups when both node batching and test batching are disabled", func(ctx SpecContext) {
 			h := newHarness(ctx, jobTest("test-a"), jobTest("test-b"))
 			vrName, node1, node2 := h.name("vr"), h.name("node1"), h.name("node2")
@@ -147,33 +178,36 @@ var _ = Describe("ValidationRequest controller", func() {
 		})
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller pending phase fails immediately when the batch minimum is not met and BatchFailurePolicyFail is fail
-		It("fails immediately when the batch minimum is not met and BatchFailurePolicyFail is fail",
-			func(ctx SpecContext) {
-				h := newHarness(ctx, jobTest("basic", withBatchMinimum(2, v1alpha1.BatchFailurePolicyFail)))
-				vrName, nodeName := h.name("vr"), h.name("node")
-				h.createNodes(ctx, nodeName)
-				h.createRequest(ctx, vrName, []string{nodeName}, "basic")
+		It("fails immediately, with one group of all the nodes, when the batch minimum is not met and "+
+			"BatchFailurePolicyFail is fail", func(ctx SpecContext) {
+			h := newHarness(ctx, runnerTest("basic", withBatchMinimum(3, v1alpha1.BatchFailurePolicyFail)))
+			vrName, node1, node2 := h.name("vr"), h.name("node1"), h.name("node2")
+			h.createNodes(ctx, node1, node2)
+			h.createRequest(ctx, vrName, []string{node1, node2}, "basic")
 
-				vr := h.run(ctx, vrName)
+			vr := h.run(ctx, vrName)
 
-				Expect(vr.Status.Phase).To(Equal(v1alpha1.ValidationPhaseFailed))
-				Expect(vr.Status.TestGroups).To(HaveLen(1))
-				Expect(vr.Status.TestGroups[0].Name).To(Equal(groupName("basic", 1)))
-				Expect(vr.Status.TestGroups[0].Phase).To(Equal(v1alpha1.ValidationPhaseFailed))
-				Expect(vr.Status.TestGroups[0].Attempts[0].FailureReason).
-					To(Equal(v1alpha1.ValidationFailureBatchMinimumNotMet))
-				Expect(vr.Status.Results).To(Equal([]v1alpha1.ValidationResult{{
-					Target:  nodeName,
-					Test:    "basic",
-					Outcome: v1alpha1.ValidationOutcomeUnknown,
-					Message: "the test needs 2 nodes in a run, and the lifecycle controller runs each test on 1 node",
-				}}))
-			})
+			Expect(vr.Status.Phase).To(Equal(v1alpha1.ValidationPhaseFailed))
+			Expect(vr.Status.TestGroups).To(HaveLen(1))
+			Expect(vr.Status.TestGroups[0].Name).To(Equal(groupName("basic", 1)))
+			Expect(vr.Status.TestGroups[0].Nodes).To(ConsistOf(node1, node2))
+			Expect(vr.Status.TestGroups[0].Phase).To(Equal(v1alpha1.ValidationPhaseFailed))
+			Expect(vr.Status.TestGroups[0].Attempts[0].FailureReason).
+				To(Equal(v1alpha1.ValidationFailureBatchMinimumNotMet))
+
+			message := "the test needs 3 nodes in a run, and the request has 2"
+			Expect(vr.Status.Results).To(ConsistOf(
+				v1alpha1.ValidationResult{Target: node1, Test: "basic", Outcome: v1alpha1.ValidationOutcomeUnknown,
+					Message: message},
+				v1alpha1.ValidationResult{Target: node2, Test: "basic", Outcome: v1alpha1.ValidationOutcomeUnknown,
+					Message: message},
+			))
+		})
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller pending phase skips the test and succeeds when the batch minimum is not met and BatchFailurePolicyIgnore is ignore
 		It("skips the test and succeeds when the batch minimum is not met and BatchFailurePolicyIgnore is ignore",
 			func(ctx SpecContext) {
-				h := newHarness(ctx, jobTest("basic", withBatchMinimum(2, v1alpha1.BatchFailurePolicyIgnore)))
+				h := newHarness(ctx, runnerTest("basic", withBatchMinimum(2, v1alpha1.BatchFailurePolicyIgnore)))
 				vrName, nodeName := h.name("vr"), h.name("node")
 				h.createNodes(ctx, nodeName)
 				h.createRequest(ctx, vrName, []string{nodeName}, "basic")
@@ -189,7 +223,7 @@ var _ = Describe("ValidationRequest controller", func() {
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller pending phase skips one test and proceeds to running when only one test's batch minimum is met
 		It("skips one test and proceeds to running when only one test's batch minimum is met", func(ctx SpecContext) {
 			h := newHarness(ctx, jobTest("test-a"),
-				jobTest("test-b", withBatchMinimum(2, v1alpha1.BatchFailurePolicyIgnore)))
+				runnerTest("test-b", withBatchMinimum(2, v1alpha1.BatchFailurePolicyIgnore)))
 			vrName, nodeName := h.name("vr"), h.name("node")
 			h.createNodes(ctx, nodeName)
 			h.createRequest(ctx, vrName, []string{nodeName}, "test-a", "test-b")
@@ -436,11 +470,8 @@ var _ = Describe("ValidationRequest controller", func() {
 						Tests:  []string{"basic"},
 						Nodes:  []string{nodeName},
 						Phase:  v1alpha1.ValidationPhaseFailed,
-						Attempts: []v1alpha1.AttemptStatus{{
-							ObjectName:    attemptObjectName(vrName, grp, 1),
-							Phase:         v1alpha1.ValidationPhaseFailed,
-							FailureReason: v1alpha1.ValidationFailureTestFailed,
-						}},
+						Attempts: []v1alpha1.AttemptStatus{h.attempt("basic", attemptObjectName(vrName, grp, 1),
+							v1alpha1.ValidationPhaseFailed, v1alpha1.ValidationFailureTestFailed)},
 					}},
 					Results: []v1alpha1.ValidationResult{result},
 				}))
@@ -506,16 +537,10 @@ var _ = Describe("ValidationRequest controller", func() {
 					Nodes:  []string{nodeName},
 					Phase:  v1alpha1.ValidationPhaseFailed,
 					Attempts: []v1alpha1.AttemptStatus{
-						{
-							ObjectName:    attemptObjectName(vrName, grp, 1),
-							Phase:         v1alpha1.ValidationPhaseFailed,
-							FailureReason: v1alpha1.ValidationFailureTestFailed,
-						},
-						{
-							ObjectName:    attemptObjectName(vrName, grp, 2),
-							Phase:         v1alpha1.ValidationPhaseFailed,
-							FailureReason: v1alpha1.ValidationFailureTestFailed,
-						},
+						h.attempt("basic", attemptObjectName(vrName, grp, 1), v1alpha1.ValidationPhaseFailed,
+							v1alpha1.ValidationFailureTestFailed),
+						h.attempt("basic", attemptObjectName(vrName, grp, 2), v1alpha1.ValidationPhaseFailed,
+							v1alpha1.ValidationFailureTestFailed),
 					},
 				}},
 				Results: []v1alpha1.ValidationResult{{
@@ -546,15 +571,9 @@ var _ = Describe("ValidationRequest controller", func() {
 					Nodes:  []string{nodeName},
 					Phase:  v1alpha1.ValidationPhaseSucceeded,
 					Attempts: []v1alpha1.AttemptStatus{
-						{
-							ObjectName:    attemptObjectName(vrName, grp, 1),
-							Phase:         v1alpha1.ValidationPhaseFailed,
-							FailureReason: v1alpha1.ValidationFailureTestFailed,
-						},
-						{
-							ObjectName: attemptObjectName(vrName, grp, 2),
-							Phase:      v1alpha1.ValidationPhaseSucceeded,
-						},
+						h.attempt("basic", attemptObjectName(vrName, grp, 1), v1alpha1.ValidationPhaseFailed,
+							v1alpha1.ValidationFailureTestFailed),
+						h.attempt("basic", attemptObjectName(vrName, grp, 2), v1alpha1.ValidationPhaseSucceeded, ""),
 					},
 				}},
 				Results: []v1alpha1.ValidationResult{{
@@ -597,32 +616,68 @@ var _ = Describe("ValidationRequest controller", func() {
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller node deletion while running fails the group even with retries configured when a deleted node violates the batch minimum (non-retryable)
 		It("fails the group even with retries configured when a deleted node violates the batch minimum (non-retryable)",
 			func(ctx SpecContext) {
-				h := newHarness(ctx, jobTest("basic", withRetries(2)))
+				h := newHarness(ctx, runnerTest("basic", withRetries(2),
+					withBatchMinimum(2, v1alpha1.BatchFailurePolicyFail)))
 				vrName, node1, node2 := h.name("vr"), h.name("node1"), h.name("node2")
 				h.createNodes(ctx, node1, node2)
 				h.createRequest(ctx, vrName, []string{node1, node2}, "basic")
+				grp := groupName("basic", 1)
 
-				h.passUntil(ctx, vrName, v1alpha1.ValidationPhaseRunning, 5)
-
-				deleteNode(ctx, node2)
-				vr := h.passes(ctx, vrName, 1)
-
-				deleted := group(vr, "basic", node2)
-				Expect(deleted.Phase).To(Equal(v1alpha1.ValidationPhaseFailed))
-				Expect(deleted.Attempts).To(HaveLen(1))
-				Expect(deleted.Attempts[0].FailureReason).To(Equal(v1alpha1.ValidationFailureNodeDeleted))
-				Expect(deleted.Attempts[0].FailedNodes).To(Equal([]string{node2}))
-
-				vr = h.run(ctx, vrName, h.finishing(passed))
+				vr := h.run(ctx, vrName, func(ctx context.Context, _ *v1alpha1.ValidationRequest) {
+					deleteNode(ctx, node2)
+				})
 
 				Expect(vr.Status.Phase).To(Equal(v1alpha1.ValidationPhaseFailed))
-				Expect(vr.Status.Skipped).NotTo(BeNil())
-				Expect(vr.Status.Skipped.Nodes).To(ConsistOf(node2))
-				Expect(vr.Status.Results).To(ConsistOf(
-					v1alpha1.ValidationResult{Target: node1, Test: "basic", Outcome: v1alpha1.ValidationOutcomePassed},
-					v1alpha1.ValidationResult{Target: node2, Test: "basic", Outcome: v1alpha1.ValidationOutcomeUnknown,
-						Message: "the node was deleted"},
-				))
+				Expect(vr.Status.TestGroups).To(Equal([]v1alpha1.TestGroupStatus{{
+					Name:  grp,
+					Tests: []string{"basic"},
+					Nodes: []string{node1},
+					Phase: v1alpha1.ValidationPhaseFailed,
+					Attempts: []v1alpha1.AttemptStatus{withFailedNodes(h.attempt("basic",
+						attemptObjectName(vrName, grp, 1), v1alpha1.ValidationPhaseFailed,
+						v1alpha1.ValidationFailureNodeDeleted), node2)},
+				}}))
+				Expect(vr.Status.Skipped).To(Equal(&v1alpha1.SkippedStatus{Nodes: []string{node2}}))
+				Expect(vr.Status.Results).To(Equal([]v1alpha1.ValidationResult{{Target: node1, Test: "basic",
+					Outcome: v1alpha1.ValidationOutcomeUnknown, Message: "nodes of the run were deleted: " + node2}}))
+			})
+
+		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller node deletion while running fails the attempt with NodeDeleted and retries when a node is deleted but the batch minimum is still met
+		It("retries the run on the remaining nodes when a deleted node leaves the batch minimum met",
+			func(ctx SpecContext) {
+				h := newHarness(ctx, runnerTest("basic", withRetries(1),
+					withBatchMinimum(1, v1alpha1.BatchFailurePolicyFail)))
+				vrName, node1, node2 := h.name("vr"), h.name("node1"), h.name("node2")
+				h.createNodes(ctx, node1, node2)
+				h.createRequest(ctx, vrName, []string{node1, node2}, "basic")
+				grp := groupName("basic", 1)
+
+				vr := h.run(ctx, vrName, func(ctx context.Context, _ *v1alpha1.ValidationRequest) {
+					deleteNode(ctx, node2)
+				}, func(ctx context.Context, vr *v1alpha1.ValidationRequest) {
+					run, exists := h.object(ctx, "basic", lastObject(&vr.Status.TestGroups[0]))
+					Expect(exists).To(BeTrue())
+					Expect(run.Object["spec"]).To(HaveKeyWithValue("nodes", []any{node1}))
+					h.finishRunning(ctx, vr, passed)
+				})
+
+				Expect(vr.Status).To(Equal(v1alpha1.ValidationRequestStatus{
+					Phase: v1alpha1.ValidationPhaseSucceeded,
+					TestGroups: []v1alpha1.TestGroupStatus{{
+						Name:  grp,
+						Tests: []string{"basic"},
+						Nodes: []string{node1},
+						Phase: v1alpha1.ValidationPhaseSucceeded,
+						Attempts: []v1alpha1.AttemptStatus{
+							withFailedNodes(h.attempt("basic", attemptObjectName(vrName, grp, 1),
+								v1alpha1.ValidationPhaseFailed, v1alpha1.ValidationFailureNodeDeleted), node2),
+							h.attempt("basic", attemptObjectName(vrName, grp, 2), v1alpha1.ValidationPhaseSucceeded, ""),
+						},
+					}},
+					Skipped: &v1alpha1.SkippedStatus{Nodes: []string{node2}},
+					Results: []v1alpha1.ValidationResult{{Target: node1, Test: "basic",
+						Outcome: v1alpha1.ValidationOutcomePassed}},
+				}))
 			})
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller node deletion while running marks the request as successful when all nodes are deleted during running despite a failed group
@@ -822,6 +877,32 @@ var _ = Describe("ValidationRequest controller", func() {
 			Entry("the Pod of preflight-dcgm-diag", "preflight-dcgm-diag"),
 		)
 
+		It("fails the test group with no retry when the API server refuses a field of the test runner resource",
+			func(ctx SpecContext) {
+				vt := runnerTest("basic", withRetries(1))
+				vt.Spec.Template.Raw = []byte(`{"apiVersion":"tests.example.com/v1alpha1","kind":"TestRun",` +
+					`"spec":{"image":"test-image:latest","imagee":"test-image:latest"}}`)
+				h := newHarness(ctx, vt)
+				vrName, nodeName := h.name("vr"), h.name("node")
+				h.createNodes(ctx, nodeName)
+				h.createRequest(ctx, vrName, []string{nodeName}, "basic")
+				objectName := attemptObjectName(vrName, groupName("basic", 1), 1)
+
+				vr := h.run(ctx, vrName)
+
+				Expect(vr.Status.Phase).To(Equal(v1alpha1.ValidationPhaseFailed))
+				Expect(vr.Status.TestGroups).To(ConsistOf(And(
+					HaveField("Phase", v1alpha1.ValidationPhaseFailed),
+					HaveField("Attempts", Equal([]v1alpha1.AttemptStatus{h.attempt("basic", objectName,
+						v1alpha1.ValidationPhaseFailed, v1alpha1.ValidationFailureTestFailed)})))))
+				Expect(vr.Status.Results).To(ConsistOf(And(HaveField("Target", nodeName),
+					HaveField("Outcome", v1alpha1.ValidationOutcomeUnknown),
+					HaveField("Message", ContainSubstring(`unknown field "spec.imagee"`)))))
+
+				_, exists := h.object(ctx, "basic", objectName)
+				Expect(exists).To(BeFalse(), "the API server created no resource")
+			})
+
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider_test.go: TestGroupNameAndAttemptObjectName
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_groups_test.go: TestGroupNameAvoidsCollisions
 		It("runs the tests of a request with a long name in resources with valid names, one for each test",
@@ -853,7 +934,7 @@ var _ = Describe("ValidationRequest controller", func() {
 			h := newHarness(ctx, jobTest("basic"))
 			vrName, nodeName := h.name("vr"), h.name("node")
 			h.createNodes(ctx, nodeName)
-			h.startController(ctx)
+			h.startController(ctx, nil)
 			h.createRequest(ctx, vrName, []string{nodeName}, "basic")
 			grp := groupName("basic", 1)
 
@@ -873,10 +954,8 @@ var _ = Describe("ValidationRequest controller", func() {
 						Tests:  []string{"basic"},
 						Nodes:  []string{nodeName},
 						Phase:  v1alpha1.ValidationPhaseSucceeded,
-						Attempts: []v1alpha1.AttemptStatus{{
-							ObjectName: attemptObjectName(vrName, grp, 1),
-							Phase:      v1alpha1.ValidationPhaseSucceeded,
-						}},
+						Attempts: []v1alpha1.AttemptStatus{h.attempt("basic", attemptObjectName(vrName, grp, 1),
+							v1alpha1.ValidationPhaseSucceeded, "")},
 					}},
 					Results: []v1alpha1.ValidationResult{{
 						Target:  nodeName,
@@ -899,7 +978,7 @@ var _ = Describe("ValidationRequest controller", func() {
 				h := newHarness(ctx, jobTest("basic"))
 				nodeName, vrA, vrB := h.name("node"), h.name("vr-a"), h.name("vr-b")
 				h.createNodes(ctx, nodeName)
-				h.startController(ctx)
+				h.startController(ctx, nil)
 
 				h.createRequest(ctx, vrA, []string{nodeName}, "basic")
 				Eventually(func() v1alpha1.ValidationPhase { return get(ctx, vrA).Status.Phase }).
@@ -930,7 +1009,7 @@ var _ = Describe("ValidationRequest controller", func() {
 			h := newHarness(ctx, jobTest("basic", withTimeout(2*time.Second)))
 			vrName, nodeName := h.name("vr"), h.name("node")
 			h.createNodes(ctx, nodeName)
-			h.startController(ctx)
+			h.startController(ctx, nil)
 			h.createRequest(ctx, vrName, []string{nodeName}, "basic")
 
 			Eventually(func() v1alpha1.ValidationPhase { return get(ctx, vrName).Status.Phase }).
@@ -952,7 +1031,7 @@ var _ = Describe("ValidationRequest controller", func() {
 			h := newHarness(ctx, jobTest("basic", withBatchFailurePolicy(v1alpha1.BatchFailurePolicyIgnore)))
 			vrName, nodeName := h.name("vr"), h.name("node")
 			h.createNodes(ctx, nodeName)
-			h.startController(ctx)
+			h.startController(ctx, nil)
 			h.createRequest(ctx, vrName, []string{nodeName}, "basic")
 
 			Eventually(func() bool { return hasRunningAttempt(get(ctx, vrName)) }).Should(BeTrue())

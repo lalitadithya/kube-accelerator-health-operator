@@ -329,6 +329,16 @@ spec:
                             - BatchMinimumNotMet
                             - EnvironmentNotUsable
                             type: string
+                          objectAPIVersion:
+                            description: ObjectAPIVersion is the API version of the
+                              resource of the attempt.
+                            maxLength: 317
+                            type: string
+                          objectKind:
+                            description: ObjectKind is the kind of the resource of
+                              the attempt.
+                            maxLength: 63
+                            type: string
                           objectName:
                             description: 'ObjectName is the name of the resource of
                               the attempt: a Job, a Pod, or the custom resource of
@@ -436,7 +446,7 @@ spec:
                       type: string
                     target:
                       description: 'Target is the target of the request that the group
-                        tests: a node name, or the label of a node group.'
+                        tests: a node name, a node group label, or none for a batch.'
                       type: string
                     tests:
                       description: Tests are the tests of the group.

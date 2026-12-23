@@ -93,11 +93,21 @@ func (f *Framework) EnsureKWOKNodes(ctx context.Context, count int) error {
 //go:embed kwok/node.yaml
 var kwokNodeTemplate string
 
-// CreateKWOKNode creates a fake node from the template of the KWOK nodes of Tilt.
-func (f *Framework) CreateKWOKNode(ctx context.Context, name string) error {
+// KWOKNode returns the fake node name of KWOK from the template of the KWOK nodes of Tilt, for a create.
+func KWOKNode(name string) (*corev1.Node, error) {
 	node := &corev1.Node{}
 	if err := yaml.Unmarshal([]byte(strings.ReplaceAll(kwokNodeTemplate, "NODE_NAME", name)), node); err != nil {
-		return fmt.Errorf("failed to read the template of the KWOK nodes: %w", err)
+		return nil, fmt.Errorf("failed to read the template of the KWOK nodes: %w", err)
+	}
+
+	return node, nil
+}
+
+// CreateKWOKNode creates a fake node from the template of the KWOK nodes of Tilt.
+func (f *Framework) CreateKWOKNode(ctx context.Context, name string) error {
+	node, err := KWOKNode(name)
+	if err != nil {
+		return fmt.Errorf("failed to create the KWOK node %s: %w", name, err)
 	}
 
 	if err := f.Client.Create(ctx, node, client.FieldOwner(FieldOwner)); err != nil {

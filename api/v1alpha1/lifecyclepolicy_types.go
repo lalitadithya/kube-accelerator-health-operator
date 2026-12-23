@@ -20,6 +20,13 @@ const (
 	LifecycleTriggerPostflight LifecycleTrigger = "Postflight"
 )
 
+// NodeConditionNewNodeValidated is the Node condition that the lifecycle controller sets on a new node.
+// NVSentinel: lifecycle-manager/api/v1alpha1/validationconfiguration_types.go: NewNodeValidationConfig.Condition
+const NodeConditionNewNodeValidated corev1.NodeConditionType = "NewNodeValidated"
+
+// NewNodeRuleAnnotation is the annotation of a ValidationRequest of new nodes with its NewNode rule, as policy/rule.
+const NewNodeRuleAnnotation = "accelerator-health.node.x-k8s.io/new-node-rule"
+
 // The names of the preflight webhook in the pods and the namespaces of the workloads, which the checks read.
 const (
 	// PreflightAddressVariable is the variable of each check with the address of the incident gRPC API, as host:port.
@@ -85,13 +92,9 @@ type LifecyclePolicySpec struct {
 // LifecycleRule runs tests on the nodes or the pods that it matches, at its trigger.
 // +kubebuilder:validation:XValidation:rule="(!has(self.match.all) || self.match.all.all(r, r.kind == (self.trigger in ['Periodic', 'NewNode'] ? 'Node' : 'Pod'))) && (!has(self.match.any) || self.match.any.all(r, r.kind == (self.trigger in ['Periodic', 'NewNode'] ? 'Node' : 'Pod')))",message="the rules of Periodic and NewNode match nodes with Node rules, and the rules of Preflight and Postflight match pods with Pod rules"
 // +kubebuilder:validation:XValidation:rule="has(self.interval) == (self.trigger == 'Periodic')",message="set interval with the trigger Periodic, and only with it"
-// +kubebuilder:validation:XValidation:rule="!has(self.batchPeriod) || self.trigger == 'NewNode'",message="batchPeriod applies only to the trigger NewNode"
-// +kubebuilder:validation:XValidation:rule="(!has(self.readinessCriteria) && !has(self.groupBy)) || self.trigger in ['Periodic', 'NewNode']",message="readinessCriteria and groupBy apply only to the triggers Periodic and NewNode"
+// +kubebuilder:validation:XValidation:rule="!has(self.groupBy) || self.trigger in ['Periodic', 'NewNode']",message="groupBy applies only to the triggers Periodic and NewNode"
 // +kubebuilder:validation:XValidation:rule="!has(self.gangDiscovery) || self.trigger in ['Preflight', 'Postflight']",message="gangDiscovery applies only to the triggers Preflight and Postflight"
-// +kubebuilder:validation:XValidation:rule="!has(self.schedulingGate) || self.trigger == 'NewNode'",message="schedulingGate applies only to the trigger NewNode"
 //
-//nolint:lll // kubebuilder marker must stay on one line
-//nolint:lll // kubebuilder marker must stay on one line
 //nolint:lll // kubebuilder marker must stay on one line
 //nolint:lll // kubebuilder marker must stay on one line
 //nolint:lll // kubebuilder marker must stay on one line
@@ -123,13 +126,6 @@ type LifecycleRule struct {
 	// +required
 	Tests []ValidationTestReference `json:"tests"`
 
-	// ReadinessCriteria are the criteria that a node must meet before a test starts on it.
-	// +kubebuilder:validation:MaxItems=16
-	// +listType=map
-	// +listMapKey=name
-	// +optional
-	ReadinessCriteria []ReadinessCriterion `json:"readinessCriteria,omitempty"`
-
 	// GroupBy is a node label key that groups the nodes, such as the nodes of a rack.
 	// +kubebuilder:validation:MaxLength=317
 	// +optional
@@ -140,75 +136,9 @@ type LifecycleRule struct {
 	// +optional
 	Interval *metav1.Duration `json:"interval,omitempty"`
 
-	// BatchPeriod is how long the core collects new nodes into one ValidationRequest.
-	//nolint:lll // kubebuilder marker must stay on one line
-	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s') && duration(self) <= duration('1h')",message="must be more than 0s and at most 1h"
-	// +optional
-	BatchPeriod *metav1.Duration `json:"batchPeriod,omitempty"`
-
-	// SchedulingGate is the gate that keeps workloads off the new nodes until their tests pass.
-	// +optional
-	SchedulingGate *SchedulingGate `json:"schedulingGate,omitempty"`
-
 	// GangDiscovery is how the core finds the gang of a pod that the rule matches.
 	// +optional
 	GangDiscovery *GangDiscovery `json:"gangDiscovery,omitempty"`
-}
-
-// NVSentinel: lifecycle-manager/api/v1alpha1/validationconfiguration_types.go: SchedulingGateConfig
-
-// SchedulingGate is the gate of the new nodes: a cordon, taints, or both.
-// +kubebuilder:validation:XValidation:rule="(has(self.cordon) && self.cordon) || has(self.taints)",message="set cordon, taints, or both"
-//
-//nolint:lll // kubebuilder marker must stay on one line
-type SchedulingGate struct {
-	// Cordon is true when the gate cordons the nodes.
-	// +optional
-	Cordon bool `json:"cordon,omitempty"`
-
-	// Taints are the taints of the gate.
-	// +kubebuilder:validation:MaxItems=16
-	// +listType=atomic
-	// +optional
-	Taints []GateTaint `json:"taints,omitempty"`
-}
-
-// NVSentinel: lifecycle-manager/api/v1alpha1/validationconfiguration_types.go: TaintConfig
-
-// GateTaint is a taint of the gate of the new nodes.
-type GateTaint struct {
-	// Key is the key of the taint.
-	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=317
-	// +required
-	Key string `json:"key"`
-
-	// Value is the value of the taint.
-	// +kubebuilder:validation:MaxLength=63
-	// +optional
-	Value string `json:"value,omitempty"`
-
-	// Effect is the effect of the taint.
-	// +kubebuilder:validation:Enum=NoSchedule;PreferNoSchedule;NoExecute
-	// +required
-	Effect corev1.TaintEffect `json:"effect"`
-}
-
-// NVSentinel: lifecycle-manager/api/v1alpha1/validationconfiguration_types.go: CriteriaSpec
-
-// ReadinessCriterion is a named CEL expression that a node must meet before a test starts on it.
-type ReadinessCriterion struct {
-	// Name identifies the criterion in the logs and in the conditions.
-	// +kubebuilder:validation:MaxLength=63
-	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
-	// +required
-	Name string `json:"name"`
-
-	// Expression is a CEL expression that returns a bool, and reads the variables `node` and `resourceSlices`.
-	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=4096
-	// +required
-	Expression string `json:"expression"`
 }
 
 // GangDiscoveryType is the scheduler that forms the gangs of the workloads.

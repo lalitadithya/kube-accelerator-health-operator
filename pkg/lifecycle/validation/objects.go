@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"hash/fnv"
+	"slices"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -13,64 +14,125 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 )
 
-// deleteTestGroupObject deletes the test resource of a finished attempt, in the foreground.
-// NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.deleteTestGroupObject
-func (r *Reconciler) deleteTestGroupObject(ctx context.Context, testCfg *test, objectName string) error {
-	u := &unstructured.Unstructured{}
-	u.SetGroupVersionKind(testCfg.gvk)
-	u.SetName(objectName)
-	u.SetNamespace(r.Namespace)
+// deleteTestObject deletes a cached test resource in the foreground, with its UID and resourceVersion as preconditions.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.cancelProviderObject
+func (r *Reconciler) deleteTestObject(ctx context.Context, cached *unstructured.Unstructured) error {
+	if cached.GetDeletionTimestamp() != nil {
+		return nil
+	}
 
-	deleteOpt := client.PropagationPolicy(metav1.DeletePropagationForeground)
-	if err := r.Delete(ctx, u, deleteOpt); client.IgnoreNotFound(err) != nil {
-		return fmt.Errorf("failed to delete %s %s: %w", testCfg.gvk.Kind, objectName, err)
+	uid, version := cached.GetUID(), cached.GetResourceVersion()
+	preconditions := client.Preconditions{UID: &uid, ResourceVersion: &version}
+	foreground := client.PropagationPolicy(metav1.DeletePropagationForeground)
+
+	if err := r.Delete(ctx, cached.DeepCopy(), foreground, preconditions); client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("failed to delete %s %s: %w", cached.GetKind(), cached.GetName(), err)
 	}
 
 	return nil
 }
 
-// checkTestGroupObjectDeleted reports whether the cache no longer has the test resource objectName.
-// NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.checkTestGroupObjectDeleted
-func (r *Reconciler) checkTestGroupObjectDeleted(ctx context.Context, testCfg *test,
-	objectName string) (bool, error) {
-	u := &unstructured.Unstructured{}
-	u.SetGroupVersionKind(testCfg.gvk)
+// ownedTestObject returns the cached test resource of attempt that the request controls, of a kind that the cache has.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.ownedProviderObject
+func (r *Reconciler) ownedTestObject(ctx context.Context, vr *v1alpha1.ValidationRequest,
+	attempt *v1alpha1.AttemptStatus) (*unstructured.Unstructured, error) {
+	if !slices.Contains(r.Tests.gvks(), attemptGVK(attempt)) {
+		klog.FromContext(ctx).V(2).Info("No loaded test has the kind of the test resource of an attempt", "kind",
+			attempt.ObjectKind, "object", attempt.ObjectName)
 
-	if err := r.TestObjects.Get(ctx, types.NamespacedName{Name: objectName, Namespace: r.Namespace}, u); err != nil {
-		if apierrors.IsNotFound(err) {
-			return true, nil
-		}
-
-		return false, fmt.Errorf("failed to read %s %s from the cache: %w", testCfg.gvk.Kind, objectName, err)
+		return nil, nil
 	}
 
-	return false, nil
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(attemptGVK(attempt))
+
+	err := r.TestObjects.Get(ctx, types.NamespacedName{Name: attempt.ObjectName, Namespace: r.Namespace}, u)
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to read %s %s from the cache: %w", attempt.ObjectKind, attempt.ObjectName, err)
+	}
+
+	if !metav1.IsControlledBy(u, vr) {
+		klog.FromContext(ctx).V(2).Info("Another object controls the test resource of an attempt", "kind",
+			attempt.ObjectKind, "object", attempt.ObjectName)
+
+		return nil, nil
+	}
+
+	return u, nil
+}
+
+// testObjectRemains reports whether the test resource of attempt still exists, in the cache or else in the API server.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.ownedProviderObject
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_identity.go: ValidationRequestReconciler.trustedProviderKinds
+func (r *Reconciler) testObjectRemains(ctx context.Context, vr *v1alpha1.ValidationRequest,
+	attempt *v1alpha1.AttemptStatus) (bool, error) {
+	if !slices.Contains(r.Tests.gvks(), attemptGVK(attempt)) {
+		return false, fmt.Errorf("no loaded test has the kind %s of the test resource %s: restore the test, or "+
+			"delete the request", attempt.ObjectKind, attempt.ObjectName)
+	}
+
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(attemptGVK(attempt))
+
+	exists, err := kubeclient.GetCachedOrLive(ctx, r.TestObjects, r.APIReader,
+		types.NamespacedName{Name: attempt.ObjectName, Namespace: r.Namespace}, u)
+	if err != nil {
+		return false, fmt.Errorf("failed to read the test resource of an attempt: %w", err)
+	}
+
+	return exists && metav1.IsControlledBy(u, vr), nil
+}
+
+// lastAttempt returns the last attempt of group, when the attempt has a test resource.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: cancellationObjectNames
+func lastAttempt(group *v1alpha1.TestGroupStatus) (*v1alpha1.AttemptStatus, bool) {
+	if len(group.Attempts) == 0 {
+		return nil, false
+	}
+
+	attempt := &group.Attempts[len(group.Attempts)-1]
+
+	return attempt, attempt.ObjectName != ""
+}
+
+// attemptGVK returns the kind of the test resource of attempt, as the attempt records it.
+func attemptGVK(attempt *v1alpha1.AttemptStatus) schema.GroupVersionKind {
+	return schema.FromAPIVersionAndKind(attempt.ObjectAPIVersion, attempt.ObjectKind)
 }
 
 // checkTestGroupObjectStatus reads the test resource of an attempt from the API server, and its report when it ended.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.checkTestGroupObjectStatus
 func (r *Reconciler) checkTestGroupObjectStatus(ctx context.Context, testCfg *test,
-	objectName string) (succeeded bool, failed bool, report testReport, err error) {
+	attempt *v1alpha1.AttemptStatus) (succeeded bool, failed bool, report testReport, err error) {
+	objectName := attempt.ObjectName
+
 	u := &unstructured.Unstructured{}
-	u.SetGroupVersionKind(testCfg.gvk)
+	u.SetGroupVersionKind(attemptGVK(attempt))
 
 	if err := r.APIReader.Get(ctx, types.NamespacedName{Name: objectName, Namespace: r.Namespace}, u); err != nil {
 		if apierrors.IsNotFound(err) {
 			return false, true, testReport{
 				outcome: v1alpha1.ValidationOutcomeUnknown,
-				message: fmt.Sprintf("%s %s no longer exists", testCfg.gvk.Kind, objectName),
+				message: fmt.Sprintf("%s %s no longer exists", attempt.ObjectKind, objectName),
 			}, nil
 		}
 
-		return false, false, testReport{}, fmt.Errorf("failed to read %s %s: %w", testCfg.gvk.Kind, objectName, err)
+		return false, false, testReport{}, fmt.Errorf("failed to read %s %s: %w", attempt.ObjectKind, objectName, err)
 	}
 
 	var done bool

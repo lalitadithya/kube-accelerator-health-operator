@@ -3,8 +3,6 @@ package validation
 import (
 	"context"
 	"fmt"
-	"maps"
-	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -16,7 +14,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 )
 
-// checkPreconditions is step 1: it skips a deleted request, and a Pending request whose node another request holds.
+// checkPreconditions is step 1: it skips a deleted request, and a Pending request whose node is not ready or is held.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.Reconcile
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.reconcilePending
 func (r *Reconciler) checkPreconditions(ctx context.Context, validationRequest *v1alpha1.ValidationRequest) (bool,
@@ -29,72 +27,104 @@ func (r *Reconciler) checkPreconditions(ctx context.Context, validationRequest *
 		return true, nil
 	}
 
-	existingNodes, _, err := r.classifyPendingNodes(ctx, validationRequest)
+	_, _, allReady, err := r.classifyPendingNodes(ctx, validationRequest)
 	if err != nil {
 		return false, fmt.Errorf("failed to read the target nodes: %w", err)
 	}
 
-	held, err := r.nodesHeld(ctx, validationRequest, existingNodes)
-	if err != nil {
-		return false, fmt.Errorf("failed to check the claims of the target nodes: %w", err)
-	}
-
-	return !held, nil
+	return allReady, nil
 }
 
-// nodesHeld reports whether another request runs on one of nodes, the nodes of the request that exist.
+// nodeHeld reports whether another request runs on the node.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_nodes.go: ValidationRequestReconciler.addToSessionAndCheckEligibility
-func (r *Reconciler) nodesHeld(ctx context.Context, validationRequest *v1alpha1.ValidationRequest,
-	nodes map[string]bool) (bool, error) {
-	for _, node := range slices.Sorted(maps.Keys(nodes)) {
-		list := &v1alpha1.ValidationRequestList{}
-		if err := r.List(ctx, list, client.MatchingFields{cache.ValidationRequestNodeField: node}); err != nil {
-			return false, fmt.Errorf("failed to list the ValidationRequests of node %s: %w", node, err)
+func (r *Reconciler) nodeHeld(ctx context.Context, validationRequest *v1alpha1.ValidationRequest,
+	node string) (bool, error) {
+	list := &v1alpha1.ValidationRequestList{}
+	if err := r.List(ctx, list, client.MatchingFields{cache.ValidationRequestNodeField: node}); err != nil {
+		return false, fmt.Errorf("failed to list the ValidationRequests of node %s: %w", node, err)
+	}
+
+	claimed := r.claimOf(node)
+
+	for _, other := range list.Items {
+		if other.UID == validationRequest.UID || other.DeletionTimestamp != nil {
+			continue
 		}
 
-		claimed := r.claimOf(node)
+		if holdsNode(&other, claimed) {
+			klog.FromContext(ctx).Info("Node claimed by another validation request, waiting", "node", node,
+				"activeValidationRequest", other.Name)
 
-		for _, other := range list.Items {
-			if other.UID == validationRequest.UID || other.DeletionTimestamp != nil {
-				continue
-			}
-
-			if holdsNode(&other, claimed) {
-				klog.FromContext(ctx).Info("Node claimed by another validation request, waiting",
-					"activeValidationRequest", other.Name)
-
-				return true, nil
-			}
+			return true, nil
 		}
 	}
 
 	return false, nil
 }
 
-// classifyPendingNodes splits the target nodes of the request into the nodes that exist and the deleted nodes.
+// classifyPendingNodes splits the target nodes into ready and deleted nodes, and reports whether all others are ready.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.classifyPendingNodes
-func (r *Reconciler) classifyPendingNodes(ctx context.Context,
-	validationRequest *v1alpha1.ValidationRequest) (existingNodes map[string]bool, deletedNodes []string, err error) {
+func (r *Reconciler) classifyPendingNodes(ctx context.Context, validationRequest *v1alpha1.ValidationRequest) (
+	existingNodes map[string]bool, deletedNodes []string, allReady bool, err error) {
 	nodes := validationRequest.TargetNodeNames()
 	existingNodes = make(map[string]bool, len(nodes))
+	allReady = true
 
 	for _, name := range nodes {
-		exists, err := kubeclient.GetCachedOrLive(ctx, r.Client, r.APIReader, client.ObjectKey{Name: name},
-			&corev1.Node{})
+		exists, ready, err := r.checkEligibility(ctx, validationRequest, name)
 		if err != nil {
-			return nil, nil, fmt.Errorf("failed to read node %s: %w", name, err)
+			return nil, nil, false, fmt.Errorf("failed to check node %s: %w", name, err)
 		}
 
-		if !exists {
+		switch {
+		case !exists:
 			deletedNodes = append(deletedNodes, name)
-
-			continue
+		case !ready:
+			allReady = false
+		default:
+			existingNodes[name] = true
 		}
-
-		existingNodes[name] = true
 	}
 
-	return existingNodes, deletedNodes, nil
+	return existingNodes, deletedNodes, allReady, nil
+}
+
+// checkEligibility reports whether the node exists, and whether no other request holds it and it meets the criteria.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_nodes.go: ValidationRequestReconciler.addToSessionAndCheckEligibility
+func (r *Reconciler) checkEligibility(ctx context.Context, validationRequest *v1alpha1.ValidationRequest,
+	name string) (exists, ready bool, err error) {
+	node := &corev1.Node{}
+
+	exists, err = kubeclient.GetCachedOrLive(ctx, r.Client, r.APIReader, client.ObjectKey{Name: name}, node)
+	if err != nil {
+		return false, false, fmt.Errorf("failed to read the node: %w", err)
+	}
+
+	if !exists {
+		return false, false, nil
+	}
+
+	held, err := r.nodeHeld(ctx, validationRequest, name)
+	if err != nil {
+		return true, false, fmt.Errorf("failed to check the claims of the node: %w", err)
+	}
+
+	if held {
+		return true, false, nil
+	}
+
+	failedCriterion, err := r.evaluateCriteria(ctx, validationRequest, node)
+	if err != nil {
+		return true, false, fmt.Errorf("failed to check the readiness of the node: %w", err)
+	}
+
+	if len(failedCriterion) != 0 {
+		klog.FromContext(ctx).Info("Node not ready, waiting", "node", name, "criterion", failedCriterion)
+
+		return true, false, nil
+	}
+
+	return true, true, nil
 }
 
 // holdsNode reports whether other holds a node: it is Running, or it is the claimed request and has not ended.
@@ -130,22 +160,38 @@ func (r *Reconciler) claimOf(node string) types.UID {
 	return r.claims[node]
 }
 
-// fetchDeletedNodes returns the nodes of the test group g that no longer exist.
+// fetchDeletedAndNotReadyNodes returns the nodes of g that no longer exist, and those that do not meet the criteria.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_nodes.go: ValidationRequestReconciler.fetchDeletedAndNotReadyNodes
-func (r *Reconciler) fetchDeletedNodes(ctx context.Context, g *v1alpha1.TestGroupStatus) ([]string, error) {
-	var deletedNodes []string
+func (r *Reconciler) fetchDeletedAndNotReadyNodes(ctx context.Context, validationRequest *v1alpha1.ValidationRequest,
+	g *v1alpha1.TestGroupStatus) ([]string, []string, error) {
+	var deletedNodes, nodesFailingReadiness []string
 
 	for _, nodeName := range g.Nodes {
-		exists, err := kubeclient.GetCachedOrLive(ctx, r.Client, r.APIReader, client.ObjectKey{Name: nodeName},
-			&corev1.Node{})
+		node := &corev1.Node{}
+
+		exists, err := kubeclient.GetCachedOrLive(ctx, r.Client, r.APIReader, client.ObjectKey{Name: nodeName}, node)
 		if err != nil {
-			return nil, fmt.Errorf("failed to read node %s: %w", nodeName, err)
+			return nil, nil, fmt.Errorf("failed to read node %s: %w", nodeName, err)
 		}
 
 		if !exists {
 			deletedNodes = append(deletedNodes, nodeName)
+
+			continue
+		}
+
+		failedCriterion, err := r.evaluateCriteria(ctx, validationRequest, node)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to check the readiness of node %s: %w", nodeName, err)
+		}
+
+		if len(failedCriterion) != 0 {
+			klog.FromContext(ctx).Info("Node not ready", "testGroup", g.Name, "node", nodeName,
+				"criterion", failedCriterion)
+
+			nodesFailingReadiness = append(nodesFailingReadiness, nodeName)
 		}
 	}
 
-	return deletedNodes, nil
+	return deletedNodes, nodesFailingReadiness, nil
 }

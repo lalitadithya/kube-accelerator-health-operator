@@ -42,25 +42,32 @@ type testReport struct {
 	message string
 }
 
-// recordResults sets report as the result of each test of group on its target, in place of an earlier result.
+// recordResults sets report as the result of each test of group on its target, or on each node when it has no target.
 func recordResults(validationRequest *v1alpha1.ValidationRequest, group *v1alpha1.TestGroupStatus, report testReport) {
-	for _, testName := range group.Tests {
-		result := v1alpha1.ValidationResult{
-			Target:    group.Target,
-			Test:      testName,
-			Outcome:   report.outcome,
-			ErrorCode: report.errorCode,
-			Metrics:   report.metrics,
-			Message:   report.message,
-		}
+	targets := group.Nodes
+	if group.Target != "" {
+		targets = []string{group.Target}
+	}
 
-		i := slices.IndexFunc(validationRequest.Status.Results, func(r v1alpha1.ValidationResult) bool {
-			return r.Target == result.Target && r.Test == result.Test
-		})
-		if i < 0 {
-			validationRequest.Status.Results = append(validationRequest.Status.Results, result)
-		} else {
-			validationRequest.Status.Results[i] = result
+	for _, testName := range group.Tests {
+		for _, target := range targets {
+			result := v1alpha1.ValidationResult{
+				Target:    target,
+				Test:      testName,
+				Outcome:   report.outcome,
+				ErrorCode: report.errorCode,
+				Metrics:   report.metrics,
+				Message:   report.message,
+			}
+
+			i := slices.IndexFunc(validationRequest.Status.Results, func(r v1alpha1.ValidationResult) bool {
+				return r.Target == result.Target && r.Test == result.Test
+			})
+			if i < 0 {
+				validationRequest.Status.Results = append(validationRequest.Status.Results, result)
+			} else {
+				validationRequest.Status.Results[i] = result
+			}
 		}
 	}
 }

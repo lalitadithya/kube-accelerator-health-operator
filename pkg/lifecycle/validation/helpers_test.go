@@ -13,6 +13,7 @@ import (
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	schedulingv1 "k8s.io/api/scheduling/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -36,6 +37,8 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/readiness"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/validationtests"
 )
 
@@ -59,9 +62,11 @@ var testObjectKinds = []schema.GroupVersionKind{jobGVK, podGVK, testRunGVK}
 // quotaJobs is the object count quota of the Jobs of a namespace.
 const quotaJobs corev1.ResourceName = "count/jobs.batch"
 
-// testRunCRD returns the CRD of the test runner of the suite.
+// testRunCRD returns the CRD of the test runner of the suite, with only the spec fields of the templates of the specs.
 func testRunCRD() *apiextensionsv1.CustomResourceDefinition {
 	preserveUnknownFields := ptr.To(true)
+	strings := apiextensionsv1.JSONSchemaProps{Type: "array",
+		Items: &apiextensionsv1.JSONSchemaPropsOrArray{Schema: &apiextensionsv1.JSONSchemaProps{Type: "string"}}}
 
 	return &apiextensionsv1.CustomResourceDefinition{
 		ObjectMeta: metav1.ObjectMeta{Name: "testruns.tests.example.com"},
@@ -85,7 +90,17 @@ func testRunCRD() *apiextensionsv1.CustomResourceDefinition {
 					OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{
 						Type: "object",
 						Properties: map[string]apiextensionsv1.JSONSchemaProps{
-							"spec":   {Type: "object", XPreserveUnknownFields: preserveUnknownFields},
+							"spec": {Type: "object", Properties: map[string]apiextensionsv1.JSONSchemaProps{
+								"image":   {Type: "string"},
+								"command": strings,
+								"env": {Type: "array", Items: &apiextensionsv1.JSONSchemaPropsOrArray{
+									Schema: &apiextensionsv1.JSONSchemaProps{Type: "object",
+										XPreserveUnknownFields: preserveUnknownFields}}},
+								"thresholds": {Type: "object", XPreserveUnknownFields: preserveUnknownFields},
+								"target": {Type: "object", Properties: map[string]apiextensionsv1.JSONSchemaProps{
+									"nodeNames": strings}},
+								"nodes": strings,
+							}},
 							"status": {Type: "object", XPreserveUnknownFields: preserveUnknownFields},
 						},
 					},
@@ -228,7 +243,7 @@ func newHarness(ctx context.Context, tests ...*v1alpha1.ValidationTest) *harness
 	})
 
 	h.tests = loadTests(ctx, tests...)
-	h.r = NewReconciler(cached, env.Client, testObjects, h.tests, h.namespace)
+	h.r = NewReconciler(cached, env.Client, testObjects, h.tests, h.namespace, nil)
 
 	return h
 }
@@ -274,12 +289,82 @@ func (h *harness) createNodes(ctx context.Context, names ...string) {
 	GinkgoHelper()
 
 	for _, name := range names {
-		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}
-		Expect(env.Client.Create(ctx, node)).To(Succeed())
-		DeferCleanup(func(ctx context.Context) {
-			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, node))).To(Succeed())
-		})
+		createNode(ctx, name, nil)
 	}
+}
+
+// createNode creates the Node name with labels.
+func createNode(ctx context.Context, name string, labels map[string]string) {
+	GinkgoHelper()
+
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}
+	Expect(env.Client.Create(ctx, node)).To(Succeed())
+	DeferCleanup(func(ctx context.Context) {
+		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, node))).To(Succeed())
+	})
+}
+
+// setNodeLabel sets the label key of the Node name to value, or removes it for an empty value.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: patchNodeLabel
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: removeNodeLabel
+func setNodeLabel(ctx context.Context, name, key, value string) {
+	GinkgoHelper()
+
+	label := any(value)
+	if value == "" {
+		label = nil
+	}
+
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"labels": map[string]any{key: label}}})
+	Expect(err).NotTo(HaveOccurred())
+	Expect(env.Client.Patch(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}},
+		client.RawPatch(types.MergePatchType, patch))).To(Succeed())
+}
+
+// createGPUResourceSlice creates a ResourceSlice of the GPU driver of NVSentinel with one device on the Node name.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: createGPUResourceSlice
+func createGPUResourceSlice(ctx context.Context, name string) {
+	GinkgoHelper()
+
+	resourceSlice := &resourcev1.ResourceSlice{
+		ObjectMeta: metav1.ObjectMeta{Name: "slice-" + name},
+		Spec: resourcev1.ResourceSliceSpec{
+			Driver:   "gpu.nvidia.com",
+			NodeName: &name,
+			Pool:     resourcev1.ResourcePool{Name: name, ResourceSliceCount: 1},
+			Devices:  []resourcev1.Device{{Name: "gpu-0"}},
+		},
+	}
+	Expect(env.Client.Create(ctx, resourceSlice)).To(Succeed())
+	DeferCleanup(func(ctx context.Context) {
+		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, resourceSlice))).To(Succeed())
+	})
+}
+
+// loadCriteria writes the criteria to the file of a ReadinessConfiguration, and loads it as the controller-manager does.
+func loadCriteria(criteria ...v1alpha1.ReadinessCriterion) *readiness.Criteria {
+	GinkgoHelper()
+
+	config := &v1alpha1.ReadinessConfiguration{Spec: v1alpha1.ReadinessConfigurationSpec{Criteria: criteria}}
+	config.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("ReadinessConfiguration"))
+
+	data, err := yaml.Marshal(config)
+	Expect(err).NotTo(HaveOccurred())
+
+	path := filepath.Join(GinkgoT().TempDir(), "readiness.yaml")
+	Expect(os.WriteFile(path, data, 0o600)).To(Succeed())
+
+	return loadCriteriaFile(path)
+}
+
+// loadCriteriaFile loads the readiness criteria of the file at path, as the controller-manager does at its start.
+func loadCriteriaFile(path string) *readiness.Criteria {
+	GinkgoHelper()
+
+	criteria, err := readiness.Load(path)
+	Expect(err).NotTo(HaveOccurred())
+
+	return criteria
 }
 
 // createPriorityClass creates the PriorityClass name of the test pods, and deletes it at the end of the spec.
@@ -348,10 +433,23 @@ func (h *harness) createRequestWith(ctx context.Context, name string, nodes []st
 	tests ...string) {
 	GinkgoHelper()
 
-	vr := &v1alpha1.ValidationRequest{
-		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1alpha1.ValidationRequestSpec{Tests: tests, PriorityClassName: priorityClassName},
-	}
+	createRequestOf(ctx, name, nodes, v1alpha1.ValidationRequestSpec{Tests: tests,
+		PriorityClassName: priorityClassName})
+}
+
+// createRequestFor creates the ValidationRequest name with the trigger, which runs tests on nodes.
+func (h *harness) createRequestFor(ctx context.Context, name string, trigger v1alpha1.ValidationTrigger,
+	nodes []string, tests ...string) {
+	GinkgoHelper()
+
+	createRequestOf(ctx, name, nodes, v1alpha1.ValidationRequestSpec{Tests: tests, Trigger: trigger})
+}
+
+// createRequestOf creates the ValidationRequest name with spec and a target for each of nodes.
+func createRequestOf(ctx context.Context, name string, nodes []string, spec v1alpha1.ValidationRequestSpec) {
+	GinkgoHelper()
+
+	vr := &v1alpha1.ValidationRequest{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec}
 
 	for _, node := range nodes {
 		vr.Spec.Targets = append(vr.Spec.Targets, v1alpha1.ValidationTarget{Name: node})
@@ -506,6 +604,22 @@ func (h *harness) finishing(r report) func(context.Context, *v1alpha1.Validation
 	return func(ctx context.Context, vr *v1alpha1.ValidationRequest) {
 		h.finishRunning(ctx, vr, r)
 	}
+}
+
+// attempt returns the status of an attempt of test with its test resource objectName, the phase and the reason.
+func (h *harness) attempt(test, objectName string, phase v1alpha1.ValidationPhase,
+	reason v1alpha1.ValidationFailureReason) v1alpha1.AttemptStatus {
+	gvk := h.testOf(test).gvk
+
+	return v1alpha1.AttemptStatus{ObjectName: objectName, ObjectAPIVersion: gvk.GroupVersion().String(),
+		ObjectKind: gvk.Kind, Phase: phase, FailureReason: reason}
+}
+
+// withFailedNodes returns attempt with the failed nodes.
+func withFailedNodes(attempt v1alpha1.AttemptStatus, nodes ...string) v1alpha1.AttemptStatus {
+	attempt.FailedNodes = nodes
+
+	return attempt
 }
 
 // normalized returns status without its times, which differ in each run.
@@ -992,16 +1106,21 @@ func (h *harness) setJobsUsed(ctx context.Context, used int64) {
 	})).To(Succeed())
 }
 
-// startController runs the validation controller in a manager until the spec ends, as the controller-manager does.
-func (h *harness) startController(ctx context.Context) {
+// startController runs the validation controller with the readiness criteria in a manager until the spec ends.
+func (h *harness) startController(ctx context.Context, criteria *readiness.Criteria) {
 	GinkgoHelper()
 
+	policies, err := pipelinepolicy.Load(ctx, env.Client)
+	Expect(err).NotTo(HaveOccurred())
+
 	options := env.ManagerOptions()
-	options.Cache = cacheOptions()
+	options.Cache = healthcache.Options(policies, nil, criteria)
 
 	mgr, err := ctrl.NewManager(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(healthcache.Setup(ctx, mgr.GetCache(), nil)).To(Succeed())
+
+	Expect(healthcache.SetupResourceSliceIndex(ctx, mgr.GetCache(), nil, criteria)).To(Succeed())
 
 	testOptions := healthcache.TestObjectOptions(h.namespace)
 	testOptions.HTTPClient = mgr.GetHTTPClient()
@@ -1011,7 +1130,7 @@ func (h *harness) startController(ctx context.Context) {
 	Expect(err).NotTo(HaveOccurred())
 	Expect(mgr.Add(managerTestObjects)).To(Succeed())
 
-	r := NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), managerTestObjects, h.tests, h.namespace)
+	r := NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), managerTestObjects, h.tests, h.namespace, criteria)
 	Expect(r.SetupWithManager(ctx, mgr)).To(Succeed())
 
 	runCtx, cancel := context.WithCancel(context.Background())

@@ -240,7 +240,7 @@ type TestGroupStatus struct {
 	// +required
 	Name string `json:"name"`
 
-	// Target is the target of the request that the group tests: a node name, or the label of a node group.
+	// Target is the target of the request that the group tests: a node name, a node group label, or none for a batch.
 	// +optional
 	Target string `json:"target,omitempty"`
 
@@ -282,6 +282,16 @@ type AttemptStatus struct {
 	// ObjectName is the name of the resource of the attempt: a Job, a Pod, or the custom resource of a test runner.
 	// +optional
 	ObjectName string `json:"objectName,omitempty"`
+
+	// ObjectAPIVersion is the API version of the resource of the attempt.
+	// +kubebuilder:validation:MaxLength=317
+	// +optional
+	ObjectAPIVersion string `json:"objectAPIVersion,omitempty"`
+
+	// ObjectKind is the kind of the resource of the attempt.
+	// +kubebuilder:validation:MaxLength=63
+	// +optional
+	ObjectKind string `json:"objectKind,omitempty"`
 
 	// Phase is Pending, Running, Succeeded or Failed.
 	// +optional

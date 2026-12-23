@@ -84,12 +84,19 @@ e2e_reporter = 'e2e-incident-reporter'
 if e2e:
     # The tests turn off the rate limits, and stop the apiserver when its watch cache does not agree with MongoDB.
     # A short cool-down of the remediation keeps a test short when a failure stays open after its repair.
+    # The new nodes of the tests have a gate taint that no KWOK node of Tilt has, and a batch lasts 5 seconds. A test of a
+    # new node starts only when the node has the label of the readiness criterion.
     chart_values += [
         'apiserver.grpc.privilegedServiceAccounts={%s:%s}' % (namespace, e2e_reporter),
         'apiserver.grpc.primaryRateLimit.enabled=false',
         'apiserver.grpc.secondaryRateLimit.enabled=false',
         'apiserver.panicOnCacheInconsistency=true',
         'controllerManager.remediation.coolDown=1m',
+        'controllerManager.lifecycle.newNodeGateTaint=e2e.accelerator-health.node.x-k8s.io/new-node:NoSchedule',
+        'controllerManager.lifecycle.newNodeBatchPeriod=5s',
+        'controllerManager.lifecycle.readinessCriteria[0].name=e2e-ready',
+        "controllerManager.lifecycle.readinessCriteria[0].expression=" +
+        "'e2e.accelerator-health.node.x-k8s.io/ready' in node.metadata.labels",
     ]
 
     # The tests read the traces of the reports in Jaeger.
@@ -215,7 +222,8 @@ k8s_resource(
         '%s-accelerator-health:prioritylevelconfiguration' % namespace,
         '%s-accelerator-health:flowschema' % namespace,
         '%s-accelerator-health-leader-election:flowschema' % namespace,
-    ] + ['%s-controller:serviceaccount' % name for name in controllers] +
+    ] + (['readiness-criteria:configmap'] if e2e else []) +
+    ['%s-controller:serviceaccount' % name for name in controllers] +
     ['%s-%s-controller:clusterrole' % (namespace, name) for name in controllers] +
     ['%s-%s-controller:clusterrolebinding' % (namespace, name) for name in controllers],
     resource_deps=['namespace', 'crds', 'node-agent', 'validation-tests'] + incidents_deps,

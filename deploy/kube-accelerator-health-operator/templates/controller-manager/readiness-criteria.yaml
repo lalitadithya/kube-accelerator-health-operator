@@ -1,0 +1,19 @@
+{{- with .Values.controllerManager.lifecycle.readinessCriteria }}
+# The ReadinessConfiguration of the lifecycle controller: the readiness criteria of the new nodes, from controllerManager.lifecycle.readinessCriteria.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: readiness-criteria
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" $ | nindent 4 }}
+data:
+  readiness.yaml: |
+    apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+    kind: ReadinessConfiguration
+    metadata:
+      name: readiness-criteria
+    spec:
+      criteria:
+        {{- toYaml . | nindent 8 }}
+{{- end }}

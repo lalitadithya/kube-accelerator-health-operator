@@ -27,6 +27,7 @@ import (
 	logcollectorcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/logcollector/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	quarantinecontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/controller"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/readiness"
 	remediationcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/validationrequests"
@@ -55,6 +56,9 @@ type ControllerContext struct {
 
 	// Tests are the ValidationTests by name, which the manager read from their files when the process started.
 	Tests map[string]*v1alpha1.ValidationTest
+
+	// ReadinessCriteria are the readiness criteria of the new nodes, which the manager read from their file at the start.
+	ReadinessCriteria *readiness.Criteria
 }
 
 // Controller is a controller of the controller-manager: the setup of its reconcilers.
@@ -169,7 +173,7 @@ func newRemediationController(_ context.Context, cc ControllerContext) (*Control
 	}, nil
 }
 
-// newLifecycleController returns the lifecycle stage: its two reconcilers, and the cache of the test resources.
+// newLifecycleController returns the lifecycle stage: its three reconcilers, and the cache of the test resources.
 func newLifecycleController(_ context.Context, cc ControllerContext) (*Controller, error) {
 	return &Controller{
 		Setup: func(ctx context.Context, mgr ctrl.Manager) error {
@@ -195,12 +199,23 @@ func newLifecycleController(_ context.Context, cc ControllerContext) (*Controlle
 			}
 
 			if err := validation.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), testCache, tests,
-				namespace).SetupWithManager(ctx, mgr); err != nil {
+				namespace, cc.ReadinessCriteria).SetupWithManager(ctx, mgr); err != nil {
 				return fmt.Errorf("failed to register the %s reconciler: %w", validation.Name, err)
 			}
 
-			if err := newnode.NewReconciler(mgr.GetClient()).SetupWithManager(mgr); err != nil {
+			newNodes, err := newnode.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), cc.LifecyclePolicies, cc.Tests,
+				cc.Options.Lifecycle.NewNodeGateTaint, cc.Options.Lifecycle.NewNodeBatchPeriod)
+			if err != nil {
+				return fmt.Errorf("failed to create the %s reconciler: %w", newnode.Name, err)
+			}
+
+			if err := newNodes.SetupWithManager(mgr); err != nil {
 				return fmt.Errorf("failed to register the %s reconciler: %w", newnode.Name, err)
+			}
+
+			if err := newnode.NewGateReconciler(mgr.GetClient(), mgr.GetAPIReader(),
+				cc.Options.Lifecycle.NewNodeGateTaint, cc.ReadinessCriteria).SetupWithManager(mgr); err != nil {
+				return fmt.Errorf("failed to register the %s reconciler: %w", newnode.GateName, err)
 			}
 
 			return nil

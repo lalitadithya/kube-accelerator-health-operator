@@ -131,7 +131,7 @@ func newCollector(policies *pipelinepolicy.Policies,
 // startManager runs the logcollector controller with policies in a manager until the end of the spec.
 func startManager(ctx context.Context, policies *pipelinepolicy.Policies) {
 	options := env.ManagerOptions()
-	options.Cache = healthcache.Options(policies)
+	options.Cache = healthcache.Options(policies, nil, nil)
 
 	mgr, err := ctrl.NewManager(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())

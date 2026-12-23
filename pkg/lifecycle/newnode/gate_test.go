@@ -1,0 +1,202 @@
+package newnode
+
+import (
+	"context"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+)
+
+// readyLabel is the label that the readiness criterion of the specs reads.
+const readyLabel = "example.com/ready"
+
+// wakeTimeout is shorter than readiness.RecheckPeriod, so only an event can remove a gate taint in this time.
+const wakeTimeout = 10 * time.Second
+
+// otherTaint has the key of the gate taint and another effect, so it is no gate taint.
+var otherTaint = corev1.Taint{Key: gate.Key, Effect: corev1.TaintEffectNoExecute}
+
+var _ = Describe("The gate reconciler", func() {
+	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller scheduling gate releases the cordon, removes configured taints, remove cordon-by labels, and add uncordoned-by labels
+	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller scheduling gate leaves taints non-matching taints
+	It("removes only the gate taint after the request succeeds, and sets NewNodeValidated True", func(ctx SpecContext) {
+		spec := specName()
+		createPolicy(ctx, spec, newNodeRule(spec, "new-nodes", dcgmTest))
+		startReconciler(ctx, 0, interceptor.Funcs{})
+		startGateReconciler(ctx, nil)
+
+		node := newNode(spec, "node", nil)
+		node.Spec.Taints = append(node.Spec.Taints, otherTaint)
+		Expect(env.Client.Create(ctx, node)).To(Succeed())
+
+		request := expectRequest(ctx, node)
+		endRequest(ctx, request, v1alpha1.ValidationPhaseSucceeded, testResult(node, v1alpha1.ValidationOutcomePassed))
+
+		expectResult(ctx, node, corev1.ConditionTrue, v1alpha1.ReasonSucceeded,
+			"Request "+request.Name+": the tests passed, and the gate taint is removed")
+		Expect(gateOf(ctx, Default, node.Name)).To(BeEmpty())
+		Expect(nodeOf(ctx, node).Spec.Taints).To(ContainElement(otherTaint), "a taint that is no gate taint stays")
+	})
+
+	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller scheduling gate leaves the cordon and taints after failure
+	It("keeps the gate taints of the nodes of a failed request, and names the tests that each node failed",
+		func(ctx SpecContext) {
+			spec := specName()
+			createPolicy(ctx, spec, newNodeRule(spec, "new-nodes", dcgmTest))
+			startReconciler(ctx, period, interceptor.Funcs{})
+			startGateReconciler(ctx, nil)
+
+			failed := createNode(ctx, spec, "failed", nil)
+			passed := createNode(ctx, spec, "passed", nil)
+
+			request := expectRequest(ctx, failed, passed)
+			endRequest(ctx, request, v1alpha1.ValidationPhaseFailed,
+				testResult(failed, v1alpha1.ValidationOutcomeFailed), testResult(passed, v1alpha1.ValidationOutcomePassed))
+
+			expectResult(ctx, failed, corev1.ConditionFalse, v1alpha1.ReasonFailed,
+				"Request "+request.Name+": failed tests: "+dcgmTest)
+			expectResult(ctx, passed, corev1.ConditionFalse, v1alpha1.ReasonFailed,
+				"Request "+request.Name+": the ValidationRequest failed on other nodes")
+			Expect(gateOf(ctx, Default, failed.Name)).To(ConsistOf(gate))
+			Expect(gateOf(ctx, Default, passed.Name)).To(ConsistOf(gate))
+		})
+
+	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check retains the gate when the last request is deleted while the node fails readiness
+	It("keeps the gate taint of a node whose request someone deletes, and sets NewNodeValidated False",
+		func(ctx SpecContext) {
+			spec := specName()
+			createPolicy(ctx, spec, newNodeRule(spec, "new-nodes", dcgmTest))
+			startReconciler(ctx, 0, interceptor.Funcs{})
+			startGateReconciler(ctx, nil)
+
+			node := createNode(ctx, spec, "node", nil)
+			request := expectRequest(ctx, node)
+			expectCondition(ctx, node, request)
+
+			Expect(env.Client.Delete(ctx, request)).To(Succeed())
+
+			expectResult(ctx, node, corev1.ConditionFalse, v1alpha1.ReasonFailed,
+				"Request "+request.Name+": the ValidationRequest is gone")
+			Expect(gateOf(ctx, Default, node.Name)).To(ConsistOf(gate))
+		})
+
+	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller scheduling gate does not release the scheduling gate on a node with no session entries for this request
+	It("follows only the request of the Node with its UID, not the request of an earlier Node with its name",
+		func(ctx SpecContext) {
+			spec := specName()
+			createPolicy(ctx, spec, newNodeRule(spec, "new-nodes", dcgmTest))
+			startReconciler(ctx, 0, interceptor.Funcs{})
+			startGateReconciler(ctx, nil)
+
+			node := createNode(ctx, spec, "node", nil)
+			first := expectRequest(ctx, node)
+			expectCondition(ctx, node, first)
+
+			again := recreateNode(ctx, node)
+
+			var second *v1alpha1.ValidationRequest
+
+			Eventually(ctx, func(g Gomega) {
+				for _, request := range requestsOf(ctx, g, node.Name) {
+					if request.Name != first.Name {
+						second = &request
+					}
+				}
+
+				g.Expect(second).NotTo(BeNil())
+			}).WithTimeout(timeout).Should(Succeed())
+
+			expectCondition(ctx, again, second)
+			endRequest(ctx, first, v1alpha1.ValidationPhaseSucceeded, testResult(node, v1alpha1.ValidationOutcomePassed))
+
+			Consistently(ctx, func(g Gomega) {
+				g.Expect(gateOf(ctx, g, again.Name)).To(ConsistOf(gate))
+			}).WithTimeout(quiet).Should(Succeed())
+
+			endRequest(ctx, second, v1alpha1.ValidationPhaseSucceeded, testResult(again, v1alpha1.ValidationOutcomePassed))
+
+			expectResult(ctx, again, corev1.ConditionTrue, v1alpha1.ReasonSucceeded,
+				"Request "+second.Name+": the tests passed, and the gate taint is removed")
+			Expect(gateOf(ctx, Default, again.Name)).To(BeEmpty())
+		})
+
+	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check evaluates every configured criterion at release, not only the quarantine annotation
+	It("waits for a readiness criterion that fails after the tests pass, names it, and removes the gate when it passes",
+		func(ctx SpecContext) {
+			spec := specName()
+			createPolicy(ctx, spec, newNodeRule(spec, "new-nodes", dcgmTest))
+			startReconciler(ctx, 0, interceptor.Funcs{})
+			startGateReconciler(ctx, loadCriteria(v1alpha1.ReadinessCriterion{Name: "test-criterion",
+				Expression: "'" + readyLabel + "' in node.metadata.labels"}))
+
+			node := createNode(ctx, spec, "node", map[string]string{readyLabel: "true"})
+			request := expectRequest(ctx, node)
+
+			updateNode(ctx, node.Name, func(current *corev1.Node) { delete(current.Labels, readyLabel) })
+			endRequest(ctx, request, v1alpha1.ValidationPhaseSucceeded, testResult(node, v1alpha1.ValidationOutcomePassed))
+
+			expectResult(ctx, node, corev1.ConditionUnknown, v1alpha1.ReasonInProgress,
+				"Request "+request.Name+": the tests passed; waiting for the readiness criterion test-criterion")
+			Expect(gateOf(ctx, Default, node.Name)).To(ConsistOf(gate))
+
+			updateNode(ctx, node.Name, func(current *corev1.Node) { current.Labels[readyLabel] = "true" })
+
+			Eventually(ctx, func(g Gomega) {
+				g.Expect(gateOf(ctx, g, node.Name)).To(BeEmpty())
+				g.Expect(conditionOf(ctx, g, node.Name)).To(HaveField("Status", corev1.ConditionTrue))
+			}).WithTimeout(wakeTimeout).Should(Succeed(), "the update of the Node wakes the reconciler")
+		})
+
+	It("removes the gate taint one time for each request, so a gate taint that someone adds again stays",
+		func(ctx SpecContext) {
+			spec := specName()
+			createPolicy(ctx, spec, newNodeRule(spec, "new-nodes", dcgmTest))
+			startReconciler(ctx, 0, interceptor.Funcs{})
+			startGateReconciler(ctx, nil)
+
+			node := createNode(ctx, spec, "node", nil)
+			request := expectRequest(ctx, node)
+			endRequest(ctx, request, v1alpha1.ValidationPhaseSucceeded, testResult(node, v1alpha1.ValidationOutcomePassed))
+
+			Eventually(ctx, func(g Gomega) {
+				g.Expect(gateOf(ctx, g, node.Name)).To(BeEmpty())
+				g.Expect(conditionOf(ctx, g, node.Name)).To(HaveField("Status", corev1.ConditionTrue))
+			}).WithTimeout(timeout).Should(Succeed())
+
+			updateNode(ctx, node.Name, func(current *corev1.Node) {
+				current.Spec.Taints = append(current.Spec.Taints, gate)
+			})
+
+			Consistently(ctx, func(g Gomega) {
+				g.Expect(gateOf(ctx, g, node.Name)).To(ConsistOf(gate))
+				g.Expect(conditionOf(ctx, g, node.Name)).To(HaveField("Status", corev1.ConditionTrue))
+				g.Expect(requestsOf(ctx, g, node.Name)).To(HaveLen(1))
+			}).WithTimeout(quiet).Should(Succeed())
+		})
+})
+
+// expectResult waits until the Node has NewNodeValidated with the status, the reason and the message.
+func expectResult(ctx context.Context, node *corev1.Node, status corev1.ConditionStatus, reason, message string) {
+	GinkgoHelper()
+
+	Eventually(ctx, func(g Gomega) {
+		g.Expect(conditionOf(ctx, g, node.Name)).To(And(HaveField("Status", status), HaveField("Reason", reason),
+			HaveField("Message", message)))
+	}).WithTimeout(timeout).Should(Succeed())
+}
+
+// nodeOf reads the Node of node from the API server.
+func nodeOf(ctx context.Context, node *corev1.Node) *corev1.Node {
+	GinkgoHelper()
+
+	current := &corev1.Node{}
+	Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(node), current)).To(Succeed())
+
+	return current
+}

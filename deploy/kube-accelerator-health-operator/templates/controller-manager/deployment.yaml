@@ -80,6 +80,15 @@ spec:
             - --lifecycle-qps={{ .lifecycle.qps }}
             - --lifecycle-burst={{ .lifecycle.burst | int }}
             - --test-namespace={{ $.Release.Namespace }}
+            {{- with .lifecycle.newNodeGateTaint }}
+            - --new-node-gate-taint={{ . }}
+            {{- end }}
+            {{- with .lifecycle.newNodeBatchPeriod }}
+            - --new-node-batch-period={{ . }}
+            {{- end }}
+            {{- if .lifecycle.readinessCriteria }}
+            - --readiness-config=/etc/readiness/readiness.yaml
+            {{- end }}
             - --preflight-qps={{ .preflight.qps }}
             - --preflight-burst={{ .preflight.burst | int }}
             - --preflight-concurrent-reconciles={{ .preflight.concurrentReconciles | int }}
@@ -126,6 +135,11 @@ spec:
             - name: log-collector-pod
               mountPath: /etc/log-collector
               readOnly: true
+            {{- if .lifecycle.readinessCriteria }}
+            - name: readiness-criteria
+              mountPath: /etc/readiness
+              readOnly: true
+            {{- end }}
             {{- range $index, $name := $.Values.validationTests.configMaps }}
             - name: validation-tests-{{ $index }}
               mountPath: /etc/accelerator-health/validation-tests/{{ $name }}
@@ -141,6 +155,11 @@ spec:
         - name: log-collector-pod
           configMap:
             name: log-collector-pod
+        {{- if .lifecycle.readinessCriteria }}
+        - name: readiness-criteria
+          configMap:
+            name: readiness-criteria
+        {{- end }}
         {{- range $index, $name := $.Values.validationTests.configMaps }}
         - name: validation-tests-{{ $index }}
           configMap:

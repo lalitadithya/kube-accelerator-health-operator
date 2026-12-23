@@ -38,6 +38,7 @@ import (
 	logcollectorcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/logcollector/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	quarantinecontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/controller"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/readiness"
 	remediationcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/validationtests"
@@ -131,17 +132,20 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions, logger logr.L
 		return nil, fmt.Errorf("failed to load the policies: %w", err)
 	}
 
-	kinds, tests, err := loadFiles(ctx, opts, policies)
+	kinds, tests, criteria, err := loadFiles(ctx, opts, policies)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load the configuration files: %w", err)
 	}
 
-	mgr, err := newManager(manager.config, scheme, manager.mapper, opts, healthcache.Options(policies), logger)
+	newNodeRules := lifecyclepolicy.Rules(lifecyclePolicies, v1alpha1.LifecycleTriggerNewNode)
+
+	mgr, err := newManager(manager.config, scheme, manager.mapper, opts, healthcache.Options(policies, newNodeRules,
+		criteria), logger)
 	if err != nil {
 		return nil, fmt.Errorf("failed to set up the manager: %w", err)
 	}
 
-	if err := healthcache.Setup(ctx, mgr.GetCache(), kinds); err != nil {
+	if err := setupCache(ctx, mgr.GetCache(), kinds, newNodeRules, criteria); err != nil {
 		return nil, fmt.Errorf("failed to set up the cache: %w", err)
 	}
 
@@ -149,12 +153,27 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions, logger logr.L
 		scheme: scheme, mapper: manager.mapper}
 
 	controllers, err := newControllers(ctx, mgr, shared, ControllerContext{Options: opts, Scheme: scheme,
-		Policies: policies, LifecyclePolicies: lifecyclePolicies, DeviceKinds: kinds, Tests: tests}, logger)
+		Policies: policies, LifecyclePolicies: lifecyclePolicies, DeviceKinds: kinds, Tests: tests,
+		ReadinessCriteria: criteria}, logger)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the controllers: %w", err)
 	}
 
 	return &Config{Controllers: controllers, Manager: mgr, TracerProvider: tracerProvider}, nil
+}
+
+// setupCache adds the field indexes to c, with the informers that kinds, the NewNode rules and the criteria need.
+func setupCache(ctx context.Context, c cache.Cache, kinds v1alpha1.DeviceKinds, newNodeRules []lifecyclepolicy.Rule,
+	criteria *readiness.Criteria) error {
+	if err := healthcache.Setup(ctx, c, kinds); err != nil {
+		return fmt.Errorf("failed to add the field indexes: %w", err)
+	}
+
+	if err := healthcache.SetupResourceSliceIndex(ctx, c, newNodeRules, criteria); err != nil {
+		return fmt.Errorf("failed to add the index of the ResourceSlices: %w", err)
+	}
+
+	return nil
 }
 
 // loadPolicies reads the PipelinePolicies and the LifecyclePolicies with reader, once, at the start.
@@ -174,23 +193,28 @@ func loadPolicies(ctx context.Context, reader client.Reader) (*pipelinepolicy.Po
 }
 
 // loadFiles reads the device kinds and the ValidationTests, and checks the tests that the revalidation rules name.
-func loadFiles(ctx context.Context, opts options.CompletedOptions,
-	policies *pipelinepolicy.Policies) (v1alpha1.DeviceKinds, map[string]*v1alpha1.ValidationTest, error) {
+func loadFiles(ctx context.Context, opts options.CompletedOptions, policies *pipelinepolicy.Policies) (
+	v1alpha1.DeviceKinds, map[string]*v1alpha1.ValidationTest, *readiness.Criteria, error) {
 	kinds, err := devices.Load(opts.Drainer.DeviceConfig)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to load the device kinds: %w", err)
+		return nil, nil, nil, fmt.Errorf("failed to load the device kinds: %w", err)
 	}
 
 	tests, err := validationtests.Load(ctx, opts.ValidationTestDirs)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to load the ValidationTests: %w", err)
+		return nil, nil, nil, fmt.Errorf("failed to load the ValidationTests: %w", err)
 	}
 
 	if err := pipelinepolicy.CheckTests(policies, tests); err != nil {
-		return nil, nil, fmt.Errorf("failed to check the tests of the PipelinePolicies: %w", err)
+		return nil, nil, nil, fmt.Errorf("failed to check the tests of the PipelinePolicies: %w", err)
 	}
 
-	return kinds, tests, nil
+	criteria, err := readiness.Load(opts.Lifecycle.ReadinessConfig)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to load the readiness criteria: %w", err)
+	}
+
+	return kinds, tests, criteria, nil
 }
 
 // managerClients are the clients of the manager: the cache, the PipelinePolicies, the leader election and the tokens.

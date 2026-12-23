@@ -10,7 +10,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/cel-go/cel"
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/celrule"
@@ -35,6 +37,8 @@ type Input struct {
 	Entry *v1alpha1.IncidentEntry
 	// Node is the Node that a Node rule reads.
 	Node *corev1.Node
+	// ResourceSlices are the ResourceSlices of Node, which a Node rule with the functions of the criteria reads.
+	ResourceSlices []resourcev1.ResourceSlice
 	// Pod is the pod that a Pod rule reads.
 	Pod *corev1.Pod
 
@@ -137,13 +141,18 @@ func compileRuleSet[T Entry](entry T) (compiledRuleSet[T], error) {
 	common := entry.Common()
 	compiled := compiledRuleSet[T]{entry: entry, name: common.Name}
 
+	var nodeOptions []cel.EnvOption
+	if common.CriteriaFunctions {
+		nodeOptions = celrule.CriteriaOptions()
+	}
+
 	var err error
 
-	if compiled.all, err = compileRules("all", common.Match.All); err != nil {
+	if compiled.all, err = compileRules("all", common.Match.All, nodeOptions); err != nil {
 		return compiled, fmt.Errorf("failed to compile rule set %q: %w", common.Name, err)
 	}
 
-	if compiled.any, err = compileRules("any", common.Match.Any); err != nil {
+	if compiled.any, err = compileRules("any", common.Match.Any, nodeOptions); err != nil {
 		return compiled, fmt.Errorf("failed to compile rule set %q: %w", common.Name, err)
 	}
 
@@ -169,10 +178,10 @@ func readingOf(rules []compiledRule, join func(celrule.Reading, celrule.Reading)
 	return reading
 }
 
-// compileRules compiles the rules of the match list named list, and fails at the first rule that does not compile.
+// compileRules compiles the rules of the match list named list, the Node rules with nodeOptions, and stops at an error.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: compileRules
 // NVSentinel: commons/pkg/ruleset/validate.go: validateRule
-func compileRules(list string, rules []v1alpha1.Rule) ([]compiledRule, error) {
+func compileRules(list string, rules []v1alpha1.Rule, nodeOptions []cel.EnvOption) ([]compiledRule, error) {
 	compiled := make([]compiledRule, 0, len(rules))
 
 	for i, rule := range rules {
@@ -186,8 +195,8 @@ func compileRules(list string, rules []v1alpha1.Rule) ([]compiledRule, error) {
 				out.incident, err = celrule.NewIncidentRule(rule.Expression)
 			}
 		case v1alpha1.RuleKindNode:
-			if err = celrule.CheckBooleanExpression(celrule.NodeVar, rule.Expression); err == nil {
-				out.node, err = celrule.NewNodeRule(rule.Expression)
+			if err = celrule.CheckBooleanExpression(celrule.NodeVar, rule.Expression, nodeOptions...); err == nil {
+				out.node, err = celrule.NewNodeRule(rule.Expression, nodeOptions...)
 			}
 		case v1alpha1.RuleKindPod:
 			out.pod, out.namespaces, err = compilePodRule(rule)
@@ -372,5 +381,5 @@ func (r compiledRule) evaluate(input Input) (bool, error) {
 		return false, fmt.Errorf("%w: a %s rule needs the Node", ErrMissingInput, v1alpha1.RuleKindNode)
 	}
 
-	return r.node.Evaluate(input.Node)
+	return r.node.Evaluate(input.Node, input.ResourceSlices)
 }

@@ -1,9 +1,16 @@
-// Package newnode implements the new node controller of the lifecycle stage.
+// Package newnode implements the two reconcilers of the new nodes. They port the new node controller of NVSentinel and
+// its gate removal.
 //
-// The controller ports the node-validation controller of the lifecycle-manager of NVSentinel. The full controller puts
-// the nodes that join the cluster into batches, and creates a ValidationRequest for each batch. This scaffold only logs
-// the Nodes that join the cluster.
+// The newnode reconciler puts the new Nodes into batches. A Node with the gate taint and no condition NewNodeValidated
+// is new. Its top NewNode rule and its groupBy label value give its batch. A batch ends after the batch period, at 100
+// nodes, or at once with no period. The batches are in memory. A rule on the managed fields, which no cache keeps,
+// stops the start.
 //
-// Only a Node that the watch adds after the start queues a request. The Nodes of the initial list, and the changes of
-// the Nodes, queue nothing.
+// At the end, the reconciler reads each member live, and keeps those with their UID and rule. It creates a
+// ValidationRequest with the nodes as owners. Each node gets NewNodeValidated Unknown, with a message that starts with
+// "Request <name>:". A failed end tries again after 5 seconds.
+//
+// The gate reconciler follows the request that the condition names, when it has the UID of the Node. After a success,
+// it waits for the readiness criteria, and removes the gate taint with an optimistic lock. Then it sets the condition
+// True, or False after a failed or gone request, one time. So a gate taint that someone adds again stays.
 package newnode

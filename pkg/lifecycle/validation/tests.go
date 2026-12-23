@@ -113,6 +113,10 @@ func newTest(validationTest *v1alpha1.ValidationTest, mapper meta.RESTMapper) (*
 		return nil, fmt.Errorf("failed to read the template: %w", err)
 	}
 
+	if t.kind != kindRunner && t.spec.SupportsBatchingNodes {
+		t.unsupported = fmt.Sprintf("a %s runs on one node, so the test cannot run on a batch of nodes", t.gvk.Kind)
+	}
+
 	return t, nil
 }
 

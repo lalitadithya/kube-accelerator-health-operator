@@ -110,7 +110,7 @@ func buildDrainer(ctx context.Context, kinds v1alpha1.DeviceKinds, intercept *in
 func startCache(ctx context.Context, policies *pipelinepolicy.Policies, kinds v1alpha1.DeviceKinds) cache.Cache {
 	GinkgoHelper()
 
-	options := healthcache.Options(policies)
+	options := healthcache.Options(policies, nil, nil)
 	options.Scheme = env.Scheme
 
 	c, err := cache.New(env.Config, options)
@@ -223,7 +223,7 @@ func startAgedManager(ctx context.Context, kinds v1alpha1.DeviceKinds, age time.
 	policies := loadPolicies(ctx)
 
 	options := env.ManagerOptions()
-	options.Cache = healthcache.Options(policies)
+	options.Cache = healthcache.Options(policies, nil, nil)
 
 	mgr, err := ctrl.NewManager(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())

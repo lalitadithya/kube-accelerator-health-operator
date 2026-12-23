@@ -1,6 +1,7 @@
 {{- $credentials := .Values.controllerManager.useServiceAccountCredentials }}
 # The rights of the manager: the shared informers, the PipelinePolicies and the LifecyclePolicies, the leader election,
-# and the tokens of the controllers.
+# and the tokens of the controllers. The informer of the ResourceSlices starts only when a NewNode rule or a readiness
+# criterion reads them.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -43,6 +44,7 @@ rules:
       - resource.k8s.io
     resources:
       - resourceclaims
+      - resourceslices
     verbs:
       - list
       - watch
@@ -364,7 +366,8 @@ subjects:
     name: {{ ternary "remediation-controller" "controller-manager" $credentials }}
     namespace: {{ .Release.Namespace }}
 ---
-# The rights of the lifecycle controller: the ValidationRequests, the Nodes and the Pods.
+# The rights of the lifecycle controller: the ValidationRequests, which it also creates for the new nodes, the Nodes,
+# the condition NewNodeValidated of a new Node, and the Pods. It removes the gate taint of a new Node.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -380,6 +383,7 @@ rules:
       - get
       - list
       - watch
+      - create
   - apiGroups:
       - accelerator-health.node.x-k8s.io
     resources:
@@ -394,6 +398,13 @@ rules:
       - get
       - list
       - watch
+      - patch
+  - apiGroups:
+      - ""
+    resources:
+      - nodes/status
+    verbs:
+      - patch
   - apiGroups:
       - ""
     resources:

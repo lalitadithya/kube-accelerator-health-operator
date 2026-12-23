@@ -3,6 +3,9 @@ package nodecache
 // NVSentinel: commons/pkg/nodecache/keys.go
 
 import (
+	"fmt"
+	"slices"
+
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/celrule"
 )
 
@@ -15,7 +18,14 @@ const (
 	labelsSegment = "labels"
 	// annotationsSegment is the path segment of the annotations in the metadata.
 	annotationsSegment = "annotations"
+	// statusSegment is the path segment of the status of a Node.
+	statusSegment = "status"
+	// managedFieldsSegment is the path segment of the managed fields in the metadata, which no cache keeps.
+	managedFieldsSegment = "managedFields"
 )
+
+// managedFieldsField is the Node field of the managed fields, as a rule names it.
+const managedFieldsField = "node.metadata.managedFields"
 
 // Keys is the set of label and annotation keys that a cached node keeps.
 // NVSentinel: commons/pkg/nodecache/keys.go: Keys
@@ -30,6 +40,10 @@ type Keys struct {
 	pruneAnnotations bool
 	// hasNodeRule tells that the caller added a Node expression.
 	hasNodeRule bool
+	// statusFields are the fields of the status that a NewNode rule reads, by their JSON names.
+	statusFields map[string]struct{}
+	// wholeStatus keeps each field of the status, for a NewNode rule that reads the whole status or the whole Node.
+	wholeStatus bool
 }
 
 // NewPruningKeys returns a set that keeps no labels and no annotations until the caller adds them.
@@ -40,6 +54,7 @@ func NewPruningKeys() Keys {
 		annotations:      make(map[string]struct{}),
 		pruneLabels:      true,
 		pruneAnnotations: true,
+		statusFields:     make(map[string]struct{}),
 	}
 }
 
@@ -81,6 +96,56 @@ func (k *Keys) AddNodeExpression(expression string) {
 			k.addMetadataPath(path)
 		}
 	}
+}
+
+// AddNewNodeExpression records the metadata and the status fields that the Node rule of a NewNode rule reads.
+func (k *Keys) AddNewNodeExpression(expression string) {
+	k.hasNodeRule = true
+
+	paths, isComplete, err := celrule.NodeFieldPaths(expression, celrule.CriteriaOptions()...)
+	if err != nil || !isComplete {
+		k.keepWholeMetadata()
+		k.wholeStatus = true
+
+		return
+	}
+
+	for _, path := range paths {
+		switch path[0] {
+		case metadataSegment:
+			k.addMetadataPath(path)
+		case statusSegment:
+			k.addStatusPath(path)
+		}
+	}
+}
+
+// UncachedField returns the Node field outside each cache that a NewNode rule or a readiness criterion reads, or "".
+func UncachedField(expression string) (string, error) {
+	paths, _, err := celrule.NodeFieldPaths(expression, celrule.CriteriaOptions()...)
+	if err != nil {
+		return "", fmt.Errorf("failed to find the fields that the expression reads: %w", err)
+	}
+
+	if slices.ContainsFunc(paths, func(path []string) bool {
+		return len(path) > 1 && path[0] == metadataSegment && path[1] == managedFieldsSegment
+	}) {
+		return managedFieldsField, nil
+	}
+
+	return "", nil
+}
+
+// ReadsStatus reports whether a NewNode rule reads a field of the status.
+func (k Keys) ReadsStatus() bool {
+	return k.wholeStatus || len(k.statusFields) > 0
+}
+
+// KeepsStatus reports whether the set keeps the field of the status with the JSON name field.
+func (k Keys) KeepsStatus(field string) bool {
+	_, kept := k.statusFields[field]
+
+	return k.wholeStatus || kept
 }
 
 // PruneLabels reports whether the cache drops the labels that the set does not name.
@@ -165,6 +230,17 @@ func (k *Keys) addMetadataPath(path []string) {
 	case annotationsSegment:
 		addMapKey(path, &k.pruneAnnotations, k.AddAnnotation)
 	}
+}
+
+// addStatusPath records a path that starts at status: the whole status, or its top field.
+func (k *Keys) addStatusPath(path []string) {
+	if len(path) == 1 {
+		k.wholeStatus = true
+
+		return
+	}
+
+	k.statusFields[path[1]] = struct{}{}
 }
 
 // addMapKey records a path into one map: the whole map, or one key of it.

@@ -29,10 +29,11 @@ type entry struct {
 	rule *v1alpha1.LifecycleRule
 }
 
-// Common returns the fields that every rule set has.
+// Common returns the fields that every rule set has, and the functions of the criteria for a NewNode rule.
 // NVSentinel: commons/pkg/ruleset/ruleset.go: RuleSet.Common
 func (e entry) Common() ruleset.RuleSet {
-	return ruleset.RuleSet{Name: e.name, Priority: int(e.rule.Priority), Match: e.rule.Match}
+	return ruleset.RuleSet{Name: e.name, Priority: int(e.rule.Priority), Match: e.rule.Match,
+		CriteriaFunctions: e.rule.Trigger == v1alpha1.LifecycleTriggerNewNode}
 }
 
 // Policies holds the rules of the LifecyclePolicies that Load read.

@@ -1,8 +1,8 @@
 // Package v1alpha1 holds the v1alpha1 API of the accelerator health pipeline.
 //
-// Each kind is a custom resource in the group accelerator-health.node.x-k8s.io, but the DeviceConfiguration and the
-// ValidationTest are files.
-// The apiserver can also serve the Incidents and the IncidentReports.
+// Each kind is a custom resource in the group accelerator-health.node.x-k8s.io, but the DeviceConfiguration,
+// ReadinessConfiguration and ValidationTest are files.
+// The apiserver can also serve the Incidents and IncidentReports.
 //
 // Each node has at most one Incident: its failures and the progress of the pipeline. The incident service writes the
 // spec from agent reports, and the incident controller resolves the faults that a validation ends.
@@ -17,8 +17,7 @@
 // Known gaps: the core does not use these parts yet:
 //   - node groups;
 //   - the device of a ValidationRequest target: its validation tests the whole node;
-//   - LifecyclePolicies: the runs on new nodes, the periodic and postflight runs, the readiness criteria, the
-//     batches of nodes and the preemption of a run;
+//   - LifecyclePolicies: the periodic and postflight runs, the preemption of a run;
 //   - the environment of a test group: its conditions (EnvironmentReady, EnvironmentReleased, Busy, NotUsable)
 //     and the patch of the pods;
 //   - the publication and the localization of the faults of a ValidationRequest;

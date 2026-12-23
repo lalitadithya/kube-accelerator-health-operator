@@ -182,12 +182,18 @@ controllerManager:
     coolDown: 10m
     # The order of the recovery actions of a merged ladder (--remediation-action-priority). The actions that are not in the list come after it, by name. A single ladder keeps the order of its agent.
     actionPriority: [COMPONENT_RESET, REBOOT, RESTART_BM, REPLACE_VM, CONTACT_SUPPORT]
-  # The lifecycle controller. It runs the tests of the ValidationRequests in the namespace of the release.
+  # The lifecycle controller. It runs the tests of the ValidationRequests in the namespace of the release, and creates the ValidationRequests of the new nodes of the NewNode rules.
   lifecycle:
     # The QPS of the client of the controller (--lifecycle-qps).
     qps: 700
     # The burst of the client of the controller (--lifecycle-burst).
     burst: 1400
+    # The gate taint of the new nodes, as key=value:effect or key:effect with the effect NoSchedule or NoExecute (--new-node-gate-taint). The kubelet sets it at registration, and the lifecycle controller removes it after the tests pass. A NewNode rule needs it.
+    newNodeGateTaint: ""
+    # The batch period of the new nodes, from 0s to 1h (--new-node-batch-period). With no value, each new node gets a ValidationRequest of its own. A NewNode rule with groupBy needs it.
+    newNodeBatchPeriod: ""
+    # The readiness criteria of the new nodes: each has a name and a CEL expression on node and resourceSlices (examples/readinessconfiguration.yaml). The chart writes them to the ReadinessConfiguration of the ConfigMap readiness-criteria (--readiness-config). With no criterion, a test of a new node starts at once.
+    readinessCriteria: []
   # The preflight controller. It writes the size and the peers of each gang of the preflight checks to the gang ConfigMap.
   preflight:
     # The QPS of the client of the controller (--preflight-qps).

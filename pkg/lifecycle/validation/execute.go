@@ -2,17 +2,26 @@ package validation
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/readiness"
 )
+
+// cleanupRequeue is the time of the fallback pass of a running request whose test resources the cleanup deletes.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: providerCleanupRequeue
+const cleanupRequeue = 30 * time.Second
 
 // execute is step 4: it deletes the test resources of the cleanup, and starts the planned attempts.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.reconcileRunning
@@ -21,7 +30,7 @@ func (r *Reconciler) execute(ctx context.Context, d decision) (*v1alpha1.Validat
 	error) {
 	if d.err != nil {
 		for _, object := range d.cleanup {
-			if err := r.deleteTestGroupObject(ctx, object.test, object.name); err != nil {
+			if err := r.deleteTestObject(ctx, object); err != nil {
 				klog.FromContext(ctx).Error(err, "Failed to clean up finished TestGroup objects")
 			}
 		}
@@ -30,7 +39,7 @@ func (r *Reconciler) execute(ctx context.Context, d decision) (*v1alpha1.Validat
 	}
 
 	for _, object := range d.cleanup {
-		if err := r.deleteTestGroupObject(ctx, object.test, object.name); err != nil {
+		if err := r.deleteTestObject(ctx, object); err != nil {
 			return nil, 0, fmt.Errorf("failed to clean up the finished attempts: %w", err)
 		}
 	}
@@ -44,7 +53,7 @@ func (r *Reconciler) execute(ctx context.Context, d decision) (*v1alpha1.Validat
 		}
 	}
 
-	return &validationRequest.Status, r.getNextTestGroupTimeout(validationRequest), nil
+	return &validationRequest.Status, r.nextRequeueAfter(validationRequest, len(d.cleanup) > 0), nil
 }
 
 // startAttempt applies the test resource of the next attempt of group, which the request controls, and records it.
@@ -62,29 +71,55 @@ func (r *Reconciler) startAttempt(ctx context.Context, validationRequest *v1alph
 		return fmt.Errorf("failed to set the owner of the test resource: %w", err)
 	}
 
-	if _, err := kubeclient.ApplyControlled(ctx, r.Client, r.APIReader, validationRequest, u, Name); err != nil {
+	now := metav1.Now()
+	attempt := v1alpha1.AttemptStatus{ObjectName: u.GetName(), ObjectAPIVersion: u.GetAPIVersion(),
+		ObjectKind: u.GetKind(), Phase: v1alpha1.ValidationPhaseRunning, StartTime: &now}
+
+	_, err = kubeclient.ApplyControlled(ctx, r.Client, r.APIReader, validationRequest, u, Name,
+		client.FieldValidation(metav1.FieldValidationStrict))
+
+	var status apierrors.APIStatus
+
+	switch {
+	case apierrors.IsBadRequest(err) && errors.As(err, &status) &&
+		strings.Contains(status.Status().Message, "strict decoding error"):
+		klog.FromContext(ctx).Info("TestGroup failed: the API server refuses a field of the test resource",
+			"testGroup", group.Name, "kind", u.GetKind(), "object", u.GetName(), "error", err)
+
+		attempt.Phase, attempt.FailureReason, attempt.EndTime = v1alpha1.ValidationPhaseFailed,
+			v1alpha1.ValidationFailureTestFailed, &now
+		group.Attempts = append(group.Attempts, attempt)
+		group.Phase = v1alpha1.ValidationPhaseFailed
+		recordResults(validationRequest, group, testReport{outcome: v1alpha1.ValidationOutcomeUnknown,
+			message: status.Status().Message})
+
+		return nil
+	case err != nil:
 		return fmt.Errorf("failed to apply the test resource %s: %w", u.GetName(), err)
 	}
 
 	klog.FromContext(ctx).Info("TestGroup running", "testGroup", group.Name, "kind", u.GetKind(),
 		"object", u.GetName(), "tests", group.Tests, "nodes", group.Nodes, "attempt", len(group.Attempts)+1)
 
-	now := metav1.Now()
-	group.Attempts = append(group.Attempts, v1alpha1.AttemptStatus{
-		ObjectName: u.GetName(),
-		Phase:      v1alpha1.ValidationPhaseRunning,
-		StartTime:  &now,
-	})
+	group.Attempts = append(group.Attempts, attempt)
 	group.Phase = v1alpha1.ValidationPhaseRunning
 
 	return nil
 }
 
-// getNextTestGroupTimeout returns the time until the next timeout of a running attempt, or 0 for none.
-// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.getNextTestGroupTimeout
-func (r *Reconciler) getNextTestGroupTimeout(
-	validationRequest *v1alpha1.ValidationRequest) time.Duration {
+// nextRequeueAfter returns the time to the next attempt timeout, or to the fallback of a cleanup or a readiness wait.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.nextRequeueAfter
+func (r *Reconciler) nextRequeueAfter(validationRequest *v1alpha1.ValidationRequest,
+	pendingCleanup bool) time.Duration {
 	var nextTestGroupTimeout time.Duration
+
+	switch {
+	case pendingCleanup && validationRequest.Status.Phase == v1alpha1.ValidationPhaseRunning:
+		nextTestGroupTimeout = cleanupRequeue
+	case r.readinessApplies(validationRequest) && (validationRequest.Status.Phase == v1alpha1.ValidationPhasePending ||
+		validationRequest.Status.Phase == v1alpha1.ValidationPhaseRunning):
+		nextTestGroupTimeout = readiness.RecheckPeriod
+	}
 
 	for _, currentTestGroup := range validationRequest.Status.TestGroups {
 		remaining := r.testGroupTimeoutRemaining(currentTestGroup)

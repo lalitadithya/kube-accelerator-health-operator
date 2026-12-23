@@ -212,6 +212,22 @@ func Setup(ctx context.Context) *Framework {
 	return f
 }
 
+// ControllerManagerFlag returns the value of the flag of the Deployment of the controller-manager, or an error.
+func (f *Framework) ControllerManagerFlag(ctx context.Context, flag string) (string, error) {
+	manager, err := f.Clientset.AppsV1().Deployments(Namespace).Get(ctx, ControllerManager, getOptions)
+	if err != nil {
+		return "", fmt.Errorf("failed to read the Deployment %s/%s: %w", Namespace, ControllerManager, err)
+	}
+
+	for _, arg := range manager.Spec.Template.Spec.Containers[0].Args {
+		if value, ok := strings.CutPrefix(arg, flag+"="); ok {
+			return value, nil
+		}
+	}
+
+	return "", fmt.Errorf("the Deployment %s/%s has no flag %s", Namespace, ControllerManager, flag)
+}
+
 // deleteBreakerStates deletes the ConfigMaps of the circuit breakers: with no policy, they are of deleted policies.
 func (f *Framework) deleteBreakerStates(ctx context.Context) error {
 	configMaps, err := f.Clientset.CoreV1().ConfigMaps(Namespace).List(ctx, metav1.ListOptions{})
