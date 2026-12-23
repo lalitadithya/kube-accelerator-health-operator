@@ -37,7 +37,7 @@ const (
 	// TokenAudience is the audience of the incident gRPC API tokens: the default of apiserver.grpc.tokenAudience.
 	TokenAudience = "incident-service.accelerator-health.node.x-k8s.io"
 
-	// ReporterServiceAccount is the privileged service account of the reports of the tests, in Namespace.
+	// ReporterServiceAccount is the service account of the reports of the tests in Namespace, with admin-incidents-all.
 	ReporterServiceAccount = "e2e-incident-reporter"
 
 	// ReporterPod is the pause pod of ReporterServiceAccount in Namespace: the token of the reports binds to it.

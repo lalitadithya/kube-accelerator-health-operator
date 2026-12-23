@@ -7,17 +7,18 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
 	"time"
 
 	"github.com/spf13/pflag"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/apiserver/pkg/authentication/serviceaccount"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/clock"
 	netutils "k8s.io/utils/net"
@@ -27,6 +28,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb/mongodbtest"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/preflight"
@@ -45,6 +47,13 @@ const (
 	// PreflightConfiguration is the MutatingWebhookConfiguration of the entry of the preflight webhook.
 	PreflightConfiguration = "apiserver-preflight"
 
+	// ReporterInfoRole is the Role of the callers that report the INFO incidents of the node of their token.
+	ReporterInfoRole = "reporter-incidents-info"
+	// ReporterAllRole is the Role of the callers that report the incidents of the node of their token.
+	ReporterAllRole = "reporter-incidents-all"
+	// AdminAllRole is the Role of the callers that report the incidents of each node.
+	AdminAllRole = "admin-incidents-all"
+
 	// incidentServiceRole is the ClusterRole of the incident service, and the name of its binding.
 	incidentServiceRole = "apiserver-incident-service"
 	// preflightRole is the ClusterRole of the preflight webhook, and the name of its binding.
@@ -60,6 +69,16 @@ const (
 	// pollTimeout is the longest wait.
 	pollTimeout = 30 * time.Second
 )
+
+// ReleaseNamespace is the namespace of the release of the test servers, with the Roles of the callers.
+const ReleaseNamespace = "kube-accelerator-health-operator"
+
+// CallerRoles are the subresources of incidents of the Roles of the callers in the chart, by the name of the Role.
+var CallerRoles = map[string]grpcauth.Subresource{
+	ReporterInfoRole: grpcauth.SubresourceSelfInfo,
+	ReporterAllRole:  grpcauth.SubresourceSelfAll,
+	AdminAllRole:     grpcauth.SubresourceAnyAll,
+}
 
 // AddServerUser adds the user of the apiserver to env with the roles of the chart, and returns its kubeconfig in dir.
 func AddServerUser(ctx context.Context, env *testenv.Environment, dir string) (string, error) {
@@ -90,21 +109,63 @@ func AddServerUser(ctx context.Context, env *testenv.Environment, dir string) (s
 		}
 	}
 
+	if err := addCallerRoles(ctx, env); err != nil {
+		return "", fmt.Errorf("failed to add the Roles of the callers: %w", err)
+	}
+
 	return addUser(ctx, env, dir, ServerUser, preflightRole)
 }
 
-// AddServerUserWithoutConfigMaps is AddServerUser for the user name, with no ConfigMap rule in the preflight role.
-func AddServerUserWithoutConfigMaps(ctx context.Context, env *testenv.Environment, dir, name string) (string,
+// BindRole binds the Role of ReleaseNamespace to the service account, and waits until the API server of env allows it.
+func BindRole(ctx context.Context, env *testenv.Environment, namespace, account, role string) (*rbacv1.RoleBinding,
 	error) {
-	role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: name + "-preflight"},
-		Rules: slices.DeleteFunc(slices.Clone(preflightRules), func(rule rbacv1.PolicyRule) bool {
-			return slices.Contains(rule.Resources, "configmaps")
-		})}
-	if err := env.Client.Create(ctx, role); err != nil {
-		return "", fmt.Errorf("failed to create the ClusterRole %s: %w", role.Name, err)
+	binding := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: namespace + "-" + account + "-" + role, Namespace: ReleaseNamespace},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role},
+		Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: account, Namespace: namespace}},
+	}
+	if err := env.Client.Create(ctx, binding); err != nil {
+		return nil, fmt.Errorf("failed to create the RoleBinding %s: %w", binding.Name, err)
 	}
 
-	return addUser(ctx, env, dir, name, role.Name)
+	review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
+		User: serviceaccount.MakeUsername(namespace, account),
+		ResourceAttributes: &authorizationv1.ResourceAttributes{Namespace: ReleaseNamespace, Verb: "report",
+			Group: v1alpha1.GroupVersion.Group, Resource: "incidents", Subresource: string(CallerRoles[role])}}}
+
+	if err := wait.PollUntilContextTimeout(ctx, pollInterval, pollTimeout, true, func(ctx context.Context) (bool,
+		error) {
+		answer, err := env.Clientset.AuthorizationV1().SubjectAccessReviews().Create(ctx, review,
+			metav1.CreateOptions{})
+		if err != nil {
+			return false, fmt.Errorf("failed to create a SubjectAccessReview: %w", err)
+		}
+
+		return answer.Status.Allowed, nil
+	}); err != nil {
+		return nil, fmt.Errorf("failed to wait until the Role %s allows %s/%s: %w", role, namespace, account, err)
+	}
+
+	return binding, nil
+}
+
+// addCallerRoles creates ReleaseNamespace with the Roles of the callers of the incident gRPC API, as the chart does.
+func addCallerRoles(ctx context.Context, env *testenv.Environment) error {
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ReleaseNamespace}}
+	if err := client.IgnoreAlreadyExists(env.Client.Create(ctx, namespace)); err != nil {
+		return fmt.Errorf("failed to create the namespace %s: %w", ReleaseNamespace, err)
+	}
+
+	for name, subresource := range CallerRoles {
+		role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ReleaseNamespace},
+			Rules: []rbacv1.PolicyRule{{APIGroups: []string{v1alpha1.GroupVersion.Group},
+				Resources: []string{"incidents/" + string(subresource)}, Verbs: []string{"report"}}}}
+		if err := env.Client.Create(ctx, role); err != nil {
+			return fmt.Errorf("failed to create the Role %s: %w", name, err)
+		}
+	}
+
+	return nil
 }
 
 // addUser adds the user name to env with the roles of the apiserver and preflight, and returns its kubeconfig in dir.
@@ -169,21 +230,16 @@ var incidentServiceRules = []rbacv1.PolicyRule{
 	{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{verbGet}},
 }
 
-// preflightRules are the rules of the ClusterRole of the preflight webhook in the chart, and the native PodGroups.
+// preflightRules are the rules of the ClusterRole of the preflight webhook in the chart.
 var preflightRules = []rbacv1.PolicyRule{
 	{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"lifecyclepolicies"},
 		Verbs: []string{verbList}},
 	{APIGroups: []string{admissionregistrationv1.GroupName}, Resources: []string{"mutatingwebhookconfigurations"},
 		ResourceNames: []string{PreflightConfiguration}, Verbs: []string{verbPatch}},
-	{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{verbGet, verbList, "watch",
-		verbCreate}},
-	{APIGroups: []string{""}, Resources: []string{"configmaps"}, ResourceNames: []string{v1alpha1.PreflightCAConfigMap},
-		Verbs: []string{verbPatch}},
-	{APIGroups: []string{"scheduling.k8s.io"}, Resources: []string{"podgroups"}, Verbs: []string{verbGet}},
 }
 
-// IncidentServiceAddress is the address of the incident gRPC API of the checks of a test server, if no flag sets one.
-const IncidentServiceAddress = "apiserver.kube-accelerator-health-operator.svc:50051"
+// IncidentRelaySocket is the socket of the incident relay of the checks of a test server, if no flag sets one.
+const IncidentRelaySocket = "/var/run/accelerator-health/incident-service.sock"
 
 // The verbs of the rules of the chart.
 const (
@@ -242,7 +298,8 @@ type Options struct {
 func StartTestServer(ctx context.Context, kubeconfig, certDir string, testOptions Options,
 	customFlags ...string) (*TestServer, error) {
 	opts := options.NewServerRunOptions()
-	opts.IncidentServiceAddress = IncidentServiceAddress
+	opts.IncidentRelaySocket = IncidentRelaySocket
+	opts.AuthorizationNamespace = ReleaseNamespace
 
 	fs := pflag.NewFlagSet("apiserver", pflag.ContinueOnError)
 	for _, f := range opts.Flags().FlagSets {

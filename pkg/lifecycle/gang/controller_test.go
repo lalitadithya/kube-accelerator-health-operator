@@ -8,6 +8,7 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	schedulingv1beta1 "k8s.io/api/scheduling/v1beta1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/utils/ptr"
@@ -26,8 +27,6 @@ const (
 	gangRule = "gangs"
 	// gangCheck is the check of the pods of the specs.
 	gangCheck = "nccl-allreduce"
-	// webhookManager is the field manager of the preflight webhook, which creates the gang ConfigMap at admission.
-	webhookManager = "preflight-webhook"
 	// gangTimeout is the longest wait of a spec for the preflight controller.
 	gangTimeout = 30 * time.Second
 )
@@ -110,26 +109,17 @@ func createPodGroup(ctx context.Context, namespace, name string, minCount int32)
 	return podGroup
 }
 
-// createGangConfigMap creates the gang ConfigMap of the gang gangID with no owner, as the webhook does at admission.
-func createGangConfigMap(ctx context.Context, namespace, gangID string) *corev1.ConfigMap {
-	GinkgoHelper()
-
-	configMap := NewConfigMap(namespace, gangID, nil)
-	Expect(env.Client.Create(ctx, configMap, client.FieldOwner(webhookManager))).To(Succeed())
-
-	return configMap
-}
-
-// createGangPod creates the pod name of the PodGroup with the gang volume of configMap and the records of the webhook.
+// createGangPod creates the pod name of the PodGroup with the label, the records and the gang volume of configMap.
 func createGangPod(ctx context.Context, configMap *corev1.ConfigMap, rule, podGroup, name string) *corev1.Pod {
 	GinkgoHelper()
 
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: configMap.Namespace, Annotations: map[string]string{
-			v1alpha1.PreflightRuleAnnotation:     rule,
-			v1alpha1.PreflightPodGroupAnnotation: podGroup,
-			v1alpha1.PreflightChecksAnnotation:   gangCheck,
-		}},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: configMap.Namespace,
+			Labels: map[string]string{v1alpha1.PreflightLabel: "true"}, Annotations: map[string]string{
+				v1alpha1.PreflightRuleAnnotation:     rule,
+				v1alpha1.PreflightPodGroupAnnotation: podGroup,
+				v1alpha1.PreflightChecksAnnotation:   gangCheck,
+			}},
 		Spec: corev1.PodSpec{
 			NodeName:        "node-" + name,
 			SchedulingGroup: &corev1.PodSchedulingGroup{PodGroupName: ptr.To(podGroup)},
@@ -169,74 +159,83 @@ func ownedBy(podGroup *schedulingv1beta1.PodGroup) metav1.OwnerReference {
 		Name: podGroup.Name, UID: podGroup.UID}
 }
 
-// The preflight controller, which fills the gang ConfigMaps that the webhook creates at admission.
+// The preflight controller, which creates the gang ConfigMaps of the pods with the label of the webhook.
 var _ = Describe("The preflight controller", func() {
+	// NVSentinel: preflight/pkg/controller/gang_controller_test.go: TestGangController_WebhookRegistration/creates skeleton ConfigMap with owner reference
 	// NVSentinel: preflight/pkg/controller/gang_controller_test.go: TestGangController_WebhookRegistration/RegisterPod then reconcile fills peers
 	// NVSentinel: preflight/pkg/controller/gang_controller_test.go: TestGangController_Reconcile/pod with IP belonging to gang registers peer
+	// NVSentinel: preflight/pkg/gang/coordinator/coordinator_test.go: TestEnsureConfigMap/creates ConfigMap with owner reference
 	// NVSentinel: preflight/pkg/gang/coordinator/coordinator_test.go: TestRegisterPeer/registers first peer and sets master
 	// NVSentinel: preflight/pkg/gang/coordinator/coordinator_test.go: TestRegisterPeer/registers second peer sorted alphabetically
-	// NVSentinel: preflight/pkg/gang/coordinator/coordinator_test.go: TestRegisterPeer/expected count updated from skeleton
+	// NVSentinel: preflight/pkg/gang/coordinator/coordinator_test.go: TestRegisterPeer/peer with empty IP is skipped
 	// NVSentinel: preflight/pkg/gang/discoverer/kubernetes_test.go: TestKubernetesDiscoverer_DiscoverPeers
-	It("fills the gang ConfigMap of the webhook with the size of the native PodGroup and the peers of the pods as they "+
-		"get IPs, in the order of their names, with their ranks, their checks and the IP of rank 0",
-		func(ctx SpecContext) {
-			rule := startController(ctx)
-			namespace := createNamespace(ctx)
-			podGroup := createPodGroup(ctx, namespace, "train", 2)
-			gangID := "kubernetes-" + namespace + "-train"
-			configMap := createGangConfigMap(ctx, namespace, gangID)
-
-			second := createGangPod(ctx, configMap, rule, podGroup.Name, "worker-1")
-			first := createGangPod(ctx, configMap, rule, podGroup.Name, "worker-0")
-
-			setIP(ctx, second, corev1.PodRunning, "10.0.0.2")
-
-			Eventually(ctx, func(g Gomega) {
-				written, err := gangConfigMap(ctx, configMap)
-				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(written.Data).To(Equal(map[string]string{
-					DataKeyExpectedCount: "2",
-					DataKeyMasterPort:    "29500",
-					DataKeyPeers:         "worker-1;10.0.0.2;0;" + gangCheck,
-					DataKeyMasterAddr:    "10.0.0.2",
-					DataKeyGangID:        gangID,
-				}))
-			}).WithTimeout(gangTimeout).Should(Succeed())
-
-			setIP(ctx, first, corev1.PodPending, "10.0.0.1")
-
-			Eventually(ctx, func(g Gomega) {
-				written, err := gangConfigMap(ctx, configMap)
-				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(written.Data).To(Equal(map[string]string{
-					DataKeyExpectedCount: "2",
-					DataKeyMasterPort:    "29500",
-					DataKeyPeers:         "worker-0;10.0.0.1;0;" + gangCheck + "\nworker-1;10.0.0.2;1;" + gangCheck,
-					DataKeyMasterAddr:    "10.0.0.1",
-					DataKeyGangID:        gangID,
-				}))
-				g.Expect(written.Labels).To(Equal(map[string]string{v1alpha1.PreflightLabel: "true"}))
-				g.Expect(written.OwnerReferences).To(ConsistOf(ownedBy(podGroup)))
-			}).WithTimeout(gangTimeout).Should(Succeed())
-		})
-
-	// NVSentinel: preflight/pkg/controller/gang_controller_test.go: TestGangController_ReconcileBackfillsOwnerReference
-	// NVSentinel: preflight/pkg/gang/coordinator/coordinator_test.go: TestRegisterPeer/owner reference backfilled from skeleton during peer registration
-	It("writes nothing while the PodGroup of the gang is absent, and sets the PodGroup as the owner of the gang "+
-		"ConfigMap once it exists", func(ctx SpecContext) {
+	It("creates the gang ConfigMap of the pods with the label of the webhook, with the size of the native PodGroup "+
+		"and the PodGroup as owner, and adds the peers of the pods as they get IPs, in the order of their names, "+
+		"with their ranks, their checks and the IP of rank 0", func(ctx SpecContext) {
 		rule := startController(ctx)
 		namespace := createNamespace(ctx)
+		podGroup := createPodGroup(ctx, namespace, "train", 2)
 		gangID := "kubernetes-" + namespace + "-train"
-		configMap := createGangConfigMap(ctx, namespace, gangID)
+		configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: ConfigMapName(gangID)}}
+
+		second := createGangPod(ctx, configMap, rule, podGroup.Name, "worker-1")
+		first := createGangPod(ctx, configMap, rule, podGroup.Name, "worker-0")
+
+		Eventually(ctx, func(g Gomega) {
+			written, err := gangConfigMap(ctx, configMap)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(written.Data).To(Equal(map[string]string{
+				DataKeyExpectedCount: "2",
+				DataKeyMasterPort:    "29500",
+				DataKeyPeers:         "",
+				DataKeyMasterAddr:    "",
+				DataKeyGangID:        gangID,
+			}))
+			g.Expect(written.Labels).To(Equal(map[string]string{v1alpha1.PreflightLabel: "true"}))
+			g.Expect(written.OwnerReferences).To(ConsistOf(ownedBy(podGroup)))
+		}).WithTimeout(gangTimeout).Should(Succeed(), "the pods have no IP")
+
+		setIP(ctx, second, corev1.PodRunning, "10.0.0.2")
+
+		Eventually(ctx, func(g Gomega) {
+			written, err := gangConfigMap(ctx, configMap)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(written.Data).To(HaveKeyWithValue(DataKeyPeers, "worker-1;10.0.0.2;0;"+gangCheck))
+			g.Expect(written.Data).To(HaveKeyWithValue(DataKeyMasterAddr, "10.0.0.2"))
+		}).WithTimeout(gangTimeout).Should(Succeed(), "one pod has an IP")
+
+		setIP(ctx, first, corev1.PodPending, "10.0.0.1")
+
+		Eventually(ctx, func(g Gomega) {
+			written, err := gangConfigMap(ctx, configMap)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(written.Data).To(Equal(map[string]string{
+				DataKeyExpectedCount: "2",
+				DataKeyMasterPort:    "29500",
+				DataKeyPeers:         "worker-0;10.0.0.1;0;" + gangCheck + "\nworker-1;10.0.0.2;1;" + gangCheck,
+				DataKeyMasterAddr:    "10.0.0.1",
+				DataKeyGangID:        gangID,
+			}))
+			g.Expect(written.Labels).To(Equal(map[string]string{v1alpha1.PreflightLabel: "true"}))
+			g.Expect(written.OwnerReferences).To(ConsistOf(ownedBy(podGroup)))
+		}).WithTimeout(gangTimeout).Should(Succeed(), "both pods have an IP")
+	})
+
+	It("creates no gang ConfigMap while the PodGroup of the gang is absent, and creates it with the PodGroup as "+
+		"owner once the PodGroup exists", func(ctx SpecContext) {
+		rule := startController(ctx)
+		namespace := createNamespace(ctx)
+		configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: namespace,
+			Name: ConfigMapName("kubernetes-" + namespace + "-train")}}
 
 		setIP(ctx, createGangPod(ctx, configMap, rule, "train", "worker-0"), corev1.PodRunning, "10.0.0.1")
 
-		Consistently(ctx, func(g Gomega) {
-			written, err := gangConfigMap(ctx, configMap)
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(written.Data).To(Equal(configMap.Data))
-			g.Expect(written.OwnerReferences).To(BeEmpty())
-		}).WithTimeout(2*time.Second).Should(Succeed(), "the size of a gang comes only from its PodGroup")
+		Consistently(ctx, func() error {
+			_, err := gangConfigMap(ctx, configMap)
+
+			return err
+		}).WithTimeout(2*time.Second).Should(Satisfy(apierrors.IsNotFound), "the size of a gang comes only from its "+
+			"PodGroup")
 
 		podGroup := createPodGroup(ctx, namespace, "train", 1)
 
@@ -248,4 +247,64 @@ var _ = Describe("The preflight controller", func() {
 			g.Expect(written.OwnerReferences).To(ConsistOf(ownedBy(podGroup)))
 		}).WithTimeout(gangTimeout).Should(Succeed())
 	})
+
+	It("never writes a ConfigMap that the gang volume of a pod names, when it is not the gang ConfigMap of the "+
+		"PodGroup of the pod: it neither changes nor creates it", func(ctx SpecContext) {
+		rule := startController(ctx)
+		namespace := createNamespace(ctx)
+		createPodGroup(ctx, namespace, "train", 1)
+
+		target := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "app-config", Namespace: namespace},
+			Data: map[string]string{DataKeyPeers: "owned-by-operator", "settings": "keep"}}
+		Expect(env.Client.Create(ctx, target)).To(Succeed())
+
+		absent := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "app-config-next", Namespace: namespace}}
+
+		setIP(ctx, createGangPod(ctx, target, rule, "train", "forged-0"), corev1.PodRunning, "10.9.9.9")
+		setIP(ctx, createGangPod(ctx, absent, rule, "train", "forged-1"), corev1.PodRunning, "10.9.9.8")
+
+		Consistently(ctx, func(g Gomega) {
+			written, err := gangConfigMap(ctx, target)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(written.Data).To(Equal(target.Data))
+			g.Expect(written.Labels).To(BeEmpty())
+			g.Expect(written.OwnerReferences).To(BeEmpty())
+
+			_, err = gangConfigMap(ctx, absent)
+			g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the ConfigMap %s exists: %v", absent.Name, err)
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+	})
+
+	It("never adopts a ConfigMap with the name of the gang ConfigMap and no label and owner of the controller: the "+
+		"ConfigMap stays as it is, and after its deletion the controller creates the gang ConfigMap",
+		func(ctx SpecContext) {
+			rule := startController(ctx)
+			namespace := createNamespace(ctx)
+			podGroup := createPodGroup(ctx, namespace, "train", 1)
+
+			squatter := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: namespace,
+				Name: ConfigMapName("kubernetes-" + namespace + "-train")},
+				Data: map[string]string{DataKeyPeers: "owned-by-user"}}
+			Expect(env.Client.Create(ctx, squatter)).To(Succeed())
+
+			setIP(ctx, createGangPod(ctx, squatter, rule, podGroup.Name, "worker-0"), corev1.PodRunning, "10.0.0.1")
+
+			Consistently(ctx, func(g Gomega) {
+				written, err := gangConfigMap(ctx, squatter)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(written.Data).To(Equal(squatter.Data))
+				g.Expect(written.Labels).To(BeEmpty())
+				g.Expect(written.OwnerReferences).To(BeEmpty())
+			}).WithTimeout(2 * time.Second).Should(Succeed())
+
+			Expect(env.Client.Delete(ctx, squatter)).To(Succeed())
+
+			Eventually(ctx, func(g Gomega) {
+				written, err := gangConfigMap(ctx, squatter)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(written.Data).To(HaveKeyWithValue(DataKeyPeers, "worker-0;10.0.0.1;0;"+gangCheck))
+				g.Expect(written.Labels).To(Equal(map[string]string{v1alpha1.PreflightLabel: "true"}))
+				g.Expect(written.OwnerReferences).To(ConsistOf(ownedBy(podGroup)))
+			}).WithTimeout(gangTimeout).Should(Succeed())
+		})
 })

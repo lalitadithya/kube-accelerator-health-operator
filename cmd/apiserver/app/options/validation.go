@@ -3,8 +3,10 @@ package options
 import (
 	"errors"
 	"fmt"
-	"net"
+	"path/filepath"
 	"strings"
+
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
 )
@@ -21,10 +23,12 @@ func (s CompletedOptions) Validate() []error {
 	errs = append(errs, s.GRPC.Validate()...)
 	errs = append(errs, s.validateAuth()...)
 	errs = append(errs, s.validateLimits()...)
+	errs = append(errs, s.validateAudit()...)
 
-	if host, port, err := net.SplitHostPort(s.IncidentServiceAddress); err != nil || host == "" || port == "" {
-		errs = append(errs, fmt.Errorf("--incident-service-address must be host:port, the address of the incident "+
-			"gRPC API for the preflight checks, got %q", s.IncidentServiceAddress))
+	if socket := s.IncidentRelaySocket; !filepath.IsAbs(socket) || filepath.Clean(socket) != socket ||
+		filepath.Dir(socket) == socket {
+		errs = append(errs, fmt.Errorf("--incident-relay-socket must be the absolute path of a file, the socket of "+
+			"the incident relay for the preflight checks, got %q", s.IncidentRelaySocket))
 	}
 
 	if s.KubeAPIQPS <= 0 {
@@ -71,10 +75,26 @@ func (s CompletedOptions) validateMongoDB() []error {
 	return errs
 }
 
+// validateAudit checks the audit options: the policy file and the log path go together.
+func (s CompletedOptions) validateAudit() []error {
+	errs := s.Audit.Validate()
+
+	switch {
+	case s.Audit.PolicyFile != "" && s.Audit.LogOptions.Path == "":
+		errs = append(errs, errors.New("--audit-policy-file needs --audit-log-path: with no log, the apiserver "+
+			"writes no audit event"))
+	case s.Audit.PolicyFile == "" && s.Audit.LogOptions.Path != "":
+		errs = append(errs, errors.New("--audit-log-path needs --audit-policy-file: with no policy, the apiserver "+
+			"writes no audit event"))
+	}
+
+	return errs
+}
+
 // maxDatabaseName is the longest name of a database of MongoDB, in bytes.
 const maxDatabaseName = 63
 
-// validateAuth checks the options of the authentication of the incident gRPC API, which always needs an audience.
+// validateAuth checks the options of the authentication and of the authorization of the incident gRPC API.
 func (s CompletedOptions) validateAuth() []error {
 	var errs []error
 
@@ -83,8 +103,9 @@ func (s CompletedOptions) validateAuth() []error {
 			"accepts the token of the kube-apiserver that each pod has"))
 	}
 
-	if _, err := grpcauth.PrivilegedUsernames(s.PrivilegedServiceAccounts); err != nil {
-		errs = append(errs, fmt.Errorf("failed to parse --grpc-privileged-service-accounts: %w", err))
+	if problems := validation.IsDNS1123Label(s.AuthorizationNamespace); len(problems) > 0 {
+		errs = append(errs, fmt.Errorf("--grpc-authorization-namespace must be the name of a namespace, got %q: %s",
+			s.AuthorizationNamespace, strings.Join(problems, ", ")))
 	}
 
 	if s.IncidentControllerServiceAccount != "" {
@@ -97,12 +118,12 @@ func (s CompletedOptions) validateAuth() []error {
 		errs = append(errs, fmt.Errorf("--grpc-token-cache-size must be positive, got %d", s.TokenCacheSize))
 	}
 
-	if s.TokenReviewQPS <= 0 {
-		errs = append(errs, fmt.Errorf("--grpc-token-review-qps must be positive, got %v", s.TokenReviewQPS))
+	if s.AuthReviewQPS <= 0 {
+		errs = append(errs, fmt.Errorf("--grpc-auth-review-qps must be positive, got %v", s.AuthReviewQPS))
 	}
 
-	if s.TokenReviewBurst <= 0 {
-		errs = append(errs, fmt.Errorf("--grpc-token-review-burst must be positive, got %d", s.TokenReviewBurst))
+	if s.AuthReviewBurst <= 0 {
+		errs = append(errs, fmt.Errorf("--grpc-auth-review-burst must be positive, got %d", s.AuthReviewBurst))
 	}
 
 	return errs

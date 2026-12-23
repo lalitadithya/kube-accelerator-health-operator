@@ -31,18 +31,6 @@ const patchOpAdd = "add"
 // hashLength is the number of hexadecimal characters of the hash of a test in the name of a template volume.
 const hashLength = 8
 
-// The files of the projected volume of each check.
-const (
-	// tokenFile is the file of the pod token.
-	tokenFile = "token"
-	// caFile is the file of the CA bundle, and its key in the CA copy.
-	// NVSentinel: preflight/pkg/webhook/injector.go: HealthPublishCAKey
-	caFile = "ca.crt"
-)
-
-// tokenExpirationSeconds is the lifetime of the pod token of each check, in seconds. The kubelet renews the token.
-const tokenExpirationSeconds = 3600
-
 // GangContext is the gang of a pod: the rule that found it, its ID, its ConfigMap, its PodGroup and the checks.
 // NVSentinel: preflight/pkg/webhook/injector.go: GangContext
 type GangContext struct {
@@ -69,40 +57,40 @@ type PatchOperation struct {
 	Value any `json:"value,omitempty"`
 }
 
-// InjectInitContainers returns the patch of the checks of the top Preflight rule of pod, or nil, and the gang of pod.
+// InjectInitContainers returns the patch of the checks of the top Preflight rule of pod, or nil.
 // NVSentinel: preflight/pkg/webhook/injector.go: Injector.InjectInitContainers
-func (w *Webhook) InjectInitContainers(ctx context.Context, pod *corev1.Pod) ([]PatchOperation, *GangContext, error) {
+func (w *Webhook) InjectInitContainers(ctx context.Context, pod *corev1.Pod) ([]PatchOperation, error) {
 	logger := klog.FromContext(ctx)
 
 	maxResources, isDevicePod := devicePodResources(pod)
 	if !isDevicePod {
 		logger.V(4).Info("Pod does not request an extended resource or a resource claim, skipping injection")
 
-		return nil, nil, nil
+		return nil, nil
 	}
 
 	rule, matched, err := lifecyclepolicy.Decide(w.policies, v1alpha1.LifecycleTriggerPreflight,
 		ruleset.Input{Pod: pod})
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to find the Preflight rule of the pod: %w", err)
+		return nil, fmt.Errorf("failed to find the Preflight rule of the pod: %w", err)
 	}
 
 	if !matched {
 		logger.V(4).Info("No Preflight rule matches the pod, skipping injection")
 
-		return nil, nil, nil
+		return nil, nil
 	}
 
 	gangCtx, err := w.gangContextForPod(ctx, pod, rule)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to find the gang of the pod: %w", err)
+		return nil, fmt.Errorf("failed to find the gang of the pod: %w", err)
 	}
 
 	selected := w.selectTests(rule)
 	initContainers := w.buildInitContainers(pod, maxResources, gangCtx, selected)
 
 	if err := validateCheckNames(pod, initContainers); err != nil {
-		return nil, nil, fmt.Errorf("failed to check the names of the checks: %w", err)
+		return nil, fmt.Errorf("failed to check the names of the checks: %w", err)
 	}
 
 	if gangCtx != nil {
@@ -116,7 +104,7 @@ func (w *Webhook) InjectInitContainers(ctx context.Context, pod *corev1.Pod) ([]
 
 	volumePatches, err := w.injectVolumes(pod, selected, gangCtx)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to add the volumes of the checks: %w", err)
+		return nil, fmt.Errorf("failed to add the volumes of the checks: %w", err)
 	}
 
 	logger.V(2).Info("Adding the checks of the Preflight rule", "rule", rule.Name, "checks", len(initContainers))
@@ -125,8 +113,9 @@ func (w *Webhook) InjectInitContainers(ctx context.Context, pod *corev1.Pod) ([]
 	patches = append(patches, volumePatches...)
 	patches = append(patches, injectImagePullSecrets(pod, selected)...)
 	patches = append(patches, injectRecords(pod, gangCtx)...)
+	patches = append(patches, injectLabel(pod)...)
 
-	return patches, gangCtx, nil
+	return patches, nil
 }
 
 // gangContextForPod returns the gang of the pod for the gang discovery of rule, or nil, or an error with no PodGroup.
@@ -261,7 +250,7 @@ func (w *Webhook) buildInitContainers(pod *corev1.Pod, maxResources corev1.Resou
 			}
 
 			w.injectCommonEnv(container)
-			injectReportMount(container)
+			w.injectRelayMount(container)
 			injectGangEnv(container, gangCtx)
 			injectGangMount(container, gangCtx)
 			mergeEnvVars(container, userEnvVars)
@@ -292,9 +281,8 @@ func mirrorResourceClaims(container *corev1.Container, podResourceClaims []corev
 	}
 }
 
-// injectCommonEnv adds the variables of each check: NODE_NAME, the node of the pod, and the incident gRPC API.
+// injectCommonEnv adds the variables of each check: NODE_NAME, the node of the pod, and the socket of the relay.
 // NVSentinel: preflight/pkg/webhook/injector.go: Injector.injectCommonEnv
-// NVSentinel: preflight/pkg/webhook/injector.go: Injector.injectHealthPublishEnv
 func (w *Webhook) injectCommonEnv(container *corev1.Container) {
 	envVars := []corev1.EnvVar{
 		{
@@ -307,17 +295,15 @@ func (w *Webhook) injectCommonEnv(container *corev1.Container) {
 		},
 		{
 			Name:  v1alpha1.PreflightAddressVariable,
-			Value: w.options.Address,
+			Value: "unix://" + w.socket,
 		},
 	}
 
 	mergeEnvVars(container, envVars)
 }
 
-// injectReportMount mounts the projected volume of the token and the CA copy, unless the container mounts it.
-// NVSentinel: preflight/pkg/webhook/injector.go: Injector.injectConnectorTokenMount
-// NVSentinel: preflight/pkg/webhook/injector.go: Injector.injectHealthPublishCAMount
-func injectReportMount(container *corev1.Container) {
+// injectRelayMount mounts the folder of the relay socket at its path on the host, unless the container mounts it.
+func (w *Webhook) injectRelayMount(container *corev1.Container) {
 	for _, m := range container.VolumeMounts {
 		if m.Name == v1alpha1.PreflightVolumeName {
 			return
@@ -326,34 +312,20 @@ func injectReportMount(container *corev1.Container) {
 
 	container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
 		Name:      v1alpha1.PreflightVolumeName,
-		MountPath: v1alpha1.PreflightVolumePath,
+		MountPath: filepath.Dir(w.socket),
 		ReadOnly:  true,
 	})
 }
 
-// reportVolume returns the projected volume of the checks: a pod token for the incident gRPC API, and the CA copy.
-// NVSentinel: preflight/pkg/webhook/injector.go: Injector.connectorTokenVolume
-// NVSentinel: preflight/pkg/webhook/injector.go: Injector.healthPublishCAVolume
-func (w *Webhook) reportVolume() corev1.Volume {
+// relayVolume returns the hostPath volume of the folder of the relay socket, which the kubelet creates when absent.
+// NVSentinel: preflight/pkg/webhook/injector.go: Injector.collectPublishVolumes
+func (w *Webhook) relayVolume() corev1.Volume {
 	return corev1.Volume{
 		Name: v1alpha1.PreflightVolumeName,
 		VolumeSource: corev1.VolumeSource{
-			Projected: &corev1.ProjectedVolumeSource{
-				Sources: []corev1.VolumeProjection{
-					{
-						ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
-							Audience:          w.options.Audience,
-							ExpirationSeconds: ptr.To[int64](tokenExpirationSeconds),
-							Path:              tokenFile,
-						},
-					},
-					{
-						ConfigMap: &corev1.ConfigMapProjection{
-							LocalObjectReference: corev1.LocalObjectReference{Name: v1alpha1.PreflightCAConfigMap},
-							Items:                []corev1.KeyToPath{{Key: caFile, Path: caFile}},
-						},
-					},
-				},
+			HostPath: &corev1.HostPathVolumeSource{
+				Path: filepath.Dir(w.socket),
+				Type: ptr.To(corev1.HostPathDirectoryOrCreate),
 			},
 		},
 	}
@@ -454,11 +426,11 @@ func (w *Webhook) injectVolumes(pod *corev1.Pod, tests []*test, gangCtx *GangCon
 	}
 
 	if existingVolumes[v1alpha1.PreflightVolumeName] {
-		return nil, fmt.Errorf("the pod has a volume %s, which is the name of the volume of the token and the CA "+
-			"bundle of the checks", v1alpha1.PreflightVolumeName)
+		return nil, fmt.Errorf("the pod has a volume %s, which is the name of the volume of the socket of the "+
+			"incident relay", v1alpha1.PreflightVolumeName)
 	}
 
-	volumesToAdd := []corev1.Volume{w.reportVolume()}
+	volumesToAdd := []corev1.Volume{w.relayVolume()}
 
 	for _, t := range tests {
 		for _, vol := range t.template.Volumes {
@@ -579,6 +551,24 @@ func injectRecords(pod *corev1.Pod, gangCtx *GangContext) []PatchOperation {
 	}
 
 	return patches
+}
+
+// injectLabel builds the JSON Patch operation of the label of a pod with checks, PreflightLabel.
+// NVSentinel: preflight/pkg/webhook/injector.go: Injector.injectHealthPublisherLabel
+func injectLabel(pod *corev1.Pod) []PatchOperation {
+	if len(pod.Labels) == 0 {
+		return []PatchOperation{{
+			Op:    patchOpAdd,
+			Path:  "/metadata/labels",
+			Value: map[string]string{v1alpha1.PreflightLabel: v1alpha1.PreflightLabelValue},
+		}}
+	}
+
+	return []PatchOperation{{
+		Op:    patchOpAdd,
+		Path:  "/metadata/labels/" + strings.ReplaceAll(v1alpha1.PreflightLabel, "/", "~1"),
+		Value: v1alpha1.PreflightLabelValue,
+	}}
 }
 
 // mergeEnvVars adds to the container each variable whose name it does not have, so the variables of the container win.

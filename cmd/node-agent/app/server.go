@@ -34,7 +34,8 @@ func NewNodeAgentCommand() *cobra.Command {
 		Use: serviceName,
 		Long: `The node-agent runs on each node. It reads the pods of the node and their
 devices from the kubelet, and writes the devices of each pod to the annotation
-accelerator-health.node.x-k8s.io/devices of the pod.`,
+accelerator-health.node.x-k8s.io/devices of the pod. It also relays the
+incidents of the checks of its node from a unix socket to the apiserver.`,
 
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -114,6 +115,10 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 
 	if err := config.PodDeviceMapper.SetupWithManager(config.Manager, config.Source); err != nil {
 		return fmt.Errorf("failed to set up the pod device mapper: %w", err)
+	}
+
+	if err := config.Manager.Add(config.Relay); err != nil {
+		return fmt.Errorf("failed to add the incident relay to the manager: %w", err)
 	}
 
 	logger.Info("Starting the pod device mapper", "kubelet", opts.KubeletHost, "kinds", opts.DeviceKinds.Names())

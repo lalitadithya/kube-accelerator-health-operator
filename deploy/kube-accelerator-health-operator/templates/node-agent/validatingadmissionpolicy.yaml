@@ -1,0 +1,24 @@
+# The node-agent changes only the device annotation of the pods of its node: the node of its pod-bound token.
+# files/policies/node-agent.yaml has the checks. The policy needs the node of the token in the user information.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .Release.Namespace }}-node-agent
+  labels:
+    {{- include "kube-accelerator-health-operator.nodeAgent.labels" . | nindent 4 }}
+spec:
+  matchConditions:
+    - name: node-agent
+      expression: request.userInfo.username == 'system:serviceaccount:{{ .Release.Namespace }}:node-agent'
+  {{- .Files.Get "files/policies/node-agent.yaml" | trim | nindent 2 }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .Release.Namespace }}-node-agent
+  labels:
+    {{- include "kube-accelerator-health-operator.nodeAgent.labels" . | nindent 4 }}
+spec:
+  policyName: {{ .Release.Namespace }}-node-agent
+  validationActions:
+    - Deny

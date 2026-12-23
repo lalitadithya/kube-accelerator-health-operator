@@ -1398,7 +1398,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentR
 				Properties: map[string]spec.Schema{
 					"node": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Node is the node of the call: from the token of a node-local client, or from the metadata of a privileged client.",
+							Description: "Node is the node of the call.",
 							Type:        []string{"string"},
 							Format:      "",
 						},

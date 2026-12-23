@@ -1,0 +1,49 @@
+# The Roles of the callers of the incident gRPC API: the verb report on a subresource of incidents. The chart binds none
+# of them. Bind each health check to one Role with a RoleBinding in this namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: reporter-incidents-info
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.apiserver.labels" . | nindent 4 }}
+rules:
+  # The INFO incidents of the node of the token of the caller.
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - incidents/self-info
+    verbs:
+      - report
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: reporter-incidents-all
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.apiserver.labels" . | nindent 4 }}
+rules:
+  # The incidents of each status of the node of the token of the caller.
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - incidents/self-all
+    verbs:
+      - report
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: admin-incidents-all
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.apiserver.labels" . | nindent 4 }}
+rules:
+  # The incidents of each status of each node. The caller names the node in the metadata key accelerator-health-node.
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - incidents/any-all
+    verbs:
+      - report

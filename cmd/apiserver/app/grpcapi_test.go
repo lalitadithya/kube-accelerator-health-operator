@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -18,15 +20,18 @@ import (
 	"google.golang.org/protobuf/types/known/anypb"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
+	"k8s.io/client-go/kubernetes"
 	certutil "k8s.io/client-go/util/cert"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	apiserveroptions "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 )
 
@@ -58,7 +63,7 @@ func servedCertificate(ctx context.Context, address string, ca []byte) *x509.Cer
 	return certificate
 }
 
-// podToken returns the token of a new pod on node for a new service account with no privilege, and its agent.
+// podToken returns the token of a new pod on node for a new service account of the namespace default, and the account.
 func podToken(ctx context.Context, node *corev1.Node) (bearer, string) {
 	GinkgoHelper()
 
@@ -82,7 +87,90 @@ func podToken(ctx context.Context, node *corev1.Node) (bearer, string) {
 				UID: pod.UID}}}, metav1.CreateOptions{})
 	Expect(err).NotTo(HaveOccurred())
 
-	return bearer(request.Status.Token), account.Namespace + "/" + account.Name
+	return bearer(request.Status.Token), name
+}
+
+// callerToken returns the token and the agent of a new account with the Role, with its pod on node or with no pod.
+func callerToken(ctx context.Context, role string, node *corev1.Node) (bearer, string) {
+	GinkgoHelper()
+
+	var token bearer
+
+	account := "health-check-" + utilrand.String(6)
+	if node == nil {
+		token = accountToken(ctx, account, apiserveroptions.DefaultTokenAudience)
+	} else {
+		token, account = podToken(ctx, node)
+	}
+
+	if role != "" {
+		bindRole(ctx, account, role)
+	}
+
+	return token, metav1.NamespaceDefault + "/" + account
+}
+
+// tokenReviewCreates returns the number of the TokenReviews that the API server of envtest created.
+func tokenReviewCreates(ctx context.Context) float64 {
+	GinkgoHelper()
+
+	raw, err := env.Clientset.CoreV1().RESTClient().Get().AbsPath("/metrics").DoRaw(ctx)
+	Expect(err).NotTo(HaveOccurred())
+
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		if strings.HasPrefix(line, "apiserver_request_body_size_bytes_count{") &&
+			strings.Contains(line, `resource="tokenreviews"`) && strings.Contains(line, `verb="create"`) {
+			fields := strings.Fields(line)
+
+			value, err := strconv.ParseFloat(fields[len(fields)-1], 64)
+			Expect(err).NotTo(HaveOccurred())
+
+			return value
+		}
+	}
+
+	return 0
+}
+
+// The calls of the specs of the authorization, by the node that they name.
+const (
+	// ownNodeCall names the node of the token: no node in the metadata, and an impact of that node.
+	ownNodeCall = iota
+	// otherNodeCall names another node in the metadata and in the impact.
+	otherNodeCall
+)
+
+// editorRules are the rules of the built-in ClusterRole edit that a report with a pod token needs.
+var editorRules = []rbacv1.PolicyRule{
+	{APIGroups: []string{""}, Resources: []string{"pods", "serviceaccounts"}, Verbs: []string{"create", "get"}},
+	{APIGroups: []string{""}, Resources: []string{"serviceaccounts/token"}, Verbs: []string{"create"}},
+}
+
+// editorClientset adds a user of envtest with editorRules in the namespace default, and returns its clientset.
+func editorClientset(ctx context.Context) kubernetes.Interface {
+	GinkgoHelper()
+
+	name := "tenant-editor-" + utilrand.String(6)
+	user, err := env.AddUser(name)
+	Expect(err).NotTo(HaveOccurred())
+
+	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: metav1.NamespaceDefault},
+		Rules: editorRules}
+	binding := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: metav1.NamespaceDefault},
+		RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: name},
+		Subjects: []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: name}}}
+
+	for _, object := range []client.Object{role, binding} {
+		Expect(env.Client.Create(ctx, object)).To(Succeed())
+		DeferCleanup(func(ctx SpecContext) {
+			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, object))).To(Succeed())
+		})
+	}
+
+	clientset, err := kubernetes.NewForConfig(user.Config())
+	Expect(err).NotTo(HaveOccurred())
+
+	return clientset
 }
 
 // haveCode succeeds for a gRPC error with the code.
@@ -166,51 +254,113 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 			servedCertificate(ctx, secure.Host, full.server.CA).Raw))
 	})
 
-	It("refuses a request with no token, with a token that is not a token, and with a token for another audience, "+
-		"with Unauthenticated", func(ctx SpecContext) {
-		node := newNode(ctx)
+	It("refuses a call with no token, or with a token that is not a compact JWS of at most 8192 bytes, with "+
+		"Unauthenticated before any TokenReview, and a token for another audience after its TokenReview",
+		func(ctx SpecContext) {
+			node := newNode(ctx)
+			before := tokenReviewCreates(ctx)
 
-		Expect(full.reportAs(ctx, "", node.Name, nodeFailure(node.Name))).To(haveCode(codes.Unauthenticated))
-		Expect(full.reportAs(ctx, "not-a-token", node.Name, nodeFailure(node.Name))).
-			To(haveCode(codes.Unauthenticated))
-		Expect(full.reportAs(ctx, accountToken(ctx, reporterAccount, "another-service"), node.Name,
-			nodeFailure(node.Name))).To(haveCode(codes.Unauthenticated))
-		expectNoIncident(ctx, node.Name)
-	})
+			for kind, token := range map[string]bearer{
+				"no token":            "",
+				"one part":            "not-a-token",
+				"two parts":           "eyJh.eyJz",
+				"four parts":          "eyJh.eyJz.c2ln.c2ln",
+				"a plus sign":         "eyJh.ey+z.c2ln",
+				"an empty part":       "eyJh..c2ln",
+				"more than the limit": bearer("eyJh.eyJz." + strings.Repeat("c", grpcauth.MaxTokenLength)),
+			} {
+				Expect(full.reportAs(ctx, token, node.Name, nodeFailure(node.Name))).
+					To(haveCode(codes.Unauthenticated), kind)
+			}
 
-	It("lets the token of a pod report for the node of the pod as its agent, and refuses another node: in the "+
-		"metadata with PermissionDenied, in an impact with InvalidArgument, with no write", func(ctx SpecContext) {
-		own, other := newNode(ctx), newNode(ctx)
-		token, agent := podToken(ctx, own)
+			Expect(tokenReviewCreates(ctx)).To(Equal(before), "a malformed token costs no TokenReview")
 
-		Expect(full.reportAs(ctx, token, "", nodeFailure(own.Name))).To(Succeed())
-		Expect(full.reportAs(ctx, token, own.Name, withReason(nodeFailure(own.Name), "GpuXidError"))).To(Succeed())
-		Expect(openImpacts(ctx, own.Name)).To(ConsistOf(agentImpact(agent, "DeviceFellOffBus"),
-			agentImpact(agent, "GpuXidError")))
-
-		Expect(full.reportAs(ctx, token, other.Name, nodeFailure(other.Name))).To(haveCode(codes.PermissionDenied))
-		Expect(full.reportAs(ctx, token, "", nodeFailure(other.Name))).To(haveCode(codes.InvalidArgument))
-		expectNoIncident(ctx, other.Name)
-	})
-
-	It("refuses the token of a service account with no pod with PermissionDenied, also of the account that a flag "+
-		"allowlists: a privileged account may report for each node, but only with the token of a scheduled pod, "+
-		"and with the node of the call in the metadata", func(ctx SpecContext) {
-		node := newNode(ctx)
-
-		for _, account := range []string{"script", reporterAccount} {
-			Expect(full.reportAs(ctx, accountToken(ctx, account, apiserveroptions.DefaultTokenAudience), node.Name,
-				nodeFailure(node.Name))).To(haveCode(codes.PermissionDenied), account)
+			Expect(full.reportAs(ctx, accountToken(ctx, reporterAccount, "another-service"), node.Name,
+				nodeFailure(node.Name))).To(haveCode(codes.Unauthenticated))
+			Expect(tokenReviewCreates(ctx)).To(BeNumerically(">", before))
 			expectNoIncident(ctx, node.Name)
-		}
+		})
 
-		err := full.reportAs(ctx, full.reporter, "", nodeFailure(node.Name))
-		Expect(err).To(haveCode(codes.InvalidArgument))
-		Expect(status.Convert(err).Message()).To(ContainSubstring(incidentv1.NodeMetadataKey))
-		expectNoIncident(ctx, node.Name)
+	DescribeTable("decides each call by the Role of its account in the namespace of the release, and writes only an "+
+		"allowed call, as the agent of the account",
+		func(ctx SpecContext, role string, podOnNode bool, call int, state incidentv1.IncidentStatus, code codes.Code) {
+			own, other := newNode(ctx), newNode(ctx)
 
-		Expect(full.reportAs(ctx, full.reporter, node.Name, nodeFailure(node.Name))).To(Succeed())
-		Expect(openImpacts(ctx, node.Name)).To(ConsistOf(agentImpact(reporterAgent, "DeviceFellOffBus")))
+			tokenNode := own
+			if !podOnNode {
+				tokenNode = nil
+			}
+
+			token, agent := callerToken(ctx, role, tokenNode)
+
+			node, metadataNode := own.Name, ""
+			if call == otherNodeCall {
+				node, metadataNode = other.Name, other.Name
+			}
+
+			incident := nodeFailure(node)
+			incident.Status = state
+
+			err := full.reportAs(ctx, token, metadataNode, incident)
+			Expect(status.Code(err)).To(Equal(code), "%v", err)
+
+			if code == codes.OK && state != incidentv1.IncidentStatus_INFO {
+				Expect(openImpacts(ctx, node)).To(ConsistOf(agentImpact(agent, incident.GetReason())))
+			} else {
+				expectNoIncident(ctx, node)
+			}
+		},
+		Entry("the node of its token with reporter-incidents-info: an INFO incident",
+			apiservertesting.ReporterInfoRole, true, ownNodeCall, incidentv1.IncidentStatus_INFO, codes.OK),
+		Entry("the node of its token with reporter-incidents-info: PermissionDenied for a CRITICAL incident",
+			apiservertesting.ReporterInfoRole, true, ownNodeCall, incidentv1.IncidentStatus_CRITICAL,
+			codes.PermissionDenied),
+		Entry("the node of its token with reporter-incidents-all",
+			apiservertesting.ReporterAllRole, true, ownNodeCall, incidentv1.IncidentStatus_CRITICAL, codes.OK),
+		Entry("the node of its token with admin-incidents-all",
+			apiservertesting.AdminAllRole, true, ownNodeCall, incidentv1.IncidentStatus_CRITICAL, codes.OK),
+		Entry("another node with reporter-incidents-all: PermissionDenied",
+			apiservertesting.ReporterAllRole, true, otherNodeCall, incidentv1.IncidentStatus_CRITICAL,
+			codes.PermissionDenied),
+		Entry("another node with admin-incidents-all",
+			apiservertesting.AdminAllRole, true, otherNodeCall, incidentv1.IncidentStatus_CRITICAL, codes.OK),
+		Entry("a token with no pod, also with admin-incidents-all: PermissionDenied",
+			apiservertesting.AdminAllRole, false, otherNodeCall, incidentv1.IncidentStatus_CRITICAL,
+			codes.PermissionDenied),
+	)
+
+	It("refuses with PermissionDenied the pod token of an account with no Role: an editor of a namespace cannot "+
+		"report for the node that it writes in a pod", func(ctx SpecContext) {
+		victim := newNode(ctx)
+		editor := editorClientset(ctx)
+
+		name := "tenant-" + utilrand.String(6)
+		_, err := editor.CoreV1().ServiceAccounts(metav1.NamespaceDefault).Create(ctx, &corev1.ServiceAccount{
+			ObjectMeta: metav1.ObjectMeta{Name: name}}, metav1.CreateOptions{})
+		Expect(err).NotTo(HaveOccurred())
+
+		pod, err := editor.CoreV1().Pods(metav1.NamespaceDefault).Create(ctx, &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: corev1.PodSpec{NodeName: victim.Name, ServiceAccountName: name,
+				Containers: []corev1.Container{{Name: "never-runs", Image: "busybox"}}}}, metav1.CreateOptions{})
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func(ctx SpecContext) {
+			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, pod))).To(Succeed())
+		})
+
+		request, err := editor.CoreV1().ServiceAccounts(metav1.NamespaceDefault).CreateToken(ctx, name,
+			&authenticationv1.TokenRequest{Spec: authenticationv1.TokenRequestSpec{
+				Audiences: []string{apiserveroptions.DefaultTokenAudience},
+				BoundObjectRef: &authenticationv1.BoundObjectReference{Kind: "Pod", APIVersion: "v1", Name: pod.Name,
+					UID: pod.UID}}}, metav1.CreateOptions{})
+		Expect(err).NotTo(HaveOccurred())
+
+		err = full.reportAs(ctx, bearer(request.Status.Token), "", nodeFailure(victim.Name))
+		Expect(err).To(haveCode(codes.PermissionDenied))
+		Expect(status.Convert(err).Message()).To(ContainSubstring("may not report: it needs the verb report on " +
+			"incidents/self-info, incidents/self-all or incidents/any-all in the namespace " +
+			apiservertesting.ReleaseNamespace))
+		expectNoIncident(ctx, victim.Name)
 	})
 
 	It("refuses a critical or warning incident with no action with InvalidArgument, and accepts it as INFO or "+
@@ -272,6 +422,9 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 
 			return incident
 		}, codes.InvalidArgument, "the incident has no impact"),
+		Entry("a NODE impact of another node", func(string) *incidentv1.Incident {
+			return withReason(nodeFailure("another-node"), "NicLinkDown")
+		}, codes.InvalidArgument, `an impact with the scope NODE names the node`),
 		Entry("a NODE impact of another kind", func(node string) *incidentv1.Incident {
 			incident := withReason(nodeFailure(node), "NicLinkDown")
 			incident.Impact[0].ComponentKind = "host"
@@ -330,7 +483,8 @@ var _ = Describe("The primary rate limits of the incident gRPC API of the apiser
 				agentImpact(reporterAgent, "GpuXidError")))
 		})
 
-	It("counts the requests of each node that the privileged reporter names on their own: after two requests for "+
+	It("counts the requests of each node that the reporter with admin-incidents-all names on their own: after two "+
+		"requests for "+
 		"each of two nodes, a third request for one of them gets ResourceExhausted", func(ctx SpecContext) {
 		busy, idle := newNode(ctx), newNode(ctx)
 
@@ -361,7 +515,7 @@ var _ = Describe("The primary rate limits of the incident gRPC API of the apiser
 	It("uses no request of a node for a request that fails the authentication, the authorization or the validation",
 		func(ctx SpecContext) {
 			own, other := newNode(ctx), newNode(ctx)
-			token, _ := podToken(ctx, own)
+			token, _ := callerToken(ctx, apiservertesting.ReporterAllRole, own)
 			noAction := nodeFailure(own.Name)
 			noAction.RemediationLadder = nil
 

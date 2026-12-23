@@ -42,7 +42,7 @@ type IncidentReport struct {
 
 // IncidentReportSpec is one incident of a call, as the agent sent it: the Incident message of the incident gRPC API.
 type IncidentReportSpec struct {
-	// Node is the node of the call: from the token of a node-local client, or from the metadata of a privileged client.
+	// Node is the node of the call.
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	// +required

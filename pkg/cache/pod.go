@@ -113,10 +113,11 @@ func podTransform(podLabelKeys []string, kinds v1alpha1.DeviceKinds) toolscache.
 			kept.CreationTimestamp = pod.CreationTimestamp
 		}
 
-		// needed by preflight: the gang volume, the IP and the records of the webhook of a pod of a gang
+		// needed by preflight: the gang volume, the IP, the label and the records of the webhook of a pod of a gang
 		if volumes := gangVolume(pod.Spec.Volumes); len(volumes) > 0 {
 			kept.Spec.Volumes = volumes
 			kept.Status.PodIP = pod.Status.PodIP
+			kept.Labels = withLabel(kept.Labels, pod.Labels, v1alpha1.PreflightLabel)
 			kept.Annotations = withGangRecords(kept.Annotations, pod.Annotations)
 		}
 
@@ -150,6 +151,22 @@ func deviceAnnotation(annotations map[string]string) map[string]string {
 	}
 
 	return nil
+}
+
+// withLabel returns kept, a map of the cache, with the label key of labels when the pod has it.
+func withLabel(kept, labels map[string]string, key string) map[string]string {
+	value, found := labels[key]
+	if !found {
+		return kept
+	}
+
+	if kept == nil {
+		kept = map[string]string{}
+	}
+
+	kept[key] = value
+
+	return kept
 }
 
 // withGangRecords returns kept, a map of the cache, with the records of the webhook in annotations.

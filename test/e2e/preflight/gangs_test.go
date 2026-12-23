@@ -36,7 +36,7 @@ var _ = Describe("The preflight checks of a gang", Ordered, func() {
 		nodes := f.SelectNodes(ctx, framework.Real, 2)
 
 		f.UsePolicies(ctx, gangPolicy(), gangTest())
-		namespace = f.CreateNamespace(ctx, gangPrefix)
+		namespace = createPrivilegedNamespace(ctx, gangPrefix)
 
 		Eventually(ctx, func() ([]string, error) {
 			return dryRunChecks(ctx, namespace, withPodGroup(podGroupName))
@@ -51,8 +51,8 @@ var _ = Describe("The preflight checks of a gang", Ordered, func() {
 	})
 
 	// NVSentinel: tests/preflight_test.go: TestPreflightEndToEnd: webhook injected per-container inheritance config on both pods
-	It("adds the check of the Preflight rule, the gang volume, the gang variables and the records to each pod of the "+
-		"gang", func(ctx SpecContext) {
+	It("adds the check of the Preflight rule, the gang volume, the gang variables, the records and the label to each "+
+		"pod of the gang", func(ctx SpecContext) {
 		gangID := fmt.Sprintf("%s-%s-%s", gangScheduler, namespace, podGroupName)
 
 		for _, name := range pods {
@@ -70,6 +70,7 @@ var _ = Describe("The preflight checks of a gang", Ordered, func() {
 				HaveKeyWithValue(v1alpha1.PreflightRuleAnnotation, "e2e-preflight-gangs/gangs"),
 				HaveKeyWithValue(v1alpha1.PreflightPodGroupAnnotation, podGroupName),
 				HaveKeyWithValue(v1alpha1.PreflightChecksAnnotation, gangCheck)), "the records of the pod %s", name)
+			Expect(pod.Labels).To(HaveKeyWithValue(v1alpha1.PreflightLabel, "true"), "the label of the pod %s", name)
 		}
 	})
 
@@ -93,8 +94,8 @@ var _ = Describe("The preflight checks of a gang", Ordered, func() {
 	})
 
 	// NVSentinel: tests/preflight_test.go: TestPreflightEndToEnd: gang ConfigMap has expected_count=2 and 2 peers
-	It("writes the size of the PodGroup and the peers of the gang to the gang ConfigMap, in the order of the names of "+
-		"the pods", func(ctx SpecContext) {
+	It("creates the gang ConfigMap with the label of the webhook, with the size of the PodGroup and the peers of the "+
+		"gang in the order of the names of the pods", func(ctx SpecContext) {
 		var peers []string
 
 		sorted := slices.Sorted(slices.Values(pods))
@@ -110,6 +111,7 @@ var _ = Describe("The preflight checks of a gang", Ordered, func() {
 
 		configMap := gangConfigMapOf(ctx, namespace, pods[0])
 		Expect(f.Client.Get(ctx, client.ObjectKeyFromObject(configMap), configMap)).To(Succeed())
+		Expect(configMap.Labels).To(Equal(map[string]string{v1alpha1.PreflightLabel: "true"}))
 		Expect(configMap.Data).To(Equal(map[string]string{
 			gang.DataKeyGangID:        fmt.Sprintf("%s-%s-%s", gangScheduler, namespace, podGroupName),
 			gang.DataKeyExpectedCount: "2",

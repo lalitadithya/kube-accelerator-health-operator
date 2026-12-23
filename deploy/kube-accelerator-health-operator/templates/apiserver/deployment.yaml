@@ -1,5 +1,5 @@
 # The apiserver: the incident gRPC API, the preflight webhook, and in the MongoDB mode the API of the Incidents.
-# A change of the entry template of the preflight webhook restarts the apiserver pods.
+# A change of the entry template of the preflight webhook or of the audit policy restarts the apiserver pods.
 {{- $mongoDB := include "kube-accelerator-health-operator.mongoDB" . }}
 apiVersion: apps/v1
 kind: Deployment
@@ -27,6 +27,7 @@ spec:
         {{- include "kube-accelerator-health-operator.apiserver.selectorLabels" . | nindent 8 }}
       annotations:
         checksum/preflight-webhook: {{ include (print $.Template.BasePath "/apiserver/preflight-webhook.yaml") . | sha256sum }}
+        checksum/audit-policy: {{ include (print $.Template.BasePath "/apiserver/audit-policy.yaml") . | sha256sum }}
     spec:
       # The account of the TokenReviews and the SubjectAccessReviews of the apiserver.
       serviceAccountName: apiserver
@@ -76,14 +77,13 @@ spec:
             - --tls-private-key-file=/var/run/apiserver/tls/tls.key
             - --shutdown-delay-duration={{ .Values.apiserver.shutdownDelaySeconds }}s
             - --grpc-port={{ .Values.apiserver.grpcPort }}
+            # The namespace of the Roles and the RoleBindings of the callers of the incident gRPC API.
+            - --grpc-authorization-namespace={{ .Release.Namespace }}
             {{- with .Values.apiserver.grpc }}
             - --grpc-token-audience={{ required "apiserver.grpc.tokenAudience is necessary" .tokenAudience }}
-            - --grpc-token-review-qps={{ .tokenReviewQPS }}
-            - --grpc-token-review-burst={{ .tokenReviewBurst | int }}
+            - --grpc-auth-review-qps={{ .authReviewQPS }}
+            - --grpc-auth-review-burst={{ .authReviewBurst | int }}
             - --grpc-max-calls-in-flight={{ .maxCallsInFlight | int }}
-            {{- with .privilegedServiceAccounts }}
-            - --grpc-privileged-service-accounts={{ join "," . }}
-            {{- end }}
             - --grpc-primary-rate-limit-enabled={{ .primaryRateLimit.enabled }}
             - --grpc-primary-rate-limit-per-minute={{ .primaryRateLimit.perMinute }}
             - --grpc-primary-rate-limit-burst={{ .primaryRateLimit.burst | int }}
@@ -103,10 +103,13 @@ spec:
             {{- if .Values.tracing.enabled }}
             - --tracing-config-file={{ include "kube-accelerator-health-operator.tracingFile" . }}
             {{- end }}
+            # The audit policy, and the audit events on the standard output, apart from the logs on the standard error.
+            - --audit-policy-file=/etc/accelerator-health/audit/policy.yaml
+            - --audit-log-path=-
             # The entry template of the preflight webhook, and the ValidationTests of the Preflight rules.
             - --preflight-webhook-template=/etc/accelerator-health/preflight-webhook/webhook.yaml
-            # The address of the incident gRPC API on the Service apiserver, which each preflight check gets.
-            - --incident-service-address=apiserver.{{ .Release.Namespace }}.svc:{{ .Values.apiserver.grpcPort }}
+            # The socket of the incident relay of the node-agent, which each preflight check gets.
+            - --incident-relay-socket={{ include "kube-accelerator-health-operator.incidentRelaySocket" . }}
             {{- range .Values.validationTests.configMaps }}
             # The ValidationTests of the ConfigMap {{ . }}.
             - --validation-test-dirs=/etc/accelerator-health/validation-tests/{{ . }}
@@ -165,6 +168,9 @@ spec:
             - name: preflight-webhook
               mountPath: /etc/accelerator-health/preflight-webhook
               readOnly: true
+            - name: audit-policy
+              mountPath: /etc/accelerator-health/audit
+              readOnly: true
             {{- range $index, $name := .Values.validationTests.configMaps }}
             - name: validation-tests-{{ $index }}
               mountPath: /etc/accelerator-health/validation-tests/{{ $name }}
@@ -191,6 +197,10 @@ spec:
         - name: preflight-webhook
           configMap:
             name: preflight-webhook
+        # The audit policy.
+        - name: audit-policy
+          configMap:
+            name: apiserver-audit-policy
         {{- range $index, $name := .Values.validationTests.configMaps }}
         - name: validation-tests-{{ $index }}
           configMap:

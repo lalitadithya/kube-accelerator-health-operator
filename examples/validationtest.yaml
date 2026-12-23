@@ -96,7 +96,7 @@ data:
       passIf: double(status.metrics.busbw_gbps) >= 400.0
       supportsBatchingNodes: true
       minimumNodesPerBatch: 2
-  # preflight-dcgm-diag, preflight-nccl-loopback and preflight-nccl-allreduce port the init containers of the preflight of NVSentinel. The preflight webhook adds each container of a Pod template to a pod, after the init containers of the pod. A check copies the workload variables and mounts of envPatterns and volumeMountPatterns, as ncclEnvPatterns and volumeMountPatterns of NVSentinel do. The checks apply their own thresholds. A check gets the address of the incident gRPC API in INCIDENT_SERVICE_ADDRESS, and a pod token and the CA bundle in /var/run/incident-service. The checks of NVSentinel report to its platform connector instead.
+  # preflight-dcgm-diag, preflight-nccl-loopback and preflight-nccl-allreduce port the init containers of the preflight of NVSentinel. The preflight webhook adds each container of a Pod template to a pod, after the init containers of the pod. A check copies the workload variables and mounts of envPatterns and volumeMountPatterns, as ncclEnvPatterns and volumeMountPatterns of NVSentinel do. The checks apply their own thresholds. A check gets the unix address of the socket of the incident relay of the node-agent in INCIDENT_SERVICE_ADDRESS, as a check of NVSentinel gets the socket of its platform connector in PLATFORM_CONNECTOR_SOCKET.
   preflight-dcgm-diag.yaml: |
     apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
     kind: ValidationTest

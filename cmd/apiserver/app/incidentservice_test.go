@@ -34,13 +34,13 @@ import (
 	incidentservice "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/service"
 )
 
-// The privileged service accounts, in the namespace default, of the whole apiservers of the specs, and their agents.
+// The service accounts of the namespace default with the Role admin-incidents-all, and their agents.
 const (
 	// reporterAccount is the service account of the token of each fullServer.
 	reporterAccount = "incident-reporter"
 	// reporterAgent is the agent of the calls of reporterAccount: its namespace/name.
 	reporterAgent = metav1.NamespaceDefault + "/" + reporterAccount
-	// secondAccount is a second privileged service account, for the specs of two agents of one node.
+	// secondAccount is a second service account with admin-incidents-all, for the specs of two agents of one node.
 	secondAccount = "second-reporter"
 	// secondAgent is the agent of the calls of secondAccount.
 	secondAgent = metav1.NamespaceDefault + "/" + secondAccount
@@ -72,6 +72,17 @@ func accountToken(ctx context.Context, account, audience string) bearer {
 	Expect(err).NotTo(HaveOccurred())
 
 	return bearer(request.Status.Token)
+}
+
+// bindRole binds the Role to the account of the namespace default until the spec or the suite ends.
+func bindRole(ctx context.Context, account, role string) {
+	GinkgoHelper()
+
+	binding, err := apiservertesting.BindRole(ctx, env, metav1.NamespaceDefault, account, role)
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(func(ctx SpecContext) {
+		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, binding))).To(Succeed())
+	})
 }
 
 // reporterToken returns a token of the account for the audience of the apiserver, with its pod on a new Node.
@@ -110,7 +121,7 @@ type fullServer struct {
 	server *apiservertesting.TestServer
 	// incidents reports incidents to its gRPC API, over TLS with the certificate of the apiserver.
 	incidents incidentv1.IncidentServiceV1Client
-	// reporter is the token of the privileged caller of report: the token of a scheduled pod of reporterAccount.
+	// reporter is the token of the caller of report: the token of a scheduled pod of reporterAccount.
 	reporter bearer
 }
 
@@ -129,8 +140,7 @@ func startFullServerIn(ctx context.Context, dir string, options apiservertesting
 	options.Full = true
 
 	server, err := apiservertesting.StartTestServer(ctx, serverKubeconfig, dir, options, append([]string{
-		"--history-enabled", "--grpc-privileged-service-accounts=default:" + reporterAccount + ",default:" +
-			secondAccount, "--grpc-primary-rate-limit-enabled=false", "--grpc-secondary-rate-limit-enabled=false"},
+		"--history-enabled", "--grpc-primary-rate-limit-enabled=false", "--grpc-secondary-rate-limit-enabled=false"},
 		flags...)...)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(server.Stop)
@@ -139,15 +149,15 @@ func startFullServerIn(ctx context.Context, dir string, options apiservertesting
 		reporter: reporterToken(ctx, reporterAccount)}
 }
 
-// incidentsClientOf returns a client of the gRPC API at the address over TLS with the CA, until the container ends.
-func incidentsClientOf(address string, ca []byte) incidentv1.IncidentServiceV1Client {
+// incidentsClientOf returns a client of the gRPC API at the address over TLS with the CA, with the dial options.
+func incidentsClientOf(address string, ca []byte, options ...grpc.DialOption) incidentv1.IncidentServiceV1Client {
 	GinkgoHelper()
 
 	roots := x509.NewCertPool()
 	Expect(roots.AppendCertsFromPEM(ca)).To(BeTrue())
 
-	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{
-		RootCAs: roots, MinVersion: tls.VersionTLS12})))
+	conn, err := grpc.NewClient(address, append(options, grpc.WithTransportCredentials(credentials.NewTLS(
+		&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12})))...)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(conn.Close)
 
@@ -182,7 +192,7 @@ func nodeFailure(node string) *incidentv1.Incident {
 	}
 }
 
-// report sends the incidents of the node to the gRPC API of the server in one call, as the privileged reporter.
+// report sends the incidents of the node to the gRPC API of the server in one call, as reporterAccount.
 func (s *fullServer) report(ctx context.Context, node string, incidents ...*incidentv1.Incident) error {
 	return s.reportAs(ctx, s.reporter, node, incidents...)
 }
@@ -488,46 +498,46 @@ var _ = Describe("The shutdown of the apiserver in the MongoDB mode", func() {
 // A whole apiserver in the MongoDB mode with a limit of one call in flight, which a call that waits for MongoDB holds.
 var _ = Describe("The limit of calls in flight of the apiserver in the MongoDB mode", func() {
 	It("refuses each call over the limit at once with Unavailable, before the authentication and with no write, and "+
-		"takes calls again after the call in flight ends", func(ctx SpecContext) {
-		database := replicaSet.NewDatabase()
-		full := startFullServer(ctx, apiservertesting.Options{MongoDB: replicaSet}, "--mongodb-database="+database,
-			"--grpc-max-calls-in-flight=1")
+		"takes calls again after the call in flight ends; a call with no token gets Unauthenticated before the limit",
+		func(ctx SpecContext) {
+			database := replicaSet.NewDatabase()
+			full := startFullServer(ctx, apiservertesting.Options{MongoDB: replicaSet}, "--mongodb-database="+database,
+				"--grpc-max-calls-in-flight=1")
 
-		admin, err := full.server.AdminConfig(ctx, env, "apiserver-call-limit-admin")
-		Expect(err).NotTo(HaveOccurred())
+			admin, err := full.server.AdminConfig(ctx, env, "apiserver-call-limit-admin")
+			Expect(err).NotTo(HaveOccurred())
 
-		served := incidentsClient(admin)
-		node, other := newNode(ctx), newNode(ctx)
-		failure := nodeFailure(node.Name)
+			served := incidentsClient(admin)
+			node, other := newNode(ctx), newNode(ctx)
+			failure := nodeFailure(node.Name)
 
-		Expect(replicaSet.FailCommand(ctx, 1, []string{"insert"}, bson.D{{Key: "blockConnection", Value: true},
-			{Key: "blockTimeMS", Value: 3000}, {Key: "namespace", Value: database + ".incidents_objects"}})).
-			To(Succeed())
-		DeferCleanup(replicaSet.FailCommandOff)
+			Expect(replicaSet.FailCommand(ctx, 1, []string{"insert"}, bson.D{{Key: "blockConnection", Value: true},
+				{Key: "blockTimeMS", Value: 3000}, {Key: "namespace", Value: database + ".incidents_objects"}})).
+				To(Succeed())
+			DeferCleanup(replicaSet.FailCommandOff)
 
-		reply := make(chan error, 1)
+			reply := make(chan error, 1)
 
-		go func() { reply <- full.report(ctx, node.Name, failure) }()
+			go func() { reply <- full.report(ctx, node.Name, failure) }()
 
-		Eventually(ctx, func() []v1alpha1.IncidentReport {
-			return reportsOf(ctx, served, node.Name, failure)
-		}).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).ShouldNot(BeEmpty(),
-			"the call writes its IncidentReport, and waits for the write of its Incident")
+			Eventually(ctx, func() []v1alpha1.IncidentReport {
+				return reportsOf(ctx, served, node.Name, failure)
+			}).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).ShouldNot(BeEmpty(),
+				"the call writes its IncidentReport, and waits for the write of its Incident")
 
-		Expect(full.report(ctx, other.Name, nodeFailure(other.Name))).To(haveCode(codes.Unavailable),
-			"a call of another node")
-		Expect(full.reportAs(ctx, "", other.Name, nodeFailure(other.Name))).To(haveCode(codes.Unavailable),
-			"a call with no token, which the authentication refuses only after the limit")
+			Expect(full.report(ctx, other.Name, nodeFailure(other.Name))).To(haveCode(codes.Unavailable),
+				"a call of another node")
+			Expect(full.reportAs(ctx, "", other.Name, nodeFailure(other.Name))).To(haveCode(codes.Unauthenticated),
+				"a call with no token, which the token check refuses before the limit")
 
-		var replied error
-		Eventually(reply).WithTimeout(eventuallyTimeout).Should(Receive(&replied))
-		Expect(replied).NotTo(HaveOccurred())
-		Expect(apierrors.IsNotFound(served.Get(ctx, client.ObjectKey{Name: other.Name}, &v1alpha1.Incident{}))).
-			To(BeTrue(), "a refused call writes nothing")
+			var replied error
+			Eventually(reply).WithTimeout(eventuallyTimeout).Should(Receive(&replied))
+			Expect(replied).NotTo(HaveOccurred())
+			Expect(apierrors.IsNotFound(served.Get(ctx, client.ObjectKey{Name: other.Name}, &v1alpha1.Incident{}))).
+				To(BeTrue(), "a refused call writes nothing")
 
-		Expect(full.reportAs(ctx, "", other.Name, nodeFailure(other.Name))).To(haveCode(codes.Unauthenticated))
-		Expect(full.report(ctx, other.Name, nodeFailure(other.Name))).To(Succeed())
-		Expect(entryOf(getIncident(ctx, served, other.Name), v1alpha1.IncidentTypeNodeFailed).Impact).
-			To(ConsistOf(agentImpact(reporterAgent, "DeviceFellOffBus")))
-	})
+			Expect(full.report(ctx, other.Name, nodeFailure(other.Name))).To(Succeed())
+			Expect(entryOf(getIncident(ctx, served, other.Name), v1alpha1.IncidentTypeNodeFailed).Impact).
+				To(ConsistOf(agentImpact(reporterAgent, "DeviceFellOffBus")))
+		})
 })

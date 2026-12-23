@@ -78,7 +78,8 @@ chart_values += ['validationTests.configMaps={validation-tests}']
 k8s_yaml(local('test/tls/secrets.sh', quiet=True, echo_off=True))
 chart_values_files = ['test/tls/.secrets/values.yaml']
 
-# The end-to-end tests report as a privileged service account, with the token of its pause pod e2e-incident-reporter.
+# The end-to-end tests report as the service account e2e-incident-reporter, with the token of its pause pod. Its
+# RoleBinding to the Role admin-incidents-all of the chart lets it report for each node.
 e2e = os.getenv('E2E', '') == '1'
 e2e_reporter = 'e2e-incident-reporter'
 if e2e:
@@ -87,7 +88,6 @@ if e2e:
     # The new nodes of the tests have a gate taint that no KWOK node of Tilt has, and a batch lasts 5 seconds. A test of a
     # new node starts only when the node has the label of the readiness criterion.
     chart_values += [
-        'apiserver.grpc.privilegedServiceAccounts={%s:%s}' % (namespace, e2e_reporter),
         'apiserver.grpc.primaryRateLimit.enabled=false',
         'apiserver.grpc.secondaryRateLimit.enabled=false',
         'apiserver.panicOnCacheInconsistency=true',
@@ -114,6 +114,20 @@ metadata:
   name: %s
   namespace: %s
 ---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: %s
+  namespace: %s
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: admin-incidents-all
+subjects:
+  - kind: ServiceAccount
+    name: %s
+    namespace: %s
+---
 apiVersion: v1
 kind: Pod
 metadata:
@@ -132,10 +146,11 @@ spec:
   containers:
     - name: pause
       image: registry.k8s.io/pause:3.10
-''' % (e2e_reporter, namespace, e2e_reporter, namespace, e2e_reporter)))
+''' % (e2e_reporter, namespace, e2e_reporter, namespace, e2e_reporter, namespace, e2e_reporter, namespace,
+       e2e_reporter)))
     k8s_resource(
         e2e_reporter,
-        objects=['%s:serviceaccount' % e2e_reporter],
+        objects=['%s:serviceaccount' % e2e_reporter, '%s:rolebinding' % e2e_reporter],
         resource_deps=['namespace'],
     )
 
@@ -229,12 +244,14 @@ k8s_resource(
     resource_deps=['namespace', 'crds', 'node-agent', 'validation-tests'] + incidents_deps,
 )
 
-# The apiserver and its objects. Tilt forwards the incident gRPC API of one replica to localhost:50051. The apiserver
-# mounts the ConfigMap validation-tests, and writes the entry of the preflight webhook at its start.
+# The apiserver and its objects, with the NetworkPolicy of the namespace. Tilt forwards the incident gRPC API of one
+# replica to localhost:50051. The apiserver mounts the ConfigMap validation-tests, and writes the entry of the preflight
+# webhook at its start.
 k8s_resource(
     'apiserver',
     port_forwards='50051:50051',
     objects=[
+        'kube-accelerator-health-operator:networkpolicy',
         'apiserver:serviceaccount',
         '%s-apiserver-auth-delegator:clusterrolebinding' % namespace,
         '%s-apiserver-auth-reader:rolebinding:kube-system' % namespace,
@@ -244,8 +261,12 @@ k8s_resource(
         '%s-apiserver-incident-service:clusterrolebinding' % namespace,
         '%s-apiserver-preflight:clusterrole' % namespace,
         '%s-apiserver-preflight:clusterrolebinding' % namespace,
+        'reporter-incidents-info:role',
+        'reporter-incidents-all:role',
+        'admin-incidents-all:role',
         '%s-preflight:mutatingwebhookconfiguration' % namespace,
         'preflight-webhook:configmap',
+        'apiserver-audit-policy:configmap',
         'apiserver-tls:secret',
         'apiserver-ca:configmap',
         'apiserver:horizontalpodautoscaler',
@@ -263,6 +284,9 @@ k8s_resource(
         'node-agent:serviceaccount',
         '%s-node-agent:clusterrole' % namespace,
         '%s-node-agent:clusterrolebinding' % namespace,
+        'node-agent:rolebinding',
+        '%s-node-agent:validatingadmissionpolicy' % namespace,
+        '%s-node-agent:validatingadmissionpolicybinding' % namespace,
         'device-kinds:configmap',
     ],
     resource_deps=['namespace', 'dra-example-driver'],
@@ -284,6 +308,7 @@ k8s_resource(
         'health-check-client:serviceaccount',
         'health-check-client:clusterrole',
         'health-check-client:clusterrolebinding',
+        'health-check-client:rolebinding',
     ],
     resource_deps=['apiserver'],
 )

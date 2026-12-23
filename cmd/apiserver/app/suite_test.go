@@ -134,6 +134,10 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	serverKubeconfig, err = apiservertesting.AddServerUser(ctx, env, certDir)
 	Expect(err).NotTo(HaveOccurred())
 
+	for _, account := range []string{reporterAccount, secondAccount} {
+		bindRole(ctx, account, apiservertesting.AdminAllRole)
+	}
+
 	nodeFailures := &v1alpha1.PipelinePolicy{ObjectMeta: metav1.ObjectMeta{Name: "apiserver-specs"},
 		Spec: v1alpha1.PipelinePolicySpec{Rules: []v1alpha1.PipelineRule{{Name: "node-failures",
 			Match: v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindIncident,

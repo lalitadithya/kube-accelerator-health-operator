@@ -13,6 +13,6 @@
 // deletion leaves the quarantine, so the cleanup then removes the requests, the cordon, and the test labels and taints.
 // The test pods tolerate each taint, so only the drain evicts them.
 //
-// The incident client sends the incidents to the gRPC API of the apiserver, with the token of a privileged reporter
-// pod. A StateRecorder keeps the state label values of a node, and the last version of its Incident after the deletion.
+// The incident client reports with the token of a pod whose account has the Role admin-incidents-all. A StateRecorder
+// keeps the state label values of a node, and the last version of its Incident after the deletion.
 package framework

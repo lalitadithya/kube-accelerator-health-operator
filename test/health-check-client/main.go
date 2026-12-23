@@ -14,6 +14,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/protobuf/encoding/protojson"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -56,7 +57,7 @@ func run() int {
 	annotation := flag.String("annotation", "health-check-client/incident",
 		"Set the node annotation that holds the incident, as JSON.")
 	address := flag.String("address", "apiserver.kube-accelerator-health-operator.svc:50051",
-		"Set the address of the incident gRPC API of the apiserver.")
+		"Set the address of the incident gRPC API: the apiserver, or a unix target of the socket of the node-agent.")
 	caFile := flag.String("ca-file", "/var/run/incident-service/ca.crt",
 		"Set the CA bundle that checks the certificate of the apiserver.")
 	tokenFile := flag.String("token-file", "/var/run/incident-service/token",
@@ -80,13 +81,12 @@ func run() int {
 		klog.Fatalf("Failed to load the in-cluster config: %v", err)
 	}
 
-	transport, err := transportCredentials(*caFile)
+	options, err := credentialsOf(*address, *caFile, *tokenFile)
 	if err != nil {
-		klog.Fatalf("Failed to load the CA bundle of the apiserver: %v", err)
+		klog.Fatalf("Failed to make the credentials of the gRPC API: %v", err)
 	}
 
-	conn, err := grpc.NewClient(*address, grpc.WithTransportCredentials(transport),
-		grpc.WithPerRPCCredentials(tokenFromFile(*tokenFile)), grpc.WithDefaultServiceConfig(retryPolicy))
+	conn, err := grpc.NewClient(*address, append(options, grpc.WithDefaultServiceConfig(retryPolicy))...)
 	if err != nil {
 		klog.Fatalf("Failed to create the client of the gRPC API: %v", err)
 	}
@@ -124,6 +124,21 @@ func run() int {
 	factory.Shutdown()
 
 	return exitPassed
+}
+
+// credentialsOf returns the credentials of address: none for a unix target, else TLS and the token of the file.
+func credentialsOf(address, caFile, tokenFile string) ([]grpc.DialOption, error) {
+	if strings.HasPrefix(address, "unix:") {
+		return []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}, nil
+	}
+
+	transport, err := transportCredentials(caFile)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load the CA bundle of the apiserver: %w", err)
+	}
+
+	return []grpc.DialOption{grpc.WithTransportCredentials(transport),
+		grpc.WithPerRPCCredentials(tokenFromFile(tokenFile))}, nil
 }
 
 // transportCredentials returns the TLS credentials that check the certificate of the apiserver with the CA bundle.

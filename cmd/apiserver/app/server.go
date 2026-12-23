@@ -22,6 +22,7 @@ import (
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcaudit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcratelimit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcvalidation"
@@ -182,24 +183,9 @@ func CreateServer(config CompletedConfig) (*server.Server, error) {
 // preflightHook is the name of the post-start hook that starts the writes of the entry of the preflight webhook.
 const preflightHook = "start-preflight-webhook-entry"
 
-// configMapsHook is the name of the post-start hook that starts the cache of the ConfigMaps of the preflight webhook.
-const configMapsHook = "start-preflight-configmaps"
-
-// addPreflightWebhook serves the preflight webhook, and starts the cache of its ConfigMaps and the writes of its entry.
+// addPreflightWebhook serves the preflight webhook, and starts the writes of its entry.
 func addPreflightWebhook(config CompletedConfig, s *server.Server) error {
 	s.GenericAPIServer.Handler.NonGoRestfulMux.Handle(preflight.Path, config.Preflight.Handler())
-
-	if err := s.GenericAPIServer.AddPostStartHook(configMapsHook, func(hook genericapiserver.PostStartHookContext) error {
-		go func() {
-			if err := config.Preflight.Start(hook); err != nil {
-				klog.ErrorS(err, "Failed to run the cache of the preflight webhook")
-			}
-		}()
-
-		return nil
-	}); err != nil {
-		return fmt.Errorf("failed to add the hook %s: %w", configMapsHook, err)
-	}
 
 	configuration := config.Preflight.Configuration()
 	if configuration == nil {
@@ -231,13 +217,9 @@ func addIncidentService(config CompletedConfig, s *server.Server) error {
 		}
 	}
 
-	validator := grpcauth.NewValidator(config.TokenReviews, config.Options.TokenAudience,
+	validator := grpcauth.NewValidator(config.Reviews, config.Options.TokenAudience,
 		grpcauth.WithCacheSize(config.Options.TokenCacheSize))
-
-	privileged, err := grpcauth.PrivilegedUsernames(config.Options.PrivilegedServiceAccounts)
-	if err != nil {
-		return fmt.Errorf("failed to parse the privileged service accounts: %w", err)
-	}
+	reviewer := grpcauth.NewAccessReviewer(config.Reviews, config.Options.AuthorizationNamespace, nil)
 
 	service, err := incidentservice.NewIncidentService(resources, config.Client, config.Options.HistoryEnabled,
 		config.Policies, incidentservice.WithTracerProvider(config.Tracer),
@@ -246,9 +228,14 @@ func addIncidentService(config CompletedConfig, s *server.Server) error {
 		return fmt.Errorf("failed to create the incident service: %w", err)
 	}
 
+	if policy := config.APIServer.ExtraConfig.AuditPolicy; policy != nil {
+		config.GRPC.UnaryInterceptors = append(config.GRPC.UnaryInterceptors,
+			grpcaudit.NewInterceptor(policy, config.APIServer.GenericConfig.AuditBackend))
+	}
+
 	config.GRPC.UnaryInterceptors = append(config.GRPC.UnaryInterceptors,
 		grpcratelimit.NewInFlightInterceptor(config.Options.MaxCallsInFlight),
-		grpcauth.NewUnaryServerInterceptor(validator, privileged))
+		grpcauth.NewUnaryServerInterceptor(validator), grpcauth.NewAuthorizationInterceptor(reviewer))
 	config.GRPC.UnaryInterceptors = append(config.GRPC.UnaryInterceptors, interceptors(config.Options, service)...)
 
 	s.GRPC = config.GRPC.New()
@@ -257,10 +244,10 @@ func addIncidentService(config CompletedConfig, s *server.Server) error {
 	return nil
 }
 
-// interceptors returns the interceptors of the reports after the authentication: authorization, validation, limits.
+// interceptors returns the interceptors of the reports after the authorization: the validation and the rate limits.
 func interceptors(opts options.CompletedOptions,
 	service *incidentservice.IncidentService) []grpc.UnaryServerInterceptor {
-	chain := []grpc.UnaryServerInterceptor{grpcauth.NewAuthorizationInterceptor(), grpcvalidation.NewInterceptor()}
+	chain := []grpc.UnaryServerInterceptor{grpcvalidation.NewInterceptor()}
 
 	if opts.PrimaryLimits.Enabled {
 		chain = append(chain, grpcratelimit.NewPrimaryInterceptor(opts.PrimaryLimits, nil))

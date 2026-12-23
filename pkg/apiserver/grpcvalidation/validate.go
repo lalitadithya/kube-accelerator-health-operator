@@ -28,6 +28,11 @@ var (
 	// errNoAction is the error of a CRITICAL or WARNING incident with no step that has an action.
 	errNoAction = errors.New("a CRITICAL or WARNING incident needs a remediation step with an action: report an " +
 		"incident that needs no remediation as INFO, or turn the remediation off in the policy")
+
+	// errInfoOnly is the error of an incident that is not INFO, from a caller whose Role allows only INFO incidents.
+	errInfoOnly = fmt.Errorf("the Role of the caller allows only INFO incidents, with the verb report on "+
+		"incidents/%s: an incident of another status needs incidents/%s or incidents/%s",
+		grpcauth.SubresourceSelfInfo, grpcauth.SubresourceSelfAll, grpcauth.SubresourceAnyAll)
 )
 
 // NewInterceptor returns the interceptor that checks each incident of a call.
@@ -39,7 +44,7 @@ func NewInterceptor() grpc.UnaryServerInterceptor {
 		call, _ := req.(*incidentv1.Incidents)
 
 		caller := grpcauth.CallerFromContext(ctx)
-		if err := checkCall(caller.Node, caller.Agent, call.GetIncidents()); err != nil {
+		if err := checkCall(caller, call.GetIncidents()); err != nil {
 			refusals.WithLabelValues(status.Code(err).String()).Inc()
 			klog.FromContext(ctx).V(2).Info("Refused an invalid call", "node", caller.Node, "err", err)
 
@@ -51,25 +56,42 @@ func NewInterceptor() grpc.UnaryServerInterceptor {
 }
 
 // checkCall checks each incident of a call, also INFO and dry runs, and returns the refusal of the first bad one.
-func checkCall(node, agent string, incidents []*incidentv1.Incident) error {
+func checkCall(caller *grpcauth.Caller, incidents []*incidentv1.Incident) error {
 	var checked []*incidentv1.Incident
 
 	for _, incident := range incidents {
-		err := checkIncident(node, agent, incident)
+		err := checkStatus(caller.Subresource, incident)
 		if err == nil {
-			err = checkRepeats(node, checked, incident)
+			err = checkIncident(caller.Node, caller.Agent, incident)
+		}
+
+		if err == nil {
+			err = checkRepeats(caller.Node, checked, incident)
 		}
 
 		if err != nil {
 			code := codes.InvalidArgument
-			if errors.Is(err, errNodeGroup) {
+
+			switch {
+			case errors.Is(err, errNodeGroup):
 				code = codes.Unimplemented
+			case errors.Is(err, errInfoOnly):
+				code = codes.PermissionDenied
 			}
 
 			return status.Errorf(code, "incident %q: %v", incident.GetReason(), err)
 		}
 
 		checked = append(checked, incident)
+	}
+
+	return nil
+}
+
+// checkStatus returns errInfoOnly for an incident that is not INFO, when the subresource of the call is self-info.
+func checkStatus(subresource grpcauth.Subresource, incident *incidentv1.Incident) error {
+	if subresource == grpcauth.SubresourceSelfInfo && incident.GetStatus() != incidentv1.IncidentStatus_INFO {
+		return errInfoOnly
 	}
 
 	return nil

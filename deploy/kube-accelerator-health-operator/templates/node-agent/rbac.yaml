@@ -51,3 +51,21 @@ subjects:
   - kind: ServiceAccount
     name: node-agent
     namespace: {{ .Release.Namespace }}
+---
+# The incident relay reports the INFO incidents of the node of the node-agent. With incidentRelay.infoOnly false, bind
+# the node-agent to the Role reporter-incidents-all too.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: node-agent
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.nodeAgent.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: reporter-incidents-info
+subjects:
+  - kind: ServiceAccount
+    name: node-agent
+    namespace: {{ .Release.Namespace }}

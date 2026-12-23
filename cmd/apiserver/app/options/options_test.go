@@ -33,15 +33,20 @@ const (
 	database = "--mongodb-database=accelerator-health"
 )
 
-// address is the flag of the address of the incident gRPC API for the preflight checks, as in the chart.
-const address = "--incident-service-address=apiserver.kube-accelerator-health-operator.svc:50051"
+// The flags that the chart always sets.
+const (
+	// socket is the flag of the socket of the incident relay for the preflight checks.
+	socket = "--incident-relay-socket=/var/run/accelerator-health/incident-service.sock"
+	// namespace is the flag of the namespace of the Roles of the callers of the incident gRPC API.
+	namespace = "--grpc-authorization-namespace=kube-accelerator-health-operator"
+)
 
-// parse returns the completed options of address and args.
+// parse returns the completed options of socket, namespace and args.
 func parse(args ...string) CompletedOptions {
 	GinkgoHelper()
 
 	s := NewServerRunOptions()
-	Expect(flagSet(s).Parse(append([]string{address}, args...))).To(Succeed())
+	Expect(flagSet(s).Parse(append([]string{socket, namespace}, args...))).To(Succeed())
 
 	completed, err := s.Complete()
 	Expect(err).NotTo(HaveOccurred())
@@ -67,10 +72,11 @@ var _ = Describe("The options of the apiserver", func() {
 			MatchError(ContainSubstring("--mongodb-timeout must be more than 0"))))
 	})
 
-	It("reject an address of the incident gRPC API for the preflight checks that is empty or not host:port", func() {
-		for _, bad := range []string{"", "apiserver.kube-accelerator-health-operator.svc", ":50051"} {
-			Expect(parse("--incident-service-address="+bad).Validate()).To(ConsistOf(MatchError(ContainSubstring(
-				"--incident-service-address must be host:port"))), bad)
+	It("reject a socket of the incident relay for the preflight checks that is empty, relative, not clean or the "+
+		"root folder", func() {
+		for _, bad := range []string{"", "incident-service.sock", "/var/run/accelerator-health/", "/"} {
+			Expect(parse("--incident-relay-socket="+bad).Validate()).To(ConsistOf(MatchError(ContainSubstring(
+				"--incident-relay-socket must be the absolute path of a file"))), bad)
 		}
 	})
 
@@ -82,15 +88,14 @@ var _ = Describe("The options of the apiserver", func() {
 				MatchError(ContainSubstring("--grpc-max-calls-in-flight must be positive, got 0"))))
 		})
 
-	It("reject no audience, and a privileged service account that is not <namespace>:<name>", func() {
-		Expect(parse("--grpc-token-audience=", "--grpc-privileged-service-accounts=switch-monitor").Validate()).
-			To(ConsistOf(
-				MatchError(ContainSubstring("--grpc-token-audience must not be empty")),
-				MatchError(And(ContainSubstring("failed to parse --grpc-privileged-service-accounts: "),
-					ContainSubstring(`the service account "switch-monitor" must be <namespace>:<name>`)))))
+	It("reject no audience, and no namespace or a bad namespace of the Roles of the callers", func() {
+		Expect(parse("--grpc-token-audience=", "--grpc-authorization-namespace=").Validate()).To(ConsistOf(
+			MatchError(ContainSubstring("--grpc-token-audience must not be empty")),
+			MatchError(ContainSubstring(`--grpc-authorization-namespace must be the name of a namespace, got ""`))))
 
-		Expect(parse("--grpc-privileged-service-accounts=Monitoring:switch-monitor").Validate()).To(ConsistOf(
-			MatchError(ContainSubstring("is not the username of a service account"))))
+		Expect(parse("--grpc-authorization-namespace=Kube-Accelerator-Health").Validate()).To(ConsistOf(
+			MatchError(ContainSubstring(`--grpc-authorization-namespace must be the name of a namespace, got ` +
+				`"Kube-Accelerator-Health"`))))
 	})
 
 	It("take the service account of the incident controller as <namespace>:<name>, and refuse each other value",

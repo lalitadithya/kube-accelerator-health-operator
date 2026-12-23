@@ -10,7 +10,6 @@ metadata:
 ---
 # The entry template of the preflight webhook. The apiserver adds the match conditions, and a change restarts it.
 # The webhook gets no pod of the system namespaces or of the namespace of the release.
-# The webhook copies the CA bundle of this template to each namespace of a pod with checks, but not for a dry run.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -45,7 +44,7 @@ data:
               operator: NotIn
               values: [kube-system, kube-public, kube-node-lease, {{ .Release.Namespace }}]
         failurePolicy: Fail
-        sideEffects: NoneOnDryRun
+        sideEffects: None
         matchPolicy: Equivalent
         reinvocationPolicy: Never
         timeoutSeconds: 10

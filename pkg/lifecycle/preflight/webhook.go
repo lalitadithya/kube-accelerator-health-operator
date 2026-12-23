@@ -2,8 +2,6 @@ package preflight
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,11 +13,7 @@ import (
 	admissionv1 "k8s.io/api/admission/v1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
-	"k8s.io/utils/ptr"
-	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
@@ -47,26 +41,8 @@ type Webhook struct {
 	gangs map[string]*gang.Discoverer
 	// configuration is the webhook configuration that the apiserver applies at its start, or nil with no template.
 	configuration *admissionregistrationv1.MutatingWebhookConfiguration
-	// options are the settings of the reports of the checks.
-	options Options
-	// ca is the CA bundle of the entry template, which each CA copy holds.
-	ca []byte
-	// caHash is the SHA-256 hash of ca, in hexadecimal, in the annotation of each CA copy.
-	caHash string
-	// client writes the CA copies and the gang ConfigMaps, and reads the PodGroups, or is nil with no Preflight rule.
-	client client.Client
-	// configMaps is the cache of the metadata of the ConfigMaps of the webhook, or nil with no Preflight rule.
-	configMaps ctrlcache.Cache
-}
-
-// Options are the settings of the reports of the checks, and the client configuration of the ConfigMaps.
-type Options struct {
-	// Address is the address of the incident gRPC API, as host:port, that each check gets.
-	Address string
-	// Audience is the audience of the pod token of each check: the audience of the incident gRPC API.
-	Audience string
-	// Config is the client configuration of the kube-apiserver for the writes, the reads and the cache of ConfigMaps.
-	Config *rest.Config
+	// socket is the unix socket of the incident relay of the node-agent, which each check gets.
+	socket string
 }
 
 // test is a ValidationTest as the webhook adds it to a pod: its Pod template, and its two glob lists.
@@ -81,14 +57,14 @@ type test struct {
 	volumeMountPatterns []string
 }
 
-// NewWebhook returns the webhook of the Preflight rules, or an error that names each rule that it cannot run.
+// NewWebhook returns the webhook of the Preflight rules for the relay socket, or an error that names each bad rule.
 // NVSentinel: preflight/pkg/webhook/handler.go: NewHandler
 func NewWebhook(ctx context.Context, policies *lifecyclepolicy.Policies,
 	validationTests map[string]*v1alpha1.ValidationTest,
-	template *admissionregistrationv1.MutatingWebhookConfiguration, options Options) (*Webhook, error) {
+	template *admissionregistrationv1.MutatingWebhookConfiguration, socket string) (*Webhook, error) {
 	rules := lifecyclepolicy.Rules(policies, v1alpha1.LifecycleTriggerPreflight)
 	gangs, err := gang.NewDiscoverers(policies)
-	w := &Webhook{policies: policies, tests: map[string]*test{}, gangs: gangs, options: options}
+	w := &Webhook{policies: policies, tests: map[string]*test{}, gangs: gangs, socket: socket}
 	errs := []error{err}
 
 	for _, rule := range rules {
@@ -101,8 +77,8 @@ func NewWebhook(ctx context.Context, policies *lifecyclepolicy.Policies,
 		errs = append(errs, errors.New("the Preflight rules need --preflight-webhook-template, the entry of the "+
 			"webhook: with no entry, the kube-apiserver sends no pod to the webhook"))
 	case len(template.Webhooks[0].ClientConfig.CABundle) == 0:
-		errs = append(errs, errors.New("the Preflight rules need the CA bundle of the entry template: each check "+
-			"checks the certificate of the incident gRPC API with a copy of it"))
+		errs = append(errs, errors.New("the Preflight rules need the CA bundle of the entry template: the "+
+			"kube-apiserver checks the certificate of the webhook with it"))
 	}
 
 	if err := errors.Join(errs...); err != nil {
@@ -111,15 +87,6 @@ func NewWebhook(ctx context.Context, policies *lifecyclepolicy.Policies,
 
 	if template != nil {
 		w.configuration = configuration(template, rules)
-		w.ca = template.Webhooks[0].ClientConfig.CABundle
-		hash := sha256.Sum256(w.ca)
-		w.caHash = hex.EncodeToString(hash[:])
-	}
-
-	if len(rules) > 0 {
-		if w.client, w.configMaps, err = newClients(ctx, options.Config); err != nil {
-			return nil, fmt.Errorf("failed to create the clients of the ConfigMaps: %w", err)
-		}
 	}
 
 	klog.FromContext(ctx).Info("Read the Preflight rules", "rules", len(rules), "tests", len(w.tests),
@@ -269,7 +236,7 @@ func (w *Webhook) Handle(ctx context.Context, req admission.Request) admission.R
 		pod.Namespace = req.Namespace
 	}
 
-	patch, gangCtx, err := w.InjectInitContainers(klog.NewContext(ctx, logger), &pod)
+	patch, err := w.InjectInitContainers(klog.NewContext(ctx, logger), &pod)
 	if err != nil {
 		logger.Error(err, "Failed to inject init containers")
 
@@ -280,14 +247,6 @@ func (w *Webhook) Handle(ctx context.Context, req admission.Request) admission.R
 		logger.V(4).Info("No mutation needed")
 
 		return admission.Allowed("")
-	}
-
-	if ptr.Deref(req.DryRun, false) {
-		logger.V(4).Info("Skipped the writes of the gang ConfigMap and the CA copy for a dry run")
-	} else if err := w.writeConfigMaps(klog.NewContext(ctx, logger), pod.Namespace, gangCtx); err != nil {
-		logger.Error(err, "Failed to write the ConfigMaps of the checks")
-
-		return admission.Denied(fmt.Sprintf("failed to write the ConfigMaps of the checks: %v", err))
 	}
 
 	patchBytes, err := json.Marshal(patch)

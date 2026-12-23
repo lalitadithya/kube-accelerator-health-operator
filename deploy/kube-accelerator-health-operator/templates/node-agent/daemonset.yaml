@@ -1,4 +1,5 @@
-# The node-agent: one pod on each node, which writes the devices of each pod of the node to the annotation of the pod.
+# The node-agent: one pod on each node. It writes the devices of each pod of the node to the annotation of the pod.
+# It also relays the incidents of the checks of the node from a unix socket to the apiserver.
 {{- with .Values.nodeAgent }}
 apiVersion: apps/v1
 kind: DaemonSet
@@ -14,8 +15,10 @@ spec:
   template:
     metadata:
       annotations:
-        # The node-agent reads the DeviceConfiguration when it starts, so a change of it starts each pod again.
+        # The node-agent reads the DeviceConfiguration and the CA of the apiserver when it starts, so a change of them
+        # starts each pod again.
         checksum/device-kinds: {{ .deviceKinds | toJson | sha256sum }}
+        checksum/apiserver-ca: {{ $.Values.apiserver.tls.caBundle | sha256sum }}
       labels:
         {{- include "kube-accelerator-health-operator.nodeAgent.selectorLabels" $ | nindent 8 }}
     spec:
@@ -44,6 +47,12 @@ spec:
             - --health-probe-bind-address=:{{ .healthPort }}
             - --kube-api-qps={{ .kubeAPIQPS }}
             - --kube-api-burst={{ .kubeAPIBurst | int }}
+            # The incident relay: its socket in the folder of the host, and the incident gRPC API of the apiserver.
+            - --incident-relay-socket={{ include "kube-accelerator-health-operator.incidentRelaySocket" $ }}
+            - --incident-relay-info-only={{ .incidentRelay.infoOnly }}
+            - --incident-service-address=apiserver.{{ $.Release.Namespace }}.svc:{{ $.Values.apiserver.grpcPort }}
+            - --incident-service-ca-file=/var/run/incident-service/ca.crt
+            - --incident-service-token-file=/var/run/incident-service/token
             - --v={{ .logLevel }}
             - --logging-format={{ $.Values.logFormat }}
           env:
@@ -96,6 +105,11 @@ spec:
             - name: device-kinds
               mountPath: /etc/devices
               readOnly: true
+            - name: incident-relay
+              mountPath: {{ trimSuffix "/" .incidentRelay.hostDir | quote }}
+            - name: incident-service
+              mountPath: /var/run/incident-service
+              readOnly: true
       volumes:
         - name: pod-resources
           hostPath:
@@ -104,4 +118,23 @@ spec:
         - name: device-kinds
           configMap:
             name: device-kinds
+        # The folder of the socket of the incident relay. The kubelet creates it with the mode 0755.
+        - name: incident-relay
+          hostPath:
+            path: {{ trimSuffix "/" .incidentRelay.hostDir | quote }}
+            type: DirectoryOrCreate
+        # The token of the pod for the audience of the apiserver, which the kubelet renews, and the CA bundle of the
+        # certificate of the apiserver.
+        - name: incident-service
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: {{ $.Values.apiserver.grpc.tokenAudience }}
+                  expirationSeconds: 3600
+                  path: token
+              - configMap:
+                  name: apiserver-ca
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
 {{- end }}

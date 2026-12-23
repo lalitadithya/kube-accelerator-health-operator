@@ -429,8 +429,9 @@ subjects:
     name: {{ ternary "lifecycle-controller" "controller-manager" $credentials }}
     namespace: {{ .Release.Namespace }}
 ---
-# The rights of the preflight controller: it applies the size and the peers of each gang to its gang ConfigMap. It
-# creates a gang ConfigMap that a user deleted. RBAC cannot limit these rights to the gang ConfigMaps. It reads the
+# The rights of the preflight controller: it creates the gang ConfigMap of each gang, and applies the size and the peers
+# of the gang to it. RBAC cannot limit these rights to the gang ConfigMaps. Thus the controller gets each ConfigMap
+# before a write. It writes only a ConfigMap with its label and the PodGroup of the gang as owner. It reads the
 # PodGroups through the ClusterRole <namespace>-preflight-pod-groups.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -444,6 +445,7 @@ rules:
     resources:
       - configmaps
     verbs:
+      - get
       - create
       - patch
 ---
@@ -462,8 +464,8 @@ subjects:
     name: {{ ternary "preflight-controller" "controller-manager" $credentials }}
     namespace: {{ .Release.Namespace }}
 ---
-# The PodGroups of the gangs, which the preflight webhook of the apiserver and the preflight controller read. A
-# ClusterRole with the label of the aggregation rule adds the PodGroups of a scheduler, such as Volcano or KAI.
+# The PodGroups of the gangs, which the preflight controller reads. A ClusterRole with the label of the aggregation rule
+# adds the PodGroups of a scheduler, such as Volcano or KAI.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -502,9 +504,6 @@ roleRef:
   kind: ClusterRole
   name: {{ .Release.Namespace }}-preflight-pod-groups
 subjects:
-  - kind: ServiceAccount
-    name: apiserver
-    namespace: {{ .Release.Namespace }}
   - kind: ServiceAccount
     name: {{ ternary "preflight-controller" "controller-manager" $credentials }}
     namespace: {{ .Release.Namespace }}

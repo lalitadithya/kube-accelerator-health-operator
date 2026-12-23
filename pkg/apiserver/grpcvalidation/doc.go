@@ -1,9 +1,10 @@
 // Package grpcvalidation holds the validation of the incident gRPC API, as a gRPC interceptor. It runs after the
-// authorization, which gives the node and the agent of a call, and before the rate limits. Thus an invalid call takes
-// no token, and does not get to the handler.
+// authorization, which gives the node, the agent and the subresource of a call, and before the rate limits. Thus an
+// invalid call takes no token, and does not get to the handler.
 //
-// The interceptor checks each incident of a call, also an INFO and a dry run. One bad incident refuses the call, and
-// the refusal names it by its reason. A node group as a scope is Unimplemented. Each other refusal is InvalidArgument:
+// The interceptor checks each incident, also an INFO and a dry run. One bad incident refuses the call, and
+// the refusal names its reason. With self-info, an incident that is not INFO gets PermissionDenied. A node group as a
+// scope is Unimplemented. Each other refusal is InvalidArgument:
 //
 //   - the check of the IncidentReport of the incident, such as its reason, its status and its measurements;
 //   - a CRITICAL or WARNING incident with no step that has an action;

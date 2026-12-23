@@ -28,6 +28,7 @@ func (o CompletedOptions) Validate() []error {
 	}
 
 	errs = append(errs, o.validateNodeName()...)
+	errs = append(errs, o.validateRelay()...)
 	errs = append(errs, validateBindAddress("--metrics-bind-address", o.MetricsBindAddress)...)
 
 	return append(errs, validateBindAddress("--health-probe-bind-address", o.HealthProbeBindAddress)...)
@@ -42,6 +43,32 @@ func (o CompletedOptions) validateNodeName() []error {
 	}
 
 	return nil
+}
+
+// validateRelay checks the flags of the incident relay, which reports only for the node of --node-name.
+func (o CompletedOptions) validateRelay() []error {
+	var errs []error
+
+	for _, flag := range []struct {
+		name  string
+		value string
+	}{
+		{"--node-name", o.NodeName},
+		{"--incident-relay-socket", o.IncidentRelaySocket},
+		{"--incident-service-ca-file", o.IncidentServiceCAFile},
+		{"--incident-service-token-file", o.IncidentServiceTokenFile},
+	} {
+		if flag.value == "" {
+			errs = append(errs, fmt.Errorf("%s is required: the incident relay needs it", flag.name))
+		}
+	}
+
+	if host, port, err := net.SplitHostPort(o.IncidentServiceAddress); err != nil || host == "" || port == "" {
+		errs = append(errs, fmt.Errorf("--incident-service-address must be host:port, the address of the incident "+
+			"gRPC API, got %q", o.IncidentServiceAddress))
+	}
+
+	return errs
 }
 
 // validateBindAddress checks that address is a host:port, or 0, which disables the endpoint.

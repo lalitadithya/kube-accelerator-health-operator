@@ -12,12 +12,16 @@ import (
 	"k8s.io/apiserver/pkg/authentication/serviceaccount"
 
 	incidentvalidation "github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion/validation"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcaudit"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 )
 
-// NewAuthorizationInterceptor returns an interceptor that authorizes the caller, and sets its node and its agent.
+// ownNodeSubresources are the subresources that allow a call for the node of the token, in the order of the reviews.
+var ownNodeSubresources = []Subresource{SubresourceSelfAll, SubresourceAnyAll, SubresourceSelfInfo}
+
+// NewAuthorizationInterceptor returns an interceptor that authorizes a call, and sets its node, agent and subresource.
 // NVSentinel: platform-connectors/pkg/auth/nodebinding.go: nodeBinder.intercept
-func NewAuthorizationInterceptor() grpc.UnaryServerInterceptor {
+func NewAuthorizationInterceptor(reviewer *AccessReviewer) grpc.UnaryServerInterceptor {
 	RegisterMetrics()
 
 	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
@@ -26,28 +30,28 @@ func NewAuthorizationInterceptor() grpc.UnaryServerInterceptor {
 			return nil, status.Error(codes.Unauthenticated, "the request has no authenticated caller")
 		}
 
-		authorized, err := authorize(ctx, caller)
+		authorized, err := authorize(ctx, reviewer, caller)
 		if err != nil {
 			authRefusals.WithLabelValues(status.Code(err).String()).Inc()
+
+			if status.Code(err) == codes.PermissionDenied {
+				grpcaudit.AddAnnotation(ctx, grpcaudit.DecisionAnnotation, grpcaudit.DecisionForbid)
+			}
 
 			return nil, err
 		}
 
-		scope := scopeNodeLocal
-		if caller.Privileged {
-			scope = scopePrivileged
-		}
-
-		authDecisions.WithLabelValues(scope).Inc()
+		authDecisions.WithLabelValues(string(authorized.Subresource)).Inc()
+		grpcaudit.AddAnnotation(ctx, grpcaudit.SubresourceAnnotation, string(authorized.Subresource))
+		grpcaudit.AddAnnotation(ctx, grpcaudit.DecisionAnnotation, grpcaudit.DecisionAllow)
 
 		return handler(ContextWithCaller(ctx, authorized), req)
 	}
 }
 
-// authorize returns the caller with the node and the agent of the call, or the refusal.
-func authorize(ctx context.Context, caller *Caller) (*Caller, error) {
-	node, err := authorizeNode(ctx, caller)
-	if err != nil {
+// authorize returns the caller with the agent, the node and the subresource of the call, or the refusal.
+func authorize(ctx context.Context, reviewer *AccessReviewer, caller *Caller) (*Caller, error) {
+	if err := requireAttestedOrigin(caller); err != nil {
 		return nil, err
 	}
 
@@ -56,8 +60,27 @@ func authorize(ctx context.Context, caller *Caller) (*Caller, error) {
 		return nil, err
 	}
 
+	grpcaudit.AddAnnotation(ctx, grpcaudit.AgentAnnotation, agent)
+
+	node, err := metadataNode(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	authorized := *caller
-	authorized.Node, authorized.Agent = node, agent
+	authorized.Agent = agent
+
+	if node != "" && node != caller.NodeName {
+		grpcaudit.LogNode(ctx, node)
+		authorized.Node, authorized.Subresource, err = otherNode(ctx, reviewer, caller, node)
+	} else {
+		grpcaudit.LogNode(ctx, caller.NodeName)
+		authorized.Node, authorized.Subresource, err = ownNode(ctx, reviewer, caller)
+	}
+
+	if err != nil {
+		return nil, err
+	}
 
 	return &authorized, nil
 }
@@ -78,32 +101,59 @@ func agentOf(username string) (string, error) {
 	return agent, nil
 }
 
-// authorizeNode returns the node of the call, with no read: the node of the token, or the metadata of a privileged one.
-// NVSentinel: platform-connectors/pkg/auth/nodebinding.go: nodeBinder.scopeForIdentity
-// NVSentinel: platform-connectors/pkg/auth/nodebinding.go: nodeBinder.requireNodeNames
+// ownNode returns the node of the token and the first subresource of ownNodeSubresources that allows the caller.
+func ownNode(ctx context.Context, reviewer *AccessReviewer, caller *Caller) (string, Subresource, error) {
+	for _, subresource := range ownNodeSubresources {
+		allowed, err := reviewer.allowed(ctx, &caller.Identity, subresource)
+		if err != nil {
+			return "", "", err
+		}
+
+		if allowed {
+			return caller.NodeName, subresource, nil
+		}
+	}
+
+	return "", "", status.Errorf(codes.PermissionDenied, "the caller %q may not report: it needs the verb %s on "+
+		"%s/%s, %s/%s or %s/%s in the namespace %s", caller.Username, reportVerb, incidentsResource, SubresourceSelfInfo,
+		incidentsResource, SubresourceSelfAll, incidentsResource, SubresourceAnyAll, reviewer.namespace)
+}
+
+// otherNode returns the node of the metadata for a caller with any-all, or the refusal for another node.
 // NVSentinel: platform-connectors/pkg/auth/nodebinding.go: nodeBinder.validateBatch
-func authorizeNode(ctx context.Context, caller *Caller) (string, error) {
-	if err := requireAttestedOrigin(caller); err != nil {
-		return "", err
+func otherNode(ctx context.Context, reviewer *AccessReviewer, caller *Caller, node string) (string, Subresource,
+	error) {
+	allowed, err := reviewer.allowed(ctx, &caller.Identity, SubresourceAnyAll)
+	if err != nil {
+		return "", "", err
 	}
 
-	node, err := metadataNode(ctx)
-
-	switch {
-	case err != nil:
-		return "", err
-	case caller.Privileged && node == "":
-		return "", status.Errorf(codes.InvalidArgument, "the privileged caller %q must send the node of the call in "+
-			"the metadata key %s", caller.Username, incidentv1.NodeMetadataKey)
-	case caller.Privileged:
-		return node, nil
-	case node != "" && node != caller.NodeName:
-		return "", status.Errorf(codes.PermissionDenied, "the caller %q may report only for the node %q of its "+
-			"token, not for %q: only a privileged service account may report for other nodes", caller.Username,
-			caller.NodeName, node)
+	if !allowed {
+		return "", "", status.Errorf(codes.PermissionDenied, "the caller %q may report only for the node %q of its "+
+			"token, not for %q: a call for another node needs the verb %s on %s/%s in the namespace %s",
+			caller.Username, caller.NodeName, node, reportVerb, incidentsResource, SubresourceAnyAll,
+			reviewer.namespace)
 	}
 
-	return caller.NodeName, nil
+	return node, SubresourceAnyAll, nil
+}
+
+// requireAttestedOrigin refuses a caller whose token the kube-apiserver did not bind to a scheduled pod.
+// NVSentinel: platform-connectors/pkg/auth/nodebinding.go: nodeBinder.requireAttestedOrigin
+func requireAttestedOrigin(caller *Caller) error {
+	if caller.PodUID == "" {
+		return status.Errorf(codes.PermissionDenied,
+			"service account %q must present a pod-bound token; this credential has no pod binding "+
+				"(a token minted outside a pod cannot be traced to one)", caller.Username)
+	}
+
+	if caller.NodeName == "" {
+		return status.Errorf(codes.PermissionDenied,
+			"service account %q must present a token bound to a scheduled pod; this credential carries no "+
+				"node claim, so there is no node its events could be pinned to", caller.Username)
+	}
+
+	return nil
 }
 
 // metadataNode returns the node in the metadata key of the node, empty when the call has none, or the refusal.
@@ -125,37 +175,4 @@ func metadataNode(ctx context.Context) (string, error) {
 	}
 
 	return values[0], nil
-}
-
-// requireAttestedOrigin refuses a caller whose token the kube-apiserver did not bind to a scheduled pod.
-// NVSentinel: platform-connectors/pkg/auth/nodebinding.go: nodeBinder.requireAttestedOrigin
-func requireAttestedOrigin(caller *Caller) error {
-	crossNode := caller.Privileged
-
-	if caller.PodUID == "" {
-		if crossNode {
-			return status.Errorf(codes.PermissionDenied,
-				"service account %q may name other nodes only with a pod-bound token; "+
-					"this credential has no pod binding (a token minted outside a pod cannot be traced to one)",
-				caller.Username)
-		}
-
-		return status.Errorf(codes.PermissionDenied,
-			"service account %q must present a pod-bound token; this credential has no pod binding "+
-				"(a token minted outside a pod cannot be traced to one)", caller.Username)
-	}
-
-	if caller.NodeName == "" {
-		if crossNode {
-			return status.Errorf(codes.PermissionDenied,
-				"service account %q may name other nodes only with a token bound to a scheduled pod; "+
-					"this credential carries no node claim", caller.Username)
-		}
-
-		return status.Errorf(codes.PermissionDenied,
-			"service account %q must present a token bound to a scheduled pod; this credential carries no "+
-				"node claim, so there is no node its events could be pinned to", caller.Username)
-	}
-
-	return nil
 }

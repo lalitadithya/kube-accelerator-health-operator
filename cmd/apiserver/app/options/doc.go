@@ -4,10 +4,13 @@
 // IncidentReports from MongoDB, with the semantics of their CRDs. Else it is in the CRD mode, and serves no API group.
 // The connection string can hold credentials, so it comes from a file, such as a key of a Secret.
 //
-// The apiserver is an aggregated API server with no etcd, no admission, no audit, no priority and fairness, and no
-// profiles. The kube-apiserver audits each request, and applies priority and fairness before it sends the request. It
-// runs no admission for an aggregated API, and the storage checks each new report. The authorization allows the path
-// of the preflight webhook, because the kube-apiserver calls a webhook with no credentials.
+// The apiserver is an aggregated API server with no etcd, no admission, no priority and fairness, and no profiles. The
+// kube-apiserver applies priority and fairness, and runs no admission for an aggregated API. The storage checks each
+// new report. The authorization allows the path of the preflight webhook: the kube-apiserver calls it with no
+// credentials.
+//
+// --audit-policy-file and --audit-log-path turn on the audit of the incident gRPC API, and of the API of the MongoDB
+// mode.
 //
 // The feature gate DetectCacheInconsistency stays on: the watch cache compares a digest of its objects with the
 // storage.

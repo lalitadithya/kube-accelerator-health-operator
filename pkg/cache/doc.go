@@ -11,6 +11,5 @@
 // The policies, the NewNode rules, the readiness criteria and the device kinds give the kept fields at the start. The
 // field indexes give the pods of a node, with no DaemonSet pod, and of a gang. Others give the Incidents, the
 // ValidationRequests and the ResourceSlices of a node. Some informers start only when the devices or the expressions
-// need them. The lifecycle test resources and the ConfigMap metadata of the apiserver have caches of their own. Never
-// update a cached object.
+// need them. The lifecycle test resources have caches of their own. Never update a cached object.
 package cache

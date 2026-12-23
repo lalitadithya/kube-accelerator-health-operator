@@ -14,8 +14,9 @@ var (
 		Namespace: "accelerator_health",
 		Subsystem: "grpc",
 		Name:      "validation_refusals_total",
-		Help: "The requests of the gRPC API that the validation refused, by gRPC code: InvalidArgument, or " +
-			"Unimplemented for a node group.",
+		Help: "The requests of the gRPC API that the validation refused, by gRPC code: InvalidArgument, " +
+			"Unimplemented for a node group, or PermissionDenied for an incident that is not INFO from a caller " +
+			"with only self-info.",
 		StabilityLevel: metrics.ALPHA,
 	}, []string{"code"})
 
@@ -28,7 +29,7 @@ func RegisterMetrics() {
 	registerMetrics.Do(func() {
 		legacyregistry.MustRegister(refusals)
 
-		for _, code := range []codes.Code{codes.InvalidArgument, codes.Unimplemented} {
+		for _, code := range []codes.Code{codes.InvalidArgument, codes.Unimplemented, codes.PermissionDenied} {
 			refusals.WithLabelValues(code.String())
 		}
 	})

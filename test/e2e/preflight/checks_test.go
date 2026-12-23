@@ -16,7 +16,7 @@ var _ = Describe("The preflight checks of a pod", Ordered, func() {
 
 	BeforeAll(func(ctx SpecContext) {
 		node = f.SelectNode(ctx, framework.Real)
-		namespace = f.CreateNamespace(ctx, preflightPrefix)
+		namespace = createPrivilegedNamespace(ctx, preflightPrefix)
 		other = f.CreateNamespace(ctx, otherPrefix)
 
 		f.UsePolicies(ctx, preflightPolicy(inheritCheck, plainCheck),

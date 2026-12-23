@@ -1,0 +1,277 @@
+package app_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	corev1 "k8s.io/api/core/v1"
+	utilrand "k8s.io/apimachinery/pkg/util/rand"
+	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
+	authuser "k8s.io/apiserver/pkg/authentication/user"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
+
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcaudit"
+	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
+)
+
+// chartValues is the values file of the chart, with the audit policy of the apiserver.
+var chartValues = filepath.Join("..", "..", "..", "deploy", "kube-accelerator-health-operator", "values.yaml")
+
+// chartAuditPolicy writes the rules and then the audit policy of the values of the chart to a file, and returns it.
+func chartAuditPolicy(rules ...auditv1.PolicyRule) string {
+	GinkgoHelper()
+
+	data, err := os.ReadFile(chartValues)
+	Expect(err).NotTo(HaveOccurred())
+
+	var values struct {
+		APIServer struct {
+			Audit struct {
+				Policy auditv1.Policy `json:"policy"`
+			} `json:"audit"`
+		} `json:"apiserver"`
+	}
+	Expect(yaml.Unmarshal(data, &values)).To(Succeed())
+
+	policy := values.APIServer.Audit.Policy
+	policy.APIVersion, policy.Kind = auditv1.SchemeGroupVersion.String(), "Policy"
+	policy.Rules = append(rules, policy.Rules...)
+
+	data, err = yaml.Marshal(policy)
+	Expect(err).NotTo(HaveOccurred())
+
+	file := filepath.Join(GinkgoT().TempDir(), "audit-policy.yaml")
+	Expect(os.WriteFile(file, data, 0o600)).To(Succeed())
+
+	return file
+}
+
+// auditFlags returns the flags of the audit policy of policyFile and of a new audit log file, and the log file.
+func auditFlags(policyFile string) ([]string, string) {
+	log := filepath.Join(GinkgoT().TempDir(), "audit.log")
+
+	return []string{"--audit-policy-file=" + policyFile, "--audit-log-path=" + log}, log
+}
+
+// auditEvents returns the audit events of the log file: one JSON line for each event.
+func auditEvents(log string) ([]auditv1.Event, error) {
+	data, err := os.ReadFile(log)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the audit log: %w", err)
+	}
+
+	var events []auditv1.Event
+
+	for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+		event := auditv1.Event{}
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			return nil, fmt.Errorf("failed to decode the audit event %q: %w", line, err)
+		}
+
+		events = append(events, event)
+	}
+
+	return events, nil
+}
+
+// eventsOf waits until the audit log file has events that match, and returns them.
+func eventsOf(ctx context.Context, log string, match func(auditv1.Event) bool) []auditv1.Event {
+	GinkgoHelper()
+
+	var matched []auditv1.Event
+
+	Eventually(ctx, func(g Gomega) {
+		events, err := auditEvents(log)
+		g.Expect(err).NotTo(HaveOccurred())
+
+		matched = slices.DeleteFunc(events, func(event auditv1.Event) bool { return !match(event) })
+		g.Expect(matched).NotTo(BeEmpty())
+	}).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).Should(Succeed())
+
+	return matched
+}
+
+// auditedReport sends the incident in one call with its own user agent, and returns the one audit event of the call.
+func auditedReport(ctx context.Context, full *fullServer, log string, token bearer, metadataNode string,
+	incident *incidentv1.Incident, code codes.Code) auditv1.Event {
+	GinkgoHelper()
+
+	userAgent := "audit-" + utilrand.String(8)
+
+	caller := *full
+	caller.incidents = incidentsClientOf(full.server.GRPCAddress, full.server.CA, grpc.WithUserAgent(userAgent))
+	Expect(caller.reportAs(ctx, token, metadataNode, incident)).To(haveCode(code))
+
+	events := eventsOf(ctx, log, func(event auditv1.Event) bool {
+		return strings.HasPrefix(event.UserAgent, userAgent)
+	})
+	Expect(events).To(HaveLen(1), "one event for each call")
+
+	return events[0]
+}
+
+// usernameOf returns the username of the service account of the agent namespace/name.
+func usernameOf(agent string) string {
+	return "system:serviceaccount:" + strings.Replace(agent, "/", ":", 1)
+}
+
+// incidentRef returns the reference of an audit event to the Incident of the node, in the API group of the CRDs.
+func incidentRef(node string) *auditv1.ObjectReference {
+	return &auditv1.ObjectReference{Resource: "incidents", Name: node, APIGroup: v1alpha1.GroupVersion.Group,
+		APIVersion: v1alpha1.GroupVersion.Version}
+}
+
+// The audit of the calls of the incident gRPC API in the CRD mode, with the policy of the chart.
+var _ = Describe("The audit of the incident gRPC API", Ordered, ContinueOnFailure, func() {
+	var (
+		full     *fullServer
+		log      string
+		bodyNode *corev1.Node
+	)
+
+	BeforeAll(func(ctx SpecContext) {
+		bodyNode = newNode(ctx)
+
+		var flags []string
+
+		flags, log = auditFlags(chartAuditPolicy(auditv1.PolicyRule{Level: auditv1.LevelRequest,
+			Verbs: []string{"report"}, Resources: []auditv1.GroupResources{{Group: v1alpha1.GroupVersion.Group,
+				Resources: []string{"incidents"}, ResourceNames: []string{bodyNode.Name}}}}))
+		full = startFullServer(ctx, apiservertesting.Options{}, flags...)
+	})
+
+	It("writes the event of an allowed call at the level Metadata, with no body: the user and the groups, the node, "+
+		"the code 200, the agent, the subresource that allows the call, and the decision allow", func(ctx SpecContext) {
+		node := newNode(ctx)
+		token, agent := callerToken(ctx, apiservertesting.ReporterAllRole, node)
+
+		event := auditedReport(ctx, full, log, token, "", nodeFailure(node.Name), codes.OK)
+		Expect(event).To(And(
+			HaveField("Level", auditv1.LevelMetadata),
+			HaveField("Stage", auditv1.StageResponseComplete),
+			HaveField("Verb", "report"),
+			HaveField("RequestURI", incidentv1.IncidentServiceV1_Report_FullMethodName),
+			HaveField("AuditID", Not(BeEmpty())),
+			HaveField("User.Username", usernameOf(agent)),
+			HaveField("User.Groups", ContainElements("system:serviceaccounts", "system:serviceaccounts:default",
+				authuser.AllAuthenticated)),
+			HaveField("SourceIPs", Equal([]string{"127.0.0.1"})),
+			HaveField("ObjectRef", Equal(incidentRef(node.Name))),
+			HaveField("ResponseStatus.Code", BeEquivalentTo(200)),
+			HaveField("Annotations", Equal(map[string]string{grpcaudit.AgentAnnotation: agent,
+				grpcaudit.SubresourceAnnotation: "self-all", grpcaudit.DecisionAnnotation: grpcaudit.DecisionAllow})),
+			HaveField("RequestObject", BeNil()),
+			HaveField("ResponseObject", BeNil()),
+		))
+		Expect(event.StageTimestamp.Time).NotTo(BeTemporally("<", event.RequestReceivedTimestamp.Time))
+	})
+
+	It("writes the event of a call that the authorization refuses: the user, the node of the call, the code 403 "+
+		"with the reason PermissionDenied and the message, the agent, and the decision forbid", func(ctx SpecContext) {
+		own, other := newNode(ctx), newNode(ctx)
+		token, agent := callerToken(ctx, apiservertesting.ReporterAllRole, own)
+
+		event := auditedReport(ctx, full, log, token, other.Name, nodeFailure(other.Name), codes.PermissionDenied)
+		Expect(event).To(And(
+			HaveField("Level", auditv1.LevelMetadata),
+			HaveField("User.Username", usernameOf(agent)),
+			HaveField("ObjectRef", Equal(incidentRef(other.Name))),
+			HaveField("ResponseStatus.Code", BeEquivalentTo(403)),
+			HaveField("ResponseStatus.Status", "Failure"),
+			HaveField("ResponseStatus.Reason", BeEquivalentTo("PermissionDenied")),
+			HaveField("ResponseStatus.Message", ContainSubstring("may report only for the node %q of its token",
+				own.Name)),
+			HaveField("Annotations", Equal(map[string]string{grpcaudit.AgentAnnotation: agent,
+				grpcaudit.DecisionAnnotation: grpcaudit.DecisionForbid})),
+		))
+	})
+
+	It("writes the event of a call with no token: no user, no node, the code 401 with the reason Unauthenticated, "+
+		"and no annotation", func(ctx SpecContext) {
+		node := newNode(ctx)
+
+		event := auditedReport(ctx, full, log, "", "", nodeFailure(node.Name), codes.Unauthenticated)
+		Expect(event).To(And(
+			HaveField("Level", auditv1.LevelMetadata),
+			HaveField("Verb", "report"),
+			HaveField("User.Username", BeEmpty()),
+			HaveField("User.Groups", BeEmpty()),
+			HaveField("ObjectRef", Equal(incidentRef(""))),
+			HaveField("ResponseStatus.Code", BeEquivalentTo(401)),
+			HaveField("ResponseStatus.Reason", BeEquivalentTo("Unauthenticated")),
+			HaveField("Annotations", BeEmpty()),
+		))
+	})
+
+	It("writes the request of a call as JSON at the level Request of a policy rule for the name of its node",
+		func(ctx SpecContext) {
+			token, _ := callerToken(ctx, apiservertesting.ReporterAllRole, bodyNode)
+
+			event := auditedReport(ctx, full, log, token, "", nodeFailure(bodyNode.Name), codes.OK)
+			Expect(event.Level).To(Equal(auditv1.LevelRequest))
+			Expect(event.RequestObject).NotTo(BeNil())
+			Expect(string(event.RequestObject.Raw)).To(ContainSubstring(`"reason":"DeviceFellOffBus"`))
+			Expect(event.ResponseObject).To(BeNil())
+		})
+})
+
+// The audit of the API of the Incidents in the MongoDB mode, with the policy of the chart.
+var _ = Describe("The audit of the API of the MongoDB mode", func() {
+	It("writes the event of each request of the API at the level of the chart policy: a write with its body, as the "+
+		"user that impersonates the apiserver, and a read with its metadata", func(ctx SpecContext) {
+		flags, log := auditFlags(chartAuditPolicy())
+		server, err := apiservertesting.StartTestServer(ctx, serverKubeconfig, certDir, apiservertesting.Options{
+			MongoDB: replicaSet}, flags...)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(server.Stop)
+
+		const user = "apiserver-audit-admin"
+
+		config, err := server.AdminConfig(ctx, env, user)
+		Expect(err).NotTo(HaveOccurred())
+
+		name := "audit-" + utilrand.String(6)
+		createIncident(ctx, apiServerClient(config), name)
+		Expect(incidentsClient(config).Get(ctx, client.ObjectKey{Name: name}, &v1alpha1.Incident{})).To(Succeed())
+
+		ref := &auditv1.ObjectReference{Resource: "incidents", Name: name, APIGroup: v1alpha1.APIGroupName,
+			APIVersion: v1alpha1.APIGroupVersion.Version}
+
+		events := eventsOf(ctx, log, func(event auditv1.Event) bool {
+			return event.ObjectRef != nil && event.ObjectRef.Name == name && event.Verb == "get"
+		})
+		Expect(events).To(ConsistOf(And(
+			HaveField("Level", auditv1.LevelMetadata),
+			HaveField("Stage", auditv1.StageResponseComplete),
+			HaveField("User.Username", user),
+			HaveField("ObjectRef", Equal(ref)),
+			HaveField("ResponseStatus.Code", BeEquivalentTo(200)),
+			HaveField("RequestObject", BeNil()),
+		)))
+
+		events = eventsOf(ctx, log, func(event auditv1.Event) bool {
+			return event.ObjectRef != nil && event.ObjectRef.Name == name && event.Verb == "create"
+		})
+		Expect(events).To(ConsistOf(And(
+			HaveField("Level", auditv1.LevelRequest),
+			HaveField("Stage", auditv1.StageResponseComplete),
+			HaveField("User.Username", user),
+			HaveField("ImpersonatedUser.Username", authuser.APIServerUser),
+			HaveField("ObjectRef", Equal(ref)),
+			HaveField("ResponseStatus.Code", BeEquivalentTo(201)),
+			HaveField("RequestObject.Raw", ContainSubstring(`"name":"`+name+`"`)),
+		)))
+	})
+})

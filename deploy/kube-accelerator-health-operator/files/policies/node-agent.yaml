@@ -1,0 +1,40 @@
+# The spec of the ValidatingAdmissionPolicy <namespace>-node-agent, with no match condition. The template
+# templates/node-agent/validatingadmissionpolicy.yaml adds the condition that selects the user of the node-agent. The
+# specs of pkg/nodeagent/mapper read this file.
+failurePolicy: Fail
+matchConstraints:
+  resourceRules:
+    - apiGroups: [""]
+      apiVersions: ["v1"]
+      operations: ["UPDATE"]
+      resources: ["pods"]
+variables:
+  # The key of the device annotation, which the node-agent writes.
+  - name: device
+    expression: "'accelerator-health.node.x-k8s.io/devices'"
+  # The annotations of the pod before and after the change. A pod with no annotation has an empty map.
+  - name: oldAnnotations
+    expression: oldObject.metadata.?annotations.orValue({})
+  - name: newAnnotations
+    expression: object.metadata.?annotations.orValue({})
+validations:
+  # The pod is on the node of the pod-bound token of the node-agent.
+  - expression: >-
+      request.userInfo.extra[?'authentication.kubernetes.io/node-name'].orValue([]) ==
+      [oldObject.spec.?nodeName.orValue('')]
+    reason: Forbidden
+    message: the node-agent changes only the pods of the node of its token
+  # The change keeps each field that a client can write, except the device annotation. On an update of a pod, the API
+  # server keeps the status, the name, the UID, the times and the generation. It writes the resource version and the
+  # managed fields.
+  - expression: >-
+      object.spec == oldObject.spec &&
+      object.metadata.?labels.orValue({}) == oldObject.metadata.?labels.orValue({}) &&
+      object.metadata.?finalizers.orValue([]) == oldObject.metadata.?finalizers.orValue([]) &&
+      object.metadata.?ownerReferences.orValue([]) == oldObject.metadata.?ownerReferences.orValue([]) &&
+      object.metadata.?generateName.orValue('') == oldObject.metadata.?generateName.orValue('') &&
+      variables.newAnnotations.all(k, k == variables.device ||
+        (k in variables.oldAnnotations && variables.oldAnnotations[k] == variables.newAnnotations[k])) &&
+      variables.oldAnnotations.all(k, k == variables.device || k in variables.newAnnotations)
+    reason: Forbidden
+    message: the node-agent changes only the annotation accelerator-health.node.x-k8s.io/devices of a pod

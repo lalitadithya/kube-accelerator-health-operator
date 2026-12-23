@@ -15,14 +15,6 @@ const (
 	metricsSubsystem = "grpc"
 )
 
-// The scopes of an authorized request, in the metric authDecisions.
-const (
-	// scopeNodeLocal is a caller that may report only for the node of its token.
-	scopeNodeLocal = "node_local"
-	// scopePrivileged is a caller that may report for each node.
-	scopePrivileged = "privileged"
-)
-
 // The results of a read of the cache of the verdicts, in the metric tokenCacheRequests.
 const (
 	// cacheHit is a read that finds a verdict.
@@ -32,16 +24,16 @@ const (
 )
 
 var (
-	// authDecisions counts the authorized requests by the scope of the caller.
+	// authDecisions counts the authorized requests by the subresource of incidents that allows them.
 	// NVSentinel: platform-connectors/pkg/auth/nodebinding.go: authDecisions
 	authDecisions = metrics.NewCounterVec(&metrics.CounterOpts{
 		Namespace: metricsNamespace,
 		Subsystem: metricsSubsystem,
 		Name:      "auth_decisions_total",
-		Help: "The requests that the gRPC API authorized, by the scope of the caller: node_local or " +
-			"privileged.",
+		Help: "The requests that the gRPC API authorized, by the subresource of incidents that allows them: " +
+			"self-info, self-all or any-all.",
 		StabilityLevel: metrics.ALPHA,
-	}, []string{"scope"})
+	}, []string{"subresource"})
 
 	// authRefusals counts the requests that the authentication or the authorization refused, by gRPC code.
 	// NVSentinel: platform-connectors/pkg/auth/nodebinding.go: authViolations
@@ -66,13 +58,13 @@ var (
 	registerMetrics sync.Once
 )
 
-// RegisterMetrics registers the metrics, and sets each scope, cache result and refusal code of a caller to 0, once.
+// RegisterMetrics registers the metrics, and sets each subresource, cache result and refusal code to 0, once.
 func RegisterMetrics() {
 	registerMetrics.Do(func() {
 		legacyregistry.MustRegister(authDecisions, authRefusals, tokenCacheRequests)
 
-		for _, scope := range []string{scopeNodeLocal, scopePrivileged} {
-			authDecisions.WithLabelValues(scope)
+		for _, subresource := range []Subresource{SubresourceSelfInfo, SubresourceSelfAll, SubresourceAnyAll} {
+			authDecisions.WithLabelValues(string(subresource))
 		}
 
 		for _, code := range []codes.Code{codes.Unauthenticated, codes.PermissionDenied, codes.InvalidArgument} {

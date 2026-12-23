@@ -1,0 +1,13 @@
+# The audit policy of the apiserver. A change of the policy restarts the apiserver pods.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: apiserver-audit-policy
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.apiserver.labels" . | nindent 4 }}
+data:
+  policy.yaml: |
+    apiVersion: audit.k8s.io/v1
+    kind: Policy
+    {{- toYaml .Values.apiserver.audit.policy | nindent 4 }}

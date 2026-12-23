@@ -12,6 +12,9 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	auditinternal "k8s.io/apiserver/pkg/apis/audit"
+	"k8s.io/apiserver/pkg/audit"
+	"k8s.io/apiserver/pkg/authorization/authorizer"
 	"k8s.io/apiserver/pkg/registry/generic"
 	genericapiserver "k8s.io/apiserver/pkg/server"
 	"k8s.io/client-go/kubernetes"
@@ -58,8 +61,8 @@ type Config struct {
 	// Client reads the Nodes from the kube-apiserver with no cache, and writes the custom resources in the CRD mode.
 	Client client.Client
 
-	// TokenReviews creates the TokenReviews of the callers of the incident gRPC API.
-	TokenReviews kubernetes.Interface
+	// Reviews creates the TokenReviews and the SubjectAccessReviews of the callers of the incident gRPC API.
+	Reviews kubernetes.Interface
 
 	// Policies are the PipelinePolicies at the start, for the skips of the incident service.
 	Policies *pipelinepolicy.Policies
@@ -85,8 +88,8 @@ type completedConfig struct {
 	// Client reads the Nodes from the kube-apiserver with no cache, and writes the custom resources in the CRD mode.
 	Client client.Client
 
-	// TokenReviews creates the TokenReviews of the callers of the incident gRPC API.
-	TokenReviews kubernetes.Interface
+	// Reviews creates the TokenReviews and the SubjectAccessReviews of the callers of the incident gRPC API.
+	Reviews kubernetes.Interface
 
 	// Policies are the PipelinePolicies at the start, for the skips of the incident service.
 	Policies *pipelinepolicy.Policies
@@ -107,14 +110,14 @@ type CompletedConfig struct {
 // Complete fills in the fields that have no value.
 func (c *Config) Complete() CompletedConfig {
 	return CompletedConfig{&completedConfig{
-		Options:      c.Options,
-		APIServer:    c.APIServer.Complete(),
-		GRPC:         c.GRPC.Complete(),
-		Client:       c.Client,
-		TokenReviews: c.TokenReviews,
-		Policies:     c.Policies,
-		Preflight:    c.Preflight,
-		Tracer:       c.Tracer,
+		Options:   c.Options,
+		APIServer: c.APIServer.Complete(),
+		GRPC:      c.GRPC.Complete(),
+		Client:    c.Client,
+		Reviews:   c.Reviews,
+		Policies:  c.Policies,
+		Preflight: c.Preflight,
+		Tracer:    c.Tracer,
 	}}
 }
 
@@ -138,8 +141,7 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (_ *Config, e
 
 	c := &Config{Options: opts, APIServer: apiServer, GRPC: &grpcserver.Config{}}
 
-	base, err := c.newClient()
-	if err != nil {
+	if err = c.newClient(); err != nil {
 		return nil, fmt.Errorf("failed to create the clients: %w", err)
 	}
 
@@ -149,8 +151,7 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (_ *Config, e
 		return nil, fmt.Errorf("failed to load the PipelinePolicies: %w", err)
 	}
 
-	if c.Preflight, err = newPreflightWebhook(ctx, opts, c.Client, preflight.Options{
-		Address: opts.IncidentServiceAddress, Audience: opts.TokenAudience, Config: base}); err != nil {
+	if c.Preflight, err = newPreflightWebhook(ctx, opts, c.Client); err != nil {
 		return nil, fmt.Errorf("failed to create the preflight webhook: %w", err)
 	}
 
@@ -175,8 +176,8 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (_ *Config, e
 }
 
 // newPreflightWebhook reads the LifecyclePolicies, the ValidationTests and the entry template, and returns the webhook.
-func newPreflightWebhook(ctx context.Context, opts options.CompletedOptions, reader client.Reader,
-	webhookOptions preflight.Options) (*preflight.Webhook, error) {
+func newPreflightWebhook(ctx context.Context, opts options.CompletedOptions, reader client.Reader) (*preflight.Webhook,
+	error) {
 	policies, err := lifecyclepolicy.Load(ctx, reader)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load the LifecyclePolicies: %w", err)
@@ -195,7 +196,7 @@ func newPreflightWebhook(ctx context.Context, opts options.CompletedOptions, rea
 		}
 	}
 
-	webhook, err := preflight.NewWebhook(ctx, policies, tests, template, webhookOptions)
+	webhook, err := preflight.NewWebhook(ctx, policies, tests, template, opts.IncidentRelaySocket)
 	if err != nil {
 		return nil, fmt.Errorf("failed to check the Preflight rules: %w", err)
 	}
@@ -203,21 +204,21 @@ func newPreflightWebhook(ctx context.Context, opts options.CompletedOptions, rea
 	return webhook, nil
 }
 
-// tokenReviewTimeout is the longest time of one TokenReview call, because client-go sets no timeout.
+// tokenReviewTimeout is the longest time of one TokenReview or SubjectAccessReview call: client-go sets no timeout.
 // NVSentinel: platform-connectors/pkg/auth/validator.go: tokenReviewTimeout
 const tokenReviewTimeout = 10 * time.Second
 
-// newClient creates the clients of the kube-apiserver, and returns the configuration that they copy.
-func (c *Config) newClient() (*rest.Config, error) {
+// newClient creates the clients of the kube-apiserver.
+func (c *Config) newClient() error {
 	base, err := restConfig(c.Options.Kubeconfig)
 	if err != nil {
-		return nil, fmt.Errorf("failed to load the client configuration: %w", err)
+		return fmt.Errorf("failed to load the client configuration: %w", err)
 	}
 
 	base.Wrap(componenttracing.WrapperFor(c.APIServer.GenericConfig.TracerProvider))
 
-	if c.TokenReviews, err = newTokenReviewClient(base, c.Options); err != nil {
-		return nil, fmt.Errorf("failed to create the client of the TokenReviews: %w", err)
+	if c.Reviews, err = newReviewClient(base, c.Options); err != nil {
+		return fmt.Errorf("failed to create the client of the reviews: %w", err)
 	}
 
 	limited := rest.CopyConfig(base)
@@ -227,18 +228,18 @@ func (c *Config) newClient() (*rest.Config, error) {
 
 	c.Client, err = client.New(limited, client.Options{Scheme: kubeclient.NewScheme(false)})
 	if err != nil {
-		return nil, fmt.Errorf("failed to create the client of the kube-apiserver: %w", err)
+		return fmt.Errorf("failed to create the client of the kube-apiserver: %w", err)
 	}
 
-	return base, nil
+	return nil
 }
 
-// newTokenReviewClient returns the client of the TokenReviews of the callers, with its own rate limit and a timeout.
+// newReviewClient returns the client of the reviews of the callers, with its own rate limit and a timeout.
 // NVSentinel: platform-connectors/pkg/auth/validator.go: NewTokenReviewValidator
-func newTokenReviewClient(base *rest.Config, opts options.CompletedOptions) (kubernetes.Interface, error) {
+func newReviewClient(base *rest.Config, opts options.CompletedOptions) (kubernetes.Interface, error) {
 	reviews := rest.CopyConfig(base)
-	reviews.QPS = opts.TokenReviewQPS
-	reviews.Burst = opts.TokenReviewBurst
+	reviews.QPS = opts.AuthReviewQPS
+	reviews.Burst = opts.AuthReviewBurst
 	reviews.Timeout = tokenReviewTimeout
 
 	clientset, err := kubernetes.NewForConfig(reviews)
@@ -291,6 +292,10 @@ func NewAPIServerConfig(ctx context.Context, opts options.CompletedOptions,
 		extra.IncidentController = namespace + "/" + name
 	}
 
+	if extra.AuditPolicy, err = applyAudit(opts, &config.Config); err != nil {
+		return nil, fmt.Errorf("failed to apply the audit options: %w", err)
+	}
+
 	if opts.MongoDB() {
 		if extra.Storage, extra.Disconnect, err = mongoDBStorage(ctx, opts, config.TracerProvider); err != nil {
 			return nil, fmt.Errorf("failed to create the storages on MongoDB: %w", err)
@@ -298,6 +303,28 @@ func NewAPIServerConfig(ctx context.Context, opts options.CompletedOptions,
 	}
 
 	return &server.Config{GenericConfig: config, ExtraConfig: extra}, nil
+}
+
+// applyAudit applies the audit options, with no API audit in the CRD mode, and returns the policy of the gRPC calls.
+func applyAudit(opts options.CompletedOptions, config *genericapiserver.Config) (audit.PolicyRuleEvaluator, error) {
+	if err := opts.Audit.ApplyTo(config); err != nil {
+		return nil, fmt.Errorf("failed to build the audit policy and the audit log: %w", err)
+	}
+
+	policy := config.AuditPolicyRuleEvaluator
+	if !opts.MongoDB() && policy != nil {
+		config.AuditPolicyRuleEvaluator = noRESTAudit{}
+	}
+
+	return policy, nil
+}
+
+// noRESTAudit is the audit policy of the API in the CRD mode, which writes no event: the kube-apiserver audits the API.
+type noRESTAudit struct{}
+
+// EvaluatePolicyRule returns the level None for each request.
+func (noRESTAudit) EvaluatePolicyRule(authorizer.Attributes) audit.RequestAuditConfig {
+	return audit.RequestAuditConfig{Level: auditinternal.LevelNone}
 }
 
 // mongoDBStorage returns the storages of the resources on one client of MongoDB, and a function that disconnects it.

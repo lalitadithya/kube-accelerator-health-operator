@@ -94,6 +94,13 @@ The name of the MutatingWebhookConfiguration of the preflight webhook, whose ent
 {{- end }}
 
 {{/*
+The unix socket of the incident relay of the node-agent on each node, which each preflight check gets.
+*/}}
+{{- define "kube-accelerator-health-operator.incidentRelaySocket" -}}
+{{ trimSuffix "/" .Values.nodeAgent.incidentRelay.hostDir }}/incident-service.sock
+{{- end }}
+
+{{/*
 "true" in the MongoDB mode, where the apiserver serves the Incidents and the IncidentReports. Else "".
 */}}
 {{- define "kube-accelerator-health-operator.mongoDB" -}}

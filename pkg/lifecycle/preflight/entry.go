@@ -25,7 +25,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ruleset"
 )
 
-// FieldManager is the field manager of the writes of the entry and the CA copies, the same for each apiserver replica.
+// FieldManager is the field manager of the writes of the entry, the same for each apiserver replica.
 const FieldManager = "preflight-webhook"
 
 // The match conditions that the apiserver adds to the entry of its template.

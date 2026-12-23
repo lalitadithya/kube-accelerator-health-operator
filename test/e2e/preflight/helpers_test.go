@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -15,6 +17,7 @@ import (
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -51,6 +54,8 @@ const (
 	webhookConfiguration = framework.Namespace + "-preflight"
 	// gpuClaim is the claim of a GPU of a dry run, with the ResourceClaimTemplate of [framework.Framework.CreateGPUPods].
 	gpuClaim = "gpu"
+	// podSecurityLabel is the label of the Pod Security level of a namespace, which the kube-apiserver enforces.
+	podSecurityLabel = "pod-security.kubernetes.io/enforce"
 )
 
 // checkScript writes the node of the check, the variable fabricVariable and the mount fabricPath to its message.
@@ -158,11 +163,25 @@ func restoreWebhook(ctx context.Context) {
 	}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
 }
 
+// createPrivilegedNamespace creates a namespace of the prefix with the Pod Security level privileged of preflight.
+func createPrivilegedNamespace(ctx context.Context, prefix string) string {
+	GinkgoHelper()
+
+	name := f.CreateNamespace(ctx, prefix)
+
+	patch := client.RawPatch(types.MergePatchType,
+		[]byte(fmt.Sprintf(`{"metadata":{"labels":{%q:"privileged"}}}`, podSecurityLabel)))
+	Expect(f.Client.Patch(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}, patch,
+		client.FieldOwner(framework.FieldOwner))).To(Succeed())
+
+	return name
+}
+
 // The names of the specs of the reports.
 const (
 	// reportCheck is the stand-in check that reports the incident in the annotation faultAnnotation of its node.
 	reportCheck = "e2e-check-report"
-	// checkAccount is the service account of the workload of the reports, and the agent of the reports of its check.
+	// checkAccount is the service account of the workload of the reports, which lets its check read its node.
 	checkAccount = "e2e-check"
 	// faultAnnotation is the node annotation with the incident that reportCheck reports, as JSON.
 	faultAnnotation = framework.TestLabelPrefix + "preflight-incident"
@@ -174,6 +193,14 @@ const (
 	nodeReader = "health-check-client"
 	// workload is the Deployment of the reports: one pod with a GPU, which prefers the faulty node.
 	workload = "e2e-workload"
+	// nodeAgent is the DaemonSet and the ServiceAccount of the node-agent, whose incident relay gets the reports.
+	nodeAgent = "node-agent"
+	// relayAgent is the agent of the reports that the node-agent relays.
+	relayAgent = framework.Namespace + "/" + nodeAgent
+	// infoOnlyFlag is the flag of the node-agent that relays each incident with the status INFO.
+	infoOnlyFlag = "--incident-relay-info-only"
+	// trustedRole is the Role of the chart that lets the node-agent relay the incidents of its node with each status.
+	trustedRole = "reporter-incidents-all"
 )
 
 // faultIncident is the incident of faultAnnotation: a critical fault of the node, with a reboot.
@@ -201,9 +228,7 @@ func reportTest(image string) *v1alpha1.ValidationTest {
 		"spec": map[string]any{"containers": []any{map[string]any{
 			"name": reportCheck, "image": image, "command": []any{"/health-check-client"},
 			"args": []any{"--once", "--annotation=" + faultAnnotation,
-				"--address=$(" + v1alpha1.PreflightAddressVariable + ")",
-				"--token-file=" + v1alpha1.PreflightVolumePath + "/token",
-				"--ca-file=" + v1alpha1.PreflightVolumePath + "/ca.crt"},
+				"--address=$(" + v1alpha1.PreflightAddressVariable + ")"},
 		}}},
 	})
 	Expect(err).NotTo(HaveOccurred())
@@ -227,7 +252,7 @@ func faultPolicy(namespace string) *v1alpha1.PipelinePolicy {
 	}
 }
 
-// createCheckAccount creates checkAccount in the namespace, with the ClusterRole nodeReader until the spec ends.
+// createCheckAccount creates checkAccount in the namespace, with nodeReader until the spec ends.
 func createCheckAccount(ctx context.Context, namespace string) {
 	GinkgoHelper()
 
@@ -243,6 +268,73 @@ func createCheckAccount(ctx context.Context, namespace string) {
 	DeferCleanup(func(ctx context.Context) {
 		Expect(client.IgnoreNotFound(f.Client.Delete(ctx, binding))).To(Succeed())
 	})
+}
+
+// trustChecks binds the node-agent to trustedRole and sets infoOnlyFlag to false, until the spec ends.
+func trustChecks(ctx context.Context) {
+	GinkgoHelper()
+
+	binding := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "e2e-" + nodeAgent + "-" + trustedRole, Namespace: framework.Namespace},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: trustedRole},
+		Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: nodeAgent, Namespace: framework.Namespace}},
+	}
+	Expect(f.DeleteAndWait(ctx, binding.DeepCopy())).To(Succeed())
+	Expect(f.Client.Create(ctx, binding, client.FieldOwner(framework.FieldOwner))).To(Succeed())
+	DeferCleanup(func(ctx context.Context) {
+		Expect(client.IgnoreNotFound(f.Client.Delete(ctx, binding))).To(Succeed())
+	})
+
+	setInfoOnly(ctx, false)
+	DeferCleanup(func(ctx context.Context) { setInfoOnly(ctx, true) })
+}
+
+// setInfoOnly sets infoOnlyFlag of the node-agent, and waits until each node-agent pod runs with it.
+func setInfoOnly(ctx context.Context, infoOnly bool) {
+	GinkgoHelper()
+
+	daemonSets := f.Clientset.AppsV1().DaemonSets(framework.Namespace)
+
+	daemonSet, err := daemonSets.Get(ctx, nodeAgent, metav1.GetOptions{})
+	Expect(err).NotTo(HaveOccurred())
+
+	args := daemonSet.Spec.Template.Spec.Containers[0].Args
+	flag := slices.IndexFunc(args, func(arg string) bool { return strings.HasPrefix(arg, infoOnlyFlag+"=") })
+	Expect(flag).NotTo(BeNumerically("<", 0), "the DaemonSet %s has no flag %s", nodeAgent, infoOnlyFlag)
+
+	path := fmt.Sprintf("/spec/template/spec/containers/0/args/%d", flag)
+	patch, err := json.Marshal([]map[string]any{{"op": "test", "path": path, "value": args[flag]},
+		{"op": "replace", "path": path, "value": fmt.Sprintf("%s=%t", infoOnlyFlag, infoOnly)}})
+	Expect(err).NotTo(HaveOccurred())
+
+	_, err = daemonSets.Patch(ctx, nodeAgent, types.JSONPatchType, patch,
+		metav1.PatchOptions{FieldManager: framework.FieldOwner})
+	Expect(err).NotTo(HaveOccurred())
+
+	Eventually(ctx, func(g Gomega) {
+		daemonSet, err := daemonSets.Get(ctx, nodeAgent, metav1.GetOptions{})
+		g.Expect(err).NotTo(HaveOccurred())
+
+		status := daemonSet.Status
+		g.Expect(status.ObservedGeneration).To(BeNumerically(">=", daemonSet.Generation))
+		g.Expect(status.UpdatedNumberScheduled).To(Equal(status.DesiredNumberScheduled))
+		g.Expect(status.NumberAvailable).To(Equal(status.DesiredNumberScheduled))
+		g.Expect(status.NumberUnavailable).To(BeZero())
+	}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed(),
+		"the rollout of the DaemonSet %s with %s=%t", nodeAgent, infoOnlyFlag, infoOnly)
+}
+
+// relayedReports returns the IncidentReports of faultReason that the node-agent relayed for the node since the time.
+func relayedReports(ctx context.Context, node string, since time.Time) ([]v1alpha1.IncidentReport, error) {
+	list := &v1alpha1.IncidentReportList{}
+	if err := f.Client.List(ctx, list); err != nil {
+		return nil, fmt.Errorf("failed to list the IncidentReports: %w", err)
+	}
+
+	return slices.DeleteFunc(list.Items, func(report v1alpha1.IncidentReport) bool {
+		return report.Spec.Node != node || report.Spec.Agent != relayAgent || report.Spec.Reason != faultReason ||
+			report.CreationTimestamp.Time.Before(since.Truncate(time.Second))
+	}), nil
 }
 
 // setFault sets the annotation faultAnnotation of the node to value, or removes it for an empty value.
@@ -315,6 +407,10 @@ func workloadPods(ctx context.Context, namespace string) ([]corev1.Pod, error) {
 // reportedImpact returns the impact of faultReason of the agent in the Incident of the node, or nil.
 func reportedImpact(ctx context.Context, node, agent string) (*v1alpha1.Impact, error) {
 	incident, err := f.GetIncident(ctx, node)
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("failed to find the impact of the check: %w", err)
 	}
@@ -342,8 +438,6 @@ const (
 	podGroupAnnotation = framework.TestLabelPrefix + "pod-group"
 	// aggregateToPreflight is the label of the ClusterRoles that the chart aggregates for the reads of the PodGroups.
 	aggregateToPreflight = "accelerator-health.node.x-k8s.io/aggregate-to-preflight"
-	// apiserverAccount is the service account of the apiserver, which reads the PodGroups at admission.
-	apiserverAccount = "apiserver"
 )
 
 // podGroupGVK is the kind of the stand-in PodGroup, with spec.minMember as the PodGroup of KAI.
@@ -408,7 +502,7 @@ func gangPolicy() *v1alpha1.LifecyclePolicy {
 	}
 }
 
-// allowPodGroups lets the apiserver and the preflight controller get the stand-in PodGroups, for the spec container.
+// allowPodGroups lets the preflight controller get the stand-in PodGroups, for the spec container.
 func allowPodGroups(ctx context.Context) {
 	GinkgoHelper()
 
@@ -427,20 +521,19 @@ func allowPodGroups(ctx context.Context) {
 		Expect(f.DeleteAndWait(ctx, role.DeepCopy())).To(Succeed())
 	})
 
-	for _, account := range []string{apiserverAccount, framework.ServiceAccountOf(framework.Preflight)} {
-		user := fmt.Sprintf("system:serviceaccount:%s:%s", framework.Namespace, account)
+	user := fmt.Sprintf("system:serviceaccount:%s:%s", framework.Namespace,
+		framework.ServiceAccountOf(framework.Preflight))
 
-		Eventually(ctx, func(g Gomega) {
-			review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
-				User: user,
-				ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "get", Group: podGroupGVK.Group,
-					Resource: resource.Resource},
-			}}
-			g.Expect(f.Client.Create(ctx, review)).To(Succeed())
-			g.Expect(review.Status.Allowed).To(BeTrue(), "%s cannot get %s: %s", user, resource.Resource,
-				review.Status.Reason)
-		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
-	}
+	Eventually(ctx, func(g Gomega) {
+		review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
+			User: user,
+			ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "get", Group: podGroupGVK.Group,
+				Resource: resource.Resource},
+		}}
+		g.Expect(f.Client.Create(ctx, review)).To(Succeed())
+		g.Expect(review.Status.Allowed).To(BeTrue(), "%s cannot get %s: %s", user, resource.Resource,
+			review.Status.Reason)
+	}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
 }
 
 // createPodGroup creates the stand-in PodGroup name of the namespace, a gang of minMember pods.

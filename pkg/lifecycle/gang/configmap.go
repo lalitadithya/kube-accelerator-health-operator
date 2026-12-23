@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
@@ -32,7 +31,7 @@ const (
 	// NVSentinel: preflight/pkg/gang/coordinator/coordinator.go: ConfigMapPrefix
 	ConfigMapPrefix = "preflight-"
 
-	// DataKeyExpectedCount is the data key of the size of the gang: 0 until the preflight controller writes it.
+	// DataKeyExpectedCount is the data key of the size of the gang.
 	// NVSentinel: preflight/pkg/gang/coordinator/coordinator.go: DataKeyExpectedCount
 	DataKeyExpectedCount = "expected_count"
 
@@ -113,25 +112,6 @@ func ConfigMapName(gangID string) string {
 	}
 
 	return ConfigMapPrefix + truncateWithHash(name, gangID, MaxLength-len(ConfigMapPrefix))
-}
-
-// NewConfigMap returns the gang ConfigMap of gangID in namespace at admission: the size 0 and no peer, with owner.
-// NVSentinel: preflight/pkg/gang/coordinator/coordinator.go: Coordinator.createConfigMap
-func NewConfigMap(namespace, gangID string, owner *metav1.OwnerReference) *corev1.ConfigMap {
-	configMap := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      ConfigMapName(gangID),
-			Namespace: namespace,
-			Labels:    map[string]string{v1alpha1.PreflightLabel: "true"},
-		},
-		Data: Data(gangID, 0, nil),
-	}
-
-	if owner != nil {
-		configMap.OwnerReferences = []metav1.OwnerReference{*owner}
-	}
-
-	return configMap
 }
 
 // Data returns the data of the gang ConfigMap of gangID: its size, and its peers with their ranks in name order.

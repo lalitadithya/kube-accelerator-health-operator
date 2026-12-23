@@ -23,13 +23,13 @@ const DefaultTokenAudience = "incident-service.accelerator-health.node.x-k8s.io"
 // defaultTokenCacheSize is the default number of TokenReview results that the apiserver keeps.
 const defaultTokenCacheSize = 16384
 
-// The defaults of the rate limit of the client of the TokenReviews of each replica: 7 times those of NVSentinel.
+// The defaults of the rate limit of the client of the reviews of each replica: 7 times those of NVSentinel.
 // NVSentinel: distros/kubernetes/nvsentinel/values.yaml: platformConnector.deployment.auth.tokenReviewQps
 const (
-	// defaultTokenReviewQPS is the default QPS of the client of the TokenReviews.
-	defaultTokenReviewQPS = 7000
-	// defaultTokenReviewBurst is the default burst of the client of the TokenReviews.
-	defaultTokenReviewBurst = 14000
+	// defaultAuthReviewQPS is the default QPS of the client of the TokenReviews and the SubjectAccessReviews.
+	defaultAuthReviewQPS = 7000
+	// defaultAuthReviewBurst is the default burst of the client of the TokenReviews and the SubjectAccessReviews.
+	defaultAuthReviewBurst = 14000
 )
 
 // The defaults of the rate limit of the client of the kube-apiserver of each replica.
@@ -83,16 +83,16 @@ type ServerRunOptions struct {
 
 	// TokenAudience is the audience of the tokens of the callers of the incident gRPC API.
 	TokenAudience string
-	// PrivilegedServiceAccounts are the service accounts, as <namespace>:<name>, that can report for each node.
-	PrivilegedServiceAccounts []string
+	// AuthorizationNamespace is the namespace of the Roles and the RoleBindings of the callers of the incident gRPC API.
+	AuthorizationNamespace string
 	// IncidentControllerServiceAccount is the service account, as <namespace>:<name>, of the incident controller.
 	IncidentControllerServiceAccount string
 	// TokenCacheSize is the number of TokenReview results that the apiserver keeps.
 	TokenCacheSize int
-	// TokenReviewQPS is the QPS of the client of the TokenReviews.
-	TokenReviewQPS float32
-	// TokenReviewBurst is the burst of the client of the TokenReviews.
-	TokenReviewBurst int
+	// AuthReviewQPS is the QPS of the client of the TokenReviews and the SubjectAccessReviews.
+	AuthReviewQPS float32
+	// AuthReviewBurst is the burst of the client of the TokenReviews and the SubjectAccessReviews.
+	AuthReviewBurst int
 
 	// MaxCallsInFlight is the most calls of the incident gRPC API that each replica runs at one time.
 	MaxCallsInFlight int
@@ -104,12 +104,15 @@ type ServerRunOptions struct {
 	// TracingConfigFile is the file of the tracing configuration, or empty for no tracing.
 	TracingConfigFile string
 
+	// Audit holds the audit policy and the audit log of the incident gRPC API, and of the API of the MongoDB mode.
+	Audit *genericoptions.AuditOptions
+
 	// ValidationTestDirs are the folders of the files of the ValidationTests, with one ValidationTest in each file.
 	ValidationTestDirs []string
 	// PreflightWebhookTemplate is the file of the entry template of the preflight webhook, or empty for no entry.
 	PreflightWebhookTemplate string
-	// IncidentServiceAddress is the address of the incident gRPC API, as host:port, that each preflight check gets.
-	IncidentServiceAddress string
+	// IncidentRelaySocket is the unix socket of the incident relay of the node-agent, which each preflight check gets.
+	IncidentRelaySocket string
 }
 
 // MongoDB reports whether the apiserver is in the MongoDB mode: it has a file of the connection string of MongoDB.
@@ -147,14 +150,15 @@ func NewServerRunOptions() *ServerRunOptions {
 			registry),
 		RecommendedOptions: recommended,
 		Logs:               logsapi.NewLoggingConfiguration(),
+		Audit:              genericoptions.NewAuditOptions(),
 		MongoDBTimeout:     defaultMongoDBTimeout,
 		GRPC:               options.NewSecureServingOptions(),
 		KubeAPIQPS:         defaultKubeAPIQPS,
 		KubeAPIBurst:       defaultKubeAPIBurst,
 		TokenAudience:      DefaultTokenAudience,
 		TokenCacheSize:     defaultTokenCacheSize,
-		TokenReviewQPS:     defaultTokenReviewQPS,
-		TokenReviewBurst:   defaultTokenReviewBurst,
+		AuthReviewQPS:      defaultAuthReviewQPS,
+		AuthReviewBurst:    defaultAuthReviewBurst,
 		MaxCallsInFlight:   grpcratelimit.DefaultMaxCallsInFlight,
 		PrimaryLimits:      grpcratelimit.DefaultPrimaryLimits,
 		SecondaryLimits:    grpcratelimit.DefaultSecondaryLimits,
@@ -184,6 +188,10 @@ func (s *ServerRunOptions) Flags() (fss cliflag.NamedFlagSets) {
 	s.addPreflightFlags(fss.FlagSet("preflight"))
 	fss.FlagSet("tracing").StringVar(&s.TracingConfigFile, "tracing-config-file", s.TracingConfigFile,
 		"Set the file of the tracing configuration: a TracingConfiguration of apiserver.config.k8s.io/v1.")
+	fss.FlagSet("audit").StringVar(&s.Audit.PolicyFile, "audit-policy-file", s.Audit.PolicyFile,
+		"Set the file of the audit policy: a Policy of audit.k8s.io/v1.")
+	fss.FlagSet("audit").StringVar(&s.Audit.LogOptions.Path, "audit-log-path", s.Audit.LogOptions.Path,
+		"Set the file of the audit events, as JSON lines, or - for the standard output.")
 
 	return fss
 }
@@ -192,17 +200,17 @@ func (s *ServerRunOptions) Flags() (fss cliflag.NamedFlagSets) {
 func (s *ServerRunOptions) addAuthFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&s.TokenAudience, "grpc-token-audience", s.TokenAudience,
 		"Set the audience of the tokens of the callers of the incident gRPC API.")
-	fs.StringSliceVar(&s.PrivilegedServiceAccounts, "grpc-privileged-service-accounts", s.PrivilegedServiceAccounts,
-		"Set the service accounts, as <namespace>:<name>, that can report incidents for each node.")
+	fs.StringVar(&s.AuthorizationNamespace, "grpc-authorization-namespace", s.AuthorizationNamespace,
+		"Set the namespace of the Roles and the RoleBindings of the callers of the incident gRPC API.")
 	fs.StringVar(&s.IncidentControllerServiceAccount, "incident-controller-service-account",
 		s.IncidentControllerServiceAccount, "Set the service account, as <namespace>:<name>, of the incident "+
 			"controller, the one other writer of the spec of an Incident.")
 	fs.IntVar(&s.TokenCacheSize, "grpc-token-cache-size", s.TokenCacheSize,
 		"Set the number of TokenReview results that the apiserver keeps.")
-	fs.Float32Var(&s.TokenReviewQPS, "grpc-token-review-qps", s.TokenReviewQPS,
-		"Set the QPS of the client of the TokenReviews.")
-	fs.IntVar(&s.TokenReviewBurst, "grpc-token-review-burst", s.TokenReviewBurst,
-		"Set the burst of the client of the TokenReviews.")
+	fs.Float32Var(&s.AuthReviewQPS, "grpc-auth-review-qps", s.AuthReviewQPS,
+		"Set the QPS of the client of the TokenReviews and the SubjectAccessReviews.")
+	fs.IntVar(&s.AuthReviewBurst, "grpc-auth-review-burst", s.AuthReviewBurst,
+		"Set the burst of the client of the TokenReviews and the SubjectAccessReviews.")
 }
 
 // addLimitFlags adds the flags of the limit of calls in flight and of the rate limits of the incident gRPC API to fs.
@@ -244,8 +252,8 @@ func (s *ServerRunOptions) addPreflightFlags(fs *pflag.FlagSet) {
 		"Set the folders of the ValidationTests, with the YAML of one ValidationTest in each file.")
 	fs.StringVar(&s.PreflightWebhookTemplate, "preflight-webhook-template", s.PreflightWebhookTemplate,
 		"Set the file of the entry template of the preflight webhook: a MutatingWebhookConfiguration with one webhook.")
-	fs.StringVar(&s.IncidentServiceAddress, "incident-service-address", s.IncidentServiceAddress,
-		"Set the address of the incident gRPC API, as host:port, that each preflight check gets.")
+	fs.StringVar(&s.IncidentRelaySocket, "incident-relay-socket", s.IncidentRelaySocket,
+		"Set the unix socket of the incident relay of the node-agent, which each preflight check gets.")
 }
 
 // addHistoryFlags adds the flags of the history to fs.

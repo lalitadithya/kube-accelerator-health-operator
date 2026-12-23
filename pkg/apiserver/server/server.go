@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
+	"k8s.io/apiserver/pkg/audit"
 	"k8s.io/apiserver/pkg/endpoints/openapi"
 	"k8s.io/apiserver/pkg/registry/generic"
 	"k8s.io/apiserver/pkg/registry/rest"
@@ -69,6 +70,9 @@ type ExtraConfig struct {
 
 	// IncidentController is the agent of the incident controller as namespace/name: the service account of its writes.
 	IncidentController string
+
+	// AuditPolicy decides the level of the audit event of each call of the incident gRPC API, or is nil for no audit.
+	AuditPolicy audit.PolicyRuleEvaluator
 }
 
 // countMetricPollPeriod is the period of the count of the objects of each resource, as in the kube-apiserver.

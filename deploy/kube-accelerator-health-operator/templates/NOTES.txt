@@ -5,11 +5,41 @@ the incident gRPC API over TLS at:
 
 Each caller sends the token of a service account for the audience
 {{ .Values.apiserver.grpc.tokenAudience }}, and checks the certificate with the
-CA in the ConfigMap apiserver-ca. A caller may report only for the node of its
-pod, unless apiserver.grpc.privilegedServiceAccounts lists its account. Such a
-privileged account must send the projected token of a pod on a node.
+CA in the ConfigMap apiserver-ca. Its account needs a RoleBinding in the
+namespace {{ .Release.Namespace }} to one of these Roles. The chart binds only
+the ServiceAccount node-agent, to reporter-incidents-info.
 
-It writes the incidents of each node to the Incident with the name of the node:
+  reporter-incidents-info: the INFO incidents of the node of its pod
+  reporter-incidents-all:  the incidents of the node of its pod
+  admin-incidents-all:     the incidents of each node, which the caller names
+                           in the metadata key accelerator-health-node
+
+The apiserver writes an audit event of audit.k8s.io/v1 for each call of the
+incident gRPC API{{ if include "kube-accelerator-health-operator.mongoDB" . }}, and for each request of its API{{ end }}, to its standard output.
+The value apiserver.audit.policy sets the audit policy.
+
+The NetworkPolicy {{ .Release.Name }} lets the pods of the namespace {{ .Release.Namespace }}
+get calls only from this namespace, except on the secure port of the apiserver.
+A caller of another namespace, such as a health check or Prometheus, needs a
+NetworkPolicy in the namespace {{ .Release.Namespace }} that lets it in.
+
+The node-agent of each node relays the incidents of the unix socket
+{{ include "kube-accelerator-health-operator.incidentRelaySocket" . }} to the apiserver, with its
+own token and for its own node. The ValidatingAdmissionPolicy
+{{ .Release.Namespace }}-node-agent lets it change only the device annotation of
+the pods of its node.
+{{- if .Values.nodeAgent.incidentRelay.infoOnly }}
+It relays each incident with the status INFO, so the pipeline does not act on
+them. To let the pipeline act on them, bind the ServiceAccount node-agent to the
+Role reporter-incidents-all, and set nodeAgent.incidentRelay.infoOnly to false.
+Both steps are necessary.
+{{- else }}
+It relays the status of each incident. The ServiceAccount node-agent needs a
+RoleBinding to the Role reporter-incidents-all.
+{{- end }}
+
+The incident service writes the incidents of each node to the Incident with the
+name of the node:
 
   kubectl get incidents
 
@@ -24,11 +54,12 @@ template of a test of the top Preflight rule of the LifecyclePolicies that
 matches a pod with a device becomes a check of the pod. At its start, each
 replica writes the entry of the MutatingWebhookConfiguration
 {{ include "kube-accelerator-health-operator.preflightWebhook" . }} from the Preflight rules.
-Each check reports the faults of its node itself, with a token of its pod and
-the CA in the ConfigMap accelerator-health-apiserver-ca, which the webhook
-copies to the namespace of the pod. For a rule with a gang discovery, the
-webhook creates a ConfigMap for each gang, with its PodGroup as owner, and the
-preflight controller writes the size of the gang and its peers into it.
+Each check reports the faults of its node to the socket of the node-agent,
+which the webhook mounts with a hostPath volume. Thus preflight runs only in
+the namespaces that allow hostPath volumes: the Pod Security level privileged.
+For a rule with a gang discovery, the preflight controller creates a ConfigMap
+for each gang, with its PodGroup as owner, and writes the size of the gang and
+its peers into it.
 
 The apiserver and the controllers read the PipelinePolicies, the
 LifecyclePolicies and the ValidationTests when they start. After a change of a
@@ -77,10 +108,11 @@ The controllers:
   {{ .Release.Namespace }}, and reconciles the new Nodes. The controller-manager
   and the apiserver read the ValidationTests of the ConfigMaps of
   validationTests.configMaps when they start.
-- preflight: writes the size and the peers of each gang of the preflight checks
-  to its gang ConfigMap, with the PodGroup as owner. A ClusterRole with the label
-  accelerator-health.node.x-k8s.io/aggregate-to-preflight lets it and the
-  apiserver read the PodGroups of a scheduler.
+- preflight: creates the gang ConfigMap of each gang of the preflight checks,
+  with the PodGroup as owner, and writes the size and the peers of the gang to
+  it. It writes no ConfigMap that it does not own. A ClusterRole with the label
+  accelerator-health.node.x-k8s.io/aggregate-to-preflight lets it read the
+  PodGroups of a scheduler.
 - incident: deletes the Incidents of the nodes that are gone, replaced or
   released, and each Incident with no activity for {{ .Values.controllerManager.incident.incidentTTL }}.
   It resolves the faults that a passed validation ends, and applies each type

@@ -102,6 +102,7 @@ func randomPod(i int) *corev1.Pod {
 	}
 
 	if i%3 == 0 {
+		pod.Labels[v1alpha1.PreflightLabel] = "true"
 		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: GangConfigVolumeName,
 			VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 				LocalObjectReference: corev1.LocalObjectReference{Name: "peers"}}}})
@@ -206,12 +207,5 @@ var _ = Describe("The cache of the controller-manager", func() {
 		kept, err := OptionsFor(*none, nil, nil).DefaultTransform(configMap)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(kept.(*corev1.ConfigMap).ManagedFields).To(BeNil(), "a kind with no transform of its own")
-
-		caCopy := ConfigMapMetadata()
-		caCopy.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: "preflight-webhook"}}
-
-		kept, err = APIServerOptions().DefaultTransform(caCopy)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(kept.(*metav1.PartialObjectMetadata).ManagedFields).To(BeNil(), "a ConfigMap of the apiserver")
 	})
 })

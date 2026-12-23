@@ -17,6 +17,7 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/node-agent/app/options"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodeagent/mapper"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodeagent/relay"
 )
 
 // serviceName is the name of the process in its logs, and in the user agent of its client.
@@ -41,7 +42,7 @@ const tokenFile = "/var/run/secrets/kubernetes.io/serviceaccount/token" //nolint
 // NVSentinel: pod-device-mapper/pkg/mapper/grpcclient.go: podResourcesKubeletSocket
 const podResourcesSocket = "/var/lib/kubelet/pod-resources/kubelet.sock"
 
-// Config is the configuration of the node-agent: its manager, and the source and the reconciler of its controller.
+// Config is the configuration of the node-agent: its manager, the parts of its controller, and the incident relay.
 type Config struct {
 	// Manager runs the controller, the metrics endpoint and the health endpoints.
 	Manager ctrl.Manager
@@ -51,6 +52,9 @@ type Config struct {
 
 	// PodDeviceMapper is the reconciler of the device annotation of a pod.
 	PodDeviceMapper *mapper.PodDeviceMapper
+
+	// Relay serves the incident gRPC API on the socket of the node, and relays each call to the apiserver.
+	Relay *relay.Relay
 }
 
 // NewConfig creates the manager and the controller of the process, but runs none of them.
@@ -75,6 +79,13 @@ func NewConfig(opts options.CompletedOptions, logger logr.Logger) (*Config, erro
 		return nil, fmt.Errorf("failed to create the pod device mapper: %w", err)
 	}
 
+	incidentRelay, err := relay.New(relay.Options{Socket: opts.IncidentRelaySocket, Node: opts.NodeName,
+		Address: opts.IncidentServiceAddress, CAFile: opts.IncidentServiceCAFile,
+		TokenFile: opts.IncidentServiceTokenFile, InfoOnly: opts.IncidentRelayInfoOnly})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create the incident relay: %w", err)
+	}
+
 	mgr, err := newManager(cfg, opts, logger)
 	if err != nil {
 		return nil, fmt.Errorf("failed to set up the manager: %w", err)
@@ -84,6 +95,7 @@ func NewConfig(opts options.CompletedOptions, logger logr.Logger) (*Config, erro
 		Manager:         mgr,
 		Source:          mapper.NewSource("https://"+net.JoinHostPort(opts.KubeletHost, kubeletPort), tokenFile, period),
 		PodDeviceMapper: podDeviceMapper,
+		Relay:           incidentRelay,
 	}, nil
 }
 

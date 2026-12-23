@@ -179,40 +179,43 @@ var _ = Describe("The transform of the pods, which the drains read", func() {
 		})
 
 	// NVSentinel: preflight/pkg/controller/cache_test.go: TestTransformPodForCacheRetainsRequiredFields
-	It("keeps of a pod of a gang its gang volume, its IP and the records of the webhook, with what the drains read",
-		func() {
-			records := map[string]string{
-				v1alpha1.PreflightRuleAnnotation:     "gpu-nodes/gangs",
-				v1alpha1.PreflightPodGroupAnnotation: "train",
-				v1alpha1.PreflightChecksAnnotation:   "nccl-allreduce",
-			}
+	It("keeps of a pod of a gang its gang volume, its IP, the label and the records of the webhook, with what the "+
+		"drains read", func() {
+		records := map[string]string{
+			v1alpha1.PreflightRuleAnnotation:     "gpu-nodes/gangs",
+			v1alpha1.PreflightPodGroupAnnotation: "train",
+			v1alpha1.PreflightChecksAnnotation:   "nccl-allreduce",
+		}
 
-			pod := richPod("team-a", "worker-0", "node-a")
-			pod.Status.PodIP = "10.0.0.1"
-			pod.Spec.Volumes = []corev1.Volume{
-				{Name: "data", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
-				{Name: GangConfigVolumeName, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-					LocalObjectReference: corev1.LocalObjectReference{Name: "preflight-gang"},
-					Optional:             new(true)}}},
-			}
+		pod := richPod("team-a", "worker-0", "node-a")
+		pod.Status.PodIP = "10.0.0.1"
+		pod.Spec.Volumes = []corev1.Volume{
+			{Name: "data", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+			{Name: GangConfigVolumeName, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "preflight-gang"},
+				Optional:             new(true)}}},
+		}
 
-			for key, value := range records {
-				pod.Annotations[key] = value
-			}
+		for key, value := range records {
+			pod.Annotations[key] = value
+		}
 
-			kept := keptRichPod(pod)
+		pod.Labels[v1alpha1.PreflightLabel] = "true"
 
-			for key, value := range records {
-				kept.Annotations[key] = value
-			}
+		kept := keptRichPod(pod)
+		kept.Labels = map[string]string{v1alpha1.PreflightLabel: "true"}
 
-			kept.Spec.Volumes = []corev1.Volume{{Name: GangConfigVolumeName,
-				VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-					LocalObjectReference: corev1.LocalObjectReference{Name: "preflight-gang"}}}}}
-			kept.Status.PodIP = "10.0.0.1"
+		for key, value := range records {
+			kept.Annotations[key] = value
+		}
 
-			Expect(transformPod(pod)).To(Equal(kept))
-		})
+		kept.Spec.Volumes = []corev1.Volume{{Name: GangConfigVolumeName,
+			VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "preflight-gang"}}}}}
+		kept.Status.PodIP = "10.0.0.1"
+
+		Expect(transformPod(pod)).To(Equal(kept))
+	})
 
 	It("selects no pod with the label pod-template-generation, which Kubernetes sets on each DaemonSet pod", func() {
 		selector := byObjectOf(OptionsFor(nodecache.NewPruningKeys(), nil, nil), &corev1.Pod{}).Label

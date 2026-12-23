@@ -38,6 +38,10 @@ var _ = Describe("The start of the node-agent", func() {
 		Entry("no --device-config", func() []string {
 			return []string{"--kubelet-host=10.0.0.1", "--node-name=node-a"}
 		}, "--device-config is required"),
+		Entry("no flag of the incident relay", func() []string {
+			return []string{deviceKinds(`{gpu: {devices: [{resourceNames: [nvidia.com/gpu]}]}}`),
+				"--kubelet-host=10.0.0.1", "--node-name=node-a"}
+		}, "--incident-relay-socket is required: the incident relay needs it"),
 		Entry("no --kubelet-host", func() []string {
 			return []string{deviceKinds(`{gpu: {devices: [{resourceNames: [nvidia.com/gpu]}]}}`),
 				"--node-name=node-a"}

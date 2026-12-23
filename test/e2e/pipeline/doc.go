@@ -15,5 +15,6 @@
 // node again. A GPU fault whose first step acts on the node is a node fault. After a failed remediation, the
 // quarantine holds the node. A fault with validation tests ends when its validation passes.
 //
-// Known gaps: the specs do not port TestDryRunMode, or the steps for the audit logs. The prototype has none of them.
+// Known gaps: the specs do not port TestDryRunMode or the audit log steps of NVSentinel, which the prototype does not
+// have.
 package pipeline

@@ -1,10 +1,11 @@
 // Package grpcratelimit holds the limits of the incident gRPC API, as gRPC interceptors.
 //
-// The limit of calls in flight is the first interceptor, before the authentication. It refuses each call over the
-// limit at once with Unavailable. Thus in a burst of reports, the calls that wait cannot fill the memory.
+// The first interceptor refuses a call with no token or a malformed token with Unauthenticated (grpcauth.CheckToken),
+// with no slot and no TokenReview. Then it refuses each call over the limit of calls in flight at once with
+// Unavailable. Thus the calls that wait in a burst cannot fill the memory.
 //
 // Each rate limit is a token bucket of golang.org/x/time/rate for each key. A request over a rate limit gets
-// ResourceExhausted, takes no token, and does not reach the handler.
+// ResourceExhausted, and takes no token.
 //
 // The primary limits count the requests of each node, to stop a client that floods the apiserver. A request counts
 // for the node of its call, which the authorization puts in the caller. A call with only INFO incidents has a tier of

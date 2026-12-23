@@ -253,12 +253,10 @@ apiserver:
   grpc:
     # The audience of the service account tokens of the callers, which the apiserver checks with a TokenReview.
     tokenAudience: incident-service.accelerator-health.node.x-k8s.io
-    # The QPS of the TokenReview client of each replica.
-    tokenReviewQPS: 7000
-    # The burst of the TokenReview client of each replica.
-    tokenReviewBurst: 14000
-    # The service accounts (<namespace>:<name>) that may report for each node, with the projected token of a pod on a node.
-    privilegedServiceAccounts: []
+    # The QPS of the client of the TokenReviews and the SubjectAccessReviews of each replica.
+    authReviewQPS: 7000
+    # The burst of the client of the TokenReviews and the SubjectAccessReviews of each replica.
+    authReviewBurst: 14000
     # The most calls that each replica runs at one time (--grpc-max-calls-in-flight). Over the limit, the reply is Unavailable.
     maxCallsInFlight: 500
     # The primary rate limit of each replica: the requests of each node in a minute. Over the limit, the reply is ResourceExhausted.
@@ -287,6 +285,43 @@ apiserver:
   history:
     # Create an IncidentReport for each incident that the apiserver receives, and in the CRD mode install the CRD of the IncidentReports.
     enabled: false
+  # The audit of the apiserver. Its audit events go to the standard output of the apiserver (--audit-log-path=-).
+  audit:
+    # The omitStages and the rules of the audit policy of the apiserver, a Policy of audit.k8s.io/v1 (--audit-policy-file).
+    policy:
+      omitStages:
+        - RequestReceived
+      rules:
+        # The health checks, the metrics, the discovery, the OpenAPI documents and the preflight webhook: no event.
+        - level: None
+          nonResourceURLs:
+            - /healthz*
+            - /livez*
+            - /readyz*
+            - /metrics
+            - /version
+            - /openapi/*
+            - /api
+            - /api/*
+            - /apis
+            - /apis/*
+            - /preflight/*
+        # The reads: the metadata.
+        - level: Metadata
+          verbs:
+            - get
+            - list
+            - watch
+        # The writes: the metadata and the body of the request.
+        - level: Request
+          verbs:
+            - create
+            - update
+            - patch
+            - delete
+            - deletecollection
+        # Each other request, such as a call of the incident gRPC API with the verb report: the metadata.
+        - level: Metadata
   # The server certificate of the apiserver, for its API, the preflight webhook and the incident gRPC API.
   tls:
     # The Secret of type kubernetes.io/tls with the certificate for the DNS names of the Service apiserver, and its key.
@@ -335,6 +370,12 @@ nodeAgent:
   kubeAPIBurst: 10
   # The --root-dir of the kubelet, with the PodResources socket of the kubelet.
   kubeletRootDir: /var/lib/kubelet
+  # The incident relay: the node-agent relays the incidents of the checks of its node to the apiserver.
+  incidentRelay:
+    # The folder of the host with the unix socket incident-service.sock of the relay.
+    hostDir: /var/run/accelerator-health
+    # Relay each incident with the status INFO (--incident-relay-info-only).
+    infoOnly: true
   # The spec.kinds of the DeviceConfiguration that the node-agent records and the drainer reads. A kind has lowercase letters only, as the component kind of an incident. For NVIDIA GPUs, put the devices of GPU_UUID of global.partialRemediationEntityTypes of the chart of NVSentinel under the kind gpu.
   deviceKinds:
     gpu:

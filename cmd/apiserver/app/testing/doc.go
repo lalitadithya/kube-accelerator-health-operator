@@ -2,8 +2,8 @@
 // starts kube-apiserver.
 //
 // A test server delegates its authentication and its authorization to the API server of envtest, with the rights that
-// the chart gives to the apiserver. envtest has no aggregator, so the clients send their requests to the test server
-// directly.
+// the chart gives to the apiserver. ReleaseNamespace holds the Roles of the callers of the incident gRPC API of the
+// chart. envtest has no aggregator, so the clients send their requests to the test server directly.
 //
 // A test server in the MongoDB mode keeps the Incidents and the reports in a new database, unless --mongodb-database
 // names one. Then two test servers share a database, as two replicas do.

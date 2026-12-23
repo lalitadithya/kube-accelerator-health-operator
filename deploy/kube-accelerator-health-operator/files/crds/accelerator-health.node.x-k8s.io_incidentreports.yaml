@@ -119,8 +119,7 @@ spec:
                 maxProperties: 32
                 type: object
               node:
-                description: 'Node is the node of the call: from the token of a node-local
-                  client, or from the metadata of a privileged client.'
+                description: Node is the node of the call.
                 maxLength: 253
                 pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                 type: string

@@ -3,5 +3,7 @@ name: kube-accelerator-health-operator
 description: The accelerator health pipeline, in development mode.
 type: application
 version: 0.1.0
+# The oldest Kubernetes version of the chart.
+kubeVersion: ">=1.34.0-0"
 # The image tag, unless image.tag is set.
 appVersion: "dev"

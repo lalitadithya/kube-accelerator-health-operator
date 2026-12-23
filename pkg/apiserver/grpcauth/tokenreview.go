@@ -52,6 +52,8 @@ const (
 type Identity struct {
 	// Username is the name of the user, such as system:serviceaccount:<namespace>:<name>.
 	Username string
+	// Groups are the groups of the user.
+	Groups []string
 	// PodUID is the UID of the pod of the token.
 	PodUID string
 	// NodeName is the name of the node of the pod, when the pod had a node at the time of the token.
@@ -165,7 +167,7 @@ func (v *Validator) authenticateUncached(ctx context.Context, token string) (*Id
 			result.Status.Audiences, v.audience)
 	}
 
-	identity := &Identity{Username: result.Status.User.Username}
+	identity := &Identity{Username: result.Status.User.Username, Groups: result.Status.User.Groups}
 
 	for _, field := range []struct {
 		key string

@@ -7,11 +7,11 @@
 // tests becomes a check after the init containers. A check gets the devices, NODE_NAME, and the workload variables and
 // mounts of its glob lists. A gang rule adds a gang, and refuses a pod with no PodGroup.
 //
-// Each check reports its faults to the incident gRPC API with a pod token and the CA copy. Except for a dry run, the
-// webhook writes the gang ConfigMap and the CA copy when its cache shows none, or another CA. A ConfigMap with its
-// label counts as written. It refuses the pod after a failed write, or for another ConfigMap of the name. It refuses
-// it when its cache has no list in half the request time.
+// Each check reports its faults to the incident relay of the node-agent of its node. The webhook mounts the folder of
+// the socket with a hostPath volume, and puts the unix address in INCIDENT_SERVICE_ADDRESS. It adds PreflightLabel to
+// each pod with checks. It reads and writes no object at admission, so it has no side effects. The preflight
+// controller creates the gang ConfigMap of the pods with the label.
 //
-// At its start, each apiserver applies the entry of its template and retries a failed write. /readyz waits for neither
-// the entry nor the cache.
+// At its start, each apiserver applies the entry of its template and retries a failed write. /readyz does not wait for
+// the entry.
 package preflight

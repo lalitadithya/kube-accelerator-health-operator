@@ -134,9 +134,9 @@ func (ScopeType) EnumDescriptor() ([]byte, []int) {
 
 // Incidents are the incidents of one call of an agent.
 //
-// The token of the call gives the agent: its service account. The token of a node-local client gives the node of the
-// call. A privileged client sends the node in the metadata key accelerator-health-node. The API refuses the call of a
-// node-local client when that key names another node.
+// The token of the call gives the agent: its service account. The token of a client gives the node of the call: the
+// node of its pod. A client with the Role admin-incidents-all sends the node in the metadata key
+// accelerator-health-node. The API refuses the call of any other client when that key names another node.
 //
 // In each call, the agent reports the status of each of its entities, also of the healthy entities. It sends a change
 // at once, and all of its state again at a period of 5 minutes or more. An incident with validation tests is a

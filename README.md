@@ -258,10 +258,19 @@ make dev-env-clean
   APIs, with two or more replicas. The `controller-manager` runs all the
   controllers in one process. The `node-agent` runs on each node, and writes
   the devices of each pod to the annotation of the pod. It ports the pod device
-  mapper of [NVSentinel](https://github.com/NVIDIA/NVSentinel).
+  mapper of [NVSentinel](https://github.com/NVIDIA/NVSentinel). A
+  `ValidatingAdmissionPolicy` lets it change only this annotation, and only on
+  the pods of its node.
 - The chart value `nodeAgent.deviceKinds` sets the device kinds of the
   `DeviceConfiguration`: a YAML file of the API that the node-agent and the
   drainer read. A partial drain moves only the pods of a failed device.
+- The node-agent also serves the incident gRPC API on the unix socket
+  `/var/run/accelerator-health/incident-service.sock` of its node. It relays
+  each call to the apiserver with its own token, for its own node, and with
+  the status `INFO`. Thus the pipeline does not act on these incidents. To let
+  the pipeline act on them, do both steps. Bind the `ServiceAccount`
+  `node-agent` to the `Role` `reporter-incidents-all`. Then set the chart value
+  `nodeAgent.incidentRelay.infoOnly` to `false`.
 - The chart value `validationTests.configMaps` lists the ConfigMaps of the
   `ValidationTest`s, with one test in each key. A `ValidationTest` is a YAML
   file of the API, and no custom resource. The controller-manager and the
@@ -271,11 +280,13 @@ make dev-env-clean
   device that it matches. A check is a container of a Pod template of a test of
   the rule. The checks run before the containers of the pod. The apiserver
   serves this preflight webhook. A check reports the faults of its node to the
-  incident gRPC API with the token of its pod. A `PipelinePolicy` rule for
-  their reason acts on the node.
-- For a `Preflight` rule with a gang discovery, the webhook makes a ConfigMap
-  for each gang, with its PodGroup as owner. The preflight controller writes
-  the size of the gang and its peers into it.
+  socket of the node-agent, so the faults have the status `INFO` by default.
+  The webhook mounts the folder of the socket with a `hostPath` volume. Thus
+  preflight runs only in the namespaces that allow `hostPath` volumes: the Pod
+  Security level `privileged`. A CSI volume comes later.
+- For a `Preflight` rule with a gang discovery, the preflight controller makes
+  a ConfigMap for each gang, with its PodGroup as owner. It writes the size of
+  the gang and its peers into it, and writes no ConfigMap that it does not own.
 - A `NewNode` rule of a `LifecyclePolicy` runs its tests on the new nodes that
   it matches. A new node has the gate taint of the chart value
   `controllerManager.lifecycle.newNodeGateTaint`, which the kubelet sets at
@@ -299,12 +310,50 @@ make dev-env-clean
   gone.
 - [`proto/v1/incident.proto`](proto/v1/incident.proto) has the gRPC API that
   health checks use to report incidents. The apiserver serves it over TLS. Each
-  health check sends the token of its pod, and may report only for its own node.
-  Keep the default load balancer `pick_first` of gRPC in a health check: the
-  apiserver closes a connection after 30 seconds with no call.
-- The chart value `apiserver.grpc.privilegedServiceAccounts` lists the service
-  accounts that may report for each node. Such an account sends the projected
-  token of a pod on a node.
+  health check sends the token of its pod. Keep the default load balancer
+  `pick_first` of gRPC in a health check: the apiserver closes a connection
+  after 30 seconds with no call.
+- RBAC decides each call. Bind the `ServiceAccount` of a health check to a
+  `Role` of the chart in the namespace `kube-accelerator-health-operator`. The
+  `Role` `reporter-incidents-info` allows the `INFO` incidents of the node of
+  the pod, and `reporter-incidents-all` allows all the incidents of that node.
+  The `Role` `admin-incidents-all` allows the incidents of each node: a call
+  names its node in the gRPC metadata key `accelerator-health-node`. The
+  `RoleBinding` can name a `ServiceAccount` of another namespace:
+
+  ```yaml
+  apiVersion: v1
+  kind: ServiceAccount
+  metadata:
+    name: gpu-health-check
+    namespace: monitoring
+  ---
+  apiVersion: rbac.authorization.k8s.io/v1
+  kind: RoleBinding
+  metadata:
+    name: gpu-health-check
+    namespace: kube-accelerator-health-operator
+  roleRef:
+    apiGroup: rbac.authorization.k8s.io
+    kind: Role
+    name: reporter-incidents-all
+  subjects:
+    - kind: ServiceAccount
+      name: gpu-health-check
+      namespace: monitoring
+  ```
+- A NetworkPolicy of the chart lets each pod of the namespace
+  `kube-accelerator-health-operator` get calls only from this namespace. Each
+  source can call the secure port of the apiserver, for the preflight webhook
+  and, in the MongoDB mode, the API of the Incidents. Add a NetworkPolicy for
+  each caller of another namespace: the gRPC port `50051` for your own health
+  checks, and the metrics ports for Prometheus.
+- The apiserver writes an `audit.k8s.io/v1` event for each call of the incident
+  gRPC API, also for a refused call. In the MongoDB mode, it also writes an
+  event for each request of its API. The events go to its standard output,
+  apart from its logs on the standard error. The chart value
+  `apiserver.audit.policy` sets the audit policy. A rule with the level `None`
+  and the verb `report` removes the events of the calls.
 - The apiserver checks each incident of a call before the rate limits, and
   refuses the whole call for one bad incident. A call that loses a race with
   another write of the `Incident` gets `UNAVAILABLE`: send it again.
