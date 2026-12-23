@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"golang.org/x/oauth2"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/transport"
 
@@ -36,6 +37,8 @@ type KubeletPod struct {
 	Name string
 	// UID is the UID of the pod.
 	UID types.UID
+	// Phase is the phase of the pod.
+	Phase corev1.PodPhase
 	// Annotation is the value of the device annotation of the pod.
 	Annotation string
 	// HasAnnotation is true when the pod has the device annotation, also with an empty value.
@@ -56,6 +59,11 @@ type kubeletPodJSON struct {
 		// Annotations are the annotations of the pod.
 		Annotations map[string]string `json:"annotations"`
 	} `json:"metadata"`
+	// Status is the status of the pod.
+	Status struct {
+		// Phase is the phase of the pod.
+		Phase corev1.PodPhase `json:"phase"`
+	} `json:"status"`
 }
 
 // kubeletHTTPSClient lists the pods of the node from the /pods endpoint of the kubelet.
@@ -218,13 +226,13 @@ func decodePodItems(decoder *json.Decoder) ([]KubeletPod, error) {
 	return pods, nil
 }
 
-// newKubeletPod returns the pod of item with only its device annotation, which it keeps also with an empty value.
+// newKubeletPod returns the pod of item with its phase and only its device annotation, which it keeps also when empty.
 // NVSentinel: pod-device-mapper/pkg/mapper/httpsclient.go: newKubeletPod
 func newKubeletPod(item kubeletPodJSON) KubeletPod {
 	annotation, hasAnnotation := item.Metadata.Annotations[devices.PodDeviceAnnotationName]
 
 	return KubeletPod{Namespace: item.Metadata.Namespace, Name: item.Metadata.Name, UID: item.Metadata.UID,
-		Annotation: annotation, HasAnnotation: hasAnnotation}
+		Phase: item.Status.Phase, Annotation: annotation, HasAnnotation: hasAnnotation}
 }
 
 // expectDelim returns an error when the next token is not the delimiter want.

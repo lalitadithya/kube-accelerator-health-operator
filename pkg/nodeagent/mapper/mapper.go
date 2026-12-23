@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -105,15 +106,22 @@ func (mapper *PodDeviceMapper) closeConnection(ctx context.Context) error {
 	return nil
 }
 
-// Reconcile writes the device annotation of the pod from its devices in the PodResources API, when it differs.
+// Reconcile writes the devices of the pod in the PodResources API to its annotation; a pod that has ended has none.
 // NVSentinel: pod-device-mapper/pkg/mapper/mapper.go: podDeviceMapper.UpdatePodDevicesAnnotations
-// NVSentinel: pod-device-mapper/pkg/mapper/mapper.go: podDeviceMapper.patchPodWithRetry
 func (mapper *PodDeviceMapper) Reconcile(ctx context.Context, pod KubeletPod) (reconcile.Result, error) {
+	if pod.Phase == corev1.PodSucceeded || pod.Phase == corev1.PodFailed {
+		klog.FromContext(ctx).V(4).Info("Did not read the devices of the pod: it has ended, so it has none",
+			"phase", pod.Phase)
+
+		return reconcile.Result{}, mapper.updateAnnotation(ctx, pod, nil)
+	}
+
 	podResources, err := mapper.kubeletGRPCClient.GetPodResources(ctx, pod)
 	if err != nil {
 		current, getErr := mapper.kubernetesClient.CoreV1().Pods(pod.Namespace).Get(ctx, pod.Name, metav1.GetOptions{})
-		if apierrors.IsNotFound(getErr) || (getErr == nil && current.UID != pod.UID) {
-			klog.FromContext(ctx).V(2).Info("Did not write the device annotation: the pod no longer exists")
+		if apierrors.IsNotFound(getErr) || (getErr == nil && (current.UID != pod.UID ||
+			current.Status.Phase == corev1.PodSucceeded || current.Status.Phase == corev1.PodFailed)) {
+			klog.FromContext(ctx).V(2).Info("Did not write the device annotation: the pod no longer exists or has ended")
 
 			return reconcile.Result{}, nil
 		}
@@ -126,15 +134,23 @@ func (mapper *PodDeviceMapper) Reconcile(ctx context.Context, pod KubeletPod) (r
 		return reconcile.Result{}, fmt.Errorf("failed to find the device annotation of the pod: %w", err)
 	}
 
+	return reconcile.Result{}, mapper.updateAnnotation(ctx, pod, deviceAnnotation)
+}
+
+// updateAnnotation patches the device annotation of the pod to deviceAnnotation when it differs, or removes it for nil.
+// NVSentinel: pod-device-mapper/pkg/mapper/mapper.go: podDeviceMapper.updateAnnotations
+// NVSentinel: pod-device-mapper/pkg/mapper/mapper.go: podDeviceMapper.patchPodWithRetry
+func (mapper *PodDeviceMapper) updateAnnotation(ctx context.Context, pod KubeletPod,
+	deviceAnnotation *devices.DeviceAnnotation) error {
 	patch, err := getPatchRequestForPod(ctx, pod, deviceAnnotation)
 	if err != nil {
-		return reconcile.Result{}, fmt.Errorf("failed to get the patch of the pod: %w", err)
+		return fmt.Errorf("failed to get the patch of the pod: %w", err)
 	}
 
 	if patch == nil {
 		klog.FromContext(ctx).V(4).Info("Did not write the device annotation: it is current")
 
-		return reconcile.Result{}, nil
+		return nil
 	}
 
 	_, err = mapper.kubernetesClient.CoreV1().Pods(pod.Namespace).Patch(ctx, pod.Name, types.MergePatchType, patch,
@@ -142,14 +158,14 @@ func (mapper *PodDeviceMapper) Reconcile(ctx context.Context, pod KubeletPod) (r
 	if apierrors.IsNotFound(err) {
 		klog.FromContext(ctx).V(2).Info("Did not write the device annotation: the pod no longer exists")
 
-		return reconcile.Result{}, nil
+		return nil
 	}
 
 	if err != nil {
-		return reconcile.Result{}, fmt.Errorf("failed to patch the device annotation of the pod: %w", err)
+		return fmt.Errorf("failed to patch the device annotation of the pod: %w", err)
 	}
 
-	return reconcile.Result{}, nil
+	return nil
 }
 
 // deviceAnnotation returns the device annotation of the pod, or nil for no device of a kind or an unresolved device.

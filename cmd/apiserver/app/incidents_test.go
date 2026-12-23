@@ -434,5 +434,5 @@ func bindReader(ctx context.Context, user, group string) {
 			ResourceAttributes: &authorizationv1.ResourceAttributes{Group: group, Resource: "incidents", Verb: "list"}}}
 		g.Expect(env.Client.Create(ctx, review)).To(Succeed())
 		g.Expect(review.Status.Allowed).To(BeTrue())
-	}).Should(Succeed())
+	}).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).Should(Succeed())
 }

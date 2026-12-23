@@ -20,9 +20,18 @@ func TestIncidentService(t *testing.T) {
 // env is the API server of the suite.
 var env *testenv.Environment
 
+// The waits of an Eventually of the specs.
+const (
+	// eventuallyTimeout is the longest wait of an Eventually, also with a context, which has no default timeout.
+	eventuallyTimeout = 20 * time.Second
+	// pollingInterval is the time between two tries of an Eventually, as the default of Gomega.
+	pollingInterval = 10 * time.Millisecond
+)
+
 var _ = BeforeSuite(func() {
 	ctrllog.SetLogger(GinkgoLogr)
-	SetDefaultEventuallyTimeout(20 * time.Second)
+	SetDefaultEventuallyTimeout(eventuallyTimeout)
+	SetDefaultEventuallyPollingInterval(pollingInterval)
 
 	var err error
 

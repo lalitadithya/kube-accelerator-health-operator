@@ -100,7 +100,7 @@ var _ = Describe("Two replicas of the apiserver on MongoDB", Ordered, func() {
 		Eventually(ctx, func() error {
 			return incidentsClient(second).Get(ctx, client.ObjectKeyFromObject(created), &v1alpha1.Incident{},
 				&client.GetOptions{Raw: &metav1.GetOptions{ResourceVersion: "0"}})
-		}).Should(Succeed())
+		}).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).Should(Succeed())
 	})
 })
 

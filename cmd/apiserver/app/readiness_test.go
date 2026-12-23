@@ -72,24 +72,27 @@ var _ = Describe("The readiness of the apiserver in the MongoDB mode", func() {
 		failObjects(ctx, database, "find")
 		_, probe := startServer(ctx, database)
 
-		Eventually(ctx, readyz(ctx, probe)).Should(ContainSubstring("[-]storage-incidents failed"))
+		Eventually(ctx, readyz(ctx, probe)).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).
+			Should(ContainSubstring("[-]storage-incidents failed"))
 		Consistently(ctx, readyz(ctx, probe)).WithTimeout(2 * time.Second).
 			Should(ContainSubstring("[-]storage-incidents failed"))
 
 		Expect(replicaSet.FailCommandOff(ctx)).To(Succeed())
-		Eventually(ctx, readyz(ctx, probe)).Should(ContainSubstring("[+]storage-incidents ok"))
+		Eventually(ctx, readyz(ctx, probe)).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).
+			Should(ContainSubstring("[+]storage-incidents ok"))
 		Eventually(ctx, func() int {
 			code, _ := tryGet(ctx, probe, "/readyz", "")
 
 			return code
-		}).Should(Equal(http.StatusOK))
+		}).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).Should(Equal(http.StatusOK))
 	})
 
 	It("stays ready while the cache lists again after an error of its change stream, and until the cache is ready; "+
 		"then the cache has the Incident of a write during the error", func(ctx SpecContext) {
 		database := replicaSet.NewDatabase()
 		testServer, probe := startServer(ctx, database)
-		Eventually(ctx, readyz(ctx, probe)).Should(ContainSubstring("[+]storage-incidents ok"))
+		Eventually(ctx, readyz(ctx, probe)).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).
+			Should(ContainSubstring("[+]storage-incidents ok"))
 
 		admin, err := testServer.AdminConfig(ctx, env, "apiserver-readiness-admin")
 		Expect(err).NotTo(HaveOccurred())
@@ -103,7 +106,8 @@ var _ = Describe("The readiness of the apiserver in the MongoDB mode", func() {
 
 		failObjects(ctx, database, "getMore", "find")
 
-		Eventually(ctx, watchCode).Should(Equal(http.StatusTooManyRequests))
+		Eventually(ctx, watchCode).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).
+			Should(Equal(http.StatusTooManyRequests))
 		Consistently(ctx, readyz(ctx, probe)).WithTimeout(3 * time.Second).
 			Should(ContainSubstring("[+]storage-incidents ok"))
 		Expect(watchCode()).To(Equal(http.StatusTooManyRequests))
@@ -112,7 +116,7 @@ var _ = Describe("The readiness of the apiserver in the MongoDB mode", func() {
 		outage := createIncident(ctx, c, "readiness-outage")
 
 		Expect(replicaSet.FailCommandOff(ctx)).To(Succeed())
-		Eventually(ctx, watchCode).Should(Equal(http.StatusOK))
+		Eventually(ctx, watchCode).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).Should(Equal(http.StatusOK))
 
 		code, body := get(ctx, probe, "/readyz?verbose", "")
 		Expect(code).To(Equal(http.StatusOK), string(body))
@@ -122,6 +126,6 @@ var _ = Describe("The readiness of the apiserver in the MongoDB mode", func() {
 			g.Expect(c.List(ctx, cached, &client.ListOptions{Raw: &metav1.ListOptions{ResourceVersion: "0"}})).
 				To(Succeed())
 			g.Expect(cached.Items).To(ContainElement(HaveField("ObjectMeta.Name", outage.Name)))
-		}).Should(Succeed())
+		}).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).Should(Succeed())
 	})
 })

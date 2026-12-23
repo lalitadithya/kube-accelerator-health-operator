@@ -353,7 +353,7 @@ var _ = Describe("The apiserver with its incident service in the CRD mode", Orde
 			_, body := tryGet(ctx, admin, "/readyz?verbose", "")
 
 			return string(body)
-		}).Should(ContainSubstring("[+]grpc ok"))
+		}).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).Should(ContainSubstring("[+]grpc ok"))
 	})
 
 	It("stops its gRPC server and its API at a clean shutdown", func(ctx SpecContext) {
@@ -465,7 +465,7 @@ var _ = Describe("The shutdown of the apiserver in the MongoDB mode", func() {
 
 			Eventually(ctx, func() []v1alpha1.IncidentReport {
 				return reportsOf(ctx, incidentsClient(admin), node.Name, failure)
-			}).ShouldNot(BeEmpty())
+			}).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).ShouldNot(BeEmpty())
 
 			Expect(full.server.Stop()).To(Succeed())
 

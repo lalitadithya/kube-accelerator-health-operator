@@ -253,7 +253,7 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 				_, err := listReports(withToken, nil)
 
 				return err
-			}).Should(Succeed())
+			}).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).Should(Succeed())
 
 			withToken.BearerToken = "not-a-token"
 			_, err = listReports(withToken, nil)

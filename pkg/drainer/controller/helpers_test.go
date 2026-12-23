@@ -160,7 +160,7 @@ func (d *drainer) sync(ctx context.Context) {
 		for _, list := range lists {
 			g.Expect(versions(ctx, g, d.cache, list())).To(Equal(versions(ctx, g, env.Client, list())))
 		}
-	}).WithContext(ctx).Should(Succeed())
+	}).WithContext(ctx).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).Should(Succeed())
 }
 
 // versions lists the objects of list with reader, and returns the resource version of each by namespace and name.

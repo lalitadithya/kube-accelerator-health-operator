@@ -5,6 +5,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/utils/ptr"
 
@@ -224,6 +225,25 @@ var _ = Describe("The annotation of the pod device mapper", func() {
 			Not(HaveKey(devices.PodDeviceAnnotationName)), HaveKeyWithValue("example.com/owner", "team-a")))
 		Eventually(annotationsOf).WithArguments(ctx, namespace, "empty").ShouldNot(
 			HaveKey(devices.PodDeviceAnnotationName))
+	})
+
+	It("removes the annotation of a pod that has ended, which the PodResources API does not find", func(ctx SpecContext) {
+		k := startKubelet()
+		namespace := createNamespace(ctx)
+		written := map[string]string{devices.PodDeviceAnnotationName: `{"devices":{"nvidia.com/gpu":["GPU-1"]}}`}
+
+		for name, phase := range map[string]corev1.PodPhase{"succeeded": corev1.PodSucceeded, "failed": corev1.PodFailed} {
+			pod := createPod(ctx, namespace, k.node, name, written)
+			pod.Status.Phase = phase
+			Expect(env.Client.Status().Update(ctx, pod)).To(Succeed())
+		}
+
+		startMapper(gpuKinds(), k, chartUser, testPeriod)
+
+		for _, name := range []string{"succeeded", "failed"} {
+			Eventually(annotationsOf).WithArguments(ctx, namespace, name).ShouldNot(
+				HaveKey(devices.PodDeviceAnnotationName), name)
+		}
 	})
 
 	// NVSentinel: pod-device-mapper/pkg/mapper/mapper_test.go: TestUpdatePodDevicesAnnotationsWithAnnotationNotChanged

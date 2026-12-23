@@ -53,7 +53,7 @@ func servedCertificate(ctx context.Context, address string, ca []byte) *x509.Cer
 		certificate = tlsConn.ConnectionState().PeerCertificates[0]
 
 		return nil
-	}).Should(Succeed())
+	}).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).Should(Succeed())
 
 	return certificate
 }

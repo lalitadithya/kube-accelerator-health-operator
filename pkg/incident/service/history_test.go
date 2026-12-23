@@ -143,7 +143,8 @@ func refuseReports(ctx context.Context) {
 	probe := reportOf(uniqueName("probe"), deviceFailure(refusedReason, "GPU-0"))
 	Eventually(ctx, func() error {
 		return env.Client.Create(ctx, probe.DeepCopy(), client.DryRunAll)
-	}).Should(MatchError(ContainSubstring("the policy refuses the report")))
+	}).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).Should(MatchError(ContainSubstring(
+		"the policy refuses the report")))
 }
 
 var _ = Describe("The history of the incident service", func() {

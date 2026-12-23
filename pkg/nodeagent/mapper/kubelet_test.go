@@ -14,6 +14,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"google.golang.org/grpc"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	v1 "k8s.io/kubelet/pkg/apis/podresources/v1"
@@ -166,7 +167,8 @@ func (k *testKubelet) Get(ctx context.Context, req *v1.GetPodResourcesRequest) (
 	}
 
 	pod, err := env.Clientset.CoreV1().Pods(req.GetPodNamespace()).Get(ctx, req.GetPodName(), metav1.GetOptions{})
-	if err != nil || pod.Spec.NodeName != k.node {
+	if err != nil || pod.Spec.NodeName != k.node || pod.Status.Phase == corev1.PodSucceeded ||
+		pod.Status.Phase == corev1.PodFailed {
 		return nil, fmt.Errorf("pod %s in namespace %s not found", req.GetPodName(), req.GetPodNamespace())
 	}
 

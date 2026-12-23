@@ -55,7 +55,8 @@ var _ = Describe("The drainer in a manager", func() {
 		Eventually(func(g Gomega) {
 			g.Expect(drainedOf(ctx, name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress, ""))
 			g.Expect(evicted(ctx, namespace, "app")).To(BeTrue())
-		}).WithContext(ctx).Should(Succeed(), "the drainer must decide and drain when the Node comes")
+		}).WithContext(ctx).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).Should(Succeed(),
+			"the drainer must decide and drain when the Node comes")
 	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_RequeueMechanism
@@ -76,7 +77,7 @@ var _ = Describe("The drainer in a manager", func() {
 			g.Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
 				"Draining the node"))
 			g.Expect(evicted(ctx, namespace, "app")).To(BeTrue())
-		}).WithContext(ctx).Should(Succeed())
+		}).WithContext(ctx).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).Should(Succeed())
 
 		endPod(ctx, namespace, "app")
 
@@ -108,7 +109,7 @@ var _ = Describe("The drainer in a manager", func() {
 				request = &requests[0]
 				g.Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
 					waitingFor(request)))
-			}).WithContext(ctx).Should(Succeed())
+			}).WithContext(ctx).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).Should(Succeed())
 
 			setDrainComplete(ctx, request, metav1.ConditionTrue)
 
@@ -155,7 +156,7 @@ var _ = Describe("The drainer in a manager", func() {
 
 			Eventually(func(g Gomega) {
 				g.Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress, ""))
-			}).WithContext(ctx).Should(Succeed())
+			}).WithContext(ctx).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).Should(Succeed())
 			Consistently(func() bool { return evicted(ctx, namespace, "app") }).WithContext(ctx).
 				WithTimeout(time.Second).Should(BeFalse(), "the budget refuses the eviction")
 

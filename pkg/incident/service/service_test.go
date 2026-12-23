@@ -243,7 +243,7 @@ var _ = Describe("The writes of the incident service", func() {
 			Expect(env.Client.Update(ctx, deleting)).To(Succeed())
 			Eventually(ctx, func() bool {
 				return apierrors.IsNotFound(env.Client.Get(ctx, client.ObjectKey{Name: name}, &v1alpha1.Incident{}))
-			}).Should(BeTrue())
+			}).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).Should(BeTrue())
 
 			Expect(report(ctx, newService(false), name, failure(name, "GpuXidError"))).To(Succeed())
 			Expect(getIncident(ctx, name).UID).NotTo(Equal(deleting.UID))

@@ -43,6 +43,14 @@ const (
 	groupVersionPath = "/apis/api.accelerator-health.node.x-k8s.io/v1alpha1"
 )
 
+// The waits of an Eventually of the specs.
+const (
+	// eventuallyTimeout is the longest wait of an Eventually, also with a context, which has no default timeout.
+	eventuallyTimeout = 30 * time.Second
+	// pollingInterval is the time between two tries of an Eventually.
+	pollingInterval = 100 * time.Millisecond
+)
+
 var (
 	// env is the API server that the apiserver delegates to.
 	env *testenv.Environment
@@ -112,8 +120,8 @@ var gpuReport = &v1alpha1.IncidentReport{
 }
 
 var _ = BeforeSuite(func(ctx SpecContext) {
-	SetDefaultEventuallyTimeout(30 * time.Second)
-	SetDefaultEventuallyPollingInterval(100 * time.Millisecond)
+	SetDefaultEventuallyTimeout(eventuallyTimeout)
+	SetDefaultEventuallyPollingInterval(pollingInterval)
 
 	var err error
 
@@ -167,7 +175,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 			code, _ := tryGet(ctx, config, groupVersionPath+"/incidentreports", "")
 
 			return code
-		}).Should(Equal(http.StatusOK), config.Host)
+		}).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).Should(Equal(http.StatusOK), config.Host)
 	}
 
 	writer, err = writeServer.WriterConfig(ctx, env, writerUser)

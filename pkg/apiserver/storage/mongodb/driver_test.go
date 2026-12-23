@@ -201,7 +201,7 @@ var _ = Describe("The MongoDB driver in the traps of MongoDB", func() {
 				&recorded)
 
 			return isSnapshotTooOld(err)
-		}).Should(BeTrue())
+		}).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).Should(BeTrue())
 
 		exact := func(revision int64) (*example.PodList, error) {
 			list := &example.PodList{}

@@ -26,6 +26,14 @@ import (
 // clientTimeout is the timeout of the clients of the specs, as the default of --mongodb-timeout.
 const clientTimeout = 10 * time.Second
 
+// The waits of an Eventually of the specs.
+const (
+	// eventuallyTimeout is the longest wait of an Eventually, also with a context, which has no default timeout.
+	eventuallyTimeout = 30 * time.Second
+	// pollingInterval is the time between two tries of an Eventually, as the default of Gomega.
+	pollingInterval = 10 * time.Millisecond
+)
+
 var (
 	// suite is the *testing.T of the suite: each conformance spec of k8s.io/apiserver runs as a subtest of it.
 	suite *testing.T
@@ -46,7 +54,8 @@ func TestMongoDB(t *testing.T) {
 }
 
 var _ = BeforeSuite(func(ctx SpecContext) {
-	SetDefaultEventuallyTimeout(30 * time.Second)
+	SetDefaultEventuallyTimeout(eventuallyTimeout)
+	SetDefaultEventuallyPollingInterval(pollingInterval)
 
 	var err error
 
