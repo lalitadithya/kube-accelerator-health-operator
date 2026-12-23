@@ -66,48 +66,44 @@ func GangConfigMap(pod *corev1.Pod) string {
 	return ""
 }
 
-// podTransform returns the transform that keeps of a Pod the fields that any controller reads, with podLabelKeys.
+// podTransform returns the transform that keeps of a Pod what any controller reads, for podLabelKeys and kinds.
 // NVSentinel: node-drainer/pkg/informers/informers.go: excludedPodTransform
 // NVSentinel: preflight/pkg/controller/cache.go: podTransformForCache
-func podTransform(podLabelKeys []string) toolscache.TransformFunc {
+func podTransform(podLabelKeys []string, kinds v1alpha1.DeviceKinds) toolscache.TransformFunc {
+	resourceNames := kinds.AllDevices().ResourceNames()
+
 	return func(obj any) (any, error) {
 		pod, ok := obj.(*corev1.Pod)
 		if !ok {
 			return nil, fmt.Errorf("expected a Pod, got %T", obj)
 		}
 
-		// needed by drainer and lifecycle: the identity, which is all that a pod of a DaemonSet keeps
-		kept := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: pod.Name, Namespace: pod.Namespace, UID: pod.UID,
-			ResourceVersion: pod.ResourceVersion}}
-
-		// needed by drainer: what a drain of a pod that it can move reads, also its node for the node index
-		if !IsDaemonSetOwned(pod.OwnerReferences) {
-			var grace *int64
-			if pod.Spec.TerminationGracePeriodSeconds != nil {
-				grace = new(*pod.Spec.TerminationGracePeriodSeconds)
-			}
-
-			kept.TypeMeta = pod.TypeMeta
-			kept.Labels = podLabels(pod.Labels, podLabelKeys)
-			kept.Annotations = deviceAnnotation(pod.Annotations)
-			kept.OwnerReferences = ownerKinds(pod.OwnerReferences)
-			kept.DeletionTimestamp = pod.DeletionTimestamp.DeepCopy()
-			kept.Spec = corev1.PodSpec{
-				NodeName:                      pod.Spec.NodeName,
-				TerminationGracePeriodSeconds: grace,
-				Containers:                    trimContainers(pod.Spec.Containers),
-				InitContainers:                trimContainers(pod.Spec.InitContainers),
-				ResourceClaims:                pod.Spec.ResourceClaims,
-			}
-			kept.Status = corev1.PodStatus{
-				Phase:                       pod.Status.Phase,
-				Conditions:                  trimPodReadyConditions(pod.Status.Conditions),
-				ResourceClaimStatuses:       pod.Status.ResourceClaimStatuses,
-				ExtendedResourceClaimStatus: pod.Status.ExtendedResourceClaimStatus,
-			}
+		var grace *int64
+		if pod.Spec.TerminationGracePeriodSeconds != nil {
+			grace = new(*pod.Spec.TerminationGracePeriodSeconds)
 		}
 
-		// needed by logcollector: the label and the creation time of a log collector pod, with its node and phase above
+		// needed by drainer, logcollector and preflight: the identity, the node, the phase and the deletion
+		kept := &corev1.Pod{TypeMeta: pod.TypeMeta,
+			ObjectMeta: metav1.ObjectMeta{Name: pod.Name, Namespace: pod.Namespace, UID: pod.UID,
+				ResourceVersion: pod.ResourceVersion, DeletionTimestamp: pod.DeletionTimestamp.DeepCopy()},
+			Spec: corev1.PodSpec{NodeName: pod.Spec.NodeName}, Status: corev1.PodStatus{Phase: pod.Status.Phase}}
+
+		// needed by drainer: the pod selectors, the devices, the owner kinds, the grace period and the readiness
+		kept.Labels = podLabels(pod.Labels, podLabelKeys)
+		kept.Annotations = deviceAnnotation(pod.Annotations)
+		kept.OwnerReferences = ownerKinds(pod.OwnerReferences)
+		kept.Spec.TerminationGracePeriodSeconds = grace
+		kept.Status.Conditions = trimPodReadyConditions(pod.Status.Conditions)
+
+		// needed by drainer: the device limits of the containers, and the claims
+		kept.Spec.Containers = trimContainers(pod.Spec.Containers, resourceNames)
+		kept.Spec.InitContainers = trimContainers(pod.Spec.InitContainers, resourceNames)
+		kept.Spec.ResourceClaims = pod.Spec.ResourceClaims
+		kept.Status.ResourceClaimStatuses = pod.Status.ResourceClaimStatuses
+		kept.Status.ExtendedResourceClaimStatus = pod.Status.ExtendedResourceClaimStatus
+
+		// needed by logcollector: the label and the creation time of a log collector pod
 		if value, found := pod.Labels[v1alpha1.LogCollectorLabel]; found {
 			if kept.Labels == nil {
 				kept.Labels = map[string]string{}
@@ -117,17 +113,11 @@ func podTransform(podLabelKeys []string) toolscache.TransformFunc {
 			kept.CreationTimestamp = pod.CreationTimestamp
 		}
 
-		// needed by preflight: what its controller reads of a pod of a gang, with the kind of a DaemonSet owner
+		// needed by preflight: the gang volume, the IP and the records of the webhook of a pod of a gang
 		if volumes := gangVolume(pod.Spec.Volumes); len(volumes) > 0 {
-			kept.DeletionTimestamp = pod.DeletionTimestamp.DeepCopy()
 			kept.Spec.Volumes = volumes
 			kept.Status.PodIP = pod.Status.PodIP
-			kept.Status.Phase = pod.Status.Phase
 			kept.Annotations = withGangRecords(kept.Annotations, pod.Annotations)
-
-			if IsDaemonSetOwned(pod.OwnerReferences) {
-				kept.OwnerReferences = []metav1.OwnerReference{{Kind: "DaemonSet"}}
-			}
 		}
 
 		return kept, nil
@@ -195,18 +185,31 @@ func ownerKinds(owners []metav1.OwnerReference) []metav1.OwnerReference {
 	return kept
 }
 
-// trimContainers keeps the name and the limits of each container: the name links it to its extended resource claim.
+// trimContainers keeps the name and the limits of resourceNames of each container with such a limit, unlike NVSentinel.
 // NVSentinel: node-drainer/pkg/informers/informers.go: trimContainers
-func trimContainers(containers []corev1.Container) []corev1.Container {
-	cached := make([]corev1.Container, len(containers))
-	for idx, container := range containers {
-		limits := make(corev1.ResourceList, len(container.Resources.Limits))
-		for resourceName, quantity := range container.Resources.Limits {
-			limits[resourceName] = quantity.DeepCopy()
+func trimContainers(containers []corev1.Container, resourceNames []string) []corev1.Container {
+	var cached []corev1.Container
+
+	for _, container := range containers {
+		var limits corev1.ResourceList
+
+		for _, name := range resourceNames {
+			quantity, found := container.Resources.Limits[corev1.ResourceName(name)]
+			if !found {
+				continue
+			}
+
+			if limits == nil {
+				limits = corev1.ResourceList{}
+			}
+
+			limits[corev1.ResourceName(name)] = quantity.DeepCopy()
 		}
 
-		cached[idx].Name = container.Name
-		cached[idx].Resources.Limits = limits
+		if limits != nil {
+			cached = append(cached, corev1.Container{Name: container.Name,
+				Resources: corev1.ResourceRequirements{Limits: limits}})
+		}
 	}
 
 	return cached

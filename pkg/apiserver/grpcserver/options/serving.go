@@ -49,15 +49,15 @@ type SecureServingOptions struct {
 	WriteBufferBytes int
 }
 
-// NewSecureServingOptions returns the SecureServingOptions with the defaults of the platform connector of NVSentinel.
+// NewSecureServingOptions returns the defaults of NVSentinel, but an idle time of 30 seconds and no read buffer.
 func NewSecureServingOptions() *SecureServingOptions {
 	return &SecureServingOptions{
 		BindAddress:       net.ParseIP("0.0.0.0"),
 		BindPort:          50051,
 		MinTLSVersion:     "VersionTLS12",
 		MaxConnectionAge:  10 * time.Minute,
-		MaxConnectionIdle: 5 * time.Minute,
-		ReadBufferBytes:   8192,
+		MaxConnectionIdle: 30 * time.Second,
+		ReadBufferBytes:   0,
 		WriteBufferBytes:  8192,
 	}
 }
@@ -72,7 +72,7 @@ func (s *SecureServingOptions) AddFlags(fs *pflag.FlagSet) {
 	fs.DurationVar(&s.MaxConnectionIdle, "grpc-max-connection-idle", s.MaxConnectionIdle,
 		"Set the longest idle time of a gRPC connection.")
 	fs.IntVar(&s.ReadBufferBytes, "grpc-read-buffer-bytes", s.ReadBufferBytes,
-		"Set the size of the read buffer of each gRPC connection, in bytes.")
+		"Set the size of the read buffer of each gRPC connection, in bytes, or 0 for no read buffer.")
 	fs.IntVar(&s.WriteBufferBytes, "grpc-write-buffer-bytes", s.WriteBufferBytes,
 		"Set the size of the write buffer of each gRPC connection, in bytes.")
 }
@@ -88,7 +88,7 @@ func (s *SecureServingOptions) Validate() []error {
 	return append(errs, s.validateConnections()...)
 }
 
-// validateConnections checks the lifetimes and the buffer sizes of the connections.
+// validateConnections checks the connection lifetimes and buffers, and accepts a read buffer of 0, unlike NVSentinel.
 // NVSentinel: platform-connectors/pkg/central/config.go: settingsFromConfig
 // NVSentinel: platform-connectors/pkg/central/config.go: positiveInt
 // NVSentinel: platform-connectors/pkg/central/config.go: positiveDuration
@@ -107,16 +107,12 @@ func (s *SecureServingOptions) validateConnections() []error {
 		}
 	}
 
-	for _, n := range []struct {
-		flag  string
-		value int
-	}{
-		{"--grpc-read-buffer-bytes", s.ReadBufferBytes},
-		{"--grpc-write-buffer-bytes", s.WriteBufferBytes},
-	} {
-		if n.value <= 0 {
-			errs = append(errs, fmt.Errorf("%s must be positive, got %d", n.flag, n.value))
-		}
+	if s.ReadBufferBytes < 0 {
+		errs = append(errs, fmt.Errorf("--grpc-read-buffer-bytes must be 0 or more, got %d", s.ReadBufferBytes))
+	}
+
+	if s.WriteBufferBytes <= 0 {
+		errs = append(errs, fmt.Errorf("--grpc-write-buffer-bytes must be positive, got %d", s.WriteBufferBytes))
 	}
 
 	return errs

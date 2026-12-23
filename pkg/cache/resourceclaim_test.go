@@ -92,6 +92,43 @@ var _ = Describe("The transform of the ResourceClaims, which the drains read", f
 			}))
 		})
 
+	It("keeps one result for each request and driver of a claim of 8 GPUs, as the drainer reads only these two fields",
+		func() {
+			var results []resourcev1.DeviceRequestAllocationResult
+			for _, device := range []string{"gpu-0", "gpu-1", "gpu-2", "gpu-3", "gpu-4", "gpu-5", "gpu-6", "gpu-7"} {
+				results = append(results, resourcev1.DeviceRequestAllocationResult{Request: "gpus",
+					Driver: "gpu.nvidia.com", Pool: "node-a", Device: device})
+			}
+
+			results = append(results, resourcev1.DeviceRequestAllocationResult{Request: "gpus",
+				Driver: "nic.example.com", Pool: "node-a", Device: "nic-0"})
+
+			claim := &resourcev1.ResourceClaim{
+				ObjectMeta: metav1.ObjectMeta{Name: "train-0-gpus", Namespace: "workload", UID: "claim-uid",
+					ResourceVersion: "9"},
+				Spec: resourcev1.ResourceClaimSpec{Devices: resourcev1.DeviceClaim{Requests: []resourcev1.DeviceRequest{{
+					Name: "gpus", Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: "gpu.nvidia.com", Count: 8},
+				}}}},
+				Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{
+					Devices: resourcev1.DeviceAllocationResult{Results: results}}},
+			}
+
+			transformed, err := resourceClaimTransform(claim)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(transformed).To(Equal(&resourcev1.ResourceClaim{
+				ObjectMeta: metav1.ObjectMeta{Name: "train-0-gpus", Namespace: "workload", UID: "claim-uid",
+					ResourceVersion: "9"},
+				Spec: resourcev1.ResourceClaimSpec{Devices: resourcev1.DeviceClaim{Requests: []resourcev1.DeviceRequest{{
+					Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: "gpu.nvidia.com"},
+				}}}},
+				Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{
+					Devices: resourcev1.DeviceAllocationResult{Results: []resourcev1.DeviceRequestAllocationResult{
+						{Request: "gpus", Driver: "gpu.nvidia.com"},
+						{Request: "gpus", Driver: "nic.example.com"},
+					}}}},
+			}))
+		})
+
 	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestResourceClaimTransform_UnallocatedClaim_KeepsAllocationNil
 	It("keeps a claim that is not allocated unallocated", func() {
 		claim := &resourcev1.ResourceClaim{

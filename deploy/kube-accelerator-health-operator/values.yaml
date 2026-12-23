@@ -224,7 +224,7 @@ apiserver:
     # The minimum number of replicas.
     minReplicas: 2
     # The maximum number of replicas.
-    maxReplicas: 28
+    maxReplicas: 10
     # The CPU use of each replica, in percent of its CPU request, that the HorizontalPodAutoscaler keeps.
     targetCPUUtilizationPercentage: 70
   # The PodDisruptionBudget of the apiserver pods.
@@ -241,10 +241,10 @@ apiserver:
   port: 10250
   # The seconds that the apiserver continues to serve after SIGTERM, while its /readyz fails.
   shutdownDelaySeconds: 10
-  # The QPS of the client of the kube-apiserver of each replica (--kube-api-qps): about 70 changes of Incidents a second, at 4 calls each.
-  kubeAPIQPS: 300
+  # The QPS of the client of the kube-apiserver of each replica (--kube-api-qps): about 500 changes of Incidents a second, at 4 calls each.
+  kubeAPIQPS: 2100
   # The burst of the client of the kube-apiserver of each replica (--kube-api-burst).
-  kubeAPIBurst: 600
+  kubeAPIBurst: 4200
   # The log verbosity of the apiserver (--v): 2 logs each Incident write, and 4 logs each batch and each IncidentReport.
   logLevel: 2
   # The port of the incident gRPC API, with TLS, on the container and on the Service.
@@ -254,11 +254,13 @@ apiserver:
     # The audience of the service account tokens of the callers, which the apiserver checks with a TokenReview.
     tokenAudience: incident-service.accelerator-health.node.x-k8s.io
     # The QPS of the TokenReview client of each replica.
-    tokenReviewQPS: 1000
+    tokenReviewQPS: 7000
     # The burst of the TokenReview client of each replica.
-    tokenReviewBurst: 2000
+    tokenReviewBurst: 14000
     # The service accounts (<namespace>:<name>) that may report for each node, with the projected token of a pod on a node.
     privilegedServiceAccounts: []
+    # The most calls that each replica runs at one time (--grpc-max-calls-in-flight). Over the limit, the reply is Unavailable.
+    maxCallsInFlight: 500
     # The primary rate limit of each replica: the requests of each node in a minute. Over the limit, the reply is ResourceExhausted.
     primaryRateLimit:
       # Turn on the primary rate limit, with both tiers.
@@ -311,13 +313,13 @@ apiserver:
     - key: node-role.kubernetes.io/control-plane
       operator: Exists
       effect: NoSchedule
-  # The CPU and the memory of each replica of the apiserver.
+  # The CPU and the memory of each replica: 4 replicas serve 100,000 nodes. The memory limit holds with GOGC=50, no gRPC read buffer and the limit of calls in flight.
   resources:
     requests:
-      cpu: 100m
-      memory: 1Gi
+      cpu: "1"
+      memory: 5G
     limits:
-      memory: 4Gi
+      memory: 24G
 
 # The node-agent: a DaemonSet that writes the devices of each pod of its node to the annotation accelerator-health.node.x-k8s.io/devices of the pod.
 nodeAgent:

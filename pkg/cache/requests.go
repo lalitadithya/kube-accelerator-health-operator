@@ -9,14 +9,14 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
-// remediationRequestTransform keeps of a RemediationRequest the fields that any controller reads.
+// remediationRequestTransform keeps of a RemediationRequest the fields that any controller reads, with shared strings.
 func remediationRequestTransform(obj any) (any, error) {
 	request, ok := obj.(*v1alpha1.RemediationRequest)
 	if !ok {
 		return nil, fmt.Errorf("expected a RemediationRequest, got %T", obj)
 	}
 
-	return &v1alpha1.RemediationRequest{
+	kept := &v1alpha1.RemediationRequest{
 		TypeMeta: request.TypeMeta,
 		// needed by remediation: the identity, the owner, which tells its own request from another one, and the deletion
 		ObjectMeta: metav1.ObjectMeta{
@@ -31,7 +31,11 @@ func remediationRequestTransform(obj any) (any, error) {
 		Spec: v1alpha1.RemediationRequestSpec{ImpactSelector: request.Spec.ImpactSelector,
 			RecoveryAction: request.Spec.RecoveryAction},
 		Status: v1alpha1.RemediationRequestStatus{Conditions: request.Status.Conditions},
-	}, nil
+	}
+
+	shareRemediationRequest(kept)
+
+	return kept, nil
 }
 
 // drainRequestTransform keeps of a DrainRequest the fields that any controller reads.
@@ -68,6 +72,8 @@ func validationRequestTransform(obj any) (any, error) {
 	kept.Labels = nil
 	kept.Annotations = tracing.OnlyAnnotation(request.Annotations)
 	kept.ManagedFields = nil
+
+	shareValidationRequest(&kept)
 
 	return &kept, nil
 }

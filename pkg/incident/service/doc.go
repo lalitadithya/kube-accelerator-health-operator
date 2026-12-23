@@ -1,6 +1,6 @@
 // Package service is the IncidentServiceV1 gRPC API of the apiserver.
 //
-// The interceptors run first: authentication, authorization, validation, and the primary and secondary limits. Report
+// The interceptors run first: the call limit, authentication, authorization, validation, and the rate limits. Report
 // starts the history, runs processIncidents, and waits for the history. The history creates an IncidentReport for each
 // incident when it is on. processIncidents runs these steps:
 //

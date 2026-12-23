@@ -23,21 +23,21 @@ const DefaultTokenAudience = "incident-service.accelerator-health.node.x-k8s.io"
 // defaultTokenCacheSize is the default number of TokenReview results that the apiserver keeps.
 const defaultTokenCacheSize = 16384
 
-// The defaults of the rate limit of the client of the TokenReviews of each replica.
+// The defaults of the rate limit of the client of the TokenReviews of each replica: 7 times those of NVSentinel.
 // NVSentinel: distros/kubernetes/nvsentinel/values.yaml: platformConnector.deployment.auth.tokenReviewQps
 const (
 	// defaultTokenReviewQPS is the default QPS of the client of the TokenReviews.
-	defaultTokenReviewQPS = 1000
+	defaultTokenReviewQPS = 7000
 	// defaultTokenReviewBurst is the default burst of the client of the TokenReviews.
-	defaultTokenReviewBurst = 2000
+	defaultTokenReviewBurst = 14000
 )
 
 // The defaults of the rate limit of the client of the kube-apiserver of each replica.
 const (
 	// defaultKubeAPIQPS is the default QPS of the client of the kube-apiserver.
-	defaultKubeAPIQPS = 300
+	defaultKubeAPIQPS = 2100
 	// defaultKubeAPIBurst is the default burst of the client of the kube-apiserver.
-	defaultKubeAPIBurst = 600
+	defaultKubeAPIBurst = 4200
 )
 
 // defaultSecurePort is the default port of the API, as for metrics-server.
@@ -94,6 +94,8 @@ type ServerRunOptions struct {
 	// TokenReviewBurst is the burst of the client of the TokenReviews.
 	TokenReviewBurst int
 
+	// MaxCallsInFlight is the most calls of the incident gRPC API that each replica runs at one time.
+	MaxCallsInFlight int
 	// PrimaryLimits are the primary rate limits of the reports of each replica.
 	PrimaryLimits grpcratelimit.PrimaryLimits
 	// SecondaryLimits are the secondary rate limits of the reports of each replica.
@@ -153,6 +155,7 @@ func NewServerRunOptions() *ServerRunOptions {
 		TokenCacheSize:     defaultTokenCacheSize,
 		TokenReviewQPS:     defaultTokenReviewQPS,
 		TokenReviewBurst:   defaultTokenReviewBurst,
+		MaxCallsInFlight:   grpcratelimit.DefaultMaxCallsInFlight,
 		PrimaryLimits:      grpcratelimit.DefaultPrimaryLimits,
 		SecondaryLimits:    grpcratelimit.DefaultSecondaryLimits,
 	}
@@ -202,8 +205,10 @@ func (s *ServerRunOptions) addAuthFlags(fs *pflag.FlagSet) {
 		"Set the burst of the client of the TokenReviews.")
 }
 
-// addLimitFlags adds the flags of the rate limits of the incident gRPC API to fs.
+// addLimitFlags adds the flags of the limit of calls in flight and of the rate limits of the incident gRPC API to fs.
 func (s *ServerRunOptions) addLimitFlags(fs *pflag.FlagSet) {
+	fs.IntVar(&s.MaxCallsInFlight, "grpc-max-calls-in-flight", s.MaxCallsInFlight,
+		"Set the most calls of the incident gRPC API that the apiserver runs at one time.")
 	fs.BoolVar(&s.PrimaryLimits.Enabled, "grpc-primary-rate-limit-enabled", s.PrimaryLimits.Enabled,
 		"Turn on the primary rate limit of the incident gRPC API.")
 	fs.Float64Var(&s.PrimaryLimits.PerMinute, "grpc-primary-rate-limit-per-minute", s.PrimaryLimits.PerMinute,

@@ -2,6 +2,7 @@ package cache
 
 import (
 	"fmt"
+	"slices"
 
 	resourcev1 "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -52,17 +53,22 @@ func trimClaimRequests(requests []resourcev1.DeviceRequest) []resourcev1.DeviceR
 	return cached
 }
 
-// trimClaimAllocation keeps the request and the driver of each result, and keeps nil for a claim with no allocation.
+// trimClaimAllocation keeps one result for each request and driver, unlike NVSentinel, and nil with no allocation.
 // NVSentinel: node-drainer/pkg/informers/informers.go: trimClaimAllocation
 func trimClaimAllocation(allocation *resourcev1.AllocationResult) *resourcev1.AllocationResult {
 	if allocation == nil {
 		return nil
 	}
 
-	results := make([]resourcev1.DeviceRequestAllocationResult, len(allocation.Devices.Results))
-	for idx, result := range allocation.Devices.Results {
-		results[idx].Request = result.Request
-		results[idx].Driver = result.Driver
+	var results []resourcev1.DeviceRequestAllocationResult
+
+	for _, result := range allocation.Devices.Results {
+		if !slices.ContainsFunc(results, func(kept resourcev1.DeviceRequestAllocationResult) bool {
+			return kept.Request == result.Request && kept.Driver == result.Driver
+		}) {
+			results = append(results, resourcev1.DeviceRequestAllocationResult{Request: result.Request,
+				Driver: result.Driver})
+		}
 	}
 
 	return &resourcev1.AllocationResult{Devices: resourcev1.DeviceAllocationResult{Results: results}}

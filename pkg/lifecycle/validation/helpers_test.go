@@ -1114,7 +1114,7 @@ func (h *harness) startController(ctx context.Context, criteria *readiness.Crite
 	Expect(err).NotTo(HaveOccurred())
 
 	options := env.ManagerOptions()
-	options.Cache = healthcache.Options(policies, nil, criteria)
+	options.Cache = healthcache.Options(policies, nil, criteria, nil)
 
 	mgr, err := ctrl.NewManager(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())

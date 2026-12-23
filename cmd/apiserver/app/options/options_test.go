@@ -74,6 +74,14 @@ var _ = Describe("The options of the apiserver", func() {
 		}
 	})
 
+	It("accept a gRPC connection with no read buffer, and reject a negative read buffer and no call in flight",
+		func() {
+			Expect(parse("--grpc-read-buffer-bytes=0").Validate()).To(BeEmpty())
+			Expect(parse("--grpc-read-buffer-bytes=-1", "--grpc-max-calls-in-flight=0").Validate()).To(ConsistOf(
+				MatchError(ContainSubstring("--grpc-read-buffer-bytes must be 0 or more, got -1")),
+				MatchError(ContainSubstring("--grpc-max-calls-in-flight must be positive, got 0"))))
+		})
+
 	It("reject no audience, and a privileged service account that is not <namespace>:<name>", func() {
 		Expect(parse("--grpc-token-audience=", "--grpc-privileged-service-accounts=switch-monitor").Validate()).
 			To(ConsistOf(

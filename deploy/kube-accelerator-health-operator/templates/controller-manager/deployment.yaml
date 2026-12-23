@@ -96,6 +96,10 @@ spec:
             - --incident-burst={{ .incident.burst | int }}
             - --incident-concurrent-reconciles={{ .incident.concurrentReconciles | int }}
             - --incident-ttl={{ .incident.incidentTTL }}
+          env:
+            # A garbage collection starts when the heap grows by 50%, not 100%: a lower memory peak for more CPU.
+            - name: GOGC
+              value: "50"
           ports:
             - name: https-metrics
               containerPort: {{ .metricsPort }}

@@ -108,7 +108,7 @@ func (s CompletedOptions) validateAuth() []error {
 	return errs
 }
 
-// validateLimits checks the rate limits of the incident gRPC API, also the values of a limit that is off.
+// validateLimits checks the limits of the incident gRPC API, also the values of a rate limit that is off.
 func (s CompletedOptions) validateLimits() []error {
 	var errs []error
 
@@ -128,6 +128,7 @@ func (s CompletedOptions) validateLimits() []error {
 		flag  string
 		value int
 	}{
+		{"--grpc-max-calls-in-flight", s.MaxCallsInFlight},
 		{"--grpc-primary-rate-limit-burst", s.PrimaryLimits.Burst},
 		{"--grpc-primary-rate-limit-info-burst", s.PrimaryLimits.InfoBurst},
 		{"--grpc-secondary-rate-limit-changes", s.SecondaryLimits.Changes},

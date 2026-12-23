@@ -163,15 +163,20 @@ func randomOf(obj client.Object) []client.Object {
 	return objects
 }
 
-// transformOf returns the transform of options for obj, or nil when options have no transform of its own for obj.
-func transformOf(options ctrlcache.Options, obj client.Object) toolscache.TransformFunc {
+// byObjectOf returns the options of options for the kind of obj, or empty options when the kind has none of its own.
+func byObjectOf(options ctrlcache.Options, obj client.Object) ctrlcache.ByObject {
 	for key, byObject := range options.ByObject {
 		if fmt.Sprintf("%T", key) == fmt.Sprintf("%T", obj) {
-			return byObject.Transform
+			return byObject
 		}
 	}
 
-	return nil
+	return ctrlcache.ByObject{}
+}
+
+// transformOf returns the transform of options for obj, or nil when options have no transform of its own for obj.
+func transformOf(options ctrlcache.Options, obj client.Object) toolscache.TransformFunc {
+	return byObjectOf(options, obj).Transform
 }
 
 // kinds are the kinds of the cache that have a transform of their own.
@@ -185,7 +190,7 @@ var _ = Describe("The cache of the controller-manager", func() {
 		"size(node.metadata.managedFields) > 0"})
 
 	It("keeps no managed fields of an object, also of a Node for the Node rules that read them", func() {
-		cacheOptions := OptionsFor(*wholeRules, []string{podLabel})
+		cacheOptions := OptionsFor(*wholeRules, []string{podLabel}, gpuKinds)
 
 		for _, kind := range kinds {
 			for _, obj := range randomOf(kind) {
@@ -198,7 +203,7 @@ var _ = Describe("The cache of the controller-manager", func() {
 		configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "breaker",
 			ManagedFields: []metav1.ManagedFieldsEntry{{Manager: "quarantine"}}}}
 
-		kept, err := OptionsFor(*none, nil).DefaultTransform(configMap)
+		kept, err := OptionsFor(*none, nil, nil).DefaultTransform(configMap)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(kept.(*corev1.ConfigMap).ManagedFields).To(BeNil(), "a kind with no transform of its own")
 

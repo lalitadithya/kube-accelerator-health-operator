@@ -147,7 +147,7 @@ func newRemediation(policies *pipelinepolicy.Policies, clk clock.PassiveClock, p
 // startManager runs the remediation controller with policies in a manager until the end of the spec.
 func startManager(ctx context.Context, policies *pipelinepolicy.Policies) {
 	options := env.ManagerOptions()
-	options.Cache = healthcache.Options(policies, nil, nil)
+	options.Cache = healthcache.Options(policies, nil, nil, nil)
 
 	mgr, err := ctrl.NewManager(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())

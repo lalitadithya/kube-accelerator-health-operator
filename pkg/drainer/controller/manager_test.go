@@ -7,6 +7,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	extensionsv1beta1 "k8s.io/api/extensions/v1beta1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -68,6 +69,8 @@ var _ = Describe("The drainer in a manager", func() {
 		namespace := createNamespace(ctx)
 		createPod(ctx, namespace, "app", node.Name)
 		createPod(ctx, namespace, "gang-agent", node.Name, ownedBy("apps/v1", "DaemonSet"), withGangVolume())
+		createPod(ctx, namespace, "agent", node.Name, ownedBy("apps/v1", "DaemonSet"),
+			withLabels(map[string]string{extensionsv1beta1.DaemonSetTemplateGenerationKey: "1"}))
 		createIncident(ctx, node.Name, nodeFailure(node.Name))
 
 		startManager(ctx, nil)
@@ -85,7 +88,8 @@ var _ = Describe("The drainer in a manager", func() {
 			g.Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
 				"Drained the node"))
 		}).WithContext(ctx).WithTimeout(10*time.Second).Should(Succeed(), "the watch of the pods queues the pass")
-		Expect(evicted(ctx, namespace, "gang-agent")).To(BeFalse(), "the drain leaves the pod of a DaemonSet")
+		Expect(evicted(ctx, namespace, "gang-agent")).To(BeFalse(), "the drain leaves a pod of a DaemonSet with no label")
+		Expect(evicted(ctx, namespace, "agent")).To(BeFalse(), "the drain leaves a pod with the label of a DaemonSet")
 	})
 
 	// NVSentinel: tests/node_drainer_custom_drain_test.go: TestNodeDrainerCustomDrain: custom drain completes when the DrainRequest is marked done

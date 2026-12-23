@@ -6,22 +6,36 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	extensionsv1beta1 "k8s.io/api/extensions/v1beta1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 )
+
+// gpuKinds are the device kinds of the specs of the pods: the GPUs of the device plugin of NVIDIA.
+var gpuKinds = v1alpha1.DeviceKinds{"gpu": {Devices: []v1alpha1.DeviceSource{
+	{ResourceNames: []string{"nvidia.com/gpu"}}}}}
 
 // gpuLimit is a limit of one GPU of the device plugin of NVIDIA.
 func gpuLimit() corev1.ResourceList {
 	return corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}
 }
 
-// richPod returns a pod with every field that the pod transform keeps or drops: the richDrainEligiblePod of NVSentinel.
+// cpuLimit is a limit of one CPU, which is not a device.
+func cpuLimit() corev1.ResourceList {
+	return corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}
+}
+
+// richPod returns a pod with each field that the pod transform keeps or drops: richDrainEligiblePod of NVSentinel.
 func richPod(namespace, name, nodeName string) *corev1.Pod {
 	deletionTimestamp := metav1.NewTime(time.Now().Add(-time.Minute))
+	gpuAndCPU := gpuLimit()
+	gpuAndCPU[corev1.ResourceCPU] = resource.MustParse("2")
 
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
@@ -41,22 +55,28 @@ func richPod(namespace, name, nodeName string) *corev1.Pod {
 		Spec: corev1.PodSpec{
 			NodeName:                      nodeName,
 			TerminationGracePeriodSeconds: new(int64(60)),
-			InitContainers: []corev1.Container{{
-				Name:  "init",
-				Image: "init:latest",
-				Resources: corev1.ResourceRequirements{
-					Limits:   gpuLimit(),
-					Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")},
+			InitContainers: []corev1.Container{
+				{
+					Name:  "init",
+					Image: "init:latest",
+					Resources: corev1.ResourceRequirements{
+						Limits:   gpuLimit(),
+						Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")},
+					},
 				},
-			}},
-			Containers: []corev1.Container{{
-				Name:  "workload",
-				Image: "workload:latest",
-				Resources: corev1.ResourceRequirements{
-					Limits:   gpuLimit(),
-					Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")},
+				{Name: "setup", Image: "setup:latest", Resources: corev1.ResourceRequirements{Limits: cpuLimit()}},
+			},
+			Containers: []corev1.Container{
+				{
+					Name:  "workload",
+					Image: "workload:latest",
+					Resources: corev1.ResourceRequirements{
+						Limits:   gpuAndCPU,
+						Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")},
+					},
 				},
-			}},
+				{Name: "sidecar", Image: "sidecar:latest", Resources: corev1.ResourceRequirements{Limits: cpuLimit()}},
+			},
 			ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimTemplateName: new("gpu-template")}},
 		},
 		Status: corev1.PodStatus{
@@ -82,9 +102,57 @@ func richPod(namespace, name, nodeName string) *corev1.Pod {
 	}
 }
 
-// transformPod runs the transform of the pods on pod, and returns the cached pod.
+// keptRichPod returns what the pod transform keeps of the richPod pod: the fields that the drains read.
+func keptRichPod(pod *corev1.Pod) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              pod.Name,
+			Namespace:         pod.Namespace,
+			UID:               pod.UID,
+			ResourceVersion:   "11",
+			DeletionTimestamp: pod.DeletionTimestamp.DeepCopy(),
+			Annotations: map[string]string{
+				devices.PodDeviceAnnotationName: `{"devices":{"nvidia.com/gpu":["GPU-1"]}}`,
+			},
+			OwnerReferences: []metav1.OwnerReference{{Kind: "ReplicaSet"}},
+		},
+		Spec: corev1.PodSpec{
+			NodeName:                      pod.Spec.NodeName,
+			TerminationGracePeriodSeconds: new(int64(60)),
+			Containers: []corev1.Container{{
+				Name:      "workload",
+				Resources: corev1.ResourceRequirements{Limits: gpuLimit()},
+			}},
+			InitContainers: []corev1.Container{{
+				Name:      "init",
+				Resources: corev1.ResourceRequirements{Limits: gpuLimit()},
+			}},
+			ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu",
+				ResourceClaimTemplateName: new("gpu-template")}},
+		},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			ResourceClaimStatuses: []corev1.PodResourceClaimStatus{
+				{Name: "gpu", ResourceClaimName: new("eligible-gpu")},
+			},
+			ExtendedResourceClaimStatus: &corev1.PodExtendedResourceClaimStatus{
+				RequestMappings: []corev1.ContainerExtendedResourceRequest{{
+					ContainerName: "workload", ResourceName: "nvidia.com/gpu", RequestName: "container-0-request-0",
+				}},
+				ResourceClaimName: "eligible-extended-resources-abc12",
+			},
+			Conditions: []corev1.PodCondition{{
+				Type:               corev1.PodReady,
+				Status:             corev1.ConditionTrue,
+				LastTransitionTime: pod.Status.Conditions[0].LastTransitionTime,
+			}},
+		},
+	}
+}
+
+// transformPod runs the transform of the pods for gpuKinds on a copy of pod, and returns the cached pod.
 func transformPod(pod *corev1.Pod) *corev1.Pod {
-	transformed, err := podTransform(nil)(pod)
+	transformed, err := podTransform(nil, gpuKinds)(pod.DeepCopy())
 	Expect(err).NotTo(HaveOccurred())
 
 	cached, ok := transformed.(*corev1.Pod)
@@ -96,59 +164,22 @@ func transformPod(pod *corev1.Pod) *corev1.Pod {
 var _ = Describe("The transform of the pods, which the drains read", func() {
 	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestExcludedPodTransformRetainsDrainFieldsOnly
 	// NVSentinel: preflight/pkg/controller/cache_test.go: TestTransformPodForCache_InactiveNamespace_ReturnsStub
-	It("keeps only the fields that the drains read", func() {
-		pod := richPod("workload", "eligible", "node-a")
+	It("keeps only the fields that the drains read, and of the containers only the limits of the device resources",
+		func() {
+			pod := richPod("workload", "eligible", "node-a")
 
-		cached := transformPod(pod)
-		Expect(cached).NotTo(BeIdenticalTo(pod))
-		Expect(cached).To(Equal(&corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:              "eligible",
-				Namespace:         "workload",
-				UID:               types.UID("workload-eligible"),
-				ResourceVersion:   "11",
-				DeletionTimestamp: pod.DeletionTimestamp.DeepCopy(),
-				Annotations: map[string]string{
-					devices.PodDeviceAnnotationName: `{"devices":{"nvidia.com/gpu":["GPU-1"]}}`,
-				},
-				OwnerReferences: []metav1.OwnerReference{{Kind: "ReplicaSet"}},
-			},
-			Spec: corev1.PodSpec{
-				NodeName:                      "node-a",
-				TerminationGracePeriodSeconds: new(int64(60)),
-				Containers: []corev1.Container{{
-					Name:      "workload",
-					Resources: corev1.ResourceRequirements{Limits: gpuLimit()},
-				}},
-				InitContainers: []corev1.Container{{
-					Name:      "init",
-					Resources: corev1.ResourceRequirements{Limits: gpuLimit()},
-				}},
-				ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu",
-					ResourceClaimTemplateName: new("gpu-template")}},
-			},
-			Status: corev1.PodStatus{
-				Phase: corev1.PodRunning,
-				ResourceClaimStatuses: []corev1.PodResourceClaimStatus{
-					{Name: "gpu", ResourceClaimName: new("eligible-gpu")},
-				},
-				ExtendedResourceClaimStatus: &corev1.PodExtendedResourceClaimStatus{
-					RequestMappings: []corev1.ContainerExtendedResourceRequest{{
-						ContainerName: "workload", ResourceName: "nvidia.com/gpu", RequestName: "container-0-request-0",
-					}},
-					ResourceClaimName: "eligible-extended-resources-abc12",
-				},
-				Conditions: []corev1.PodCondition{{
-					Type:               corev1.PodReady,
-					Status:             corev1.ConditionTrue,
-					LastTransitionTime: pod.Status.Conditions[0].LastTransitionTime,
-				}},
-			},
-		}))
-	})
+			cached := transformPod(pod)
+			Expect(cached).NotTo(BeIdenticalTo(pod))
+			Expect(cached).To(Equal(keptRichPod(pod)))
+
+			noResource, err := podTransform(nil, nil)(pod.DeepCopy())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(noResource.(*corev1.Pod).Spec.Containers).To(BeNil(), "with no device resource")
+			Expect(noResource.(*corev1.Pod).Spec.InitContainers).To(BeNil(), "with no device resource")
+		})
 
 	// NVSentinel: preflight/pkg/controller/cache_test.go: TestTransformPodForCacheRetainsRequiredFields
-	It("keeps of a pod of a gang its gang volume, its IP, its phase, its deletion and the records of the webhook",
+	It("keeps of a pod of a gang its gang volume, its IP and the records of the webhook, with what the drains read",
 		func() {
 			records := map[string]string{
 				v1alpha1.PreflightRuleAnnotation:     "gpu-nodes/gangs",
@@ -157,8 +188,6 @@ var _ = Describe("The transform of the pods, which the drains read", func() {
 			}
 
 			pod := richPod("team-a", "worker-0", "node-a")
-			pod.OwnerReferences = []metav1.OwnerReference{{Kind: "DaemonSet", Name: "agent"}}
-			pod.Annotations = map[string]string{"unrelated": "discard"}
 			pod.Status.PodIP = "10.0.0.1"
 			pod.Spec.Volumes = []corev1.Volume{
 				{Name: "data", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
@@ -171,20 +200,25 @@ var _ = Describe("The transform of the pods, which the drains read", func() {
 				pod.Annotations[key] = value
 			}
 
-			Expect(transformPod(pod)).To(Equal(&corev1.Pod{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:              "worker-0",
-					Namespace:         "team-a",
-					UID:               types.UID("team-a-worker-0"),
-					ResourceVersion:   "11",
-					DeletionTimestamp: pod.DeletionTimestamp.DeepCopy(),
-					Annotations:       records,
-					OwnerReferences:   []metav1.OwnerReference{{Kind: "DaemonSet"}},
-				},
-				Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: GangConfigVolumeName,
-					VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-						LocalObjectReference: corev1.LocalObjectReference{Name: "preflight-gang"}}}}}},
-				Status: corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.0.1"},
-			}))
+			kept := keptRichPod(pod)
+
+			for key, value := range records {
+				kept.Annotations[key] = value
+			}
+
+			kept.Spec.Volumes = []corev1.Volume{{Name: GangConfigVolumeName,
+				VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+					LocalObjectReference: corev1.LocalObjectReference{Name: "preflight-gang"}}}}}
+			kept.Status.PodIP = "10.0.0.1"
+
+			Expect(transformPod(pod)).To(Equal(kept))
 		})
+
+	It("selects no pod with the label pod-template-generation, which Kubernetes sets on each DaemonSet pod", func() {
+		selector := byObjectOf(OptionsFor(nodecache.NewPruningKeys(), nil, nil), &corev1.Pod{}).Label
+
+		Expect(selector.Matches(labels.Set{extensionsv1beta1.DaemonSetTemplateGenerationKey: "3", "app": "agent"})).
+			To(BeFalse(), "a DaemonSet pod")
+		Expect(selector.Matches(labels.Set{"app": "trainer"})).To(BeTrue(), "a pod of another owner")
+	})
 })

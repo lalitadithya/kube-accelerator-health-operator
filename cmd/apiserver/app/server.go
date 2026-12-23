@@ -31,6 +31,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/preflight"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/logfields"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/memlimit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/signals"
 	productversion "github.com/lalitadithya/kube-accelerator-health-operator/pkg/version"
 )
@@ -124,6 +125,7 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 		"GOTRACEBACK", os.Getenv("GOTRACEBACK"))
 
 	ctrllog.SetLogger(klog.NewKlogr())
+	memlimit.Start(ctx, memlimit.CgroupRoot, memlimit.Interval)
 
 	config, err := NewConfig(ctx, opts)
 	if err != nil {
@@ -245,6 +247,7 @@ func addIncidentService(config CompletedConfig, s *server.Server) error {
 	}
 
 	config.GRPC.UnaryInterceptors = append(config.GRPC.UnaryInterceptors,
+		grpcratelimit.NewInFlightInterceptor(config.Options.MaxCallsInFlight),
 		grpcauth.NewUnaryServerInterceptor(validator, privileged))
 	config.GRPC.UnaryInterceptors = append(config.GRPC.UnaryInterceptors, interceptors(config.Options, service)...)
 

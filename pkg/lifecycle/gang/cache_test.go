@@ -38,7 +38,7 @@ func plainPod(name, namespace, ip string) *corev1.Pod {
 
 // podTransform returns the Pod transform of the cache of the controller-manager, which the preflight controller reads.
 func podTransform() toolscache.TransformFunc {
-	options := healthcache.OptionsFor(nodecache.NewPruningKeys(), nil)
+	options := healthcache.OptionsFor(nodecache.NewPruningKeys(), nil, nil)
 
 	for obj, byObject := range options.ByObject {
 		if _, ok := obj.(*corev1.Pod); ok {

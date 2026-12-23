@@ -300,6 +300,8 @@ make dev-env-clean
 - [`proto/v1/incident.proto`](proto/v1/incident.proto) has the gRPC API that
   health checks use to report incidents. The apiserver serves it over TLS. Each
   health check sends the token of its pod, and may report only for its own node.
+  Keep the default load balancer `pick_first` of gRPC in a health check: the
+  apiserver closes a connection after 30 seconds with no call.
 - The chart value `apiserver.grpc.privilegedServiceAccounts` lists the service
   accounts that may report for each node. Such an account sends the projected
   token of a pod on a node.

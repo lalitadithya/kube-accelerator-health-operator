@@ -80,6 +80,7 @@ spec:
             - --grpc-token-audience={{ required "apiserver.grpc.tokenAudience is necessary" .tokenAudience }}
             - --grpc-token-review-qps={{ .tokenReviewQPS }}
             - --grpc-token-review-burst={{ .tokenReviewBurst | int }}
+            - --grpc-max-calls-in-flight={{ .maxCallsInFlight | int }}
             {{- with .privilegedServiceAccounts }}
             - --grpc-privileged-service-accounts={{ join "," . }}
             {{- end }}
@@ -118,12 +119,15 @@ spec:
             - --mongodb-timeout={{ required "apiserver.mongodb.timeout is necessary with MongoDB" .timeout }}
             {{- end }}
             {{- end }}
-          {{- if .Values.apiserver.panicOnCacheInconsistency }}
-          # A mismatch of the watch cache and MongoDB stops the apiserver.
           env:
+            # A garbage collection starts when the heap grows by 50%, not 100%: a lower memory peak for more CPU.
+            - name: GOGC
+              value: "50"
+            {{- if .Values.apiserver.panicOnCacheInconsistency }}
+            # A mismatch of the watch cache and MongoDB stops the apiserver.
             - name: KUBE_WATCHCACHE_CONSISTENCY_CHECKER
               value: "true"
-          {{- end }}
+            {{- end }}
           ports:
             - name: https
               containerPort: {{ .Values.apiserver.port }}

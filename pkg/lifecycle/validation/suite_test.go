@@ -96,7 +96,7 @@ var _ = AfterSuite(func() {
 
 // cacheOptions returns the options of the cache of the controller-manager, with the scheme of the suite.
 func cacheOptions() cache.Options {
-	options := healthcache.OptionsFor(nodecache.NewPruningKeys(), nil)
+	options := healthcache.OptionsFor(nodecache.NewPruningKeys(), nil, nil)
 	options.Scheme = env.Scheme
 
 	return options

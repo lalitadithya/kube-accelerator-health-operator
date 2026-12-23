@@ -78,7 +78,7 @@ var _ = AfterSuite(func() {
 
 // cacheOptions returns the options of the cache of the controller-manager with no policy, with the scheme of the suite.
 func cacheOptions() cache.Options {
-	options := healthcache.OptionsFor(healthcache.NodeKeys(&pipelinepolicy.Policies{}), nil)
+	options := healthcache.OptionsFor(healthcache.NodeKeys(&pipelinepolicy.Policies{}), nil, nil)
 	options.Scheme = env.Scheme
 
 	return options

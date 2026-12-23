@@ -13,16 +13,19 @@ const (
 	limitPrimary = "primary"
 	// limitSecondary is the label of the secondary limits.
 	limitSecondary = "secondary"
+	// limitInFlight is the label of the limit of calls in flight.
+	limitInFlight = "inflight"
 )
 
 var (
-	// refusals counts the requests that a limit refused, by limit and tier. The secondary limit has no tier.
+	// refusals counts the requests that a limit refused, by limit and tier. Only the primary limit has a tier.
 	refusals = metrics.NewCounterVec(&metrics.CounterOpts{
 		Namespace: "accelerator_health",
 		Subsystem: "grpc",
 		Name:      "rate_limit_refusals_total",
-		Help: "The requests of the gRPC API that a rate limit refused with ResourceExhausted, by limit (primary or " +
-			"secondary) and by the tier of the primary limit (critical or info).",
+		Help: "The requests of the gRPC API that a limit refused, by limit and by the tier of the primary limit " +
+			"(critical or info): a rate limit (primary or secondary) with ResourceExhausted, and the limit of calls " +
+			"in flight (inflight) with Unavailable.",
 		StabilityLevel: metrics.ALPHA,
 	}, []string{"limit", "tier"})
 

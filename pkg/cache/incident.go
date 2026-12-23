@@ -9,14 +9,14 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
-// incidentTransform keeps of an Incident the fields that any controller reads.
+// incidentTransform keeps of an Incident the fields that any controller reads, with shared strings of small sets.
 func incidentTransform(obj any) (any, error) {
 	incident, ok := obj.(*v1alpha1.Incident)
 	if !ok {
 		return nil, fmt.Errorf("expected an Incident, got %T", obj)
 	}
 
-	return &v1alpha1.Incident{
+	kept := &v1alpha1.Incident{
 		TypeMeta: incident.TypeMeta,
 		ObjectMeta: metav1.ObjectMeta{
 			// needed by quarantine, drainer, logcollector, remediation and incident: the identity
@@ -54,7 +54,11 @@ func incidentTransform(obj any) (any, error) {
 			// needed by remediation
 			Remediation: incident.Status.Remediation,
 		},
-	}, nil
+	}
+
+	shareIncident(kept)
+
+	return kept, nil
 }
 
 // ownFinalizer returns a list with only finalizer when finalizers has it, else nil.

@@ -112,7 +112,7 @@ func startReconciler(ctx context.Context, batchPeriod time.Duration, reads inter
 	rules := lifecyclepolicy.Rules(policies, v1alpha1.LifecycleTriggerNewNode)
 
 	options := env.ManagerOptions()
-	options.Cache = healthcache.Options(pipelinePolicies, rules, nil)
+	options.Cache = healthcache.Options(pipelinePolicies, rules, nil, nil)
 
 	mgr, err := ctrl.NewManager(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())
@@ -164,7 +164,7 @@ func startGateReconciler(ctx context.Context, criteria *readiness.Criteria) {
 	rules := lifecyclepolicy.Rules(policies, v1alpha1.LifecycleTriggerNewNode)
 
 	options := env.ManagerOptions()
-	options.Cache = healthcache.Options(pipelinePolicies, rules, criteria)
+	options.Cache = healthcache.Options(pipelinePolicies, rules, criteria, nil)
 
 	mgr, err := ctrl.NewManager(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())

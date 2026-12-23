@@ -484,3 +484,50 @@ var _ = Describe("The shutdown of the apiserver in the MongoDB mode", func() {
 				Impact).To(ConsistOf(agentImpact(reporterAgent, "DeviceFellOffBus")))
 		})
 })
+
+// A whole apiserver in the MongoDB mode with a limit of one call in flight, which a call that waits for MongoDB holds.
+var _ = Describe("The limit of calls in flight of the apiserver in the MongoDB mode", func() {
+	It("refuses each call over the limit at once with Unavailable, before the authentication and with no write, and "+
+		"takes calls again after the call in flight ends", func(ctx SpecContext) {
+		database := replicaSet.NewDatabase()
+		full := startFullServer(ctx, apiservertesting.Options{MongoDB: replicaSet}, "--mongodb-database="+database,
+			"--grpc-max-calls-in-flight=1")
+
+		admin, err := full.server.AdminConfig(ctx, env, "apiserver-call-limit-admin")
+		Expect(err).NotTo(HaveOccurred())
+
+		served := incidentsClient(admin)
+		node, other := newNode(ctx), newNode(ctx)
+		failure := nodeFailure(node.Name)
+
+		Expect(replicaSet.FailCommand(ctx, 1, []string{"insert"}, bson.D{{Key: "blockConnection", Value: true},
+			{Key: "blockTimeMS", Value: 3000}, {Key: "namespace", Value: database + ".incidents_objects"}})).
+			To(Succeed())
+		DeferCleanup(replicaSet.FailCommandOff)
+
+		reply := make(chan error, 1)
+
+		go func() { reply <- full.report(ctx, node.Name, failure) }()
+
+		Eventually(ctx, func() []v1alpha1.IncidentReport {
+			return reportsOf(ctx, served, node.Name, failure)
+		}).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).ShouldNot(BeEmpty(),
+			"the call writes its IncidentReport, and waits for the write of its Incident")
+
+		Expect(full.report(ctx, other.Name, nodeFailure(other.Name))).To(haveCode(codes.Unavailable),
+			"a call of another node")
+		Expect(full.reportAs(ctx, "", other.Name, nodeFailure(other.Name))).To(haveCode(codes.Unavailable),
+			"a call with no token, which the authentication refuses only after the limit")
+
+		var replied error
+		Eventually(reply).WithTimeout(eventuallyTimeout).Should(Receive(&replied))
+		Expect(replied).NotTo(HaveOccurred())
+		Expect(apierrors.IsNotFound(served.Get(ctx, client.ObjectKey{Name: other.Name}, &v1alpha1.Incident{}))).
+			To(BeTrue(), "a refused call writes nothing")
+
+		Expect(full.reportAs(ctx, "", other.Name, nodeFailure(other.Name))).To(haveCode(codes.Unauthenticated))
+		Expect(full.report(ctx, other.Name, nodeFailure(other.Name))).To(Succeed())
+		Expect(entryOf(getIncident(ctx, served, other.Name), v1alpha1.IncidentTypeNodeFailed).Impact).
+			To(ConsistOf(agentImpact(reporterAgent, "DeviceFellOffBus")))
+	})
+})

@@ -57,7 +57,7 @@ func startController(ctx context.Context) string {
 	Expect(err).NotTo(HaveOccurred())
 
 	options := env.ManagerOptions()
-	options.Cache = healthcache.OptionsFor(nodecache.NewPruningKeys(), nil)
+	options.Cache = healthcache.OptionsFor(nodecache.NewPruningKeys(), nil, nil)
 
 	mgr, err := ctrl.NewManager(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())

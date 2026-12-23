@@ -9,7 +9,7 @@
 // The certificate loads at the start, so a bad certificate stops the start. A certificate watcher loads the files again
 // when they change. The handshakes use the last pair that parsed, so a rotation in steps does not stop them.
 //
-// A connection has a maximum age, so that a rollout spreads the plugins over the new replicas. The two buffers of a
-// connection set most of the memory that each connected plugin costs. The defaults are those of the deployment
-// platform connector of NVSentinel.
+// A connection has a maximum age, so that a rollout spreads the plugins over the new replicas. A connection with no
+// call for 30 seconds closes, so a plugin holds no connection between its reports. The read buffer is off, because TLS
+// keeps a buffer. The other defaults are those of the platform connector of NVSentinel.
 package options

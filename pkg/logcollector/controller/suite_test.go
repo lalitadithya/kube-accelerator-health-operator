@@ -44,7 +44,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	env, err = testenv.Start()
 	Expect(err).NotTo(HaveOccurred())
 
-	options := healthcache.OptionsFor(nodecache.NewPruningKeys(), nil)
+	options := healthcache.OptionsFor(nodecache.NewPruningKeys(), nil, nil)
 	options.Scheme = env.Scheme
 	suiteCache, err = cache.New(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())

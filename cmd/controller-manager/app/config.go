@@ -140,7 +140,7 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions, logger logr.L
 	newNodeRules := lifecyclepolicy.Rules(lifecyclePolicies, v1alpha1.LifecycleTriggerNewNode)
 
 	mgr, err := newManager(manager.config, scheme, manager.mapper, opts, healthcache.Options(policies, newNodeRules,
-		criteria), logger)
+		criteria, kinds), logger)
 	if err != nil {
 		return nil, fmt.Errorf("failed to set up the manager: %w", err)
 	}

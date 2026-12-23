@@ -5,7 +5,11 @@ import (
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
+	extensionsv1beta1 "k8s.io/api/extensions/v1beta1"
 	resourcev1 "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/selection"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -29,13 +33,24 @@ const IncidentNodeField = ".spec.nodeMeta.name"
 // GangIndex is the field index of the gang pods by the name of the ConfigMap of their gang volume.
 const GangIndex = ".spec.volumes.gangConfigMap"
 
-// Options returns the options of the cache of the controller-manager, with the keys that the rules and criteria read.
+// noDaemonSetPods selects the pods with no label pod-template-generation, which Kubernetes sets on each DaemonSet pod.
+var noDaemonSetPods = labels.NewSelector().Add(noLabel(extensionsv1beta1.DaemonSetTemplateGenerationKey))
+
+// noLabel returns the requirement that an object has no label key. The key must be valid.
+func noLabel(key string) labels.Requirement {
+	requirement, err := labels.NewRequirement(key, selection.DoesNotExist, nil)
+	utilruntime.Must(err)
+
+	return *requirement
+}
+
+// Options returns the options of the cache of the controller-manager, for the rules, the criteria and the device kinds.
 func Options(policies *pipelinepolicy.Policies, newNodeRules []lifecyclepolicy.Rule,
-	criteria *readiness.Criteria) ctrlcache.Options {
+	criteria *readiness.Criteria, kinds v1alpha1.DeviceKinds) ctrlcache.Options {
 	keys := NodeKeys(policies)
 	addNewNodeKeys(&keys, newNodeRules, criteria)
 
-	options := OptionsFor(keys, PodLabelKeys(policies))
+	options := OptionsFor(keys, PodLabelKeys(policies), kinds)
 
 	if watch := ResourceSliceWatch(newNodeRules, criteria); watch.Enabled {
 		options.ByObject[&resourcev1.ResourceSlice{}] = ctrlcache.ByObject{
@@ -45,14 +60,14 @@ func Options(policies *pipelinepolicy.Policies, newNodeRules []lifecyclepolicy.R
 	return options
 }
 
-// OptionsFor returns the options of the cache with the Node keys and the pod label keys of the rules.
-func OptionsFor(nodeKeys nodecache.Keys, podLabelKeys []string) ctrlcache.Options {
+// OptionsFor returns the options of the cache with the Node keys and the pod label keys of the rules, and the kinds.
+func OptionsFor(nodeKeys nodecache.Keys, podLabelKeys []string, kinds v1alpha1.DeviceKinds) ctrlcache.Options {
 	return ctrlcache.Options{
 		DefaultTransform: ctrlcache.TransformStripManagedFields(),
 		ByObject: map[client.Object]ctrlcache.ByObject{
 			&v1alpha1.Incident{}:           {Transform: incidentTransform},
 			&corev1.Node{}:                 {Transform: nodeTransform(nodeKeys)},
-			&corev1.Pod{}:                  {Transform: podTransform(podLabelKeys)},
+			&corev1.Pod{}:                  {Label: noDaemonSetPods, Transform: podTransform(podLabelKeys, kinds)},
 			&v1alpha1.ValidationRequest{}:  {Transform: validationRequestTransform},
 			&v1alpha1.RemediationRequest{}: {Transform: remediationRequestTransform},
 			&v1alpha1.DrainRequest{}:       {Transform: drainRequestTransform},
