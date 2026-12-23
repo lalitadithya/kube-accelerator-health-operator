@@ -6,17 +6,14 @@ import (
 
 	authenticationv1 "k8s.io/api/authentication/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apiserver/pkg/authentication/serviceaccount"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/options"
-	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	drainercontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
 	incidentcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/controller"
@@ -38,9 +35,6 @@ import (
 type ControllerContext struct {
 	// Options are the options of the process, with the configuration of each controller.
 	Options options.CompletedOptions
-
-	// Scheme is the scheme of the clients and of the manager.
-	Scheme *runtime.Scheme
 
 	// Clientset is the typed client of the controller.
 	Clientset kubernetes.Interface
@@ -111,7 +105,7 @@ func newQuarantineController(_ context.Context, cc ControllerContext) (*Controll
 func newDrainerController(ctx context.Context, cc ControllerContext) (*Controller, error) {
 	policies, kinds := cc.Policies, cc.DeviceKinds
 
-	if err := evaluator.CompileSections(ctx, policies); err != nil {
+	if err := evaluator.CompileSections(ctx, policies, kinds); err != nil {
 		return nil, fmt.Errorf("failed to compile the drain sections: %w", err)
 	}
 
@@ -173,33 +167,18 @@ func newRemediationController(_ context.Context, cc ControllerContext) (*Control
 	}, nil
 }
 
-// newLifecycleController returns the lifecycle stage: its three reconcilers, and the cache of the test resources.
+// newLifecycleController returns the lifecycle stage: its three reconcilers.
 func newLifecycleController(_ context.Context, cc ControllerContext) (*Controller, error) {
 	return &Controller{
 		Setup: func(ctx context.Context, mgr ctrl.Manager) error {
-			namespace := cc.Options.Lifecycle.TestNamespace
-
-			testCacheOptions := healthcache.TestObjectOptions(namespace)
-			testCacheOptions.HTTPClient = mgr.GetHTTPClient()
-			testCacheOptions.Scheme = cc.Scheme
-			testCacheOptions.Mapper = mgr.GetRESTMapper()
-
-			testCache, err := cache.New(mgr.GetConfig(), testCacheOptions)
-			if err != nil {
-				return fmt.Errorf("failed to create the cache of the test resources: %w", err)
-			}
-
-			if err := mgr.Add(testCache); err != nil {
-				return fmt.Errorf("failed to add the cache of the test resources: %w", err)
-			}
-
 			tests, err := validation.NewTests(ctx, cc.Tests, mgr.GetRESTMapper())
 			if err != nil {
 				return fmt.Errorf("failed to prepare the ValidationTests: %w", err)
 			}
 
-			if err := validation.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), testCache, tests,
-				namespace, cc.ReadinessCriteria).SetupWithManager(ctx, mgr); err != nil {
+			if err := validation.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), tests,
+				cc.Options.Lifecycle.TestNamespace, cc.Options.Lifecycle.TestCheckPeriod,
+				cc.ReadinessCriteria).SetupWithManager(ctx, mgr); err != nil {
 				return fmt.Errorf("failed to register the %s reconciler: %w", validation.Name, err)
 			}
 

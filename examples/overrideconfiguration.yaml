@@ -1,0 +1,21 @@
+# The override rules of the incident service, with the examples of NVSentinel. The first rule that matches an incident sets its status, its recovery ladder, or both. An OverrideConfiguration is a YAML file of the API, and no custom resource. Put its rules in the chart value apiserver.overrideRules: the chart writes this file for the apiserver, which reads it when it starts.
+apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+kind: OverrideConfiguration
+metadata:
+  name: override-rules
+spec:
+  rules:
+  # The XID 109 needs no remediation in this cluster: only the history keeps it. Here, a syslog health check sends the XID in the measurement xid, a google.protobuf.Int64Value with a JSON string value.
+  - name: suppress-xid-109
+    when: "report.reason == 'SysLogsXIDError' && 'xid' in report.measurements && report.measurements.xid.value == '109'"
+    override:
+      status: INFO
+  # An NVLink failure gets a reset of the GPU, then a reboot of the node. A change of this rule can give a fault of an Incident another ladder: then the apiserver refuses its reports, as for an agent.
+  - name: nvlink-reset-then-reboot
+    when: "report.reason == 'GpuNvlinkWatch' && report.status == 'CRITICAL'"
+    override:
+      recoveryLadder:
+      - scope: DEVICE
+        action: COMPONENT_RESET
+      - scope: NODE
+        action: RESTART_BM

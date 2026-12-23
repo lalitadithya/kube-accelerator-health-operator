@@ -429,7 +429,7 @@ func (r *Reconciler) testOf(group *v1alpha1.TestGroupStatus) (*test, string) {
 	return r.Tests.get(group.Tests[0])
 }
 
-// finishedObjects returns the cached test resources of the finished attempts, and on an error those that it found.
+// finishedObjects returns the test resources of the finished attempts, and on an error those that it found.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.cleanupFinishedTestGroupObjects
 func (r *Reconciler) finishedObjects(ctx context.Context,
 	validationRequest *v1alpha1.ValidationRequest) ([]*unstructured.Unstructured, error) {

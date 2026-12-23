@@ -14,13 +14,18 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/failevent"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentlock"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 // Name is the name of the controller in the logs and the metrics, and the field manager of its writes.
 const Name = "logcollector"
+
+// eventReason is the reason of the `Warning` Event of a failed pass of the controller.
+const eventReason = "LogCollectorPassFailed"
 
 // The condition of the stage, and the reasons of its states: the terminal state and the work.
 const (
@@ -31,6 +36,11 @@ const (
 	// reasonRunning is the state while the pod of the plan runs.
 	reasonRunning = v1alpha1.ReasonInProgress
 )
+
+// init adds 0 for each reason of the stage to the counter of the transitions of the stages.
+func init() {
+	stage.RegisterTransitions(Name, conditionType, reasonSucceeded, reasonRunning)
+}
 
 // Reconciler reconciles the Incidents for the log collection stage.
 // NVSentinel: fault-remediation/pkg/reconciler/reconciler.go: FaultRemediationReconciler
@@ -59,7 +69,8 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Named(Name).
 		For(&v1alpha1.Incident{}).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(incidentOfPod)).
-		Complete(stage.Traced[v1alpha1.Incident](Name, mgr.GetCache(), r)); err != nil {
+		Complete(stage.TracedStage(Name, conditionType, mgr.GetCache(),
+			failevent.Wrap(eventReason, mgr.GetCache(), mgr.GetEventRecorder(Name), r))); err != nil {
 		return fmt.Errorf("failed to build the controller: %w", err)
 	}
 
@@ -80,6 +91,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	defer incidentlock.Unlock(incident)
 
+	ctx = tracing.Step(ctx, tracing.StepPreconditions)
+
 	if !checkPreconditions(ctx, incident) {
 		return reconcile.Result{}, nil
 	}
@@ -87,6 +100,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	plan, observedGeneration := storedPlan(incident)
 
 	if observedGeneration != incident.Generation {
+		ctx = tracing.Step(ctx, tracing.StepDecide)
+
 		newPlan, err := r.plan(ctx, &incident.Spec)
 		if err != nil {
 			return reconcile.Result{}, fmt.Errorf("failed to plan the log collection: %w", err)
@@ -95,10 +110,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		plan = newPlan
 	}
 
+	ctx = tracing.Step(ctx, tracing.StepExecute)
+
 	condition, requeueAfter, err := r.apply(ctx, incident, plan)
 	if err != nil {
 		return reconcile.Result{}, fmt.Errorf("failed to apply the log collection plan: %w", err)
 	}
+
+	ctx = tracing.Step(ctx, tracing.StepPersistCondition)
 
 	reply, err := r.persist(ctx, incident, plan, condition)
 	if err != nil {

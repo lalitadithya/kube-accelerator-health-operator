@@ -35,7 +35,7 @@ func WithTracerProvider(provider trace.TracerProvider) Option {
 func (s *IncidentService) startWrite(ctx context.Context, incident *v1alpha1.Incident,
 	created bool) (context.Context, trace.Span) {
 	options := []trace.SpanStartOption{trace.WithAttributes(
-		attribute.String("k8s.node.name", v1alpha1.NodeName(&incident.Spec)),
+		tracing.NodeKey.String(v1alpha1.NodeName(&incident.Spec)),
 		attribute.Bool("incident.created", created))}
 
 	if before := tracing.SpanContextOf(incident); before.IsValid() {

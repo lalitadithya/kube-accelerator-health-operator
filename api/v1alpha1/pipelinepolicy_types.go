@@ -193,7 +193,7 @@ type PodPolicy struct {
 	// +optional
 	Timeout *metav1.Duration `json:"timeout,omitempty"`
 
-	// OnlyPodRequestingDevices is true when a full drain moves only the pods of the policy that use an accelerator.
+	// OnlyPodRequestingDevices is true when a full drain moves only the pods of the policy that use a configured device.
 	// +optional
 	OnlyPodRequestingDevices bool `json:"onlyPodRequestingDevices,omitempty"`
 }

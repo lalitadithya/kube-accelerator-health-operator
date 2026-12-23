@@ -244,7 +244,7 @@ func (s *IncidentService) shouldSkipEntry(ctx context.Context, merged v1alpha1.I
 		return false
 	}
 
-	policies, err := pipelinepolicy.MatchingPolicies(s.policies, &merged)
+	policies, err := pipelinepolicy.MatchingPolicies(ctx, s.policies, &merged)
 	if err != nil {
 		klog.FromContext(ctx).Error(err, "A rule of the PipelinePolicies failed to evaluate: the failure keeps the "+
 			"impacts of the call", "failure", merged.Type)

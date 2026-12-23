@@ -22,6 +22,8 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 // Name is the name of the preflight controller in the logs and the metrics, and the field manager of its writes.
@@ -54,7 +56,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Named(Name).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(gangOfPod)).
 		WithEventFilter(gangPodPredicate()).
-		Complete(r); err != nil {
+		Complete(stage.TracedBy(Name, nil, r)); err != nil {
 		return fmt.Errorf("failed to build the controller: %w", err)
 	}
 
@@ -118,6 +120,8 @@ func gangOfPod(_ context.Context, obj client.Object) []reconcile.Request {
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	logger := klog.FromContext(ctx)
 
+	ctx = tracing.Step(ctx, tracing.StepPreconditions)
+
 	pods := &corev1.PodList{}
 	if err := r.client.List(ctx, pods, client.InNamespace(req.Namespace), client.MatchingFields{cache.GangIndex: req.Name},
 		client.MatchingLabels{v1alpha1.PreflightLabel: v1alpha1.PreflightLabelValue}); err != nil {
@@ -142,10 +146,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			"discovery in the LifecyclePolicies that the controller-manager read at its start", rule)
 	}
 
+	ctx = tracing.Step(ctx, tracing.StepDecide)
+
 	owner, data, err := r.desired(ctx, req, discoverer, podGroup, members)
 	if err != nil {
-		return reconcile.Result{}, fmt.Errorf("failed to make the gang ConfigMap: %w", err)
+		return reconcile.Result{}, fmt.Errorf("failed to make the gang ConfigMap of the Preflight rule %s: %w", rule, err)
 	}
+
+	ctx = tracing.Step(ctx, tracing.StepExecute)
 
 	if err := r.write(ctx, req, owner, data); err != nil {
 		return reconcile.Result{}, fmt.Errorf("failed to write the gang ConfigMap: %w", err)
@@ -214,7 +222,7 @@ func (r *Reconciler) desired(ctx context.Context, req reconcile.Request, discove
 		return nil, nil, fmt.Errorf("failed to read the PodGroup of the gang: %w", err)
 	}
 
-	expectedCount, err := discoverer.MinCount(podGroup)
+	expectedCount, err := discoverer.MinCount(ctx, podGroup)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to find the size of the gang: %w", err)
 	}

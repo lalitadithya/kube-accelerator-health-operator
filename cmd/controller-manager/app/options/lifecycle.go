@@ -25,7 +25,8 @@ type LifecycleControllerOptions struct {
 // NVSentinel: docs/requirements/scale-test-report.md: QPS
 func newLifecycleControllerOptions() *LifecycleControllerOptions {
 	return &LifecycleControllerOptions{&config.LifecycleControllerConfiguration{
-		Client: config.ClientConfiguration{QPS: 700, Burst: 1400},
+		Client:          config.ClientConfiguration{QPS: 700, Burst: 1400},
+		TestCheckPeriod: time.Minute,
 	}}
 }
 
@@ -35,6 +36,8 @@ func (o *LifecycleControllerOptions) AddFlags(fs *pflag.FlagSet) {
 	addControllerFlags(fs, Lifecycle, &o.Client, nil)
 	fs.StringVar(&o.TestNamespace, "test-namespace", o.TestNamespace,
 		"Set the namespace of the validation test resources; in a pod, the default is the namespace of the pod.")
+	fs.DurationVar(&o.TestCheckPeriod, "test-check-period", o.TestCheckPeriod,
+		"Set the time between two checks of a running validation test.")
 	fs.Var(taintVar{value: &o.NewNodeGateTaint}, "new-node-gate-taint",
 		"Set the gate taint of the new Nodes, which the kubelet sets at registration, as key=value:effect or "+
 			"key:effect; the effect is NoSchedule or NoExecute.")
@@ -48,6 +51,10 @@ func (o *LifecycleControllerOptions) AddFlags(fs *pflag.FlagSet) {
 // Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions.Validate
 func (o *LifecycleControllerOptions) Validate() []error {
 	errs := validateController(Lifecycle, o.Client, nil)
+
+	if o.TestCheckPeriod <= 0 {
+		errs = append(errs, fmt.Errorf("--test-check-period must be more than 0s, got %s", o.TestCheckPeriod))
+	}
 
 	if o.NewNodeBatchPeriod < 0 || o.NewNodeBatchPeriod > maxNewNodeBatchPeriod {
 		errs = append(errs, fmt.Errorf("--new-node-batch-period must be from 0s to %s, got %s",

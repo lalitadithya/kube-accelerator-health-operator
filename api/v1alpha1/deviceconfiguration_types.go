@@ -70,7 +70,8 @@ type DeviceSource struct {
 // AddConfigurationToScheme adds the configuration kinds, which are files and no API resources, to scheme.
 // NVSentinel: lifecycle-manager/api/v1alpha1/validationconfiguration_types.go: init
 func AddConfigurationToScheme(scheme *runtime.Scheme) error {
-	scheme.AddKnownTypes(GroupVersion, &DeviceConfiguration{}, &ValidationTest{}, &ReadinessConfiguration{})
+	scheme.AddKnownTypes(GroupVersion, &DeviceConfiguration{}, &ValidationTest{}, &ReadinessConfiguration{},
+		&OverrideConfiguration{})
 
 	return nil
 }

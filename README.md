@@ -308,6 +308,9 @@ make dev-env-clean
   runner does not have fails the test. When the lifecycle controller ends an
   attempt early, the nodes of the attempt stay busy until its test resource is
   gone.
+- The lifecycle controller watches no test resource. It checks a running test
+  each minute, or at the timeout of the test when that comes first. The chart
+  value `controllerManager.lifecycle.testCheckPeriod` sets this period.
 - [`proto/v1/incident.proto`](proto/v1/incident.proto) has the gRPC API that
   health checks use to report incidents. The apiserver serves it over TLS. Each
   health check sends the token of its pod. Keep the default load balancer
@@ -350,22 +353,48 @@ make dev-env-clean
   checks, and the metrics ports for Prometheus.
 - The apiserver writes an `audit.k8s.io/v1` event for each call of the incident
   gRPC API, also for a refused call. In the MongoDB mode, it also writes an
-  event for each request of its API. The events go to its standard output,
-  apart from its logs on the standard error. The chart value
-  `apiserver.audit.policy` sets the audit policy. A rule with the level `None`
-  and the verb `report` removes the events of the calls.
+  event for each request of its API. The chart value `apiserver.audit.policy`
+  sets the audit policy. A rule with the level `None` and the verb `report`
+  removes the events of the calls.
+- Each apiserver pod writes its audit events to the file `<pod name>.log` in
+  the folder `/var/log/kube-accelerator-health-operator/audit` of its node, the
+  chart value `apiserver.audit.logDir`. A node log shipper must collect this
+  folder. The apiserver rotates the file at 100 MB, and keeps 10 compressed
+  files for not more than 30 days. At its start, it removes the audit files of
+  the folder that are older than 30 days, also the files of deleted pods.
 - The apiserver checks each incident of a call before the rate limits, and
-  refuses the whole call for one bad incident. A call that loses a race with
-  another write of the `Incident` gets `UNAVAILABLE`: send it again.
+  refuses the whole call for one bad incident. A call has at most 10
+  incidents, and an incident has at most 10 impacts: report more entities in
+  more calls. A device ID or name has only letters, digits, `.`, `_`, `:`, `-`
+  and `/`, and no `..`. GPU UUIDs, MIG IDs and PCI addresses have this form. A
+  call that loses a race with another write of the `Incident` gets
+  `UNAVAILABLE`: send it again.
 - The apiserver does not process an incident with the status `INFO` or with
   `dry_run` set: with the history on, it keeps only its report. It merges each
   other incident into the failures of the Incident, and drops the new impacts of
   a failure that no rule selects. It never drops the end of a failure.
+- The chart value `apiserver.overrideRules` lists the override rules of the
+  incident service, as in
+  [`examples/overrideconfiguration.yaml`](examples/overrideconfiguration.yaml).
+  Each rule reads `report`, an incident of a call as its `IncidentReport` has
+  it. The first rule that matches an incident sets its `status`, its
+  `recoveryLadder`, or both. The rules run after the authentication, the RBAC
+  and the validation, so a rule can raise an `INFO` incident.
+- A call that an override rule makes invalid gets the reply of the validation.
+  The rate limits count the call as the agent sent it. The history keeps the
+  changed incident, with the rule in the annotation
+  `accelerator-health.node.x-k8s.io/override-rule` of its `IncidentReport`. A
+  change of the rules can give a fault of an `Incident` another ladder: then
+  the apiserver refuses its reports, as for an agent.
 - Each replica of the apiserver allows 2 reports a minute for each node, and 4
   more reports a minute with only `INFO` incidents. It allows 2 changes of each
   fault that an agent reports for a node or a device in 5 minutes. The chart
   values `apiserver.grpc.primaryRateLimit` and
   `apiserver.grpc.secondaryRateLimit` set these limits, or turn them off.
+- The quarantine, drainer, logcollector, remediation and incident controllers
+  write a `Warning` Event on the `Incident` for each failed pass:
+  `kubectl describe incident <node>` shows them. Each controller writes at
+  most 5 Events a second and drops the others. The logs keep each error.
 - The chart value `controllerManager.remediation.coolDown` sets the cool-down
   of the remediation.
 - When a step of the recovery ladder fails, the remediation does the next
@@ -374,9 +403,18 @@ make dev-env-clean
   the health check. The failure of a GPU can end before its repair fails, and
   the next step can act on the node. Then the pipeline uncordons the node with
   no test, but a failed test before the repair keeps the node cordoned.
+- The release removes the cordon of the quarantine, also when an admin
+  cordoned the node before the failure, for example for maintenance. If you
+  cordon nodes for maintenance, configure the quarantine of the
+  `PipelinePolicy` with a taint, not with a cordon. Then the release removes
+  only the taint of the quarantine.
 - The chart value `apiserver.history.enabled` turns on the history of step 5.
   The chart default is off, and the development environment turns it on.
 - The chart value `apiserver.mongodb.enabled` keeps the `Incident` and the
   `IncidentReport` resources in MongoDB, through the apiserver, in place of
   custom resources.
+- The chart value `apiserver.mongodb.tlsSecret.name` names a Secret with the
+  CA of MongoDB in `ca.crt`. With `tls.crt` and `tls.key`, the apiserver uses
+  this client certificate for the X.509 authentication, and loads it again
+  when it changes.
 - The [`Makefile`](Makefile) has the targets of the development environment.

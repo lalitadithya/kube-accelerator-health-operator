@@ -45,7 +45,7 @@ var _ = Describe("Decide", func() {
 		policy := createPolicy(ctx, uniqueName("gpu"), withDrain(rule("first", 5, anyFailure), true),
 			withDrain(rule("second", 5, anyFailure), true))
 
-		decision, err := Decide(load(ctx), Drain, nodeFailure, gpuNode(nil))
+		decision, err := Decide(ctx, load(ctx), Drain, nodeFailure, gpuNode(nil))
 
 		Expect(err).NotTo(HaveOccurred())
 		Expect(decision.Name).To(Equal(v1alpha1.RuleSetName(policy, "first")))
@@ -56,7 +56,7 @@ var _ = Describe("Decide", func() {
 		createPolicy(ctx, uniqueName("b"), withDrain(rule("r", 5, anyFailure), true))
 		a := createPolicy(ctx, uniqueName("a"), withDrain(rule("r", 5, anyFailure), true))
 
-		decision, err := Decide(load(ctx), Drain, nodeFailure, gpuNode(nil))
+		decision, err := Decide(ctx, load(ctx), Drain, nodeFailure, gpuNode(nil))
 
 		Expect(err).NotTo(HaveOccurred())
 		Expect(decision.Name).To(Equal(v1alpha1.RuleSetName(a, "r")))
@@ -67,7 +67,7 @@ var _ = Describe("Decide", func() {
 		policy := createPolicy(ctx, uniqueName("gpu"), withQuarantine(rule("broken", 10, failsToEvaluate), true),
 			withDrain(rule("drain", 1, anyFailure), true))
 
-		decision, err := Decide(load(ctx), Drain, nodeFailure, gpuNode(nil))
+		decision, err := Decide(ctx, load(ctx), Drain, nodeFailure, gpuNode(nil))
 
 		Expect(err).NotTo(HaveOccurred())
 		Expect(decision.Name).To(Equal(v1alpha1.RuleSetName(policy, "drain")))

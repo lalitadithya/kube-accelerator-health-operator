@@ -63,8 +63,14 @@ type draPod struct {
 	claim corev1.PodResourceClaim
 	// boundClaim is the ResourceClaim that the scheduler generated for claim, or "" for none.
 	boundClaim string
+	// noClaimNeeded is true when the scheduler records that claim needs no ResourceClaim.
+	noClaimNeeded bool
 	// limitByDRA is the ResourceClaim through which a DRA driver serves the GPU limit of the pod, or "" for none.
 	limitByDRA string
+	// gpuLimit is true when the container has a GPU limit of the device plugin.
+	gpuLimit bool
+	// initGPULimit is true when an init container has a GPU limit of the device plugin.
+	initGPULimit bool
 }
 
 // gpuTemplateClaim is a claim of a pod spec from a template, for which the scheduler generates a ResourceClaim.
@@ -77,8 +83,14 @@ func createDRAPod(ctx context.Context, namespace, name, nodeName string, p draPo
 			pod.Annotations = map[string]string{devices.PodDeviceAnnotationName: p.annotation}
 		}
 
-		if p.limitByDRA != "" {
+		if p.limitByDRA != "" || p.gpuLimit {
 			pod.Spec.Containers[0].Resources.Limits = corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}
+		}
+
+		if p.initGPULimit {
+			pod.Spec.InitContainers = []corev1.Container{{Name: "setup", Image: "busybox",
+				Resources: corev1.ResourceRequirements{
+					Limits: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}}}}
 		}
 
 		if p.claim.Name != "" {
@@ -86,16 +98,19 @@ func createDRAPod(ctx context.Context, namespace, name, nodeName string, p draPo
 		}
 	})
 
-	if p.boundClaim == "" && p.limitByDRA == "" {
+	if p.boundClaim == "" && !p.noClaimNeeded && p.limitByDRA == "" {
 		return
 	}
 
 	pod := &corev1.Pod{}
 	Expect(env.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, pod)).To(Succeed())
 
-	if p.boundClaim != "" {
+	switch {
+	case p.boundClaim != "":
 		pod.Status.ResourceClaimStatuses = []corev1.PodResourceClaimStatus{{Name: p.claim.Name,
 			ResourceClaimName: new(p.boundClaim)}}
+	case p.noClaimNeeded:
+		pod.Status.ResourceClaimStatuses = []corev1.PodResourceClaimStatus{{Name: p.claim.Name}}
 	}
 
 	if p.limitByDRA != "" {
@@ -494,6 +509,99 @@ var _ = Describe("A drain that runs", func() {
 			"is served by DRA driver other.example.com, which the device kind does not list; add the driver to "+
 				"nodeAgent.deviceKinds"),
 	)
+
+	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_DRAClaims_DetectsGPURequests
+	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_ConfiguredEntityType_UsesItsDevices
+	DescribeTable("of the whole node with onlyPodRequestingDevices moves only a pod that uses a configured device, and "+
+		"the other pods stay and do not block the drain",
+		func(ctx SpecContext, p draPod, moves bool, wantErr string) {
+			createPolicy(ctx, drainRule(v1alpha1.PodPolicy{Mode: v1alpha1.DrainModeEvict,
+				OnlyPodRequestingDevices: true}))
+			node := createNode(ctx, nil)
+			namespace := createNamespace(ctx)
+			createClaim(ctx, namespace, "gpu-claim", "device", "gpu.nvidia.com", "gpu.nvidia.com")
+			createClaim(ctx, namespace, "gpu-generated", "device", "gpu.nvidia.com", "gpu.nvidia.com")
+			createClaim(ctx, namespace, "nic-claim", "device", "nic.example.com", "nic.example.com")
+			createDRAPod(ctx, namespace, "app", node.Name, p)
+			createIncident(ctx, node.Name, nodeFailure(node.Name))
+			quarantine(ctx, node)
+			r := newDrainer(ctx, gpuKinds())
+
+			_, err := pass(ctx, r, node.Name)
+			if wantErr != "" {
+				Expect(err).To(MatchError(ContainSubstring(wantErr)))
+				Expect(evicted(ctx, namespace, "app")).To(BeFalse(), "a drain that cannot check a pod moves no pod")
+				Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
+					"Draining the node"))
+
+				return
+			}
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(evicted(ctx, namespace, "app")).To(Equal(moves))
+
+			if moves {
+				endPod(ctx, namespace, "app")
+				mustPass(ctx, r, node.Name)
+			}
+
+			Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
+				"Drained the node"))
+		},
+		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_DRAClaims_DetectsGPURequests/annotated pod with an entry for every DRA driver is drained without reading its claim
+		Entry("a pod with the device annotation of the node-agent, also with a claim that is not in the cache",
+			draPod{annotation: `{"devices":{"gpu.nvidia.com":["GPU-1"]}}`,
+				claim: corev1.PodResourceClaim{Name: "gpu", ResourceClaimName: new("missing-claim")}}, true, ""),
+		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_DRAClaims_DetectsGPURequests/unannotated pod with GPU limit fails partial drain and is GPU-only drained
+		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_ConfiguredEntityType_UsesItsDevices/unannotated pod with a device-plugin limit fails the drain
+		Entry("a pod with a GPU limit and no device annotation", draPod{gpuLimit: true}, true, ""),
+		Entry("a pod whose init container has a GPU limit", draPod{initGPULimit: true}, true, ""),
+		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_DRAClaims_DetectsGPURequests/unannotated pod with GPU claim fails partial drain
+		Entry("a pod with a claim of the GPU DeviceClass and no device annotation",
+			draPod{claim: corev1.PodResourceClaim{Name: "gpu", ResourceClaimName: new("gpu-claim")}}, true, ""),
+		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_DRAClaims_DetectsGPURequests/unannotated pod with generated GPU claim fails partial drain without reading the template
+		Entry("a pod whose generated claim has the GPU DeviceClass",
+			draPod{claim: gpuTemplateClaim, boundClaim: "gpu-generated"}, true, ""),
+		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_DRAClaims_DetectsGPURequests/unannotated pod with non-GPU claim is not a GPU pod
+		Entry("a pod with a claim of a NIC, which no device kind lists",
+			draPod{claim: corev1.PodResourceClaim{Name: "nic", ResourceClaimName: new("nic-claim")}}, false, ""),
+		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_DRAClaims_DetectsGPURequests/unannotated pod whose claim status says no claim was needed is not a GPU pod
+		Entry("a pod whose claim needs no ResourceClaim", draPod{claim: gpuTemplateClaim, noClaimNeeded: true}, false,
+			""),
+		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_DRAClaims_DetectsGPURequests/CPU-only pod is neither drained nor blocks the drain
+		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_ConfiguredEntityType_UsesItsDevices/CPU-only pod is neither drained nor blocks the drain
+		Entry("a pod with no device", draPod{}, false, ""),
+		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_DRAClaims_DetectsGPURequests/unannotated pod with template claim but no bound claim fails closed
+		Entry("a pod whose claim has no ResourceClaim yet: the drain fails, and tries again", draPod{
+			claim: gpuTemplateClaim}, false, "no ResourceClaim is bound to the claim"),
+		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_DRAClaims_DetectsGPURequests/unannotated pod with missing claim fails closed
+		Entry("a pod whose ResourceClaim is not in the cache: the drain fails, and tries again",
+			draPod{claim: corev1.PodResourceClaim{Name: "gpu", ResourceClaimName: new("missing-claim")}}, false,
+			"not found"),
+	)
+
+	It("of the whole node leaves the pods with no device of a policy with onlyPodRequestingDevices, and moves those of "+
+		"a later policy without it", func(ctx SpecContext) {
+		node := createNode(ctx, nil)
+		devicesOnly := createNamespace(ctx)
+		every := createNamespace(ctx)
+		createPolicy(ctx, drainRule(
+			v1alpha1.PodPolicy{Namespaces: []string{devicesOnly}, Mode: v1alpha1.DrainModeEvict,
+				OnlyPodRequestingDevices: true},
+			v1alpha1.PodPolicy{Mode: v1alpha1.DrainModeEvict}))
+		createPod(ctx, devicesOnly, "cpu", node.Name)
+		createPod(ctx, devicesOnly, "gpu", node.Name, onGPU("GPU-1"))
+		createPod(ctx, every, "cpu", node.Name)
+		createIncident(ctx, node.Name, nodeFailure(node.Name))
+		quarantine(ctx, node)
+		r := newDrainer(ctx, gpuKinds())
+
+		mustPass(ctx, r, node.Name)
+
+		Expect(evicted(ctx, devicesOnly, "gpu")).To(BeTrue())
+		Expect(evicted(ctx, every, "cpu")).To(BeTrue())
+		Expect(evicted(ctx, devicesOnly, "cpu")).To(BeFalse(), "the first policy that selects a pod decides it")
+	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_ProcessEvent/DaemonSet pods are ignored during eviction
 	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestExcludedPodTransformDetectsDaemonSetOwners

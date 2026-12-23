@@ -35,6 +35,9 @@ const (
 // ControllerNames are the names of the controllers, in the order of the pipeline.
 var ControllerNames = []string{Quarantine, Drainer, LogCollector, Remediation, Lifecycle, Preflight, Incident}
 
+// EventControllers are the controllers that reconcile Incidents: each writes a `Warning` Event for a failed pass.
+var EventControllers = []string{Quarantine, Drainer, LogCollector, Remediation, Incident}
+
 // LeaseName is the default name of the lease of the leader election.
 const LeaseName = "controller-manager"
 

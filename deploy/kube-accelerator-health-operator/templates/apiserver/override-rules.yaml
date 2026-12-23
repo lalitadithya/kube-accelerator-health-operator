@@ -1,0 +1,19 @@
+{{- with .Values.apiserver.overrideRules }}
+# The OverrideConfiguration of the incident service: the override rules of apiserver.overrideRules.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: apiserver-override-rules
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.apiserver.labels" $ | nindent 4 }}
+data:
+  overrides.yaml: |
+    apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+    kind: OverrideConfiguration
+    metadata:
+      name: override-rules
+    spec:
+      rules:
+        {{- toYaml . | nindent 8 }}
+{{- end }}

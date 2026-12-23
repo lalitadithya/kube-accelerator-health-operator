@@ -28,10 +28,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/auditfile"
 	generatedopenapi "github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/generated/openapi"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcserver"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/override"
 	incidentservice "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/service"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/preflight"
@@ -67,6 +69,9 @@ type Config struct {
 	// Policies are the PipelinePolicies at the start, for the skips of the incident service.
 	Policies *pipelinepolicy.Policies
 
+	// Overrides are the override rules of the incident service at the start, or nil for none.
+	Overrides *override.Overrides
+
 	// Preflight is the preflight webhook, with the Preflight rules and the ValidationTests at the start.
 	Preflight *preflight.Webhook
 
@@ -94,6 +99,9 @@ type completedConfig struct {
 	// Policies are the PipelinePolicies at the start, for the skips of the incident service.
 	Policies *pipelinepolicy.Policies
 
+	// Overrides are the override rules of the incident service at the start, or nil for none.
+	Overrides *override.Overrides
+
 	// Preflight is the preflight webhook, with the Preflight rules and the ValidationTests at the start.
 	Preflight *preflight.Webhook
 
@@ -116,6 +124,7 @@ func (c *Config) Complete() CompletedConfig {
 		Client:    c.Client,
 		Reviews:   c.Reviews,
 		Policies:  c.Policies,
+		Overrides: c.Overrides,
 		Preflight: c.Preflight,
 		Tracer:    c.Tracer,
 	}}
@@ -145,10 +154,10 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (_ *Config, e
 		return nil, fmt.Errorf("failed to create the clients: %w", err)
 	}
 
-	registerSharedMetrics()
+	registerMetrics()
 
-	if c.Policies, err = pipelinepolicy.Load(ctx, c.Client); err != nil {
-		return nil, fmt.Errorf("failed to load the PipelinePolicies: %w", err)
+	if err = c.loadRules(ctx); err != nil {
+		return nil, fmt.Errorf("failed to load the rules of the incident service: %w", err)
 	}
 
 	if c.Preflight, err = newPreflightWebhook(ctx, opts, c.Client); err != nil {
@@ -173,6 +182,19 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (_ *Config, e
 	}
 
 	return c, nil
+}
+
+// loadRules reads the PipelinePolicies and the override rules of the incident service.
+func (c *Config) loadRules(ctx context.Context) (err error) {
+	if c.Policies, err = pipelinepolicy.Load(ctx, c.Client); err != nil {
+		return fmt.Errorf("failed to load the PipelinePolicies: %w", err)
+	}
+
+	if c.Overrides, err = override.Load(c.Options.OverrideConfig); err != nil {
+		return fmt.Errorf("failed to load the override rules: %w", err)
+	}
+
+	return nil
 }
 
 // newPreflightWebhook reads the LifecyclePolicies, the ValidationTests and the entry template, and returns the webhook.
@@ -305,8 +327,12 @@ func NewAPIServerConfig(ctx context.Context, opts options.CompletedOptions,
 	return &server.Config{GenericConfig: config, ExtraConfig: extra}, nil
 }
 
-// applyAudit applies the audit options, with no API audit in the CRD mode, and returns the policy of the gRPC calls.
+// applyAudit removes the old audit files, applies the audit options, and returns the policy of the gRPC calls.
 func applyAudit(opts options.CompletedOptions, config *genericapiserver.Config) (audit.PolicyRuleEvaluator, error) {
+	if err := auditfile.Prune(opts.Audit.LogOptions.Path, opts.Audit.LogOptions.MaxAge); err != nil {
+		return nil, fmt.Errorf("failed to remove the old audit files: %w", err)
+	}
+
 	if err := opts.Audit.ApplyTo(config); err != nil {
 		return nil, fmt.Errorf("failed to build the audit policy and the audit log: %w", err)
 	}
@@ -352,11 +378,21 @@ func connectMongoDB(ctx context.Context, opts options.CompletedOptions, tracerPr
 		return nil, fmt.Errorf("failed to read the connection string of MongoDB: %w", err)
 	}
 
+	connectOptions := []mongodb.ConnectOption{mongodb.WithTracerProvider(tracerProvider)}
+
+	if opts.MongoDBCAFile != "" || opts.MongoDBCertFile != "" {
+		tlsConfig, err := mongodb.NewTLSConfig(ctx, opts.MongoDBCAFile, opts.MongoDBCertFile, opts.MongoDBKeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load the TLS files of MongoDB: %w", err)
+		}
+
+		connectOptions = append(connectOptions, mongodb.WithTLS(tlsConfig))
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, opts.MongoDBTimeout)
 	defer cancel()
 
-	client, err := mongodb.Connect(ctx, strings.TrimSpace(string(data)), opts.MongoDBTimeout,
-		mongodb.WithTracerProvider(tracerProvider))
+	client, err := mongodb.Connect(ctx, strings.TrimSpace(string(data)), opts.MongoDBTimeout, connectOptions...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to MongoDB with the connection string in %s: %w",
 			opts.MongoDBURIFile, err)

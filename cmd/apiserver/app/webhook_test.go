@@ -41,6 +41,11 @@ const (
 	preflightTimeout = 30 * time.Second
 	// podAccount is the service account of the pods: envtest has no ServiceAccount admission, which sets it in a cluster.
 	podAccount = "default"
+	// costlyLabel is the label of the pods that the costly Preflight rule evaluates.
+	costlyLabel = "example.com/costly"
+	// costlyExpression is a Pod rule whose cost grows with the square of the variables of a container.
+	costlyExpression = "has(pod.metadata.labels) && '" + costlyLabel + "' in pod.metadata.labels && " +
+		"pod.spec.containers.exists(c, has(c.env) && c.env.exists(a, c.env.exists(b, a.name == b.value)))"
 )
 
 // diagTestFile is the YAML of a test with a check, a volume, a pull secret and glob lists; its verb adds pod fields.
@@ -362,6 +367,8 @@ var _ = Describe("The preflight webhook of the apiserver", Ordered, func() {
 		createLifecyclePolicy(ctx, policyA,
 			preflightRule("gpus", 0, v1alpha1.Match{All: []v1alpha1.Rule{podRule(prefix+"-*", "true")}},
 				"dcgm-diag", "nccl-loopback"),
+			preflightRule("costly", 20, v1alpha1.Match{All: []v1alpha1.Rule{podRule(prefix+"-*", costlyExpression)}},
+				"nccl-loopback"),
 			preflightRule("labeled", 10, v1alpha1.Match{Any: []v1alpha1.Rule{podRule(prefix+"-team-?",
 				"has(pod.metadata.labels) && 'example.com/loopback' in pod.metadata.labels")}}, "nccl-loopback"),
 			v1alpha1.LifecycleRule{Name: "failed-training", Trigger: v1alpha1.LifecycleTriggerPostflight,
@@ -571,6 +578,27 @@ var _ = Describe("The preflight webhook of the apiserver", Ordered, func() {
 		Expect(createPod(ctx, reserved)).To(MatchError(ContainSubstring("the pod has a volume %s, which is the name "+
 			"of the volume of the socket of the incident relay", v1alpha1.PreflightVolumeName)))
 	})
+
+	It("refuses a pod whose Preflight rule goes over the cost limit of CEL, with the rule and the cause",
+		func(ctx SpecContext) {
+			pod := devicePod(matched, 1)
+			pod.Labels = map[string]string{costlyLabel: "true"}
+
+			for i := range 500 {
+				pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env,
+					corev1.EnvVar{Name: fmt.Sprintf("VAR_%d", i), Value: "x"})
+			}
+
+			refusal := And(ContainSubstring(preflightWebhook),
+				ContainSubstring(`failed to evaluate rule set "%s/costly"`, policyA),
+				ContainSubstring("actual cost limit exceeded"))
+
+			Eventually(ctx, func() error {
+				return env.Client.Create(ctx, pod.DeepCopy(), client.DryRunAll)
+			}).WithTimeout(preflightTimeout).Should(MatchError(refusal))
+
+			Expect(createPod(ctx, pod)).To(MatchError(refusal))
+		})
 
 	It("never gets a pod that its match conditions skip: with the webhook down, only a pod with a device in a "+
 		"namespace of the rules fails", func(ctx SpecContext) {

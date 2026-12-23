@@ -72,6 +72,19 @@ var _ = Describe("The options of the apiserver", func() {
 			MatchError(ContainSubstring("--mongodb-timeout must be more than 0"))))
 	})
 
+	It("reject a client certificate of MongoDB with no key, a key with no certificate, and TLS files with no file "+
+		"of the connection string", func() {
+		Expect(parse(uriFile, database, "--mongodb-ca-file=/ca.crt", "--mongodb-cert-file=/tls.crt",
+			"--mongodb-key-file=/tls.key").Validate()).To(BeEmpty())
+		Expect(parse(uriFile, database, "--mongodb-ca-file=/ca.crt").Validate()).To(BeEmpty())
+		Expect(parse(uriFile, database, "--mongodb-cert-file=/tls.crt").Validate()).To(ConsistOf(
+			MatchError(ContainSubstring("--mongodb-cert-file needs --mongodb-key-file"))))
+		Expect(parse(uriFile, database, "--mongodb-key-file=/tls.key").Validate()).To(ConsistOf(
+			MatchError(ContainSubstring("--mongodb-key-file needs --mongodb-cert-file"))))
+		Expect(parse("--mongodb-ca-file=/ca.crt").Validate()).To(ConsistOf(MatchError(ContainSubstring(
+			"--mongodb-ca-file, --mongodb-cert-file and --mongodb-key-file need --mongodb-uri-file"))))
+	})
+
 	It("reject a socket of the incident relay for the preflight checks that is empty, relative, not clean or the "+
 		"root folder", func() {
 		for _, bad := range []string{"", "incident-service.sock", "/var/run/accelerator-health/", "/"} {

@@ -149,7 +149,7 @@ var _ = Describe("The skips of the incident path", func() {
 		func(ctx SpecContext) {
 			createPolicy(ctx, expressionRule("broken", "incident.missing == 'x'"))
 
-			_, err := NewIncidentService(env.Client, env.Client, false, loadPolicies(ctx))
+			_, err := NewIncidentService(ctx, env.Client, env.Client, false, loadPolicies(ctx))
 			Expect(err).To(MatchError(ContainSubstring("failed to evaluate the rules of the PipelinePolicies for the " +
 				"failure type DeviceFailed")))
 		})
@@ -295,7 +295,7 @@ var _ = Describe("The drops of the incident path, on the merged failures", func(
 			gpus := failureOfType(incident, v1alpha1.IncidentTypeDeviceFailed)
 			Expect(gpus).NotTo(BeNil())
 			Expect(gpus.Impact).To(HaveLen(2))
-			Expect(pipelinepolicy.MatchingPolicies(policies, gpus)).To(ConsistOf(policy.Name))
+			Expect(pipelinepolicy.MatchingPolicies(ctx, policies, gpus)).To(ConsistOf(policy.Name))
 			Expect(failureOfType(incident, v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact", BeEmpty()))
 		})
 

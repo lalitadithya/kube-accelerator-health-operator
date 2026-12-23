@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/celrule"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecyclepolicy"
 )
 
@@ -60,7 +61,7 @@ func NewDiscoverers(policies *lifecyclepolicy.Policies) (map[string]*Discoverer,
 	return discoverers, errors.Join(errs...)
 }
 
-// newDiscoverer returns the Discoverer of config, with the compiled minCountExpr of a PodGroup scheduler.
+// newDiscoverer returns the Discoverer of config, with the minCountExpr of a PodGroup scheduler and the CEL limits.
 // NVSentinel: preflight/pkg/gang/discoverer/podgroup.go: NewPodGroupDiscoverer
 func newDiscoverer(config *v1alpha1.GangDiscovery) (*Discoverer, error) {
 	switch config.Type {
@@ -84,7 +85,7 @@ func newDiscoverer(config *v1alpha1.GangDiscovery) (*Discoverer, error) {
 		return nil, fmt.Errorf("failed to compile minCountExpr %q: %w", config.MinCountExpr, issues.Err())
 	}
 
-	program, err := env.Program(ast)
+	program, err := env.Program(ast, celrule.ProgramOptions()...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create CEL program: %w", err)
 	}
@@ -178,8 +179,8 @@ func (d *Discoverer) podGroupKind(mapper meta.RESTMapper) (schema.GroupVersionKi
 }
 
 // MinCount returns the size of the gang of podGroup, or an error when the size is absent or not positive.
-func (d *Discoverer) MinCount(podGroup *unstructured.Unstructured) (int, error) {
-	count, err := d.minCount(podGroup)
+func (d *Discoverer) MinCount(ctx context.Context, podGroup *unstructured.Unstructured) (int, error) {
+	count, err := d.minCount(ctx, podGroup)
 	if err != nil {
 		return 0, fmt.Errorf("failed to read the size of the gang: %w", err)
 	}
@@ -195,7 +196,7 @@ func (d *Discoverer) MinCount(podGroup *unstructured.Unstructured) (int, error) 
 // minCount returns the result of minCountExpr on podGroup, or the minCount of the gang policy of a native PodGroup.
 // NVSentinel: preflight/pkg/gang/discoverer/podgroup.go: PodGroupDiscoverer.getPodGroupMinMember
 // NVSentinel: preflight/pkg/gang/discoverer/kubernetes.go: KubernetesDiscoverer.getPodGroupMinCount
-func (d *Discoverer) minCount(podGroup *unstructured.Unstructured) (int, error) {
+func (d *Discoverer) minCount(ctx context.Context, podGroup *unstructured.Unstructured) (int, error) {
 	if d.minCountProgram == nil {
 		minCount, found, err := nestedInt(podGroup.Object, "spec", "schedulingPolicy", "gang", "minCount")
 		if err != nil {
@@ -211,7 +212,7 @@ func (d *Discoverer) minCount(podGroup *unstructured.Unstructured) (int, error) 
 		return minCount, nil
 	}
 
-	result, _, err := d.minCountProgram.Eval(map[string]any{
+	result, _, err := d.minCountProgram.ContextEval(ctx, map[string]any{
 		"podGroup": podGroup.Object,
 	})
 	if err != nil {

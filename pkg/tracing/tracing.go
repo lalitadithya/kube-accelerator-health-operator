@@ -70,12 +70,22 @@ func ReadConfiguration(path string) (*tracingapi.TracingConfiguration, error) {
 
 // RootSampler returns the sampler of a provider that starts traces: always for a root named in always, else the rate.
 func RootSampler(config *tracingapi.TracingConfiguration, always ...string) sdktrace.Sampler {
+	return sdktrace.ParentBased(newRootSampler(config, always...))
+}
+
+// PassSampler returns the sampler of the passes: as RootSampler, but a root with a link is sampled as its link.
+func PassSampler(config *tracingapi.TracingConfiguration, always ...string) sdktrace.Sampler {
+	return sdktrace.ParentBased(linkSampler{roots: newRootSampler(config, always...)})
+}
+
+// newRootSampler returns the sampler of the roots: always for a root named in always, else the rate of config.
+func newRootSampler(config *tracingapi.TracingConfiguration, always ...string) rootSampler {
 	rate := sdktrace.NeverSample()
 	if config != nil && config.SamplingRatePerMillion != nil && *config.SamplingRatePerMillion > 0 {
 		rate = sdktrace.TraceIDRatioBased(float64(*config.SamplingRatePerMillion) / float64(1000000))
 	}
 
-	return sdktrace.ParentBased(rootSampler{rate: rate, always: sets.New(always...)})
+	return rootSampler{rate: rate, always: sets.New(always...)}
 }
 
 // ChildSampler returns the sampler of a provider that starts no trace and records a span only under a sampled parent.
@@ -103,6 +113,30 @@ func (s rootSampler) ShouldSample(parameters sdktrace.SamplingParameters) sdktra
 // Description implements sdktrace.Sampler.
 func (s rootSampler) Description() string {
 	return fmt.Sprintf("RootSampler{always=%v,rate=%s}", sets.List(s.always), s.rate.Description())
+}
+
+// linkSampler samples a root with a link, the pass of a resync, as its first link, and the other roots with roots.
+type linkSampler struct {
+	// roots samples the roots with no link.
+	roots sdktrace.Sampler
+}
+
+// ShouldSample implements sdktrace.Sampler.
+func (s linkSampler) ShouldSample(parameters sdktrace.SamplingParameters) sdktrace.SamplingResult {
+	if len(parameters.Links) == 0 {
+		return s.roots.ShouldSample(parameters)
+	}
+
+	if parameters.Links[0].SpanContext.IsSampled() {
+		return sdktrace.AlwaysSample().ShouldSample(parameters)
+	}
+
+	return sdktrace.NeverSample().ShouldSample(parameters)
+}
+
+// Description implements sdktrace.Sampler.
+func (s linkSampler) Description() string {
+	return fmt.Sprintf("PassSampler{link,%s}", s.roots.Description())
 }
 
 // NewExporter returns the exporter of the spans to the collector of config, or nil with no config.

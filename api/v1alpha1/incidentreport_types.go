@@ -21,6 +21,9 @@ const (
 	ReportStatusInfo ReportStatus = "INFO"
 )
 
+// OverrideRuleAnnotation is the annotation of an IncidentReport whose incident an override rule changed: the rule name.
+const OverrideRuleAnnotation = "accelerator-health.node.x-k8s.io/override-rule"
+
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Cluster,shortName=ir
 // +kubebuilder:printcolumn:name="Node",type=string,JSONPath=`.spec.node`

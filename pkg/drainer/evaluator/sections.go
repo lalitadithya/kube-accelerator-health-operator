@@ -7,19 +7,20 @@ import (
 
 	"k8s.io/klog/v2"
 
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 )
 
 // CompileSections compiles the drain sections of policies, and returns an error for each rule that does not compile.
 // NVSentinel: node-drainer/pkg/config/config.go: validateAndSetDefaults
-func CompileSections(ctx context.Context, policies *pipelinepolicy.Policies) error {
+func CompileSections(ctx context.Context, policies *pipelinepolicy.Policies, kinds v1alpha1.DeviceKinds) error {
 	var (
 		rules int
 		errs  []error
 	)
 
 	for _, rule := range pipelinepolicy.Rules(policies, pipelinepolicy.Drain) {
-		if _, err := CompilePodDrainPolicies(rule.Section.Policies); err != nil {
+		if _, err := CompilePodDrainPolicies(rule.Section.Policies, kinds); err != nil {
 			errs = append(errs, fmt.Errorf("failed to compile the drain section of rule %s: %w", rule.Name, err))
 
 			continue

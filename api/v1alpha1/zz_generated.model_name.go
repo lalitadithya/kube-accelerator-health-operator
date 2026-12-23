@@ -121,6 +121,11 @@ func (in IncidentList) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in IncidentOverride) OpenAPIModelName() string {
+	return "io.x-k8s.node.accelerator-health.v1alpha1.IncidentOverride"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in IncidentReport) OpenAPIModelName() string {
 	return "io.x-k8s.node.accelerator-health.v1alpha1.IncidentReport"
 }
@@ -188,6 +193,21 @@ func (in Match) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in NodeMeta) OpenAPIModelName() string {
 	return "io.x-k8s.node.accelerator-health.v1alpha1.NodeMeta"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in OverrideConfiguration) OpenAPIModelName() string {
+	return "io.x-k8s.node.accelerator-health.v1alpha1.OverrideConfiguration"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in OverrideConfigurationSpec) OpenAPIModelName() string {
+	return "io.x-k8s.node.accelerator-health.v1alpha1.OverrideConfigurationSpec"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in OverrideRule) OpenAPIModelName() string {
+	return "io.x-k8s.node.accelerator-health.v1alpha1.OverrideRule"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.

@@ -18,6 +18,7 @@ const DefaultMaxCallsInFlight = 500
 func NewInFlightInterceptor(limit int) grpc.UnaryServerInterceptor {
 	RegisterMetrics()
 	grpcauth.RegisterMetrics()
+	limitEnabled.WithLabelValues(limitInFlight).Set(1)
 
 	slots := make(chan struct{}, limit)
 

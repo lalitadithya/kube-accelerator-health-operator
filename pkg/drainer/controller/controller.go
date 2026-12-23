@@ -17,13 +17,18 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/failevent"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentlock"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 // Name is the name of the controller in the logs and the metrics, and the field manager of its writes.
 const Name = "drainer"
+
+// eventReason is the reason of the `Warning` Event of a failed pass of the controller.
+const eventReason = "DrainerPassFailed"
 
 // The condition of the stage, and the reasons of its states: the terminal states, the stop state and the work.
 const (
@@ -38,6 +43,11 @@ const (
 	// reasonRunning is the state while the drain moves pods.
 	reasonRunning = v1alpha1.ReasonInProgress
 )
+
+// init adds 0 for each reason of the stage to the counter of the transitions of the stages.
+func init() {
+	stage.RegisterTransitions(Name, conditionType, reasonSucceeded, reasonFailed, reasonStopped, reasonRunning)
+}
 
 // Reconciler reconciles the Incidents for the drain stage.
 // NVSentinel: node-drainer/pkg/reconciler/reconciler.go: Reconciler
@@ -72,7 +82,8 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&v1alpha1.Incident{}).
 		Watches(&v1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.incidentOfPod)).
 		Watches(&v1alpha1.DrainRequest{}, handler.EnqueueRequestsFromMapFunc(incidentOfDrainRequest)).
-		Complete(stage.Traced[v1alpha1.Incident](Name, mgr.GetCache(), r)); err != nil {
+		Complete(stage.TracedStage(Name, conditionType, mgr.GetCache(),
+			failevent.Wrap(eventReason, mgr.GetCache(), mgr.GetEventRecorder(Name), r))); err != nil {
 		return fmt.Errorf("failed to build the controller: %w", err)
 	}
 
@@ -93,6 +104,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	defer incidentlock.Unlock(incident)
 
+	ctx = tracing.Step(ctx, tracing.StepPreconditions)
+
 	if !checkPreconditions(ctx, incident) {
 		return reconcile.Result{}, nil
 	}
@@ -101,6 +114,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	newPlan := oldPlan
 
 	if observedGeneration != incident.Generation {
+		ctx = tracing.Step(ctx, tracing.StepDecide)
+
 		plan, enabled, err := r.plan(ctx, &incident.Spec)
 		if err != nil {
 			return reconcile.Result{}, fmt.Errorf("failed to plan the drain: %w", err)
@@ -117,10 +132,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, nil
 	}
 
+	ctx = tracing.Step(ctx, tracing.StepExecute)
+
 	condition, requeueAfter, applyErr := r.apply(ctx, incident, newPlan)
 	if applyErr != nil {
 		applyErr = fmt.Errorf("failed to apply the drain plan: %w", applyErr)
 	}
+
+	tracing.EndStep(ctx, applyErr)
+
+	ctx = tracing.Step(ctx, tracing.StepPersistCondition)
 
 	reply, err := r.persist(ctx, incident, newPlan, condition)
 	if err != nil {

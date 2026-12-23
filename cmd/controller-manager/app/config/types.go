@@ -62,6 +62,8 @@ type LifecycleControllerConfiguration struct {
 	Client ClientConfiguration
 	// TestNamespace is the namespace of the resources of the validation tests.
 	TestNamespace string
+	// TestCheckPeriod is the time between two checks of a running validation test.
+	TestCheckPeriod time.Duration
 	// NewNodeGateTaint is the taint that the kubelet sets on a new Node, or nil.
 	NewNodeGateTaint *corev1.Taint
 	// NewNodeBatchPeriod is the time that a batch of new Nodes collects nodes, or 0 for a batch of one Node.

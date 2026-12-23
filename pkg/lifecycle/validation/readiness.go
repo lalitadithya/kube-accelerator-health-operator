@@ -55,7 +55,7 @@ func (r *Reconciler) evaluateCriteria(ctx context.Context, validationRequest *v1
 		}
 	}
 
-	failedCriterion, err := r.Readiness.Evaluate(node, resourceSlices)
+	failedCriterion, err := r.Readiness.Evaluate(ctx, node, resourceSlices)
 	if err != nil {
 		return "", fmt.Errorf("failed to evaluate the readiness criteria on node %s: %w", node.Name, err)
 	}

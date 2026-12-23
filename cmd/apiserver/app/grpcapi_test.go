@@ -32,6 +32,7 @@ import (
 	apiserveroptions "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcvalidation"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 )
 
@@ -238,6 +239,26 @@ func gpuFailure(reason, id string) *incidentv1.Incident {
 	}
 }
 
+// deviceIDs are device IDs of each form that the checks of the IDs allow: GPU UUIDs, MIG IDs and PCI addresses.
+var deviceIDs = []string{
+	"GPU-0c7e5c2a-6c9e-4c3b-9b2f-8e7d6c5b4a39", "GPU-5f8a1d6e-2b3c-4d7e-8f9a-0b1c2d3e4f5a",
+	"GPU-9e8d7c6b-5a4f-4e3d-2c1b-0a9f8e7d6c5b", "MIG-GPU-0c7e5c2a-6c9e-4c3b-9b2f-8e7d6c5b4a39/1/0",
+	"MIG-GPU-0c7e5c2a-6c9e-4c3b-9b2f-8e7d6c5b4a39/2/0", "MIG-4a3b2c1d-0e9f-4a8b-8c7d-6e5f4a3b2c1d",
+	"0000:3b:00.0", "00000000:86:00.0", "0000:af:00.1", "gpu_7.example",
+}
+
+// infoIncident returns an INFO incident with the reason and an impact on each device of the IDs.
+func infoIncident(reason string, ids []string) *incidentv1.Incident {
+	incident := &incidentv1.Incident{Reason: reason, Status: incidentv1.IncidentStatus_INFO}
+
+	for _, id := range ids {
+		incident.Impact = append(incident.Impact, &incidentv1.Impact{Scope: incidentv1.ScopeType_DEVICE,
+			ComponentKind: "gpu", Identifier: &incidentv1.Impact_Id{Id: id}})
+	}
+
+	return incident
+}
+
 // The gRPC API of a whole apiserver in the CRD mode, with no rate limits. Each spec reports for new nodes.
 var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 	var full *fullServer
@@ -393,6 +414,38 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 				To(Succeed())
 		})
 
+	It("refuses with InvalidArgument a call with more than 10 incidents before the checks of each incident, and "+
+		"accepts a call of 10 incidents of 10 impacts each, with GPU UUIDs, MIG IDs and PCI addresses",
+		func(ctx SpecContext) {
+			node := newNode(ctx)
+
+			var call []*incidentv1.Incident
+			for i := range grpcvalidation.MaxIncidents + 1 {
+				call = append(call, infoIncident(fmt.Sprintf("GpuTemperature%d", i), deviceIDs[:1]))
+			}
+
+			call[0].Reason = "not-pascal-case"
+
+			err := full.report(ctx, node.Name, call...)
+			Expect(err).To(haveCode(codes.InvalidArgument))
+			Expect(status.Convert(err).Message()).To(Equal(fmt.Sprintf("the call has %d incidents, and a call can "+
+				"have at most %d: send the other incidents in more calls", grpcvalidation.MaxIncidents+1,
+				grpcvalidation.MaxIncidents)))
+			expectNoReports(ctx, node.Name)
+
+			call = nil
+			for i := range grpcvalidation.MaxIncidents {
+				call = append(call, infoIncident(fmt.Sprintf("GpuTemperature%d", i),
+					deviceIDs[:grpcvalidation.MaxImpacts]))
+			}
+
+			Expect(full.report(ctx, node.Name, call...)).To(Succeed())
+
+			for _, incident := range call {
+				Expect(reportsOf(ctx, env.Client, node.Name, incident)).To(HaveLen(1), incident.GetReason())
+			}
+		})
+
 	DescribeTable("refuses a call with one bad incident with the code of the refusal and the reason of the bad "+
 		"incident, and writes no Incident and no IncidentReport of the call",
 		func(ctx SpecContext, bad func(node string) *incidentv1.Incident, code codes.Code, message string) {
@@ -437,6 +490,29 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 
 			return incident
 		}, codes.InvalidArgument, "the impact of the gpu names no device"),
+		Entry("a device ID with a space", func(string) *incidentv1.Incident {
+			return gpuFailure("GpuXidError", "GPU-1 GPU-2")
+		}, codes.InvalidArgument, "the ID or the name of the gpu has a character that is not a letter, a digit"),
+		Entry("a device ID with a semicolon", func(string) *incidentv1.Incident {
+			return gpuFailure("GpuXidError", "GPU-1;reboot")
+		}, codes.InvalidArgument, "the ID or the name of the gpu has a character that is not a letter, a digit"),
+		Entry("a device ID with two dots in a row, the parent folder of a path", func(string) *incidentv1.Incident {
+			return gpuFailure("GpuXidError", "../../GPU-1")
+		}, codes.InvalidArgument, `the ID or the name of the gpu has "..", which a path reads as the parent folder`),
+		Entry("a device name with a quote", func(string) *incidentv1.Incident {
+			incident := gpuFailure("GpuXidError", "GPU-1")
+			incident.Impact[0].Identifier = &incidentv1.Impact_Name{Name: `gpu-1"`}
+
+			return incident
+		}, codes.InvalidArgument, "the ID or the name of the gpu has a character that is not a letter, a digit"),
+		Entry("an incident with more than 10 impacts", func(string) *incidentv1.Incident {
+			incident := gpuFailure("GpuXidError", "GPU-0")
+			for i := 1; i <= grpcvalidation.MaxImpacts; i++ {
+				incident.Impact = append(incident.Impact, gpuFailure("GpuXidError", fmt.Sprintf("GPU-%d", i)).Impact...)
+			}
+
+			return incident
+		}, codes.InvalidArgument, "the incident has 11 impacts, and an incident can have at most 10"),
 		Entry("an entity twice in an incident", func(string) *incidentv1.Incident {
 			incident := gpuFailure("GpuXidError", "GPU-1")
 			incident.Impact = append(incident.Impact, gpuFailure("GpuXidError", "GPU-1").Impact...)

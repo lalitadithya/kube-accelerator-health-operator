@@ -15,14 +15,19 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/failevent"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentlock"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 // Name is the name of the controller in the logs and the metrics, and the field manager of its writes.
 const Name = "quarantine"
+
+// eventReason is the reason of the `Warning` Event of a failed pass of the controller.
+const eventReason = "QuarantinePassFailed"
 
 // The condition of the stage, and the reasons of its states: the terminal states and the work.
 const (
@@ -35,6 +40,11 @@ const (
 	// reasonRunning is the state while a new quarantine waits for a circuit breaker.
 	reasonRunning = v1alpha1.ReasonInProgress
 )
+
+// init adds 0 for each reason of the stage to the counter of the transitions of the stages.
+func init() {
+	stage.RegisterTransitions(Name, conditionType, reasonSucceeded, reasonUnquarantined, reasonRunning)
+}
 
 // Reconciler reconciles the Incidents for the quarantine stage.
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler
@@ -66,7 +76,8 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Named(Name).
 		For(&v1alpha1.Incident{}).
 		Watches(&v1.Node{}, handler.EnqueueRequestsFromMapFunc(r.incidentOfNode)).
-		Complete(stage.Traced[v1alpha1.Incident](Name, mgr.GetCache(), r))
+		Complete(stage.TracedStage(Name, conditionType, mgr.GetCache(),
+			failevent.Wrap(eventReason, mgr.GetCache(), mgr.GetEventRecorder(Name), r)))
 	if err != nil {
 		return fmt.Errorf("failed to build the controller: %w", err)
 	}
@@ -88,6 +99,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	defer incidentlock.Unlock(incident)
 
+	ctx = tracing.Step(ctx, tracing.StepPreconditions)
+
 	if !checkPreconditions(ctx, incident) {
 		return reconcile.Result{}, nil
 	}
@@ -96,6 +109,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	newPlan := oldPlan
 
 	if observedGeneration != incident.Generation {
+		ctx = tracing.Step(ctx, tracing.StepDecide)
+
 		plan, enabled, err := r.plan(ctx, &incident.Spec)
 		if err != nil {
 			return reconcile.Result{}, fmt.Errorf("failed to plan the quarantine of node %s: %w",
@@ -109,6 +124,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		newPlan = plan
 	}
 
+	ctx = tracing.Step(ctx, tracing.StepExecute)
+
 	condition, previous, err := r.apply(ctx, incident, newPlan)
 	if err != nil {
 		return reconcile.Result{}, fmt.Errorf("failed to apply the plan: %w", err)
@@ -118,6 +135,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	if previous {
 		recorded, generation = oldPlan, observedGeneration
 	}
+
+	ctx = tracing.Step(ctx, tracing.StepPersistCondition)
 
 	reply, err := r.persist(ctx, incident, recorded, generation, condition)
 	if err != nil {

@@ -82,7 +82,7 @@ var _ = Describe("The tokens of the secondary limits in the incident service", f
 			createNode(ctx, name)
 			cleanupIncident(name)
 
-			s, err := NewIncidentService(env.Client, env.Client, false, nil, WithIncidentController(controllerAgent))
+			s, err := NewIncidentService(ctx, env.Client, env.Client, false, nil, WithIncidentController(controllerAgent))
 			Expect(err).NotTo(HaveOccurred())
 
 			send := throughLimits(s)

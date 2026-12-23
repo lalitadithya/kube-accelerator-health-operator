@@ -2,10 +2,12 @@ package options
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/spf13/pflag"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/config"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/failevent"
 )
 
 // addControllerFlags adds the flags of the client and of the concurrent passes of the controller name to fs.
@@ -23,7 +25,11 @@ func addControllerFlags(fs *pflag.FlagSet, name string, client *config.ClientCon
 func validateController(name string, client config.ClientConfiguration, concurrentReconciles *int) []error {
 	var errs []error
 
-	if client.QPS <= 0 {
+	switch {
+	case slices.Contains(EventControllers, name) && client.QPS < failevent.Limit:
+		errs = append(errs, fmt.Errorf("--%s-qps must be at least %d, the limit of the Events of the controller each "+
+			"second, got %v", name, failevent.Limit, client.QPS))
+	case client.QPS <= 0:
 		errs = append(errs, fmt.Errorf("--%s-qps must be positive, got %v", name, client.QPS))
 	}
 

@@ -40,7 +40,7 @@ func (r *Reconciler) plan(ctx context.Context,
 	}
 
 	for _, failure := range failures {
-		rule, err := pipelinepolicy.Decide(r.policies, pipelinepolicy.Quarantine, failure, node)
+		rule, err := pipelinepolicy.Decide(ctx, r.policies, pipelinepolicy.Quarantine, failure, node)
 		if err != nil {
 			return nil, false, fmt.Errorf("failed to find the rule of the failure %s: %w", failure.Type, err)
 		}

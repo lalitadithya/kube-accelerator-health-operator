@@ -7,7 +7,6 @@ import (
 	"reflect"
 
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/trace"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -96,12 +95,15 @@ func OwnerError(obj, owner client.Object) error {
 		ownerKind, owner.GetName())
 }
 
-// create creates obj as fieldOwner with opts, with no creation time, no status and the trace context, and reads it.
+// create creates obj as fieldOwner with opts in its span, with no creation time, no status and the trace context.
 func create(ctx context.Context, c client.Client, obj client.Object, fieldOwner string,
-	opts []client.CreateOption) (bool, error) {
+	opts []client.CreateOption) (_ bool, err error) {
 	kind := kindOf(obj)
 
-	span := trace.SpanFromContext(ctx)
+	ctx, span := tracing.Start(ctx, "kubeclient.create", attribute.String("k8s.object.kind", kind),
+		attribute.String("k8s.object.name", obj.GetName()))
+	defer tracing.End(span, &err)
+
 	if span.SpanContext().IsValid() {
 		tracing.SetAnnotation(ctx, obj)
 	}
@@ -126,8 +128,6 @@ func create(ctx context.Context, c client.Client, obj client.Object, fieldOwner 
 	}
 
 	klog.FromContext(ctx).V(4).Info("Created the object", "kind", kind, "name", obj.GetName())
-	span.AddEvent("object.created", trace.WithAttributes(attribute.String("k8s.object.kind", kind),
-		attribute.String("k8s.object.name", obj.GetName())))
 
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(apply.Object, obj); err != nil {
 		return true, fmt.Errorf("failed to read the created object: %w", err)

@@ -12,9 +12,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	utilvalidation "k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
@@ -241,6 +243,29 @@ var _ = Describe("ValidationRequest controller", func() {
 	})
 
 	Context("running phase", func() {
+		It("passes again on a request with a running test after the check period, or at the timeout of the test "+
+			"when that comes first, because it watches no test resource", func(ctx SpecContext) {
+			h := newHarness(ctx, jobTest("slow"), jobTest("quick", withTimeout(20*time.Second)))
+			slow, quick := h.name("vr-slow"), h.name("vr-quick")
+			slowNode, quickNode := h.name("node-slow"), h.name("node-quick")
+			h.createNodes(ctx, slowNode, quickNode)
+			h.createRequest(ctx, slow, []string{slowNode}, "slow")
+			h.createRequest(ctx, quick, []string{quickNode}, "quick")
+
+			h.passUntil(ctx, slow, v1alpha1.ValidationPhaseRunning, maxPasses)
+			h.passUntil(ctx, quick, v1alpha1.ValidationPhaseRunning, maxPasses)
+			h.sync(ctx)
+
+			result, err := h.r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: slow}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(Equal(passCheckPeriod), "the test with the timeout of 30 minutes runs")
+
+			result, err = h.r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: quick}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(And(BeNumerically(">", 0), BeNumerically("<=", 20*time.Second)),
+				"the test with the timeout of 20 seconds runs")
+		})
+
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller running phase runs groups sequentially when they share a node
 		It("runs groups sequentially when they share a node", func(ctx SpecContext) {
 			h := newHarness(ctx, jobTest("test-a"), jobTest("test-b"))
@@ -930,7 +955,7 @@ var _ = Describe("ValidationRequest controller", func() {
 
 	Context("with the manager", func() {
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller group construction request for one node and one test
-		It("runs a request to its end on the events of its test resources", func(ctx SpecContext) {
+		It("runs a request to its end, and checks its running test each check period", func(ctx SpecContext) {
 			h := newHarness(ctx, jobTest("basic"))
 			vrName, nodeName := h.name("vr"), h.name("node")
 			h.createNodes(ctx, nodeName)
@@ -1005,26 +1030,27 @@ var _ = Describe("ValidationRequest controller", func() {
 			})
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller group failures failures fails the attempt with TestTimeout
-		It("fails the attempt with TestTimeout when nothing else queues the request", func(ctx SpecContext) {
-			h := newHarness(ctx, jobTest("basic", withTimeout(2*time.Second)))
-			vrName, nodeName := h.name("vr"), h.name("node")
-			h.createNodes(ctx, nodeName)
-			h.startController(ctx, nil)
-			h.createRequest(ctx, vrName, []string{nodeName}, "basic")
+		It("fails the attempt with TestTimeout at the timeout of the test, before the next check period",
+			func(ctx SpecContext) {
+				h := newHarness(ctx, jobTest("basic", withTimeout(time.Second)))
+				vrName, nodeName := h.name("vr"), h.name("node")
+				h.createNodes(ctx, nodeName)
+				h.startController(ctx, nil)
+				h.createRequest(ctx, vrName, []string{nodeName}, "basic")
 
-			Eventually(func() v1alpha1.ValidationPhase { return get(ctx, vrName).Status.Phase }).
-				Should(Equal(v1alpha1.ValidationPhaseFailed))
+				Eventually(func() v1alpha1.ValidationPhase { return get(ctx, vrName).Status.Phase }).
+					Should(Equal(v1alpha1.ValidationPhaseFailed))
 
-			vr := get(ctx, vrName)
-			Expect(vr.Status.TestGroups[0].Attempts).To(HaveLen(1))
-			Expect(vr.Status.TestGroups[0].Attempts[0].FailureReason).To(Equal(v1alpha1.ValidationFailureTestTimeout))
-			Expect(vr.Status.Results).To(Equal([]v1alpha1.ValidationResult{{
-				Target:  nodeName,
-				Test:    "basic",
-				Outcome: v1alpha1.ValidationOutcomeFailed,
-				Message: "the test did not finish in 2s",
-			}}))
-		})
+				vr := get(ctx, vrName)
+				Expect(vr.Status.TestGroups[0].Attempts).To(HaveLen(1))
+				Expect(vr.Status.TestGroups[0].Attempts[0].FailureReason).To(Equal(v1alpha1.ValidationFailureTestTimeout))
+				Expect(vr.Status.Results).To(Equal([]v1alpha1.ValidationResult{{
+					Target:  nodeName,
+					Test:    "basic",
+					Outcome: v1alpha1.ValidationOutcomeFailed,
+					Message: "the test did not finish in 1s",
+				}}))
+			})
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller node deletion while running skips the test and marks the group successful when a deleted node violates the batch minimum and BatchFailurePolicyIgnore is set
 		It("ends the run of a deleted node on the deletion of the Node", func(ctx SpecContext) {

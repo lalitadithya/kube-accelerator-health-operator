@@ -8,8 +8,11 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	schedulingv1beta1 "k8s.io/api/scheduling/v1beta1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -31,19 +34,51 @@ const (
 	gangTimeout = 30 * time.Second
 )
 
-// startController runs the preflight controller for the rule of native gangs of a new policy, and returns the rule.
-func startController(ctx context.Context) string {
+// The stand-in PodGroups of a PodGroup scheduler, with the size of the gang in spec.minMember, as in Volcano.
+var (
+	// standInPodGroups is the resource of the stand-in PodGroups.
+	standInPodGroups = schema.GroupVersionResource{Group: "scheduling.example.com", Version: "v1alpha1",
+		Resource: "podgroups"}
+	// standInPodGroupKind is the kind of the stand-in PodGroups.
+	standInPodGroupKind = standInPodGroups.GroupVersion().WithKind("PodGroup")
+)
+
+// standInPodGroupCRD returns the CRD of the stand-in PodGroups, which keeps each field of their spec.
+func standInPodGroupCRD() *apiextensionsv1.CustomResourceDefinition {
+	return &apiextensionsv1.CustomResourceDefinition{
+		ObjectMeta: metav1.ObjectMeta{Name: standInPodGroups.Resource + "." + standInPodGroups.Group},
+		Spec: apiextensionsv1.CustomResourceDefinitionSpec{
+			Group: standInPodGroups.Group,
+			Names: apiextensionsv1.CustomResourceDefinitionNames{Plural: standInPodGroups.Resource,
+				Singular: "podgroup", Kind: standInPodGroupKind.Kind, ListKind: standInPodGroupKind.Kind + "List"},
+			Scope: apiextensionsv1.NamespaceScoped,
+			Versions: []apiextensionsv1.CustomResourceDefinitionVersion{{Name: standInPodGroups.Version, Served: true,
+				Storage: true, Schema: &apiextensionsv1.CustomResourceValidation{
+					OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{Type: "object",
+						Properties: map[string]apiextensionsv1.JSONSchemaProps{
+							"spec": {Type: "object", XPreserveUnknownFields: ptr.To(true)}}}}}},
+		},
+	}
+}
+
+// nativeGangs is the gang discovery of the native PodGroups of Kubernetes.
+func nativeGangs() *v1alpha1.GangDiscovery {
+	return &v1alpha1.GangDiscovery{Type: v1alpha1.GangDiscoveryKubernetes,
+		Timeout: metav1.Duration{Duration: 10 * time.Minute}}
+}
+
+// startController runs the preflight controller for a rule with the gang discovery in a new policy, and returns it.
+func startController(ctx context.Context, discovery *v1alpha1.GangDiscovery) string {
 	GinkgoHelper()
 
 	policy := &v1alpha1.LifecyclePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "gangs-" + utilrand.String(6)},
 		Spec: v1alpha1.LifecyclePolicySpec{Rules: []v1alpha1.LifecycleRule{{
-			Name:    gangRule,
-			Trigger: v1alpha1.LifecycleTriggerPreflight,
-			Match:   v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindPod, Expression: "true"}}},
-			Tests:   []v1alpha1.ValidationTestReference{{Name: gangCheck}},
-			GangDiscovery: &v1alpha1.GangDiscovery{Type: v1alpha1.GangDiscoveryKubernetes,
-				Timeout: metav1.Duration{Duration: 10 * time.Minute}},
+			Name:          gangRule,
+			Trigger:       v1alpha1.LifecycleTriggerPreflight,
+			Match:         v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindPod, Expression: "true"}}},
+			Tests:         []v1alpha1.ValidationTestReference{{Name: gangCheck}},
+			GangDiscovery: discovery,
 		}}},
 	}
 	Expect(env.Client.Create(ctx, policy)).To(Succeed())
@@ -109,6 +144,18 @@ func createPodGroup(ctx context.Context, namespace, name string, minCount int32)
 	return podGroup
 }
 
+// createStandInPodGroup creates the stand-in PodGroup name of the namespace, a gang of minMember pods with members.
+func createStandInPodGroup(ctx context.Context, namespace, name string, minMember int64, members []any) {
+	GinkgoHelper()
+
+	podGroup := &unstructured.Unstructured{Object: map[string]any{
+		"spec": map[string]any{"minMember": minMember, "members": members}}}
+	podGroup.SetGroupVersionKind(standInPodGroupKind)
+	podGroup.SetNamespace(namespace)
+	podGroup.SetName(name)
+	Expect(env.Client.Create(ctx, podGroup)).To(Succeed())
+}
+
 // createGangPod creates the pod name of the PodGroup with the label, the records and the gang volume of configMap.
 func createGangPod(ctx context.Context, configMap *corev1.ConfigMap, rule, podGroup, name string) *corev1.Pod {
 	GinkgoHelper()
@@ -172,7 +219,7 @@ var _ = Describe("The preflight controller", func() {
 	It("creates the gang ConfigMap of the pods with the label of the webhook, with the size of the native PodGroup "+
 		"and the PodGroup as owner, and adds the peers of the pods as they get IPs, in the order of their names, "+
 		"with their ranks, their checks and the IP of rank 0", func(ctx SpecContext) {
-		rule := startController(ctx)
+		rule := startController(ctx, nativeGangs())
 		namespace := createNamespace(ctx)
 		podGroup := createPodGroup(ctx, namespace, "train", 2)
 		gangID := "kubernetes-" + namespace + "-train"
@@ -223,7 +270,7 @@ var _ = Describe("The preflight controller", func() {
 
 	It("creates no gang ConfigMap while the PodGroup of the gang is absent, and creates it with the PodGroup as "+
 		"owner once the PodGroup exists", func(ctx SpecContext) {
-		rule := startController(ctx)
+		rule := startController(ctx, nativeGangs())
 		namespace := createNamespace(ctx)
 		configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: namespace,
 			Name: ConfigMapName("kubernetes-" + namespace + "-train")}}
@@ -250,7 +297,7 @@ var _ = Describe("The preflight controller", func() {
 
 	It("never writes a ConfigMap that the gang volume of a pod names, when it is not the gang ConfigMap of the "+
 		"PodGroup of the pod: it neither changes nor creates it", func(ctx SpecContext) {
-		rule := startController(ctx)
+		rule := startController(ctx, nativeGangs())
 		namespace := createNamespace(ctx)
 		createPodGroup(ctx, namespace, "train", 1)
 
@@ -278,7 +325,7 @@ var _ = Describe("The preflight controller", func() {
 	It("never adopts a ConfigMap with the name of the gang ConfigMap and no label and owner of the controller: the "+
 		"ConfigMap stays as it is, and after its deletion the controller creates the gang ConfigMap",
 		func(ctx SpecContext) {
-			rule := startController(ctx)
+			rule := startController(ctx, nativeGangs())
 			namespace := createNamespace(ctx)
 			podGroup := createPodGroup(ctx, namespace, "train", 1)
 
@@ -307,4 +354,45 @@ var _ = Describe("The preflight controller", func() {
 				g.Expect(written.OwnerReferences).To(ConsistOf(ownedBy(podGroup)))
 			}).WithTimeout(gangTimeout).Should(Succeed())
 		})
+
+	It("reads the size of a gang of a PodGroup scheduler with minCountExpr, and creates no gang ConfigMap while "+
+		"minCountExpr goes over the cost limit of CEL on the PodGroup", func(ctx SpecContext) {
+		rule := startController(ctx, &v1alpha1.GangDiscovery{Type: v1alpha1.GangDiscoveryPodGroup,
+			Timeout: metav1.Duration{Duration: 10 * time.Minute}, Name: "stand-in",
+			AnnotationKeys: []string{"example.com/pod-group"},
+			PodGroupGVR: &v1alpha1.GroupVersionResource{Group: standInPodGroups.Group,
+				Version: standInPodGroups.Version, Resource: standInPodGroups.Resource},
+			MinCountExpr: "podGroup.spec.members.exists(a, podGroup.spec.members.exists(b, a == b + 1000)) ? 0 : " +
+				"podGroup.spec.minMember"})
+		namespace := createNamespace(ctx)
+
+		members := make([]any, 0, 500)
+		for i := range int64(500) {
+			members = append(members, i*1000*1000)
+		}
+
+		createStandInPodGroup(ctx, namespace, "small", 1, members[:2])
+		createStandInPodGroup(ctx, namespace, "large", 1, members)
+
+		small := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: namespace,
+			Name: ConfigMapName("stand-in-" + namespace + "-small")}}
+		large := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: namespace,
+			Name: ConfigMapName("stand-in-" + namespace + "-large")}}
+
+		setIP(ctx, createGangPod(ctx, small, rule, "small", "small-0"), corev1.PodRunning, "10.0.0.1")
+		setIP(ctx, createGangPod(ctx, large, rule, "large", "large-0"), corev1.PodRunning, "10.0.0.2")
+
+		Eventually(ctx, func(g Gomega) {
+			written, err := gangConfigMap(ctx, small)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(written.Data).To(HaveKeyWithValue(DataKeyExpectedCount, "1"))
+		}).WithTimeout(gangTimeout).Should(Succeed())
+
+		Consistently(ctx, func() error {
+			_, err := gangConfigMap(ctx, large)
+
+			return err
+		}).WithTimeout(2*time.Second).Should(Satisfy(apierrors.IsNotFound), "minCountExpr costs too much on the "+
+			"PodGroup large")
+	})
 })

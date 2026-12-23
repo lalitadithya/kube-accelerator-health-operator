@@ -281,7 +281,7 @@ var _ = Describe("The drain sections of the PipelinePolicies", func() {
 			policies, err := pipelinepolicy.Load(ctx, env.Client)
 			Expect(err).NotTo(HaveOccurred())
 
-			err = evaluator.CompileSections(ctx, policies)
+			err = evaluator.CompileSections(ctx, policies, nil)
 			Expect(err).To(MatchError(ContainSubstring("rule " + v1alpha1.RuleSetName(name, "drain"))))
 			Expect(err).To(MatchError(ContainSubstring(want)))
 			Expect(err).NotTo(MatchError(ContainSubstring(v1alpha1.RuleSetName(name, "ok"))))

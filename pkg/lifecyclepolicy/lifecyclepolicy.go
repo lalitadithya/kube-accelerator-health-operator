@@ -90,8 +90,9 @@ func Rules(p *Policies, trigger v1alpha1.LifecycleTrigger) []Rule {
 
 // Decide returns the first rule of trigger that matches input, or false when no rule of trigger matches.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: Evaluator.Evaluate
-func Decide(p *Policies, trigger v1alpha1.LifecycleTrigger, input ruleset.Input) (Rule, bool, error) {
-	winner, matched, err := p.evaluator.First(input, func(e entry) bool { return e.rule.Trigger == trigger })
+func Decide(ctx context.Context, p *Policies, trigger v1alpha1.LifecycleTrigger,
+	input ruleset.Input) (Rule, bool, error) {
+	winner, matched, err := p.evaluator.First(ctx, input, func(e entry) bool { return e.rule.Trigger == trigger })
 	if err != nil {
 		err = fmt.Errorf("failed to evaluate the rules of the trigger %s: %w", trigger, err)
 	}

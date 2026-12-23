@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -273,5 +274,44 @@ var _ = Describe("The audit of the API of the MongoDB mode", func() {
 			HaveField("ResponseStatus.Code", BeEquivalentTo(201)),
 			HaveField("RequestObject.Raw", ContainSubstring(`"name":"`+name+`"`)),
 		)))
+	})
+})
+
+// The folder of the audit file of the apiserver, which holds the audit files of each apiserver pod of the node.
+var _ = Describe("The audit folder of the apiserver", func() {
+	It("loses at the start of the apiserver its audit files that are older than the max age, also the files of "+
+		"deleted pods and the compressed files of the rotation, and keeps each other file", func(ctx SpecContext) {
+		dir := GinkgoT().TempDir()
+		old := time.Now().AddDate(0, 0, -31)
+
+		for _, name := range []string{"deleted-pod.log", "deleted-pod-2026-11-20T10-00-00.000.log",
+			"deleted-pod-2026-11-20T10-00-00.000.log.gz", "notes.txt", "archive.log.gz", "running-pod.log"} {
+			file := filepath.Join(dir, name)
+			Expect(os.WriteFile(file, []byte("{}\n"), 0o600)).To(Succeed())
+
+			if name != "running-pod.log" {
+				Expect(os.Chtimes(file, old, old)).To(Succeed())
+			}
+		}
+
+		folder := filepath.Join(dir, "folder.log")
+		Expect(os.Mkdir(folder, 0o700)).To(Succeed())
+		Expect(os.Chtimes(folder, old, old)).To(Succeed())
+
+		server, err := apiservertesting.StartTestServer(ctx, serverKubeconfig, certDir, apiservertesting.Options{},
+			"--audit-policy-file="+chartAuditPolicy(), "--audit-log-path="+filepath.Join(dir, "new-pod.log"),
+			"--audit-log-maxage=30")
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(server.Stop)
+
+		entries, err := os.ReadDir(dir)
+		Expect(err).NotTo(HaveOccurred())
+
+		var names []string
+		for _, entry := range entries {
+			names = append(names, entry.Name())
+		}
+
+		Expect(names).To(ConsistOf("new-pod.log", "running-pod.log", "notes.txt", "archive.log.gz", "folder.log"))
 	})
 })

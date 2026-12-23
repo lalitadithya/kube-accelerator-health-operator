@@ -18,6 +18,18 @@ spec:
         {{- include "kube-accelerator-health-operator.controllerManager.selectorLabels" $ | nindent 8 }}
     spec:
       serviceAccountName: controller-manager
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $.Values.systemPriorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      {{- with $.Values.seLinuxOptions }}
+      securityContext:
+        seLinuxOptions:
+          {{- toYaml . | nindent 10 }}
+      {{- end }}
       # The shutdown waits up to 20 seconds for the reconciles in flight, before SIGKILL.
       terminationGracePeriodSeconds: 30
       {{- with .nodeSelector }}
@@ -80,6 +92,7 @@ spec:
             - --lifecycle-qps={{ .lifecycle.qps }}
             - --lifecycle-burst={{ .lifecycle.burst | int }}
             - --test-namespace={{ $.Release.Namespace }}
+            - --test-check-period={{ .lifecycle.testCheckPeriod }}
             {{- with .lifecycle.newNodeGateTaint }}
             - --new-node-gate-taint={{ . }}
             {{- end }}

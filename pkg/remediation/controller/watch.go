@@ -6,7 +6,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
 )
 
 // incidentKind is the kind of the Incidents in the owner references, in each API group that serves them.
@@ -20,4 +24,23 @@ func incidentOfRequest(_ context.Context, obj client.Object) []reconcile.Request
 	}
 
 	return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: owner.Name}}}
+}
+
+// countEnd counts a RemediationRequest that ends in the update, by its action and its state, and lets each update pass.
+func countEnd(e event.UpdateEvent) bool {
+	oldRequest, oldOK := e.ObjectOld.(*v1alpha1.RemediationRequest)
+	newRequest, newOK := e.ObjectNew.(*v1alpha1.RemediationRequest)
+
+	if !oldOK || !newOK {
+		return true
+	}
+
+	before, _ := remediationrequests.State(oldRequest)
+	after, _ := remediationrequests.State(newRequest)
+
+	if before == remediationrequests.CRStateInProgress && after != remediationrequests.CRStateInProgress {
+		requestEnds.WithLabelValues(newRequest.Spec.RecoveryAction, string(after)).Inc()
+	}
+
+	return true
 }

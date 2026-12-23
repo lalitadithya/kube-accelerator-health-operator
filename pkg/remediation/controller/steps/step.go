@@ -4,7 +4,12 @@ import (
 	"context"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 // MaxTests is the most ValidationTests that one ValidationRequest runs.
@@ -12,6 +17,14 @@ const MaxTests = 16
 
 // fieldManager is the field manager of the applies of the remediation controller.
 const fieldManager = "remediation"
+
+// The attributes of the spans of the steps.
+const (
+	// actionKey is the attribute of the recovery action of a step.
+	actionKey = attribute.Key("remediation.action")
+	// requestKey is the attribute of the name of the request of a step.
+	requestKey = attribute.Key("remediation.request")
+)
 
 // Step is one element of the ladder of an entity: a Remediate, a CoolOff, a Validate, an Escalate or a Fail.
 type Step interface {
@@ -69,4 +82,13 @@ func failureOpen(spec *v1alpha1.IncidentSpec, entryType v1alpha1.IncidentType, e
 // entityName names an entity for a message, such as "gpu GPU-0".
 func entityName(entity v1alpha1.EntitySelector) string {
 	return entity.Kind + " " + entity.Match
+}
+
+// endSpan ends the span of a step, with the error status of a failed step: the error at err, or a Failed result.
+func endSpan(span trace.Span, result *Result, err *error) {
+	if *err == nil && result.State == Failed {
+		span.SetStatus(codes.Error, "")
+	}
+
+	tracing.End(span, err)
 }

@@ -1,4 +1,16 @@
 # The pod file of the logcollector controller: the pod that collects the logs of a node, from controllerManager.logCollector.podSpec.
+{{- /* The image pull secrets, the priority class and the SELinux options of the chart fill the fields that the podSpec does not set. */}}
+{{- $chart := dict }}
+{{- with .Values.imagePullSecrets }}
+{{- $_ := set $chart "imagePullSecrets" . }}
+{{- end }}
+{{- with .Values.priorityClassName }}
+{{- $_ := set $chart "priorityClassName" . }}
+{{- end }}
+{{- with .Values.seLinuxOptions }}
+{{- $_ := set $chart "securityContext" (dict "seLinuxOptions" .) }}
+{{- end }}
+{{- $podSpec := merge (deepCopy .Values.controllerManager.logCollector.podSpec) $chart }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -15,7 +27,7 @@ data:
         {{- include "kube-accelerator-health-operator.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: log-collector
     spec:
-      {{- toYaml .Values.controllerManager.logCollector.podSpec | nindent 6 }}
+      {{- toYaml $podSpec | nindent 6 }}
 ---
 # The ServiceAccount of the default pod of the log collection. It has no API rights.
 apiVersion: v1

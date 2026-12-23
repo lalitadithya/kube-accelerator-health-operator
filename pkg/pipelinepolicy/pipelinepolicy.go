@@ -146,9 +146,9 @@ func (p *Policies) Items() []v1alpha1.PipelinePolicy {
 }
 
 // Decide returns the first rule with the section of stage that matches failure on node, or no section.
-func Decide[S any](p *Policies, stage Stage[S], failure *v1alpha1.IncidentEntry,
+func Decide[S any](ctx context.Context, p *Policies, stage Stage[S], failure *v1alpha1.IncidentEntry,
 	node *corev1.Node) (Decision[S], error) {
-	winner, matched, err := p.evaluator.First(ruleset.Input{Entry: failure, Node: node},
+	winner, matched, err := p.evaluator.First(ctx, ruleset.Input{Entry: failure, Node: node},
 		func(e entry) bool { return stage(e.rule) != nil })
 	if err != nil {
 		err = fmt.Errorf("failed to evaluate the rules: %w", err)
@@ -180,8 +180,8 @@ func ruleOf[S any](e entry, stage Stage[S]) Rule[S] {
 }
 
 // MatchingPolicies returns the names of the policies with a rule of any stage that can select failure on any Node.
-func MatchingPolicies(p *Policies, failure *v1alpha1.IncidentEntry) ([]string, error) {
-	matched, _, err := p.evaluator.Matching(ruleset.Input{Entry: failure, AnyNode: true}, nil)
+func MatchingPolicies(ctx context.Context, p *Policies, failure *v1alpha1.IncidentEntry) ([]string, error) {
+	matched, _, err := p.evaluator.Matching(ctx, ruleset.Input{Entry: failure, AnyNode: true}, nil)
 	if err != nil {
 		return policyNames(matched), fmt.Errorf("failed to match the rules: %w", err)
 	}
@@ -190,11 +190,11 @@ func MatchingPolicies(p *Policies, failure *v1alpha1.IncidentEntry) ([]string, e
 }
 
 // AggregatePolicies returns the names of the policies with a rule that can need more than one incident of incidentType.
-func AggregatePolicies(p *Policies, incidentType v1alpha1.IncidentType) ([]string, error) {
+func AggregatePolicies(ctx context.Context, p *Policies, incidentType v1alpha1.IncidentType) ([]string, error) {
 	input := ruleset.Input{Entry: &v1alpha1.IncidentEntry{Type: incidentType}, AnyNode: true, TypeOnly: true}
 	aggregate := func(_ entry, reading celrule.Reading) bool { return reading == celrule.ReadsAggregate }
 
-	matched, _, err := p.evaluator.Matching(input, aggregate)
+	matched, _, err := p.evaluator.Matching(ctx, input, aggregate)
 	if err != nil {
 		return policyNames(matched), fmt.Errorf("failed to match the rules: %w", err)
 	}

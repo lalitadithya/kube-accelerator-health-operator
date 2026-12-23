@@ -6,15 +6,23 @@ import (
 	"k8s.io/component-base/metrics/legacyregistry"
 	_ "k8s.io/component-base/metrics/prometheus/restclient"
 
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcratelimit"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ruleset"
+	productversion "github.com/lalitadithya/kube-accelerator-health-operator/pkg/version"
 )
 
-// registerMetrics makes sure that the shared metrics register once in the process.
-var registerMetrics sync.Once
+// registerOnce makes sure that the metrics register once in the process.
+var registerOnce sync.Once
 
-// registerSharedMetrics adds the metrics of the packages that the controller-manager also uses to /metrics, once.
-func registerSharedMetrics() {
-	registerMetrics.Do(func() {
+// registerMetrics adds to /metrics, once, the build, the shared metrics, and the metrics of the storage and the limits.
+func registerMetrics() {
+	registerOnce.Do(func() {
 		legacyregistry.RawMustRegister(ruleset.Metrics()...)
+		legacyregistry.RawMustRegister(productversion.BuildInfo())
+		grpcratelimit.RegisterMetrics()
+		mongodb.RegisterMetrics()
+		mvcc.RegisterMetrics()
 	})
 }

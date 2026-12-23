@@ -69,6 +69,73 @@ func FilterPodsUsingDevices(ctx context.Context, reader client.Reader, kinds v1a
 	return filteredPods, nil
 }
 
+// UsesDevice reports whether the pod uses a device of kinds: the device annotation, a limit, or a DeviceClass claim.
+// NVSentinel: node-drainer/pkg/informers/informers.go: Informers.filterPodsUsingDevices
+// NVSentinel: node-drainer/pkg/informers/informers.go: Informers.isPodRequestingDevices
+func UsesDevice(ctx context.Context, reader client.Reader, kinds v1alpha1.DeviceKinds, pod *v1.Pod) (bool, error) {
+	if _, annotated := pod.Annotations[devices.PodDeviceAnnotationName]; annotated {
+		return true, nil
+	}
+
+	all := kinds.AllDevices()
+
+	if areContainersRequestingDevice(pod.Spec.Containers, all.ResourceNames()) ||
+		areContainersRequestingDevice(pod.Spec.InitContainers, all.ResourceNames()) {
+		return true, nil
+	}
+
+	claiming, err := isPodClaimingDeviceClass(ctx, reader, pod, all.DeviceClasses())
+	if err != nil {
+		return false, fmt.Errorf("failed to check the claims of pod %s: %w", pod.Name, err)
+	}
+
+	return claiming, nil
+}
+
+// isPodClaimingDeviceClass reports whether a ResourceClaim of the pod requests one of the DeviceClasses.
+// NVSentinel: node-drainer/pkg/informers/informers.go: Informers.isPodClaimingDeviceClass
+func isPodClaimingDeviceClass(ctx context.Context, reader client.Reader, pod *v1.Pod,
+	deviceClassNames []string) (bool, error) {
+	if len(deviceClassNames) == 0 {
+		return false, nil
+	}
+
+	for _, podClaim := range pod.Spec.ResourceClaims {
+		claim, err := getPodResourceClaim(ctx, reader, pod, podClaim)
+		if err != nil {
+			return false, fmt.Errorf("failed to resolve claim %s: %w", podClaim.Name, err)
+		}
+
+		if claim != nil && isClaimRequestingDeviceClass(&claim.Spec, deviceClassNames) {
+			return true, nil
+		}
+	}
+
+	return false, nil
+}
+
+// isClaimRequestingDeviceClass reports whether a request or a sub-request of the claim has one of the DeviceClasses.
+// NVSentinel: node-drainer/pkg/informers/informers.go: isClaimRequestingDeviceClass
+func isClaimRequestingDeviceClass(claimSpec *resourcev1.ResourceClaimSpec, deviceClassNames []string) bool {
+	return slices.ContainsFunc(claimDeviceClasses(claimSpec), func(deviceClass string) bool {
+		return slices.Contains(deviceClassNames, deviceClass)
+	})
+}
+
+// areContainersRequestingDevice reports whether a container has a limit above zero of one of the resource names.
+// NVSentinel: node-drainer/pkg/informers/informers.go: areContainersRequestingDevice
+func areContainersRequestingDevice(containers []v1.Container, resourceNames []string) bool {
+	for _, resourceName := range resourceNames {
+		for _, container := range containers {
+			if limit, ok := container.Resources.Limits[v1.ResourceName(resourceName)]; ok && limit.Sign() > 0 {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
 // podDeviceAnnotation parses the device annotation of the pod. The bool is false when the pod has none.
 // NVSentinel: node-drainer/pkg/informers/informers.go: podDeviceAnnotation
 func podDeviceAnnotation(pod *v1.Pod) (devices.DeviceAnnotation, bool, error) {

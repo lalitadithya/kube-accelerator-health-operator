@@ -21,6 +21,8 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/readiness"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 // GateName is the name of the gate reconciler in the logs and the metrics. Its writes have the field manager Name.
@@ -67,11 +69,31 @@ func (r *GateReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			builder.WithPredicates(healthcache.ResourceSliceDriverPredicate(r.criteria.ResourceSlices.Drivers)))
 	}
 
-	if err := controllerManager.Complete(r); err != nil {
+	if err := controllerManager.Complete(stage.TracedBy(GateName, r.traceParent, r)); err != nil {
 		return fmt.Errorf("failed to build the controller: %w", err)
 	}
 
 	return nil
+}
+
+// traceParent returns the Node of req, and the ValidationRequest that it names, which holds the trace context.
+func (r *GateReconciler) traceParent(ctx context.Context, req reconcile.Request) (client.Object, client.Object) {
+	node := &corev1.Node{}
+	if err := r.client.Get(ctx, req.NamespacedName, node); err != nil {
+		return nil, nil
+	}
+
+	requestName, named := requestOf(newNodeCondition(node))
+	if !named {
+		return node, nil
+	}
+
+	validationRequest := &v1alpha1.ValidationRequest{}
+	if err := r.client.Get(ctx, client.ObjectKey{Name: requestName}, validationRequest); err != nil {
+		return node, nil
+	}
+
+	return node, validationRequest
 }
 
 // follows reports whether obj is a Node with the gate taint, or with the condition NewNodeValidated Unknown.
@@ -112,6 +134,8 @@ func (r *GateReconciler) Reconcile(ctx context.Context, req reconcile.Request) (
 		return reconcile.Result{}, client.IgnoreNotFound(fmt.Errorf("failed to read the Node: %w", err))
 	}
 
+	ctx = tracing.Step(ctx, tracing.StepPreconditions)
+
 	requestName, proceed, err := r.checkPreconditions(ctx, node)
 	if err != nil {
 		return reconcile.Result{}, fmt.Errorf("failed to check the preconditions: %w", err)
@@ -123,7 +147,11 @@ func (r *GateReconciler) Reconcile(ctx context.Context, req reconcile.Request) (
 
 	ctx = klog.NewContext(ctx, klog.FromContext(ctx).WithValues("validationRequest", requestName))
 
+	ctx = tracing.Step(ctx, tracing.StepDecide)
+
 	released := r.planGateRemoval(node)
+
+	ctx = tracing.Step(ctx, tracing.StepExecute)
 
 	condition, requeueAfter, err := r.applyGateRemoval(ctx, node, requestName, released)
 	if err != nil {
@@ -131,6 +159,8 @@ func (r *GateReconciler) Reconcile(ctx context.Context, req reconcile.Request) (
 	}
 
 	if condition != nil && !sameResult(newNodeCondition(node), condition) {
+		ctx = tracing.Step(ctx, tracing.StepPersistCondition)
+
 		if err := r.persistCondition(ctx, node, condition); err != nil {
 			return reconcile.Result{}, fmt.Errorf("failed to persist the condition: %w", err)
 		}
@@ -156,15 +186,25 @@ func (r *GateReconciler) checkPreconditions(ctx context.Context, node *corev1.No
 		return "", false, nil
 	}
 
-	rest, found := strings.CutPrefix(condition.Message, conditionMessagePrefix)
-	requestName, _, named := strings.Cut(rest, ":")
-
-	if !found || !named || requestName == "" {
+	requestName, named := requestOf(condition)
+	if !named {
 		return "", false, fmt.Errorf("the condition %s names no ValidationRequest: %q",
 			v1alpha1.NodeConditionNewNodeValidated, condition.Message)
 	}
 
 	return requestName, true, nil
+}
+
+// requestOf returns the ValidationRequest that the message of condition names, and whether it names one.
+func requestOf(condition *corev1.NodeCondition) (string, bool) {
+	if condition == nil {
+		return "", false
+	}
+
+	rest, found := strings.CutPrefix(condition.Message, conditionMessagePrefix)
+	requestName, _, named := strings.Cut(rest, ":")
+
+	return requestName, found && named && requestName != ""
 }
 
 // sameResult reports whether cached has the status, the reason and the message of condition.

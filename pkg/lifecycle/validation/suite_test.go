@@ -30,11 +30,9 @@ var (
 	env *testenv.Environment
 	// informers is the informer cache of the passes, with the cache options and the node index of the controller.
 	informers cache.Cache
-	// testObjects is the cache of the test resources in each namespace: each spec has its own test namespace.
-	testObjects cache.Cache
 	// cached is the client of the passes: it reads the cache and writes to the API server, as the manager client does.
 	cached client.Client
-	// stopInformers stops the informer caches.
+	// stopInformers stops the informer cache.
 	stopInformers context.CancelFunc
 )
 
@@ -62,23 +60,17 @@ var _ = BeforeSuite(func() {
 
 	Expect(healthcache.Setup(context.Background(), informers, nil)).To(Succeed())
 
-	testObjects, err = cache.New(env.Config, cache.Options{Scheme: env.Scheme,
-		DefaultTransform: cache.TransformStripManagedFields()})
-	Expect(err).NotTo(HaveOccurred())
-
 	var ctx context.Context
 
 	ctx, stopInformers = context.WithCancel(context.Background())
 
-	for _, c := range []cache.Cache{informers, testObjects} {
-		go func() {
-			defer GinkgoRecover()
+	go func() {
+		defer GinkgoRecover()
 
-			Expect(c.Start(ctx)).To(Succeed())
-		}()
+		Expect(informers.Start(ctx)).To(Succeed())
+	}()
 
-		Expect(c.WaitForCacheSync(ctx)).To(BeTrue())
-	}
+	Expect(informers.WaitForCacheSync(ctx)).To(BeTrue())
 
 	cached, err = client.New(env.Config, client.Options{Scheme: env.Scheme, Cache: &client.CacheOptions{Reader: informers}})
 	Expect(err).NotTo(HaveOccurred())

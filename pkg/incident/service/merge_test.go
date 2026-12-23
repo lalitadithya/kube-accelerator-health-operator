@@ -53,7 +53,7 @@ var _ = Describe("The forward merge of a call", func() {
 			cleanupIncident(name)
 			gpus := []string{"gpu-0", "gpu-1", "gpu-2", "gpu-3", "gpu-4", "gpu-5", "gpu-6", "gpu-7"}
 
-			service, err := NewIncidentService(env.Client, env.Client, false, nil,
+			service, err := NewIncidentService(ctx, env.Client, env.Client, false, nil,
 				WithIncidentController(controllerAgent))
 			Expect(err).NotTo(HaveOccurred())
 			Expect(report(ctx, service, name, deviceFailure("GpuXidError", gpus...))).To(Succeed())

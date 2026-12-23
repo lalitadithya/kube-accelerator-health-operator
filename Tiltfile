@@ -84,7 +84,8 @@ e2e = os.getenv('E2E', '') == '1'
 e2e_reporter = 'e2e-incident-reporter'
 if e2e:
     # The tests turn off the rate limits, and stop the apiserver when its watch cache does not agree with MongoDB.
-    # A short cool-down of the remediation keeps a test short when a failure stays open after its repair.
+    # A short cool-down of the remediation keeps a test short when a failure stays open after its repair. A short check
+    # period of the validation tests keeps a test short when its validation test ends.
     # The new nodes of the tests have a gate taint that no KWOK node of Tilt has, and a batch lasts 5 seconds. A test of a
     # new node starts only when the node has the label of the readiness criterion.
     chart_values += [
@@ -92,6 +93,7 @@ if e2e:
         'apiserver.grpc.secondaryRateLimit.enabled=false',
         'apiserver.panicOnCacheInconsistency=true',
         'controllerManager.remediation.coolDown=1m',
+        'controllerManager.lifecycle.testCheckPeriod=5s',
         'controllerManager.lifecycle.newNodeGateTaint=e2e.accelerator-health.node.x-k8s.io/new-node:NoSchedule',
         'controllerManager.lifecycle.newNodeBatchPeriod=5s',
         'controllerManager.lifecycle.readinessCriteria[0].name=e2e-ready',
@@ -157,17 +159,20 @@ spec:
 # In the mode mongodb, the controller-manager starts after the apiserver, which serves the Incidents.
 incidents_deps = ['apiserver'] if incidents_storage == 'mongodb' else []
 
-# In the mode mongodb, Tilt deploys the MongoDB of test/mongodb: a replica set of one member.
+# In the mode mongodb, Tilt deploys the MongoDB of test/mongodb: a replica set of one member, with TLS. The
+# apiserver connects with a client certificate and the X.509 authentication.
 if incidents_storage == 'mongodb':
     chart_values += [
         'apiserver.mongodb.enabled=true',
         'apiserver.mongodb.uriSecret.name=mongodb-uri',
+        'apiserver.mongodb.tlsSecret.name=mongodb-apiserver-tls',
     ]
     k8s_yaml(local('test/mongodb/secrets.sh', quiet=True, echo_off=True))
     k8s_yaml('test/mongodb/mongodb.yaml')
     k8s_resource(
         'mongodb',
-        objects=['mongodb-auth:secret', 'mongodb-keyfile:secret', 'mongodb-uri:secret'],
+        objects=['mongodb-auth:secret', 'mongodb-keyfile:secret', 'mongodb-tls:secret',
+                 'mongodb-apiserver-tls:secret', 'mongodb-uri:secret'],
         resource_deps=['namespace'],
     )
     k8s_resource('mongodb-init', resource_deps=['mongodb'])

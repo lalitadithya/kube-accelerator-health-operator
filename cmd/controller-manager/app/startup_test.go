@@ -141,6 +141,17 @@ func withBrokenPolicy(ctx context.Context) []string {
 	return []string{"--controllers=incident"}
 }
 
+// withDevicePodsPolicy creates the PipelinePolicy start-device-pods, whose drain moves only the pods with a device.
+func withDevicePodsPolicy(ctx context.Context) []string {
+	create(ctx, &v1alpha1.PipelinePolicy{ObjectMeta: metav1.ObjectMeta{Name: "start-device-pods"},
+		Spec: v1alpha1.PipelinePolicySpec{Rules: []v1alpha1.PipelineRule{{Name: "gpus",
+			Match: v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindNode, Expression: "true"}}},
+			Drain: &v1alpha1.DrainSection{Enabled: true, Policies: []v1alpha1.PodPolicy{{
+				Mode: v1alpha1.DrainModeEvict, OnlyPodRequestingDevices: true}}}}}}})
+
+	return []string{"--controllers=drainer", "--drain-request-namespace=" + metav1.NamespaceDefault}
+}
+
 // withBrokenGang creates the LifecyclePolicy start-broken-gang, whose minCountExpr does not compile, for the spec.
 func withBrokenGang(ctx context.Context) []string {
 	create(ctx, &v1alpha1.LifecyclePolicy{ObjectMeta: metav1.ObjectMeta{Name: "start-broken-gang"},
@@ -219,6 +230,9 @@ var _ = Describe("The start of the controller-manager", func() {
 		Entry("a PipelinePolicy whose rule does not compile", withBrokenPolicy,
 			[]string{"failed to compile the PipelinePolicies", "start-broken/broken",
 				"failed to compile match.all[0].expression: invalid rule expression"}),
+		Entry("a drain rule with onlyPodRequestingDevices, and no device kind in --device-config", withDevicePodsPolicy,
+			[]string{"start-device-pods/gpus",
+				"podPolicies[0]: onlyPodRequestingDevices needs at least one device kind, and --device-config has none"}),
 		Entry("two ValidationTests with one name, in two ConfigMaps",
 			withTests(fmt.Sprintf(jobTestFile, "", ""), fmt.Sprintf(jobTestFile, "retries: 1", "")),
 			[]string{"failed to load the ValidationTests", "both have the ValidationTest dcgm-diag-test"}),

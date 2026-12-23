@@ -102,7 +102,7 @@ func serviceOf(c client.Client, nodes client.Reader, history bool,
 	policies *pipelinepolicy.Policies) *IncidentService {
 	GinkgoHelper()
 
-	s, err := NewIncidentService(c, nodes, history, policies)
+	s, err := NewIncidentService(context.Background(), c, nodes, history, policies)
 	Expect(err).NotTo(HaveOccurred())
 
 	return s

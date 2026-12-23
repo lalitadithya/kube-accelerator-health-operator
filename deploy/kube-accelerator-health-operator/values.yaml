@@ -1,6 +1,18 @@
 # The log format of the apiserver and the controller-manager (--logging-format): json or text.
 logFormat: json
 
+# The Secrets of the registries of the images of each pod of the chart: the apiserver, the controller-manager, the node-agent and the default log collector pod, such as [{name: registry-credentials}].
+imagePullSecrets: []
+
+# The PriorityClass of the pods on each node: the node-agent and the default log collector pod. Empty for none.
+priorityClassName: ""
+
+# The PriorityClass of the apiserver and the controller-manager. Empty for none.
+systemPriorityClassName: ""
+
+# The SELinux options of each pod of the chart, such as {type: spc_t}: the apiserver with its init container, the controller-manager, the node-agent and the default log collector pod. Empty for none.
+seLinuxOptions: {}
+
 # The metrics of the apiserver and the controllers, for a token with the ClusterRole <namespace>-metrics-reader.
 metrics:
   # The PodMonitor of the Prometheus Operator for the apiserver, the controllers and the node-agent.
@@ -30,7 +42,7 @@ tracing:
   enabled: false
   # The endpoint of the collector, as host:port, such as jaeger.monitoring.svc:4317.
   endpoint: ""
-  # The number of Report calls in one million that start a trace.
+  # The number of Report calls, and of controller passes with no trace context, in one million that start a trace.
   samplingRatePerMillion: 0
 
 # The ValidationTests: YAML files of the API in ConfigMaps of the namespace of the release, and no custom resources.
@@ -188,6 +200,8 @@ controllerManager:
     qps: 700
     # The burst of the client of the controller (--lifecycle-burst).
     burst: 1400
+    # The time between two checks of a running validation test (--test-check-period).
+    testCheckPeriod: 1m
     # The gate taint of the new nodes, as key=value:effect or key:effect with the effect NoSchedule or NoExecute (--new-node-gate-taint). The kubelet sets it at registration, and the lifecycle controller removes it after the tests pass. A NewNode rule needs it.
     newNodeGateTaint: ""
     # The batch period of the new nodes, from 0s to 1h (--new-node-batch-period). With no value, each new node gets a ValidationRequest of its own. A NewNode rule with groupBy needs it.
@@ -285,8 +299,20 @@ apiserver:
   history:
     # Create an IncidentReport for each incident that the apiserver receives, and in the CRD mode install the CRD of the IncidentReports.
     enabled: false
-  # The audit of the apiserver. Its audit events go to the standard output of the apiserver (--audit-log-path=-).
+  # The override rules of the incident service, in order (examples/overrideconfiguration.yaml). Each has a name, a CEL expression on report in when, and the status or the recoveryLadder that it sets in override. The chart writes them to the OverrideConfiguration of the ConfigMap apiserver-override-rules (--override-config). The first rule that matches an incident sets its fields.
+  overrideRules: []
+  # The audit of the apiserver. Each apiserver pod writes its audit events to the file <pod name>.log of the folder logDir on its node.
   audit:
+    # The folder of the audit files on the node of each apiserver pod, a hostPath volume (--audit-log-path). A node log shipper must collect it.
+    logDir: /var/log/kube-accelerator-health-operator/audit
+    # The largest size in megabytes of an audit file before its rotation (--audit-log-maxsize).
+    maxSize: 100
+    # The most rotated audit files that each apiserver pod keeps (--audit-log-maxbackup).
+    maxBackup: 10
+    # The most days that an old audit file of the folder stays (--audit-log-maxage).
+    maxAge: 30
+    # The gzip compression of the rotated audit files (--audit-log-compress).
+    compress: true
     # The omitStages and the rules of the audit policy of the apiserver, a Policy of audit.k8s.io/v1 (--audit-policy-file).
     policy:
       omitStages:
@@ -336,6 +362,11 @@ apiserver:
     uriSecret:
       name: ""
       key: uri
+    # The Secret with the TLS files of MongoDB: ca.crt, and tls.crt and tls.key, or empty for no TLS files.
+    tlsSecret:
+      name: ""
+      # The Secret has tls.crt and tls.key: the client certificate of the X.509 authentication. With false, ca.crt alone.
+      clientCertificate: true
     # The database of the apiserver.
     database: accelerator-health
     # The longest time of one operation on MongoDB, also of a transaction with its retries.

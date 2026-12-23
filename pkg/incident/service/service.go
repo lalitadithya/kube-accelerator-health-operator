@@ -15,7 +15,9 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcratelimit"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcvalidation"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/override"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 )
 
@@ -66,6 +68,9 @@ type IncidentService struct {
 
 	// incidentController is the agent of the incident controller, whose impacts are copies, or empty with none.
 	incidentController string
+
+	// overrides are the override rules that the service applies at the start of each call, or nil for none.
+	overrides *override.Overrides
 }
 
 // WithIncidentController sets the agent of the incident controller as namespace/name: the agent of the copies.
@@ -75,9 +80,16 @@ func WithIncidentController(agent string) Option {
 	}
 }
 
+// WithOverrides sets the override rules that the service applies at the start of each call, or nil for none.
+func WithOverrides(overrides *override.Overrides) Option {
+	return func(s *IncidentService) {
+		s.overrides = overrides
+	}
+}
+
 // NewIncidentService returns an IncidentService of the clients and the rules, or the error of a rule at the start.
-func NewIncidentService(c client.Client, nodes client.Reader, history bool, policies *pipelinepolicy.Policies,
-	options ...Option) (*IncidentService, error) {
+func NewIncidentService(ctx context.Context, c client.Client, nodes client.Reader, history bool,
+	policies *pipelinepolicy.Policies, options ...Option) (*IncidentService, error) {
 	RegisterMetrics()
 
 	s := &IncidentService{client: client.WithFieldOwner(c, FieldManager), nodes: nodes, history: history,
@@ -92,7 +104,7 @@ func NewIncidentService(c client.Client, nodes client.Reader, history bool, poli
 	}
 
 	for _, incidentType := range entryTypes {
-		names, err := pipelinepolicy.AggregatePolicies(policies, incidentType)
+		names, err := pipelinepolicy.AggregatePolicies(ctx, policies, incidentType)
 		if err != nil {
 			return nil, fmt.Errorf("failed to evaluate the rules of the PipelinePolicies for the failure type %s: %w",
 				incidentType, err)
@@ -120,8 +132,15 @@ func (s *IncidentService) Report(ctx context.Context, call *incidentv1.Incidents
 
 	incidentsReceived.Add(float64(len(call.GetIncidents())))
 
-	history := s.startHistory(ctx, node, agent, call.GetIncidents())
-	err := s.processIncidents(ctx, node, agent, call.GetIncidents())
+	incidents, rules, err := s.applyOverrides(ctx, node, agent, call.GetIncidents())
+	if err != nil {
+		klog.FromContext(ctx).Error(err, "Call not acknowledged")
+
+		return nil, err
+	}
+
+	history := s.startHistory(ctx, node, agent, incidents, rules)
+	err = s.processIncidents(ctx, node, agent, incidents)
 
 	<-history
 
@@ -138,4 +157,26 @@ func (s *IncidentService) Report(ctx context.Context, call *incidentv1.Incidents
 	}
 
 	return &emptypb.Empty{}, nil
+}
+
+// applyOverrides returns the incidents of a call after the override rules, the rule of each copy, or the refusal.
+func (s *IncidentService) applyOverrides(ctx context.Context, node, agent string,
+	incidents []*incidentv1.Incident) ([]*incidentv1.Incident, map[*incidentv1.Incident]string, error) {
+	if s.overrides == nil {
+		return incidents, nil, nil
+	}
+
+	overridden, rules, err := s.overrides.Apply(ctx, node, agent, incidents)
+	if err != nil {
+		return nil, nil, status.Errorf(codes.Unavailable, "failed to apply the override rules: %v", err)
+	}
+
+	if err := grpcvalidation.CheckOverridden(node, agent, overridden); err != nil {
+		refusal := status.Convert(err)
+
+		return nil, nil, status.Errorf(refusal.Code(), "failed to check the call after the override rules: %s",
+			refusal.Message())
+	}
+
+	return overridden, rules, nil
 }

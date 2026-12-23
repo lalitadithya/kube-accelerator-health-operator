@@ -9,12 +9,14 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/flowcontrol"
 	componenttracing "k8s.io/component-base/tracing"
 	"k8s.io/controller-manager/pkg/clientbuilder"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/config"
+	"sigs.k8s.io/controller-runtime/pkg/recorder"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/config"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/options"
@@ -87,12 +89,14 @@ func newControllerClients(builder clientbuilder.ControllerClientBuilder, name st
 	return &controllerClients{config: cfg, httpClient: httpClient, reader: reader, clientset: clientset}, nil
 }
 
-// controllerManager is the manager as one controller sees it: the shared cache, its clients and its logger.
+// controllerManager is the manager as one controller sees it: the shared cache, its clients, its Events and its logger.
 type controllerManager struct {
 	ctrl.Manager
 
 	// clients are the clients of the controller.
 	clients *controllerClients
+	// events writes the Events of the controller with its own client, or is nil for a controller with no Events.
+	events record.EventRecorderLogger
 	// client reads the shared cache, and writes with the client of the controller and its field manager.
 	client client.Client
 	// logger is the logger of the controller.
@@ -101,22 +105,36 @@ type controllerManager struct {
 	concurrentReconciles int
 }
 
-// newControllerManager returns mgr as the controller of clients sees it.
-func newControllerManager(mgr ctrl.Manager, clients *controllerClients, fieldManager string, logger logr.Logger,
-	concurrentReconciles int) (*controllerManager, error) {
+// newControllerManager returns mgr as the controller of clients and of the recorder events sees it.
+func newControllerManager(mgr ctrl.Manager, clients *controllerClients, events record.EventRecorderLogger,
+	fieldManager string, logger logr.Logger, concurrentReconciles int) (*controllerManager, error) {
 	c, err := client.New(clients.config, client.Options{HTTPClient: clients.httpClient, Scheme: mgr.GetScheme(),
 		Mapper: mgr.GetRESTMapper(), Cache: &client.CacheOptions{Reader: mgr.GetCache()}})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the client: %w", err)
 	}
 
-	return &controllerManager{Manager: mgr, clients: clients, client: client.WithFieldOwner(c, fieldManager),
-		logger: logger, concurrentReconciles: concurrentReconciles}, nil
+	return &controllerManager{Manager: mgr, clients: clients, events: events,
+		client: client.WithFieldOwner(c, fieldManager), logger: logger, concurrentReconciles: concurrentReconciles}, nil
 }
 
 // GetClient returns the client of the controller, which reads the shared cache.
 func (m *controllerManager) GetClient() client.Client {
 	return m.client
+}
+
+// GetEventRecorder returns the recorder of the controller, never the one of the manager, or nil with no Events.
+func (m *controllerManager) GetEventRecorder(string) recorder.EventRecorder {
+	if m.events == nil {
+		return nil
+	}
+
+	return record.NewEventRecorderAdapter(m.events)
+}
+
+// GetEventRecorderFor returns the core/v1 recorder of the controller, never the one of the manager, or nil.
+func (m *controllerManager) GetEventRecorderFor(string) record.EventRecorder {
+	return m.events
 }
 
 // GetAPIReader returns the client of the controller that reads the API server.

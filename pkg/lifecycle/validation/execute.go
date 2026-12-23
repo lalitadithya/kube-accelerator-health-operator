@@ -19,7 +19,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/readiness"
 )
 
-// cleanupRequeue is the time of the fallback pass of a running request whose test resources the cleanup deletes.
+// cleanupRequeue is the longest time to the next pass of a running request whose test resources the cleanup deletes.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: providerCleanupRequeue
 const cleanupRequeue = 30 * time.Second
 
@@ -107,7 +107,7 @@ func (r *Reconciler) startAttempt(ctx context.Context, validationRequest *v1alph
 	return nil
 }
 
-// nextRequeueAfter returns the time to the next attempt timeout, or to the fallback of a cleanup or a readiness wait.
+// nextRequeueAfter returns the time to the next check of a running attempt, or to an earlier timeout or fallback.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.nextRequeueAfter
 func (r *Reconciler) nextRequeueAfter(validationRequest *v1alpha1.ValidationRequest,
 	pendingCleanup bool) time.Duration {
@@ -115,14 +115,14 @@ func (r *Reconciler) nextRequeueAfter(validationRequest *v1alpha1.ValidationRequ
 
 	switch {
 	case pendingCleanup && validationRequest.Status.Phase == v1alpha1.ValidationPhaseRunning:
-		nextTestGroupTimeout = cleanupRequeue
+		nextTestGroupTimeout = min(cleanupRequeue, r.CheckPeriod)
 	case r.readinessApplies(validationRequest) && (validationRequest.Status.Phase == v1alpha1.ValidationPhasePending ||
 		validationRequest.Status.Phase == v1alpha1.ValidationPhaseRunning):
 		nextTestGroupTimeout = readiness.RecheckPeriod
 	}
 
 	for _, currentTestGroup := range validationRequest.Status.TestGroups {
-		remaining := r.testGroupTimeoutRemaining(currentTestGroup)
+		remaining := min(r.testGroupTimeoutRemaining(currentTestGroup), r.CheckPeriod)
 		if remaining > 0 && (nextTestGroupTimeout == 0 || remaining < nextTestGroupTimeout) {
 			nextTestGroupTimeout = remaining
 		}

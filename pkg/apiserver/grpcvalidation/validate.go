@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
+	"strings"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -16,6 +18,17 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 )
+
+// The limits of a call.
+const (
+	// MaxIncidents is the most incidents of a call.
+	MaxIncidents = 10
+	// MaxImpacts is the most impacts of an incident.
+	MaxImpacts = 10
+)
+
+// deviceIdentifier is the format of the ID and of the name of a device: letters, digits, and the characters . _ : - /.
+var deviceIdentifier = regexp.MustCompile(`^[A-Za-z0-9._:/-]+$`)
 
 // The errors of an incident that the validation refuses.
 var (
@@ -55,8 +68,17 @@ func NewInterceptor() grpc.UnaryServerInterceptor {
 	}
 }
 
-// checkCall checks each incident of a call, also INFO and dry runs, and returns the refusal of the first bad one.
+// CheckOverridden checks a call after the override rules of the incident service with each check but the Role check.
+func CheckOverridden(node, agent string, incidents []*incidentv1.Incident) error {
+	return checkCall(&grpcauth.Caller{Node: node, Agent: agent}, incidents)
+}
+
+// checkCall checks the size of a call, then each incident, also INFO and dry runs, and returns the first refusal.
 func checkCall(caller *grpcauth.Caller, incidents []*incidentv1.Incident) error {
+	if err := checkSize(incidents); err != nil {
+		return err
+	}
+
 	var checked []*incidentv1.Incident
 
 	for _, incident := range incidents {
@@ -83,6 +105,23 @@ func checkCall(caller *grpcauth.Caller, incidents []*incidentv1.Incident) error 
 		}
 
 		checked = append(checked, incident)
+	}
+
+	return nil
+}
+
+// checkSize refuses with InvalidArgument a call with more than MaxIncidents incidents, or more than MaxImpacts impacts.
+func checkSize(incidents []*incidentv1.Incident) error {
+	if len(incidents) > MaxIncidents {
+		return status.Errorf(codes.InvalidArgument, "the call has %d incidents, and a call can have at most %d: "+
+			"send the other incidents in more calls", len(incidents), MaxIncidents)
+	}
+
+	for _, incident := range incidents {
+		if impacts := len(incident.GetImpact()); impacts > MaxImpacts {
+			return status.Errorf(codes.InvalidArgument, "incident %q: the incident has %d impacts, and an incident "+
+				"can have at most %d: report the other entities in more calls", incident.GetReason(), impacts, MaxImpacts)
+		}
 	}
 
 	return nil
@@ -155,18 +194,31 @@ func checkImpact(node string, impact *incidentv1.Impact) error {
 	case impact.GetLabel() != "":
 		return errors.New("a label names a group of nodes: name a device by its ID or its name, and the node by " +
 			"its name")
-	case impact.GetScope() == incidentv1.ScopeType_NODE && kind != incidentv1.ComponentKindNode:
+	case impact.GetScope() != incidentv1.ScopeType_NODE:
+		return checkDevice(kind, id)
+	case kind != incidentv1.ComponentKindNode:
 		return fmt.Errorf("an impact with the scope NODE has the component kind %s, not %q",
 			incidentv1.ComponentKindNode, kind)
-	case impact.GetScope() == incidentv1.ScopeType_NODE && id != node:
+	case id != node:
 		return fmt.Errorf("an impact with the scope NODE names the node %q of the call, not %q", node, id)
-	case impact.GetScope() == incidentv1.ScopeType_NODE:
+	default:
 		return nil
+	}
+}
+
+// checkDevice checks the kind and the ID or the name of the device of an impact with the scope DEVICE.
+func checkDevice(kind, id string) error {
+	switch {
 	case kind == incidentv1.ComponentKindNode:
 		return fmt.Errorf("an impact with the scope DEVICE has a device kind, not %s: give the node the scope NODE",
 			incidentv1.ComponentKindNode)
 	case id == "":
 		return fmt.Errorf("the impact of the %s names no device: set its ID or its name", kind)
+	case !deviceIdentifier.MatchString(id):
+		return fmt.Errorf("the ID or the name of the %s has a character that is not a letter, a digit, or one of "+
+			". _ : - /", kind)
+	case strings.Contains(id, ".."):
+		return fmt.Errorf("the ID or the name of the %s has \"..\", which a path reads as the parent folder", kind)
 	default:
 		return nil
 	}

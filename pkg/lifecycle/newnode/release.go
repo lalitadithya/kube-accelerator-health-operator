@@ -116,7 +116,7 @@ func (r *GateReconciler) evaluateCriteria(ctx context.Context, node *corev1.Node
 		}
 	}
 
-	failedCriterion, err := r.criteria.Evaluate(node, resourceSlices)
+	failedCriterion, err := r.criteria.Evaluate(ctx, node, resourceSlices)
 	if err != nil {
 		return "", fmt.Errorf("failed to evaluate the readiness criteria on the Node: %w", err)
 	}

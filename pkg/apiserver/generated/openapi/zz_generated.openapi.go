@@ -40,6 +40,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.Incident{}.OpenAPIModelName():                   schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Incident(ref),
 		v1alpha1.IncidentEntry{}.OpenAPIModelName():              schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentEntry(ref),
 		v1alpha1.IncidentList{}.OpenAPIModelName():               schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentList(ref),
+		v1alpha1.IncidentOverride{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentOverride(ref),
 		v1alpha1.IncidentReport{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentReport(ref),
 		v1alpha1.IncidentReportList{}.OpenAPIModelName():         schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentReportList(ref),
 		v1alpha1.IncidentReportSpec{}.OpenAPIModelName():         schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentReportSpec(ref),
@@ -54,6 +55,9 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.LogCollectionStatus{}.OpenAPIModelName():        schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_LogCollectionStatus(ref),
 		v1alpha1.Match{}.OpenAPIModelName():                      schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Match(ref),
 		v1alpha1.NodeMeta{}.OpenAPIModelName():                   schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_NodeMeta(ref),
+		v1alpha1.OverrideConfiguration{}.OpenAPIModelName():      schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_OverrideConfiguration(ref),
+		v1alpha1.OverrideConfigurationSpec{}.OpenAPIModelName():  schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_OverrideConfigurationSpec(ref),
+		v1alpha1.OverrideRule{}.OpenAPIModelName():               schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_OverrideRule(ref),
 		v1alpha1.PipelinePolicy{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelinePolicy(ref),
 		v1alpha1.PipelinePolicyList{}.OpenAPIModelName():         schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelinePolicyList(ref),
 		v1alpha1.PipelinePolicySpec{}.OpenAPIModelName():         schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelinePolicySpec(ref),
@@ -1297,6 +1301,47 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentL
 	}
 }
 
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentOverride(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "IncidentOverride holds the fields that a rule sets in an incident, at least one.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"status": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Status is the status of the incident.\n\nPossible enum values:\n - `\"CRITICAL\"` is a failure.\n - `\"INFO\"` is an information, which only the history keeps.\n - `\"RESOLVED\"` is the end of a failure or of a degradation.\n - `\"WARNING\"` is a degradation.",
+							Type:        []string{"string"},
+							Format:      "",
+							Enum:        []interface{}{"CRITICAL", "INFO", "RESOLVED", "WARNING"},
+						},
+					},
+					"recoveryLadder": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "RecoveryLadder is the recovery ladder of the incident, the preferred step first.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.RecoveryStep{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.RecoveryStep{}.OpenAPIModelName()},
+	}
+}
+
 func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentReport(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -1992,6 +2037,125 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_NodeMeta(
 	}
 }
 
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_OverrideConfiguration(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "OverrideConfiguration is the file of the override rules of the incident service, and no custom resource.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(v1.ObjectMeta{}.OpenAPIModelName()),
+						},
+					},
+					"spec": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Spec holds the override rules.",
+							Default:     map[string]interface{}{},
+							Ref:         ref(v1alpha1.OverrideConfigurationSpec{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"spec"},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.OverrideConfigurationSpec{}.OpenAPIModelName(), v1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_OverrideConfigurationSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "OverrideConfigurationSpec holds the override rules.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"rules": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"name",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Rules are the override rules, in order: the first rule that matches an incident overrides it.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.OverrideRule{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"rules"},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.OverrideRule{}.OpenAPIModelName()},
+	}
+}
+
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_OverrideRule(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "OverrideRule is a named CEL expression that matches an incident of a call, and the fields that the rule sets in it.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Name identifies the rule in the logs and in the metrics.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"when": {
+						SchemaProps: spec.SchemaProps{
+							Description: "When is a CEL expression that returns a bool, and reads the variable `report`.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"override": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Override holds the fields that the rule sets in an incident that it matches.",
+							Default:     map[string]interface{}{},
+							Ref:         ref(v1alpha1.IncidentOverride{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"name", "when", "override"},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.IncidentOverride{}.OpenAPIModelName()},
+	}
+}
+
 func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelinePolicy(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -2282,7 +2446,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PodPolicy
 					},
 					"onlyPodRequestingDevices": {
 						SchemaProps: spec.SchemaProps{
-							Description: "OnlyPodRequestingDevices is true when a full drain moves only the pods of the policy that use an accelerator.",
+							Description: "OnlyPodRequestingDevices is true when a full drain moves only the pods of the policy that use a configured device.",
 							Type:        []string{"boolean"},
 							Format:      "",
 						},

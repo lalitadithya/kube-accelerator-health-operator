@@ -23,6 +23,18 @@ spec:
         {{- include "kube-accelerator-health-operator.nodeAgent.selectorLabels" $ | nindent 8 }}
     spec:
       serviceAccountName: node-agent
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $.Values.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      {{- with $.Values.seLinuxOptions }}
+      securityContext:
+        seLinuxOptions:
+          {{- toYaml . | nindent 10 }}
+      {{- end }}
       # The shutdown waits up to 20 seconds for the patches in flight, before SIGKILL.
       terminationGracePeriodSeconds: 30
       {{- with .nodeSelector }}

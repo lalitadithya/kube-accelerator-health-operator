@@ -15,7 +15,9 @@ the ServiceAccount node-agent, to reporter-incidents-info.
                            in the metadata key accelerator-health-node
 
 The apiserver writes an audit event of audit.k8s.io/v1 for each call of the
-incident gRPC API{{ if include "kube-accelerator-health-operator.mongoDB" . }}, and for each request of its API{{ end }}, to its standard output.
+incident gRPC API{{ if include "kube-accelerator-health-operator.mongoDB" . }}, and for each request of its API{{ end }}. Each apiserver pod
+writes its events to the file <pod name>.log in the folder
+{{ .Values.apiserver.audit.logDir }} of its node: a node log shipper must collect it.
 The value apiserver.audit.policy sets the audit policy.
 
 The NetworkPolicy {{ .Release.Name }} lets the pods of the namespace {{ .Release.Namespace }}
@@ -145,9 +147,13 @@ The PrometheusRule {{ .Release.Name }} has the alerts of the pipeline.
 {{- end }}
 {{- if .Values.tracing.enabled }}
 
-The traces go to {{ .Values.tracing.endpoint }}. A Report call starts a trace at
-{{ .Values.tracing.samplingRatePerMillion }} per million, and a write that changes an Incident always starts one.
-The Incident keeps the trace context of its last change in the annotation
-accelerator-health.node.x-k8s.io/traceparent, and so does each request that a
-stage creates for the pass that created it.
+The traces go to {{ .Values.tracing.endpoint }}. A Report call, and a pass with no
+trace context, start a trace at {{ .Values.tracing.samplingRatePerMillion }} per million. A write that changes an
+Incident, and the end of a batch of new nodes, always start one. A pass that
+finds no change of its Incident after the end of its stage starts its own trace,
+with a link to the trace of the change. The Incident
+keeps the trace context of its last change in the annotation
+accelerator-health.node.x-k8s.io/traceparent. So does each object that a stage
+creates, for the pass that created it, and the ValidationRequest of each batch
+of new nodes. The attribute accelerator_health.node.name names the node of a span.
 {{- end }}

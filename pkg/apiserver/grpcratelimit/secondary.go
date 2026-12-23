@@ -41,6 +41,7 @@ func NewSecondaryInterceptor(impactsOf ImpactsOf, limits SecondaryLimits,
 	}
 
 	RegisterMetrics()
+	limitEnabled.WithLabelValues(limitSecondary).Set(1)
 
 	impacts := newBuckets(limits.limit(), limits.Changes, bucketCount.WithLabelValues(limitSecondary, ""))
 

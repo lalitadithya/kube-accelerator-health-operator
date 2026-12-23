@@ -137,7 +137,7 @@ func allowLifecycle(ctx context.Context, gvk schema.GroupVersionKind) {
 
 	resource, _ := meta.UnsafeGuessKindToResource(gvk)
 	plural := resource.Resource
-	verbs := []string{"get", "list", "watch", "create", "patch", "delete"}
+	verbs := []string{"get", "create", "patch", "delete"}
 	role := &rbacv1.ClusterRole{
 		ObjectMeta: metav1.ObjectMeta{Name: "e2e-lifecycle-" + plural, Labels: map[string]string{
 			aggregateToLifecycle: "true",

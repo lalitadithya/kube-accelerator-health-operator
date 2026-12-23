@@ -1,6 +1,9 @@
 # The apiserver: the incident gRPC API, the preflight webhook, and in the MongoDB mode the API of the Incidents.
-# A change of the entry template of the preflight webhook or of the audit policy restarts the apiserver pods.
+# A change of the entry template of the preflight webhook, of the audit policy or of the override rules restarts the
+# apiserver pods.
 {{- $mongoDB := include "kube-accelerator-health-operator.mongoDB" . }}
+{{- $auditDir := trimSuffix "/" (required "apiserver.audit.logDir is necessary: the folder of the audit files on the node" .Values.apiserver.audit.logDir) }}
+{{- $user := 65532 }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -28,9 +31,24 @@ spec:
       annotations:
         checksum/preflight-webhook: {{ include (print $.Template.BasePath "/apiserver/preflight-webhook.yaml") . | sha256sum }}
         checksum/audit-policy: {{ include (print $.Template.BasePath "/apiserver/audit-policy.yaml") . | sha256sum }}
+        {{- with .Values.apiserver.overrideRules }}
+        checksum/override-rules: {{ toJson . | sha256sum }}
+        {{- end }}
     spec:
       # The account of the TokenReviews and the SubjectAccessReviews of the apiserver.
       serviceAccountName: apiserver
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.systemPriorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.seLinuxOptions }}
+      securityContext:
+        seLinuxOptions:
+          {{- toYaml . | nindent 10 }}
+      {{- end }}
       # Longer than the shutdown: the gRPC server stops in 20 seconds, then the API in 60 seconds (--request-timeout).
       terminationGracePeriodSeconds: {{ add (max .Values.apiserver.shutdownDelaySeconds 20) 65 }}
       {{- with .Values.apiserver.nodeSelector }}
@@ -64,6 +82,34 @@ spec:
             matchLabels:
               {{- include "kube-accelerator-health-operator.apiserver.selectorLabels" . | nindent 14 }}
       {{- end }}
+      initContainers:
+        # The kubelet makes the hostPath folder of the audit files for root. This container gives it to the user of the
+        # apiserver, which runs with no root rights. It is the only container of the pod that runs as root.
+        - name: audit-dir
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - /apiserver
+          args:
+            - audit-dir
+            - --path={{ $auditDir }}
+            - --uid={{ $user }}
+            - --gid={{ $user }}
+          securityContext:
+            runAsUser: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+              add:
+                - CHOWN
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: audit-files
+              mountPath: {{ $auditDir }}
       containers:
         - name: apiserver
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
@@ -94,6 +140,10 @@ spec:
             - --grpc-secondary-rate-limit-window={{ .secondaryRateLimit.window }}
             {{- end }}
             - --history-enabled={{ .Values.apiserver.history.enabled }}
+            {{- if .Values.apiserver.overrideRules }}
+            # The override rules of the incident service.
+            - --override-config=/etc/accelerator-health/overrides/overrides.yaml
+            {{- end }}
             - --kube-api-qps={{ .Values.apiserver.kubeAPIQPS }}
             - --kube-api-burst={{ .Values.apiserver.kubeAPIBurst | int }}
             # The ServiceAccount of the incident controller: the one other writer of the spec of an Incident.
@@ -103,9 +153,15 @@ spec:
             {{- if .Values.tracing.enabled }}
             - --tracing-config-file={{ include "kube-accelerator-health-operator.tracingFile" . }}
             {{- end }}
-            # The audit policy, and the audit events on the standard output, apart from the logs on the standard error.
+            # The audit policy, and the audit file of the pod in the folder of the audit files on the node.
             - --audit-policy-file=/etc/accelerator-health/audit/policy.yaml
-            - --audit-log-path=-
+            - --audit-log-path={{ $auditDir }}/$(POD_NAME).log
+            {{- with .Values.apiserver.audit }}
+            - --audit-log-maxsize={{ .maxSize | int }}
+            - --audit-log-maxbackup={{ .maxBackup | int }}
+            - --audit-log-maxage={{ .maxAge | int }}
+            - --audit-log-compress={{ .compress }}
+            {{- end }}
             # The entry template of the preflight webhook, and the ValidationTests of the Preflight rules.
             - --preflight-webhook-template=/etc/accelerator-health/preflight-webhook/webhook.yaml
             # The socket of the incident relay of the node-agent, which each preflight check gets.
@@ -120,9 +176,22 @@ spec:
             - --mongodb-uri-file=/var/run/apiserver/mongodb/{{ required "apiserver.mongodb.uriSecret.key is necessary with MongoDB" .uriSecret.key }}
             - --mongodb-database={{ required "apiserver.mongodb.database is necessary with MongoDB" .database }}
             - --mongodb-timeout={{ required "apiserver.mongodb.timeout is necessary with MongoDB" .timeout }}
+            {{- if .tlsSecret.name }}
+            # The TLS files of MongoDB, from the Secret of apiserver.mongodb.tlsSecret.
+            - --mongodb-ca-file=/var/run/apiserver/mongodb/ca.crt
+            {{- if .tlsSecret.clientCertificate }}
+            - --mongodb-cert-file=/var/run/apiserver/mongodb/tls.crt
+            - --mongodb-key-file=/var/run/apiserver/mongodb/tls.key
+            {{- end }}
+            {{- end }}
             {{- end }}
             {{- end }}
           env:
+            # The name of the pod, the name of its audit file.
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
             # A garbage collection starts when the heap grows by 50%, not 100%: a lower memory peak for more CPU.
             - name: GOGC
               value: "50"
@@ -152,7 +221,7 @@ spec:
               scheme: HTTPS
             periodSeconds: 20
           securityContext:
-            runAsUser: 65532
+            runAsUser: {{ $user }}
             runAsNonRoot: true
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -171,6 +240,13 @@ spec:
             - name: audit-policy
               mountPath: /etc/accelerator-health/audit
               readOnly: true
+            - name: audit-files
+              mountPath: {{ $auditDir }}
+            {{- if .Values.apiserver.overrideRules }}
+            - name: override-rules
+              mountPath: /etc/accelerator-health/overrides
+              readOnly: true
+            {{- end }}
             {{- range $index, $name := .Values.validationTests.configMaps }}
             - name: validation-tests-{{ $index }}
               mountPath: /etc/accelerator-health/validation-tests/{{ $name }}
@@ -201,19 +277,48 @@ spec:
         - name: audit-policy
           configMap:
             name: apiserver-audit-policy
+        # The folder of the audit files on the node, which the kubelet makes when it is absent.
+        - name: audit-files
+          hostPath:
+            path: {{ $auditDir | quote }}
+            type: DirectoryOrCreate
+        {{- if .Values.apiserver.overrideRules }}
+        # The override rules of the incident service.
+        - name: override-rules
+          configMap:
+            name: apiserver-override-rules
+        {{- end }}
         {{- range $index, $name := .Values.validationTests.configMaps }}
         - name: validation-tests-{{ $index }}
           configMap:
             name: {{ $name }}
         {{- end }}
         {{- if $mongoDB }}
-        # The connection string of MongoDB, which can hold credentials: it comes only from a Secret.
+        # The connection string of MongoDB, which can hold credentials: it comes only from a Secret. The TLS files of
+        # MongoDB are next to it.
         - name: mongodb
-          secret:
-            secretName: {{ required "apiserver.mongodb.uriSecret.name is necessary with apiserver.mongodb.enabled" .Values.apiserver.mongodb.uriSecret.name }}
-            items:
-              - key: {{ .Values.apiserver.mongodb.uriSecret.key }}
-                path: {{ .Values.apiserver.mongodb.uriSecret.key }}
+          projected:
+            sources:
+              - secret:
+                  name: {{ required "apiserver.mongodb.uriSecret.name is necessary with apiserver.mongodb.enabled" .Values.apiserver.mongodb.uriSecret.name }}
+                  items:
+                    - key: {{ .Values.apiserver.mongodb.uriSecret.key }}
+                      path: {{ .Values.apiserver.mongodb.uriSecret.key }}
+              {{- with .Values.apiserver.mongodb.tlsSecret }}
+              {{- if .name }}
+              - secret:
+                  name: {{ .name }}
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+                    {{- if .clientCertificate }}
+                    - key: tls.crt
+                      path: tls.crt
+                    - key: tls.key
+                      path: tls.key
+                    {{- end }}
+              {{- end }}
+              {{- end }}
         {{- end }}
         {{- if .Values.tracing.enabled }}
         {{- include "kube-accelerator-health-operator.tracingVolume" . | nindent 8 }}

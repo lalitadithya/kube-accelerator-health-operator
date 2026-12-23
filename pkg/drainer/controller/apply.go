@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -15,6 +16,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/podutil"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 // apply runs the next step of plan on the pods of the node now, also as a repair, and the step of its DrainRequest.
@@ -84,7 +86,7 @@ func (r *Reconciler) podPolicies(node string, plan *v1alpha1.DrainPlan) (*evalua
 		}
 	}
 
-	matcher, err := evaluator.CompilePodDrainPolicies(plan.Policies)
+	matcher, err := evaluator.CompilePodDrainPolicies(plan.Policies, r.kinds)
 	if err != nil {
 		return nil, fmt.Errorf("failed to compile the pod policies of the plan: %w", err)
 	}
@@ -98,7 +100,11 @@ func (r *Reconciler) podPolicies(node string, plan *v1alpha1.DrainPlan) (*evalua
 // NVSentinel: node-drainer/pkg/reconciler/reconciler.go: Reconciler.executeImmediateEviction
 // NVSentinel: node-drainer/pkg/reconciler/reconciler.go: Reconciler.executeTimeoutEviction
 func (r *Reconciler) runAction(ctx context.Context, action *evaluator.DrainActionResult, name string,
-	startedAt time.Time) (time.Time, error) {
+	startedAt time.Time) (_ time.Time, err error) {
+	ctx, span := tracing.Start(ctx, Name+".drain", attribute.Stringer("drain.action", action.Action),
+		attribute.Int("drain.pods", len(action.Pods)))
+	defer tracing.End(span, &err)
+
 	switch action.Action {
 	case evaluator.ActionEvictImmediate:
 		if err := podutil.EvictAllPodsInImmediateMode(ctx, r.clientset, action.Pods); err != nil {

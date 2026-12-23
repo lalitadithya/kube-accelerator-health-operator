@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 // Escalate is the hand-off of a rung that acts on the node in a device failure: the node plan does the rung.
@@ -22,7 +23,10 @@ type Escalate struct {
 }
 
 // Execute asks for the escalation of each impact of the entity that is not resolved, and waits until none is left.
-func (s *Escalate) Execute(context.Context) (Result, error) {
+func (s *Escalate) Execute(ctx context.Context) (result Result, err error) {
+	_, span := tracing.Start(ctx, "remediation.escalate", actionKey.String(s.Action))
+	defer endSpan(span, &result, &err)
+
 	var requests []v1alpha1.StageRequest
 
 	for _, entry := range s.Incident.Spec.Incidents {

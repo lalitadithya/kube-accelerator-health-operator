@@ -4,6 +4,7 @@ package ruleset
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"regexp"
@@ -253,7 +254,7 @@ func NamespaceRegexp(glob string) string {
 // First returns the first rule set that keep accepts and that matches input.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: Evaluator.Evaluate
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.evaluateRulesets
-func (e *Evaluator[T]) First(input Input, keep func(T) bool) (winner T, matched bool, err error) {
+func (e *Evaluator[T]) First(ctx context.Context, input Input, keep func(T) bool) (winner T, matched bool, err error) {
 	var errs []error
 
 	for _, ruleSet := range e.ruleSets {
@@ -261,7 +262,7 @@ func (e *Evaluator[T]) First(input Input, keep func(T) bool) (winner T, matched 
 			continue
 		}
 
-		isMatch, matchErr := ruleSet.matches(input)
+		isMatch, matchErr := ruleSet.matches(ctx, input)
 		if matchErr != nil {
 			evaluationErrors.WithLabelValues(ruleSet.name).Inc()
 			errs = append(errs, &EvaluationError{RuleSet: ruleSet.name, Err: matchErr})
@@ -278,7 +279,8 @@ func (e *Evaluator[T]) First(input Input, keep func(T) bool) (winner T, matched 
 }
 
 // Matching returns each rule set that keep accepts and that matches input, and each rule set that fails for input.
-func (e *Evaluator[T]) Matching(input Input, keep func(T, celrule.Reading) bool) (matched, failed []T, err error) {
+func (e *Evaluator[T]) Matching(ctx context.Context, input Input,
+	keep func(T, celrule.Reading) bool) (matched, failed []T, err error) {
 	var errs []error
 
 	for _, ruleSet := range e.ruleSets {
@@ -286,7 +288,7 @@ func (e *Evaluator[T]) Matching(input Input, keep func(T, celrule.Reading) bool)
 			continue
 		}
 
-		isMatch, matchErr := ruleSet.matches(input)
+		isMatch, matchErr := ruleSet.matches(ctx, input)
 
 		switch {
 		case matchErr != nil:
@@ -318,7 +320,7 @@ func (e *Evaluator[T]) Entries() []T {
 // NVSentinel: commons/pkg/ruleset/evaluate.go: evaluateAll
 // NVSentinel: commons/pkg/ruleset/evaluate.go: evaluateAny
 // NVSentinel: commons/pkg/ruleset/evaluate.go: compiledRule.evaluate
-func (r compiledRuleSet[T]) matches(input Input) (bool, error) {
+func (r compiledRuleSet[T]) matches(ctx context.Context, input Input) (bool, error) {
 	rules, all := r.all, true
 	if len(rules) == 0 {
 		rules, all = r.any, false
@@ -327,7 +329,7 @@ func (r compiledRuleSet[T]) matches(input Input) (bool, error) {
 	var firstErr error
 
 	for _, rule := range rules {
-		isMatch, err := rule.evaluate(input)
+		isMatch, err := rule.evaluate(ctx, input)
 		if err != nil {
 			firstErr = cmp.Or(firstErr, fmt.Errorf("failed to evaluate %s: %w", rule.path, err))
 
@@ -348,7 +350,7 @@ func (r compiledRuleSet[T]) matches(input Input) (bool, error) {
 
 // evaluate evaluates the rule against the failure, the Node or the pod of input.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: compiledRule.evaluateInput
-func (r compiledRule) evaluate(input Input) (bool, error) {
+func (r compiledRule) evaluate(ctx context.Context, input Input) (bool, error) {
 	if r.pod != nil {
 		if input.Pod == nil {
 			return false, fmt.Errorf("%w: a %s rule needs the pod", ErrMissingInput, v1alpha1.RuleKindPod)
@@ -358,7 +360,7 @@ func (r compiledRule) evaluate(input Input) (bool, error) {
 			return false, nil
 		}
 
-		return r.pod.Evaluate(input.Pod)
+		return r.pod.Evaluate(ctx, input.Pod)
 	}
 
 	if r.incident != nil {
@@ -367,10 +369,10 @@ func (r compiledRule) evaluate(input Input) (bool, error) {
 		}
 
 		if input.TypeOnly {
-			return r.incident.EvaluateType(input.Entry)
+			return r.incident.EvaluateType(ctx, input.Entry)
 		}
 
-		return r.incident.Evaluate(input.Entry)
+		return r.incident.Evaluate(ctx, input.Entry)
 	}
 
 	if input.Node == nil {
@@ -381,5 +383,5 @@ func (r compiledRule) evaluate(input Input) (bool, error) {
 		return false, fmt.Errorf("%w: a %s rule needs the Node", ErrMissingInput, v1alpha1.RuleKindNode)
 	}
 
-	return r.node.Evaluate(input.Node, input.ResourceSlices)
+	return r.node.Evaluate(ctx, input.Node, input.ResourceSlices)
 }

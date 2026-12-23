@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 )
 
 // podTimeout is the time from the creation of a pod to its end: the activeDeadlineSeconds of the pod.
@@ -68,7 +69,7 @@ func (r *Reconciler) apply(ctx context.Context, incident *v1alpha1.Incident,
 		"after %s", name, podTimeout)), 0, nil
 }
 
-// createPod creates the pod name from the pod file, and returns InProgress, or Succeeded for a refused pod.
+// createPod creates the pod name of the pod file with the trace context: InProgress, or Succeeded for a refused pod.
 // NVSentinel: fault-remediation/pkg/remediation/remediation.go: FaultRemediationClient.launchLogCollectorJob
 func (r *Reconciler) createPod(ctx context.Context, incident *v1alpha1.Incident,
 	name string) (metav1.Condition, time.Duration, error) {
@@ -90,12 +91,9 @@ func (r *Reconciler) createPod(ctx context.Context, incident *v1alpha1.Incident,
 		return metav1.Condition{}, 0, fmt.Errorf("failed to set the owner of the pod %s: %w", name, err)
 	}
 
-	err := r.client.Create(ctx, pod)
+	created, err := kubeclient.ApplyControlled(ctx, r.client, r.client, incident, pod, Name)
 
 	switch {
-	case apierrors.IsAlreadyExists(err):
-		klog.FromContext(ctx).V(2).Info("The pod of the log collection exists, and the cache does not have it yet",
-			"node", pod.Spec.NodeName, "pod", name)
 	case refused(err):
 		klog.FromContext(ctx).Error(err, "The API server refused the pod of the log collection, so the remediation "+
 			"goes on", "node", pod.Spec.NodeName, "pod", name)
@@ -104,10 +102,10 @@ func (r *Reconciler) createPod(ctx context.Context, incident *v1alpha1.Incident,
 			"log collection: %v", name, err)), 0, nil
 	case err != nil:
 		return metav1.Condition{}, 0, fmt.Errorf("failed to create the pod %s: %w", name, err)
-	default:
-		klog.FromContext(ctx).V(2).Info("Created the pod of the log collection", "node", pod.Spec.NodeName, "pod",
-			name)
 	}
+
+	klog.FromContext(ctx).V(2).Info("Created the pod of the log collection", "node", pod.Spec.NodeName, "pod", name,
+		"created", created)
 
 	return logCollectedCondition(incident, reasonRunning, collecting+name), podTimeout, nil
 }

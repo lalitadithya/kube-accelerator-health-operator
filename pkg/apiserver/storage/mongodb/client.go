@@ -2,6 +2,7 @@ package mongodb
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"sync"
@@ -29,6 +30,8 @@ type ConnectOption func(*connectOptions)
 type connectOptions struct {
 	// tracerProvider gives each command a span, or nil for no spans.
 	tracerProvider trace.TracerProvider
+	// tls is the TLS of the connections, or nil for the TLS of the connection string.
+	tls *tls.Config
 }
 
 // WithTracerProvider gives each command a span of the provider, as a child of the span of its context.
@@ -38,7 +41,15 @@ func WithTracerProvider(provider trace.TracerProvider) ConnectOption {
 	}
 }
 
+// WithTLS sets the TLS of the connections, and the X.509 authentication of its client certificate when it has one.
+func WithTLS(config *tls.Config) ConnectOption {
+	return func(o *connectOptions) {
+		o.tls = config
+	}
+}
+
 // Connect returns a client of uri, which sets the hosts, the credentials and TLS, after a ping of the primary.
+// NVSentinel: store-client/pkg/datastore/providers/mongodb/watcher/watch_store.go: constructMongoClientOptions
 func Connect(ctx context.Context, uri string, timeout time.Duration, opts ...ConnectOption) (*mongo.Client, error) {
 	o := &connectOptions{}
 	for _, opt := range opts {
@@ -51,10 +62,16 @@ func Connect(ctx context.Context, uri string, timeout time.Duration, opts ...Con
 			otelmongo.WithMeterProvider(metricnoop.NewMeterProvider()))
 	}
 
-	client, err := mongo.Connect(options.Client().ApplyURI(uri).SetAppName(appName).SetTimeout(timeout).
+	clientOptions := options.Client().ApplyURI(uri).SetAppName(appName).SetTimeout(timeout).
 		SetReadPreference(readpref.Primary()).SetReadConcern(readconcern.Majority()).
 		SetWriteConcern(writeconcern.Majority()).SetMonitor(commitMonitor(metricsMonitor(tracing))).
-		SetPoolMonitor(poolMonitor()))
+		SetPoolMonitor(poolMonitor())
+
+	if err := setTLS(clientOptions, o.tls); err != nil {
+		return nil, err
+	}
+
+	client, err := mongo.Connect(clientOptions)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the client: %w", err)
 	}
@@ -64,6 +81,28 @@ func Connect(ctx context.Context, uri string, timeout time.Duration, opts ...Con
 	}
 
 	return client, nil
+}
+
+// setTLS sets config as the TLS of clientOptions, and with a client certificate the X.509 authentication in $external.
+func setTLS(clientOptions *options.ClientOptions, config *tls.Config) error {
+	if config == nil {
+		return nil
+	}
+
+	clientOptions.SetTLSConfig(config)
+
+	if config.GetClientCertificate == nil {
+		return nil
+	}
+
+	if clientOptions.Auth != nil && clientOptions.Auth.Username != "" {
+		return errors.New("the connection string has a user, and the client certificate sets the X.509 " +
+			"authentication: remove the user from the connection string")
+	}
+
+	clientOptions.SetAuth(options.Credential{AuthMechanism: authMechanismX509, AuthSource: authSourceX509})
+
+	return nil
 }
 
 // commits counts the commitTransaction commands of each session of the clients with commitMonitor.

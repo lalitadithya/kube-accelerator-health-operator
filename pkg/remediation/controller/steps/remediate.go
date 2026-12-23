@@ -14,6 +14,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 // Remediate is the Remediate of a rung: it creates the RemediationRequest of its action, and follows it to its end.
@@ -37,7 +38,10 @@ type Remediate struct {
 // Execute creates the RemediationRequest of the rung when it does not exist, and returns the state of the request.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.createRequest
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.advanceRunning
-func (s *Remediate) Execute(ctx context.Context) (Result, error) {
+func (s *Remediate) Execute(ctx context.Context) (result Result, err error) {
+	ctx, span := tracing.Start(ctx, "remediation.remediate", actionKey.String(s.Action), requestKey.String(s.Name))
+	defer endSpan(span, &result, &err)
+
 	request, err := s.find(ctx)
 
 	switch {

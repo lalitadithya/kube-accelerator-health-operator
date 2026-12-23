@@ -9,20 +9,27 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/failevent"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentlock"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/validationrequests"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 // Name is the name of the controller in the logs and the metrics, and the field manager of its writes.
 const Name = "remediation"
+
+// eventReason is the reason of the `Warning` Event of a failed pass of the controller.
+const eventReason = "RemediationPassFailed"
 
 // The condition of the stage, and the reasons of its states: the terminal states and the work.
 const (
@@ -35,6 +42,11 @@ const (
 	// reasonRunning is the state while a request, a cool-down, a validation or an escalation runs.
 	reasonRunning = v1alpha1.ReasonInProgress
 )
+
+// init adds 0 for each reason of the stage to the counter of the transitions of the stages.
+func init() {
+	stage.RegisterTransitions(Name, conditionType, reasonSucceeded, reasonFailed, reasonRunning)
+}
 
 // Reconciler reconciles the Incidents for the remediation stage, which also validates the remediated entities.
 // NVSentinel: fault-remediation/pkg/reconciler/reconciler.go: FaultRemediationReconciler
@@ -84,9 +96,11 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		For(&v1alpha1.Incident{}).
-		Watches(&v1alpha1.RemediationRequest{}, handler.EnqueueRequestsFromMapFunc(incidentOfRequest)).
+		Watches(&v1alpha1.RemediationRequest{}, handler.EnqueueRequestsFromMapFunc(incidentOfRequest),
+			builder.WithPredicates(predicate.Funcs{UpdateFunc: countEnd})).
 		Watches(&v1alpha1.ValidationRequest{}, handler.EnqueueRequestsFromMapFunc(incidentOfRequest)).
-		Complete(stage.Traced[v1alpha1.Incident](Name, mgr.GetCache(), r)); err != nil {
+		Complete(stage.TracedStage(Name, conditionType, mgr.GetCache(),
+			failevent.Wrap(eventReason, mgr.GetCache(), mgr.GetEventRecorder(Name), r))); err != nil {
 		return fmt.Errorf("failed to build the controller: %w", err)
 	}
 
@@ -107,6 +121,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	defer incidentlock.Unlock(incident)
 
+	ctx = tracing.Step(ctx, tracing.StepPreconditions)
+
 	goOn, newWork := checkPreconditions(ctx, incident)
 	if !goOn {
 		return reconcile.Result{}, nil
@@ -114,6 +130,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	oldPlan, observedGeneration := storedPlan(incident)
 	generationChanged := observedGeneration != incident.Generation
+
+	ctx = tracing.Step(ctx, tracing.StepDecide)
 
 	newPlan, enabled, err := r.plan(ctx, &incident.Spec, oldPlan, generationChanged, newWork)
 	if err != nil {
@@ -124,6 +142,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, nil
 	}
 
+	ctx = tracing.Step(ctx, tracing.StepExecute)
+
 	condition, requests, previous, requeueAfter, err := r.apply(ctx, incident, newPlan)
 	if err != nil {
 		return reconcile.Result{}, fmt.Errorf("failed to apply the remediation plan: %w", err)
@@ -133,6 +153,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	if previous {
 		plan, generation, generationChanged = oldPlan, observedGeneration, false
 	}
+
+	ctx = tracing.Step(ctx, tracing.StepPersistCondition)
 
 	reply, err := r.persist(ctx, incident, plan, generation, condition, requests, generationChanged)
 	if err != nil {

@@ -7,6 +7,9 @@ import (
 	"slices"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -16,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 // requestPrefix is the prefix of the name of the ValidationRequest of a batch, before its end time in nanoseconds.
@@ -23,6 +27,12 @@ const requestPrefix = "newnode-"
 
 // conditionMessagePrefix starts the message of NewNodeValidated, before the name of the ValidationRequest.
 const conditionMessagePrefix = "Request "
+
+// BatchSpanName is the name of the span of the end of a batch: the root of the trace of its ValidationRequest.
+const BatchSpanName = Name + ".batch"
+
+// tracerName is the name of the tracer of the ends of the batches.
+const tracerName = "github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/newnode"
 
 // flushExpiredBatches ends each batch whose end time is past, and freezes a batch whose end fails until its retry.
 // NVSentinel: lifecycle-manager/internal/controller/nodevalidation_controller.go: NodeValidationReconciler.flushExpiredBatches
@@ -50,9 +60,15 @@ func (r *Reconciler) flushExpiredBatches(ctx context.Context) {
 
 // createValidationRequestForNewNodes creates the ValidationRequest of the batch of key, marks its Nodes, and drops it.
 // NVSentinel: lifecycle-manager/internal/controller/nodevalidation_controller.go: NodeValidationReconciler.createValidationRequestForNewNodes
-func (r *Reconciler) createValidationRequestForNewNodes(ctx context.Context, key batchKey) error {
+func (r *Reconciler) createValidationRequestForNewNodes(ctx context.Context, key batchKey) (err error) {
 	batch := r.batches[key]
 	logger := klog.FromContext(ctx).WithValues(r.groupValues(key)...)
+
+	ctx, span := otel.Tracer(tracerName).Start(ctx, BatchSpanName, trace.WithNewRoot(), trace.WithAttributes(
+		attribute.String("newnode.rule", key.rule), attribute.Int("newnode.candidates", len(batch.nodes))))
+	defer tracing.End(span, &err)
+
+	ctx = tracing.WithSteps(ctx, Name, "")
 
 	eligibleNames, err := r.getEligibleNodesInBatch(ctx, key)
 	if err != nil {
@@ -78,6 +94,8 @@ func (r *Reconciler) createValidationRequestForNewNodes(ctx context.Context, key
 
 	logger.Info("Created the ValidationRequest of a batch of new nodes", "validationRequest", validationRequestName,
 		"nodes", targetedNodes)
+	span.SetAttributes(attribute.String("k8s.object.name", validationRequestName),
+		attribute.Int("newnode.nodes", len(targetedNodes)))
 
 	for _, name := range targetedNodes {
 		if err := r.setNewNodeValidationCondition(ctx, name, batch.nodes[name], validationRequestName); err != nil {
@@ -182,6 +200,8 @@ func (r *Reconciler) createValidationRequest(ctx context.Context, key batchKey, 
 			APIVersion: corev1.SchemeGroupVersion.String(), Kind: "Node", Name: nodeName, UID: batch.nodes[nodeName]})
 	}
 
+	tracing.SetAnnotation(ctx, validationRequest)
+
 	if err := r.client.Create(ctx, validationRequest, client.FieldOwner(Name)); err != nil {
 		if !apierrors.IsAlreadyExists(err) {
 			return "", nil, fmt.Errorf("failed to create the ValidationRequest %s for the new nodes %v: %w", name,
@@ -215,7 +235,10 @@ func (r *Reconciler) getValidationRequestTargets(ctx context.Context, name strin
 // NVSentinel: lifecycle-manager/internal/controller/nodevalidation_controller.go: NodeValidationReconciler.setNewNodeValidationCondition
 // NVSentinel: lifecycle-manager/internal/controller/nodevalidation_controller.go: setNodeCondition
 func (r *Reconciler) setNewNodeValidationCondition(ctx context.Context, nodeName string, memberUID types.UID,
-	validationRequestName string) error {
+	validationRequestName string) (err error) {
+	ctx, span := tracing.Start(ctx, Name+".mark_node", tracing.NodeKey.String(nodeName))
+	defer tracing.End(span, &err)
+
 	logger := klog.FromContext(ctx).WithValues("node", nodeName, "validationRequest", validationRequestName)
 
 	if memberUID == "" {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -14,6 +15,7 @@ import (
 	incidentvalidation "github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion/validation"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcaudit"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 // ownNodeSubresources are the subresources that allow a call for the node of the token, in the order of the reviews.
@@ -72,9 +74,11 @@ func authorize(ctx context.Context, reviewer *AccessReviewer, caller *Caller) (*
 
 	if node != "" && node != caller.NodeName {
 		grpcaudit.LogNode(ctx, node)
+		trace.SpanFromContext(ctx).SetAttributes(tracing.NodeKey.String(node))
 		authorized.Node, authorized.Subresource, err = otherNode(ctx, reviewer, caller, node)
 	} else {
 		grpcaudit.LogNode(ctx, caller.NodeName)
+		trace.SpanFromContext(ctx).SetAttributes(tracing.NodeKey.String(caller.NodeName))
 		authorized.Node, authorized.Subresource, err = ownNode(ctx, reviewer, caller)
 	}
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"go.opentelemetry.io/otel/attribute"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -12,6 +13,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/validationrequests"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 // Validate is the Validate of a rung: it creates the ValidationRequest of the rung, and follows it to its end.
@@ -34,10 +36,14 @@ type Validate struct {
 
 // Execute creates the ValidationRequest of the rung when it does not exist, and returns the state of the validation.
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.createValidationRequestIfRequested
-func (s *Validate) Execute(ctx context.Context) (Result, error) {
+func (s *Validate) Execute(ctx context.Context) (result Result, err error) {
+	ctx, span := tracing.Start(ctx, "remediation.validate", requestKey.String(s.Name),
+		attribute.Int("remediation.tests", len(s.Tests)))
+	defer endSpan(span, &result, &err)
+
 	validation := &v1alpha1.ValidationRequest{}
 
-	err := s.Client.Get(ctx, client.ObjectKey{Name: s.Name}, validation)
+	err = s.Client.Get(ctx, client.ObjectKey{Name: s.Name}, validation)
 
 	switch {
 	case apierrors.IsNotFound(err) && len(s.Tests) == 0:

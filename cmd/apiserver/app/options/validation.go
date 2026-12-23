@@ -48,12 +48,19 @@ func (s CompletedOptions) validateStorages() []error {
 		return s.validateMongoDB()
 	}
 
+	var errs []error
+
 	if s.MongoDBDatabase != "" {
-		return []error{errors.New("--mongodb-database needs --mongodb-uri-file: with no file, the apiserver keeps " +
-			"nothing in MongoDB")}
+		errs = append(errs, errors.New("--mongodb-database needs --mongodb-uri-file: with no file, the apiserver "+
+			"keeps nothing in MongoDB"))
 	}
 
-	return nil
+	if s.MongoDBCAFile != "" || s.MongoDBCertFile != "" || s.MongoDBKeyFile != "" {
+		errs = append(errs, errors.New("--mongodb-ca-file, --mongodb-cert-file and --mongodb-key-file need "+
+			"--mongodb-uri-file: with no file, the apiserver connects to no MongoDB"))
+	}
+
+	return errs
 }
 
 // validateMongoDB checks the options of the MongoDB mode, with the rules of MongoDB for a database name.
@@ -70,6 +77,15 @@ func (s CompletedOptions) validateMongoDB() []error {
 
 	if s.MongoDBTimeout <= 0 {
 		errs = append(errs, fmt.Errorf("--mongodb-timeout must be more than 0, got %s", s.MongoDBTimeout))
+	}
+
+	switch {
+	case s.MongoDBCertFile != "" && s.MongoDBKeyFile == "":
+		errs = append(errs, errors.New("--mongodb-cert-file needs --mongodb-key-file: the key of the client "+
+			"certificate"))
+	case s.MongoDBCertFile == "" && s.MongoDBKeyFile != "":
+		errs = append(errs, errors.New("--mongodb-key-file needs --mongodb-cert-file: the client certificate of "+
+			"the key"))
 	}
 
 	return errs

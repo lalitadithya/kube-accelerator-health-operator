@@ -28,7 +28,7 @@ func (r *Reconciler) plan(ctx context.Context, spec *v1alpha1.IncidentSpec) (*v1
 		return nil, fmt.Errorf("failed to read node %s from the cache: %w", name, err)
 	}
 
-	rule, err := pipelinepolicy.Decide(r.policies, pipelinepolicy.LogCollection, failure, node)
+	rule, err := pipelinepolicy.Decide(ctx, r.policies, pipelinepolicy.LogCollection, failure, node)
 	if err != nil {
 		return nil, fmt.Errorf("failed to evaluate the log collection rules: %w", err)
 	}

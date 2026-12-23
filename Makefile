@@ -9,7 +9,8 @@ CRD_FILES := accelerator-health.node.x-k8s.io_incidents.yaml accelerator-health.
 
 # The kinds of the API that are configuration files, not custom resources: the chart gets no CRD of them.
 CONFIG_ONLY_CRDS := accelerator-health.node.x-k8s.io_deviceconfigurations.yaml \
-	accelerator-health.node.x-k8s.io_validationtests.yaml accelerator-health.node.x-k8s.io_readinessconfigurations.yaml
+	accelerator-health.node.x-k8s.io_validationtests.yaml accelerator-health.node.x-k8s.io_readinessconfigurations.yaml \
+	accelerator-health.node.x-k8s.io_overrideconfigurations.yaml
 
 .PHONY: gen deepcopy crds
 

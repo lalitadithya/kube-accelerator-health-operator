@@ -46,6 +46,18 @@ func init() {
 	metrics.Registry.MustRegister(stageTransitions, recoveryDuration)
 }
 
+// RegisterTransitions adds 0 for each reason of the condition of stage: status True for ReasonSucceeded, else False.
+func RegisterTransitions(stage, conditionType string, reasons ...string) {
+	for _, reason := range reasons {
+		status := metav1.ConditionFalse
+		if reason == v1alpha1.ReasonSucceeded {
+			status = metav1.ConditionTrue
+		}
+
+		stageTransitions.WithLabelValues(stage, conditionType, string(status), reason)
+	}
+}
+
 // observeRecord records the metrics of a write of Record, with before the Incident before the write, and now its time.
 func observeRecord(stage string, before *v1alpha1.Incident, condition metav1.Condition, now time.Time) {
 	if condition.Type == "" {

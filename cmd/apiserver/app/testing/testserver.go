@@ -514,7 +514,7 @@ func newFullServer(ctx context.Context, completed options.CompletedOptions, test
 		config.APIServer.ExtraConfig.Clock = testOptions.Clock
 	}
 
-	s, err := app.CreateServer(config.Complete())
+	s, err := app.CreateServer(ctx, config.Complete())
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create the server: %w", err)
 	}

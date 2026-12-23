@@ -1,6 +1,7 @@
 package readiness
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -186,9 +187,10 @@ func (c *Criteria) Uncached() *Criterion {
 // Evaluate returns the name of the first criterion that the node and its ResourceSlices do not meet, or "".
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: evaluateCriteriaWithSlices
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: evalCriterion
-func (c *Criteria) Evaluate(node *corev1.Node, resourceSlices []resourcev1.ResourceSlice) (string, error) {
+func (c *Criteria) Evaluate(ctx context.Context, node *corev1.Node,
+	resourceSlices []resourcev1.ResourceSlice) (string, error) {
 	for _, criterion := range c.Items {
-		ok, err := criterion.rule.Evaluate(node, resourceSlices)
+		ok, err := criterion.rule.Evaluate(ctx, node, resourceSlices)
 		if err != nil {
 			return criterion.Name, fmt.Errorf("failed to evaluate the criterion %s: %w", criterion.Name, err)
 		}

@@ -129,15 +129,26 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 		runErr = fmt.Errorf("failed to run the manager: %w", runErr)
 	}
 
+	for _, controller := range config.Controllers {
+		if controller.StopEvents != nil {
+			controller.StopEvents()
+		}
+	}
+
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tracerShutdownTimeout)
 	defer cancel()
+
+	clientShutdownErr := config.ClientTracerProvider.Shutdown(shutdownCtx)
+	if clientShutdownErr != nil {
+		clientShutdownErr = fmt.Errorf("failed to shut down the tracer provider of the clients: %w", clientShutdownErr)
+	}
 
 	shutdownErr := config.TracerProvider.Shutdown(shutdownCtx)
 	if shutdownErr != nil {
 		shutdownErr = fmt.Errorf("failed to shut down the tracer provider: %w", shutdownErr)
 	}
 
-	return utilerrors.NewAggregate([]error{runErr, shutdownErr})
+	return utilerrors.NewAggregate([]error{runErr, clientShutdownErr, shutdownErr})
 }
 
 // tracerShutdownTimeout is the longest wait for the export of the last spans at the end of the process.

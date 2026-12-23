@@ -137,9 +137,3 @@ func podGang(obj client.Object) []string {
 
 	return nil
 }
-
-// TestObjectOptions returns the options of the cache of the test resources in namespace.
-func TestObjectOptions(namespace string) ctrlcache.Options {
-	return ctrlcache.Options{DefaultTransform: ctrlcache.TransformStripManagedFields(),
-		DefaultNamespaces: map[string]ctrlcache.Config{namespace: {}}}
-}

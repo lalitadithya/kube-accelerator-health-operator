@@ -14,6 +14,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 // CoolOff is the CoolOff of a rung: it judges whether the failure resolved after its RemediationRequest succeeded.
@@ -35,7 +36,10 @@ type CoolOff struct {
 }
 
 // Execute returns the CoolOff that the RemediationRequest of the rung records, or judges it and records the result.
-func (s *CoolOff) Execute(ctx context.Context) (Result, error) {
+func (s *CoolOff) Execute(ctx context.Context) (result Result, err error) {
+	ctx, span := tracing.Start(ctx, "remediation.cool_off", requestKey.String(s.Name))
+	defer endSpan(span, &result, &err)
+
 	request := &v1alpha1.RemediationRequest{}
 	if err := s.Client.Get(ctx, client.ObjectKey{Name: s.Name}, request); err != nil {
 		return Result{}, fmt.Errorf("failed to read the RemediationRequest %s: %w", s.Name, err)

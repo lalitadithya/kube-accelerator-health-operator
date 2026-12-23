@@ -68,6 +68,15 @@ type ServerRunOptions struct {
 	// MongoDBTimeout is the longest time of one operation on MongoDB, with its retries.
 	MongoDBTimeout time.Duration
 
+	// MongoDBCAFile is the file of the CA certificates of the server certificate of MongoDB.
+	MongoDBCAFile string
+
+	// MongoDBCertFile is the file of the client certificate of the apiserver for MongoDB.
+	MongoDBCertFile string
+
+	// MongoDBKeyFile is the file of the key of the client certificate for MongoDB.
+	MongoDBKeyFile string
+
 	// GRPC holds the options of the gRPC server of the incident service.
 	GRPC *options.SecureServingOptions
 
@@ -80,6 +89,9 @@ type ServerRunOptions struct {
 
 	// HistoryEnabled makes the incident service create an IncidentReport for each incident.
 	HistoryEnabled bool
+
+	// OverrideConfig is the YAML file of the OverrideConfiguration of the incident service, or empty for none.
+	OverrideConfig string
 
 	// TokenAudience is the audience of the tokens of the callers of the incident gRPC API.
 	TokenAudience string
@@ -179,12 +191,19 @@ func (s *ServerRunOptions) Flags() (fss cliflag.NamedFlagSets) {
 		"Set the database of the apiserver in MongoDB.")
 	fss.FlagSet("mongodb").DurationVar(&s.MongoDBTimeout, "mongodb-timeout", s.MongoDBTimeout,
 		"Set the longest time of one operation on MongoDB.")
+	fss.FlagSet("mongodb").StringVar(&s.MongoDBCAFile, "mongodb-ca-file", s.MongoDBCAFile,
+		"Set the file of the CA certificates of the server certificate of MongoDB.")
+	fss.FlagSet("mongodb").StringVar(&s.MongoDBCertFile, "mongodb-cert-file", s.MongoDBCertFile,
+		"Set the file of the client certificate of the apiserver for MongoDB.")
+	fss.FlagSet("mongodb").StringVar(&s.MongoDBKeyFile, "mongodb-key-file", s.MongoDBKeyFile,
+		"Set the file of the key of the client certificate for MongoDB.")
 
 	s.GRPC.AddFlags(fss.FlagSet("grpc serving"))
 	s.addAuthFlags(fss.FlagSet("grpc authentication"))
 	s.addLimitFlags(fss.FlagSet("grpc rate limits"))
 	s.addKubeFlags(fss.FlagSet("kubernetes"))
 	s.addHistoryFlags(fss.FlagSet("history"))
+	s.addOverrideFlags(fss.FlagSet("overrides"))
 	s.addPreflightFlags(fss.FlagSet("preflight"))
 	fss.FlagSet("tracing").StringVar(&s.TracingConfigFile, "tracing-config-file", s.TracingConfigFile,
 		"Set the file of the tracing configuration: a TracingConfiguration of apiserver.config.k8s.io/v1.")
@@ -192,6 +211,14 @@ func (s *ServerRunOptions) Flags() (fss cliflag.NamedFlagSets) {
 		"Set the file of the audit policy: a Policy of audit.k8s.io/v1.")
 	fss.FlagSet("audit").StringVar(&s.Audit.LogOptions.Path, "audit-log-path", s.Audit.LogOptions.Path,
 		"Set the file of the audit events, as JSON lines, or - for the standard output.")
+	fss.FlagSet("audit").IntVar(&s.Audit.LogOptions.MaxSize, "audit-log-maxsize", s.Audit.LogOptions.MaxSize,
+		"Set the largest size in megabytes of the audit file before its rotation, or 0 for no rotation.")
+	fss.FlagSet("audit").IntVar(&s.Audit.LogOptions.MaxBackups, "audit-log-maxbackup", s.Audit.LogOptions.MaxBackups,
+		"Set the most rotated audit files to keep, or 0 for no limit.")
+	fss.FlagSet("audit").IntVar(&s.Audit.LogOptions.MaxAge, "audit-log-maxage", s.Audit.LogOptions.MaxAge,
+		"Set the most days to keep an old audit file, or 0 for no limit.")
+	fss.FlagSet("audit").BoolVar(&s.Audit.LogOptions.Compress, "audit-log-compress", s.Audit.LogOptions.Compress,
+		"Compress the rotated audit files with gzip.")
 
 	return fss
 }
@@ -260,4 +287,10 @@ func (s *ServerRunOptions) addPreflightFlags(fs *pflag.FlagSet) {
 func (s *ServerRunOptions) addHistoryFlags(fs *pflag.FlagSet) {
 	fs.BoolVar(&s.HistoryEnabled, "history-enabled", s.HistoryEnabled,
 		"Create an IncidentReport for each incident that the incident service receives.")
+}
+
+// addOverrideFlags adds the flags of the override rules of the incident service to fs.
+func (s *ServerRunOptions) addOverrideFlags(fs *pflag.FlagSet) {
+	fs.StringVar(&s.OverrideConfig, "override-config", s.OverrideConfig,
+		"Set the YAML file of the OverrideConfiguration of the incident service.")
 }

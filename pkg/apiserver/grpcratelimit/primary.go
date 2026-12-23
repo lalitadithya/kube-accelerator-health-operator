@@ -92,6 +92,7 @@ func NewPrimaryInterceptor(limits PrimaryLimits, c clock.PassiveClock) grpc.Unar
 	}
 
 	RegisterMetrics()
+	limitEnabled.WithLabelValues(limitPrimary).Set(1)
 
 	tiers := map[tier]tierLimits{
 		criticalTier: {buckets: newBuckets(perSecond(limits.PerMinute), limits.Burst,

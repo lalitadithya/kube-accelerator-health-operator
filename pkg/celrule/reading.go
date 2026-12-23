@@ -1,6 +1,7 @@
 package celrule
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -60,13 +61,13 @@ func (ir *IncidentRule) Reading() Reading {
 }
 
 // EvaluateType reports whether a failure with the type of entry, and its selector when set, can match the rule.
-func (ir *IncidentRule) EvaluateType(entry *v1alpha1.IncidentEntry) (bool, error) {
+func (ir *IncidentRule) EvaluateType(ctx context.Context, entry *v1alpha1.IncidentEntry) (bool, error) {
 	env, checked, err := typeCheck(IncidentVar, ir.expression)
 	if err != nil {
 		return false, fmt.Errorf("failed to check the Incident rule: %w", err)
 	}
 
-	program, err := env.Program(checked, cel.EvalOptions(cel.OptPartialEval))
+	program, err := env.Program(checked, append(ProgramOptions(), cel.EvalOptions(cel.OptPartialEval))...)
 	if err != nil {
 		return false, fmt.Errorf("failed to compile the Incident rule: %w", err)
 	}
@@ -83,7 +84,7 @@ func (ir *IncidentRule) EvaluateType(entry *v1alpha1.IncidentEntry) (bool, error
 		return false, fmt.Errorf("failed to create the activation: %w", err)
 	}
 
-	out, _, err := program.Eval(activation)
+	out, _, err := program.ContextEval(ctx, activation)
 	if err != nil {
 		return false, fmt.Errorf("failed to run the expression: %w", err)
 	}
@@ -232,7 +233,7 @@ func (s scope) constantField(e ast.Expr) bool {
 
 	switch s[root] {
 	case boundImpact:
-		return slices.Contains([]string{"entity", "reason", "agent"}, path[0])
+		return slices.Contains([]string{"entity", reasonKey, agentKey}, path[0])
 	case unbound:
 		return root == IncidentVar && (path[0] == "type" || path[0] == "selector")
 	}

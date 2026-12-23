@@ -9,8 +9,8 @@ import (
 
 var _ = g.Describe("First", func() {
 	g.DescribeTable("gives all and any the result of && and || in CEL",
-		func(ruleSet testRuleSet, wantMatched bool, wantErrRule string) {
-			_, matched, err := first(compileRuleSets([]testRuleSet{ruleSet}), fullInput())
+		func(ctx g.SpecContext, ruleSet testRuleSet, wantMatched bool, wantErrRule string) {
+			_, matched, err := first(ctx, compileRuleSets([]testRuleSet{ruleSet}), fullInput())
 
 			Expect(matched).To(Equal(wantMatched))
 
@@ -61,10 +61,10 @@ var _ = g.Describe("Reading", func() {
 	)
 
 	g.DescribeTable("tells what the rules of a rule set read of a failure together",
-		func(ruleSet testRuleSet, want celrule.Reading) {
+		func(ctx g.SpecContext, ruleSet testRuleSet, want celrule.Reading) {
 			var got celrule.Reading
 
-			_, _, err := compileRuleSets([]testRuleSet{ruleSet}).Matching(Input{},
+			_, _, err := compileRuleSets([]testRuleSet{ruleSet}).Matching(ctx, Input{},
 				func(_ testRuleSet, reading celrule.Reading) bool {
 					got = reading
 

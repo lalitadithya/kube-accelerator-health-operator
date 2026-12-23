@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -14,7 +15,9 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+	"k8s.io/client-go/tools/record"
 	componenttracing "k8s.io/component-base/tracing"
+	tracingapi "k8s.io/component-base/tracing/api/v1"
 	"k8s.io/controller-manager/pkg/clientbuilder"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -31,9 +34,11 @@ import (
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	drainercontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/controller"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/failevent"
 	incidentcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/gang"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/newnode"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecyclepolicy"
 	logcollectorcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/logcollector/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
@@ -58,8 +63,11 @@ type Config struct {
 	// Manager runs the controllers, the shared cache, the endpoints and the leader election.
 	Manager ctrl.Manager
 
-	// TracerProvider records the spans of the passes and of their API calls in a sampled trace.
+	// TracerProvider records the spans of the passes, and starts the traces of the batches of new nodes.
 	TracerProvider componenttracing.TracerProvider
+
+	// ClientTracerProvider records the spans of the API calls in a sampled trace.
+	ClientTracerProvider componenttracing.TracerProvider
 }
 
 // RunningController is a controller of the process, with the manager as the controller sees it.
@@ -72,6 +80,9 @@ type RunningController struct {
 
 	// Manager is the manager as the controller sees it: the shared cache, and the clients of the controller.
 	Manager ctrl.Manager
+
+	// StopEvents stops the recorder of the Events of the controller after the manager, or is nil with no Events.
+	StopEvents func()
 }
 
 // controllerSettings are the settings of the client and of the reconcilers of one controller.
@@ -107,22 +118,16 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions, logger logr.L
 		return nil, fmt.Errorf("failed to configure the clients: %w", err)
 	}
 
-	exporter, err := tracing.NewExporter(ctx, opts.Tracing)
+	tracerProvider, clientTracerProvider, err := newTracerProviders(ctx, opts.Tracing)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create the exporter of the spans: %w", err)
-	}
-
-	tracerProvider, err := tracing.NewProvider(ctx, exporter, "accelerator-health-"+serviceName,
-		tracing.ChildSampler())
-	if err != nil {
-		return nil, fmt.Errorf("failed to create the tracer provider: %w", err)
+		return nil, fmt.Errorf("failed to create the tracer providers: %w", err)
 	}
 
 	otel.SetTracerProvider(tracerProvider)
 
 	scheme := kubeclient.NewScheme(opts.IncidentsFromAPIServer)
 
-	manager, err := newManagerClients(base, opts, scheme, tracerProvider)
+	manager, err := newManagerClients(base, opts, scheme, clientTracerProvider)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the clients of the manager: %w", err)
 	}
@@ -149,17 +154,40 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions, logger logr.L
 		return nil, fmt.Errorf("failed to set up the cache: %w", err)
 	}
 
-	shared := sharedClients{builder: newClientBuilder(opts, base, manager.clientset), tracerProvider: tracerProvider,
-		scheme: scheme, mapper: manager.mapper}
+	shared := sharedClients{builder: newClientBuilder(opts, base, manager.clientset),
+		tracerProvider: clientTracerProvider, scheme: scheme, mapper: manager.mapper}
 
-	controllers, err := newControllers(ctx, mgr, shared, ControllerContext{Options: opts, Scheme: scheme,
-		Policies: policies, LifecyclePolicies: lifecyclePolicies, DeviceKinds: kinds, Tests: tests,
-		ReadinessCriteria: criteria}, logger)
+	controllers, err := newControllers(ctx, mgr, shared, ControllerContext{Options: opts, Policies: policies,
+		LifecyclePolicies: lifecyclePolicies, DeviceKinds: kinds, Tests: tests, ReadinessCriteria: criteria}, logger)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the controllers: %w", err)
 	}
 
-	return &Config{Controllers: controllers, Manager: mgr, TracerProvider: tracerProvider}, nil
+	return &Config{Controllers: controllers, Manager: mgr, TracerProvider: tracerProvider,
+		ClientTracerProvider: clientTracerProvider}, nil
+}
+
+// newTracerProviders returns the tracer providers of the passes and of the API calls, on one exporter of config.
+func newTracerProviders(ctx context.Context, config *tracingapi.TracingConfiguration) (componenttracing.TracerProvider,
+	componenttracing.TracerProvider, error) {
+	exporter, err := tracing.NewExporter(ctx, config)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to create the exporter of the spans: %w", err)
+	}
+
+	passes, err := tracing.NewProvider(ctx, exporter, "accelerator-health-"+serviceName,
+		tracing.PassSampler(config, newnode.BatchSpanName))
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to create the tracer provider of the passes: %w", err)
+	}
+
+	clients, err := tracing.NewProvider(ctx, tracing.Shared(exporter), "accelerator-health-"+serviceName,
+		tracing.ChildSampler())
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to create the tracer provider of the API calls: %w", err)
+	}
+
+	return passes, clients, nil
 }
 
 // setupCache adds the field indexes to c, with the informers that kinds, the NewNode rules and the criteria need.
@@ -295,13 +323,24 @@ func newControllers(ctx context.Context, mgr ctrl.Manager, shared sharedClients,
 			return nil, fmt.Errorf("failed to create controller %s: %w", name, err)
 		}
 
-		controllerMgr, err := newControllerManager(mgr, clients, settings[name].fieldManager, controllerLog,
+		var (
+			events     record.EventRecorderLogger
+			stopEvents func()
+		)
+
+		if slices.Contains(options.EventControllers, name) {
+			events, stopEvents = failevent.NewRecorder(klog.NewContext(ctx, controllerLog), clients.clientset,
+				shared.scheme, ServiceAccountName(name))
+		}
+
+		controllerMgr, err := newControllerManager(mgr, clients, events, settings[name].fieldManager, controllerLog,
 			settings[name].concurrentReconciles)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create the manager of controller %s: %w", name, err)
 		}
 
-		running = append(running, &RunningController{Name: name, Controller: controller, Manager: controllerMgr})
+		running = append(running, &RunningController{Name: name, Controller: controller, Manager: controllerMgr,
+			StopEvents: stopEvents})
 	}
 
 	return running, nil

@@ -3,6 +3,7 @@ package celrule
 // NVSentinel: commons/pkg/celrule/celrule.go
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/google/cel-go/cel"
@@ -16,6 +17,22 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/celfields"
 )
 
+// The limits of the evaluation of each program, with the values that Kubernetes gives to the CEL of its admission.
+const (
+	// PerCallLimit is the highest cost of one evaluation: an evaluation that costs more stops with an error.
+	// Kubernetes: staging/src/k8s.io/apiserver/pkg/apis/cel/config.go: PerCallLimit
+	PerCallLimit = 1000000
+
+	// CheckFrequency is the number of iterations of a comprehension between two checks of the end of the context.
+	// Kubernetes: staging/src/k8s.io/apiserver/pkg/apis/cel/config.go: CheckFrequency
+	CheckFrequency = 100
+)
+
+// ProgramOptions returns the options of each program: the cost limit, and the checks of the end of the context.
+func ProgramOptions() []cel.ProgramOption {
+	return []cel.ProgramOption{cel.CostLimit(PerCallLimit), cel.InterruptCheckFrequency(CheckFrequency)}
+}
+
 // The CEL variables of the rules.
 // NVSentinel: commons/pkg/celrule/celrule.go: EventVar
 const (
@@ -27,6 +44,8 @@ const (
 	PodVar = "pod"
 	// ResultVar is the CEL variable that the passIf expression of a ValidationTest reads: the result of a test.
 	ResultVar = "status"
+	// ReportVar is the CEL variable that an override rule reads: one incident of a call, as its IncidentReport has it.
+	ReportVar = "report"
 )
 
 // IncidentRule is a compiled Incident rule.
@@ -63,8 +82,8 @@ func NewIncidentRule(expression string) (*IncidentRule, error) {
 
 // Evaluate evaluates the rule against entry, one failure of an Incident, as the rule view of the failure.
 // NVSentinel: commons/pkg/celrule/celrule.go: HealthEventRule.Evaluate
-func (ir *IncidentRule) Evaluate(entry *v1alpha1.IncidentEntry) (bool, error) {
-	matched, err := evaluate(ir.program, map[string]any{IncidentVar: failureView(entry)})
+func (ir *IncidentRule) Evaluate(ctx context.Context, entry *v1alpha1.IncidentEntry) (bool, error) {
+	matched, err := evaluate(ctx, ir.program, map[string]any{IncidentVar: failureView(entry)})
 	if err != nil {
 		return false, fmt.Errorf("failed to evaluate the Incident rule: %w", err)
 	}
@@ -88,7 +107,8 @@ func NewNodeRule(expression string, options ...cel.EnvOption) (*NodeRule, error)
 // Evaluate evaluates the rule against node, and against its ResourceSlices for a rule with CriteriaOptions.
 // NVSentinel: commons/pkg/celrule/celrule.go: NodeRule.Evaluate
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: evaluateCriteriaWithSlices
-func (nm *NodeRule) Evaluate(node *corev1.Node, resourceSlices []resourcev1.ResourceSlice) (bool, error) {
+func (nm *NodeRule) Evaluate(ctx context.Context, node *corev1.Node,
+	resourceSlices []resourcev1.ResourceSlice) (bool, error) {
 	klog.V(5).InfoS("Evaluate a Node rule", "node", node.Name)
 
 	nodeInfo, err := nodeToUnstructured(node)
@@ -109,7 +129,7 @@ func (nm *NodeRule) Evaluate(node *corev1.Node, resourceSlices []resourcev1.Reso
 
 	nodeInfo[ResourceSlicesVar] = resourceSliceMaps
 
-	matched, err := evaluate(nm.program, nodeInfo)
+	matched, err := evaluate(ctx, nm.program, nodeInfo)
 	if err != nil {
 		return false, fmt.Errorf("failed to evaluate the Node rule: %w", err)
 	}
@@ -139,13 +159,13 @@ func NewPodRule(expression string) (*PodRule, error) {
 
 // Evaluate evaluates the rule against the metadata and the spec of pod.
 // NVSentinel: commons/pkg/celrule/celrule.go: NodeRule.Evaluate
-func (pr *PodRule) Evaluate(pod *corev1.Pod) (bool, error) {
+func (pr *PodRule) Evaluate(ctx context.Context, pod *corev1.Pod) (bool, error) {
 	podInfo, err := runtime.DefaultUnstructuredConverter.ToUnstructured(pod)
 	if err != nil {
 		return false, fmt.Errorf("failed to convert pod %s/%s to unstructured: %w", pod.Namespace, pod.Name, err)
 	}
 
-	matched, err := evaluate(pr.program, map[string]any{PodVar: podInfo})
+	matched, err := evaluate(ctx, pr.program, map[string]any{PodVar: podInfo})
 	if err != nil {
 		return false, fmt.Errorf("failed to evaluate the Pod rule: %w", err)
 	}
@@ -174,8 +194,8 @@ func NewResultRule(expression string) (*ResultRule, error) {
 }
 
 // Evaluate evaluates the expression against result: a map with the keys errorCode, metrics and message.
-func (rr *ResultRule) Evaluate(result map[string]any) (bool, error) {
-	passed, err := evaluate(rr.program, map[string]any{
+func (rr *ResultRule) Evaluate(ctx context.Context, result map[string]any) (bool, error) {
+	passed, err := evaluate(ctx, rr.program, map[string]any{
 		ResultVar: result,
 	})
 	if err != nil {
@@ -183,6 +203,45 @@ func (rr *ResultRule) Evaluate(result map[string]any) (bool, error) {
 	}
 
 	return passed, nil
+}
+
+// ReportRule is the when expression of an override rule of the incident service.
+// NVSentinel: commons/pkg/celevent/celevent.go: Filter
+type ReportRule struct {
+	// program is the compiled expression.
+	program cel.Program
+}
+
+// NewReportRule compiles the when expression of an override rule, and fails when its type is not bool.
+// NVSentinel: commons/pkg/celevent/celevent.go: Compile
+func NewReportRule(expression string) (*ReportRule, error) {
+	env, checkedAst, err := typeCheck(ReportVar, expression, ext.Sets())
+	if err != nil {
+		return nil, fmt.Errorf("failed to compile the when expression: %w", err)
+	}
+
+	if outputType := checkedAst.OutputType(); !outputType.IsExactType(cel.BoolType) {
+		return nil, fmt.Errorf("failed to compile the when expression: it returns %s, not a bool: compare a "+
+			"field, such as report.dryRun == true", outputType)
+	}
+
+	program, err := env.Program(checkedAst, ProgramOptions()...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to compile the when expression: %w", err)
+	}
+
+	return &ReportRule{program: program}, nil
+}
+
+// Evaluate evaluates the expression against report: an incident of a call as ReportView returns it.
+// NVSentinel: commons/pkg/celevent/celevent.go: Filter.Matches
+func (rr *ReportRule) Evaluate(ctx context.Context, report map[string]any) (bool, error) {
+	matched, err := evaluate(ctx, rr.program, map[string]any{ReportVar: report})
+	if err != nil {
+		return false, fmt.Errorf("failed to evaluate the when expression: %w", err)
+	}
+
+	return matched, nil
 }
 
 // nodeToUnstructured converts a Node to the CEL activation of a Node rule.
@@ -229,7 +288,7 @@ func CheckBooleanExpression(variable, expression string, options ...cel.EnvOptio
 	return fmt.Errorf("expression must return a boolean, got %s", outputType)
 }
 
-// compile parses and checks expression for variable with the options, and returns its program.
+// compile parses and checks expression for variable with the options, and returns its program with ProgramOptions.
 // NVSentinel: commons/pkg/celrule/celrule.go: compile
 func compile(variable, expression string, options ...cel.EnvOption) (cel.Program, error) {
 	env, checkedAst, err := typeCheck(variable, expression, options...)
@@ -237,7 +296,7 @@ func compile(variable, expression string, options ...cel.EnvOption) (cel.Program
 		return nil, fmt.Errorf("failed to compile the expression: %w", err)
 	}
 
-	program, err := env.Program(checkedAst)
+	program, err := env.Program(checkedAst, ProgramOptions()...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to compile the expression: %w", err)
 	}
@@ -282,10 +341,10 @@ func allowsBooleanResult(outputType *cel.Type) bool {
 		outputType.IsExactType(cel.AnyType)
 }
 
-// evaluate runs program on activation, and returns its boolean result.
+// evaluate runs program on activation until the end of ctx, and returns its boolean result.
 // NVSentinel: commons/pkg/celrule/celrule.go: evaluate
-func evaluate(program cel.Program, activation map[string]any) (bool, error) {
-	out, _, err := program.Eval(activation)
+func evaluate(ctx context.Context, program cel.Program, activation map[string]any) (bool, error) {
+	out, _, err := program.ContextEval(ctx, activation)
 	if err != nil {
 		return false, fmt.Errorf("failed to run the expression: %w", err)
 	}

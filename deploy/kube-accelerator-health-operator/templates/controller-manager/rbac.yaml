@@ -412,7 +412,6 @@ rules:
     verbs:
       - get
       - list
-      - watch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -647,8 +646,6 @@ rules:
       - jobs
     verbs:
       - get
-      - list
-      - watch
       - create
       - patch
       - delete
@@ -704,3 +701,43 @@ subjects:
   - kind: ServiceAccount
     name: {{ ternary "lifecycle-controller" "controller-manager" $credentials }}
     namespace: {{ .Release.Namespace }}
+---
+# The `Warning` Event of each failed pass of the five controllers that reconcile Incidents. An Incident has no
+# namespace, so its Events go to the namespace default: a ClusterRole, and no Role outside the namespace of the release.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-incident-events
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - events
+    verbs:
+      - create
+      - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-incident-events
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-incident-events
+subjects:
+  {{- if $credentials }}
+  {{- range list "quarantine" "drainer" "logcollector" "remediation" "incident" }}
+  - kind: ServiceAccount
+    name: {{ . }}-controller
+    namespace: {{ $.Release.Namespace }}
+  {{- end }}
+  {{- else }}
+  - kind: ServiceAccount
+    name: controller-manager
+    namespace: {{ .Release.Namespace }}
+  {{- end }}

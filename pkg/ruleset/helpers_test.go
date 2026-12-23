@@ -96,8 +96,8 @@ func compileRuleSets(ruleSets []testRuleSet) *Evaluator[testRuleSet] {
 }
 
 // first evaluates each rule set of evaluator for input, as a stage does for an Incident with one open failure.
-func first(evaluator *Evaluator[testRuleSet], input Input) (testRuleSet, bool, error) {
-	winner, matched, err := evaluator.First(input, nil)
+func first(ctx context.Context, evaluator *Evaluator[testRuleSet], input Input) (testRuleSet, bool, error) {
+	winner, matched, err := evaluator.First(ctx, input, nil)
 
 	return winner, matched, err
 }

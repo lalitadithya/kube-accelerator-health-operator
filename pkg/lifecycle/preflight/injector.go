@@ -69,7 +69,7 @@ func (w *Webhook) InjectInitContainers(ctx context.Context, pod *corev1.Pod) ([]
 		return nil, nil
 	}
 
-	rule, matched, err := lifecyclepolicy.Decide(w.policies, v1alpha1.LifecycleTriggerPreflight,
+	rule, matched, err := lifecyclepolicy.Decide(ctx, w.policies, v1alpha1.LifecycleTriggerPreflight,
 		ruleset.Input{Pod: pod})
 	if err != nil {
 		return nil, fmt.Errorf("failed to find the Preflight rule of the pod: %w", err)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
@@ -16,13 +17,11 @@ import (
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
-	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
@@ -30,6 +29,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/readiness"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 // Name is the name of the controller in the logs and the metrics, and the field manager of its writes.
@@ -41,7 +41,7 @@ type decision struct {
 	request *v1alpha1.ValidationRequest
 	// err is the error of a test group whose test resource step 2 could not read.
 	err error
-	// cleanup are the cached test resources of the finished attempts that the request controls: step 4 deletes them.
+	// cleanup are the test resources of the finished attempts that the request controls: step 4 deletes them.
 	cleanup []*unstructured.Unstructured
 	// starts are the indexes in the status of the test groups whose next attempt step 4 starts.
 	starts []int
@@ -51,14 +51,14 @@ type decision struct {
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler
 type Reconciler struct {
 	client.Client
-	// APIReader reads the API server directly, for the reads where the cache can lag.
+	// APIReader reads the API server directly: the test resources, and the reads where the cache can lag.
 	APIReader client.Reader
-	// TestObjects is the cache of the test resources in Namespace.
-	TestObjects cache.Cache
 	// Tests are the ValidationTests that the controller read when it started.
 	Tests *Tests
 	// Namespace is the namespace of the test resources.
 	Namespace string
+	// CheckPeriod is the time between two passes of a request with a running test group.
+	CheckPeriod time.Duration
 	// Readiness are the readiness criteria of the nodes of the NewNode requests.
 	Readiness *readiness.Criteria
 
@@ -70,10 +70,10 @@ type Reconciler struct {
 	claims map[string]types.UID
 }
 
-// NewReconciler returns a Reconciler that runs tests in namespace with the readiness criteria, or none for nil.
+// NewReconciler returns a Reconciler that runs tests in namespace, and checks a running test each checkPeriod.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: NewValidationRequestReconciler
-func NewReconciler(cl client.Client, apiReader client.Reader, testObjects cache.Cache, tests *Tests,
-	namespace string, criteria *readiness.Criteria) *Reconciler {
+func NewReconciler(cl client.Client, apiReader client.Reader, tests *Tests, namespace string,
+	checkPeriod time.Duration, criteria *readiness.Criteria) *Reconciler {
 	if criteria == nil {
 		criteria = &readiness.Criteria{}
 	}
@@ -86,16 +86,16 @@ func NewReconciler(cl client.Client, apiReader client.Reader, testObjects cache.
 	return &Reconciler{
 		Client:          cl,
 		APIReader:       apiReader,
-		TestObjects:     testObjects,
 		Tests:           tests,
 		Namespace:       namespace,
+		CheckPeriod:     checkPeriod,
 		Readiness:       criteria,
 		readinessFields: celrule.ReadNodeFields(expressions, celrule.CriteriaOptions()...),
 		claims:          map[string]types.UID{},
 	}
 }
 
-// SetupWithManager registers the controller with mgr, and watches the kinds of the test resources in Namespace.
+// SetupWithManager registers the controller with mgr, and watches no test resource, unlike NVSentinel.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.SetupWithManager
 func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) error {
 	controllerManager := ctrl.NewControllerManagedBy(mgr).
@@ -118,14 +118,6 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) err
 		controllerManager = controllerManager.Watches(&resourcev1.ResourceSlice{},
 			handler.EnqueueRequestsFromMapFunc(r.resourceSliceToValidationRequest),
 			builder.WithPredicates(healthcache.ResourceSliceDriverPredicate(r.Readiness.ResourceSlices.Drivers)))
-	}
-
-	for _, gvk := range r.Tests.gvks() {
-		u := &unstructured.Unstructured{}
-		u.SetGroupVersionKind(gvk)
-		controllerManager = controllerManager.WatchesRawSource(source.Kind(r.TestObjects, u,
-			handler.TypedEnqueueRequestForOwner[*unstructured.Unstructured](mgr.GetScheme(), mgr.GetRESTMapper(),
-				&v1alpha1.ValidationRequest{}, handler.OnlyControllerOwner())))
 	}
 
 	if err := controllerManager.Complete(stage.Traced[v1alpha1.ValidationRequest](Name, mgr.GetCache(), r)); err != nil {
@@ -211,6 +203,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, client.IgnoreNotFound(fmt.Errorf("failed to read the ValidationRequest: %w", err))
 	}
 
+	ctx = tracing.Step(ctx, tracing.StepPreconditions)
+
 	proceed, err := r.checkPreconditions(ctx, validationRequest)
 	if err != nil {
 		return reconcile.Result{}, fmt.Errorf("failed to check the preconditions: %w", err)
@@ -220,12 +214,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{RequeueAfter: r.nextRequeueAfter(validationRequest, false)}, nil
 	}
 
+	ctx = tracing.Step(ctx, tracing.StepDecide)
+
 	decision, err := r.decide(ctx, validationRequest)
 	if err != nil {
 		return reconcile.Result{}, fmt.Errorf("failed to decide the status: %w", err)
 	}
 
 	if !equality.Semantic.DeepEqual(decision.request.Status, validationRequest.Status) {
+		ctx = tracing.Step(ctx, tracing.StepPersistDecision)
+
 		if err := r.persistDecision(ctx, validationRequest, decision); err != nil {
 			return reconcile.Result{}, fmt.Errorf("failed to persist the decision: %w", err)
 		}
@@ -233,12 +231,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, nil
 	}
 
+	ctx = tracing.Step(ctx, tracing.StepExecute)
+
 	status, requeueAfter, err := r.execute(ctx, decision)
 	if err != nil {
 		return reconcile.Result{}, fmt.Errorf("failed to execute the decision: %w", err)
 	}
 
 	if !equality.Semantic.DeepEqual(status, &validationRequest.Status) {
+		ctx = tracing.Step(ctx, tracing.StepPersistCondition)
+
 		if err := r.persistCondition(ctx, validationRequest, status); err != nil {
 			return reconcile.Result{}, fmt.Errorf("failed to persist the status: %w", err)
 		}

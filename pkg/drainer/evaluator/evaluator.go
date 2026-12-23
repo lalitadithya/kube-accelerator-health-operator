@@ -15,6 +15,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/podutil"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/resourceclaimutil"
 )
 
 // NewNodeDrainEvaluator returns an evaluator of policies that reads the pods with reader, and deletes with clientset.
@@ -36,7 +37,7 @@ func (e *NodeDrainEvaluator) PlanSection(ctx context.Context, failure *v1alpha1.
 	node *v1.Node) (*v1alpha1.DrainSection, error) {
 	logger := klog.FromContext(ctx)
 
-	winner, err := pipelinepolicy.Decide(e.policies, pipelinepolicy.Drain, failure, node)
+	winner, err := pipelinepolicy.Decide(ctx, e.policies, pipelinepolicy.Drain, failure, node)
 	if err != nil {
 		return nil, fmt.Errorf("failed to evaluate the drain rules: %w", err)
 	}
@@ -171,16 +172,50 @@ func (e *NodeDrainEvaluator) listPodsByMode(ctx context.Context, namespaces []st
 		}
 
 		for _, pod := range pods {
-			mode, matches := podPolicies.Match(pod)
+			policy, matches := podPolicies.Match(pod)
 			if !matches {
 				continue
 			}
 
-			podsByMode[mode] = append(podsByMode[mode], pod)
+			moves, err := e.moves(ctx, policy, pod, len(devices) == 0)
+			if err != nil {
+				return nil, fmt.Errorf("failed to check the devices of the pods of namespace %s: %w", namespace, err)
+			}
+
+			if moves {
+				podsByMode[policy.mode] = append(podsByMode[policy.mode], pod)
+			}
 		}
 	}
 
 	return podsByMode, nil
+}
+
+// moves reports whether the drain moves the pod of policy: in a full drain, only a device pod with onlyDevicePods.
+// NVSentinel: node-drainer/pkg/informers/informers.go: Informers.FindEvictablePodsInNamespaceAndNode
+// NVSentinel: node-drainer/pkg/informers/informers.go: Informers.filterPodsUsingDevices
+func (e *NodeDrainEvaluator) moves(ctx context.Context, policy compiledPodDrainPolicy, pod *v1.Pod,
+	fullDrain bool) (bool, error) {
+	if !policy.onlyDevicePods || !fullDrain {
+		return true, nil
+	}
+
+	usesDevice, err := resourceclaimutil.UsesDevice(ctx, e.reader, e.kinds, pod)
+	if err != nil {
+		return false, fmt.Errorf("failed to check the devices of pod %s: %w", pod.Name, err)
+	}
+
+	if !usesDevice {
+		klog.FromContext(ctx).V(4).Info("Pod stays on the node: its pod policy drains only the pods that use a "+
+			"device", "pod", pod.Name, "namespace", pod.Namespace, "node", pod.Spec.NodeName)
+
+		return false, nil
+	}
+
+	klog.FromContext(ctx).V(2).Info("Pod is eligible for draining as it uses a configured device", "pod", pod.Name,
+		"namespace", pod.Namespace, "node", pod.Spec.NodeName)
+
+	return true, nil
 }
 
 // podPolicyFilter selects the pods of the drain scope: the pods that a pod policy selects.

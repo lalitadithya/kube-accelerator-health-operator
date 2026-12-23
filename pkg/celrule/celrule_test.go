@@ -32,14 +32,14 @@ func nodeFailure(node string) *v1alpha1.IncidentEntry {
 var _ = Describe("NodeRule", func() {
 	// NVSentinel: commons/pkg/celrule/celrule_test.go: TestNodeRule_EmptyMaps_EvaluateGuards
 	// NVSentinel: commons/pkg/celrule/celrule_test.go: TestNodeRule_NodeWithNoAnnotations_ReportsThemAbsent
-	It("evaluates the guards of a node whose maps were pruned to empty maps", func() {
+	It("evaluates the guards of a node whose maps were pruned to empty maps", func(ctx SpecContext) {
 		rule, err := NewNodeRule(
 			`!('nvsentinel.dgxc.nvidia.com/managed' in node.metadata.labels) &&
 			 !('quarantinedNodeUncordonedManually' in node.metadata.annotations)`,
 		)
 		Expect(err).NotTo(HaveOccurred())
 
-		matched, err := rule.Evaluate(&corev1.Node{
+		matched, err := rule.Evaluate(ctx, &corev1.Node{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:        "pruned-node",
 				Labels:      map[string]string{},
@@ -53,19 +53,19 @@ var _ = Describe("NodeRule", func() {
 
 var _ = Describe("IncidentRule", func() {
 	// NVSentinel: commons/pkg/celrule/celrule_test.go: TestHealthEventRule_NonBooleanResult
-	It("fails for an expression that does not return a boolean", func() {
+	It("fails for an expression that does not return a boolean", func(ctx SpecContext) {
 		rule, err := NewIncidentRule(`incident.impact[0].agent`)
 		Expect(err).NotTo(HaveOccurred())
 
-		_, err = rule.Evaluate(gpuFailure("Xid79"))
+		_, err = rule.Evaluate(ctx, gpuFailure("Xid79"))
 		Expect(err).To(MatchError(ContainSubstring("expression did not return a boolean")))
 	})
 })
 
 var _ = Describe("The rule view of a failure", func() {
 	DescribeTable("gives each impact its entity as kind and match, its reason and its agent",
-		func(expression string, failure *v1alpha1.IncidentEntry, want bool) {
-			matched, err := mustIncidentRule(expression).Evaluate(failure)
+		func(ctx SpecContext, expression string, failure *v1alpha1.IncidentEntry, want bool) {
+			matched, err := mustIncidentRule(expression).Evaluate(ctx, failure)
 
 			Expect(err).NotTo(HaveOccurred())
 			Expect(matched).To(Equal(want))

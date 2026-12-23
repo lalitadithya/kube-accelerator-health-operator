@@ -6,6 +6,8 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
@@ -29,6 +31,10 @@ var _ = BeforeSuite(func() {
 	var err error
 
 	env, err = testenv.Start()
+	Expect(err).NotTo(HaveOccurred())
+
+	_, err = envtest.InstallCRDs(env.Config, envtest.CRDInstallOptions{Scheme: env.Scheme,
+		CRDs: []*apiextensionsv1.CustomResourceDefinition{standInPodGroupCRD()}})
 	Expect(err).NotTo(HaveOccurred())
 })
 

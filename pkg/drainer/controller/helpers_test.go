@@ -69,13 +69,13 @@ type drainer struct {
 	cache cache.Cache
 }
 
-// loadPolicies reads the PipelinePolicies once, and compiles their drain sections, as the drainer does when it starts.
-func loadPolicies(ctx context.Context) *pipelinepolicy.Policies {
+// loadPolicies reads the PipelinePolicies once, and compiles their drain sections with kinds, as the drainer starts.
+func loadPolicies(ctx context.Context, kinds v1alpha1.DeviceKinds) *pipelinepolicy.Policies {
 	GinkgoHelper()
 
 	policies, err := pipelinepolicy.Load(ctx, env.Client)
 	Expect(err).NotTo(HaveOccurred())
-	Expect(evaluator.CompileSections(ctx, policies)).To(Succeed())
+	Expect(evaluator.CompileSections(ctx, policies, kinds)).To(Succeed())
 
 	return policies
 }
@@ -91,7 +91,7 @@ func newDrainer(ctx context.Context, kinds v1alpha1.DeviceKinds) *drainer {
 func buildDrainer(ctx context.Context, kinds v1alpha1.DeviceKinds, intercept *interceptor.Funcs) *drainer {
 	GinkgoHelper()
 
-	policies := loadPolicies(ctx)
+	policies := loadPolicies(ctx, kinds)
 	c := startCache(ctx, policies, kinds)
 
 	reader, err := client.NewWithWatch(env.Config, client.Options{Scheme: env.Scheme,
@@ -220,7 +220,7 @@ func startManager(ctx context.Context, kinds v1alpha1.DeviceKinds) {
 
 // startAgedManager runs the drainer as startManager does, and the drainer reads each Incident as created age earlier.
 func startAgedManager(ctx context.Context, kinds v1alpha1.DeviceKinds, age time.Duration) {
-	policies := loadPolicies(ctx)
+	policies := loadPolicies(ctx, kinds)
 
 	options := env.ManagerOptions()
 	options.Cache = healthcache.Options(policies, nil, nil, kinds)

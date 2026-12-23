@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -57,10 +59,26 @@ const (
 	dockerCLI = "docker"
 )
 
+// The files of Options.TLSDir.
+const (
+	// TLSCAFile is the CA certificate of the server and of the clients.
+	TLSCAFile = "ca.crt"
+	// TLSServerFile is the certificate and the key of the server, in one PEM file.
+	TLSServerFile = "server.pem"
+	// TLSClientFile is the certificate and the key of the admin client, in one PEM file.
+	TLSClientFile = "client.pem"
+)
+
+// tlsMount is the folder of the TLS files in the container.
+const tlsMount = "/etc/mongodb-tls"
+
 // Options select the replica set of the tests.
 type Options struct {
 	// URI is the connection string of a replica set, the value of MONGODB_URI, or empty for a container of Image.
 	URI string
+
+	// TLSDir holds TLSCAFile, TLSServerFile and TLSClientFile for a container that needs TLS, or is empty for no TLS.
+	TLSDir string
 }
 
 // Server is the replica set of the tests.
@@ -70,6 +88,9 @@ type Server struct {
 
 	// container is the name of the container. It is empty with a URI of the options.
 	container string
+
+	// tlsDir is the folder of the TLS files of the container, or empty for no TLS.
+	tlsDir string
 
 	// admin is a client of the server, for the commands of the tests.
 	admin *mongo.Client
@@ -85,6 +106,10 @@ type Server struct {
 func Start(ctx context.Context, opts Options) (*Server, error) {
 	s := &Server{prefix: "test-" + string(uuid.NewUUID())[:8] + "-"}
 
+	if opts.URI != "" && opts.TLSDir != "" {
+		return nil, fmt.Errorf("the TLS folder %s needs a container, and %s names a replica set", opts.TLSDir, URIEnv)
+	}
+
 	if opts.URI != "" {
 		if err := s.connect(ctx, opts.URI); err != nil {
 			return nil, fmt.Errorf("failed to connect to the replica set of %s: %w", URIEnv, err)
@@ -92,6 +117,8 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 
 		return s, nil
 	}
+
+	s.tlsDir = opts.TLSDir
 
 	if _, err := exec.LookPath(dockerCLI); err != nil {
 		return nil, fmt.Errorf("failed to find docker to run the image %s (or set %s to the connection string of a "+
@@ -109,10 +136,21 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 
 // run starts the container of Image, initiates its replica set, and waits until its member is a writable primary.
 func (s *Server) run(ctx context.Context) error {
-	if _, err := docker(ctx, "run", "-d", "--rm", "--name", s.container, "--label", Label,
-		"--tmpfs", "/data/db", "--ulimit", "nofile="+openFiles+":"+openFiles, "-p", "127.0.0.1::27017", Image,
-		"--replSet", replicaSet, "--bind_ip_all", "--setParameter", "enableTestCommands=1",
-		"--setParameter", "periodicNoopIntervalSecs=1"); err != nil {
+	args := []string{"run", "-d", "--rm", "--name", s.container, "--label", Label, "--tmpfs", "/data/db",
+		"--ulimit", "nofile=" + openFiles + ":" + openFiles, "-p", "127.0.0.1::27017"}
+	mongod := []string{"--replSet", replicaSet, "--bind_ip_all", "--setParameter", "enableTestCommands=1",
+		"--setParameter", "periodicNoopIntervalSecs=1"}
+	query := "directConnection=true"
+
+	if s.tlsDir != "" {
+		args = append(args, "-v", s.tlsDir+":"+tlsMount+":ro")
+		mongod = append(mongod, "--tlsMode", "requireTLS", "--tlsCertificateKeyFile", tlsMount+"/"+TLSServerFile,
+			"--tlsCAFile", tlsMount+"/"+TLSCAFile)
+		query += "&tls=true&tlsCAFile=" + url.QueryEscape(filepath.Join(s.tlsDir, TLSCAFile)) +
+			"&tlsCertificateKeyFile=" + url.QueryEscape(filepath.Join(s.tlsDir, TLSClientFile))
+	}
+
+	if _, err := docker(ctx, append(append(args, Image), mongod...)...); err != nil {
 		return fmt.Errorf("failed to run the image %s: %w", Image, err)
 	}
 
@@ -126,7 +164,7 @@ func (s *Server) run(ctx context.Context) error {
 		return fmt.Errorf("failed to parse the port %q of the container: %w", addresses, err)
 	}
 
-	if err := s.connect(ctx, "mongodb://"+address+"/?directConnection=true"); err != nil {
+	if err := s.connect(ctx, "mongodb://"+address+"/?"+query); err != nil {
 		return fmt.Errorf("failed to connect to the container: %w", err)
 	}
 

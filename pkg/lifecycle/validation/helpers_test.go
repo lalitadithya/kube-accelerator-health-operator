@@ -30,7 +30,6 @@ import (
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/yaml"
@@ -44,6 +43,14 @@ import (
 
 // maxPasses bounds the passes of a spec that runs a request to its end, as maxReconcileIterations does in NVSentinel.
 const maxPasses = 30
+
+// The check periods of the specs.
+const (
+	// passCheckPeriod is the check period of the passes that a spec runs: the default of --test-check-period.
+	passCheckPeriod = time.Minute
+	// managerCheckPeriod is the check period of startController: longer than the timeout of 1s of a spec test.
+	managerCheckPeriod = 1500 * time.Millisecond
+)
 
 // testRunGVK is the kind of the custom resource of the test runner of the suite, in place of the TestJob of NVSentinel.
 var testRunGVK = schema.GroupVersionKind{Group: "tests.example.com", Version: "v1alpha1", Kind: "TestRun"}
@@ -243,7 +250,7 @@ func newHarness(ctx context.Context, tests ...*v1alpha1.ValidationTest) *harness
 	})
 
 	h.tests = loadTests(ctx, tests...)
-	h.r = NewReconciler(cached, env.Client, testObjects, h.tests, h.namespace, nil)
+	h.r = NewReconciler(cached, env.Client, h.tests, h.namespace, passCheckPeriod, nil)
 
 	return h
 }
@@ -673,7 +680,7 @@ func countPhases(vr *v1alpha1.ValidationRequest) map[v1alpha1.ValidationPhase]in
 	return counts
 }
 
-// sync waits until the cache of the passes has the requests, the Nodes and the test resources of the API server.
+// sync waits until the cache of the passes has the requests and the Nodes of the API server.
 func (h *harness) sync(ctx context.Context) {
 	GinkgoHelper()
 
@@ -682,11 +689,6 @@ func (h *harness) sync(ctx context.Context) {
 			To(Equal(versions(ctx, g, env.Client, &v1alpha1.ValidationRequestList{})))
 		g.Expect(versions(ctx, g, informers, &corev1.NodeList{})).
 			To(Equal(versions(ctx, g, env.Client, &corev1.NodeList{})))
-
-		for _, gvk := range h.tests.gvks() {
-			g.Expect(versions(ctx, g, testObjects, listOf(gvk), client.InNamespace(h.namespace))).
-				To(Equal(versions(ctx, g, env.Client, listOf(gvk), client.InNamespace(h.namespace))))
-		}
 	}).Should(Succeed())
 }
 
@@ -1106,7 +1108,7 @@ func (h *harness) setJobsUsed(ctx context.Context, used int64) {
 	})).To(Succeed())
 }
 
-// startController runs the validation controller with the readiness criteria in a manager until the spec ends.
+// startController runs the validation controller with the readiness criteria and managerCheckPeriod in a manager.
 func (h *harness) startController(ctx context.Context, criteria *readiness.Criteria) {
 	GinkgoHelper()
 
@@ -1122,15 +1124,7 @@ func (h *harness) startController(ctx context.Context, criteria *readiness.Crite
 
 	Expect(healthcache.SetupResourceSliceIndex(ctx, mgr.GetCache(), nil, criteria)).To(Succeed())
 
-	testOptions := healthcache.TestObjectOptions(h.namespace)
-	testOptions.HTTPClient = mgr.GetHTTPClient()
-	testOptions.Scheme = env.Scheme
-	testOptions.Mapper = mgr.GetRESTMapper()
-	managerTestObjects, err := cache.New(env.Config, testOptions)
-	Expect(err).NotTo(HaveOccurred())
-	Expect(mgr.Add(managerTestObjects)).To(Succeed())
-
-	r := NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), managerTestObjects, h.tests, h.namespace, criteria)
+	r := NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), h.tests, h.namespace, managerCheckPeriod, criteria)
 	Expect(r.SetupWithManager(ctx, mgr)).To(Succeed())
 
 	runCtx, cancel := context.WithCancel(context.Background())

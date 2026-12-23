@@ -112,7 +112,7 @@ var _ = Describe("ValidationRequest test resource cleanup", func() {
 		h.finishRunning(ctx, vr, passed)
 		h.passUntil(ctx, vrName, v1alpha1.ValidationPhaseSucceeded, maxPasses)
 
-		restarted := NewReconciler(cached, env.Client, testObjects, loadTests(ctx), h.namespace, nil)
+		restarted := NewReconciler(cached, env.Client, loadTests(ctx), h.namespace, passCheckPeriod, nil)
 		_, unsupported := restarted.Tests.get("basic")
 		Expect(unsupported).NotTo(BeEmpty())
 
@@ -227,8 +227,8 @@ var _ = Describe("ValidationRequest test resource cleanup", func() {
 
 			running := h.passUntil(ctx, vrName, v1alpha1.ValidationPhaseRunning, maxPasses)
 
-			restarted := NewReconciler(cached, env.Client, testObjects, loadTests(ctx, restartedTests...),
-				h.namespace, nil)
+			restarted := NewReconciler(cached, env.Client, loadTests(ctx, restartedTests...), h.namespace,
+				passCheckPeriod, nil)
 			h.sync(ctx)
 			_, err := restarted.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: vrName}})
 			Expect(err).To(MatchError(ContainSubstring("restore the test, or delete the request")))

@@ -40,7 +40,7 @@ func (r *Reconciler) plan(ctx context.Context, spec *v1alpha1.IncidentSpec, oldP
 		return nil, false, fmt.Errorf("failed to read node %s from the cache: %w", name, err)
 	}
 
-	rule, err := pipelinepolicy.Decide(r.policies, pipelinepolicy.Remediation, failure, node)
+	rule, err := pipelinepolicy.Decide(ctx, r.policies, pipelinepolicy.Remediation, failure, node)
 	if err != nil {
 		return nil, false, fmt.Errorf("failed to evaluate the remediation rules: %w", err)
 	}

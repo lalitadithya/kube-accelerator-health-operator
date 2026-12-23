@@ -37,8 +37,8 @@ var _ = Describe("IncidentRule.Reading", func() {
 
 var _ = Describe("IncidentRule.EvaluateType", func() {
 	DescribeTable("tells whether a failure of the type, with its selector when set, can match the rule",
-		func(expression string, failure *v1alpha1.IncidentEntry, want bool) {
-			matches, err := mustIncidentRule(expression).EvaluateType(failure)
+		func(ctx SpecContext, expression string, failure *v1alpha1.IncidentEntry, want bool) {
+			matches, err := mustIncidentRule(expression).EvaluateType(ctx, failure)
 
 			Expect(err).NotTo(HaveOccurred())
 			Expect(matches).To(Equal(want))

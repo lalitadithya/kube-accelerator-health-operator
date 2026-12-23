@@ -313,7 +313,7 @@ spec:
                             onlyPodRequestingDevices:
                               description: OnlyPodRequestingDevices is true when a
                                 full drain moves only the pods of the policy that
-                                use an accelerator.
+                                use a configured device.
                               type: boolean
                             ownerKinds:
                               description: OwnerKinds are the kinds of the controller

@@ -241,7 +241,7 @@ func parseTerminationMessage(message string) testReport {
 }
 
 // applyPassIf fails a passed report when the passIf expression of the test is false, or makes it Unknown on an error.
-func applyPassIf(testCfg *test, report testReport) testReport {
+func applyPassIf(ctx context.Context, testCfg *test, report testReport) testReport {
 	if testCfg.passIf == nil || report.outcome != v1alpha1.ValidationOutcomePassed {
 		return report
 	}
@@ -251,7 +251,7 @@ func applyPassIf(testCfg *test, report testReport) testReport {
 		metrics[name] = value
 	}
 
-	passed, err := testCfg.passIf.Evaluate(map[string]any{
+	passed, err := testCfg.passIf.Evaluate(ctx, map[string]any{
 		"errorCode": report.errorCode,
 		"metrics":   metrics,
 		"message":   report.message,

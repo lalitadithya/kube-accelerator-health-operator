@@ -111,6 +111,8 @@ Incidents and the IncidentReports from MongoDB as an aggregated API server.`,
 	cols, _, _ := term.TerminalSize(cmd.OutOrStdout())
 	cliflag.SetUsageAndHelpFunc(cmd, namedFlagSets, cols)
 
+	cmd.AddCommand(newAuditDirCommand())
+
 	return cmd
 }
 
@@ -133,7 +135,7 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 		return fmt.Errorf("failed to create the configuration: %w", err)
 	}
 
-	s, err := CreateServer(config.Complete())
+	s, err := CreateServer(ctx, config.Complete())
 	if err != nil {
 		return fmt.Errorf("failed to create the server: %w", err)
 	}
@@ -153,7 +155,7 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 }
 
 // CreateServer creates the generic API server with the preflight webhook, and then the gRPC server.
-func CreateServer(config CompletedConfig) (*server.Server, error) {
+func CreateServer(ctx context.Context, config CompletedConfig) (*server.Server, error) {
 	s, err := config.APIServer.New()
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the aggregated API server: %w", err)
@@ -171,7 +173,7 @@ func CreateServer(config CompletedConfig) (*server.Server, error) {
 		return nil, fmt.Errorf("failed to add the preflight webhook: %w", err)
 	}
 
-	if err := addIncidentService(config, s); err != nil {
+	if err := addIncidentService(ctx, config, s); err != nil {
 		s.GenericAPIServer.Destroy()
 
 		return nil, fmt.Errorf("failed to add the incident service: %w", err)
@@ -204,7 +206,7 @@ func addPreflightWebhook(config CompletedConfig, s *server.Server) error {
 }
 
 // addIncidentService creates the gRPC server of s, with the incident service and the chain of its interceptors.
-func addIncidentService(config CompletedConfig, s *server.Server) error {
+func addIncidentService(ctx context.Context, config CompletedConfig, s *server.Server) error {
 	resources := config.Client
 
 	if config.Options.MongoDB() {
@@ -221,9 +223,10 @@ func addIncidentService(config CompletedConfig, s *server.Server) error {
 		grpcauth.WithCacheSize(config.Options.TokenCacheSize))
 	reviewer := grpcauth.NewAccessReviewer(config.Reviews, config.Options.AuthorizationNamespace, nil)
 
-	service, err := incidentservice.NewIncidentService(resources, config.Client, config.Options.HistoryEnabled,
+	service, err := incidentservice.NewIncidentService(ctx, resources, config.Client, config.Options.HistoryEnabled,
 		config.Policies, incidentservice.WithTracerProvider(config.Tracer),
-		incidentservice.WithIncidentController(config.APIServer.ExtraConfig.IncidentController))
+		incidentservice.WithIncidentController(config.APIServer.ExtraConfig.IncidentController),
+		incidentservice.WithOverrides(config.Overrides))
 	if err != nil {
 		return fmt.Errorf("failed to create the incident service: %w", err)
 	}

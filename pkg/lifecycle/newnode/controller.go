@@ -27,6 +27,8 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecyclepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ruleset"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 // Name is the name of the controller in the logs and the metrics, and the field manager of its writes.
@@ -148,7 +150,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			builder.WithPredicates(healthcache.ResourceSliceDriverPredicate(r.resourceSlices.Drivers)))
 	}
 
-	if err := controllerManager.Complete(r); err != nil {
+	if err := controllerManager.Complete(stage.Traced[corev1.Node](Name, mgr.GetCache(), r)); err != nil {
 		return fmt.Errorf("failed to build the controller: %w", err)
 	}
 
@@ -220,7 +222,12 @@ func (r *Reconciler) changed(oldNode, newNode *corev1.Node) bool {
 // Reconcile adds the Node of req to its batch or removes it, ends each batch that is due, and requeues the Node.
 // NVSentinel: lifecycle-manager/internal/controller/nodevalidation_controller.go: NodeValidationReconciler.Reconcile
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
+	ctx = tracing.Step(ctx, tracing.StepDecide)
+
 	requeue, err := r.reconcileNode(ctx, req)
+	tracing.EndStep(ctx, err)
+
+	ctx = tracing.Step(ctx, tracing.StepExecute)
 
 	r.flushExpiredBatches(ctx)
 
@@ -292,7 +299,7 @@ func (r *Reconciler) isNodeEligibleForBatch(ctx context.Context, node *corev1.No
 		}
 	}
 
-	rule, matched, err := lifecyclepolicy.Decide(r.policies, v1alpha1.LifecycleTriggerNewNode,
+	rule, matched, err := lifecyclepolicy.Decide(ctx, r.policies, v1alpha1.LifecycleTriggerNewNode,
 		ruleset.Input{Node: node, ResourceSlices: resourceSlices})
 	if err != nil {
 		return lifecyclepolicy.Rule{}, false, fmt.Errorf("failed to evaluate the NewNode rules: %w", err)
